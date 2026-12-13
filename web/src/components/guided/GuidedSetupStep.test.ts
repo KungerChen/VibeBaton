@@ -1035,7 +1035,9 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
 
     expect(client.getWorkspaceInfo).toHaveBeenCalledTimes(2);
     expect(onWorkspaceChanged).toHaveBeenCalledWith(actual, message);
-    expect(screen.container.textContent).toContain(actual.path);
+    const folderInput = screen.container.find((node) => node.tagName === 'input'
+      && node.reactProps()['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+    expect(folderInput.reactProps().value).toBe(actual.path);
     expect(screen.container.textContent).toContain(message);
     expect(screen.onReady).not.toHaveBeenCalled();
     expect(sessions.get('/next')?.brainstorm.latest_rfc_draft).toBe('# Existing next draft');
@@ -1121,6 +1123,22 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     await screen.click(screen.button(MESSAGES.en.guided.setup.login));
     await act(async () => screen.focus());
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(1);
+  });
+
+  test('shows a reset button when the path input diverges from the current workspace and restores it on click', async () => {
+    const api = setupApi(['ready', 'missing']);
+    const screen = await mountSetup(api);
+    const input = () => screen.container.find((node) => node.tagName === 'input'
+      && node.reactProps()['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.resetPath);
+
+    await act(async () => { (input().reactProps().onChange as (event: object) => void)({ target: { value: '/edited/path' } }); });
+    expect(input().reactProps().value).toBe('/edited/path');
+    expect(screen.container.textContent).toContain(MESSAGES.en.guided.setup.resetPath);
+
+    await screen.click(screen.button(MESSAGES.en.guided.setup.resetPath));
+    expect(input().reactProps().value).toBe(repo.path);
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.setup.resetPath);
   });
 });
 

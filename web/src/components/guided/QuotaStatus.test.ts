@@ -74,7 +74,7 @@ describe('QuotaStatus', () => {
 
     const zhHtml = renderToStaticMarkup(createElement(QuotaStatusSection, { locale: 'zh', quotas, nowSec }));
     expect(zhHtml).toContain('供应方配额');
-    expect(zhHtml).toContain(`Claude Code 限额冷却中，剩余 1小时02分00秒（预计 ${expectedClock} 重置并自动续跑；也可在上方改派模型立即唤醒）`);
+    expect(zhHtml).toContain(`Claude Code 冷却中，剩余 1小时02分00秒（预计 ${expectedClock} 重置，也可在上方换模型继续）`);
     expect(zhHtml).toContain('OpenAI API 余额或月度硬上限已耗尽');
   });
 

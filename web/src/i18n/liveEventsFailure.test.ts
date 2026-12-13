@@ -66,7 +66,7 @@ describe('Phase 11 failure events', () => {
     expect(summary('failure_auto_apply_skipped', 'en'))
       .toBe('The suggested action was not applied automatically: the same task failed again after an automatic action');
     expect(summary('failure_retried', 'en')).toBe('Failed work retried (M1-T1) · Started by you');
-    expect(summary('failure_retried', 'zh')).toBe('已重试失败的工作（M1-T1） · 由你发起');
+    expect(summary('failure_retried', 'zh')).toBe('已重试失败任务（M1-T1） · 由你发起');
   });
 
   test.each(['task_scope_extended', 'gate_timeout_extended', 'failure_retried'])(

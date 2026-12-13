@@ -318,16 +318,20 @@ export function NodeDetailDrawer({
     <>
         <header className="node-detail-drawer__header">
           <div className="node-detail-drawer__heading">
-            <p className="node-detail-drawer__eyebrow">{copy.title}</p>
+            {!inline ? <p className="node-detail-drawer__eyebrow">{copy.title}</p> : null}
             <h2 id={headingId} className="node-detail-drawer__title">
               {detail?.title ?? taskId}
             </h2>
-            <code className="node-detail-drawer__task-id">{detail?.task_id ?? taskId}</code>
-            {detail && summary && (
-              <span className="node-detail-drawer__status-pill" data-status={detail.status} data-field="status">
-                {summary.status}
-              </span>
-            )}
+            <div className="node-detail-drawer__meta-row">
+              {detail && summary && (
+                <span className="node-detail-drawer__status-pill" data-status={detail.status} data-field="status">
+                  {summary.status}
+                </span>
+              )}
+              <code className="node-detail-drawer__task-id" title={detail?.task_id ?? taskId}>
+                {detail?.task_id ?? taskId}
+              </code>
+            </div>
           </div>
           <button type="button" className="node-detail-drawer__close" data-primary={primary ? 'true' : undefined} onClick={onClose}>
             {inline ? backLabel ?? copy.backToOverview : copy.close}
@@ -363,7 +367,13 @@ export function NodeDetailDrawer({
     </>
   );
 
-  if (inline) return <div className="node-detail-drawer node-detail-drawer--inline">{content}</div>;
+  if (inline) {
+    return (
+      <section className="node-detail-drawer node-detail-drawer--inline" aria-label={copy.title}>
+        {content}
+      </section>
+    );
+  }
 
   return (
     <div className="node-detail-drawer__root" data-term-host="true">

@@ -357,7 +357,7 @@ describe('recommendation display helpers', () => {
       .toEqual({ text: m3.launch.flowFull, reason: m3.launch.flowWhy.size_not_small });
     expect(flowLine(null, 'small', m3)).toEqual({ text: m3.launch.flowChecking, reason: null });
     expect(flowLine('inherited', 'small', m3)).toEqual({ text: m3.launch.flowInherited, reason: null });
-    expect(MESSAGES.zh.guided.m3.launch.flowFullSmall).toContain('逐任务审校');
+    expect(MESSAGES.zh.guided.m3.launch.flowFullSmall).toContain('逐项审校');
   });
 
   test('the panel switch is disabled with a reason only when the panel cannot run', () => {

@@ -157,14 +157,17 @@ describe('AssistantPanel', () => {
     store.setConnection(STREAM_CONNECTION);
     const { container } = await mountPanel(store);
 
-    // One chip names the endpoint, model and reasoning effort; an HTTP endpoint's host is also spelled out.
+    // One chip names the endpoint, model and reasoning effort without duplicating it on a second row.
     const chip = collectElements(container, (element) => element.attributes['data-assistant-model'] === 'true')[0];
     assert(chip, 'Missing the model chip');
     expect(chip.attributes['data-assistant-channel']).toBe('api');
+    expect(chip.attributes['data-assistant-destination']).toBe('true');
+    expect(chip.attributes.title).toBe('Data sent to model.example');
+    expect(chip.textContent).toContain('model.example');
     expect(chip.textContent).toContain('fixture-model');
     expect(chip.textContent).toContain('Effort Default');
     expect(container.textContent).toContain('Can query the project on demand');
-    expect(container.textContent).toContain('Data sent to model.example');
+    expect(collectElements(container, (element) => element.attributes.class === 'assistant-panel__destination')).toHaveLength(0);
   });
 
   test('shows thinking and status before the first delta, then appends each streaming delta', async () => {
@@ -625,8 +628,12 @@ describe('AssistantPanel', () => {
         .toEqual(from === 'temporary' ? [copy.labels.temporary] : []);
       const modeHints = () => collectElements(container, (element) =>
         element.attributes.class === 'assistant-panel__mode-hint').map((element) => element.textContent);
+      const srModeHints = () => collectElements(container, (element) =>
+        element.attributes.class === 'assistant-panel__mode-hint assistant-panel__mode-hint--sr').map((element) => element.textContent);
       const hintFor = (mode: typeof from) => (mode === 'temporary' ? copy.temporaryHint : copy.projectHint);
-      expect(modeHints()).toEqual([hintFor(from)]);
+      // Hidden visually once the conversation has messages, while still exposed via aria-describedby.
+      expect(modeHints()).toEqual([]);
+      expect(srModeHints()).toEqual([hintFor(from)]);
 
       await clickButton(container, copy.labels[to]);
 

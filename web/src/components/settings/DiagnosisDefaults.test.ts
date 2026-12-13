@@ -212,7 +212,7 @@ describe('DiagnosisDefaults in the project settings', () => {
     await click(settingSwitch('auto_apply'));
     const [dialog] = confirmDialogs();
     assert(dialog);
-    expect(dialog.textContent).toContain('隔夜无人值守时，模型的建议可能被自动执行');
+    expect(dialog.textContent).toContain('无人值守时，系统可能按建议自动放宽路径白名单、延长门禁超时并重试');
     expect(primaries(dialog).map((el) => el.textContent)).toEqual(['仍要开启']);
     expect(button(dialog, '取消').hasAttribute('data-primary')).toBe(false);
   });

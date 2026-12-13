@@ -319,6 +319,16 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
     );
   }
 
+  const modeHintId = useId();
+  const modeHint = temporary ? copy.conversationMode.temporaryHint : copy.conversationMode.projectHint;
+  const connection = canSend ? state.connection : null;
+  const who = connection
+    ? (connection.channel === 'cli' ? formatProviderDisplay(connection.provider) : connection.dataDestination ?? connection.provider)
+    : null;
+  const showSeparateDestination = Boolean(
+    connection?.channel === 'api' && connection.dataDestination && connection.dataDestination !== who,
+  );
+
   return (
     <aside className="assistant-panel" data-assistant-panel="true" aria-labelledby={titleId}>
       <header className="assistant-panel__header">
@@ -349,28 +359,29 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
             </Button>
           </div>
         </div>
-        <ModeToggle mode={state.mode} onChange={selectMode} locale={language} disabled={generating} />
-        <p className="assistant-panel__mode-hint">
-          {temporary ? copy.conversationMode.temporaryHint : copy.conversationMode.projectHint}
+        <div className="assistant-panel__controls-row">
+          <ModeToggle mode={state.mode} onChange={selectMode} locale={language} disabled={generating}
+            describedBy={modeHintId} />
+          <p className="assistant-panel__meta">
+            {connection && who ? (() => {
+              const effortNames = MESSAGES[language].settings.effortNames as Record<string, string>;
+              const effort = connection.effort ? effortNames[connection.effort] ?? connection.effort : copy.effortDefault;
+              return <span className="assistant-panel__model-chip" data-assistant-model="true" data-assistant-channel={connection.channel}
+                data-assistant-destination={connection.channel === 'cli' || connection.dataDestination ? 'true' : undefined}
+                title={connection.dataDestination ? `${copy.dataDestination} ${connection.dataDestination}` : undefined}>
+                {who} · {connection.model} · {copy.effortLabel} {effort}
+              </span>;
+            })() : null}
+            <span className="assistant-panel__tier-badge" data-assistant-tier={state.tier}>{copy.tierLabels[state.tier]}</span>
+          </p>
+        </div>
+        <p id={modeHintId}
+          className={state.messages.length === 0 ? 'assistant-panel__mode-hint' : 'assistant-panel__mode-hint assistant-panel__mode-hint--sr'}>
+          {modeHint}
         </p>
-        <p className="assistant-panel__meta">
-          {canSend && state.connection ? (() => {
-            const connection = state.connection;
-            const effortNames = MESSAGES[language].settings.effortNames as Record<string, string>;
-            const effort = connection.effort ? effortNames[connection.effort] ?? connection.effort : copy.effortDefault;
-            // A CLI sends data to the tool it names; an HTTP endpoint names its host separately.
-            const who = connection.channel === 'cli' ? formatProviderDisplay(connection.provider) : connection.dataDestination ?? connection.provider;
-            return <span className="assistant-panel__model-chip" data-assistant-model="true" data-assistant-channel={connection.channel}
-              data-assistant-destination={connection.channel === 'cli' ? 'true' : undefined}
-              title={connection.dataDestination ? `${copy.dataDestination} ${connection.dataDestination}` : undefined}>
-              {who} · {connection.model} · {copy.effortLabel} {effort}
-            </span>;
-          })() : null}
-          <span className="assistant-panel__tier-badge" data-assistant-tier={state.tier}>{copy.tierLabels[state.tier]}</span>
-        </p>
-        {canSend && state.connection?.channel === 'api' && state.connection.dataDestination ? (
+        {showSeparateDestination && connection?.dataDestination ? (
           <p className="assistant-panel__destination" data-assistant-destination="true">
-            {copy.dataDestination} {state.connection.dataDestination}
+            {copy.dataDestination} {connection.dataDestination}
           </p>
         ) : null}
       </header>

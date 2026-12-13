@@ -1,5 +1,5 @@
 import './GuidedWorkbench.css';
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
   ApiError, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
@@ -1051,6 +1051,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   useLayoutEffect(() => {
     if (followedRunRef) followedRunRef.current = runId === null ? null : { runId, stage: followedStage };
   }, [followedRunRef, runId, followedStage]);
+  const liveHintId = useId();
   const hasDock = (shownStep === 'live' || shownStep === 'signoff') && !!shownRunId && !!snapshot;
   // An already-open palette must also see changes that arrive after App rendered.
   useEffect(() => { onPaletteTargetsChange?.(); }, [runId, followedStage, hasDock, onPaletteTargetsChange]);
@@ -1899,7 +1900,12 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
 
       <section className="guided-workbench__body" data-step={shownStep}>
         <TermHost className="guided-workbench__terms" stageTerms={STAGE_TERMS[shownStep === 'setup' || shownStep === 'brainstorm' ? 'blueprint' : shownStep]}>
-        {setupMounted || labLineup ? <div className="guided-workbench__notice guided-workbench__session-bar">
+        {setupMounted || labLineup || (shownStep === 'live' && (snapshot || !viewingOther)) ? <div className="guided-workbench__notice guided-workbench__session-bar">
+          {shownStep === 'live' && (snapshot || !viewingOther) ? (
+            <p id={liveHintId} className="guided-workbench__bar-hint" role={snapshot ? undefined : 'status'}>
+              {snapshot ? copy.workbench.nodeHint : copy.workbench.waitingForRun}
+            </p>
+          ) : null}
           {labLineup && (shownStep !== 'brainstorm' || !lineup) && (
             <div role="status">{copy.labLineup.waiting}{' '}
               <button type="button" className="guided-workbench__button" onClick={onLabLineupDone}>{copy.labLineup.discard}</button>
@@ -2176,12 +2182,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 {resumeError ? <p className="guided-workbench__error" role="alert">{resumeError}</p> : null}
               </div>
             ) : null}
-            {snapshot || !viewingOther ? (
-              <p className="guided-workbench__hint">{snapshot ? copy.workbench.nodeHint : copy.workbench.waitingForRun}</p>
-            ) : null}
             {snapshot && relayView && (
               <div className="guided-workbench__live-main">
-                <div className="guided-workbench__canvas">
+                <div className="guided-workbench__canvas" aria-describedby={liveHintId}>
                   <GuidedLiveCanvas view={relayView} handoffs={handoffList} selection={relaySelection} locale={locale}
                     manualModels={manualModels} onSelect={selectRelay} />
                 </div>
@@ -2492,6 +2495,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
             loadArtifact={(key) => runClient.getRunArtifact(shownRunId, key)}
             loadRelayTimeline={loadRelayTimeline}
             loadLiveOutput={loadLiveOutput && ((call, offset, raw) => loadLiveOutput(shownRunId, { call, offset, raw }))}
+            loadGateLog={loadGateLog}
+            nowSec={liveNowSec}
           />
         ) : null}
         </TermHost>

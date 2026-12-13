@@ -1417,13 +1417,6 @@ export function useGuidedSignOffView({
             setReviseOpen(true);
           }} /> : null}
 
-        {summary.workspacePath && (
-          <div className="guided-sign-off__workspace-bar">
-            <span className="guided-sign-off__workspace-label">{copy.workspaceLocation}</span>
-            <code data-term-skip="true" className="guided-sign-off__workspace-path">{summary.workspacePath}</code>
-          </div>
-        )}
-
         {tasks.length > 0 && (
           <details className="guided-sign-off__deliverables">
             <summary className="guided-sign-off__files-title">{copy.deliverablesTitle} ({tasks.length})</summary>
@@ -1533,11 +1526,11 @@ export function useGuidedSignOffView({
       {trackedRun ? (
         <div className="guided-sign-off__progress" data-approval-phase={trackedRun.phase} aria-busy="true"
           aria-label={m3.signOff.background.progressLabel}>
-          <p className="guided-sign-off__progress-status" role="status">
-            {trackedRun.phase === 'gating' && trackedRun.gate
-              ? m3.signOff.background.gating(trackedRun.gate.index, trackedRun.gate.total)
-              : m3.signOff.background.integrating}
-          </p>
+          {!(trackedRun.phase === 'gating' && trackedRun.gate) ? (
+            <p className="guided-sign-off__progress-status" role="status">
+              {m3.signOff.background.integrating}
+            </p>
+          ) : null}
           {trackedRun.phase === 'gating' && trackedRun.gate ? (
             <LiveGate runId={runId} gate={gateStart(trackedRun.gate)} locale={locale} nowSec={nowSec}
               loadLog={gateLogLoader} />

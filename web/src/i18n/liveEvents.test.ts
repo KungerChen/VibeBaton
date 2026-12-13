@@ -52,7 +52,7 @@ describe('liveEvents i18n', () => {
     ['criterion_binding_confirmed', '验收条件绑定已确认'],
     ['run_paused', '运行已暂停'],
     ['run_resumed', '运行已恢复'],
-    ['executor_recovered', '后台执行进程意外中断，运行已自动暂停并保留当前进度'],
+    ['executor_recovered', '后台进程意外中断，已暂停并保留进度'],
     ['human_resolved', '已处理人工裁决'],
     ['human_decision', '已记录人工决定'],
     ['gate_receipt', '已记录门禁回执'],
@@ -197,8 +197,8 @@ describe('liveEvents i18n', () => {
 
 describe('approval policy events', () => {
   test.each([
-    ['scope_deferred', 'Scope deferred', '范围缺口已挂账'],
-    ['scope_deferred_resolved', 'Scope deferral resolved', '范围挂账已销账'],
+    ['scope_deferred', 'Scope deferred', '范围缺口已延后'],
+    ['scope_deferred_resolved', 'Scope deferral resolved', '延后的范围缺口已补齐'],
     ['auto_approved', 'Auto-approved by policy', '已按策略自动放行'],
     ['approval_policy_updated', 'Approval policy updated', '审批策略已更新'],
     ['waiting_human_decision', 'Waiting for human decision', '等待人工裁决'],
@@ -259,7 +259,7 @@ describe('human_attention_required', () => {
 describe('final gate summaries', () => {
   const noGate = "All 2 milestone(s) passed AI reviews and are merged into 'dev'. "
     + "No mechanical gate ran in this run. Ready for L0 final gate review before merging to 'main'.";
-  const noGateZh = "全部 2 个里程碑已通过 AI 审校并合入 'dev'。本次运行没有运行任何机械门禁。等待 L0 终审合入 'main'";
+  const noGateZh = "全部 2 个里程碑已通过 AI 审校并合入 'dev'（未执行机械门禁），等待 L0 终审合入 'main'";
   const withGates = "All 2 milestone(s) passed mechanical gates and AI reviews and are merged into 'dev'. "
     + "Ready for L0 final gate review before merging to 'main'.";
 
@@ -291,7 +291,7 @@ describe('git identity events', () => {
     {
       locale: 'zh',
       label: '已设默认提交身份',
-      summary: '已为此仓库设置默认提交身份 VibeBaton，可用 git config 改成你自己的。',
+      summary: '已为仓库设置默认提交身份 VibeBaton（可用 git config 修改）',
     },
   ] as const)('labels git_identity_defaulted in $locale and resolves its fallback summary', ({
     locale, label, summary,

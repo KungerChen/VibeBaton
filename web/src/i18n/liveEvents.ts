@@ -149,12 +149,12 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   criterion_binding_confirmed: { en: 'Acceptance criterion binding confirmed', zh: '验收条件绑定已确认' },
   run_paused: { en: 'Run was paused', zh: '运行已暂停' },
   run_resumed: { en: 'Run has resumed', zh: '运行已恢复' },
-  executor_recovered: { en: 'Background executor exited unexpectedly; run paused for recovery', zh: '后台执行进程意外中断，运行已自动暂停并保留当前进度' },
+  executor_recovered: { en: 'Background executor exited unexpectedly; run paused for recovery', zh: '后台进程意外中断，已暂停并保留进度' },
   human_resolved: { en: 'Human decision applied', zh: '已处理人工裁决' },
   human_decision: { en: 'Human decision recorded', zh: '已记录人工决定' },
   gate_receipt: { en: 'Gate receipt recorded', zh: '已记录门禁回执' },
   gate_started: { en: 'Gate command started', zh: '门禁命令开始运行' },
-  git_identity_defaulted: { en: 'A default commit identity (VibeBaton) was set for this repository; change it with git config.', zh: '已为此仓库设置默认提交身份 VibeBaton，可用 git config 改成你自己的。' },
+  git_identity_defaulted: { en: 'A default commit identity (VibeBaton) was set for this repository; change it with git config.', zh: '已为仓库设置默认提交身份 VibeBaton（可用 git config 修改）' },
   plan_flow_selected: { en: 'Execution flow selected', zh: '已选择执行流程' },
   scene_domains_resolved: { en: "Classified each task's domain for task routing", zh: '已识别各任务所属领域，用于匹配任务分工' },
   scene_fallback: { en: 'Routed model unavailable; switched to a fallback model', zh: '分工模型不可用，已改用后备模型' },
@@ -176,7 +176,7 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   task_scope_extended: { en: 'Files added to the task allowed paths', zh: '已向任务白名单加入文件' },
   gate_timeout_extended: { en: 'Gate timeout extended', zh: '门禁超时已延长' },
   failure_auto_apply_skipped: { en: 'The suggested action was not applied automatically', zh: '建议的处置未自动执行' },
-  failure_retried: { en: 'Failed work retried', zh: '已重试失败的工作' },
+  failure_retried: { en: 'Failed work retried', zh: '已重试失败任务' },
   handoff_worktree_prepared: { en: 'Prepared takeover worktree for manual edits', zh: '已准备人工接手目录' },
   manual_handoff_returned: { en: 'Handed back with manual changes', zh: '已交还修改并继续' },
   node_model_updated: { en: 'Manually changed models for a task or milestone', zh: '已手动调整任务或里程碑的模型' },
@@ -283,7 +283,7 @@ function formatFailureEvent(kind: string, locale: Locale, payload: unknown): For
       const tasks = payloadList(data.task_ids);
       const model = formatProviderReferences(payloadText(data.retry_model));
       const head = model
-        ? (en ? `Failed work retried with ${model}` : `已改用 ${model} 重试失败的工作`)
+        ? (en ? `Failed work retried with ${model}` : `已改用 ${model} 重试失败任务`)
         : FALLBACK_SUMMARY_BY_KIND[kind][locale];
       const summary = tasks.length ? (en ? `${head} (${tasks.join(', ')})` : `${head}（${tasks.join('、')}）`) : head;
       return { summary: [summary, startedBy].join(' · ') };
@@ -402,7 +402,7 @@ function finalGateSummary(message: string, locale: Locale): string | null {
   if (noGate) {
     const [, count, devBranch, baseBranch] = noGate;
     return locale === 'en' ? message
-      : `全部 ${count} 个里程碑已通过 AI 审校并合入 '${devBranch}'。本次运行没有运行任何机械门禁。等待 L0 终审合入 '${baseBranch}'`;
+      : `全部 ${count} 个里程碑已通过 AI 审校并合入 '${devBranch}'（未执行机械门禁），等待 L0 终审合入 '${baseBranch}'`;
   }
   const passed = /^All\s+(\d+)\s+milestone\(s\)\s+passed mechanical gates and AI reviews and are merged into\s+'([^']+)'\.\s*Ready for L0 final gate review before merging to\s+'([^']+)'\.?$/i.exec(message);
   if (!passed) return null;

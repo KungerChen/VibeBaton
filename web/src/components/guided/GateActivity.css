@@ -75,3 +75,47 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.gate-activity__output:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.gate-activity__latest {
+  justify-self: start;
+  padding: 0.2rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  background: var(--secondary);
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.gate-activity__latest:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Inside BottomDock's master-detail pane, let the live gate output fill the available height. */
+.gate-activity__live[data-fill='true'] {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.gate-activity__live[data-fill='true'] > * {
+  flex: none;
+}
+
+.gate-activity__live[data-fill='true'] .gate-activity__output {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+
+.gate-activity__live[data-fill='true'] .gate-activity__latest {
+  align-self: flex-start;
+}

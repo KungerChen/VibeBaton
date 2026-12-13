@@ -87,7 +87,7 @@ describe('providerReadinessLabel', () => {
   test('tells HTTP providers to check the endpoint or set an API key', () => {
     expect(providerReadinessLabel(READINESS[3], 'en')).toBe('Check endpoint settings');
     expect(providerReadinessLabel(READINESS[4], 'en')).toBe('API key needed');
-    expect(providerReadinessLabel(READINESS[4], 'zh')).toBe('需要设置 API Key');
+    expect(providerReadinessLabel(READINESS[4], 'zh')).toBe('需要设置 API 密钥');
     expect(providerReadinessLabel(READINESS[3], 'zh')).toBe('检查端点配置');
     expect(providerReadinessLabel({
       provider_id: 'openai_http',
@@ -126,7 +126,7 @@ describe('OfflineGuide', () => {
     expect(intro).toBeLessThan(readiness);
     expect(readiness).toBeLessThan(settings);
     expect(settings).toBeLessThan(glossary);
-    expect(markup('zh')).toContain('助手现在无法回答。');
+    expect(markup('zh')).toContain('助手当前不可用。');
   });
 
   test('uses the Chinese labels, definitions, and settings entry', () => {
@@ -139,7 +139,7 @@ describe('OfflineGuide', () => {
     expect(html).toContain('需要登录');
     expect(html).toContain('未安装');
     expect(html).toContain('检查端点配置');
-    expect(html).toContain('需要设置 API Key');
+    expect(html).toContain('需要设置 API 密钥');
     expect(html).toContain('任务书');
     expect(html).not.toContain('<textarea');
   });

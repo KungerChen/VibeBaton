@@ -29,7 +29,7 @@ describe('liveEvents handoff i18n', () => {
     const en = formatLiveEventMessage('failure_retried', 'Retried', 'en', payload).summary;
     const zh = formatLiveEventMessage('failure_retried', 'Retried', 'zh', payload).summary;
     expect(en).toBe('Failed work retried with DSH:x · Started by you');
-    expect(zh).toBe('已改用 DSH:x 重试失败的工作 · 由你发起');
+    expect(zh).toBe('已改用 DSH:x 重试失败任务 · 由你发起');
     for (const summary of [en, zh]) expect(summary).not.toMatch(/opencode/i);
     expect(formatLiveEventMessage('failure_retried', 'Retried', 'en', { retry_model: 'dsh_opencode:x', task_ids: ['M1-T2'] }).summary)
       .toBe('Failed work retried with DSH:x (M1-T2) · Started by you');
@@ -41,7 +41,7 @@ describe('liveEvents handoff i18n', () => {
     expect(formatLiveEventMessage('failure_retried', 'Retried', 'en', { task_ids: ['M1-T2', 'M1-T3'] }))
       .toEqual({ summary: 'Failed work retried (M1-T2, M1-T3) · Started by you' });
     expect(formatLiveEventMessage('failure_retried', 'Retried', 'zh', { task_ids: ['M1-T2', 'M1-T3'] }))
-      .toEqual({ summary: '已重试失败的工作（M1-T2、M1-T3） · 由你发起' });
+      .toEqual({ summary: '已重试失败任务（M1-T2、M1-T3） · 由你发起' });
     expect(formatLiveEventMessage('failure_retried', 'Retried', 'en', { source: 'auto_apply' }))
       .toEqual({ summary: 'Failed work retried · Applied by the engine under the project setting' });
   });

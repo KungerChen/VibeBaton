@@ -67,8 +67,8 @@ const EMPTY = '\u2014';
 
 /** The memory injection limit range prompt, shown before an out-of-range value can save. */
 export const MEMORY_INJECT_ERRORS = {
-  en: 'Enter a whole number from 0 to 20000.',
-  zh: '请输入 0–20000 的整数',
+  en: ASSISTANT_STRINGS.en.settings.memoryInjectError,
+  zh: ASSISTANT_STRINGS.zh.settings.memoryInjectError,
 } as const;
 
 function fromConfig(config: AssistantConfig): Draft {
