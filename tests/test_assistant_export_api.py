@@ -246,6 +246,18 @@ class AssistantExportApiTests(unittest.TestCase):
         status, payload = self.export(expected_workspace={"path": str(self.repo), "generation": 2})
         self.assertEqual((status, payload.get("code")), (409, "WORKSPACE_CHANGED"))
 
+    def test_markdown_export_closes_unclosed_fences_per_entry(self) -> None:
+        self.store.add_item("Broken memory\n```python\nprint(1)")
+        self.store.append_records(SESSION_ID, [
+            LogRecord(id="d" * 32, at=STARTED_AT, role="assistant", text="Half code\n````ts\nconst x = 1;"),
+            LogRecord(id="e" * 32, at=ENDED_AT, role="user", text="Next message"),
+        ])
+        status, payload = self.export(format="markdown", redacted=False)
+        self.assertEqual(status, 200, payload)
+        md = str(payload["content"])
+        self.assertIn("print(1)\n```", md)
+        self.assertIn("const x = 1;\n````", md)
+
 
 if __name__ == "__main__":
     unittest.main()

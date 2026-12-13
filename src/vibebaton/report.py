@@ -1325,6 +1325,15 @@ def _escape_cell(value: str) -> str:
     return " ".join(str(value).splitlines()).replace("|", r"\|")
 
 
+def _inline_code_text(value: object) -> str:
+    """Sanitize text for list-item inline code without adding table-only pipe escapes."""
+    return " ".join(str(value).replace("`", "").splitlines())
+
+
+def _escape_bold_text(value: object) -> str:
+    return " ".join(str(value).splitlines()).replace("*", r"\*")
+
+
 def _format_cost_usd(value: float | None) -> str:
     return f"${value:.4f}" if value is not None else "—"
 
@@ -1456,7 +1465,7 @@ def _panel_section(events: list[dict[str, Any]], *, lang: str) -> list[str]:
                 f"{tokens} {token_suffix}{cost_separator}{cost}",
             ]
         )
-        master_spec_path = _escape_cell(str(synthesizer.get("master_spec_path") or "")) or "—"
+        master_spec_path = _inline_code_text(synthesizer.get("master_spec_path") or "") or "—"
         lines.append(f"- **{master_spec_label}**{separator}`{master_spec_path}`")
     return lines
 
@@ -1622,7 +1631,7 @@ def _build_en_report(
             task_col = f"{stage['passed_tasks']}/{stage['total_tasks']}" if stage["kind"] == "milestone" else "—"
             sum_col = f"{float(stage['task_sum_sec']):.1f}s" if stage["kind"] == "milestone" else "—"
             lines.append(
-                f"| `{stage['id']}` | {_escape_cell(stage['title'])} | `{stage['status']}` | "
+                f"| `{_escape_cell(stage['id'])}` | {_escape_cell(stage['title'])} | `{_escape_cell(stage['status'])}` | "
                 f"{task_col} | {float(stage['wall_sec']):.1f}s | {sum_col} |"
             )
 
@@ -1638,7 +1647,7 @@ def _build_en_report(
         )
         for model in telemetry["models"]:
             lines.append(
-                f"| `{model['role']}` | {model['display_provider']} | `{model['model']}` | "
+                f"| `{_escape_cell(model['role'])}` | {_escape_cell(model['display_provider'])} | `{_escape_cell(model['model'])}` | "
                 f"{model['calls']} | {float(model['duration_sec']):.1f}s | "
                 f"{float(model['avg_sec']):.1f}s | {float(model['share_pct']):.1f}% |"
             )
@@ -1655,7 +1664,7 @@ def _build_en_report(
 
     for t in tasks:
         lines.append(
-            f"| `{t['id']}` {_escape_cell(t['title'])} | {t['tier']} | `{t['current_role']}` | `{t['status']}` | "
+            f"| `{_escape_cell(t['id'])}` {_escape_cell(t['title'])} | {_escape_cell(t['tier'])} | `{_escape_cell(t['current_role'])}` | `{_escape_cell(t['status'])}` | "
             f"{t['self_heal_count']} | {t['review_reject_count']} | "
             f"{'Yes' if t['escalated'] else 'No'} | {float(t['duration_sec']):.1f}s |"
         )
@@ -1722,7 +1731,7 @@ def _build_zh_report(
             task_col = f"{stage['passed_tasks']}/{stage['total_tasks']}" if stage["kind"] == "milestone" else "—"
             sum_col = f"{float(stage['task_sum_sec']):.1f}s" if stage["kind"] == "milestone" else "—"
             lines.append(
-                f"| `{stage['id']}` | {title} | `{stage_status}` | "
+                f"| `{_escape_cell(stage['id'])}` | {title} | `{_escape_cell(stage_status)}` | "
                 f"{task_col} | {float(stage['wall_sec']):.1f}s | {sum_col} |"
             )
 
@@ -1740,7 +1749,7 @@ def _build_zh_report(
             role_label = _ROLE_ZH.get(str(model["role"]), str(model["role"]))
             provider_label = display_provider_name(str(model["provider"]), "zh")
             lines.append(
-                f"| {role_label} | {provider_label} | `{model['model']}` | "
+                f"| {_escape_cell(role_label)} | {_escape_cell(provider_label)} | `{_escape_cell(model['model'])}` | "
                 f"{model['calls']} | {float(model['duration_sec']):.1f}s | "
                 f"{float(model['avg_sec']):.1f}s | {float(model['share_pct']):.1f}% |"
             )
@@ -1760,7 +1769,7 @@ def _build_zh_report(
         role_label = _ROLE_ZH.get(str(t["current_role"]), str(t["current_role"]))
         t_status = _STATUS_ZH.get(str(t["status"]), str(t["status"]))
         lines.append(
-            f"| `{t['id']}` {_escape_cell(t['title'])} | {tier_label} | {role_label} | `{t_status}` | "
+            f"| `{_escape_cell(t['id'])}` {_escape_cell(t['title'])} | {_escape_cell(tier_label)} | {_escape_cell(role_label)} | `{_escape_cell(t_status)}` | "
             f"{t['self_heal_count']} | {t['review_reject_count']} | "
             f"{'是' if t['escalated'] else '否'} | {float(t['duration_sec']):.1f}s |"
         )
@@ -1837,11 +1846,11 @@ def _known_limitations_section(events: list[dict[str, Any]], *, lang: str = "en"
         for item in items if isinstance(items, list) else []:
             if not isinstance(item, dict) or not str(item.get("message") or "").strip():
                 continue
-            where = str(item.get("file") or "")
+            where = _inline_code_text(item.get("file") or "")
             if where and item.get("line") is not None:
                 where += f":{item['line']}"
             location = f" `{where}`" if where else ""
-            rows.append(f"- **{target}**{location} {' '.join(str(item['message']).split())}")
+            rows.append(f"- **{_escape_bold_text(target)}**{location} {' '.join(str(item['message']).split())}")
     if not rows:
         return []
     title = "## 已知限制（评审未阻断）" if normalize_report_lang(lang) == "zh" else "## Known limitations (not blocking)"

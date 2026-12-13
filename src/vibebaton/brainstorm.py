@@ -888,15 +888,40 @@ def _split_live_response(text: str, *, allow_custom_headings: bool = False) -> t
 def _extract_guide_block(text: str) -> tuple[str, str | None]:
     """Return ``(text without the guide block, guide block body or None)``."""
     lines = text.replace("\r\n", "\n").split("\n")
-    start = next((i for i, line in enumerate(lines) if _GUIDE_OPEN.match(line)), None)
+    start = None
+    opener = ""
+    active_fence: tuple[str, int] | None = None
+    for i, line in enumerate(lines):
+        if active_fence is not None:
+            match = _FENCE_LINE.match(line)
+            if (
+                match
+                and match.group(1)[0] == active_fence[0]
+                and len(match.group(1)) >= active_fence[1]
+                and not match.group(2).strip()
+            ):
+                active_fence = None
+            continue
+        guide_match = _GUIDE_OPEN.match(line)
+        if guide_match:
+            start = i
+            opener = guide_match.group(1)
+            break
+        fence_match = _FENCE_LINE.match(line)
+        if fence_match:
+            active_fence = (fence_match.group(1)[0], len(fence_match.group(1)))
+
     if start is None:
         return text, None
-    opener = _GUIDE_OPEN.match(lines[start]).group(1)
     for end in range(start + 1, len(lines)):
+        if _RFC_OPEN.match(lines[end]):
+            # Unclosed guide block before a top-level rfc block: strip only the broken guide prefix.
+            return "\n".join([*lines[:start], *lines[end:]]), None
         match = _FENCE_LINE.match(lines[end])
         if match and match.group(1)[0] == opener[0] and len(match.group(1)) >= len(opener) and not match.group(2).strip():
             return "\n".join([*lines[:start], *lines[end + 1:]]), "\n".join(lines[start + 1:end])
-    return "\n".join([*lines[:start], *lines[start + 1:]]), None  # unclosed: drop only the fence line
+    # Unclosed trailing guide block: discard to end-of-text so partial JSON never leaks into the reply.
+    return "\n".join(lines[:start]), None
 
 
 def _parse_guide(raw: str | None) -> BrainstormGuide | None:

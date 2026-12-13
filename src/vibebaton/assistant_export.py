@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, Literal
@@ -15,6 +16,27 @@ if TYPE_CHECKING:
 
 
 _Redactor = Callable[[str], str]
+_FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _close_unclosed_fences(text: str) -> str:
+    """Append a matching closing fence if an exported entry leaves a code fence open."""
+    active: tuple[str, int] | None = None
+    for line in text.replace("\r\n", "\n").split("\n"):
+        match = _FENCE_RE.match(line)
+        if not match:
+            continue
+        marker, rest = match.groups()
+        if active is None:
+            if marker[0] == "`" and "`" in rest:
+                continue
+            active = (marker[0], len(marker))
+        elif marker[0] == active[0] and len(marker) >= active[1] and not rest.strip():
+            active = None
+    if active is None:
+        return text
+    closing = active[0] * active[1]
+    return f"{text}\n{closing}" if text and not text.endswith("\n") else f"{text}{closing}"
 
 
 def _redactor(redacted: bool, context: _RedactionContext | None) -> _Redactor:
@@ -50,7 +72,7 @@ def _markdown_memories(items: Sequence[MemoryItem], sanitize: _Redactor) -> list
             lines.append("- Tags: " + ", ".join(sanitize(tag) for tag in item["tags"]))
         if item["source_session_id"]:
             lines.append(f"- Source session: {sanitize(item['source_session_id'])}")
-        lines.extend(("", sanitize(item["content"]), ""))
+        lines.extend(("", _close_unclosed_fences(sanitize(item["content"])), ""))
     return lines
 
 
@@ -75,7 +97,7 @@ def _markdown_sessions(
                 f"- Role: {sanitize(record['role'])}",
             ))
             if "text" in record:
-                lines.extend(("", sanitize(record["text"])))
+                lines.extend(("", _close_unclosed_fences(sanitize(record["text"]))))
             if "card" in record:
                 # Sanitize values before serializing so multi-line diff and stack rules can still match.
                 card = json.dumps(_sanitize_json(record["card"], sanitize), ensure_ascii=False, sort_keys=True)

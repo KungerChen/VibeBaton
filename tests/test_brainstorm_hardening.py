@@ -362,6 +362,32 @@ class BrainstormHardeningTests(unittest.TestCase):
         self.assertEqual(result["rfc_markdown"], custom_revised.rstrip() + "\n")
         self.assertEqual(result["blueprint"]["title"], "DeskPilot")
 
+    def test_unclosed_guide_before_or_after_rfc_does_not_swallow_rfc_or_leak_json(self) -> None:
+        from vibebaton.brainstorm import _extract_guide_block, _split_live_response
+
+        sample_rfc = (
+            "# Feature RFC\n\n## Goals\n\nShip feature.\n\n## Constraints\n\nNone.\n\n## Non-Goals\n\nNone.\n\n"
+            "## Architecture & Deliverables\n\nModule.\n\n## Verification & Acceptance Criteria\n\n"
+            "1. Pass.\n\n```bash\npytest\n```\n"
+        )
+        unclosed_before = f"Here is the draft.\n```guide\n{{\"question\": \"half\n````rfc\n{sample_rfc}````\n"
+        cleaned_before, guide_before = _extract_guide_block(unclosed_before)
+        self.assertIsNone(guide_before)
+        self.assertNotIn("```guide", cleaned_before)
+        reply_b, rfc_b = _split_live_response(cleaned_before)
+        self.assertEqual(reply_b, "Here is the draft.")
+        self.assertIn("## Goals", rfc_b)
+        self.assertIn("```bash", rfc_b)
+
+        unclosed_after = f"Draft ready.\n````rfc\n{sample_rfc}````\n```guide\n{{\"question\": \"truncated"
+        cleaned_after, guide_after = _extract_guide_block(unclosed_after)
+        self.assertIsNone(guide_after)
+        self.assertNotIn("truncated", cleaned_after)
+        reply_a, rfc_a = _split_live_response(cleaned_after)
+        self.assertEqual(reply_a, "Draft ready.")
+        self.assertIn("## Goals", rfc_a)
+        self.assertIn("```bash", rfc_a)
+
 
 if __name__ == "__main__":
     unittest.main()
