@@ -9,24 +9,28 @@
 </picture>
 
 **VibeBaton (`baton`) is a local orchestrator for multi-model AI coding workflows.**  
-Compile an RFC into a dependency graph (`PlanDAG`), isolate parallel coding tasks in Git worktrees, enforce path whitelists and deterministic test gates before AI review, and merge into `main` only after human sign-off.
+You write the spec (an RFC). VibeBaton compiles it into a dependency graph (`PlanDAG`), runs each task in its own Git worktree, enforces path whitelists and deterministic test gates before any AI review, and merges into `main` only after you sign off.
 
-[![Release](https://img.shields.io/github/v/release/KungerChen/VibeBaton?display_name=tag&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/releases)
+[![Version](https://img.shields.io/github/v/tag/KungerChen/VibeBaton?sort=semver&label=version&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/tags)
 [![Tests: 5,868 (2,792 UI + 3,076 Py)](https://img.shields.io/badge/tests-5%2C868%20%282%2C792%20UI%20%2B%203%2C076%20Py%29-0e7490?style=flat-square)](#release-history--development)
 [![License](https://img.shields.io/github/license/KungerChen/VibeBaton?style=flat-square&color=6d28d9)](LICENSE)
 [![Python 3.11+ stdlib core](https://img.shields.io/badge/Python%203.11%2B-stdlib%20core-1d4ed8?style=flat-square)](pyproject.toml)
 [![Windows · Linux · macOS · Docker](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20Docker-475569?style=flat-square)](#quickstart)
 
-[Quickstart](#quickstart) · [Architecture](#architecture) · [Studio Workbench](#studio-workbench) · [Configuration](#configuration--cli-reference) · [Security](#security--operational-scope)
+[Quickstart](#quickstart) · [How It Works](#how-it-works) · [Studio Workbench](#studio-workbench) · [Configuration](#configuration--cli-reference) · [Security](#security--operational-scope) · [Releases](#release-history--development)
 
 </div>
 
 ## Quickstart
 
-Requires **Python 3.11+** (zero runtime package dependencies: `dependencies = []`), **Git**, and **Node.js 20+** when building the Studio frontend from source.
+Requires **Python 3.11+** (zero runtime package dependencies: `dependencies = []`), **Git**, and **Node.js 20+** to build the Studio frontend from source.
 
 1. **Install `baton` and build the Studio UI**
-   - **Windows** ([`scripts/install.ps1`](scripts/install.ps1)):
+   ```sh
+   git clone https://github.com/KungerChen/VibeBaton.git
+   cd VibeBaton
+   ```
+   - **Windows** ([`scripts/install.ps1`](scripts/install.ps1) creates `.venv` and installs into it):
      ```powershell
      .\scripts\install.ps1
      .\.venv\Scripts\Activate.ps1
@@ -35,53 +39,67 @@ Requires **Python 3.11+** (zero runtime package dependencies: `dependencies = []
      ```sh
      python -m pip install -e .
      ```
-   - **Frontend bundle** (`web/dist`):
+   - **Frontend bundle** (`web/dist`, all platforms):
      ```sh
      npm --prefix web ci && npm --prefix web run build
      ```
 
-2. **Initialize workspace and launch Studio (`127.0.0.1`)**
+2. **Launch Studio** (serves on `127.0.0.1` only)
    ```sh
-   baton init --repo . && baton doctor --repo .
    baton ui --app
    ```
-   On Windows you can also double-click [`VibeBaton-Studio.bat`](VibeBaton-Studio.bat), or create a Desktop shortcut once with `.\scripts\launch-studio.ps1 -CreateShortcut`. For a key-free preview, open **Workflow Lab** (`#/lab`) in the top bar to simulate `happy_path`, `gate_retry`, and `escalate` offline or replay bundled run cases.
+   The readiness capsule at the top lets you pick your project folder, turn on Git if needed, and scan, install, or sign in to the coding CLIs on this machine. On Windows you can also double-click [`VibeBaton-Studio.bat`](VibeBaton-Studio.bat), or create a Desktop shortcut once with `.\scripts\launch-studio.ps1 -CreateShortcut`.
 
-3. **Launch unattended CLI execution** (in a committed Git repo with configured providers)
+   No API keys yet? Open **Workflow Lab** (`#/lab`) in the top bar to simulate `happy_path`, `gate_retry`, and `escalate` offline, or replay bundled run cases.
+
+3. **Or run unattended from the CLI** (in your project: a Git repo with at least one commit)
    ```sh
+   baton init --repo .      # writes .baton/ config and a starter RFC
+   baton doctor --repo .    # checks Git, Python, and local coding CLIs
    baton run --repo . --rfc .baton/00_RFC.md --mode overnight --detach
-   baton status && baton report --repo . --run-id <id>
+   baton status --repo .
+   baton report --repo . --run-id <id>
    ```
+   Edit `.baton/00_RFC.md` and the providers in `.baton/baton.toml` (see [baton.example.toml](baton.example.toml)) before `baton run`.
 
 > [!NOTE]
 > When orchestrating an untrusted repository, generate isolated container configuration first with `baton sandbox init --repo .` — see [docs/SECURITY.md](docs/SECURITY.md).
 
-## Architecture
+## How It Works
 
-Each run compiles `.baton/00_RFC.md` into a milestone and task DAG, executes tasks concurrently in per-task Git worktrees under strict path guards, runs deterministic build/lint/test commands prior to AI review, and parks completed work on `baton/runs/<id>` until explicit approval merges it into `main`.
+Each run compiles `.baton/00_RFC.md` into a DAG of milestones and tasks. Tasks run concurrently, each in its own Git worktree under a path guard. Deterministic build, lint, and test commands run before any AI reviewer is called. Finished work waits on `baton/runs/<id>` until you approve the merge into `main`.
 
 ```mermaid
-flowchart LR
-    L0["L0 Human · RFC"] --> P{"Optional 00_PANEL<br/>(3 Specialists + Synthesizer)"}
-    P --> L1["L1 Planner · PlanDAG"]
-    L1 --> WT["Isolated Task Worktrees<br/>(allowed_paths Guard)"]
-    WT --> Gate["Mechanical Gates<br/>(verify_cmd & gate_commands)"]
-    Gate -->|Fail| Repair["Self-Heal / Step-Up / Retry"]
-    Repair -.-> WT
-    Gate -->|Pass| Rev["Task & Milestone Review<br/>(Blocking-Only Rework)"]
-    Rev -->|Approved| Merge["Squash to baton/runs/id<br/>(Auto-Conflict-Resolver)"]
-    Merge --> SignOff["READY_FOR_FINAL_GATE<br/>Human Sign-Off -> main"]
+flowchart TB
+    RFC["RFC<br/>L0 · you"] --> Plan["PlanDAG<br/>L1 planner"]
+    RFC -.-> Panel["00_PANEL · optional<br/>3 specialists + synthesizer"] -.-> Plan
+    Plan --> WT["One Git worktree per task<br/>L2 / L3 workers · allowed_paths guard"]
+    WT --> Gate{{"Mechanical gates<br/>verify_cmd · gate_commands"}}
+    Gate -- "fail: self-heal, step-up, retry" --> WT
+    Gate -- pass --> Rev{{"AI review<br/>task · milestone"}}
+    Rev -- "blocking issue: rework" --> WT
+    Rev -- approved --> Run["Squash-merge into baton/runs/id<br/>Auto-Conflict-Resolver on conflict"]
+    Run --> Sign{{"READY_FOR_FINAL_GATE<br/>human sign-off"}}
+    Sign -- approve --> Main["main"]
+    Sign -. "request changes: revision run" .-> RFC
 ```
 
-- **Role tiers**: `L0` (human operator + host architect) owns the RFC and final merge sign-off; `L1` plans the `PlanDAG` and audits milestone outcomes; `L2` handles complex modules and task micro-review; `L3` runs parallel routine implementation and test tasks.
+| Tier | Role | Responsibility |
+| :--- | :--- | :--- |
+| `L0` | Human operator + host architect | Owns the RFC and the final merge sign-off. |
+| `L1` | Planner and milestone reviewer | Compiles the `PlanDAG` and audits each milestone's outcome. |
+| `L2` | Senior implementer and task reviewer | Builds complex modules and micro-reviews individual tasks. |
+| `L3` | Parallel workers | Implement routine modules and tests concurrently. |
+
+What goes wrong when several agents share one repository, and what VibeBaton does about it:
 
 | Multi-Agent Risk | VibeBaton Mechanism |
 | :--- | :--- |
-| **Concurrent file clobbering** | Per-task `.baton/worktrees/task-*` checkouts with post-turn `allowed_paths` audit and automatic revert of out-of-scope edits. |
-| **AI review on uncompilable code** | `machine_gate_before_ai_review` executes deterministic test and lint commands before dispatching AI reviewers; exit `!= 0` keeps review out of the loop. |
-| **Rate-limit stalls (`429`) & spend drift** | Separates recoverable `window_cooldown` (parsing `reset_at` to sleep up to `policies.max_quota_sleep_sec` when no fallback is ready) from `billing_exhausted`, alongside optional hard limits on calls, minutes, and reported USD cost. |
-| **Parallel branch merge conflicts** | Isolates squash merges inside `_merge_*` worktrees; on conflict, invokes Auto-Conflict-Resolver and re-verifies mechanical gates before committing. |
-| **Opaque execution state** | Streams readable CLI call logs (`live-output`), emits structured SSE telemetry, exports sanitized `.baton-case.json` archives, and tracks per-provider CLI JSON/JSONL and 3-tier HTTP USD billing. |
+| **Agents overwrite each other's files** | Every task gets its own `.baton/worktrees/task-*` checkout. After each turn, edits outside `allowed_paths` are detected and reverted automatically. |
+| **AI review spent on code that does not build** | With `machine_gate_before_ai_review`, deterministic test and lint commands run first; a non-zero exit sends the task back for repair and no AI reviewer is called. |
+| **Rate limits (`429`) stall the run, or spend drifts** | A recoverable `window_cooldown` is told apart from `billing_exhausted`. With no fallback ready, the run sleeps until the parsed `reset_at` (capped by `policies.max_quota_sleep_sec`). Optional hard limits cap calls, minutes, and reported USD cost. |
+| **Parallel branches conflict on merge** | Squash merges happen in isolated `_merge_*` worktrees. On conflict, the Auto-Conflict-Resolver runs and the mechanical gates are re-verified before the commit. |
+| **Nobody can tell what the run is doing or costing** | Readable CLI call logs stream live (`live-output`), structured telemetry arrives over SSE, runs export as sanitized `.baton-case.json` archives, and cost is tracked from per-provider CLI JSON/JSONL usage and 3-tier HTTP USD pricing. |
 
 ## Studio Workbench
 
@@ -91,9 +109,28 @@ flowchart LR
 
 ### Guided Mode (`1 Blueprint` · `2 Build` · `3 Sign-Off`)
 
-- **Blueprint (`#/blueprint`)**: Draft requirements interactively or paste an existing RFC, verify repository readiness and credentials via the **Universal CLI Registry** (**9 coding-CLI drivers**: `claude`, `codex`, `dsh`, `gemini`, `opencode`, `aider`, `qwen`, `copilot`, `agy`), optionally enable a 3-perspective read-only `00_PANEL` consultation (`baton run --mode panel`, producing `master_spec.md` and `trace.json`), assign the 6-cell domain × tier **Task Routing** table (`GET/PUT /api/scene-mode`), bind RFC acceptance criteria to verification commands, and optionally pause right after planning (`pause_after_plan`) to inspect or override per-node models before execution starts.
-- **Build (`#/run/<id>/build`)**: Inspect task/milestone drawers and handoff edges, stream sanitized CLI logs (`GET /api/runs/{id}/live-output`) in drawers and the **Terminal** dock, override pending or cooling-down task/milestone models (`GET/PUT /api/runs/{id}/node-models`), monitor hard run limits, triage blocked downstream tasks in the **Decision Inbox** (`decision_blocking`), and review deterministic **Since you left** briefings (`GET /api/briefing`) computed from events after your last session cursor.
-- **Sign-Off (`#/run/<id>/signoff`)**: Inspect the 5-tier risk-sorted **Code changes (Diff)** viewer (`GET /api/runs/{id}/diff`) with inline multi-line review annotations passed verbatim into revision runs, verify the **Evidence Matrix**, approve merges asynchronously with live gate progress (`background: true`, `202` + `GET /api/runs/{id}/approval`), or use the **Lineage Time Machine** (`revert_revision`, `abandon_all`, and post-merge `undo` which restores the base commit recorded at approval while that merge remains at the branch head, alongside the `baton-backup/<run_id>` manual anchor).
+**1 · Blueprint** (`#/blueprint`) — turn an idea into a launch-ready spec.
+
+- Draft requirements in a chat, or paste an existing RFC.
+- Verify repository readiness and credentials through the **Universal CLI Registry** (**9 coding-CLI drivers**: `claude`, `codex`, `dsh`, `gemini`, `opencode`, `aider`, `qwen`, `copilot`, `agy`).
+- Optionally run a read-only, 3-perspective `00_PANEL` consultation first (`baton run --mode panel`, producing `master_spec.md` and `trace.json`).
+- Assign models in the 6-cell domain × tier **Task Routing** table, and bind RFC acceptance criteria to verification commands.
+- Optionally pause right after planning (`pause_after_plan`) to inspect or override per-node models before execution starts.
+
+**2 · Build** (`#/run/<id>/build`) — watch the run and steer it.
+
+- Open task and milestone drawers and handoff edges to see prompts, changed files, and receipts.
+- Follow sanitized CLI output live, in the drawers and in the **Terminal** dock.
+- Override the model of any pending or cooling-down task or milestone, and monitor hard run limits.
+- Triage the **Decision Inbox**, which shows how many downstream tasks each decision blocks (`decision_blocking`).
+- Read the deterministic **Since you left** briefing, computed from events after your last session cursor.
+
+**3 · Sign-Off** (`#/run/<id>/signoff`) — review the result and decide whether it lands.
+
+- Read the **Code changes (Diff)** viewer, sorted by 5 risk tiers; inline multi-line annotations are passed verbatim into revision runs.
+- Check the **Evidence Matrix** against the RFC acceptance criteria and gate receipts.
+- Approve the merge in the background and watch live gate progress.
+- Use the **Lineage Time Machine**: `revert_revision`, `abandon_all`, and a post-merge `undo` that restores the base commit recorded at approval while that merge is still at the branch head. A `baton-backup/<run_id>` tag stays as a manual anchor.
 
 <table><tr>
   <td width="72%" valign="top"><img src="docs/assets/studio-signoff.png" alt="VibeBaton v1.3.0 desktop Sign-Off view showing risk-sorted unified diff, task attribution badge, and Finalize controls." width="100%" /><br /><sub><strong>Desktop Sign-Off:</strong> Risk-sorted diff viewer, task attribution badge, mechanical gate summary, and merge approval.</sub></td>
@@ -102,26 +139,39 @@ flowchart LR
 
 ### Failure Recovery & Quota Scheduling
 
-- **Read-only Failure Diagnosis**: On failure, runs an isolated diagnosis (preferring a different ready model), opens a wide read-only follow-up Q&A dialog, and highlights one concrete next step — plain retry, note-guided retry, `allowed_paths` expansion, or gate timeout extension (`POST /api/runs/{id}/retry` also supports one-shot `retry_model`).
-- **Takeover Worktree (`takeover-<milestone>`)**: When a run stops after planning, checks out the failing milestone branch so you can fix and `git commit` locally, then **Hand back & continue** (`GET/POST /api/runs/{id}/handoff`, guarding dirty edits with `409 WORKTREE_DIRTY`).
-- **Quota & Environment Handling**: Pre-launch and mid-run auth checks fall back across configured providers or park in `WAITING_HUMAN` without consuming task attempts. Rate-limit `window_cooldown` waits sleep until `reset_at` (up to `policies.max_quota_sleep_sec`, waking immediately if you switch node models); `billing_exhausted` escalates straight to human action; gate startup failures record `environment_error` cleanly in the Evidence Matrix.
+- **Read-only failure diagnosis**: When a run fails, an isolated diagnosis runs (preferring a ready model other than the one that just failed), a wide read-only dialog takes follow-up questions, and one concrete next step is highlighted: plain retry, note-guided retry, `allowed_paths` expansion, or a longer gate timeout. A retry can also use a different model once (`retry_model`).
+- **Takeover worktree (`takeover-<milestone>`)**: When a run fails after planning, VibeBaton checks out the failing milestone branch so you can fix it and `git commit` locally, then click **Hand back & continue**. Uncommitted edits are protected with `409 WORKTREE_DIRTY`.
+- **Quota and environment handling**:
+  - Auth checks before launch and mid-run fall back across configured providers, or park the run in `WAITING_HUMAN` without consuming task attempts.
+  - On a rate limit (`window_cooldown`) with no fallback ready, the run sleeps until `reset_at` (up to `policies.max_quota_sleep_sec`) and wakes immediately if you switch the node's model.
+  - `billing_exhausted` escalates straight to you.
+  - A gate command that cannot start is recorded as `environment_error` in the Evidence Matrix, not as a test failure.
 
 ### Approval Policy
 
-Configure project defaults (`step_by_step`, `smart_guard`, `final_gate_only`, or custom gates) in **Settings → Project** (`#/settings/project`), override per launch in **Blueprint**, or switch policies mid-run in **Build**. Eligible decisions support in-run authorization for the same kind, while merges into `main` remain explicitly human-approved and milestone scope deferrals link back to their closing milestone gate receipts.
+Choose how often a run stops to ask you: `step_by_step`, `smart_guard`, `final_gate_only`, or custom gates. Set the project default in **Settings → Project** (`#/settings/project`), override it per launch in **Blueprint**, or switch mid-run in **Build**. An eligible decision can be authorized once for the rest of the run, covering later decisions of the same kind. Merges into `main` always require explicit human approval, and a milestone's deferred scope items link back to the gate receipts of the milestone that closes them.
 
 ### Remote Pairing & Mobile Workbench
 
-Enable **Settings → This device → Remote & Mobile Access** and start Studio on non-loopback interfaces with `baton ui --host 0.0.0.0` (or reverse-proxy HTTPS / Tailscale to `127.0.0.1`). Local loopback keeps zero-auth access; remote clients authenticate via a pure-stdlib inline QR SVG + 12-character one-time code exchanging an `HttpOnly; SameSite=Strict` cookie (SHA-256 stored, IP rate-limited). HTTPS tunnels and Tailscale (`100.64.0.0/10`, `.ts.net`) are allowed by default while plaintext LAN HTTP requires explicit opt-in; credentials, CLI installation/login, and workspace switching remain `LOCAL_DESKTOP_ONLY`, and remote merge approval/rollback stay guarded (`REMOTE_FINALIZE_DISABLED`) unless enabled on Desktop. Narrow viewports (`< 640px`) render a single-column 4-card mobile view.
+1. Enable **Settings → This device → Remote & Mobile Access**.
+2. Start Studio on a non-loopback interface with `baton ui --host 0.0.0.0`, or reverse-proxy HTTPS / Tailscale to `127.0.0.1`.
+3. On the phone, scan the QR code (an inline SVG generated with the standard library only) and enter the 12-character one-time code.
+
+- **Authentication**: Loopback access stays login-free. Remote clients exchange the one-time code for an `HttpOnly; SameSite=Strict` cookie; the server stores only its SHA-256 hash and rate-limits attempts per IP.
+- **Transport**: HTTPS tunnels and Tailscale (`100.64.0.0/10`, `.ts.net`) are allowed by default. Plaintext LAN HTTP requires an explicit opt-in on the desktop.
+- **Permissions**: Credentials, CLI installation and login, and workspace switching are `LOCAL_DESKTOP_ONLY`. Remote merge approval and rollback stay off (`REMOTE_FINALIZE_DISABLED`) unless enabled on the desktop.
+- **Layout**: Viewports narrower than `640px` get a single-column, 4-card mobile view.
 
 ### Studio Assistant, Glossary & Workflow Lab
 
-- **Studio Assistant (`Ctrl+/`)**: Answers project/run questions via verified HTTP or read-only CLI channels using workspace records; proposes 13 allowlisted operations via server-generated confirmation cards enforced with workspace and engine-state boundaries; stores project memory and redacted chat exports under `<repo>/.baton/assistant/` (`memory.json`, `logs/*.jsonl`, gitignored) and device persona locally.
-- **Tech Glossary, Term Lens & Command Palette**: Includes 220+ bilingual `EN | 中文` engineering/VibeBaton terms searchable from the Glossary drawer or **Ctrl+K** navigation palette, optional **Term Lens** (`Alt+T`) inline highlights, and typed route definitions (`src/vibebaton/studio_locations.py`).
-- **Workflow Lab (`#/lab`)**: Previews 8 built-in presets, validates custom node topologies offline, exports/imports `#recipe=` links, and runs the **Case Replay Player** over sanitized `.baton-case.json` archives (`baton export-case`).
+- **Studio Assistant (`Ctrl+/`)**: Answers questions about the project and its runs from workspace records, over a verified HTTP endpoint or a read-only CLI. It can propose 13 allowlisted operations; each needs a server-generated confirmation card and is checked against workspace and engine-state boundaries. Project memory and redacted chat exports live under `<repo>/.baton/assistant/` (`memory.json`, `logs/*.jsonl`, gitignored); the assistant persona is stored per device.
+- **Tech Glossary, Term Lens & Command Palette**: 220+ bilingual `EN | 中文` engineering and VibeBaton terms, searchable from the Glossary drawer or the **Ctrl+K** palette, with optional inline **Term Lens** highlights (`Alt+T`). Studio routes are declared once in `src/vibebaton/studio_locations.py`.
+- **Workflow Lab (`#/lab`)**: Previews 8 built-in presets, validates custom node topologies offline, exports and imports `#recipe=` links, and runs the **Case Replay Player** over sanitized `.baton-case.json` archives (`baton export-case`).
 
 <details>
-<summary>Stage 1–4.8 Case Replay, Liquid Theme Reveal &amp; 4-Layer Redaction GIFs</summary>
+<summary>Earlier recordings (<code>v1.0.4</code> interface): Case Replay, Liquid Theme Reveal &amp; 4-Layer Redaction</summary>
+
+These GIFs were recorded on the `v1.0.4` Workflow Lab shell; the features remain, the surrounding layout has changed since.
 
 <table><tr>
   <td width="33%"><img src="docs/assets/studio-replay-demo.gif" alt="16 FPS Case Replay showing Stage 1 tutorial baton particles, gate retries, and synchronized trace." width="100%" /><br /><sub><strong>Case Replay (16 FPS):</strong> <code>.baton-case.json</code> replay with gate retries.</sub></td>
@@ -136,19 +186,19 @@ Enable **Settings → This device → Remote & Mobile Access** and start Studio 
 <details>
 <summary>Worktree Presets (<code>[worktree]</code>)</summary>
 
-Share large dependency directories (for example `web/node_modules`) via NTFS junctions/symlinks and copy untracked config templates (for example `.env`) cleanly into isolated task worktrees — editable in `.baton/baton.toml` or **Settings → Project** (`GET/PUT /api/workspace/worktree-presets`):
+Share large dependency directories (for example `web/node_modules`) with every task worktree through NTFS junctions or symlinks, and copy untracked config templates (for example `.env`) into them. Edit in `.baton/baton.toml` or **Settings → Project**:
 ```toml
 [worktree]
 shared_dirs = ["web/node_modules"]
 copy_files = [".env"]
 ```
-Unmodified copied files tracked by metadata are automatically removed prior to task commits, and task runs prepend the worktree `src/` path to `PYTHONPATH` ahead of editable host `.venv` installs.
+Copied files that the task left unmodified are removed automatically before the task commits. Task runs put the worktree's `src/` first on `PYTHONPATH`, ahead of an editable install in the host `.venv`.
 
 </details>
 <details>
 <summary>HTTP &amp; CLI Providers (OpenAI-Compatible, Native Anthropic &amp; Fast Speed Tier)</summary>
 
-Configure OpenAI-compatible `/v1/chat/completions` endpoints or native Anthropic `api.anthropic.com` `/v1/messages` (supporting `output_config.effort`, `x-api-key`, OAuth `Bearer`, and streaming SSE) in `.baton/baton.toml`:
+Configure OpenAI-compatible `/v1/chat/completions` endpoints, or the native Anthropic `api.anthropic.com` `/v1/messages` API (supporting `output_config.effort`, `x-api-key`, OAuth `Bearer`, and streaming SSE), in `.baton/baton.toml`:
 ```toml
 [providers.deepseek_http]
 type = "http"
@@ -163,21 +213,37 @@ CLI tools whose command template includes `{speed}` (configured in [baton.exampl
 
 - **API Pricing**: Resolves rates in `custom > official_cache > builtin` order (`baton pricing sync --repo .`, `baton pricing show --repo .`) and aggregates CLI JSON/JSONL + HTTP telemetry.
 - **Notifications**: Configure `[notifications]` in `.baton/baton.toml` for Feishu, WeCom, DingTalk, Slack, Discord, generic webhooks, Windows Toast, and terminal bell (`baton notify-test --repo .`).
-- **Container Sandbox**: `baton sandbox init --repo .` generates Compose and DevContainer setups mounting `/workspace` only, dropping Linux capabilities, enforcing `no-new-privileges`, and running non-root (`sandbox/docker-compose.yml`).
-- **MCP Server**: `baton mcp --repo <path>` exposes 9 tools (`baton_health`, `baton_start`, `baton_status`, `baton_logs`, `baton_resolve`, `baton_control`, `baton_final_package`, `baton_list_presets`, `baton_validate_graph`) configured in [agy_integration/mcp_config.snippet.json](agy_integration/mcp_config.snippet.json).
+- **Container Sandbox**: `baton sandbox init --repo .` generates Compose and DevContainer setups that mount `/workspace` only, drop Linux capabilities, enforce `no-new-privileges`, and run non-root (`sandbox/docker-compose.yml`).
+- **MCP Server**: `baton mcp --repo <path>` exposes 9 tools (`baton_health`, `baton_start`, `baton_status`, `baton_logs`, `baton_resolve`, `baton_control`, `baton_final_package`, `baton_list_presets`, `baton_validate_graph`); a config template is in [agy_integration/mcp_config.snippet.json](agy_integration/mcp_config.snippet.json).
+
+</details>
+<details>
+<summary>Studio HTTP API Used by the Features Above</summary>
+
+| Endpoint | Purpose |
+| :--- | :--- |
+| `GET/PUT /api/scene-mode` | Read or save the 6-cell domain × tier Task Routing table. |
+| `GET /api/runs/{id}/live-output` | Stream sanitized CLI output for a running task or milestone. |
+| `GET/PUT /api/runs/{id}/node-models` | Read or override per-node models (pending or cooling-down nodes). |
+| `GET /api/briefing` | The **Since you left** briefing, computed from events after the session cursor. |
+| `GET /api/runs/{id}/diff` | The risk-sorted Sign-Off diff. |
+| `GET /api/runs/{id}/approval` | Progress of a background merge approval (started with `background: true`, answered with `202`). |
+| `POST /api/runs/{id}/retry` | Retry a failed run, optionally with a one-shot `retry_model`. |
+| `GET/POST /api/runs/{id}/handoff` | Inspect a takeover worktree and hand it back (`409 WORKTREE_DIRTY` on uncommitted edits). |
+| `GET/PUT /api/workspace/worktree-presets` | Read or save the `[worktree]` presets. |
 
 </details>
 
 ## Security & Operational Scope
 
-- **Direct local billing & credentials**: CLI tools and HTTP endpoints authenticate with your local accounts and API keys without third-party proxy fees; Studio masks credential values across snapshots and responses.
-- **Worktree path guard vs container isolation**: Post-turn Git worktree path enforcement catches out-of-scope edits rather than sandboxing host processes at the kernel level; run host-mode workflows on trusted repositories and use `baton sandbox init` for untrusted code.
-- **Best fit**: Designed for multi-file feature implementation, refactoring, and test expansion with explicit build, lint, or test commands.
-- **Explicit main-branch boundary**: Runs isolate milestone merges on `baton/runs/<id>` (`READY_FOR_FINAL_GATE`) and modify `main` only upon explicit sign-off. Legacy runs without a recorded `start_sha` continue using `[daemon] dev_branch`.
+- **Direct local billing & credentials**: CLI tools and HTTP endpoints authenticate with your own local accounts and API keys, with no third-party proxy in between. Studio masks credential values in snapshots and responses.
+- **Path guard is not a sandbox**: The worktree path guard audits edits after each turn and reverts out-of-scope ones; it does not confine host processes at the kernel level. Run host-mode workflows on trusted repositories, and use `baton sandbox init` for untrusted code.
+- **Best fit**: Multi-file feature implementation, refactoring, and test expansion in projects that have explicit build, lint, or test commands.
+- **Explicit main-branch boundary**: A run merges its milestones into `baton/runs/<id>` (`READY_FOR_FINAL_GATE`) and modifies `main` only upon explicit sign-off. Legacy runs without a recorded `start_sha` continue using `[daemon] dev_branch`.
 
 ## Release History & Development
 
-Releases **`v0.2.0` through `v1.2.0`** (Phases 1–23) were built by self-hosting on VibeBaton's own repository; from **`v1.3.0`** (Phases 24–29) onward, repository development runs via the host-architect workflow while preserving `baton promote-seed --dest <dir>` as a product capability.
+Releases **`v0.2.0` through `v1.2.0`** and Studio Workbench Phases 1–23 were built by self-hosting: VibeBaton ran on its own repository. Phases 24–29 were built with a host-architect workflow instead, and **`v1.3.0`** ships Phases 1–29 together. Self-hosting remains a product capability (`baton promote-seed --dest <dir>`).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/timeline-dark.svg" />
@@ -198,18 +264,20 @@ Releases **`v0.2.0` through `v1.2.0`** (Phases 1–23) were built by self-hostin
 | [`v1.0.1`](https://github.com/KungerChen/VibeBaton/tree/v1.0.1) | 2026-11-22 | Resizable split panes, 1s live clocks, 7-step Spotlight Tour, and Mermaid/SVG architecture guides. |
 | [`v1.0.2`](https://github.com/KungerChen/VibeBaton/tree/v1.0.2) | 2026-11-22 | Overnight webhook/Toast alerts and 6-state Studio `AttentionBanner`. |
 | [`v1.0.3`](https://github.com/KungerChen/VibeBaton/tree/v1.0.3) | 2026-11-22 | 3-tier API pricing (`custom > official_cache > builtin`), CLI JSON/JSONL usage billing, and unified DSH branding. |
-| [`v1.0.4`](https://github.com/KungerChen/VibeBaton/tree/v1.0.4) | 2026-11-22 | `baton export-case`, 4-layer redaction `.baton-case.json` bundles, and Universal Case Replay Player. |
-| [`v1.1.0`](https://github.com/KungerChen/VibeBaton/tree/v1.1.0) | 2026-11-23 | Multi-Specialist `00_PANEL` consultation mode, `trace.json`, and `specialist_panel` preset. |
+| [`v1.0.4`](https://github.com/KungerChen/VibeBaton/tree/v1.0.4) | 2026-11-23 | `baton export-case`, 4-layer redaction `.baton-case.json` bundles, and Universal Case Replay Player. |
+| [`v1.1.0`](https://github.com/KungerChen/VibeBaton/tree/v1.1.0) | 2026-11-24 | Multi-Specialist `00_PANEL` consultation mode, `trace.json`, and `specialist_panel` preset. |
 | [`v1.2.0`](https://github.com/KungerChen/VibeBaton/tree/v1.2.0) | 2026-11-24 | Guided Mode workbench loop, Universal CLI Registry, and 220+ term bilingual Glossary. |
 | [`v1.3.0`](https://github.com/KungerChen/VibeBaton/tree/v1.3.0) | 2026-12-12 | Studio Workbench Phases 1–29: Studio Assistant, risk-sorted Diff & annotations, node overrides, live output & blocking counts, `[worktree]` presets, quota sleep-until-reset, and QR mobile sign-off. |
 
 </details>
+
+### Running the Tests
 
 ```sh
 python scripts/run_tests_parallel.py
 npm --prefix web ci && npm --prefix web test
 ```
 
-`scripts/run_tests_parallel.py` executes each `tests/test_*.py` module in an isolated worker process (14 parallel workers by default; ~4 min on Linux or ~9 min on Windows with `git.exe` excluded from Defender vs ~28 min serially) and isolates flaky concurrent runs via automatic single-process recheck.
+`scripts/run_tests_parallel.py` runs each `tests/test_*.py` module in its own worker process (14 in parallel by default). The suite takes about 4 minutes on Linux and about 9 minutes on Windows with `git.exe` excluded from Defender, against about 28 minutes serially. A module that fails under parallel load is rechecked on its own automatically and reported as flaky if it then passes.
 
-[GitHub Releases](https://github.com/KungerChen/VibeBaton/releases) · [CHANGELOG](CHANGELOG.md) · [v1.0 Launch Notes](docs/RELEASE_NOTES_v1.0.md) · [Tutorial](docs/TUTORIAL.md) · [Roadmap](docs/ROADMAP.md) · [Security](docs/SECURITY.md) · [MIT License](LICENSE)
+[Tags](https://github.com/KungerChen/VibeBaton/tags) · [GitHub Releases](https://github.com/KungerChen/VibeBaton/releases) · [CHANGELOG](CHANGELOG.md) · [v1.0 Launch Notes](docs/RELEASE_NOTES_v1.0.md) · [Tutorial](docs/TUTORIAL.md) · [Roadmap](docs/ROADMAP.md) · [Security](docs/SECURITY.md) · [MIT License](LICENSE)

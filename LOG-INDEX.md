@@ -396,3 +396,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261212-214420-assistant-council | 2026-12-12 | 助手借鉴 Claude Duet 的 20 项候选：双模型只读会审与最终方案；记下 Phase 29 合入后仍在的助手接口缺口 | [LOG.md:5601](LOG.md#20261212-214420-assistant-council) | 本条提交，只改文档
 20261212-v130-release-and-cleanup | 2026-12-12 | `v1.3.0` 发布文档收口（README/CHANGELOG/ROADMAP/版本号）、刷新 `.bootstrap-runner` 与清理已合入工作树/分支 | [LOG.md:5620](LOG.md#20261212-v130-release-and-cleanup) | 本条提交（已合入 `main` 并打标签 `v1.3.0`）
 20261212-readme-homepage-overhaul | 2026-12-12 | GitHub 主页完全重构与图示事实校验：重写中英文 README、重绘 hero/timeline 矢量图并替换 `v1.3.0` 三端实机截图 | [LOG.md:5632](LOG.md#20261212-readme-homepage-overhaul) | 本条提交（已合入 `main` 并推送）
+20261212-readme-homepage-review | 2026-12-12 | GitHub 主页复审：修正版本徽章、两处发布日期与自举期数口径，重排快速开始，重画流程图，接口清单收进折叠表 | [LOG.md:5645](LOG.md#20261212-readme-homepage-review) | 本条提交

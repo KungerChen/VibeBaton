@@ -85,7 +85,7 @@
 
 ---
 
-## ✅ Stage 4.8 · v1.0.4 — Intuitive Recipe Backup/Share, Sanitized Case Export & Universal Case Replay（已正式发布：2026-11-22）
+## ✅ Stage 4.8 · v1.0.4 — Intuitive Recipe Backup/Share, Sanitized Case Export & Universal Case Replay（已正式发布：2026-11-23）
 
 1. **左侧「配方与案例分享（Save, Import & Share）」专区**：用一句话区分配方（`.baton.json`，保存工作流图与模型路由，不含运行记录）与运行案例（`.baton-case.json`，脱敏后的图 + 轨迹 + 元数据 + 脱敏报告），并提供导入、导出配方、导出案例三张动作卡。配方会把当前工作流图原样序列化，节点标题、配置等自定义内容会一并带出，分享前可用「预览 JSON」检查是否含本机路径或密钥。
 2. **四层脱敏案例导出**：密钥、主机路径与用户名、邮箱与内网 IP、原始 diff 与堆栈四层清洗，附可核验的 `redaction_report`（含 `clean` 标志）；新增 `baton export-case --repo . --run-id <id>` 命令与 `GET /api/runs/{id}/case-export` 接口。
@@ -95,7 +95,7 @@
 
 ---
 
-## ✅ Stage 5 · `v1.1.0` — Specialist Panel mode（已正式发布：2026-11-23）
+## ✅ Stage 5 · `v1.1.0` — Specialist Panel mode（已正式发布：2026-11-24）
 
 1. **多专家会诊阶段（`00_PANEL`）**：`baton.toml` 新增 `[panel]` 与 `[[panel.members]]` 配置，多位只读专家按 `max_concurrency` 并发审查 RFC，Synthesizer 将各方意见合并为 `master_spec.md`；单个专家失败会被跳过，全部专家失败或合成失败才会让运行失败。
 2. **会诊结论直接进入规划**：`master_spec.md` 会追加到原 RFC 之后，作为 `01_PLAN` 规划师的输入；中断恢复时复用已生成的 master spec，不重复调用专家。
@@ -103,7 +103,7 @@
 4. **可观测性与案例生态**：`00_PANEL` 阶段耗时、逐专家 token 与成本进入实时看板、双语战报和 `.baton-case.json` 脱敏案例导出；内置 `specialist_panel` 预设，Studio 可实时跟随每位专家与合成过程，保持 `EN | 中文` 双语一致。
 5. **成本均衡档位默认值（cost-balanced tier defaults）**：`hydrogen` 归入 `eco` 档，`sonnet` / `neon` / `sol` 归入 `standard` 档，使默认模型选型更贴近成本与质量的平衡点。
 
-> `v1.1.0` 已于 2026-11-23 正式发布。完整变更见 [CHANGELOG.md](../CHANGELOG.md)。
+> `v1.1.0` 已于 2026-11-24 正式发布。完整变更见 [CHANGELOG.md](../CHANGELOG.md)。
 
 ---
 

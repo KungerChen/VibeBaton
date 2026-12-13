@@ -100,5 +100,5 @@
     <text x="1052" y="177">12 tagged releases</text>
     <text x="1052" y="204">5,868 suite tests</text>
   </g>
-  <text x="640" y="246" fill="#576c82" font-size="12.5" font-weight="500" text-anchor="middle">Nov 21 – Dec 12, 2026 · v0.2.0–v1.2.0 self-hosted · v1.3.0 host-architect workflow</text>
+  <text x="640" y="246" fill="#576c82" font-size="12.5" font-weight="500" text-anchor="middle">Nov 21 – Dec 12, 2026 · v0.2.0–v1.2.0 and Workbench Phases 1–23 self-hosted · Phases 24–29 host-architect workflow</text>
 </svg>
