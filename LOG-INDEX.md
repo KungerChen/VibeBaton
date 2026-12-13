@@ -389,4 +389,7 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261212-p28-rfc-promoted | 2026-12-12 | Phase 28 立项（配额可见性与撞限额停到重置时间）：归档 P27、打 `pre-rfc-p28-20261212`、通过 100/100 RFC 自检并同步文档 | [LOG.md:5517](LOG.md#20261212-p28-rfc-promoted) | 本条提交（已快进合入 `main` 并推送）
 20261212-p28-quota-reset | 2026-12-12 | Phase 28（M1+M2）：多厂商配额解析、DSH 误判修复、`max_quota_sleep_sec` 精准休眠唤醒、`billing_exhausted` 快速升级与 Studio 配额展示 | [LOG.md:5525](LOG.md#20261212-p28-quota-reset) | 本条提交（已快进合入 `main` 并推送）
 20261212-p29-rfc-promoted | 2026-12-12 | Phase 29 立项（外网访问认证与手机端最小闭环）：归档 P28、打 `pre-rfc-p29-20261212`、通过 100/100 RFC 自检并同步文档 | [LOG.md:5543](LOG.md#20261212-p29-rfc-promoted) | 本条提交（已快进合入 `main` 并推送）
-20261212-p29-remote-mobile | 2026-12-12 | Phase 29（M1–M3）：纯标准库 QR 与 SHA-256 扫码鉴权、HTTP/SSE 与桌面权限隔离、桌面配对设置及 `<640px` 单列四卡片移动工作台 | [LOG.md:5550](LOG.md#20261212-p29-remote-mobile) | 本条提交（已快进合入 `main` 并推送）
+20261212-agy-readonly-no-strict | 2026-12-12 | agy 只读启动去掉 `toolPermission: strict`，修复无人值守读文件被拒（真实 agy 实测读通、写/命令/MCP 仍被拦） | [LOG.md:5550](LOG.md#20261212-agy-readonly-no-strict) | 本条提交
+20261212-195708-windows-gates | 2026-12-12 | 修复 Windows 门禁路径、引号与重定向误判，恢复 Python 3.11 导入和 UTF-8 模式下的中文诊断 | [LOG.md](LOG.md#20261212-195708-windows-gates) | 7d4a36c 已自测，待用户验收
+20261212-212839-windows-gates-main | 2026-12-12 | Windows 门禁修复合入 main，保留主线及其他会话修改 | [LOG.md](LOG.md#20261212-212839-windows-gates-main) | 合并自测通过，待用户验收
+20261212-p29-remote-mobile | 2026-12-12 | Phase 29（M1–M3）：纯标准库 QR 与 SHA-256 扫码鉴权、HTTP/SSE 与桌面权限隔离、桌面配对设置及 `<640px` 单列四卡片移动工作台 | [LOG.md:5584](LOG.md#20261212-p29-remote-mobile) | 本条提交（已快进合入 `main` 并推送）

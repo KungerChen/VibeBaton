@@ -295,7 +295,7 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         st_fin2, _, body_fin2 = self._raw_http(
             "POST",
             f"/api/runs/{run_id}/finalize",
-            body={"action": "approve", "note": "approved", "background": True},
+            body={"action": "approve", "note": "approved", "background": False},
             headers=authed_tunnel,
         )
         self.assertNotEqual(body_fin2.get("code") if isinstance(body_fin2, dict) else None, "REMOTE_FINALIZE_DISABLED")

@@ -48,8 +48,17 @@ _WINDOWS_EXPLICIT_SHELL = re.compile(
     r"^\s*(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)\b",
     re.IGNORECASE,
 )
-_REL_POSIX_EXECUTABLE = re.compile(r"^(?:\.\.?|[A-Za-z0-9_.-]+)(?:/[A-Za-z0-9_.-]+)+$")
-_QUOTED_POSIX_EXECUTABLE = re.compile(r"^(?:\.\.?|[A-Za-z]:|[A-Za-z0-9_. -]+)(?:/[A-Za-z0-9_. -]+)+$")
+_INLINE_SOURCE = re.compile(
+    r'(?<![\w.-])(?:python(?:\d+(?:\.\d+)?)?|py|node)(?:\.exe)?"?\s+'
+    r"""(?:[-\w.]+\s+)*?(?:-c|-e|--eval)\s+(?:"(?:[^"\\]|\\.)*"|'[^']*')""",
+    re.IGNORECASE,
+)
+_CMD_IF_EXIST = re.compile(r'if\s+(?:not\s+)?exist\s+(?:"[^"]+"|[^\s"&|<>^()]+)\s+', re.IGNORECASE)
+_CMD_WORD = re.compile(r'"[^"]*"|[^\s"&|<>^()]+')
+_CMD_PATH = re.compile(r'(?:[A-Za-z]:)?[\w. -]+(?:[\\/][\w. -]+)+')
+_CMD_SWITCH = re.compile(r'(?:cd|chdir|copy|del|dir|echo|erase|exit|for|if|move|rd|rmdir|set|start|type)/', re.IGNORECASE)
+_CMD_EXTENSIONS = (".exe", ".cmd", ".bat", ".com")
+_CMD_NULL_REDIRECT = re.compile(r'([<>][ \t]*)/dev/null(?=$|[\s&|<>()])')
 _POSIX_SHELL_PATTERNS = (
     re.compile(r"(?:^|[;&|()])\s*if\s+\[\[?"),
     re.compile(r"(?:^|;)\s*(?:then|elif|fi)\b"),
@@ -98,70 +107,64 @@ def _looks_like_posix_shell(command: str) -> bool:
     stripped = command.strip()
     if not stripped or _WINDOWS_EXPLICIT_SHELL.match(stripped):
         return False
-    return any(pattern.search(stripped) for pattern in _POSIX_SHELL_PATTERNS)
+    # A literal in python -c or node -e is not a request for Bash substitution.
+    shell_text = _INLINE_SOURCE.sub('""', stripped)
+    shell_text = re.sub(r"\^.", " ", shell_text)
+    return any(pattern.search(shell_text) for pattern in _POSIX_SHELL_PATTERNS)
 
 
-def _normalize_windows_cmd_executables(command: str) -> str:
-    """Normalize leading relative POSIX executable paths (e.g. `.venv/Scripts/python.exe`) for cmd.exe."""
-    if not command or _WINDOWS_EXPLICIT_SHELL.match(command):
-        return command
+def _cmd_program(word: str, workdir: Path | None) -> str:
+    """Distinguish executable paths from compact switches such as dir/b."""
+    path = word.strip('"')
+    if "/" not in path or not _CMD_PATH.fullmatch(path) or _CMD_SWITCH.match(word):
+        return word
+    # Explicit paths still work after a directory change, e.g. cd web && node_modules/.bin/vitest.
+    if path.lower().endswith(_CMD_EXTENSIONS) or path.startswith(("./", "../")) or path.count("/") > 1:
+        return word.replace("/", "\\")
+    # cmd also accepts an omitted extension. Only infer it against the gate checkout.
+    if workdir is not None and any((workdir / (path + ext)).is_file() for ext in _CMD_EXTENSIONS):
+        return word.replace("/", "\\")
+    return word
+
+
+def _normalize_windows_cmd_executables(command: str, workdir: Path | None = None) -> str:
+    """Rewrite program paths and null redirects only at cmd.exe syntax boundaries."""
+    explicit_shell = _WINDOWS_EXPLICIT_SHELL.match(command)
     out: list[str] = []
-    in_quotes = False
-    at_cmd_start = True
+    at_cmd_start = not explicit_shell
     i = 0
-    n = len(command)
-    while i < n:
+    while i < len(command):
         ch = command[i]
-        if in_quotes:
-            out.append(ch)
-            if ch == '"':
-                in_quotes = False
-            i += 1
+        if ch == "^":
+            # Outside double quotes, a caret protects the following metacharacter.
+            out.append(command[i:i + 2])
+            at_cmd_start = False
+            i += 2
             continue
         if at_cmd_start:
             if ch.isspace() or ch == "(":
                 out.append(ch)
                 i += 1
                 continue
-            if ch == '"':
-                close = command.find('"', i + 1)
-                if close != -1:
-                    inner = command[i + 1 : close]
-                    if _QUOTED_POSIX_EXECUTABLE.fullmatch(inner):
-                        out.append(f'"{inner.replace("/", "\\")}"')
-                        at_cmd_start = False
-                        i = close + 1
-                        continue
-                in_quotes = True
-                at_cmd_start = False
-                out.append(ch)
-                i += 1
+            if condition := _CMD_IF_EXIST.match(command, i):
+                out.append(condition.group())
+                i = condition.end()
                 continue
-            j = i
-            while j < n and not command[j].isspace() and command[j] not in "&|<>()\"'":
-                j += 1
-            token = command[i:j]
-            if token and _REL_POSIX_EXECUTABLE.fullmatch(token):
-                out.append(token.replace("/", "\\"))
-            else:
-                out.append(token)
+        if word := _CMD_WORD.match(command, i):
+            value = word.group()
+            out.append(_cmd_program(value, workdir) if at_cmd_start else value)
             at_cmd_start = False
-            i = j
+            i = word.end()
             continue
         if ch == '"':
-            in_quotes = True
-            out.append(ch)
-            i += 1
+            # Leave an unterminated argument to the shell.
+            out.append(command[i:])
+            break
+        if redirect := _CMD_NULL_REDIRECT.match(command, i):
+            out.append(redirect[1] + "NUL")
+            i = redirect.end()
             continue
-        if ch in "&|":
-            if i + 1 < n and command[i + 1] == ch:
-                out.append(command[i : i + 2])
-                i += 2
-            else:
-                out.append(ch)
-                i += 1
-            at_cmd_start = True
-            continue
+        at_cmd_start = not explicit_shell and ch in "&|"
         out.append(ch)
         i += 1
     return "".join(out)
@@ -173,8 +176,8 @@ def _decode_process_output(data: bytes) -> str:
         return data.decode("utf-8")
     except UnicodeDecodeError:
         if sys.platform == "win32":
-            encoding = locale.getpreferredencoding(False) or "mbcs"
-            return data.decode(encoding, errors="replace")
+            # getpreferredencoding(False) returns UTF-8 again under Studio's -X utf8.
+            return data.decode(locale.getencoding(), errors="replace")
         return data.decode("utf-8", errors="replace")
 
 
@@ -456,12 +459,12 @@ async def _run_gate_command(
         if _looks_like_posix_shell(command):
             bash_path = _find_windows_posix_bash()
         if bash_path is None:
-            exec_cmd = re.sub(r"([<>]\s*)/dev/null\b", r"\1NUL", exec_cmd)
-            exec_cmd = _normalize_windows_cmd_executables(exec_cmd)
             # The subprocess shell supplies cmd.exe. Quote the Python source for that shell.
             inline_python = _WINDOWS_INLINE_PYTHON_GATE.fullmatch(exec_cmd)
             if inline_python:
                 exec_cmd = f'{inline_python["prefix"]}"{inline_python["source"]}"'
+            else:
+                exec_cmd = _normalize_windows_cmd_executables(exec_cmd, workdir)
     cwd = str(workdir)
     tree_options = subprocess_tree_options()
     try:

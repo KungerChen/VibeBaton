@@ -342,7 +342,7 @@ _READ_ONLY_CLI_ARGS: dict[str, tuple[str, ...]] = {
     ),
     "agy": (
         "--model", "{model_name}", "--effort", "{effort}", "--mode", "plan", "--sandbox",
-        "--settings", '{"toolPermission":"strict","permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}',
+        "--settings", '{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}',
         "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json",
     ),
 }
