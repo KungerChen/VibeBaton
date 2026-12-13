@@ -39,8 +39,9 @@ import regression_metrics as metrics
 from vibebaton.regression_lock import full_run_slot, regression_state_dir
 
 DEFAULT_JOBS = 8 if sys.platform == "win32" else 14
-# Keep the 14 concurrency probes, plus modules with >=500 direct Git calls
+# The first two groups cover the 14 concurrency probes and modules with >=500 direct Git calls
 # in the first full Windows profile (baa482e, first attempts only).
+# The final pair exercises CLI stub readiness and process cleanup after timeout.
 GIT_HEAVY_CALLS = 500
 HEAVY = frozenset("""
     test_assistant_cards_api test_wave1_engine_git_db test_engine_lineage
@@ -55,6 +56,8 @@ HEAVY = frozenset("""
     test_approval_policy_deferral test_signoff_diff test_approval_policy_negative
     test_plan_lint_engine test_gate_receipts test_approval_policy_signoff
     test_commit_identity test_commit_failure_patch
+
+    test_assistant_chat_integration test_cli_usage_billing
 """.split())
 # File size alone starts some of the longest modules late on a cold checkout.
 COLD_PRIORITY = {

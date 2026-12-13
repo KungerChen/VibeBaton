@@ -239,6 +239,17 @@ class T(unittest.TestCase):
         self.assertIn("Ran 2 tests", target.stdout)
         self.assertEqual(history.read_bytes(), before)
 
+    def test_timing_sensitive_cli_modules_use_heavy_slots_even_without_git_calls(self) -> None:
+        result, attempts, summary = self.measured(
+            {"test_assistant_chat_integration": PASS, "test_cli_usage_billing": FAIL, "test_light": PASS},
+            "--keep-going", "--no-retry",
+        )
+        self.assertEqual({a["module"] for a in attempts if a["heavy"]},
+                         {"test_assistant_chat_integration.py", "test_cli_usage_billing.py"})
+        self.assertEqual(summary["git"]["count"], 0)
+        self.assertEqual(summary["failed"], ["test_cli_usage_billing.py"])
+        self.assertEqual(result.returncode, 1)
+
     def test_cold_git_modules_follow_measured_long_runs_but_precede_unmeasured_light_modules(self) -> None:
         modules = {
             "test_failure_actions": PASS, "test_node_models_engine": PASS,
