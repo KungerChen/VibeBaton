@@ -5628,3 +5628,17 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 移除两个已合入且干净的工作树：`D:\Projects\VibeBaton-small-fixes`、`D:\Projects\VibeBaton\.claude\worktrees\nervous-hawking-d3174a`（保留 `C:\Users\A\.codex\worktrees\vbfix15\VibeBaton` 及 `D:\Projects\VibeBaton-evidence`）。
   - 删除的 14 个已合入本地分支及指向提交：`chore/p28-rfc-promote` (`b143ff0`)、`chore/p29-rfc-promote` (`db95ccd`)、`claude/nervous-hawking-d3174a` (`9213ae5`)、`docs/p27-rfc-and-quota-survey` (`a7df19c`)、`feat/p26-live-output` (`90bc079`)、`feat/p26-live-output-web` (`90bc079`)、`feat/p26-local-closeout` (`08ed7a3`)、`feat/p27-worktree-presets` (`d50621e`)、`feat/p28-quota-reset` (`0bc8fdf`)、`feat/p29-remote-mobile` (`13c951d`)、`fix/live-model-catalog-refresh` (`56f46f7`)、`fix/p27-pilot-win-gate-and-report` (`ea08eca`)、`fix/stream-json-and-anthropic-effort` (`8f364c5`) 以及本次 `release/v1.3.0`。
 - **合并与打标**：快进合入 `main`、打标签 `v1.3.0` 并推送 `origin/main` 与 `v1.3.0`，重建主工作区 [web/dist](web/dist)，主工作区另一会话未提交改动原封保留。
+
+<a id="20261212-215557-windows-regression-perf"></a>
+### [20261212-215557-windows-regression-perf] Windows 全量回归并发、排队与时序修复
+
+- 2026-12-12 21:55 PST。用户授权落实《Windows 全量回归优化方案》P0、P1，先测 4、8、14 路并发，再在独立分支施工并完成前后对比。基线为 `v1.3.0`（`4abeebe`）。`vp6` 保留原代码做对照，`vp6opt` 为施工工作树，分支 `codex/windows-regression-perf`。协作代理为 GPT-6.3 Astra High。未获授权合入、发布或重启服务。
+- 证据保存在 `C:\Users\A\.codex\visualizations\2026\12\12\01a26bb8-2425-7e22-aa64-53075e0a5f2c\perf-215557`。同机、同提交、同组 14 个模块首次逐档测得 4 路 430.0 秒、8 路 424.4 秒、14 路 443.2 秒。各有 1 个模块超时或失约，14 路尾部与其他进程重叠，完整对照另取样。另一次 8 路有同机全量重叠，792.2 秒，单列为干扰样本。每档关闭重跑以记录首跑结果，不变更全量门禁判定。
+- 22:46 PST，控制组原门禁取消路径在模拟 `taskkill` 启动慢 1.25 秒时，两次均在取消后写入完成标记。实际 Windows 子进程另一次未注入延迟，收到取消请求 1,005.8 毫秒后仍写入，见 `cancel-delay-base.json`、`pre-cancellation-events.json`。需要同时处理取消路径和测试同步，保留 1 秒窗口、进程退出与无副作用断言。
+- 进展为首轮测量完成，在原代码上继续补齐无干扰对照，施工分支同步落实排队、调度、Git 减量、取消与测试诊断。回退基线为 `4abeebe`。
+- 已将 Git 优化单独提交为 `0aa4470`。在一次无写入的检查中复用预置元数据、交接归属目录与已验证的结果提交。保留引用漂移、同名分支、工作树归属、摘要和删除前检查。交接模块仍保留 65 项，19 项不需要 Git 的参数及数据库用例改用独立目录和 SQLite，其余仍用真实 Git。
+- `8430868` 增加同一公共 Git 目录的全量排队、直接全量门禁在子进程计时前等待以及 Windows Job 取消。使用同一临时 Git 仓库的两个工作树实测，CLI 与真实门禁命令各启动一次，排队 4.49 秒、执行 0.34 秒，执行预算为 4 秒，回执保留原命令（`queue-e2e.json`）。复杂 shell 包装依赖脚本自身排队，包装命令的计时仍包括等待。Windows 无法使用 Job 时保留原终止工具回退，工具也不可用时只能确认直接子进程的回收。
+- `6809285` 为报告中的 10 个模块补全取消握手、线程退出和 SQLite 释放检查及失败诊断，未放宽原限时。修复后注入同一延迟及不注入延迟各 3 次，均无取消后写入，见 `cancel-delay-fixed.json` 和 `cancel-fixed.json`。
+- `4f1d06b` 记录每次运行的结构化结果，支持 `--metrics-dir`、`--heavy-jobs`、按最近 5 次全量首跑中位用时排序和完整清单模式延后重型复核。复审修正排队期间模块清单过期、输出伪装计数、带空格的选项、类级夹具失败 ID 缺失。脚本维持最多三次和失败即报、独跑复核、无重试、覆盖清单的原有边界。
+- 正逆序各 1 次，每轮 14 个模块 288 项，使用 `--no-retry --keep-going`。4/8/14 路耗时均值依次为 515.7、519.7、528.9 秒，累计首跑失败模块次数为 1、3、4。另有 3 次观测到同机其他运行器，单列保留。见 `concurrency-observed.json` 与 `concurrency-summary.json`。按稳定性选取 4 和 8 路作全量对照。
+- 4 路原版全量暴露 `test_non_loopback_bind_is_refused_without_opt_in_and_warns_with_it` 读取本机远程认证设置。使用临时用户目录模拟启用状态复现后，`640313d` 显式传入测试凭据路径。保留拒绝和警告断言，未改本机配置。另发现基线 `tests/test_diagnosis_paths.py:37` 的 f-string 无法在 Python 3.11 编译，前后文件一致，本轮不改无关逻辑。
