@@ -26,6 +26,7 @@ VERSIONS = (
     "v1.0.4",
     "v1.1.0",
     "v1.2.0",
+    "v1.3.0",
 )
 # Stage 6 (v1.2.0) features each user-facing doc must mention; any listed alternative satisfies a topic.
 STAGE6_DOCS = (README, README_ZH, ROADMAP, TUTORIAL)
@@ -61,6 +62,9 @@ class TestChangelog(unittest.TestCase):
 
     def test_v1_2_0_heading_is_dated_2026_11_24(self) -> None:
         self.assertRegex(_read(CHANGELOG), re.compile(r"^## \[v1\.2\.0\] - 2026-11-24$", re.MULTILINE))
+
+    def test_v1_3_0_heading_is_dated_2026_12_12(self) -> None:
+        self.assertRegex(_read(CHANGELOG), re.compile(r"^## \[v1\.3\.0\] - 2026-12-12$", re.MULTILINE))
 
 
 class TestReleaseNotes(unittest.TestCase):

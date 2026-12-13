@@ -5616,3 +5616,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `.baton/00_RFC.md`：文末追加「合入后复核」一节，记三点核对结果，不改验收标准。
 - **未验证**：安全缺口没有用远端会话实测；两位评审的工作量估计差得很远，没有施工数据可以校准；Codex 是从 GitHub 取文件的，它写「未见」的地方证据偏弱。
 - **待用户决定**：是否现在修掉那条安全缺口；Phase 30 是否按第 9 节立项。
+
+<a id="20261212-v130-release-and-cleanup"></a>
+### [20261212-v130-release-and-cleanup] v1.3.0 文档收口、快照刷新与已合入工作树/分支清理
+
+- **版本与发布资料同步**：从 `1.2.0` 升级至 `1.3.0`（[pyproject.toml](pyproject.toml)、[src/vibebaton/\_\_init\_\_.py](src/vibebaton/__init__.py)、[web/package.json](web/package.json)、[tests/test_version_consistency.py](tests/test_version_consistency.py)、[tests/test_release_collateral.py](tests/test_release_collateral.py)）；补齐 [CHANGELOG.md](CHANGELOG.md) `## [v1.3.0] - 2026-12-12` 与 [docs/ROADMAP.md](docs/ROADMAP.md) Stage 7，更新 [README.md](README.md)、[README.zh-CN.md](README.zh-CN.md)（测试数徽章 `5,868 = 2,792 UI + 3,076 Py`、Phase 24 起研发方式说明、`[worktree]` 预置、外网配对与 `<640px` 移动工作台、REST 接口列表及 Windows 并行耗时），并勾消 [docs/UPCOMING_PHASES_PLAN.md](docs/UPCOMING_PHASES_PLAN.md) 1.1 第 4 条。
+- **门禁与执行器快照刷新**：
+  - 在 `release/v1.3.0` 干净工作树跑通 `tests.test_version_consistency tests.test_release_collateral tests.test_stdlib_only tests.test_web_server` 与前端三项门禁（`typecheck`、`vitest`、`vite build --configLoader runner`）。
+  - 执行 `python -m vibebaton.cli promote-seed --dest D:\Projects\VibeBaton\.bootstrap-runner`，验证 `.bootstrap-runner` 输出 `vibebaton 1.3.0` 且不含主工作区未提交的 `windows_icon.py`。
+- **已合入工作树与本地分支清理**（先通过 `cmd /c rmdir` 安全解除 `web/node_modules` NTFS 联接并复核主工作区 `vite` 目录完好，再 `git worktree remove` 与严格小写 `git branch -d` 删除）：
+  - 移除两个已合入且干净的工作树：`D:\Projects\VibeBaton-small-fixes`、`D:\Projects\VibeBaton\.claude\worktrees\nervous-hawking-d3174a`（保留 `C:\Users\A\.codex\worktrees\vbfix15\VibeBaton` 及 `D:\Projects\VibeBaton-evidence`）。
+  - 删除的 14 个已合入本地分支及指向提交：`chore/p28-rfc-promote` (`b143ff0`)、`chore/p29-rfc-promote` (`db95ccd`)、`claude/nervous-hawking-d3174a` (`9213ae5`)、`docs/p27-rfc-and-quota-survey` (`a7df19c`)、`feat/p26-live-output` (`90bc079`)、`feat/p26-live-output-web` (`90bc079`)、`feat/p26-local-closeout` (`08ed7a3`)、`feat/p27-worktree-presets` (`d50621e`)、`feat/p28-quota-reset` (`0bc8fdf`)、`feat/p29-remote-mobile` (`13c951d`)、`fix/live-model-catalog-refresh` (`56f46f7`)、`fix/p27-pilot-win-gate-and-report` (`ea08eca`)、`fix/stream-json-and-anthropic-effort` (`8f364c5`) 以及本次 `release/v1.3.0`。
+- **合并与打标**：快进合入 `main`、打标签 `v1.3.0` 并推送 `origin/main` 与 `v1.3.0`，重建主工作区 [web/dist](web/dist)，主工作区另一会话未提交改动原封保留。

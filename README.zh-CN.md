@@ -11,10 +11,10 @@
 **VibeBaton（`baton`）是一个开源的多模型 AI 编程编排器。**
 写一页需求契约（RFC），按角色分工调度 Claude、Codex、DSH 或 OpenAI 兼容 HTTP 模型；每项任务在独立 Git 工作树编码，先过真实测试门禁再送 AI 审校，最后由你终审合入。
 
-*从 `v0.2.0` 到 `v1.2.0`，每个版本都是 VibeBaton 在自身仓库上这样接力构建并由人类把关发布的。*
+*从 `v0.2.0` 到 `v1.2.0`（截至 Phase 23），每个版本都由 VibeBaton 在自身仓库接力自举构建并由人类把关发布；从 Phase 24（`v1.3.0`）起，自举能力作为产品功能（`promote-seed`）完整保留，本仓库日常研发改由宿主架构师统筹执行。*
 
 [![Release](https://img.shields.io/github/v/release/KungerChen/VibeBaton?display_name=tag&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/releases)
-[![测试：2,524 项（1,262 UI + 1,262 Py）](https://img.shields.io/badge/tests-2%2C524%20%281%2C262%20UI%20%2B%201%2C262%20Py%29-0e7490?style=flat-square)](#参与贡献与许可证)
+[![测试：5,868 项（2,792 UI + 3,076 Py）](https://img.shields.io/badge/tests-5%2C868%20%282%2C792%20UI%20%2B%203%2C076%20Py%29-0e7490?style=flat-square)](#参与贡献与许可证)
 [![License](https://img.shields.io/github/license/KungerChen/VibeBaton?style=flat-square&color=6d28d9)](LICENSE)
 [![Python 3.11+ 标准库核心](https://img.shields.io/badge/Python%203.11%2B-stdlib%20core-1d4ed8?style=flat-square)](pyproject.toml)
 [![Windows · Linux · Docker](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Docker-475569?style=flat-square)](#快速开始)
@@ -80,9 +80,9 @@ flowchart LR
 - **体验预设：** `specialist_panel` 是配方广场第 8 套预设——三位专家（体验与文案、视觉与结构、事实与严谨性）接入 Synthesizer，随后是隔离工人、机械门禁、AI 审校与人类签核。
 - **自动组队与按次自选：** 在工作台发车卡上，VibeBaton 会根据本机就绪的供应方和每日同步的 Arena 榜单自动为三个角度选出不同家族的模型（可用不同型号不足 2 个时禁用专家小组），并支持在发车前为本次运行自选每位专家的工具、型号与思考强度。命令行 `--mode panel` 或固定阵容可在 `[panel]` / `[[panel.members]]` 中配置（见 [baton.example.toml](baton.example.toml)）；默认档位思考与审校使用中高端模型、合成与批量执行使用 `eco` 档，将 `[policies].budget_profile` 设为 `"max_quality"` 即可向旗舰升档。
 
-## 引导模式与 CLI 注册表（v1.2.0）
+## 引导模式、CLI 注册表与手机工作台（v1.2.0 – v1.3.0）
 
-`v1.2.0` 把 Studio 串成从空目录到验收完成的一条引导路径，识别本机已装的编码 CLI，并在界面内解释每个术语。
+`v1.2.0`–`v1.3.0` 把 Studio 串成从空目录到验收完成的一条引导路径，识别本机编码 CLI，并补齐通用工作树预置、配额精准休眠、外网扫码认证与手机端工作台。
 
 Studio 默认打开三阶段工作台，每个阶段都有可分享的地址。
 
@@ -95,8 +95,10 @@ Studio 默认打开三阶段工作台，每个阶段都有可分享的地址。
 - 验收页的**谱系时间机器**可预览受影响的分支与提交，再确认回退。`revert_revision` 撤销本次修订，通过 `GET /api/runs/{id}/rfc` 对比当前运行与父运行各自的不可变 RFC 快照。`abandon_all` 把运行分支退回最初的基准提交。合并后，若本次合并仍是基准分支的最新提交，`undo` 可恢复到批准前记录的基准提交。`baton-backup/<run_id>` 标签保留作手动恢复锚点。
 - 从顶栏进入**工作流实验室**（`#/lab`），可离线选择预设、模拟工作流、通过 `#recipe=` 分享配方，并回放 `.baton-case.json`。实验室不会执行真实任务或写入 `.baton/baton.toml`。选好阵容后，可带到蓝图页确认发车。
 - **通用 CLI 注册表：** `presets/cli_registry.json` 描述 8 种编码 CLI 驱动（`claude`、`codex`、`dsh`、`gemini`、`opencode`、`aider`、`qwen`、`copilot`）。Studio 扫描本机已安装且可用的 CLI，为当前环境推荐一套阵容，并且只有在你授权后才执行安装或启动登录流程。
+- **工作树通用预置：** 支持在 `.baton/baton.toml` 或**设置 → 项目配置**维护仓库级 `[worktree]` `shared_dirs`（目录联接/符号链接，如 `web/node_modules`）与 `copy_files`（如 `.env`）（`GET/PUT /api/workspace/worktree-presets`），未改动副本提交前自动清理零污染，并以 `PYTHONPATH` 优先指向当前工作树的 `src/` 避免命中宿主 `.venv` 旧安装。
+- **远程扫码配对与手机端工作台：** 在**设置 → 本机数据 → 远程与手机访问**开启认证后可用 `baton ui --host 0.0.0.0` 启动（或经 HTTPS 隧道 / Tailscale 转发到本机回环）。`127.0.0.1` 保持免登录直连，非回环请求一律校验纯标准库 SVG 二维码 + 12 位一次性配对码交换的 `HttpOnly; SameSite=Strict` 会话 Cookie（默认仅放行 HTTPS 隧道与 Tailscale `100.64.0.0/10` / `.ts.net`，局域网明文需显式勾选风险；凭据、CLI 安装与工作区切换保持 `LOCAL_DESKTOP_ONLY`，手机端批准终审合入/回退默认关闭并返回 `REMOTE_FINALIZE_DISABLED`）。视口 `< 640px` 自动切换为单列四卡片 `MobileWorkbench`，串联运行状态与配额倒计时、置顶决策与换模型重试、实时输出尾行及风险排序展开式 Diff 签收。
 - **双语技术术语表与术语透镜（Term Lens）：** 覆盖 AI、工程、错误、Git、Web/HTTP 与 VibeBaton 概念的 220+ 条 `EN | 中文` 术语。可通过顶栏**术语透镜**开关（`Alt+T`）按需开启行内术语标记（每屏最多 8 处不重复未知词；悬停或聚焦显示一句话释义，点击、轻触或按回车展开通俗解读、技术定义、相关术语与「知道了」，并在 `#/settings/preferences` 支持「重置我认识的词」），也可随时打开可搜索的**术语表**抽屉，或在 **Ctrl+K** 命令面板中按中英文名及别名直接查词（不受术语透镜开关或已掌握状态影响）。
-- **新增 REST 接口：** `GET /api/cli-registry`、`POST /api/cli-registry/scan`、`POST /api/cli-registry/install`、`POST /api/cli-registry/login`、`GET /api/workspace/info`、`POST /api/workspace/select`、`POST /api/workspace/init-git`、`POST /api/brainstorm/chat`、`POST /api/brainstorm/confirm`、`GET /api/runs/{id}/tasks/{task_id}`、`GET /api/runs/{id}/panel-trace`、`GET /api/runs/{id}/diff`、`GET/PUT /api/runs/{id}/node-models`、`GET /api/runs/{id}/live-output`、`POST /api/runs/{id}/finalize`、`POST /api/notifications/test`、`GET /api/briefing`、`POST /api/briefing/seen`、`PUT /api/config/limits`、`GET/PUT /api/scene-mode` 与 `GET/POST /api/runs/{id}/handoff`。
+- **新增 REST 接口：** `GET /api/cli-registry`、`POST /api/cli-registry/scan`、`POST /api/cli-registry/install`、`POST /api/cli-registry/login`、`GET /api/workspace/info`、`POST /api/workspace/select`、`POST /api/workspace/init-git`、`GET/PUT /api/workspace/worktree-presets`、`POST /api/brainstorm/chat`、`POST /api/brainstorm/confirm`、`GET /api/runs/{id}/tasks/{task_id}`、`GET /api/runs/{id}/panel-trace`、`GET /api/runs/{id}/diff`、`GET/PUT /api/runs/{id}/node-models`、`GET /api/runs/{id}/live-output`、`POST /api/runs/{id}/finalize`、`POST /api/notifications/test`、`GET /api/briefing`、`POST /api/briefing/seen`、`PUT /api/config/limits`、`GET/PUT /api/scene-mode`、`GET/POST /api/runs/{id}/handoff`、`GET /api/remote-auth/session`、`POST /api/remote-auth/login`、`POST /api/remote-auth/logout`、`GET/PUT /api/remote-auth/config`、`POST /api/remote-auth/pair` 与 `POST /api/remote-auth/revoke`。
 
 ## Studio 助手
 
@@ -198,9 +200,9 @@ Studio 拦截触及以下边界的请求，并通过边界提示卡说明原因�
 
 *零密钥预览：直接运行 `baton ui` 启动 Studio，从顶栏打开**工作流实验室**，即可离线模拟 `happy_path`、`gate_retry` 与 `escalate`，并浏览 **8 套配方预设**，可按「本机就绪」筛选。*
 
-## 自举演进时间线（`v0.1-seed` → `v1.2.0`）
+## 自举演进时间线（`v0.1-seed` → `v1.2.0`）与 `v1.3.0`
 
-从 `v0.2.0` 到 `v1.2.0`，VibeBaton 在自身仓库调度 Claude、Codex 与 DSH 接力构建，并由人类把控方向与终审验收。
+从 `v0.2.0` 到 `v1.2.0`（截至 Phase 23），VibeBaton 在自身仓库调度 Claude、Codex 与 DSH 接力自举构建；自 `v1.3.0`（Phase 24–29）起，由宿主架构师统筹执行与严格把关，`promote-seed` 作为产品自举功能保留。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/timeline-dark.svg" />
@@ -310,7 +312,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 
 ## 版本与文档
 
-`v1.0.0` 带来了原生 HTTP 提供方、自动冲突解决器、容器沙箱脚手架与 Windows 安装器；随后的 `v1.0.1`–`v1.0.4` 陆续交付了可调宽分栏、通宵提醒、三层定价与脱敏案例回放。`v1.1.0` 加入专家会诊模式，`v1.2.0` 进一步带来引导模式、通用 CLI 注册表与双语技术术语表。  
+`v1.0.0` 带来了原生 HTTP 提供方、自动冲突解决器、容器沙箱脚手架与 Windows 安装器；随后的 `v1.0.1`–`v1.0.4` 陆续交付了可调宽分栏、通宵提醒、三层定价与脱敏案例回放。`v1.1.0` 加入专家会诊模式，`v1.2.0` 带来引导模式、通用 CLI 注册表与双语技术术语表，`v1.3.0` 进一步补齐 Studio 助手、签收页结构化 Diff 与逐行批注、未跑节点改模、实时输出与阻塞计数、`[worktree]` 通用预置、配额精准休眠与外网扫码移动工作台。  
 [GitHub Releases](https://github.com/KungerChen/VibeBaton/releases) · [更新日志](CHANGELOG.md) · [v1.0 发布说明](docs/RELEASE_NOTES_v1.0.md) · [入门教程](docs/TUTORIAL.md) · [路线图](docs/ROADMAP.md) · [安全模型](docs/SECURITY.md)
 
 ## 参与贡献与许可证
@@ -320,4 +322,4 @@ python scripts/run_tests_parallel.py
 npm --prefix web ci && npm --prefix web test
 ```
 
-`scripts/run_tests_parallel.py` 把每个 `tests/test_*.py` 模块放进单独的进程并行跑（默认同时 14 个，全量约 4 分钟，串行约 28 分钟）；失败的模块会单独重跑一次，重跑通过的记为 FLAKY；结尾输出与 unittest 相同的 `Ran N tests` 和 `OK`/`FAILED` 两行。仍可用 `python -m unittest discover -s tests -v` 串行运行。当宿主机缺少 Docker、Windows 符号链接权限或未跟踪的本地 SQLite 运行库时，Python 测试会按条件跳过对应检查。本项目基于 [MIT 许可证](LICENSE)开源。
+`scripts/run_tests_parallel.py` 把每个 `tests/test_*.py` 模块放进单独的进程并行跑（默认同时 14 个，Linux 约 4 分钟，Windows 下将 `git.exe` 列入 Defender 排除项后实测约 9 分钟，串行约 28 分钟）；失败的模块会单独重跑一次，重跑通过的记为 FLAKY；结尾输出与 unittest 相同的 `Ran N tests` 和 `OK`/`FAILED` 两行。仍可用 `python -m unittest discover -s tests -v` 串行运行。当宿主机缺少 Docker、Windows 符号链接权限或未跟踪的本地 SQLite 运行库时，Python 测试会按条件跳过对应检查。本项目基于 [MIT 许可证](LICENSE)开源。

@@ -116,3 +116,16 @@
 5. **验收回滚锚点**：运行开始时在主分支创建 `baton-backup/<run_id>` 轻量标签，最终批准前幂等复核；Studio 的回滚只撤销本次获批合并并恢复到批准前记录的基准提交，不会连带丢弃运行期间落在主分支上的其他提交。
 
 > `v1.2.0` 已于 2026-11-24 正式发布。完整变更见 [CHANGELOG.md](../CHANGELOG.md)。
+
+---
+
+## ✅ Stage 7 · `v1.3.0` — Three-Stage Studio Workbench, Autonomous Guardrails & Mobile Loop（已正式发布：2026-12-12）
+
+1. **三幕渐进工作台、位置注册表与 Studio 助手**：收束为 **蓝图 / 施工 / 验收** 三阶段主视图（`#/blueprint`、`#/run/<id>/build`、`#/run/<id>/signoff`），隔离 `#/lab` 实验室、统一 `#/settings/<section>` 设置中心、`Ctrl+K` 命令面板、`Alt+T` 术语透镜与单一来源 `studio_locations.py`；落地 Studio 助手 I-a/I-b（HTTP/CLI 只读问答、13 项白名单动作确认卡、硬边界、`memory.json` 记忆与脱敏导出）。
+2. **审批策略、计划体检、运行上限与隔夜晨报**：支持 `step_by_step` / `smart_guard` / `final_gate_only` 与范围推迟挂账、`Plan Lint`、调用/时长/上报美元三项硬上限、确定性 **离开期间** 晨报（`GET /api/briefing`）与人工介入统计 `count_human_interventions`。
+3. **任务分工、失败接手与节点改模**：6 格领域×级别分工（`GET/PUT /api/scene-mode`）、未开跑节点单点改模型与 `pause_after_plan`（`GET/PUT /api/runs/{id}/node-models`）、只读失败诊断与追问对话、`takeover-<里程碑>` 人工接手工作树（`GET/POST /api/runs/{id}/handoff`）与单次 `retry_model`。
+4. **实时输出流、阻塞计数、后台终审与风险排序 Diff**：`GET /api/runs/{id}/live-output` 实时渲染终端与抽屉文本流、DAG 阻塞计数（`decision_blocking`）、`background: true` 后台终审合并（`GET /api/runs/{id}/approval`），以及五级确定性风险排序的 `SignoffDiffViewer`（`GET /api/runs/{id}/diff`）与直传修订轮的多行代码批注。
+5. **`[worktree]` 通用预置与配额精准休眠**：支持 `shared_dirs` 联接与元数据追踪 `copy_files`（`GET/PUT /api/workspace/worktree-presets`）、`PYTHONPATH` 源码优先、`quota_parser.py` 解析重置时刻与欠费区分、`policies.max_quota_sleep_sec` 到点自动续跑及单点改派立即唤醒。
+6. **外网扫码认证与手机端最小闭环**：纯标准库 SVG 二维码（`qr_svg.py`）、SHA-256 会话与防爆破配对（`web_auth.py`）、Tailscale / HTTPS 隧道与桌面专属/远程终审权限守卫，以及 `< 640px` 单列四卡片 `MobileWorkbench`。
+
+> `v1.3.0` 已于 2026-12-12 正式发布，详见 [CHANGELOG.md](../CHANGELOG.md) 与 [RFC 索引](RFC_HISTORY.md)。

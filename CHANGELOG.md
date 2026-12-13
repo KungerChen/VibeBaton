@@ -265,3 +265,52 @@ isolation, and turnkey Windows installation.
 
 - `dsh` is no longer reported as unusable when its local profile works without an API key in the
   environment: a clean version check is now enough.
+
+## [v1.3.0] - 2026-12-12
+
+### Added
+
+- **Three-Stage Studio Workbench & Location Registry**: consolidated the web interface into three
+  shareable stages (`#/blueprint`, `#/run/<id>/build`, `#/run/<id>/signoff`), an isolated
+  `#/lab` Workflow Lab, the unified `#/settings/<section>` centre, a `Ctrl+K` Command Palette,
+  toggleable `Alt+T` Term Lens hints, and a typed `studio_locations.py` registry.
+- **Approval Policies, Plan Lint, Run Limits & Overnight Briefing**: added project and per-run
+  approval policies (`step_by_step`, `smart_guard`, `final_gate_only`) with milestone deferral
+  tracking, deterministic Plan Lint diagnostics, hard call/minute/reported-USD run limits,
+  deterministic **Since you left** overnight briefings (`GET /api/briefing`), and
+  `count_human_interventions`.
+- **Studio Assistant (I-a & I-b)**: added workspace-scoped Q&A over HTTP and read-only CLI channels,
+  13 allowlisted actions backed by server-generated confirmation cards and hard boundaries, local
+  project memory and redacted chat-log export under `<repo>/.baton/assistant/`, and per-device
+  persona settings.
+- **Task Routing, Failure Recovery & Pending Node Overrides**: added 6-cell (`Backend`/`Frontend`/
+  `Writing` × `Core`/`Bulk`) domain routing (`GET/PUT /api/scene-mode`), pre-run node model/effort
+  overrides (`GET/PUT /api/runs/{id}/node-models`) with `pause_after_plan`, read-only Failure
+  Diagnosis with follow-up chat, takeover worktrees (`takeover-<milestone>`,
+  `GET/POST /api/runs/{id}/handoff`), and one-shot `retry_model`.
+- **Live Output, Blocking Scope, Background Sign-Off & Risk-Sorted Diff**: streamed readable CLI
+  call logs (`GET /api/runs/{id}/live-output`) into task/milestone drawers and the Terminal dock,
+  surfaced deterministic DAG blocked-task counts (`decision_blocking`), added background final-gate
+  integration (`202` + `GET /api/runs/{id}/approval`), and delivered a 5-tier risk-sorted Sign-Off
+  Diff viewer (`GET /api/runs/{id}/diff`) whose inline multi-line annotations pass verbatim into
+  revision runs.
+- **Universal `[worktree]` Presets**: added repository-configurable `shared_dirs` (junction/symlink)
+  and metadata-tracked `copy_files` (`GET/PUT /api/workspace/worktree-presets`) with clean
+  pre-commit removal and `PYTHONPATH` source priority.
+- **Quota Reset Parsing & Sleep-Until-Reset**: added pure-stdlib `quota_parser.py` to separate
+  recoverable `window_cooldown` waits (with deterministic `reset_at`) from `billing_exhausted`,
+  honored `policies.max_quota_sleep_sec` for zero-intervention overnight sleep/wake (or instant
+  wake-up on node model switch), and surfaced live countdowns in Studio.
+- **Remote Access Auth & Mobile Workbench**: added pure-stdlib ISO QR SVG encoding (`qr_svg.py`),
+  SHA-256 cookie sessions (`web_auth.py`), 12-character one-time pairing codes with exponential IP
+  rate limiting, Tailscale/HTTPS tunnel enforcement (with explicit plaintext LAN opt-in),
+  `LOCAL_DESKTOP_ONLY` and `REMOTE_FINALIZE_DISABLED` guards, Desktop pairing settings, and a
+  `< 640px` single-column 4-card `MobileWorkbench`.
+
+### Fixed
+
+- Preserved Windows `cmd.exe` forward-slash executable paths, quoting/redirection semantics,
+  Python 3.11 import compatibility, and CP936 console fallback in `gates.py`.
+- Routed `api.anthropic.com` requests through native `/v1/messages` with `output_config.effort`,
+  filtered false-positive streaming `rate_limit_event` lines with 16 MiB UTF-8 tail buffering for
+  Claude/AGY/DSH, and overlaid live Codex & `/models` catalog discovery.
