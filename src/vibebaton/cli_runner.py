@@ -1345,12 +1345,24 @@ async def invoke_provider(
     execute_cli = run_provider_cli if cli_executor is None else cli_executor
     if execute_cli is not run_provider_cli:
         kwargs.pop("recover_startup_errors", None)
-    from .credentials import optional_env_for_provider  # credentials imports this module
+    from .credentials import (  # credentials imports this module
+        DSH_CREDENTIAL_PROVIDERS, optional_env_for_provider, read_dsh_credential_refs, resolve_env_for_provider,
+    )
 
+    # Required keys only when nothing else supplies them: not in the environment, and not registered in
+    # DSH's own credential store for a provider that reads it. An unreadable store means no key.
+    try:
+        required_env = resolve_env_for_provider(provider.name, credentials_path)
+    except (OSError, ValueError):
+        required_env = {}
+    if required_env and provider.name in DSH_CREDENTIAL_PROVIDERS:
+        refs = read_dsh_credential_refs()
+        required_env = {key: value for key, value in required_env.items() if key not in refs}
     optional_env = optional_env_for_provider(provider.name, credentials_path)
+    injected_env = {**required_env, **optional_env}
     # Only executors that take extra_env (the real one, or callers already passing it) receive the key.
-    if optional_env and ("extra_env" in kwargs or execute_cli is run_provider_cli):
-        kwargs["extra_env"] = {**optional_env, **(kwargs.get("extra_env") or {})}
+    if injected_env and ("extra_env" in kwargs or execute_cli is run_provider_cli):
+        kwargs["extra_env"] = {**injected_env, **(kwargs.get("extra_env") or {})}
     # Legacy executors receive their original keyword arguments with default pricing.
     if pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
         kwargs["pricing_settings"] = pricing_settings

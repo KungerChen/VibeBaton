@@ -16,7 +16,7 @@ from typing import Protocol, TypedDict
 from ._windows_job import _CREATE_SUSPENDED, _WindowsJob
 from .cli_runner import CLIResult, _DSH_USAGE_KEYS, _json_object, invoke_provider, kill_process_tree
 from .config import ProviderConfig
-from .rfc_format import _READ_ONLY_CLI_ARGS, _agy_markdown
+from .rfc_format import _READ_ONLY_CLI_ARGS, _agy_markdown, _read_only_cli_args
 
 # Cancellation is polled instead of blocking a thread, so a set token reaches
 # the running CLI within one poll interval.
@@ -58,9 +58,10 @@ def _read_only_provider(provider: ProviderConfig) -> tuple[ProviderConfig, str]:
     tool = Path(executable.replace("\\", "/")).name.lower()
     for suffix in (".exe", ".cmd", ".bat", ".ps1"):
         tool = tool.removesuffix(suffix)
-    if tool not in _READ_ONLY_CLI_ARGS or (tool == "dsh" and provider.name != "dsh_opencode"):
+    read_only_args = _read_only_cli_args(tool, provider.name)
+    if read_only_args is None:
         raise ValueError(f"The provider CLI {executable!r} has no read-only launcher.")
-    read_only = replace(provider, command=[executable, *_READ_ONLY_CLI_ARGS[tool]], prompt_via="stdin")
+    read_only = replace(provider, command=[executable, *read_only_args], prompt_via="stdin")
     if tool == "claude":
         read_only = replace(read_only, env={
             **read_only.env, "CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP": "1",

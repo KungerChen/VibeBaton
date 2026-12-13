@@ -346,6 +346,8 @@ def main():
     ):
         env["GIT_CONFIG_COUNT"] = "0"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root / "src"), env.get("PYTHONPATH")]))
+    # Results must not depend on this host's ~/.dsh/.credentials.yaml: point DSH key lookups at a missing file.
+    env["VIBEBATON_DSH_CREDENTIALS"] = str(root / ".no-dsh-credentials" / ".credentials.yaml")
 
     slot = nullcontext(0.0) if args.modules else full_run_slot(root, env, report=lambda msg: print(msg, flush=True))
     with slot as wait_sec:

@@ -346,6 +346,23 @@ _READ_ONLY_CLI_ARGS: dict[str, tuple[str, ...]] = {
         "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json",
     ),
 }
+# DSH providers with a read-only launcher and the shipped patch file each one loads; other DSH names are refused.
+_DSH_READ_ONLY_PATCHES: dict[str, str] = {
+    "dsh_opencode": model_catalog.DSH_PATCH_FILE,
+    "dsh_deepseek": "dsh-headless-deepseek.patch.yml",
+}
+
+
+def _read_only_cli_args(tool: str, provider_name: str) -> tuple[str, ...] | None:
+    """The read-only arguments for ``tool``, with the provider's own DSH patch file; None when there are none."""
+    args = _READ_ONLY_CLI_ARGS.get(tool)
+    if args is None or tool != "dsh":
+        return args
+    patch = _DSH_READ_ONLY_PATCHES.get(provider_name)
+    if patch is None:
+        return None
+    return tuple("{package_root}/presets/" + patch if arg.startswith("{package_root}/presets/") else arg
+                 for arg in args)
 
 
 def _agy_markdown(stream: str) -> str:
@@ -382,10 +399,11 @@ def dispatch_read_only(
         tool = Path(executable.replace("\\", "/")).name.lower()
         for suffix in (".exe", ".cmd", ".bat", ".ps1"):
             tool = tool.removesuffix(suffix)
-        if tool not in _READ_ONLY_CLI_ARGS or (tool == "dsh" and provider.name != "dsh_opencode"):
+        read_only_args = _read_only_cli_args(tool, provider.name)
+        if read_only_args is None:
             raise RfcFormatDispatchError("The selected CLI has no read-only launcher.")
         # Execution-role arguments can grant write access, attach other directories or name a fallback.
-        provider = replace(provider, command=[executable, *_READ_ONLY_CLI_ARGS[tool]], prompt_via="stdin")
+        provider = replace(provider, command=[executable, *read_only_args], prompt_via="stdin")
         if tool == "claude":
             provider = replace(provider, env={
                 **provider.env, "CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP": "1",

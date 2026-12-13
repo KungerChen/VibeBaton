@@ -128,8 +128,10 @@ def fake_cli_env(
         patch.object(cli_registry, "resolve_cli_binary", side_effect=resolve) as resolve_mock,
         patch.object(cli_registry.subprocess, "run", run_mock),
         patch.object(cli_registry.subprocess, "Popen", popen_mock),
+        # A successful install rereads PATH from the Windows registry; tests never touch the real one.
+        patch.object(cli_registry, "refresh_windows_path", return_value=[]) as refresh_mock,
     ):
-        yield {"resolve": resolve_mock, "run": run_mock, "popen": popen_mock}
+        yield {"resolve": resolve_mock, "run": run_mock, "popen": popen_mock, "refresh_path": refresh_mock}
 
 
 def fake_calls(mock: Mock) -> list[list[str]]:
@@ -548,7 +550,9 @@ class RecommendedLineupContractTests(unittest.TestCase):
         self.assertEqual(lineup["roles"], {})
 
     def test_ready_dsh_backs_dsh_provider(self) -> None:
-        lineup = build_recommended_lineup(self.scan_result({"dsh": "ready"}), self.cfg)  # type: ignore[arg-type]
+        lineup = build_recommended_lineup(
+            self.scan_result({"dsh": "ready"}, keys=["OPENCODE_API_KEY"]), self.cfg,  # type: ignore[arg-type]
+        )
         self.assertIs(lineup["ready"], True)
         self.assertEqual(lineup["roles"], {role: "dsh_opencode" for role in self.cfg.roles})
 

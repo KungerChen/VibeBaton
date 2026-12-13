@@ -238,7 +238,7 @@ class TestCliRegistryApi(GuidedApiTestCase):
         with fake_cli_env(installed={"node", "claude"}, authenticated={"claude"}):
             status, body = self._post("/api/cli-registry/scan")
         self.assertEqual(status, 200, body)
-        self.assertEqual(set(body), {"scan", "lineup"})
+        self.assertEqual(set(body), {"scan", "lineup", "prereqs"})
         self.assertEqual(set(body["scan"]), {"drivers", "http_api_keys_present", "scanned_at"})
         claude = next(entry for entry in body["scan"]["drivers"] if entry["id"] == "claude")
         self.assertEqual(claude["status"], "ready")

@@ -2981,9 +2981,23 @@ def _post_cli_registry_scan_locked(
 
 def _run_cli_registry_scan(prepared: _PreparedCliRegistryScan) -> _JsonResponse:
     max_age = 0.0 if prepared.force else studio_settings.cli_scan_max_age_sec(prepared.credentials_path)
+    if prepared.force:
+        # A runtime installed by hand from its download page only shows up once PATH is reread.
+        cli_registry.refresh_windows_path()
+        cli_registry.invalidate_scan_cache()
     scan = cli_registry.scan_host_clis(prepared.repo_path, prepared.config, prepared.credentials_path,
                                        max_age_sec=max_age)
-    return 200, {"scan": scan, "lineup": cli_registry.build_recommended_lineup(scan, prepared.config)}
+    # Computed after reading the scan cache and never stored in it: key readiness and prerequisites can
+    # change without a rescan (a saved key, a refreshed PATH).
+    refs = credentials.read_dsh_credential_refs()
+    keys_needed = cli_registry.driver_keys_needed(scan, prepared.config, refs)
+    lineup = cli_registry.build_recommended_lineup(scan, prepared.config, refs)
+    return 200, {
+        "scan": {**scan, "drivers": [{**entry, "keys_needed": keys_needed.get(entry["id"], [])}
+                                     for entry in scan["drivers"]]},
+        "lineup": {**lineup, "providers_ready": cli_registry.lineup_ready_providers(scan, prepared.config, refs)},
+        "prereqs": cli_registry.prereq_status(),
+    }
 
 
 def _scan_launch_host(repo: Path, config: BatonConfig, credentials_path: Path) -> cli_registry.CliScanResult:
@@ -4453,6 +4467,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self.log_message("Ignoring client-supplied install fields %s; only registry recipes run", ignored)
         if payload.get("confirmed") is not True:
             raise _BadRequest("Installing a CLI requires confirmed: true")
+        if "prereq" in payload:
+            if "id" in payload or "cli_id" in payload:
+                raise _BadRequest("Give either id or prereq, not both")
+            prereq_id = _text_field(payload, "prereq")
+            try:
+                result = cli_registry.run_prereq_install(prereq_id, confirmed=True)
+            except KeyError:
+                self._send_json(404, {"error": f"Unknown prerequisite {prereq_id!r}"})
+                return
+            except cli_registry.PrereqInstallUnavailable as exc:
+                self._send_json(409, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._send_json(500, {"error": str(exc)})
+                return
+            self._send_json(200, result)
+            return
         cli_id = self._cli_id(payload)
         try:
             result = cli_registry.run_cli_install(cli_id, confirmed=True)
@@ -4665,12 +4696,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             not isinstance(value, str) for value in role_providers.values()
         ):
             raise _BadRequest("role_providers must map roles to provider ids")
+        # Explicit model_overrides win over the lineup for the same role, so those roles need no lookup.
+        role_providers = {role: provider for role, provider in role_providers.items() if role not in overrides}
         if role_providers:
             if config is None:
                 with self.server.config_lock:
                     config = self.server.loader.current
             try:
-                # Explicit model_overrides win over the lineup for the same role.
                 overrides = {**cli_registry.lineup_model_overrides(role_providers, config), **overrides}
             except ValueError as exc:
                 raise _BadRequest(str(exc)) from exc

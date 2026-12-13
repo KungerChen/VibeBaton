@@ -27,7 +27,7 @@ EXECUTION_ROLES = ("micro_orchestrator", "bulk_worker", "visual", "research")
 class SizeTierTests(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = example_config()
-        self.snapshot = build_readiness_snapshot(Path("."), self.cfg, scan_result=example_scan(ALL_READY, http_key=True))
+        self.snapshot = build_readiness_snapshot(Path("."), self.cfg, scan_result=example_scan(ALL_READY, http_key=True, keys=("OPENCODE_API_KEY",)))
         # The team confirmed in step 1 without manual changes.
         self.confirmed = {k: deepcopy(v) for k, v in self.snapshot.default_lineup.items()}
 
@@ -128,7 +128,7 @@ class BudgetTierTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.cfg = example_config()
-        self.scan = example_scan(ALL_READY, http_key=True)
+        self.scan = example_scan(ALL_READY, http_key=True, keys=("OPENCODE_API_KEY",))
 
     def snapshot(self, budget: str):
         cfg = replace(self.cfg, policies=replace(self.cfg.policies, budget_profile=budget))

@@ -102,7 +102,7 @@ class ModelCatalogTests(unittest.TestCase):
                 self.assertIn("claude-opus-4-6", ids)
                 # The feed carries OpenAI rows but no gpt-4o row at all, so the bundled entry is treated as gone.
                 self.assertNotIn("gpt-4o", ids)
-                self.assertIn("deepseek-chat", ids)
+                self.assertIn("deepseek-flash", ids)
                 self.assertNotIn("text-embedding-3-large", ids)
                 self.assertNotIn("deprecated-gpt-3", ids)
 
@@ -686,7 +686,7 @@ class CleanupTests(unittest.TestCase):
 class RecommendationAvailabilityTests(unittest.TestCase):
     def _cli_catalog(self) -> list[dict[str, object]]:
         feed = {"gemini/gemini-4-carbon": {"litellm_provider": "gemini", "mode": "chat"},
-                "deepseek-v4-flash": {"litellm_provider": "deepseek", "mode": "chat"}}
+                "deepseek-flash": {"litellm_provider": "deepseek", "mode": "chat"}}
         with tempfile.TemporaryDirectory() as tmp:
             return _sync(Path(tmp) / "c.json", feed, cli_probe=lambda: CLI_MODELS)["catalog"]["models"]
 
@@ -709,7 +709,7 @@ class RecommendationAvailabilityTests(unittest.TestCase):
         # deepseek-v4.1-flash is OpenCode-only; the official API gets its own eco model.
         self.assertEqual(
             model_catalog.recommend_role_assignment("bulk_worker", ["dsh_deepseek"], models),
-            {"provider": "dsh_deepseek", "model": "deepseek-v4-flash", "effort": "high"},  # feed row has no reasoning flags
+            {"provider": "dsh_deepseek", "model": "deepseek-flash", "effort": "max"},  # the measured effort table
         )
         self.assertEqual(
             model_catalog.recommend_role_assignment("bulk_worker", ["dsh_opencode"], models),

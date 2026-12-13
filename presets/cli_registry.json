@@ -65,8 +65,8 @@
       "official_url": "https://www.npmjs.com/package/@deepseek-ai/dsh",
       "command_template": ["dsh", "--profile", "headless", "--patch", "{package_root}/presets/dsh-headless-opencode-go.patch.yml", "--json", "--permission-mode", "workspace-write", "--approval-policy", "never", "-"],
       "version_cmd": ["dsh", "--version"],
-      "provider_ids": ["dsh_opencode"],
-      "env_keys": ["OPENCODE_API_KEY"]
+      "provider_ids": ["dsh_opencode", "dsh_deepseek"],
+      "env_keys": ["OPENCODE_API_KEY", "DEEPSEEK_API_KEY"]
     },
     {
       "id": "gemini",
@@ -169,6 +169,24 @@
       "version_cmd": ["agy", "--version"],
       "provider_ids": ["agy_sub"],
       "env_keys": []
+    }
+  ],
+  "prereqs": [
+    {
+      "id": "node",
+      "name": "Node.js",
+      "url_en": "https://nodejs.org/en/download",
+      "url_zh": "https://nodejs.org/zh-cn/download",
+      "install": {
+        "win32": ["winget", "install", "--id", "OpenJS.NodeJS.LTS", "-e", "--source", "winget", "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"],
+        "darwin": ["brew", "install", "node"]
+      }
+    },
+    {
+      "id": "python",
+      "name": "Python",
+      "url_en": "https://www.python.org/downloads/",
+      "url_zh": "https://www.python.org/downloads/"
     }
   ]
 }

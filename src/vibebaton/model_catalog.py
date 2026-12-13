@@ -202,9 +202,7 @@ BUNDLED_MODELS: tuple[ModelCatalogEntry, ...] = (
     # defines (their efforts come from that file); dsh_deepseek lists DeepSeek's own API IDs.
     _model("deepseek-v4.1-flash", "deepseek", ("dsh_opencode",), "latest", "eco", 1, "max"),
     _model("deepseek-v4-pro", "deepseek", ("dsh_opencode", "dsh_deepseek"), "latest", "standard", 2, "high"),
-    _model("deepseek-v4-flash", "deepseek", ("dsh_deepseek",), "latest", "eco", 3, "max"),
-    _model("deepseek-reasoner", "deepseek", ("dsh_deepseek",), "legacy", "standard", 4, "high"),
-    _model("deepseek-chat", "deepseek", ("dsh_deepseek",), "legacy", "eco", 5, "high"),
+    _model("deepseek-flash", "deepseek", ("dsh_deepseek",), "latest", "eco", 3, "max"),
 )
 # Channel-only IDs that the first-party feed never lists; never hide them for being absent from it.
 _FEED_ABSENCE_EXEMPT_IDS = frozenset({"deepseek-v4.1-flash"})
@@ -320,10 +318,10 @@ TIER_RECOMMENDATIONS: dict[RoleTier, list[TierRecommendation]] = {
         },
         {
             "providers": ["dsh_deepseek"],
-            "model": "deepseek-v4-flash",
-            "effort": "high",
+            "model": "deepseek-flash",
+            "effort": "max",
             "note_en": "Best value worker on the DeepSeek API.",
-            "note_zh": "L3 首选（DeepSeek 官方 API）：DeepSeek V4 Flash（High 思考强度）。",
+            "note_zh": "L3 首选（DeepSeek 官方 API）：DeepSeek Flash（Max 思考强度）。",
         },
         {
             "providers": ["claude_sub"],
@@ -783,8 +781,8 @@ def _vendor_probe_env(
 
         path = credentials_path or default_credentials_path()
         creds = _read_local_credentials(path)
-        for key, value in creds.get("env", {}).items():
-            if isinstance(key, str) and isinstance(value, str) and value.strip():
+        for key, value in creds.items():
+            if value.strip():
                 merged[key] = value.strip()
     except Exception:
         pass
@@ -893,7 +891,7 @@ class _CatalogCache(TypedDict):
     last_error: str | None
     # {provider: efforts} a tool declares for all its models (Claude Code's ``--effort`` help line).
     cli_declared: NotRequired[dict[str, list[str]]]
-    # {model_id: efforts} derived from the feed's reasoning flags (HTTP channels and dsh_deepseek).
+    # {model_id: efforts} derived from the feed's reasoning flags (HTTP channels).
     feed_efforts: NotRequired[dict[str, list[str]]]
     # {provider: {model_id: speed tiers}} the subscription CLIs advertise (Codex's ``additional_speed_tiers``).
     cli_speeds: NotRequired[CliModels]
@@ -1431,7 +1429,13 @@ CLAUDE_MODEL_ALIASES: dict[str, str] = {
     "fable": "claude-fable-5-2",
 }
 # Providers whose models are checked against feed reasoning flags.
-_FEED_EFFORT_PROVIDERS = frozenset({"openai_http", "gemini_http", "dsh_deepseek"})
+_FEED_EFFORT_PROVIDERS = frozenset({"openai_http", "gemini_http"})
+# dsh_deepseek efforts measured with DSH against the official DeepSeek API (Phase 30): the levels that
+# exited 0 for each model. medium and xhigh returned UNSUPPORTED_REASONING_EFFORT.
+_DSH_DEEPSEEK_EFFORTS: dict[str, tuple[str, ...]] = {
+    "deepseek-v4-pro": ("low", "high", "max"),
+    "deepseek-flash": ("low", "high", "max"),
+}
 # Gemini CLI has no effort flag at all.
 _NO_EFFORT_PROVIDERS = frozenset({"gemini_sub"})
 DSH_PATCH_FILE = "dsh-headless-opencode-go.patch.yml"
@@ -1579,6 +1583,8 @@ def _provider_efforts(
     """The most reliable effort list for a model on a provider, and where it came from."""
     if provider == "dsh_opencode" and model_id in dsh_efforts:
         return _known_efforts(list(dsh_efforts[model_id])), "cli_models"
+    if provider == "dsh_deepseek" and model_id in _DSH_DEEPSEEK_EFFORTS:
+        return _known_efforts(list(_DSH_DEEPSEEK_EFFORTS[model_id])), "cli_models"
     if provider in ("codex_sub", "agy_sub") and model_id in cli_models.get(provider, {}):
         # Tools report their own names (Codex's "ultra"); keep every level we can order.
         return _known_efforts(cli_models[provider][model_id]), "cli_models"
@@ -1632,8 +1638,8 @@ def resolve_catalog_efforts(
     the speed tiers stay unknown and a requested speed is left as is.
 
     Sources, most reliable first: the tool's per-model list (Codex cache, ``agy models``, the DSH patch
-    file), a tool-wide declaration (Claude Code ``--effort``; Gemini CLI has none), feed reasoning flags
-    (HTTP channels and dsh_deepseek), then low/medium/high marked ``default``. ``efforts`` becomes the
+    file, the measured dsh_deepseek table), a tool-wide declaration (Claude Code ``--effort``; Gemini CLI
+    has none), feed reasoning flags (HTTP channels), then low/medium/high marked ``default``. ``efforts`` becomes the
     union over providers.
     """
     dsh = _dsh_patch_efforts() if dsh_efforts is None else dsh_efforts

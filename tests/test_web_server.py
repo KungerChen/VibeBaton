@@ -381,19 +381,19 @@ class TestWebApi(WebServerTestCase):
             )
             self.assertEqual(self._request(Request(first + "/api/config/roles"))[0], 200)
             self.assertCountEqual([call.kwargs["provider"] for call in probe.call_args_list], [
-                "agy_sub", "claude_sub", "codex_sub", "dsh_opencode", "gemini_sub", "gemini_http",
+                "agy_sub", "claude_sub", "codex_sub", "dsh_opencode", "dsh_deepseek", "gemini_sub", "gemini_http",
             ])
 
             clock.return_value = 159.999
             self.assertEqual(self._request(Request(second + "/api/presets"))[0], 200)
-            self.assertEqual(probe.call_count, 6)
+            self.assertEqual(probe.call_count, 7)
 
             clock.return_value = 160.0
             self.assertEqual(self._request(Request(second + "/api/config/roles"))[0], 200)
             deadline = time.monotonic() + 10
-            while probe.call_count < 12 and time.monotonic() < deadline:
+            while probe.call_count < 14 and time.monotonic() < deadline:
                 time.sleep(0.01)
-            self.assertEqual(probe.call_count, 12)
+            self.assertEqual(probe.call_count, 14)
 
     def test_flagship_preset_details(self) -> None:
         status, _, body = self.get("/api/presets/flagship_4tier")
@@ -1115,7 +1115,7 @@ class TestCredentialsApi(WebServerTestCase):
 
         self.assertEqual(self.send_json("/api/credentials", {"OPENAI_API_KEY": "test-credential"})[0], 200)
         self.assertEqual(self.get("/api/config/roles")[0], 200)
-        self.assertEqual(self.provider_probe.call_count, 6)
+        self.assertEqual(self.provider_probe.call_count, 7)  # one per example provider
 
     def test_credentials_post_cannot_write_into_the_served_repository(self) -> None:
         original = self.config_path.read_bytes()
@@ -1266,7 +1266,8 @@ class TestCredentialsApi(WebServerTestCase):
         self.server.cli_model_probe = lambda: {"codex_sub": {"gpt-6.3-astra": ["low", "medium", "high"]}}
         self.server.cli_declared_probe = lambda: {}
         self.server.cli_speed_probe = lambda: {"codex_sub": {"gpt-6.3-astra": ["fast"]}}
-        with patch.dict(os.environ, {"VIBEBATON_DISABLE_MODEL_SYNC": "0"}):
+        with patch.dict(os.environ, {"VIBEBATON_DISABLE_MODEL_SYNC": "0"}), \
+                patch("vibebaton.cli_registry.refresh_windows_path", return_value=[]):  # no real registry reads
             scan_status, _, _ = self.send_json("/api/cli-registry/scan", {"force": True})
             cat_status, _, cat_body = self._request(Request(self.base + "/api/models/catalog"))
         self.assertEqual(scan_status, 200)

@@ -713,6 +713,10 @@ class AssistantModelsRouteTests(AssistantChatCase):
 
     def ready_dsh(self) -> None:
         """Make the host scan report a locally configured DSH without an OPENCODE_API_KEY."""
+        # The local DSH profile holds the key: it is registered under refs in DSH's own credential file.
+        dsh_credentials = Path(self.enterContext(tempfile.TemporaryDirectory())) / ".credentials.yaml"
+        dsh_credentials.write_text("refs:\n  OPENCODE_API_KEY:\n    source: keychain\n", encoding="utf-8")
+        self.enterContext(patch.dict(os.environ, {"VIBEBATON_DSH_CREDENTIALS": str(dsh_credentials)}))
         self.enterContext(patch.object(
             cli_registry, "resolve_cli_binary",
             side_effect=lambda name: f"/fake/bin/{name}" if name in {"node", "dsh"} else None,

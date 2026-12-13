@@ -1,0 +1,8 @@
+# VibeBaton overlay for DeepSeek Harness (`dsh --profile headless`) using the official DeepSeek API.
+# Only selects the model and reasoning effort from VIBEBATON_MODEL. DSH local credentials stay
+# disabled; DEEPSEEK_API_KEY is read from the environment.
+- id: agent-default-model
+  config:
+    provider: deepseek-official
+    model: !!js (process.env.VIBEBATON_MODEL || 'deepseek-flash').split('@')[0]
+    reasoningEffort: !!js (process.env.VIBEBATON_MODEL || '').split('@')[1] || 'high'

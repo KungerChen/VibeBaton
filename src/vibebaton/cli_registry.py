@@ -89,10 +89,27 @@ class CliTag(TypedDict):
     summary_zh: str
 
 
+class CliPrereq(TypedDict):
+    id: str
+    name: str
+    url_en: str
+    url_zh: str
+    # Install argv per platform (``win32``, ``darwin``); a platform without one only gets the download link.
+    install: NotRequired[dict[str, list[str]]]
+
+
+class CliPrereqStatus(TypedDict):
+    id: str
+    present: bool
+    install_cmd: list[str] | None
+    can_install: bool
+
+
 class CliRegistry(TypedDict):
     schema_version: int
     drivers: list[CliDriver]
     tags: list[CliTag]
+    prereqs: list[CliPrereq]
 
 
 class CliScanEntry(TypedDict):
@@ -188,6 +205,35 @@ def _validate_driver(raw: object, index: int) -> CliDriver:
     return raw  # type: ignore[return-value]
 
 
+_PREREQ_STR_FIELDS = ("id", "name", "url_en", "url_zh")
+_PREREQ_PLATFORMS = ("win32", "darwin")
+
+
+def _validate_prereq(raw: object, index: int) -> CliPrereq:
+    if not isinstance(raw, dict):
+        raise ValueError(f"prereqs[{index}] must be a JSON object")
+    where = f"prereq {raw.get('id', index)!r}"
+    for name in _PREREQ_STR_FIELDS:
+        if not isinstance(raw.get(name), str) or not raw[name].strip():
+            raise ValueError(f"{where}: '{name}' must be a non-empty string")
+    if raw["id"] not in PREREQ_BINARIES:
+        raise ValueError(f"{where}: unknown prereq runtime; expected one of {sorted(PREREQ_BINARIES)}")
+    for name in ("url_en", "url_zh"):
+        if not raw[name].startswith("https://"):
+            raise ValueError(f"{where}: '{name}' must start with https://")
+    install = raw.get("install", {})
+    if not isinstance(install, dict):
+        raise ValueError(f"{where}: 'install' must map platforms to argv lists")
+    for platform, argv in install.items():
+        if platform not in _PREREQ_PLATFORMS:
+            raise ValueError(f"{where}: 'install' platform must be one of {_PREREQ_PLATFORMS}")
+        if not validate_install_recipe(argv):
+            raise ValueError(
+                f"{where}: 'install.{platform}' must start with an allowlisted installer {ALLOWED_INSTALL_PREFIXES}"
+            )
+    return raw  # type: ignore[return-value]
+
+
 def _validate_tag(raw: object, index: int) -> CliTag:
     if not isinstance(raw, dict) or not all(
         isinstance(raw.get(name), str) and raw[name].strip() for name in _TAG_FIELDS
@@ -217,10 +263,18 @@ def load_cli_registry(path: str | Path | None = None) -> CliRegistry:
     duplicates = sorted({driver_id for driver_id in ids if ids.count(driver_id) > 1})
     if duplicates:
         raise ValueError(f"Duplicate CLI driver id(s): {duplicates}")
+    prereqs = data.get("prereqs", [])
+    if not isinstance(prereqs, list):
+        raise ValueError("CLI registry 'prereqs' must be a list")
+    validated_prereqs = [_validate_prereq(raw, index) for index, raw in enumerate(prereqs)]
+    prereq_ids = [prereq["id"] for prereq in validated_prereqs]
+    if len(set(prereq_ids)) != len(prereq_ids):
+        raise ValueError("Duplicate CLI prereq id(s)")
     return {
         "schema_version": SCHEMA_VERSION,
         "drivers": validated,
         "tags": [_validate_tag(raw, index) for index, raw in enumerate(tags)],
+        "prereqs": validated_prereqs,
     }
 
 
@@ -483,6 +537,11 @@ def run_cli_install(
     recipe = driver["install_cmd"]
     if not validate_install_recipe(recipe):
         raise ValueError(f"Install recipe for {cli_id!r} is not on the installer allowlist.")
+    return _run_install_recipe(cli_id, recipe, timeout_sec)
+
+
+def _run_install_recipe(item_id: str, recipe: list[str], timeout_sec: float) -> CliInstallResult:
+    """Run a validated registry install argv (no shell, no window) and report its output tail."""
     # ``resolve_cli_binary`` honours PATHEXT, so ``npm`` normally resolves to ``npm.cmd`` on
     # Windows; the explicit mapping covers the unresolved case (CreateProcess ignores .cmd).
     installer = resolve_cli_binary(recipe[0])
@@ -499,13 +558,112 @@ def run_cli_install(
         returncode, output = -1, f"Install timed out after {timeout_sec:g}s."
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         returncode, output = -1, f"Installer could not start: {exc}"
+    if returncode == 0:
+        # A new runtime or CLI may have added a PATH directory this process has not seen yet.
+        refresh_windows_path()
+        invalidate_scan_cache()
     return {
-        "id": cli_id,
+        "id": item_id,
         "ok": returncode == 0,
         "command": list(recipe),
         "returncode": returncode,
         "output": output[-_OUTPUT_TAIL_CHARS:],
     }
+
+
+class PrereqInstallUnavailable(Exception):
+    """The registered prerequisite has no install command for this platform."""
+
+
+def _find_prereq(prereq_id: str, registry: CliRegistry | None) -> CliPrereq:
+    """Return the trusted registry prerequisite for ``prereq_id`` or raise ``KeyError``."""
+    for prereq in (registry or load_cli_registry())["prereqs"]:
+        if prereq["id"] == prereq_id:
+            return prereq
+    raise KeyError(f"Unknown CLI prereq: {prereq_id!r}")
+
+
+def prereq_install_cmd(prereq: CliPrereq) -> list[str] | None:
+    """The registry install argv for this server's platform, or None."""
+    recipe = prereq.get("install", {}).get(sys.platform)
+    return list(recipe) if recipe else None
+
+
+def prereq_status(registry: CliRegistry | None = None) -> list[CliPrereqStatus]:
+    """Each registered prerequisite: present on this host, its install argv here, and whether its installer exists."""
+    statuses: list[CliPrereqStatus] = []
+    for prereq in (registry or load_cli_registry())["prereqs"]:
+        install_cmd = prereq_install_cmd(prereq)
+        statuses.append({
+            "id": prereq["id"],
+            "present": any(resolve_cli_binary(binary) for binary in PREREQ_BINARIES[prereq["id"]]),
+            "install_cmd": install_cmd,
+            "can_install": bool(install_cmd) and resolve_cli_binary(install_cmd[0]) is not None,
+        })
+    return statuses
+
+
+def run_prereq_install(
+    prereq_id: str,
+    confirmed: bool = False,
+    *,
+    registry: CliRegistry | None = None,
+    timeout_sec: float = 900.0,
+) -> CliInstallResult:
+    """Run the registry's install argv for a prerequisite on this platform, like ``run_cli_install``.
+
+    ``confirmed`` false -> ``PermissionError``; unknown ``prereq_id`` -> ``KeyError``; no install
+    command for this platform -> ``PrereqInstallUnavailable`` (nothing runs).
+    """
+    if confirmed is not True:
+        raise PermissionError("Installing a prerequisite requires explicit user confirmation.")
+    recipe = prereq_install_cmd(_find_prereq(prereq_id, registry))
+    if recipe is None:
+        raise PrereqInstallUnavailable(f"No install command for {prereq_id!r} on this platform.")
+    if not validate_install_recipe(recipe):
+        raise ValueError(f"Install recipe for {prereq_id!r} is not on the installer allowlist.")
+    invalidate_scan_cache()
+    return _run_install_recipe(prereq_id, recipe, timeout_sec)
+
+
+def _path_key(directory: str) -> str:
+    return directory.rstrip("\\/").casefold()
+
+
+def refresh_windows_path() -> list[str]:
+    """On Windows, append the registry's system and user ``Path`` directories this process lacks.
+
+    Variables are expanded with ``winreg.ExpandEnvironmentStrings``; existing entries and their order
+    never change, and entries compare case-insensitively without trailing slashes. Returns the added
+    directories. Other platforms do nothing.
+    """
+    if sys.platform != "win32":
+        return []
+    import winreg
+
+    sources = (
+        (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+        (winreg.HKEY_CURRENT_USER, "Environment"),
+    )
+    current = os.environ.get("PATH", "")
+    seen = {_path_key(entry) for entry in current.split(";") if entry.strip()}
+    added: list[str] = []
+    for root, subkey in sources:
+        try:
+            with winreg.OpenKey(root, subkey) as key:
+                value, _ = winreg.QueryValueEx(key, "Path")
+        except OSError:
+            continue
+        if not isinstance(value, str):
+            continue
+        for entry in winreg.ExpandEnvironmentStrings(value).split(";"):
+            entry = entry.strip()
+            if entry and _path_key(entry) not in seen:
+                seen.add(_path_key(entry))
+                added.append(entry)
+    if added:
+        os.environ["PATH"] = ";".join([current.rstrip(";"), *added] if current.strip(";") else added)
+    return added
 
 
 def launch_cli_login(cli_id: str, *, registry: CliRegistry | None = None) -> CliLoginResult:
@@ -539,7 +697,59 @@ def launch_cli_login(cli_id: str, *, registry: CliRegistry | None = None) -> Cli
     }
 
 
-def build_recommended_lineup(scan_result: CliScanResult, cfg: BatonConfig) -> RecommendedLineup:
+def lineup_ready_providers(
+    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
+) -> list[str]:
+    """Providers a lineup may use: ready CLIs that really run (registry/scan order), then HTTP providers
+    whose key is present. ``dsh_refs`` defaults to the key names in DSH's credential file."""
+    refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
+    drivers = {driver["id"]: driver for driver in load_cli_registry()["drivers"]}
+    keys = set(scan_result["http_api_keys_present"])
+    ready: list[str] = []
+    for entry in scan_result["drivers"]:
+        if entry["id"] in drivers and entry["status"] == "ready":
+            driver = drivers[entry["id"]]
+            ready += [
+                pid for pid in driver["provider_ids"]
+                if pid in cfg.providers and _provider_runnable(cfg.providers[pid], driver, keys, refs)
+            ]
+    ready += [
+        name for name, provider in cfg.providers.items()
+        if provider.type == "http" and provider.api_key_env in keys
+    ]
+    return list(dict.fromkeys(ready))
+
+
+def driver_keys_needed(
+    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
+) -> dict[str, list[str]]:
+    """``{driver id: key names}`` for each ready tool whose configured providers all lack their keys.
+
+    Only providers listed for the tool and matching its binary count; the keys follow the tool's
+    ``provider_ids`` order and any one of them is enough. Every other tool maps to ``[]``.
+    """
+    refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
+    drivers = {driver["id"]: driver for driver in load_cli_registry()["drivers"]}
+    keys = set(scan_result["http_api_keys_present"])
+    needed: dict[str, list[str]] = {}
+    for entry in scan_result["drivers"]:
+        driver = drivers.get(entry["id"])
+        matched = [
+            pid for pid in (driver["provider_ids"] if driver else ())
+            if pid in cfg.providers and _matches_driver(cfg.providers[pid], driver)
+        ] if entry["status"] == "ready" else []
+        if matched and not any(credentials.provider_keys_ready(pid, keys, refs) for pid in matched):
+            needed[entry["id"]] = list(dict.fromkeys(
+                key for pid in matched for key in credentials.PROVIDER_KEY_MAP.get(pid, ())
+            ))
+        else:
+            needed[entry["id"]] = []
+    return needed
+
+
+def build_recommended_lineup(
+    scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
+) -> RecommendedLineup:
     """Synthesize a runnable role->provider_id lineup from what is ready on this host.
 
     Contract:
@@ -556,25 +766,16 @@ def build_recommended_lineup(scan_result: CliScanResult, cfg: BatonConfig) -> Re
     """
     drivers = {driver["id"]: driver for driver in load_cli_registry()["drivers"]}
     entries = [entry for entry in scan_result["drivers"] if entry["id"] in drivers]
-    keys = set(scan_result["http_api_keys_present"])
+    refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
 
     # Ready providers in preference order: ready CLIs (registry/scan order) first, then HTTP keys.
-    ready: list[str] = []
-    for entry in entries:
-        if entry["status"] == "ready":
-            driver = drivers[entry["id"]]
-            ready += [
-                pid for pid in driver["provider_ids"]
-                if pid in cfg.providers and _provider_runnable(cfg.providers[pid], driver, keys)
-            ]
-    ready += [
-        name for name, provider in cfg.providers.items()
-        if provider.type == "http" and provider.api_key_env in keys
-    ]
-    ready = list(dict.fromkeys(ready))
+    ready = lineup_ready_providers(scan_result, cfg, refs)
 
     if not ready:
-        notes_en, notes_zh = _next_step_notes(entries, drivers, cfg)
+        notes_en, notes_zh = _next_step_notes(
+            entries, drivers, cfg, keys_needed=driver_keys_needed(scan_result, cfg, refs),
+            keys_present=scan_result["http_api_keys_present"],
+        )
         return {"ready": False, "roles": {}, "source": "cli", "notes_en": notes_en, "notes_zh": notes_zh}
 
     roles = {
@@ -628,10 +829,19 @@ def lineup_model_overrides(role_providers: Mapping[str, str], cfg: BatonConfig) 
     return overrides
 
 
-def _provider_runnable(provider: ProviderConfig, driver: CliDriver, keys: set[str]) -> bool:
-    """A ready driver backs a provider only if that provider really runs: HTTP needs its key, CLI needs this binary."""
+def _provider_runnable(
+    provider: ProviderConfig, driver: CliDriver, keys: set[str], dsh_refs: Iterable[str] = (),
+) -> bool:
+    """A ready driver backs a provider only if that provider really runs: HTTP needs its key, CLI needs this
+    binary and its required keys in place (``credentials.provider_keys_ready``)."""
     if provider.type == "http":
         return provider.api_key_env in keys
+    return _matches_driver(provider, driver) and credentials.provider_keys_ready(
+        provider.name, keys, frozenset(dsh_refs),
+    )
+
+
+def _matches_driver(provider: ProviderConfig, driver: CliDriver) -> bool:
     if not provider.command:
         return False
     executable = provider.command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
@@ -642,8 +852,11 @@ def _provider_runnable(provider: ProviderConfig, driver: CliDriver, keys: set[st
 
 def _next_step_notes(
     entries: list[CliScanEntry], drivers: dict[str, CliDriver], cfg: BatonConfig,
+    keys_needed: Mapping[str, list[str]] | None = None, keys_present: Iterable[str] = (),
 ) -> tuple[str, str]:
-    """Name the single cheapest next step when nothing is ready: log in > install > add a key > prereq."""
+    """Name the single cheapest next step when nothing is ready: log in > add a tool's missing key >
+    install > add a key > prereq. Among tools not installed, one whose provider key is already in place
+    comes first."""
     by_status: dict[str, CliDriver] = {}
     for entry in entries:
         by_status.setdefault(entry["status"], drivers[entry["id"]])
@@ -653,7 +866,27 @@ def _next_step_notes(
             f"Nothing is ready yet. Next step: sign in to {driver['name']} by running `{login}`.",
             f"尚无可用的提供方。下一步：运行 `{login}` 登录 {driver['name']}。",
         )
-    if driver := by_status.get("missing"):
+    needed = next((keys for entry in entries if (keys := (keys_needed or {}).get(entry["id"]))), None)
+    if needed:
+        return (
+            f"Nothing is ready yet. Add {' or '.join(needed)}",
+            f"尚无可用的提供方，需填写 {' 或 '.join(needed)}",
+        )
+    present = set(keys_present)
+    keyed = next((
+        entry for status in ("missing", "prereq_missing") for entry in entries
+        if entry["status"] == status and any(
+            key in present
+            for pid in drivers[entry["id"]]["provider_ids"] for key in credentials.PROVIDER_KEY_MAP.get(pid, ())
+        )
+    ), None)
+    if keyed is not None and keyed["status"] == "missing":
+        name = drivers[keyed["id"]]["name"]
+        return (
+            f"Nothing is ready yet. Next step: install {name} (one click).",
+            f"尚无可用的提供方。下一步：一键安装 {name}。",
+        )
+    if keyed is None and (driver := by_status.get("missing")):
         return (
             f"Nothing is ready yet. Next step: install {driver['name']} (one click, then sign in).",
             f"尚无可用的提供方。下一步：一键安装 {driver['name']}，然后登录。",
@@ -662,12 +895,12 @@ def _next_step_notes(
         (provider.api_key_env for provider in cfg.providers.values() if provider.type == "http" and provider.api_key_env),
         None,
     )
-    if key:
+    if key and keyed is None:
         return (
-            f"Nothing is ready yet. Next step: add {key} in the credentials panel.",
-            f"尚无可用的提供方。下一步：在凭据面板中填写 {key}。",
+            f"Nothing is ready yet. Next step: add {key}.",
+            f"尚无可用的提供方。下一步：填写 {key}。",
         )
-    prereq = next((p for entry in entries for p in entry["prereq_missing"]), "node")
+    prereq = next((p for entry in ([keyed] if keyed else entries) for p in entry["prereq_missing"]), "node")
     return (
         f"Nothing is ready yet. Next step: install {prereq}, then install one AI coding CLI.",
         f"尚无可用的提供方。下一步：先安装 {prereq}，再安装一个 AI 编程 CLI。",

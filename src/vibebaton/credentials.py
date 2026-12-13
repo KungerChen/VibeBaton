@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Literal, TypedDict
 from urllib.parse import urlparse
@@ -35,6 +35,9 @@ PROVIDER_KEY_MAP: dict[str, tuple[str, ...]] = {
     "dsh_deepseek": ("DEEPSEEK_API_KEY",),
     "dsh_opencode": ("OPENCODE_API_KEY",),
 }
+# Providers whose DSH patch file enables DSH's own credential store (``~/.dsh/.credentials.yaml``):
+# a required key registered under its ``refs`` reaches the provider without VibeBaton.
+DSH_CREDENTIAL_PROVIDERS: frozenset[str] = frozenset({"dsh_opencode"})
 # Keys a provider uses when present but does not need: the Claude Code long-lived token from
 # `claude setup-token` (one year) outlives the browser sign-in that headless runs otherwise depend on.
 PROVIDER_OPTIONAL_KEY_MAP: dict[str, tuple[str, ...]] = {
@@ -161,6 +164,53 @@ def list_present_provider_keys(keys: tuple[str, ...], credentials_path: Path | N
     except (OSError, ValueError):
         local = {}
     return sorted({key for key in keys if _credential_value(key, local)[0]})
+
+
+def read_dsh_credential_refs(path: Path | None = None) -> frozenset[str]:
+    """Key names listed under ``refs`` in DSH's credential file; never reads their values.
+
+    The path is ``path``, else ``VIBEBATON_DSH_CREDENTIALS``, else ``~/.dsh/.credentials.yaml``.
+    Lines are matched without a YAML parser; an unreadable or missing file counts as empty.
+    """
+    try:
+        if path is None:
+            override = os.environ.get("VIBEBATON_DSH_CREDENTIALS")
+            path = Path(override) if override else Path.home() / ".dsh" / ".credentials.yaml"
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, RuntimeError):  # RuntimeError: no home directory can be determined
+        return frozenset()
+    names: set[str] = set()
+    refs_indent: int | None = None
+    child_indent: int | None = None
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        line = raw.strip()
+        if refs_indent is not None and indent <= refs_indent:
+            refs_indent = child_indent = None
+        if refs_indent is None:
+            if re.match(r"^refs\s*:\s*(#.*)?$", line):
+                refs_indent = indent
+            continue
+        if child_indent is None:
+            child_indent = indent
+        if indent == child_indent and (match := re.match(r"^['\"]?([A-Za-z_][\w.\-]*)['\"]?\s*:", line)):
+            names.add(match.group(1))
+    return frozenset(names)
+
+
+def provider_keys_ready(
+    provider: str, present_keys: Collection[str], dsh_refs: Collection[str] = (),
+) -> bool:
+    """Whether ``provider``'s required keys are in place: all in ``present_keys``, or, for a provider
+    that uses DSH's credential store, all in ``dsh_refs``. Providers without required keys are ready."""
+    required = PROVIDER_KEY_MAP.get(provider)
+    if required is None:
+        return True
+    if all(key in present_keys for key in required):
+        return True
+    return provider in DSH_CREDENTIAL_PROVIDERS and all(key in dsh_refs for key in required)
 
 
 def _replace_credentials(path: Path, local: dict[str, object]) -> None:

@@ -19,7 +19,7 @@ A ready team flagged ``customized`` is kept across sizes and budgets.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -620,13 +620,7 @@ def _http_configured(provider: ProviderConfig) -> bool:
         return False
 
 
-def _matches_driver(provider: ProviderConfig, driver: cli_registry.CliDriver) -> bool:
-    if not provider.command:
-        return False
-    executable = provider.command[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
-    for suffix in (".exe", ".cmd", ".bat", ".ps1"):
-        executable = executable.removesuffix(suffix)
-    return executable == driver["binary"].lower()
+_matches_driver = cli_registry._matches_driver
 
 
 def _installed_cli(entry: cli_registry.CliScanEntry) -> bool:
@@ -836,6 +830,7 @@ def build_readiness_snapshot(
     models: Sequence[model_catalog.ModelCatalogEntry] | None = None,
     panel_ranking: Mapping[str, Any] | None = None,
     scan_max_age_sec: float = 0.0,
+    dsh_refs: Iterable[str] | None = None,
 ) -> ReadinessSnapshot:
     """Read config, local credential/CLI scan, presets, and effective panel settings.
 
@@ -845,6 +840,8 @@ def build_readiness_snapshot(
     ``models`` is the model catalog the setup step shows; the bundled one by default.
     ``panel_ranking`` is the cached Arena ranking (``panel_ranking.read_panel_ranking``); None picks the
     panel in catalog order. ``scan_max_age_sec`` lets the registry scan reuse a recent result.
+    A registered CLI provider is ready only with its required keys in place
+    (``credentials.provider_keys_ready``); ``dsh_refs`` defaults to the key names in DSH's credential file.
     """
     registry = cli_registry.load_cli_registry()
     scan = scan_result if scan_result is not None else cli_registry.scan_host_clis(
@@ -852,6 +849,7 @@ def build_readiness_snapshot(
     )
     entries = {entry["id"]: entry for entry in scan["drivers"]}
     keys = set(scan["http_api_keys_present"])
+    refs = frozenset(credentials.read_dsh_credential_refs() if dsh_refs is None else dsh_refs)
     providers: list[ProviderReadiness] = []
     for name, provider in cfg.providers.items():
         if provider.type == "http":
@@ -862,7 +860,8 @@ def build_readiness_snapshot(
                        if name in driver["provider_ids"] and _matches_driver(provider, driver)
                        and driver["id"] in entries]
             installed = any(_installed_cli(entry) for entry in matched)
-            authenticated = any(entry["status"] == "ready" and bool(entry["binary_path"]) for entry in matched)
+            authenticated = any(entry["status"] == "ready" and bool(entry["binary_path"]) for entry in matched) \
+                and credentials.provider_keys_ready(name, keys, refs)
             if not any(name in driver["provider_ids"] for driver in registry["drivers"]):
                 # Custom CLI providers have no registry driver. Use the normal
                 # provider check; never use this fallback to bypass a known

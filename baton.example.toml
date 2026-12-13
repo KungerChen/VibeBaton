@@ -89,6 +89,18 @@ prompt_via = "stdin"
 stall_timeout_sec = 240
 hard_timeout_sec = 1200
 
+[providers.dsh_deepseek]
+type = "cli"
+max_concurrency = 4
+cooldown_backoff_sec = [30, 120, 300]
+rate_limit_regex = "(rate.?limit|429|quota|temporarily unavailable|overloaded)"
+# DeepSeek Harness (dsh) headless mode calling the official DeepSeek API with DEEPSEEK_API_KEY.
+# The patch overlay only selects the model; the key comes from the environment.
+command = ["dsh", "--profile", "headless", "--patch", "{package_root}/presets/dsh-headless-deepseek.patch.yml", "--json", "--permission-mode", "workspace-write", "--approval-policy", "never", "-"]
+prompt_via = "stdin"
+stall_timeout_sec = 240
+hard_timeout_sec = 1200
+
 # Native headless Antigravity CLI provider (uses your signed-in `agy` / Google AI Ultra session).
 [providers.agy_sub]
 type = "cli"

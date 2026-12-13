@@ -73,7 +73,7 @@ def example_config():
     })
 
 
-def example_scan(ready: tuple[str, ...], *, http_key: bool = False):
+def example_scan(ready: tuple[str, ...], *, http_key: bool = False, keys: tuple[str, ...] = ()):
     entries = []
     for driver in cli_registry.load_cli_registry()["drivers"]:
         status = "ready" if driver["id"] in ready else "missing"
@@ -83,13 +83,15 @@ def example_scan(ready: tuple[str, ...], *, http_key: bool = False):
             "version": "1" if status == "ready" else None,
             "prereq_missing": [], "reason_en": "", "reason_zh": "",
         })
-    return {"drivers": entries, "http_api_keys_present": ["GEMINI_API_KEY"] if http_key else [], "scanned_at": 123.0}
+    present = ["GEMINI_API_KEY"] if http_key else []
+    return {"drivers": entries, "http_api_keys_present": [*present, *keys], "scanned_at": 123.0}
 
 
 class WorkflowRecommendationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = example_config()
-        self.scan = example_scan(("agy", "gemini", "claude", "codex", "dsh"), http_key=True)
+        self.scan = example_scan(("agy", "gemini", "claude", "codex", "dsh"), http_key=True,
+                                 keys=("OPENCODE_API_KEY",))
         self.snapshot = build_readiness_snapshot(Path("."), self.cfg, scan_result=self.scan)
 
     def test_golden_example_selects_size_policy_and_real_eco_model(self) -> None:
@@ -263,7 +265,7 @@ class WorkflowRecommendationTests(unittest.TestCase):
 class SnapshotAndLaunchTests(unittest.TestCase):
     def test_all_shipped_provider_ids_and_dsh_local_profile_are_recognised(self) -> None:
         cfg = example_config()
-        scan = example_scan(("agy", "gemini", "claude", "codex", "dsh"), http_key=True)
+        scan = example_scan(("agy", "gemini", "claude", "codex", "dsh"), http_key=True, keys=("OPENCODE_API_KEY",))
         snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=scan)
         self.assertEqual([p.provider_id for p in snapshot.providers], list(cfg.providers))
         self.assertTrue(all(p.provider_ready and p.credential_ready for p in snapshot.providers))
@@ -315,7 +317,7 @@ class SnapshotAndLaunchTests(unittest.TestCase):
     def test_host_native_configured_role_is_remapped_to_a_real_ready_provider(self) -> None:
         cfg = example_config()
         cfg.roles["brainstorm_and_final_gate"].provider = "host_native"
-        snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=example_scan(("dsh",)))
+        snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=example_scan(("dsh",), keys=("OPENCODE_API_KEY",)))
         result = recommend_workflow("medium", snapshot)
         self.assertEqual(set(result.lineup["roles"].values()), {"dsh_opencode"})
         # The setup step's tiered pick for the only ready provider; deepseek-v4.1-flash does not
@@ -327,7 +329,9 @@ class SnapshotAndLaunchTests(unittest.TestCase):
         cfg = example_config()
         with tempfile.TemporaryDirectory() as directory:
             credentials_path = Path(directory) / "credentials.json"
-            credentials_path.write_text(json.dumps({"GEMINI_API_KEY": "private-example-value"}), encoding="utf-8")
+            credentials_path.write_text(json.dumps({
+                "GEMINI_API_KEY": "private-example-value", "OPENCODE_API_KEY": "private-opencode-value",
+            }), encoding="utf-8")
             with patch.dict("os.environ", {}, clear=True), \
                  patch("vibebaton.cli_registry.resolve_cli_binary", side_effect=lambda binary: f"C:/fake/{binary}.cmd"), \
                  patch("vibebaton.cli_registry._probe", return_value=(0, "ok")):
@@ -335,6 +339,7 @@ class SnapshotAndLaunchTests(unittest.TestCase):
         self.assertTrue(next(p for p in snapshot.providers if p.provider_id == "gemini_http").credential_ready)
         self.assertTrue(next(p for p in snapshot.providers if p.provider_id == "dsh_opencode").credential_ready)
         self.assertNotIn("private-example-value", repr(snapshot))
+        self.assertNotIn("private-opencode-value", repr(snapshot))
         self.assertEqual(recommend_workflow("large", snapshot).mode, "panel")
 
     def test_http_key_and_url_are_independent_preflight_flags(self) -> None:
@@ -351,7 +356,8 @@ class SnapshotAndLaunchTests(unittest.TestCase):
     def test_effective_default_panel_and_unready_primary_member_are_checked(self) -> None:
         cfg = example_config()
         cfg.panel.members.clear()
-        snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=example_scan(("claude", "dsh")))
+        snapshot = build_readiness_snapshot(Path("."), cfg, scan_result=example_scan(("claude", "dsh"),
+                                                                                       keys=("OPENCODE_API_KEY",)))
         # Without members of the user's own, the panel is picked from the ready providers only
         # (it used to list unready ones too), and the unready configured synthesizer is replaced.
         self.assertEqual(set(snapshot.panelist_providers), {"claude_sub", "dsh_opencode"})
