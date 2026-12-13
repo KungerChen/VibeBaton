@@ -4150,6 +4150,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             save_args.append(payload.get("cli_scan_cache_minutes"))
         if "show_console_on_launch" in payload:
             kwargs["show_console_on_launch"] = payload.get("show_console_on_launch")
+        if "motion_preference" in payload:
+            kwargs["motion_preference"] = payload.get("motion_preference")
         try:
             with self.server.config_lock:
                 settings = studio_settings.save(self.server.credentials_path, *save_args, **kwargs)

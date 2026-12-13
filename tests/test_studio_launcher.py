@@ -46,6 +46,24 @@ class StudioLauncherSettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             studio_settings.save(self.creds)
 
+    def test_motion_preference_defaults_round_trips_and_preserves_other_settings(self) -> None:
+        self.assertEqual(studio_settings.load_motion_preference(self.creds), "system")
+
+        studio_settings.save(self.creds, 35, show_console_on_launch=True)
+        for pref in ("reduced", "full", "system"):
+            self.assertEqual(studio_settings.save_motion_preference(self.creds, pref), pref)
+            self.assertEqual(studio_settings.load_motion_preference(self.creds), pref)
+
+        saved = studio_settings.save(self.creds, motion_preference="reduced")
+        self.assertEqual(saved, {"cli_scan_cache_minutes": 35, "show_console_on_launch": True})
+        self.assertEqual(studio_settings.load_motion_preference(self.creds), "reduced")
+
+        for bad in ("auto", "none", 1, True, None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                studio_settings.save_motion_preference(self.creds, bad)
+            with self.subTest(save_bad=bad), self.assertRaises(ValueError):
+                studio_settings.save(self.creds, motion_preference=bad)
+
 
 class StudioLauncherServerTests(WebServerTestCase):
     def test_put_studio_settings_updates_show_console_and_rejects_bad_values(self) -> None:
@@ -58,6 +76,19 @@ class StudioLauncherServerTests(WebServerTestCase):
         self.assertEqual(body, {"cli_scan_cache_minutes": 10, "show_console_on_launch": True})
 
         status, _, _ = self.send_json("/api/studio-settings", {"show_console_on_launch": "yes"}, method="PUT")
+        self.assertEqual(status, 400)
+
+    def test_put_studio_settings_updates_motion_preference_and_rejects_bad_values(self) -> None:
+        status, _, body = self.send_json("/api/studio-settings", {"motion_preference": "reduced"}, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"cli_scan_cache_minutes": 10, "show_console_on_launch": False})
+        self.assertEqual(studio_settings.load_motion_preference(self.server.credentials_path), "reduced")
+
+        status, _, body = self.send_json("/api/studio-settings", {"motion_preference": "full"}, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(studio_settings.load_motion_preference(self.server.credentials_path), "full")
+
+        status, _, _ = self.send_json("/api/studio-settings", {"motion_preference": "invalid"}, method="PUT")
         self.assertEqual(status, 400)
 
     def test_restart_endpoint_requires_local_desktop_and_invokes_spawner(self) -> None:
@@ -204,6 +235,31 @@ class StudioLauncherHelperTests(unittest.TestCase):
         self.assertEqual(len(spawn_calls), 1)
         self.assertFalse(spawn_calls[0]["show_console"])
         self.assertTrue(spawn_calls[0]["exit_on_disconnect"])
+
+    def test_splash_server_renders_motion_preference_and_both_layouts(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        log_path = tmp / "studio.log"
+        for pref in ("system", "full", "reduced"):
+            with self.subTest(pref=pref):
+                state = studio_launcher._SplashState(log_path, motion_preference=pref)
+                srv = studio_launcher._SplashHTTPServer(state)
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                try:
+                    with open_loopback_request(Request(srv.url), timeout=3) as resp:
+                        html = resp.read().decode("utf-8")
+                    self.assertIn(f'data-motion="{pref}"', html)
+                    self.assertIn('class="splash-rich"', html)
+                    self.assertIn('class="splash-simple"', html)
+                    self.assertIn('html[data-motion="reduced"] .splash-rich { display: none; }', html)
+                    self.assertIn("@media (prefers-reduced-motion: reduce)", html)
+                    with open_loopback_request(Request(f"{srv.url}status"), timeout=3) as resp:
+                        snap = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(snap["motion_preference"], pref)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    t.join(timeout=2.0)
 
 
 if __name__ == "__main__":
