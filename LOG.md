@@ -5628,3 +5628,16 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 移除两个已合入且干净的工作树：`D:\Projects\VibeBaton-small-fixes`、`D:\Projects\VibeBaton\.claude\worktrees\nervous-hawking-d3174a`（保留 `C:\Users\A\.codex\worktrees\vbfix15\VibeBaton` 及 `D:\Projects\VibeBaton-evidence`）。
   - 删除的 14 个已合入本地分支及指向提交：`chore/p28-rfc-promote` (`b143ff0`)、`chore/p29-rfc-promote` (`db95ccd`)、`claude/nervous-hawking-d3174a` (`9213ae5`)、`docs/p27-rfc-and-quota-survey` (`a7df19c`)、`feat/p26-live-output` (`90bc079`)、`feat/p26-live-output-web` (`90bc079`)、`feat/p26-local-closeout` (`08ed7a3`)、`feat/p27-worktree-presets` (`d50621e`)、`feat/p28-quota-reset` (`0bc8fdf`)、`feat/p29-remote-mobile` (`13c951d`)、`fix/live-model-catalog-refresh` (`56f46f7`)、`fix/p27-pilot-win-gate-and-report` (`ea08eca`)、`fix/stream-json-and-anthropic-effort` (`8f364c5`) 以及本次 `release/v1.3.0`。
 - **合并与打标**：快进合入 `main`、打标签 `v1.3.0` 并推送 `origin/main` 与 `v1.3.0`，重建主工作区 [web/dist](web/dist)，主工作区另一会话未提交改动原封保留。
+
+<a id="20261212-readme-homepage-overhaul"></a>
+### [20261212-readme-homepage-overhaul] GitHub 主页完全重构与图示事实校验
+
+- **图示全面更新（`docs/assets/`）**：
+  - [hero-light.svg](docs/assets/hero-light.svg) / [hero-dark.svg](docs/assets/hero-dark.svg)：去除口号式标语，主副标题与五节点轨标改写为工程事实描述并补入 `Gates & Review`。
+  - [timeline-light.svg](docs/assets/timeline-light.svg) / [timeline-dark.svg](docs/assets/timeline-dark.svg)：从停留在 `v1.0.4`（9 个版本）更新为覆盖 `v0.1-seed` → `v1.3.0` 全部 12 个版本与 `5,868` 项测试，标明自举演进至宿主统筹的切换点。
+  - 采集并替换 `v1.3.0` Studio 实机截图（已销毁临时演示仓库与 `:7880` 服务）：[studio-overview.png](docs/assets/studio-overview.png)（取代已删除旧壳的 `v1.0.4` 截图，展示绿色就绪胶囊、实时 DAG 与流式输出）、[studio-signoff.png](docs/assets/studio-signoff.png)（桌面端五级风险排序 Diff 与门禁汇总）与 [studio-mobile.png](docs/assets/studio-mobile.png)（`<640px` 单列手机端工作台）。
+- **主页内容重构（[README.md](README.md) 与 [README.zh-CN.md](README.zh-CN.md)）**：
+  - 依据反防御性写作规则改写：删除营销口号、段内防御性免责与内部开发核对清单（原 Phase 14 人工待办），聚焦快速开始、执行闭环、Studio 三阶段工作台、失败恢复与配额休眠、外网扫码配对、折叠配置参考、操作范围及全部 12 个版本索引。
+  - 纠正多项事实偏差：`CLI 注册表` 驱动数量由 8 更正为 **9**（补齐 `agy`）、版本时间线与标签表由 9 更正为 **12**、测试基数统一为 `5,868`（`2,792` UI + `3,076` Python）、HTTP 提供方章节补齐 Anthropic 原生 `/v1/messages`（`output_config.effort`）、Mermaid 流程图补齐可选 `00_PANEL` 与仅阻断返修语义并移除 HTML 转义写法。
+- **验证与合入**：
+  - 在隔离工作树运行 `tests.test_release_collateral tests.test_desktop_app tests.test_version_consistency tests.test_stdlib_only`，校验所有引用的图片文件存在与 `tests/` 契约；快进合入 `main` 并推送 `origin/main`，安全解绑联接并移除临时工作树与分支 `docs/readme-homepage-overhaul`。
