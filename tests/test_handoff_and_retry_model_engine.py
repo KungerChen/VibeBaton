@@ -54,8 +54,9 @@ from vibebaton.schemas import RunLimitPause
 
 
 class HandoffRunCase(unittest.TestCase):
-    """A registered two-milestone run in a temporary repository. Call fail_run to stage a failure."""
+    """A registered two-milestone run with a fresh workspace and database for each test."""
 
+    with_git: ClassVar[bool] = True
     model_overrides: ClassVar[dict[str, str]] = {}
 
     def setUp(self) -> None:
@@ -67,20 +68,8 @@ class HandoffRunCase(unittest.TestCase):
             DaemonSettings(worktree_root=".baton/takeover trees"), PolicySettings(),
             {"local": ProviderConfig("local"), "remote": ProviderConfig("remote", type="http")}, {},
         )
-        self.git("init", "-b", "main")
-        self.git("config", "user.name", "VibeBaton Tests")
-        self.git("config", "user.email", "test@vibebaton.local")
-        self.git("config", "core.autocrlf", "false")
         self.rfc = self.repo / "RFC.md"
         self.rfc.write_text("# Manual recovery\n", encoding="utf-8")
-        self.shared_node_modules = self.repo / "web" / "node_modules"
-        self.shared_node_modules.mkdir(parents=True)
-        (self.shared_node_modules / "keep.txt").write_text("shared", encoding="utf-8")
-        (self.repo / "web" / "index.html").write_text("<main>Test project</main>\n", encoding="utf-8")
-        self.git("add", "RFC.md", "web/index.html")
-        self.git("commit", "-m", "Initial project")
-        self.base_sha = self.git("rev-parse", "HEAD").strip()
-        self.git("branch", self.cfg.daemon.dev_branch)
 
         self.store = StateStore(self.repo / ".baton" / "state.sqlite", workspace=self.repo)
         self.run_id = self.store.create_run(
@@ -95,8 +84,27 @@ class HandoffRunCase(unittest.TestCase):
         ])
         self.store.register_plan(self.run_id, self.plan)
         self.branches = {row["id"]: row["branch_name"] for row in self.store.get_milestones(self.run_id)}
-        for branch in self.branches.values():
-            self.git("branch", branch)
+        if self.with_git:
+            self.init_git()
+
+    def init_git(self) -> None:
+        self.enterContext(patch.dict(os.environ, {
+            "GIT_CONFIG_COUNT": "3",
+            "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "VibeBaton Tests",
+            "GIT_CONFIG_KEY_1": "user.email", "GIT_CONFIG_VALUE_1": "test@vibebaton.local",
+            "GIT_CONFIG_KEY_2": "core.autocrlf", "GIT_CONFIG_VALUE_2": "false",
+        }))
+        self.git("init", "-b", "main")
+        self.shared_node_modules = self.repo / "web" / "node_modules"
+        self.shared_node_modules.mkdir(parents=True)
+        (self.shared_node_modules / "keep.txt").write_text("shared", encoding="utf-8")
+        (self.repo / "web" / "index.html").write_text("<main>Test project</main>\n", encoding="utf-8")
+        self.git("add", "RFC.md", "web/index.html")
+        self.git("commit", "-m", "Initial project")
+        self.base_sha = self.git("rev-parse", "HEAD").strip()
+        branches = [self.cfg.daemon.dev_branch, *self.branches.values()]
+        creates = "".join(f"create refs/heads/{branch} {self.base_sha}\n" for branch in branches)
+        git_ops._run_git_bytes(self.repo, ["update-ref", "--stdin"], input_bytes=creates.encode("utf-8"))
 
     def git(self, *args: str, cwd: Path | None = None) -> str:
         return git_ops._run_git(cwd or self.repo, list(args)).stdout
@@ -173,7 +181,12 @@ class HandoffWorktreeTests(HandoffRunCase):
         before = index.read_bytes()
         stat = tracked.stat()
         os.utime(tracked, ns=(stat.st_atime_ns, stat.st_mtime_ns - 10_000_000_000))
-        self.assertFalse(self.inspect()["dirty"])
+        with patch.object(git_ops, "probe_git", wraps=git_ops.probe_git) as probe:
+            self.assertFalse(self.inspect()["dirty"])
+            checkout_queries = [call.args for call in probe.call_args_list if call.args[0] == wt]
+            self.assertEqual(len(checkout_queries), 1)
+            self.assertIn("--git-common-dir", checkout_queries[0])
+            self.assertIn("--git-dir", checkout_queries[0])
         self.assertEqual(index.read_bytes(), before)
         tracked.write_text("Unstaged change", encoding="utf-8")
         (wt / "staged.txt").write_text("Staged", encoding="utf-8")
@@ -563,6 +576,8 @@ class HandoffWorktreeTests(HandoffRunCase):
 
 
 class RetryModelTests(HandoffRunCase):
+    with_git = False
+
     def test_validate_retry_model_syntax_and_provider(self) -> None:
         for spec in (None, 42, " ", "model", ":model", "local:", "local:@high", "local:model@", "lo cal:model",
                      "local:model\tname", "p:" + "m" * 255):
@@ -644,6 +659,9 @@ class RetryModelTests(HandoffRunCase):
 class HandoffRetryDatabaseTests(HandoffRunCase):
     """Exercise the database contract independently of engine dispatch."""
 
+    with_git = False
+    base_sha = "b" * 40  # The two tests that prepare real commits replace this with their repository HEAD.
+
     def return_handoff(self, *, note: str | None = None, idempotency_key: str | None = None) -> RetriedTasks:
         return self.store.return_handoff_run(
             self.run_id, milestone_id="M1", branch_name=self.branches["M1"],
@@ -651,6 +669,7 @@ class HandoffRetryDatabaseTests(HandoffRunCase):
         )
 
     def test_handoff_resolves_failed_tasks_and_records_the_manual_commit(self) -> None:
+        self.init_git()
         self.fail_run("M2", failed_task_id="M2-T1")
         self.fail_run()
         self.store.update_task(self.run_id, "M1-T1", last_error="Failed gate")
@@ -743,6 +762,7 @@ class HandoffRetryDatabaseTests(HandoffRunCase):
         self.assertEqual(self.events(), events)
 
     def test_ordinary_retry_rejects_an_idempotency_key_used_for_handoff(self) -> None:
+        self.init_git()
         self.fail_run()
         self.prepare()
         head = self.commit_in_takeover()
