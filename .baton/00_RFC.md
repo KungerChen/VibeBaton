@@ -110,3 +110,61 @@ npm --prefix web run build -- --configLoader runner
    - 带 `Forwarded` 或 `X-Real-IP` 的请求也算经过转发，不再当作本机直连。
    - 拒绝桌面专属接口之前先收下不超过 64 KiB 的请求体。原先边收边拒，在 Windows 上部分连接会被重置，客户端看到的是网络错误而不是 403。
    - 测试在 `tests/test_assistant_remote_boundary.py`。审查时另外发现的几条远端可达路径没有在这次修改里处理，记在 `docs/UPCOMING_PHASES_PLAN.md` 1.1 第 10 条。
+
+## 补充规范：桌面会话（2026-12-12 用户批准立项）
+
+本节改写上文「必须保证」第 2 条里「已开启外网后桌面仍保持零登录」的部分，其余不变。用户在 2026-12-12 批准了这一改动。
+
+### 为什么
+
+上文靠三个条件认本机桌面：对端地址是回环、`Host` 是回环主机名、没有转发标记头。后两个由发请求的一方填写。只要本机上有东西把外面的流量转到 Studio 的端口，对端地址就是回环：不加转发头的反向代理（nginx 的默认配置）三个条件全满足；按原始 TCP 转发的隧道（frp 或 ngrok 的 TCP 模式、`ssh -R`、Windows 端口转发），对方把 `Host` 写成 `127.0.0.1` 也全满足。被当成桌面的请求不用登录，还能配对新设备、改凭据、批准终审。
+
+### 规则
+
+1. **远程访问关闭时，一切按上文不变**。`_is_trusted_local_request()` 的判断、`VIBEBATON_ALLOW_REMOTE` 的行为、既有测试都不动。
+2. **远程访问开启时，桌面身份只认桌面会话**。把现在的三个条件改名为 `_is_loopback_direct()`。`_is_trusted_local_request()` 变为：`_is_loopback_direct()` 为真，并且（远程访问关闭，或请求带着一个有效的、类型为桌面的会话 Cookie）。所有现有的调用点（免登录、桌面专属接口、远端终审与回退的限制、健康检查与会话接口里的 `is_remote`、助手卡片）都通过这个函数判断，不各自改。
+3. **桌面会话**与手机会话存在同一份 `remote_auth.json` 里，用同一个 Cookie（`vb_remote_session`），多一个字段 `kind`：`"desktop"` 或 `"remote"`（旧文件里没有这个字段的都算 `"remote"`）。桌面会话的编号以 `dsk-` 开头，默认标签为 `This computer`。它只在 `_is_loopback_direct()` 为真的请求上算桌面；出现在别的请求上时只算一个已登录的远端会话。有效期和手机会话相同。
+4. **传输检查**：`_transport_allowed()` 对 `_is_loopback_direct()` 为真的请求放行（否则本机浏览器在登录前连登录页都拿不到）。经转发、`Host` 不是回环的请求仍按原规则判断。
+5. **拿到桌面会话的三条路**：
+   - **打开开关时**：`PUT /api/remote-auth/config` 把 `enabled` 从假改成真、并且这次请求当时算桌面（开关还没开，按第 1 条判断）时，服务端在同一个响应里签发桌面会话并 `Set-Cookie`。开开关的浏览器之后无感。
+   - **从启动器打开**：新增 `web_auth.issue_desktop_code(credentials_path)`，生成一个一次性口令，把它的 SHA-256 和 120 秒后的过期时间写进凭据目录下的 `desktop_login.json`（权限 `0o600`，覆盖旧文件），返回口令明文。`baton ui` 在远程访问已开启、且要自动打开窗口时，先调它，再打开 `<地址>/?desktop=<口令>`；远程访问关闭时照旧打开不带参数的地址。用了 `--no-open` 时不生成口令，打印一行提示：远程访问已开启，在本机运行 `baton open` 打开 Studio。
+   - **`baton open`**：新增子命令，参数 `--port`（默认 7860）和 `--app`。它生成口令并用与 `baton ui` 相同的方式打开 `http://127.0.0.1:<port>/?desktop=<口令>`。用于 Studio 已经在跑、要在本机另开一个浏览器的情况。能写凭据目录就说明是本机的同一个用户。
+6. **兑换接口** `POST /api/remote-auth/desktop-login`，请求体 `{"code": "…", "device_label": "…"}`（标签可省）：
+   - 只接受 `_is_loopback_direct()` 为真的请求，否则 `403 LOCAL_DESKTOP_ONLY`。它不需要已登录，与 `login` 一样列在免登录的处理函数里。
+   - 口令对不上、文件不存在或已过期：`401 INVALID_DESKTOP_CODE`。失败计数与限流沿用配对码的规则（同一来源连续失败 3 次起指数退避，`429 AUTH_RATE_LIMITED`）。
+   - 成功：删除口令文件（一次性），签发桌面会话，`Set-Cookie`，返回 `{"authenticated": true, "session": {…, "kind": "desktop"}}`。
+   - 远程访问关闭时调用：照常兑换并签发（会话留着，开关打开后立即可用）。
+7. **吊销**：`POST /api/remote-auth/revoke` 不带 `session_id` 时只吊销手机会话（`kind` 为 `remote`）并作废未用的配对码；带 `session_id` 时可以吊销任何一个会话，但发请求的这个桌面会话自己不能被吊销，返回 `409 CANNOT_REVOKE_CURRENT_SESSION`。`GET /api/remote-auth/config` 的 `sessions` 每项带 `kind`，并用 `current: true` 标出发请求的那个会话。
+8. **关闭远程访问**之后回到第 1 条。已有的桌面会话留在文件里，不删。
+9. **前端**：
+   - `client.ts`：`init()` 开头检查地址里的 `?desktop=`（查询串和哈希里的都算）。有就立即从地址栏抹掉，再调兑换接口，然后继续原来的流程；兑换失败时照常往下走，由登录页说明。新增 `desktopLogin(code)`。
+   - `RemoteLoginView.tsx`：页面是从回环主机名打开的（`127.0.0.1`、`localhost`、`[::1]`）时，在配对码输入框上方多一段「在这台电脑上使用」：说明从 VibeBaton Studio 的启动器重新打开，或在终端运行 `baton open`；口令兑换失败时在这里说明口令已失效。从别的主机名打开时不显示这一段。
+   - `RemoteAccessSettings.tsx`：设备列表里桌面会话显示「这台电脑」的标记，当前会话不提供吊销按钮；「全部吊销」的说明改为只吊销手机；开关的说明里加一句：开启后，这台电脑上的其他浏览器要从启动器重新打开。
+   - 文案放在 `messages.ts` 的 `guided.remoteAccess` 里，遵守上文第 3 节的全部界面约束。
+10. **契约文档**：`docs/guided2/session_contract.md` 同步上面的接口、字段和判断规则，并写明：远程访问没有开启时，自己用隧道或代理把端口暴露出去没有任何保护。
+
+### 必须保证
+
+1. 远程访问开启时，没有桌面会话的请求一律不算桌面，不论对端地址、`Host` 和请求头是什么：不带 Cookie、对端回环、`Host: 127.0.0.1` 的请求访问受保护接口得到 `401 AUTH_REQUIRED`，访问桌面专属接口得到 `403 LOCAL_DESKTOP_ONLY`。
+2. 远程访问关闭时行为与本节之前完全相同；涉及这种状态的既有测试不改就通过。
+3. 桌面口令只能用一次、120 秒过期，文件里只有它的摘要；`remote_auth.json` 里仍然没有任何明文令牌。
+4. 兑换接口不接受带转发标记头或 `Host` 不是回环的请求。
+5. 桌面用户不会被锁在外面：打开开关的浏览器不用重新登录；`baton ui` 和 `baton open` 打开的窗口直接进入工作台；发请求的桌面会话不能被自己吊销，「全部吊销」不动桌面会话。
+6. 手机配对、登录、吊销、终审开关的行为不变（除了第 7 条写明的两处）。
+7. `src/vibebaton/` 只用标准库。
+
+### 只需接受
+
+1. 开启远程访问之后，本机上别的浏览器、清过 Cookie 的浏览器，要从启动器或 `baton open` 重新打开一次。
+2. 桌面会话 30 天过期，过期后同样重新打开一次。
+3. 本机上以同一用户身份运行的程序可以读到口令文件和凭据，不在防护范围内。
+4. 远程访问关闭、却自己把端口转发出去的情况，本节不提供保护。
+5. 原始 TCP 转发背后的客户端可以伪造 `X-Forwarded-Proto: https` 来绕过「明文局域网」这一项检查；它仍然需要登录。
+6. 涉及「开启远程访问后桌面免登录」的既有测试（`tests/test_web_auth.py`、`tests/test_assistant_remote_boundary.py` 里开启之后仍以桌面身份发请求的用例）要随之修改，改成带上开开关时拿到的 Cookie。这是本节有意的变更。
+
+### 验收
+
+1. 后端新增 `tests/test_desktop_session.py`，覆盖：开关打开时签发并 `Set-Cookie`；开启后不带 Cookie 的回环请求按「必须保证」第 1 条被拒；带桌面 Cookie 的回环请求可以访问桌面专属接口；同一个 Cookie 加上转发标记头后只算远端会话；口令兑换成功一次、第二次失败、过期失败、文件权限与内容；兑换接口对转发请求返回 403；限流；吊销的三种情况；旧格式的会话文件；关闭远程访问后的行为；`baton ui` 在两种状态下打开的地址、`--no-open` 的提示；`baton open` 打开的地址。
+2. 前端测试覆盖：`?desktop=` 被抹掉并兑换；兑换失败时进入登录页并显示说明；登录页在回环主机名下显示「在这台电脑上使用」，在别的主机名下不显示；设备列表的桌面标记、当前会话没有吊销按钮。
+3. `python scripts/run_tests_parallel.py --keep-going`、`npm --prefix web test`、`npm --prefix web run typecheck`、`npm --prefix web run build -- --configLoader runner` 全部通过。
+4. 浏览器走查：在临时端口的实例上打开远程访问，确认当前窗口不掉线；另开一个不带 Cookie 的窗口看到登录页和「在这台电脑上使用」；用口令地址打开直接进入工作台且地址栏里没有口令；手机配对流程照常。
