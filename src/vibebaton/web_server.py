@@ -3655,6 +3655,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 client_ip=self._client_ip(),
                 desktop_code_path=web_auth.resolve_desktop_code_path(self.server.credentials_path),
                 device_label=label,
+                replace_token=self._cookie_token(),
             )
         except web_auth.AuthRateLimitedError as exc:
             self._send_login_rate_limit(exc)
@@ -3712,6 +3713,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             port=port,
             bound_host=bound_host,
             issue_desktop_on_enable=was_desktop,
+            replace_token=self._cookie_token(),
         )
         headers = {}
         issued_session_id = None

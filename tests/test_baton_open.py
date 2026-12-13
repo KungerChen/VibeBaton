@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import socket
 import tempfile
 import time
 import unittest
@@ -27,6 +28,9 @@ class TestBatonOpen(unittest.TestCase):
             remote_auth=SimpleNamespace(is_enabled=Mock(return_value=True)),
         )
         self.enterContext(patch.object(cli, "default_credentials_path", return_value=self.credentials))
+        # baton open first checks that a Studio is listening; never depend on this machine's ports.
+        self.probe = cli._studio_listening
+        self.listening = self.enterContext(patch.object(cli, "_studio_listening", return_value=True))
         self.started = time.time()
 
     def assert_desktop_url(self, url: str, base: str) -> None:
@@ -158,6 +162,72 @@ class TestBatonOpen(unittest.TestCase):
                 launch.assert_called_once()
                 self.assert_desktop_url(launch.call_args.args[0], "http://127.0.0.1:7860")
                 self.assertEqual(launch.call_args.kwargs, {"app_mode": bool(flags), "open_browser": webbrowser.open})
+
+    def test_open_without_a_running_studio_issues_no_code(self) -> None:
+        self.listening.return_value = False
+        for flags, start in (([], "baton ui"), (["--port", "7999"], "baton ui --port 7999")):
+            port = flags[-1] if flags else "7860"
+            with (
+                self.subTest(flags=flags),
+                patch.object(desktop_app, "launch_studio_window") as launch,
+                redirect_stdout(io.StringIO()) as output,
+                redirect_stderr(io.StringIO()) as errors,
+            ):
+                self.assertEqual(cli.main(["open", *flags]), 1)
+                launch.assert_not_called()
+                self.listening.assert_called_with(int(port))
+                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(
+                    errors.getvalue(),
+                    f"Error: no VibeBaton Studio is listening on port {port}. Start it with: {start}\n",
+                )
+                self.assertFalse(self.login.exists())
+
+    def test_open_reports_an_unwritable_credentials_directory(self) -> None:
+        denied = PermissionError(13, "Access is denied", str(self.login))
+        with (
+            patch.object(web_auth, "issue_desktop_code", side_effect=denied),
+            patch.object(desktop_app, "launch_studio_window") as launch,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(cli.main(["open"]), 2)
+        launch.assert_not_called()
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(errors.getvalue(), f"Error: could not write the desktop sign-in code: {denied}\n")
+
+    def test_open_app_fallback_prints_the_ui_notice_without_the_code(self) -> None:
+        for mode in ("browser_fallback", "app"):
+            with (
+                self.subTest(mode=mode),
+                patch.object(desktop_app, "launch_studio_window", return_value=mode) as launch,
+                redirect_stdout(io.StringIO()) as output,
+                redirect_stderr(io.StringIO()) as errors,
+            ):
+                self.assertEqual(cli.main(["open", "--app"]), 0)
+                code = launch.call_args.args[0].rsplit("=", 1)[1]
+                expected = f"{cli._APP_FALLBACK_NOTICE}\n" if mode == "browser_fallback" else ""
+                self.assertEqual(output.getvalue(), expected)
+                self.assertNotIn(code, output.getvalue() + errors.getvalue())
+        # baton ui prints the very same notice.
+        wrapper = Mock(url=self.server.url, server=self.server)
+        with (
+            patch.object(web_server, "VibeBatonWebServer", return_value=wrapper),
+            patch.object(desktop_app, "launch_studio_window", return_value="browser_fallback"),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(cli.main(["ui", "--app"]), 0)
+        self.assertIn(f"{cli._APP_FALLBACK_NOTICE}\n", output.getvalue())
+
+    def test_studio_probe_is_a_short_loopback_connect(self) -> None:
+        with socket.create_server(("127.0.0.1", 0)) as listener:
+            port = listener.getsockname()[1]
+            with patch.object(socket, "create_connection", wraps=socket.create_connection) as connect:
+                self.assertTrue(self.probe(port))
+            address, = connect.call_args.args
+            self.assertEqual(address, ("127.0.0.1", port))
+            self.assertLessEqual(connect.call_args.kwargs["timeout"], 1)
+        self.assertFalse(self.probe(port))
 
     def test_main_open_uses_requested_port(self) -> None:
         with patch.object(desktop_app, "launch_studio_window") as launch:

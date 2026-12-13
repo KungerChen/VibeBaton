@@ -1039,13 +1039,15 @@ Endpoints that take a JSON body require `Content-Type: application/json`
 `PUT /api/remote-auth/config` returns the same snapshot as
 `GET /api/remote-auth/config`. When a trusted local request changes `enabled`
 from `false` to `true`, the response sets a new 30-day desktop cookie and marks
-only the new session `current: true`, even if the caller already has a desktop
-cookie. The previous session remains valid until expiry or revocation.
+only the new session `current: true`. If the caller presents a valid desktop
+session cookie, the new session replaces that session, which stops working;
+a phone, unknown or expired cookie removes nothing.
 Repeating `enabled: true` while already enabled keeps the current session and
-returns no `Set-Cookie`. The flag changes and the new desktop session are
-written to `remote_auth.json` in one atomic replacement. If that write fails,
-the response is `500` without `Set-Cookie` and neither the file nor the
-server's state changes, so the same request can be retried.
+returns no `Set-Cookie`. The flag changes, the new desktop session and the
+removal of the replaced one are written to `remote_auth.json` in one atomic
+replacement. If that write fails, the response is `500` without `Set-Cookie`
+and neither the file nor the server's state changes (the presented session
+stays valid), so the same request can be retried.
 
 ### Read and write failures
 
@@ -1110,7 +1112,12 @@ brought back by another instance's later save.
 `POST /api/remote-auth/desktop-login` exchanges a desktop code for a desktop
 session. It requires no existing session, but only a direct loopback request may
 call it. It also works while remote access is disabled: the session is stored
-and becomes usable when remote access is enabled.
+and becomes usable when remote access is enabled. When the request presents a
+valid desktop session cookie, the new session replaces it in the same write,
+so opening Studio again from the same browser (each `baton ui` or `baton open`)
+does not add another device; a phone, unknown or expired cookie removes
+nothing, and a failed write leaves the presented session valid. Without a
+non-blank `device_label` the label is `This computer`.
 
 | Status | Body | Condition |
 | --- | --- | --- |
@@ -1188,7 +1195,12 @@ disabled it opens the plain URL. With `--no-open` it creates no code and prints
 a hint to run `baton open` on this computer. `baton open` takes `--port`
 (default `7860`) and `--app`, creates a desktop code, and opens
 `http://127.0.0.1:<port>/?desktop=<code>` the same way `baton ui` opens its
-window. Studio removes `desktop` from the address bar, exchanges the code at
+window, printing the same notice as `baton ui` when `--app` finds no Edge or
+Chrome. It first connects to `127.0.0.1:<port>` for at most one second; if
+nothing listens it prints how to start Studio, creates no code and exits with
+status `1`. If the code cannot be written it prints the reason and exits with
+status `2`. The code itself is never printed. Studio removes `desktop` from the
+address bar, exchanges the code at
 `POST /api/remote-auth/desktop-login`, and continues; a code that cannot be
 exchanged leaves the login page to explain the next step. The code file is
 written beside the credentials, so only the same local user can create one.

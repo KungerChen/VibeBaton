@@ -485,8 +485,12 @@ class RemoteAuthManager:
         port: int = 7860,
         bound_host: str = "127.0.0.1",
         issue_desktop_on_enable: bool = False,
+        replace_token: str | None = None,
     ) -> tuple[dict[str, Any], tuple[str, dict[str, Any]] | None]:
-        """Return the snapshot and, when this call turned remote access on, the issued desktop session."""
+        """Return the snapshot and, when this call turned remote access on, the issued desktop session.
+
+        The issued session replaces the desktop session of ``replace_token``, the caller's cookie, if any.
+        """
         with self._lock:
             previous = (
                 self._enabled,
@@ -507,7 +511,7 @@ class RemoteAuthManager:
             try:
                 # One write commits the flags together with the new desktop session.
                 if turned_on and issue_desktop_on_enable:
-                    issued = self._issue_session("desktop", "", self._clock())
+                    issued = self._issue_session("desktop", "", self._clock(), replace_token=replace_token)
                 else:
                     self._save(sessions=self._active_sessions(self._clock()))
             except BaseException:
@@ -596,6 +600,7 @@ class RemoteAuthManager:
         client_ip: str,
         desktop_code_path: Path,
         device_label: str = "",
+        replace_token: str | None = None,
     ) -> tuple[str, dict[str, Any]]:
         # The code file lock can wait on another process, so take it before, not inside, the manager lock.
         consumed = _consume_desktop_code(desktop_code_path, code, self._clock)
@@ -603,21 +608,31 @@ class RemoteAuthManager:
             now = self._clock()
             # A correct code carries 192 random bits, so the back-off only refuses wrong ones.
             if consumed:
-                issued = self.issue_desktop_session(device_label)
+                issued = self.issue_desktop_session(device_label, replace_token=replace_token)
                 self._ip_failures.pop(normalize_ip_address(client_ip) or "unknown", None)
                 return issued
             ip_key = self._check_rate_limit(client_ip, now)
             self._record_failure(ip_key, now)
             raise InvalidDesktopCodeError("Invalid or expired desktop code")
 
-    def issue_desktop_session(self, device_label: str = "") -> tuple[str, dict[str, Any]]:
+    def issue_desktop_session(
+        self, device_label: str = "", *, replace_token: str | None = None
+    ) -> tuple[str, dict[str, Any]]:
         with self._lock:
-            return self._issue_session("desktop", device_label, self._clock())
+            return self._issue_session("desktop", device_label, self._clock(), replace_token=replace_token)
 
     def _issue_session(
-        self, kind: Literal["desktop", "remote"], device_label: str, now: float
+        self, kind: Literal["desktop", "remote"], device_label: str, now: float, *, replace_token: str | None = None
     ) -> tuple[str, dict[str, Any]]:
         sessions = self._active_sessions(now)
+        if kind == "desktop" and replace_token:
+            # Each launch would otherwise add a desktop session; the one this browser presents is replaced in the
+            # same write. A phone, unknown or expired token matches nothing.
+            presented = _hash_secret(replace_token.strip())
+            sessions = [
+                s for s in sessions
+                if not (s["kind"] == "desktop" and hmac.compare_digest(presented, s["token_sha256"]))
+            ]
         raw_token = secrets.token_urlsafe(32)
         prefix, default_label = ("dsk", "This computer") if kind == "desktop" else ("rem", "Mobile browser")
         meta: dict[str, Any] = {
