@@ -1,0 +1,137 @@
+"""Remote sessions must not reach desktop-only operations through the Studio assistant.
+
+Phase 29 limits credentials, CLI install and login, and workspace selection to the local desktop.
+The assistant offered a second way in: its own configuration writes the stored key, and a confirmed
+card runs the same workspace helpers without passing the route guard.
+"""
+
+from __future__ import annotations
+
+import json
+import unittest
+from unittest.mock import patch
+
+from tests import test_assistant_cards_api as cards_api
+from tests import test_web_auth as remote_auth_tests
+from tests.test_guided_api import GuidedApiTestCase
+from vibebaton import web_server
+from vibebaton.assistant_actions import ACTIONS
+
+# A request relayed by a proxy on this machine is not the local desktop, whoever sent it.
+RELAYED = {"X-Forwarded-For": "203.0.113.9"}
+DESKTOP_ONLY = (403, {"error": "This action is restricted to the local desktop Studio.", "code": "LOCAL_DESKTOP_ONLY"})
+CONFIG = {"source": "custom", "base_url": "http://127.0.0.1:9/v1", "model": "probe-model", "api_key": "remote-key"}
+
+
+class RelayedAssistantRequestTests(unittest.TestCase):
+    """Loopback server with remote auth off; a forwarded header marks the request as not local."""
+
+    # Borrowed as plain functions: importing the class itself would rerun its own tests here.
+    setUp = cards_api.AssistantCardApiTests.setUp
+    request = cards_api.AssistantCardApiTests.request
+    propose = cards_api.AssistantCardApiTests.propose
+
+    def confirm(self, card_id: str, headers: dict[str, str] | None = None) -> tuple[int, dict[str, object]]:
+        return self.request("POST", f"/api/assistant/cards/{card_id}/confirm", headers=headers)
+
+    def test_config_and_probe_are_refused_and_nothing_is_written(self) -> None:
+        config_path = self.server.assistant_config_path
+        credentials_path = self.server.credentials_path
+        before = [path.read_bytes() if path.exists() else None for path in (config_path, credentials_path)]
+
+        self.assertEqual(self.request("PUT", "/api/assistant/config", CONFIG, headers=RELAYED), DESKTOP_ONLY)
+        with patch.object(web_server.web_assistant, "post_probe") as probe:
+            self.assertEqual(self.request("POST", "/api/assistant/probe", {}, headers=RELAYED), DESKTOP_ONLY)
+        probe.assert_not_called()
+
+        after = [path.read_bytes() if path.exists() else None for path in (config_path, credentials_path)]
+        self.assertEqual(after, before)
+
+    def test_the_local_desktop_still_reads_and_writes_the_configuration(self) -> None:
+        status, _ = self.request("GET", "/api/assistant/config", headers=RELAYED)
+        self.assertEqual(status, 200)  # reading stays open to a remote session
+        with patch.object(web_server.web_assistant, "put_config", return_value=(200, {"ok": True})) as put:
+            self.assertEqual(self.request("PUT", "/api/assistant/config", CONFIG), (200, {"ok": True}))
+        put.assert_called_once()
+
+    def test_switch_workspace_card_runs_only_from_the_local_desktop(self) -> None:
+        card = self.propose("switch_workspace", {"path": str(self.repo_b)})
+
+        self.assertEqual(self.confirm(card.card_id, RELAYED), DESKTOP_ONLY)
+        self.assertEqual(self.server.repo_path, self.repo_a)
+        stored = self.server.card_registry.get(card.card_id)
+        assert stored is not None
+        self.assertEqual(stored.status, "pending")  # the desktop can still confirm it
+
+        status, body = self.confirm(card.card_id)
+        self.assertEqual((status, body["status"]), (200, "executed"))
+        self.assertEqual(self.server.repo_path, self.repo_b)
+
+        # A replay must not tell a remote caller where the desktop is now.
+        self.assertEqual(self.confirm(card.card_id, RELAYED), DESKTOP_ONLY)
+
+    def test_init_git_card_is_refused_before_any_git_work(self) -> None:
+        card = self.propose("init_git", {})
+        with patch.object(web_server, "_post_workspace_init_git_locked") as init_git:
+            self.assertEqual(self.confirm(card.card_id, RELAYED), DESKTOP_ONLY)
+        init_git.assert_not_called()
+        stored = self.server.card_registry.get(card.card_id)
+        assert stored is not None
+        self.assertEqual(stored.status, "pending")
+
+    def test_other_cards_still_run_for_a_remote_session(self) -> None:
+        card = self.propose("set_budget_profile", {"profile": "eco"})
+        status, body = self.confirm(card.card_id, RELAYED)
+        self.assertEqual((status, body["status"]), (200, "executed"))
+
+
+class DesktopOnlyActionParityTests(unittest.TestCase):
+    def test_actions_backed_by_desktop_only_routes_are_marked(self) -> None:
+        # Each of these executes the helper behind a route in _LOCAL_DESKTOP_ONLY_HANDLERS.
+        routes = {"switch_workspace": "_post_workspace_select", "init_git": "_post_workspace_init_git"}
+        self.assertLessEqual(set(routes.values()), web_server._LOCAL_DESKTOP_ONLY_HANDLERS)
+        self.assertEqual({name for name, action in ACTIONS.items() if action.local_desktop_only}, set(routes))
+
+    def test_assistant_writes_of_host_secrets_are_desktop_only_routes(self) -> None:
+        self.assertLessEqual(
+            {"_put_assistant_config", "_post_assistant_probe"}, web_server._LOCAL_DESKTOP_ONLY_HANDLERS,
+        )
+        # Chat, cards and reads stay reachable: the card itself decides per action.
+        self.assertTrue(web_server._LOCAL_DESKTOP_ONLY_HANDLERS.isdisjoint({
+            "_get_assistant_config", "_post_assistant_chat", "_post_assistant_card_confirm",
+            "_post_assistant_card_refresh", "_post_assistant_card_dismiss",
+        }))
+
+
+class PairedRemoteAssistantTests(GuidedApiTestCase):
+    """The same boundary for a device that paired and holds a valid session cookie."""
+
+    _raw_http = remote_auth_tests.WebServerRemoteAuthTests._raw_http
+
+    def test_a_paired_session_cannot_rewrite_the_assistant_key_or_probe(self) -> None:
+        status, _, body = self._raw_http(
+            "PUT", "/api/remote-auth/config",
+            body={"enabled": True, "allow_plaintext_lan": False, "allow_remote_finalize": False},
+        )
+        self.assertEqual(status, 200, body)
+        tunnel = {"X-Forwarded-For": "203.0.113.10", "X-Forwarded-Proto": "https", "Host": "studio.example.com",
+                  "Origin": "https://studio.example.com"}
+        status, _, pair = self._raw_http("POST", "/api/remote-auth/pair", body={"base_url": "https://studio.example.com"})
+        self.assertEqual(status, 200, pair)
+        status, headers, body = self._raw_http(
+            "POST", "/api/remote-auth/login", body={"code": pair["pairing_code"], "device_label": "phone"},
+            headers=tunnel,
+        )
+        self.assertEqual(status, 200, body)
+        paired = {**tunnel, "Cookie": headers["set-cookie"].split(";", 1)[0]}
+
+        status, _, body = self._raw_http("GET", "/api/assistant/config", headers=paired)
+        self.assertEqual(status, 200, body)
+        for method, path in (("PUT", "/api/assistant/config"), ("POST", "/api/assistant/probe")):
+            with self.subTest(path=path):
+                status, _, body = self._raw_http(method, path, body=CONFIG, headers=paired)
+                self.assertEqual((status, json.dumps(body, sort_keys=True)), (403, json.dumps(DESKTOP_ONLY[1], sort_keys=True)))
+
+
+if __name__ == "__main__":
+    unittest.main()

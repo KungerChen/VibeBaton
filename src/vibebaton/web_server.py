@@ -882,6 +882,9 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_post_workspace_select",
     "_post_workspace_open",
     "_post_workspace_init_git",
+    # The assistant configuration stores the API key and names the endpoint the server will call.
+    "_put_assistant_config",
+    "_post_assistant_probe",
 })
 
 
@@ -3807,7 +3810,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_assistant_card_confirm(self, card_id: str) -> None:
         self._read_json_body(optional=True)
-        self._send_json(*web_assistant.post_card_confirm(self.server, card_id))
+        self._send_json(*web_assistant.post_card_confirm(
+            self.server, card_id, local_desktop=self._is_trusted_local_request(),
+        ))
 
     def _post_assistant_card_refresh(self, card_id: str) -> None:
         self._read_json_body(optional=True)

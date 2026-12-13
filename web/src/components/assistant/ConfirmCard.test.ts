@@ -399,3 +399,11 @@ describe('ConfirmCard', () => {
     expect(css).not.toMatch(/overflow-x\s*:/);
   });
 });
+
+test.each(['en', 'zh'] as const)('explains in %s that the action only works on the computer running Studio', (locale) => {
+  const { html } = renderCard(locale, {}, { ...baseCard, status: 'failed', reason: 'LOCAL_DESKTOP_ONLY' });
+
+  expect(html).toContain(ASSISTANT_STRINGS[locale].localDesktopOnly);
+  expect(html).not.toContain('LOCAL_DESKTOP_ONLY');
+  expect(html).not.toContain('<button');
+});

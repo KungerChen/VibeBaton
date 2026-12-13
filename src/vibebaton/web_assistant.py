@@ -465,8 +465,10 @@ def post_chat_stop(server: _CanvasHTTPServer, session_id: str) -> tuple[int, dic
     return 200, {"stopped": stop(session), "session_id": session_id}
 
 
-def post_card_confirm(server: _CanvasHTTPServer, card_id: str) -> CardResponse:
-    return confirm_card(server, server.card_registry, server.assistant_sessions, card_id)
+def post_card_confirm(server: _CanvasHTTPServer, card_id: str, *, local_desktop: bool = True) -> CardResponse:
+    return confirm_card(
+        server, server.card_registry, server.assistant_sessions, card_id, local_desktop=local_desktop,
+    )
 
 
 def post_card_refresh(server: _CanvasHTTPServer, card_id: str) -> CardResponse:

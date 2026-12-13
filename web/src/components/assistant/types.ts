@@ -319,6 +319,8 @@ export type CardError = Readonly<{ ok: false; message?: string } & (
   | { status: 409; code: 'CARD_FAILED'; reason: string }
   | { status: 409; code: 'CARD_DISMISSED' | 'SESSION_BUSY' }
   | { status: 404; code: 'CARD_NOT_FOUND' }
+  /** The action is limited to the computer that runs Studio and this session reached it remotely. */
+  | { status: 403; code: 'LOCAL_DESKTOP_ONLY' }
 )>;
 
 export type CardResult<T> = Readonly<{ ok: true; data: T }> | CardError;

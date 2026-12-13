@@ -630,3 +630,17 @@ test.each<[TierDecision, Tier, boolean]>([
   expect(tierFromDecision(decision)).toBe(tier);
   expect(isStreamingTier(decision)).toBe(streams);
 });
+
+test('a card refused for a remote session ends as failed and is not offered for a retry', async () => {
+  const fixture = scriptedChats();
+  const { store, confirmCard } = fixture;
+  await showCards(fixture, card);
+  const refused: ConfirmCardResult = { ok: false, status: 403, code: 'LOCAL_DESKTOP_ONLY' };
+  confirmCard.mockResolvedValueOnce(refused);
+
+  await expect(store.confirmCard(card.cardId)).resolves.toEqual(refused);
+  const shown = store.getSnapshot().messages[2];
+  expect(shown).toMatchObject({ card: { status: 'failed', reason: 'LOCAL_DESKTOP_ONLY' } });
+  expect(shown).not.toMatchObject({ card: { awaitingReceipt: true } });
+  expect(pendingCards(store.getSnapshot())).toEqual([]);
+});

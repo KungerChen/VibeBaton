@@ -77,6 +77,7 @@ const SAVE_MEMORY_FAILURE_CODES: Readonly<Record<string, keyof typeof ASSISTANT_
 };
 
 function failureText(action: CardAction, reason: string, language: Locale): string {
+  if (reason === 'LOCAL_DESKTOP_ONLY') return ASSISTANT_STRINGS[language].localDesktopOnly;
   const { errors } = ASSISTANT_STRINGS[language];
   const code = action === 'save_memory' ? SAVE_MEMORY_FAILURE_CODES[reason] ?? reason : reason;
   return Object.hasOwn(errors, code) ? errors[code as keyof typeof errors] : code;

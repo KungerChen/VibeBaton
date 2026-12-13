@@ -420,3 +420,13 @@ describe('detectSecret', () => {
     expect(detectSecret(text)).toBe(false);
   });
 });
+
+test('a confirmation refused for a remote session is a card outcome, not a lost response', async () => {
+  const body = { error: 'This action is restricted to the local desktop Studio.', code: 'LOCAL_DESKTOP_ONLY' };
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(body, { status: 403 }));
+  const client = new AssistantApiClient(fetch);
+
+  await expect(client.confirmCard('0123456789abcdef0123456789abcdef')).resolves.toEqual({
+    ok: false, status: 403, code: 'LOCAL_DESKTOP_ONLY',
+  });
+});

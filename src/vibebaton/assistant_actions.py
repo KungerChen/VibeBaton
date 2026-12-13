@@ -93,9 +93,12 @@ class ActionDef:
     fingerprint: Callable[[dict[str, object], ActionContext], object]
     execute: Execute
     lock_mode: LockMode
+    # True when the route that does the same thing over HTTP is limited to the local desktop.
+    local_desktop_only: bool = False
 
 
 ACTIONS: dict[str, ActionDef] = {}
+LOCAL_DESKTOP_ONLY_MESSAGE = "This action is restricted to the local desktop Studio."
 
 
 def _card_aware(execute: Execute) -> Execute:
@@ -394,6 +397,7 @@ def _execute_card(registry: CardRegistry, card: Card, definition: ActionDef, ctx
 
 def confirm_card(
     server: _CanvasHTTPServer, registry: CardRegistry, sessions: SessionRegistry, card_id: str,
+    *, local_desktop: bool = True,
 ) -> CardResponse:
     """Confirm once and hold the card lock until the result can be replayed."""
     sessions.reclaim_idle()
@@ -404,6 +408,9 @@ def confirm_card(
         card = registry.get(card_id)
         if card is None:
             return _card_not_found()
+        if not local_desktop and ACTIONS[card.action].local_desktop_only:
+            # Refused before anything else, replays included; the card stays as it is for the desktop.
+            return 403, {"error": LOCAL_DESKTOP_ONLY_MESSAGE, "code": "LOCAL_DESKTOP_ONLY"}
         response, outcome = _confirm_locked(server, registry, sessions, card)
     entry.record(outcome)
     if outcome is not None and outcome.status in ("executed", "failed", "stale"):

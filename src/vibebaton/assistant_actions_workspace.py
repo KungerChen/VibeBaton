@@ -303,6 +303,7 @@ register_action(ActionDef(
     fingerprint=_init_git_fingerprint,
     execute=_execute_init_git,
     lock_mode="all",
+    local_desktop_only=True,
 ))
 
 register_action(ActionDef(
@@ -319,4 +320,5 @@ register_action(ActionDef(
     fingerprint=_switch_workspace_fingerprint,
     execute=_execute_switch_workspace,
     lock_mode="all",
+    local_desktop_only=True,
 ))

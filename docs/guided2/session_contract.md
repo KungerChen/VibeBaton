@@ -1020,8 +1020,16 @@ addresses (`100.64.0.0/10` / `.ts.net`) are allowed by default.
 
 Host OS & admin mutations (`POST /api/credentials`, `POST /api/cli-registry/install`,
 `POST /api/cli-registry/login`, `/api/workspace/browse`, `/api/workspace/select`,
-`/api/workspace/open`, `/api/workspace/init-git`, `/api/remote-auth/*`) always
-reject remote callers with `403 LOCAL_DESKTOP_ONLY`. While `allow_remote_finalize`
+`/api/workspace/open`, `/api/workspace/init-git`, `/api/remote-auth/*`,
+`PUT /api/assistant/config`, `POST /api/assistant/probe`) always
+reject remote callers with `403 LOCAL_DESKTOP_ONLY`. The assistant configuration stores
+the API key and names the endpoint the server calls, so only the desktop may write or
+probe it; `GET /api/assistant/config` stays readable. An assistant card is checked per
+action when it is confirmed: `POST /api/assistant/cards/{id}/confirm` answers
+`403 LOCAL_DESKTOP_ONLY` to a remote caller for `switch_workspace` and `init_git`, the
+two actions whose HTTP routes are desktop-only, before any replay and without changing
+the card, which the desktop can still confirm. Other cards run for a paired session.
+While `allow_remote_finalize`
 remains `false` (the default), remote callers receive `403
 REMOTE_FINALIZE_DISABLED` for `POST /api/runs/{id}/finalize` (`action: "approve"`)
 and `POST /api/runs/{id}/rollback`, whereas read routes, `/api/runs/stream`,

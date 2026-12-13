@@ -156,6 +156,8 @@ function cardAfterError(card: CardView, error: CardError): CardView {
     case 'CARD_FAILED': return { ...card, status: 'failed', reason: error.reason };
     case 'CARD_DISMISSED': return { ...card, status: 'dismissed' };
     case 'CARD_NOT_FOUND': return { ...card, status: 'failed', reason: error.message ?? error.code };
+    // The server keeps the card pending for the desktop; this remote session cannot run it.
+    case 'LOCAL_DESKTOP_ONLY': return { ...card, status: 'failed', reason: error.code };
     case 'SESSION_BUSY': return card;
   }
 }

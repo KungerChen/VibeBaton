@@ -77,6 +77,9 @@ function cardError(cause: unknown): CardError | undefined {
   if (cause.status === 404) {
     return { ok: false, status: 404, code: 'CARD_NOT_FOUND', message: cause.message };
   }
+  if (cause.status === 403 && cause.code === 'LOCAL_DESKTOP_ONLY') {
+    return { ok: false, status: 403, code: 'LOCAL_DESKTOP_ONLY' };
+  }
   if (cause.status !== 409) return;
 
   const code = cause.code;
