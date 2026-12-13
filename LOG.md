@@ -5597,3 +5597,22 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 前端门禁：`npm.cmd run typecheck` 零错误、`npm.cmd test` **182 个文件 2,792 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（7.38s）。
   - Python 回归：`python scripts/run_tests_parallel.py --keep-going` **229 个模块 3,076 项，0 失败，13 跳过，14 项并行负载波动重跑/独跑通过**（耗时 4,038.6s）；修正 `REMOTE_FINALIZE_DISABLED` 范围后复跑四件套 `tests.test_web_auth tests.test_wave1_web_domain_security tests.test_web_server tests.test_stdlib_only` **135 项全通过（36.3s）**。
   - 隔离浏览器走查（`0.0.0.0:7879`）：手机端 `390x844` 访问 `http://100.93.101.21:7879/` 被 `RemoteLoginView` 拦截返回 `401`；带 `?pair=` 跳转后自动登录并剥离参数，在 EN/ZH 下四卡片、Phase 28 倒计时、Phase 26 实时输出、`app.py` 展开 Diff 与禁用终审按钮均正常且无横向溢出；桌面端 `1280x800` 访问 `http://127.0.0.1:7879/#/settings/data` 免登录展示已配对设备与 SVG 二维码，控制台与页面零报错；本条合入前验证 `tests.test_release_collateral tests.test_stdlib_only`。
+
+<a id="20261212-214420-assistant-council"></a>
+### [20261212-214420-assistant-council] 助手借鉴 Claude Duet 的 20 项候选：双模型只读会审与最终方案；记下 Phase 29 合入后仍在的助手接口缺口
+
+- **目的**：用户提出 Studio 助手借鉴 Claude Duet 的 20 项候选和一个初步排序，要求先做只读会审，再给最终方案并写进文档。标准沿用 `docs/NEXT_STEPS_ANALYSIS.md`：结果能否直接合入、中途要人插手几次。本条只改文档，没有改代码。
+- **会审做法**：用 `git archive` 把 `main`（`d67fa7b`）导出成两份互相独立的快照放在临时目录，Codex（GPT-6.3 Astra，强度 max，只读沙箱）和 Antigravity（Gemini 4 Carbon，强度 high，项目的只读启动参数）各读一份，回答同一份问题，互不看对方意见。两份原文完整贴在当次会话里，没有收进仓库。
+  - 第一次两边都没调通：命令行里 `codex` 登录的身份没有 GPT-6.x（`model_not_in_accessible_catalog`）；agy 在 `toolPermission: strict` 下读文件被自己的权限检查拒绝。用户处理登录、`d67fa7b` 去掉 strict 之后重跑成功。
+  - Codex 在只读沙箱加从不询问的策略下，Windows 上的本地读命令全部被拦截（`rejected: blocked by policy`），它改从 GitHub 读同一提交，取了 157 个文件或片段。Antigravity 读了 68 个文件，用时约 12 分钟。
+- **裁决**（宿主会话对照 `main` 只读核对了左右排序的事实）：
+  - 第一批五个里程碑：可行动的通知（7，加失败通知后置、8 的最小版、通知设置写回）；跨运行分诊（1，四种状态只做分类，5 收窄后并入）；单次运行深读与运行级对话（16、12，加差异、证据、额度、接手状态的只读工具）；助手决策卡；助手重试卡（2 拆两半）。
+  - 否决 15（免确认）。不做 9、10、17、19。暂不做 6。延后 3、11。第二批 4、13、14、20 各只做收窄后的版本。18 归 Phase 29。
+  - 两位评审的主要分歧和处理：8 是否进第一批（做最小版，不压住待决策和需人工的失败）；5 做不做（不新建建议任务，并进只读分诊）；2 的工作量（按偏大的估，放最后）。
+  - 清单之外采纳：失败通知排到自动诊断之后；助手只读工具补上 Phase 23 到 28 的事实；合入前证据核对；验收用人工介入次数和阻塞到恢复的时间。
+- **Phase 29 的安全补充为什么变成了一条小修**：会审时 Phase 29 还没有实现，两位评审各提了几条要并入它的检查项。写文档前它已经合入（`c2ac1ea`，21:33），对照实现逐条核对：凭据、工作区切换与初始化、终审与回退的两个入口都已拦住；只剩「助手的接口没有纳入桌面专属」仍然成立。这一条读代码确认，没有实际复现，也没有在本条里修。
+- **改了哪些文件**：
+  - `docs/UPCOMING_PHASES_PLAN.md`：总览表加 Phase 30（建议，未立项）；1.1 第 8 条标为已解决，新增第 9 条安全小修；新增第 9 节（20 项裁决表、清单外采纳项、里程碑、立项前须处理、存疑处）。原有内容没有删改。
+  - `.baton/00_RFC.md`：文末追加「合入后复核」一节，记三点核对结果，不改验收标准。
+- **未验证**：安全缺口没有用远端会话实测；两位评审的工作量估计差得很远，没有施工数据可以校准；Codex 是从 GitHub 取文件的，它写「未见」的地方证据偏弱。
+- **待用户决定**：是否现在修掉那条安全缺口；Phase 30 是否按第 9 节立项。

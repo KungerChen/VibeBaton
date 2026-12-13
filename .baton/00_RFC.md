@@ -97,3 +97,11 @@ npm --prefix web test
 npm --prefix web run typecheck
 npm --prefix web run build -- --configLoader runner
 ```
+
+## 合入后复核（2026-12-12，助手会审时对照 `main` `13c951d`）
+
+本节是实现合入之后补记的核对结果，不改变上面的验收标准。
+
+1. **桌面专属清单的实际范围比上文第 2 节写的更宽，这部分没有问题**。实现里的 `_LOCAL_DESKTOP_ONLY_HANDLERS` 还包含工作区浏览、切换和初始化 Git（`_post_workspace_browse`、`_post_workspace_select`、`_post_workspace_init_git`）。上文把凭据接口写成 `PUT /api/credentials`，实际路由是 `POST /api/credentials`，实现拦的是 `_post_credentials`，是对的。
+2. **远端终审与回退的两个入口都已拦住**。`POST /api/runs/{id}/finalize` 的 `approve` 和 `rollback` 两种动作，以及 `POST /api/runs/{id}/rollback`，在 `allow_remote_finalize` 关闭时都返回 `403 REMOTE_FINALIZE_DISABLED`。
+3. **仍然存在的缺口：助手的接口没有纳入桌面专属**。清单里没有任何 `/api/assistant/*` 的处理函数，`tests/test_web_auth.py` 也没有涉及助手路由。已配对的远端会话可以经 `PUT /api/assistant/config` 改写本机保存的助手密钥和接口地址，可以经 `POST /api/assistant/probe` 让服务端访问该地址，还可以经助手的确认卡（`POST /api/assistant/cards/{id}/confirm`）执行 `switch_workspace`、`init_git` 等动作，绕过对同名网页接口的桌面专属限制。这是读代码确认的，没有用远端会话实际复现。改法和要补的测试见 `docs/UPCOMING_PHASES_PLAN.md` 1.1 第 9 条。

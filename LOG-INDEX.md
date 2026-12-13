@@ -393,3 +393,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261212-195708-windows-gates | 2026-12-12 | 修复 Windows 门禁路径、引号与重定向误判，恢复 Python 3.11 导入和 UTF-8 模式下的中文诊断 | [LOG.md](LOG.md#20261212-195708-windows-gates) | 7d4a36c 已自测，待用户验收
 20261212-212839-windows-gates-main | 2026-12-12 | Windows 门禁修复合入 main，保留主线及其他会话修改 | [LOG.md](LOG.md#20261212-212839-windows-gates-main) | 合并自测通过，待用户验收
 20261212-p29-remote-mobile | 2026-12-12 | Phase 29（M1–M3）：纯标准库 QR 与 SHA-256 扫码鉴权、HTTP/SSE 与桌面权限隔离、桌面配对设置及 `<640px` 单列四卡片移动工作台 | [LOG.md:5584](LOG.md#20261212-p29-remote-mobile) | 本条提交（已快进合入 `main` 并推送）
+20261212-214420-assistant-council | 2026-12-12 | 助手借鉴 Claude Duet 的 20 项候选：双模型只读会审与最终方案；记下 Phase 29 合入后仍在的助手接口缺口 | [LOG.md:5601](LOG.md#20261212-214420-assistant-council) | 本条提交，只改文档
