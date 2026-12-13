@@ -12,9 +12,10 @@ export interface RemoteLoginViewProps {
   onAuthenticated: () => void | Promise<void>;
 }
 
-/** True for hostnames that mean this machine, including the bracketed IPv6 loopback. */
+/** True for hostnames that mean this machine, including the bracketed IPv6 loopback and a trailing dot. */
 export function isLoopbackHostname(hostname: string): boolean {
-  return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]' || hostname === '::1';
+  const host = hostname.replace(/\.+$/, '');
+  return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
 }
 
 /** Extract and strip `?pair=...` from query or hash so one-time pairing codes never stay in URL history. */

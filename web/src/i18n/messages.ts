@@ -3037,6 +3037,7 @@ export interface Messages {
       revokeAll: string;
       revokeAllHint: string;
       revokeOne: string;
+      cannotRevokeCurrent: string;
       desktopOnlyNote: string;
       loginTitle: string;
       loginSubtitle: string;
@@ -4791,6 +4792,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         revokeAll: 'Revoke all devices',
         revokeAllHint: 'Only phones will be signed out. Desktop sessions stay active.',
         revokeOne: 'Revoke',
+        cannotRevokeCurrent: 'This is the session this window is using, so it cannot be removed here.',
         desktopOnlyNote: 'Remote access settings can only be changed on desktop localhost.',
         loginTitle: 'Pair This Device',
         loginSubtitle: 'Enter the 12-character one-time code from VibeBaton Desktop Settings -> Data.',
@@ -6533,6 +6535,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         revokeAll: '全部吊销下线',
         revokeAllHint: '「全部吊销下线」只会吊销手机会话。',
         revokeOne: '移除',
+        cannotRevokeCurrent: '这是当前窗口正在使用的会话，不能在这里移除。',
         desktopOnlyNote: '远程访问设置仅限在本机桌面端修改。',
         loginTitle: '手机端扫码配对',
         loginSubtitle: '请输入桌面端「设置 → 本机数据」中显示的一次性 12 位配对码。',

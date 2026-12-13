@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 describe('isLoopbackHostname', () => {
-  test.each(['127.0.0.1', 'localhost', '[::1]', '::1'])('accepts %s as this computer', (hostname) => {
+  test.each(['127.0.0.1', 'localhost', '[::1]', '::1', 'localhost.', '127.0.0.1.'])('accepts %s as this computer', (hostname) => {
     expect(isLoopbackHostname(hostname)).toBe(true);
   });
 

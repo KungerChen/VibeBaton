@@ -169,6 +169,71 @@ describe('RemoteAccessSettings', () => {
     expect(revokeHint?.textContent).toBe(copy.revokeAllHint);
     expect(container.textContent).toContain(`${copy.enableDesc} ${copy.enableHintDesktop}`);
   });
+
+  test('counts and revokes only phone sessions while still listing desktop ones', async () => {
+    const { container } = setupDom();
+    vi.stubGlobal('window', new EventTarget());
+    const client = new BatonApiClient();
+    client.mode = 'local';
+    const desktop = { session_id: 'desk-1', label: 'This computer', created_at: 1000, last_seen_at: 1001, expires_at: 999999, kind: 'desktop' as const };
+    const phone = { session_id: 'phone-1', label: 'Pixel 9', created_at: 1000, last_seen_at: 1002, expires_at: 999999, kind: 'remote' as const };
+    const configSpy = vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({ enabled: true, sessions: [desktop] }));
+    const copy = MESSAGES.en.guided.remoteAccess;
+    const render = async () => {
+      root ??= createRoot(container as unknown as HTMLElement);
+      await act(async () => {
+        root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'en', key: configSpy.mock.calls.length })));
+        await new Promise((r) => setTimeout(r, 0));
+      });
+    };
+
+    await render();
+    expect(container.textContent).toContain(copy.devicesTitle(0));
+    expect(container.textContent).not.toContain(copy.noDevices);
+    expect(collectElements(container, (el) => el.hasAttribute('data-remote-revoke-all'))).toHaveLength(0);
+    expect(collectElements(container, (el) => el.getAttribute('data-field') === 'revoke-all-hint')).toHaveLength(0);
+    expect(collectElements(container, (el) => el.getAttribute('data-session-id') === 'desk-1')).toHaveLength(1);
+
+    configSpy.mockResolvedValue(baseConfig({ enabled: true, sessions: [desktop, phone] }));
+    await render();
+    expect(container.textContent).toContain(copy.devicesTitle(1));
+    expect(collectElements(container, (el) => el.hasAttribute('data-remote-revoke-all'))).toHaveLength(1);
+    expect(collectElements(container, (el) => el.hasAttribute('data-session-id'))).toHaveLength(2);
+
+    configSpy.mockResolvedValue(baseConfig({ enabled: true, sessions: [] }));
+    await render();
+    expect(container.textContent).toContain(copy.noDevices);
+  });
+
+  test('explains a refused revoke of the current session in the UI language and reloads the list', async () => {
+    const { container } = setupDom();
+    vi.stubGlobal('window', new EventTarget());
+    const client = new BatonApiClient();
+    client.mode = 'local';
+    const configSpy = vi.spyOn(client, 'getRemoteAccessConfig').mockResolvedValue(baseConfig({
+      enabled: true,
+      sessions: [{ session_id: 'desk-other', label: 'Other Browser', created_at: 1000, last_seen_at: 1002, expires_at: 999999, kind: 'desktop' }],
+    }));
+    vi.spyOn(client, 'revokeRemoteSessions').mockRejectedValue(
+      new ApiError(409, 'Cannot revoke the session making this request.', { code: 'CANNOT_REVOKE_CURRENT_SESSION' }),
+    );
+    const onToast = vi.fn();
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'zh', onToast })));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(configSpy).toHaveBeenCalledTimes(1);
+
+    const item = collectElements(container, (el) => el.getAttribute('data-session-id') === 'desk-other')[0];
+    const button = collectElements(item, (el) => el.tagName === 'BUTTON')[0];
+    await act(async () => {
+      await (propsOf(button).onClick as () => void)();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(onToast).toHaveBeenCalledExactlyOnceWith(MESSAGES.zh.guided.remoteAccess.cannotRevokeCurrent, 'err');
+    expect(configSpy).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('RemoteLoginView', () => {

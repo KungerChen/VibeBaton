@@ -116,7 +116,7 @@ test('init erases the desktop code before exchanging it and probing health', asy
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     await expect(initializing).resolves.toBe('local');
     expect(fetchImpl.mock.calls).toEqual([
-      [`${base}/api/remote-auth/desktop-login`, jsonRequest('POST', { code: 'abc', device_label: 'A'.repeat(80) })],
+      [`${base}/api/remote-auth/desktop-login`, { ...jsonRequest('POST', { code: 'abc' }), signal: expect.any(AbortSignal) }],
       [`${base}/api/health`, { method: 'GET', signal: expect.any(AbortSignal) }],
     ]);
     expect(client.desktopLoginFailed).toBe(false);
@@ -215,6 +215,72 @@ test('init still detects required authentication after a rejected desktop code',
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
     expect(client.desktopLoginFailed).toBe(true);
     expect(client.authRequired).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test.each([
+  ['rate limited', () => Promise.resolve(Response.json({ code: 'AUTH_RATE_LIMITED' }, { status: 429 }))],
+  ['server error', () => Promise.resolve(Response.json({ error: 'boom' }, { status: 500 }))],
+  ['network error', () => Promise.reject(new TypeError('Failed to fetch'))],
+])('init does not call a desktop code invalid after a %s', async (_name, redeem) => {
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/?desktop=abc' }, history: { replaceState: vi.fn() },
+  });
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockImplementationOnce(redeem)
+      .mockResolvedValueOnce(Response.json({ status: 'auth_required' }, { status: 401 }));
+    const client = new BatonApiClient('', fetchImpl);
+    await expect(client.init()).resolves.toBe('local');
+    expect(client.desktopLoginFailed).toBe(false);
+    expect(client.authRequired).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('init gives up on a hanging desktop redeem after 5 seconds and still probes health', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/?desktop=abc' }, history: { replaceState: vi.fn() },
+  });
+  try {
+    let redeemSignal: AbortSignal | undefined;
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockImplementationOnce((_url, init) => {
+        redeemSignal = init?.signal ?? undefined;
+        return new Promise<Response>(() => {});
+      })
+      .mockResolvedValueOnce(Response.json(health));
+    const client = new BatonApiClient('', fetchImpl);
+    const initializing = client.init();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(initializing).resolves.toBe('local');
+    expect(redeemSignal?.aborted).toBe(true);
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/remote-auth/desktop-login', '/api/health']);
+    expect(client.desktopLoginFailed).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+test('init opens the workbench when a reused desktop code is rejected but the cookie is still valid', async () => {
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/?desktop=used' }, history: { replaceState: vi.fn() },
+  });
+  try {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ code: 'INVALID_DESKTOP_CODE' }, { status: 401 }))
+      .mockResolvedValueOnce(Response.json(health));
+    const client = new BatonApiClient('', fetchImpl);
+    await expect(client.init()).resolves.toBe('local');
+    expect(client.authRequired).toBe(false);
+    expect(client.health).toEqual(health);
   } finally {
     vi.unstubAllGlobals();
   }
