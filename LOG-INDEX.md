@@ -404,3 +404,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261213-005031-m1-desktop-session-contract | 2026-12-13 | M1 修正重新开启时的会话签发、吊销和口令覆盖竞态，214 项通过 | [LOG.md](LOG.md#20261213-005031-m1-desktop-session-contract) | 已自测，待用户验收
 20261213-013451-m1-session-write-failure | 2026-12-13 | M1 会话写入失败后保留原状态，验证吊销重试与凭据重载，226 项通过 | [LOG.md](LOG.md#20261213-013451-m1-session-write-failure) | 已自测，待用户验收
 20261213-014839-m1-read-only-snapshot | 2026-12-13 | M1 响应快照只读，访问日志省略查询串，231 项通过 | [LOG.md](LOG.md#20261213-014839-m1-read-only-snapshot) | 已自测，待用户验收
+20261213-030620-m2-launcher-loopback-port | 2026-12-13 | M2 限制桌面口令仅用于回环地址，启动提示使用实际端口，102 项通过 | [LOG.md](LOG.md#20261213-030620-m2-launcher-loopback-port) | 已自测，待用户验收

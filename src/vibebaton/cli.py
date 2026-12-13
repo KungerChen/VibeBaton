@@ -15,10 +15,11 @@ import tempfile
 import webbrowser
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import SplitResult, urlsplit
 
 from vibebaton import RESOURCE_ROOT
-from . import __version__, case_export, cli_registry, model_catalog, pricing, workflow_recommend
+from . import __version__, case_export, cli_registry, model_catalog, pricing, web_auth, workflow_recommend
 from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_launch_policy
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import HotReloadConfig, find_config_path, parse_config_dict
@@ -695,6 +696,49 @@ def cmd_pricing(args: argparse.Namespace) -> int:
     return 0
 
 
+_DEFAULT_STUDIO_PORT = 7860
+
+
+def _desktop_login_target(url: str) -> SplitResult | None:
+    from .web_server import _is_loopback_hostname
+
+    # The server maps wildcard binds to loopback in the URL it advertises.
+    target = urlsplit(url)
+    if _is_loopback_hostname(target.hostname):
+        return target
+    print(
+        "[warning] Desktop login requires a loopback address. Restart Studio with "
+        "'--host 127.0.0.1' for local access or '--host 0.0.0.0' to listen on all IPv4 interfaces.",
+        file=sys.stderr, flush=True,
+    )
+    return None
+
+
+def _studio_window_url(server: Any) -> str:
+    # VibeBatonWebServer holds the URL, its underlying HTTP server holds auth.
+    http_server = getattr(server, "server", server)
+    if not http_server.remote_auth.is_enabled():
+        return server.url
+    target = _desktop_login_target(server.url)
+    if target is None:
+        return server.url
+    code = web_auth.issue_desktop_code(http_server.credentials_path)
+    return target._replace(path="/", query=f"desktop={code}", fragment="").geturl()
+
+
+def _print_no_open_hint(server: Any) -> None:
+    http_server = getattr(server, "server", server)
+    if not http_server.remote_auth.is_enabled():
+        return
+    target = _desktop_login_target(server.url)
+    if target is None:
+        return
+    command = "baton open"
+    if target.port != _DEFAULT_STUDIO_PORT:
+        command += f" --port {target.port}"
+    print(f"[info] Remote access is enabled; run '{command}' on this computer to open Studio.", flush=True)
+
+
 def cmd_ui(args: argparse.Namespace) -> int:
     """Serve the local canvas and open it in the default browser or desktop app window."""
     from .desktop_app import launch_studio_window
@@ -708,7 +752,7 @@ def cmd_ui(args: argparse.Namespace) -> int:
         print(f"Listening on {server.url}", flush=True)
         if not args.no_open:
             mode = launch_studio_window(
-                server.url,
+                _studio_window_url(server),
                 app_mode=bool(getattr(args, "app", False)),
                 open_browser=webbrowser.open,
             )
@@ -717,11 +761,28 @@ def cmd_ui(args: argparse.Namespace) -> int:
                     "[info] No Edge/Chrome app-mode browser found; opened in default browser.",
                     flush=True,
                 )
+        else:
+            _print_no_open_hint(server)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.shutdown()
+    return 0
+
+
+def cmd_open(args: argparse.Namespace, *, launch: Callable[..., object] | None = None) -> int:
+    """Open a desktop session on the already running local Studio."""
+    if launch is None:
+        from .desktop_app import launch_studio_window
+
+        launch = launch_studio_window
+    code = web_auth.issue_desktop_code(default_credentials_path().resolve())
+    launch(
+        f"http://127.0.0.1:{args.port}/?desktop={code}",
+        app_mode=bool(args.app),
+        open_browser=webbrowser.open,
+    )
     return 0
 
 
@@ -951,7 +1012,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui = sub.add_parser("ui", help="Serve the local workflow canvas")
     p_ui.add_argument("--repo", default=".")
     p_ui.add_argument("--host", default="127.0.0.1")
-    p_ui.add_argument("--port", type=int, default=7860)
+    p_ui.add_argument("--port", type=int, default=_DEFAULT_STUDIO_PORT)
     p_ui.add_argument("--assistant-profile-path", type=Path, help="Path to the local assistant persona file")
     p_ui.add_argument("--no-open", action="store_true", help="Skip opening the default browser")
     p_ui.add_argument(
@@ -960,6 +1021,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Open Studio in a standalone desktop window (Edge/Chrome --app mode)",
     )
     p_ui.set_defaults(func=cmd_ui)
+
+    p_open = sub.add_parser("open", help="Open the running local Studio in a new window on this computer")
+    p_open.add_argument("--port", type=int, default=_DEFAULT_STUDIO_PORT)
+    p_open.add_argument(
+        "--app",
+        action="store_true",
+        help="Open Studio in a standalone desktop window (Edge/Chrome --app mode)",
+    )
+    p_open.set_defaults(func=cmd_open)
 
     p_sandbox = sub.add_parser("sandbox", help="Generate sandbox scaffolding for isolated runs")
     sandbox_sub = p_sandbox.add_subparsers(dest="sandbox_command", required=True)

@@ -5745,3 +5745,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - `src/vibebaton/web_auth.py` 和 `src/vibebaton/web_server.py` 只读生成有效会话列表和 `current` 标记。配置变更与吊销在同一次写入中清理已过期会话，清理数量不计入 `revoked`。写入期间过期的会话立即从响应中排除，留待后续写入清理。访问日志统一省略查询串。同步 `docs/guided2/session_contract.md`。
 - `python -m unittest -v -k snapshot -k test_expired_sessions_are_hidden -k test_access_log_omits tests.test_desktop_session` 5 项通过。隔离 HTTP 验证开启返回可用的新 Cookie、吊销返回 `revoked=1`，三种故障场景各写盘一次。回退参考为上述四个文件相对 `c169ae0` 的差异。
 - `python scripts/run_tests_parallel.py test_desktop_session test_web_auth test_assistant_remote_boundary test_wave1_web_domain_security test_web_server test_stdlib_only test_no_console_window test_assistant_cards_api` 8 个模块、231 项首轮通过，耗时 174.712 秒，失败、重试和未运行模块均为 0。`git diff --check` 通过。已自测，待用户验收。全量回归与浏览器走查留待本期终审。
+
+<a id="20261213-030620-m2-launcher-loopback-port"></a>
+### [20261213-030620-m2-launcher-loopback-port] Phase 29.1 M2 桌面口令地址与启动提示
+
+- 2026-12-13 03:06 PST，分支 `baton/9e76e0/ms-m2-launcher-baton-open`。按 M2 评审修复两项阻塞问题。回退参考为下述两个文件相对 `eb6188d` 的差异。
+- `tests/test_baton_open.py` 新增 4 项测试。修复前，模拟具体局域网绑定时启动器仍签发口令，禁止自动打开时仍提示运行无法连接的命令。端口 7999 和系统分配的端口都缺少 `--port` 参数。通配绑定映射回环地址的用例在修复前后均通过。
+- `src/vibebaton/cli.py` 在远程访问开启时用服务端的回环主机名规则检查窗口地址。具体局域网地址只打开原网址，提示改用回环或通配绑定。`--no-open` 对可用地址按实际端口生成命令，7860 保留原提示。远程访问关闭时行为不变。
+- `python -m unittest -v tests.test_baton_open` 11 项通过。门禁 `python scripts/run_tests_parallel.py test_desktop_session test_baton_open test_desktop_app test_no_console_window test_stdlib_only test_cli_run_lineage` 6 个模块、102 项首轮通过，耗时 106.219 秒，无失败、重试或未运行模块。
+- 临时回环实例按提示执行 `baton open --port 52662`，拦截窗口调用后用真实 HTTP 兑换口令并携带 Cookie 读取桌面配置，均返回 200。局域网与通配绑定用隔离模拟验证。已自测，待用户验收。全量回归和浏览器走查留待本期终审。
