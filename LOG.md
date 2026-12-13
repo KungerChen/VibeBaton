@@ -5539,3 +5539,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 隔离浏览器走查（`127.0.0.1:7878`）：造 `claude_sub` 窗口重置（`13:51`）与 `openai_http` 额度耗尽状态并挂载 `COOLDOWN` 任务 `T1`，先查出两处实跑缺陷并当场修复（SQLite `updated_at` 读取及前端 `COOLDOWN` 节点可编辑放行），复查 EN/ZH 双语顶栏胶囊、Build 抽屉实时倒计时与 `T1` 模型选择器均正常、`0` 控制台与接口错误。
   - 前端门禁：`npm.cmd run typecheck` 零错误、`npm.cmd test` **180 个文件 2,785 项全通过**、`npm.cmd run build -- --configLoader runner` 构建成功（2.98s）。
   - Python 全量（`python scripts/run_tests_parallel.py --keep-going`）：**228 个模块 3,070 项，0 失败，13 跳过，5 项并行负载波动重跑独跑通过（`test_assistant_actions.py`、`test_conflict_resolver_engine.py`、`test_engine_notifications.py`、`test_final_gate_background.py`、`test_lineage_e2e.py`）**，耗时 1,368.0s；日志写入后再验证 `tests.test_release_collateral tests.test_stdlib_only`。
+
+<a id="20261212-195708-windows-gates"></a>
+### [20261212-195708-windows-gates] Windows 里程碑门禁兼容性与中文诊断
+
+- 2026-12-12 19:57 PST，用户授权修复报告 `20261212-win-gates-audit` 中的 P0、P1、P2 并执行全量回归。从 `main` 的 `0bc8fdf` 建立独立分支 `codex/windows-gates-1212`，工作树位于 `C:\Users\A\.codex\worktrees\wgate\VibeBaton`。不合入主分支，不推送，不重启服务。
+- 修复前用报告脚本复现 Python 3.11.9 在 [gates.py](src/vibebaton/gates.py) 第 131 行的语法错误。3.13.2 下 15 组中 7 组与对照不符，UTF-8 模式下 CP936 样本解码失败。新增 [门禁回归测试](tests/test_gates.py) 覆盖混合分隔符、中文工作树路径、条件执行、开关、转义、内联代码与实时日志。
+- 路径转换只作用于程序位置，保留原命令及回执。按 cmd 的引号和转义边界处理重定向，判定 Bash 时排除解释器的内联代码。路径改写不再使用 3.11 不支持的 f-string 表达式。严格 UTF-8 解码失败时，Windows 用 `locale.getencoding()` 获取系统编码。未改动超时、退出码、自动修复或人工决策规则。
+- 首轮复审发现切换目录后的无扩展名路径、Git 的 `-c` 参数、显式 cmd 的重定向、引号末尾反斜杠等回归。修正后复审通过，补测了内置开关与同名文件冲突及转义管道。
+- 20:04 PST 定向检查通过。原报告 15 组均符合预期，14 组退出 0，故意触发的断言仍退出 1，CP936 样本恢复可读。Python 3.11.9、3.12.14、3.13.2 分别编译 78 个源码文件、导入 gates、engine 和 web_server 并各通过 20 项测试。9 个相关模块共 73 项无重跑通过。证据位于 `C:\Users\A\.codex\visualizations\2026\12\12\01a26bb8-2425-7e22-aa64-53075e0a5f2c\windows-gate-fix` 的 `before*.json`、`after.json`、`compat-*.txt` 和 `targeted.txt`。
+- 状态为定向检查通过，待在干净工作树执行 Python 全量、前端测试、类型检查和构建。回退基线为 `0bc8fdf`，该版本包含报告中的缺陷。
