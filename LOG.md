@@ -5548,4 +5548,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 路径转换只作用于程序位置，保留原命令及回执。按 cmd 的引号和转义边界处理重定向，判定 Bash 时排除解释器的内联代码。路径改写不再使用 3.11 不支持的 f-string 表达式。严格 UTF-8 解码失败时，Windows 用 `locale.getencoding()` 获取系统编码。未改动超时、退出码、自动修复或人工决策规则。
 - 首轮复审发现切换目录后的无扩展名路径、Git 的 `-c` 参数、显式 cmd 的重定向、引号末尾反斜杠等回归。修正后复审通过，补测了内置开关与同名文件冲突及转义管道。
 - 20:04 PST 定向检查通过。原报告 15 组均符合预期，14 组退出 0，故意触发的断言仍退出 1，CP936 样本恢复可读。Python 3.11.9、3.12.14、3.13.2 分别编译 78 个源码文件、导入 gates、engine 和 web_server 并各通过 20 项测试。9 个相关模块共 73 项无重跑通过。证据位于 `C:\Users\A\.codex\visualizations\2026\12\12\01a26bb8-2425-7e22-aa64-53075e0a5f2c\windows-gate-fix` 的 `before*.json`、`after.json`、`compat-*.txt` 和 `targeted.txt`。
-- 状态为定向检查通过，待在干净工作树执行 Python 全量、前端测试、类型检查和构建。回退基线为 `0bc8fdf`，该版本包含报告中的缺陷。
+- 21:18 PST，本地修复提交 `7d4a36c` 的干净工作树完成验证。以下日志在同一证据目录。
+  - `python scripts/run_tests_parallel.py --keep-going` 退出 0，耗时 4,365.234 秒。228 个模块全部执行，共 3,073 项，跳过 13 项。首跑 218 个模块通过，另 10 个模块并行重跑仍失败，随后逐个单跑全部通过，脚本标为 FLAKY，最终 0 失败。详见 `python-run.txt` 和 `python-full.txt`（SHA-256 前 12 位 `0c069aa70d59`）。
+  - FLAKY 模块为 `test_assistant_cards_api`、`test_conflict_resolver_engine`、`test_engine_lineage`、`test_engine_notifications`、`test_failure_diagnosis_web`、`test_final_gate_background`、`test_gates`、`test_lineage_e2e`、`test_wave1_cli_sandbox`、`test_wave1_engine_git_db`。并行时出现限时等待、文件占用及取消后仍写出完成标记。另有同机回归并行运行。单独对照取消用例，`0bc8fdf` 与 `7d4a36c` 在高负载下各失败 2 次，负载降低后各连续通过 2 次，见 `cancel-*.txt`。未延长时限或放宽断言。
+  - 前端类型检查退出 0。为控制并发内存，`npm.cmd --prefix web test -- --maxWorkers=4 --minWorkers=1` 执行完整 180 个文件，2,785 项通过。`npm.cmd --prefix web run build -- --configLoader runner` 成功，保留 Vite 大于 500 kB 的分块警告。见 `web-run.txt`、`web-tests.txt`、`web-typecheck.txt`、`web-build.txt`。
+  - 在临时 Git 仓库以真实工作树、SQLite、门禁子进程跑 15 组里程碑检查，14 组通过并进入评审，故意失败的断言阻止评审。终审集成检出复测同样正确拦截，全部回执保留原命令，联接与临时工作树已清理。评审与合并使用测试替身，见 `verify_milestones.py` 和 `milestone-results.json`。
+  - 日志更新后，`test_release_collateral` 与 `test_stdlib_only` 11 项通过（`closeout.txt`）。已解除临时 `web/node_modules` 联接并核对原 Vitest 文件哈希。将构建输出和回归生成的空数据库移至证据目录下的 `web-dist` 和 `empty-test-db`。自动审批策略阻止删除本次解压的 Python 3.11.9，保留于 `%TEMP%\vbgate-1212-0bc8fdf`，未安装到系统。
+- 已自测，待用户验收。可在本地新建的 Windows 测试项目用 `.venv/Scripts/python.exe -m unittest discover -s tests -v` 验证正常门禁通过，再用故意失败的断言确认 M1 仍拦截并显示可读的报错。未重启 Studio、重跑真实模型试点或操作既有任务。验证期间主分支更新至 `d67fa7b`，只做合并模拟，未将其他变更引入本次回归。需要撤回时可在独立分支反向应用 `7d4a36c` 的源码与测试差异。
