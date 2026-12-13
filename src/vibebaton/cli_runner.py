@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,6 +23,7 @@ from typing import BinaryIO, Literal, cast
 
 from vibebaton import RESOURCE_ROOT
 from . import live_output, pricing, quota_parser
+from ._windows_job import _WindowsJob
 from .config import PricingSettings, ProviderConfig
 from .gate_log_io import open_gate_log
 from .live_output import MAX_LIVE_OUTPUT_BYTES
@@ -677,18 +679,27 @@ def subprocess_tree_options() -> dict[str, int | bool]:
     return {"start_new_session": True}
 
 
+_TASKKILL_TIMEOUT_SEC = 0.75
+
+
+def _taskkill(pid: int, *, timeout: float | None = None) -> bool:
+    result = subprocess.run(
+        ["taskkill", "/T", "/F", "/PID", str(pid)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+        timeout=timeout,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return result.returncode == 0
+
+
 def kill_process_tree(pid: int) -> None:
     """Force-terminate a subprocess and all descendant processes (critical on Windows worktrees)."""
     if pid <= 0:
         return
     if sys.platform == "win32":
-        subprocess.run(
-            ["taskkill", "/T", "/F", "/PID", str(pid)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        _taskkill(pid)
     else:
         try:
             os.killpg(pid, getattr(signal, "SIGKILL", 9))
@@ -759,11 +770,38 @@ async def terminate_and_reap_process(
     proc: asyncio.subprocess.Process,
     finished: asyncio.Future[object],
     post_kill_wait_sec: float = POST_KILL_WAIT_SEC,
+    job: _WindowsJob | None = None,
 ) -> None:
     """Kill subprocess tree and bound post-kill pipe draining so leaked grandchildren never hang."""
+    if job is not None:
+        try:
+            job.terminate()
+        except OSError:
+            job = None
     pid = getattr(proc, "pid", None)
-    if isinstance(pid, int) and pid > 0:
-        kill_process_tree(pid)
+    if job is None and isinstance(pid, int) and pid > 0:
+        if sys.platform != "win32":
+            kill_process_tree(pid)
+        elif proc.returncode is not None:
+            # taskkill cannot discover descendants after the root exits.
+            logging.getLogger(__name__).warning("PID %s exited. Descendant termination could not be verified.", pid)
+        else:
+            started = time.monotonic()
+            try:
+                stopped = _taskkill(pid, timeout=min(post_kill_wait_sec, _TASKKILL_TIMEOUT_SEC))
+            except (OSError, subprocess.TimeoutExpired):
+                stopped = False
+            if not stopped:
+                # Preserve cancellation, timeout or pipe errors if the fallback tool is unavailable.
+                logging.getLogger(__name__).warning(
+                    "taskkill failed for PID %s. Descendant termination could not be verified.", pid,
+                )
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            # Include taskkill startup and execution in the cleanup budget.
+            post_kill_wait_sec = max(0.0, post_kill_wait_sec - (time.monotonic() - started))
     if not finished.done():
         try:
             await asyncio.wait_for(asyncio.shield(finished), timeout=post_kill_wait_sec)

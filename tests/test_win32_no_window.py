@@ -96,10 +96,15 @@ class Win32NoWindowTests(unittest.TestCase):
                 patch.object(gates.sys, "platform", "win32"),
                 patch.object(subprocess, "CREATE_NO_WINDOW", FAKE_NO_WINDOW, create=True),
                 patch.object(gates, "_looks_like_posix_shell", return_value=False),
+                patch.object(gates, "_WindowsJob") as job,
                 patch.object(gates.asyncio, "create_subprocess_shell", AsyncMock(return_value=fake_proc)) as shell_mock,
             ):
                 asyncio.run(gates.run_gate_command("python -V", workdir))
-            self.assertEqual(shell_mock.call_args.kwargs.get("creationflags"), FAKE_NO_WINDOW)
+            flags = shell_mock.call_args.kwargs.get("creationflags", 0)
+            self.assertTrue(flags & FAKE_NO_WINDOW)
+            self.assertEqual(flags, FAKE_NO_WINDOW | 0x00000004)  # CREATE_SUSPENDED
+            job.return_value.start.assert_called_once_with(fake_proc._transport, allow_unassigned=True)
+            job.return_value.release.assert_called_once_with()
 
             provider = ProviderConfig(
                 name="stub",

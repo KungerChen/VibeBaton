@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import locale
+import logging
 import os
 import re
 import shutil
@@ -12,11 +13,12 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
+from ._windows_job import _CREATE_SUSPENDED, _WindowsJob
 from .cli_runner import (
     MAX_CAPTURE_BYTES,
     POST_KILL_WAIT_SEC,
@@ -25,6 +27,7 @@ from .cli_runner import (
 )
 from .gate_log_io import open_gate_log
 from .git_ops import _matches_any_glob
+from .regression_lock import gate_run_slot
 
 
 # One ``http.server`` / Common Log Format access line, e.g.
@@ -338,15 +341,28 @@ async def run_gate_command(
 
     With ``live_log``, output is also appended to that file as it arrives, and a footer marks the end.
     """
-    start = time.monotonic()
     live = _LiveLog(live_log) if live_log is not None else None
-    try:
-        result = await _run_gate_command(command, workdir, timeout_sec, live, start)
-    except BaseException:
+    start = None
+    env = os.environ.copy()
+
+    def report(message: str) -> None:
         if live is not None:
-            with suppress(OSError):
-                live.close(-1, time.monotonic() - start)
-        raise
+            live.write((message + "\n").encode("utf-8"))
+        else:
+            logging.getLogger(__name__).info("%s", message)
+
+    try:
+        async with gate_run_slot(command, workdir, env, report):
+            start = time.monotonic()
+            result = await _run_gate_command(command, workdir, timeout_sec, live, start, env)
+    except BaseException as exc:
+        if start is None and isinstance(exc, OSError):
+            result = _gate_environment_failure(command, exc, time.monotonic())
+        else:
+            if live is not None:
+                with suppress(OSError):
+                    live.close(-1, time.monotonic() - start if start is not None else 0)
+            raise
     if live is not None:
         live.close(result.exit_code, result.duration_sec)
     return result
@@ -445,8 +461,8 @@ def detect_editable_venv_warnings(repo: Path, extra_dirs: Sequence[str] = ()) ->
 
 async def _run_gate_command(
     command: str, workdir: Path, timeout_sec: int, live: _LiveLog | None, start: float,
+    env: dict[str, str],
 ) -> GateCommandResult:
-    env = os.environ.copy()
     env.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     env.setdefault("PYTHONUTF8", "1")
     priority_dirs = [str(p) for p in (workdir / "src", workdir) if p.is_dir()]
@@ -467,21 +483,49 @@ async def _run_gate_command(
                 exec_cmd = _normalize_windows_cmd_executables(exec_cmd, workdir)
     cwd = str(workdir)
     tree_options = subprocess_tree_options()
-    try:
-        if bash_path is not None:
-            proc = await asyncio.create_subprocess_exec(
-                bash_path, "-c", exec_cmd,
-                cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                **tree_options,
-            )
-        else:
-            proc = await asyncio.create_subprocess_shell(
-                exec_cmd,
-                cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                **tree_options,
-            )
-    except OSError as exc:
-        return _gate_environment_failure(command, exc, start)
+    with ExitStack() as resources:
+        job = None
+        if sys.platform == "win32":
+            # A restricted host may not support jobs or NtResumeProcess.
+            with suppress(OSError, AttributeError):
+                job = _WindowsJob()
+        if job is not None:
+            resources.callback(job.release)
+            tree_options["creationflags"] |= _CREATE_SUSPENDED
+        try:
+            if bash_path is not None:
+                proc = await asyncio.create_subprocess_exec(
+                    bash_path, "-c", exec_cmd,
+                    cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    **tree_options,
+                )
+            else:
+                proc = await asyncio.create_subprocess_shell(
+                    exec_cmd,
+                    cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    **tree_options,
+                )
+            if job is not None and getattr(proc, "pid", None) is not None:
+                try:
+                    # If nested jobs are forbidden, resume this same child and fall back to taskkill.
+                    if not job.start(proc._transport, allow_unassigned=True):
+                        job = None
+                except BaseException:
+                    # The initial thread is still suspended. It cannot have descendants yet.
+                    with suppress(ProcessLookupError):
+                        proc.kill()
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(proc.wait(), POST_KILL_WAIT_SEC)
+                    raise
+        except OSError as exc:
+            return _gate_environment_failure(command, exc, start)
+        return await _wait_for_gate(proc, command, timeout_sec, live, start, job)
+
+
+async def _wait_for_gate(
+    proc: asyncio.subprocess.Process, command: str, timeout_sec: int,
+    live: _LiveLog | None, start: float, job: _WindowsJob | None,
+) -> GateCommandResult:
     child_tasks = (
         asyncio.create_task(_drain_gate_stream(proc.stdout, live=live)),
         asyncio.create_task(_drain_gate_stream(proc.stderr, live=live)),
@@ -496,7 +540,7 @@ async def _run_gate_command(
     except BaseException as exc:
         # gather can fail before the other stream and proc.wait() have finished.
         cleanup = asyncio.gather(*child_tasks, return_exceptions=True) if finished.done() else finished
-        await terminate_and_reap_process(proc, cleanup, POST_KILL_WAIT_SEC)
+        await terminate_and_reap_process(proc, cleanup, POST_KILL_WAIT_SEC, job)
         if not isinstance(exc, TimeoutError) or not deadline.expired():
             raise
         stdout_b, stderr_b = b"", b""
