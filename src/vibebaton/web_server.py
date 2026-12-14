@@ -6084,7 +6084,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_run_handoff(self, run_id: str) -> None:
         payload = self._read_json_body()
-        unknown = sorted(payload.keys() - {"action", "note", "idempotency_key"})
+        unknown = sorted(payload.keys() - {"action", "note", "idempotency_key", "rerun_failed_tasks"})
         if unknown:
             raise _BadRequest(f"Unknown handoff field(s): {', '.join(unknown)}")
         action = payload.get("action")
@@ -6099,6 +6099,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         note = payload.get("note")
         if "note" in payload and (not isinstance(note, str) or len(note) > diagnosis.MAX_NOTE_CHARS):
             raise _BadRequest(f"note must be text of at most {diagnosis.MAX_NOTE_CHARS} characters.")
+        rerun_failed_tasks: bool | None = None
+        if "rerun_failed_tasks" in payload:
+            raw_rerun = payload["rerun_failed_tasks"]
+            if not isinstance(raw_rerun, bool):
+                raise _BadRequest("rerun_failed_tasks must be a boolean")
+            rerun_failed_tasks = raw_rerun
 
         store, repo, loader = self.server.store, self.server.repo_path, self.server.loader
         if action == "prepare":
@@ -6165,9 +6171,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         )
                 handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True)
 
+            changed_files = handoff.changed_files_between(repo, baseline_sha, head_sha)
             retried = store.return_handoff_run(
                 run_id, milestone_id=info["milestone_id"], branch_name=branch_name,
                 baseline_sha=baseline_sha, handoff_sha=head_sha, note=note, idempotency_key=key,
+                rerun_failed_tasks=rerun_failed_tasks, changed_files=changed_files,
                 before_return=release_takeover, resume_message="Run resumed after manual handoff",
             )
         if retried.replayed:

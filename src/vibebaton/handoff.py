@@ -347,6 +347,23 @@ def assert_takeover_worktrees_clean(store: StateStore, repo: Path, cfg: BatonCon
     _removable_takeovers(store, repo, cfg, run_id, refuse_dirty=True)
 
 
+def changed_files_between(repo: Path, baseline_sha: str, head_sha: str) -> tuple[str, ...]:
+    """Return normalized paths changed between two commits on the handoff branch."""
+    if not baseline_sha or not head_sha or baseline_sha == head_sha:
+        return ()
+    try:
+        proc = git_ops._run_git(repo, ["diff", "--name-only", "-z", f"{baseline_sha}..{head_sha}"], check=False)
+    except git_ops.GitError:
+        return ()
+    if proc.returncode != 0:
+        return ()
+    return tuple(
+        part.replace("\\", "/").lstrip("./")
+        for part in proc.stdout.split("\0")
+        if part
+    )
+
+
 def _removable_takeovers(
     store: StateStore, repo: Path, cfg: BatonConfig, run_id: str, *, refuse_dirty: bool = True,
 ) -> list[tuple[Path, str | None]]:

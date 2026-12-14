@@ -583,3 +583,47 @@ api_key_env = "DEEPSEEK_API_KEY"
             self.assert_conflict(self.post_return(), "INVALID_HANDOFF_BASE")
         self.assertTrue(worktree.is_dir())
         self.assertEqual(self.failure_state(), before)
+
+    def test_return_reruns_zero_test_failed_task_when_allowed_paths_untouched(self) -> None:
+        self.store.update_task(
+            self.run_id,
+            "T1",
+            status=TaskStatus.FAILED,
+            attempts=6,
+            self_heal_count=2,
+            review_reject_count=1,
+            escalated=1,
+            last_error=(
+                "### Gate `python tests/test_api.py EmptyTests` -> FAIL (exit=5) (0.3s)\n\n"
+                "STDERR:\n----------------------------------------------------------------------\n"
+                "Ran 0 tests in 0.000s\n\nNO TESTS RAN"
+            ),
+        )
+        worktree = Path(self.prepare()["worktree_path"])
+        (worktree / "tests" / "test_api.py").write_text("assert True\n", encoding="utf-8")
+        self.git("-C", str(worktree), "add", "tests/test_api.py")
+        self.git("-C", str(worktree), "commit", "-m", "Populate missing tests outside task whitelist")
+
+        status, body = self.post_return(note="Populated empty test suite")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["retried_tasks"], ["T1"])
+        task = self.store.get_task(self.run_id, "T1")
+        self.assertEqual(task["status"], TaskStatus.PENDING.value)
+        self.assertEqual(task["attempts"], 0)
+        self.assertEqual(task["self_heal_count"], 0)
+        self.assertEqual(task["review_reject_count"], 0)
+        self.assertEqual(task["escalated"], 0)
+        self.assertIsNone(task["last_error"])
+        event = next(e for e in reversed(self.events()) if e["kind"] == "manual_handoff_returned")
+        payload = json.loads(event["payload_json"])
+        self.assertEqual(payload["resolved_task_ids"], [])
+        self.assertEqual(payload["rerun_task_ids"], ["T1"])
+
+    def test_return_explicit_rerun_failed_tasks_flag(self) -> None:
+        worktree = Path(self.prepare()["worktree_path"])
+        self.commit(worktree)
+        self.assertEqual(self.post_return(rerun_failed_tasks="yes")[0], 400)
+        status, body = self.post_return(rerun_failed_tasks=True)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["applied"]["rerun_failed_tasks"], True)
+        self.assertEqual(self.store.get_task(self.run_id, "T1")["status"], TaskStatus.PENDING.value)
