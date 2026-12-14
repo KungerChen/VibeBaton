@@ -141,7 +141,7 @@ function byAttr(container: TestElement, attr: string): TestElement {
 }
 
 describe('OpenCodeApiSettings', () => {
-  test('renders workspace info, Go models with monthly limits, usage/budgets, and toggles Go mode', async () => {
+  test('renders as collapsible details with collapsible sub-menus and toggles Go mode', async () => {
     const client: OpenCodeApiClient = {
       getStatus: vi.fn(async () => structuredClone(STATUS)),
       updateSettings: vi.fn(async (patch) => ({ ...structuredClone(STATUS), use_go: patch.use_go ?? true })),
@@ -150,6 +150,17 @@ describe('OpenCodeApiSettings', () => {
     };
 
     const { container, onModelsChanged } = await mount(client);
+
+    const rootDetails = byAttr(container, 'data-opencode-settings');
+    expect(rootDetails.tagName).toBe('DETAILS');
+    expect(rootDetails.hasAttribute('open')).toBe(false);
+
+    for (const section of ['key', 'workspace', 'models', 'usage']) {
+      const sub = collectElements(container, (el) => el.getAttribute('data-opencode-section') === section)[0];
+      assert(sub, `Missing collapsible sub-menu ${section}`);
+      expect(sub.tagName).toBe('DETAILS');
+      expect(sub.hasAttribute('open')).toBe(false);
+    }
 
     expect(byAttr(container, 'data-opencode-me').textContent).toContain('Acme Dev');
     expect(byAttr(container, 'data-opencode-models').textContent).toContain('DeepSeek V4.1 Flash 1214');

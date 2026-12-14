@@ -1,18 +1,90 @@
-.opencode-settings__key-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: center;
+.opencode-settings__body {
+  display: grid;
+  gap: 0.625rem;
+  min-width: 0;
+  margin-block-start: 0.75rem;
+  padding-block-start: 0.75rem;
+  border-block-start: 1px solid var(--border);
 }
 
-.opencode-settings__me {
+.opencode-settings__toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  background: var(--card);
+}
+
+.opencode-settings__sub {
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  background: var(--card);
+  min-width: 0;
+}
+
+.opencode-settings__sub > summary {
   display: grid;
-  gap: 0.35rem;
-  justify-items: end;
-  text-align: end;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.6rem 0.75rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.opencode-settings__sub > summary::-webkit-details-marker {
+  display: none;
+}
+
+.opencode-settings__sub > summary::after {
+  content: '›';
+  color: var(--muted-foreground);
+  transition: transform 150ms;
+}
+
+.opencode-settings__sub[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.opencode-settings__sub-title {
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  min-width: 0;
+}
+
+.opencode-settings__sub-body {
+  display: grid;
+  gap: 0.625rem;
+  min-width: 0;
+  padding: 0.625rem 0.75rem 0.75rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.opencode-settings__key-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.opencode-settings__key-row > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.opencode-settings__key-row > button,
+.opencode-settings__toolbar > button {
+  flex: none;
+  white-space: nowrap;
 }
 
 .opencode-settings__me-line {
+  margin: 0;
   font-size: var(--fs-meta);
   color: var(--text-strong);
 }
@@ -20,23 +92,17 @@
 .opencode-settings__scopes {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 0.25rem;
+  justify-content: flex-start;
+  gap: 0.35rem;
 }
 
 .opencode-settings__scope {
-  padding: 0.125rem 0.4rem;
+  padding: 0.15rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--muted);
   color: var(--muted-foreground);
   font-size: var(--fs-badge);
-}
-
-.opencode-settings__section {
-  display: grid;
-  gap: 0.625rem;
-  width: 100%;
 }
 
 .opencode-settings__toolbar {
@@ -45,6 +111,12 @@
   gap: 0.5rem;
   align-items: center;
   justify-content: space-between;
+  min-width: 0;
+}
+
+.opencode-settings__toolbar > input {
+  flex: 1 1 12rem;
+  min-width: 0;
 }
 
 .opencode-settings__table-wrap {
@@ -69,6 +141,9 @@
 }
 
 .opencode-settings__table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   background: var(--muted);
   color: var(--muted-foreground);
   font-weight: var(--fw-medium);

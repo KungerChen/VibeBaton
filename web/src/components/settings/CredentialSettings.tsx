@@ -5,12 +5,14 @@ import { notifyLandingData } from '../../lib/locationLanding';
 import type { CredentialStatus, CredentialVerifyResult } from '../../types/graph';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { OpenCodeApiSettings } from './OpenCodeApiSettings';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
 export interface CredentialSettingsProps {
   client: Pick<BatonApiClient, 'listCredentials' | 'saveCredentials'>
     & Partial<Pick<BatonApiClient, 'verifyCredential' | 'getAnthropicWorkspace' | 'updateAnthropicWorkspace'>>;
   onToast(message: string, kind?: 'ok' | 'err'): void;
+  onModelsChanged?(): void;
 }
 
 /** The keys Studio keeps, as the server reports them; null until loaded or when there is no client. */
@@ -26,7 +28,7 @@ export function useCredentialStatuses(client: CredentialSettingsProps['client'] 
 }
 
 /** Enter, replace or clear the keys Studio keeps in the local credentials file. Values are write-only here. */
-export function CredentialSettings({ client, onToast }: CredentialSettingsProps) {
+export function CredentialSettings({ client, onToast, onModelsChanged }: CredentialSettingsProps) {
   const { messages } = useI18n();
   const copy = messages.credentials;
   const [statuses, setStatuses] = useCredentialStatuses(client);
@@ -38,6 +40,7 @@ export function CredentialSettings({ client, onToast }: CredentialSettingsProps)
   return (
     <SettingsGroup id="settings-credentials" title={copy.title} scope="device" note={copy.help}>
       <CredentialRows client={client} onToast={onToast} statuses={statuses} onStatuses={setStatuses} />
+      <OpenCodeApiSettings onToast={onToast} onModelsChanged={onModelsChanged} />
     </SettingsGroup>
   );
 }

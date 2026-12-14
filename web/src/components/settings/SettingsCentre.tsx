@@ -22,7 +22,6 @@ import { DataSection } from './DataSection';
 import { AssistantSettings } from './AssistantSettings';
 import { CliScanCacheSetting } from './CliScanCacheSetting';
 import { CredentialSettings } from './CredentialSettings';
-import { OpenCodeApiSettings } from './OpenCodeApiSettings';
 
 export { LANDING_IDS };
 
@@ -124,8 +123,7 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
           {/* Most-used first: the tools and their checks, then keys, then the scan cache. */}
           <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}
             activePrimary={false} onReady={() => {}} onCatalogSynced={onDefaultsSaved} />
-          <CredentialSettings client={client} onToast={onToast} />
-          <OpenCodeApiSettings onToast={onToast} onModelsChanged={onDefaultsSaved} />
+          <CredentialSettings client={client} onToast={onToast} onModelsChanged={onDefaultsSaved} />
           <CliScanCacheSetting client={client} onToast={onToast} />
         </>}
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running}
