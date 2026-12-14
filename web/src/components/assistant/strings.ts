@@ -129,6 +129,10 @@ const en = {
     answering: 'Thinking',
     tool: 'Checking project records',
   },
+  thinking: {
+    active: 'Thinking process…',
+    done: 'Thinking process',
+  },
   toolStatus: {
     get_run_state: 'Checking the run status',
     get_task_detail: 'Reading the task details',
@@ -229,6 +233,8 @@ const en = {
     detectingClis: 'Looking for CLI tools on this computer...',
     noClis: 'No ready CLI tool was found. Install and sign in to one under Tools and services.',
     showArgs: 'Show launch arguments',
+    showThinking: 'Show thinking process',
+    showThinkingHint: 'Show the model’s reasoning in a collapsible box while answering, then collapse it automatically when finished.',
     effortDefault: 'Default',
     headersPlaceholder: 'One per line, for example X-Org-Id: demo. Leave empty if not needed',
     provider: 'Provider',
@@ -399,6 +405,10 @@ const zh: typeof en = {
     answering: '思考中',
     tool: '正在查阅项目记录',
   },
+  thinking: {
+    active: '思考过程…',
+    done: '思考过程',
+  },
   toolStatus: {
     get_run_state: '正在查看运行状态',
     get_task_detail: '正在查看任务详情',
@@ -499,6 +509,8 @@ const zh: typeof en = {
     detectingClis: '正在检测本机的 CLI 工具…',
     noClis: '未找到可用的 CLI 工具。请先在「工具与服务」中安装并登录。',
     showArgs: '查看启动参数',
+    showThinking: '显示思考过程',
+    showThinkingHint: '回答时在独立折叠框中展示模型思考过程，回答结束后自动收起，可随时展开查看。',
     effortDefault: '默认',
     headersPlaceholder: '每行一条，如 X-Org-Id: demo',
     provider: '提供方',

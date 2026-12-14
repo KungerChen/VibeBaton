@@ -82,6 +82,7 @@ class AssistantConfig:
     api: ApiConfig = field(default_factory=ApiConfig)
     probes: dict[tuple[str, str], ProbeResult] = field(default_factory=dict)
     advanced: AdvancedConfig = field(default_factory=AdvancedConfig)
+    show_thinking: bool = False
 
     @classmethod
     def from_dict(cls, document: Mapping[str, object]) -> Self:
@@ -105,6 +106,7 @@ class AssistantConfig:
             ),
             probes=_read_probes(document.get("probes")),
             advanced=_read_advanced(_object(document.get("advanced"))),
+            show_thinking=document.get("show_thinking") is True,
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -122,6 +124,7 @@ class AssistantConfig:
             "api": api,
             "probes": probes,
             "advanced": asdict(_read_advanced(asdict(self.advanced))),
+            "show_thinking": bool(self.show_thinking),
         }
 
 

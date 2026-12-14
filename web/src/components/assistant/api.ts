@@ -18,9 +18,13 @@ type ConfigPayload = Omit<AssistantConfig, 'advanced'> & {
   advanced: Omit<AdvancedConfig, 'memoryInjectChars'> & { memory_inject_chars?: number };
 };
 
-function configView({ advanced, ...config }: ConfigPayload): AssistantConfig {
+function configView({ advanced, show_thinking, ...config }: ConfigPayload): AssistantConfig {
   const { memory_inject_chars = DEFAULT_MEMORY_INJECT_CHARS, ...limits } = advanced;
-  return { ...config, advanced: { ...limits, memoryInjectChars: memory_inject_chars } };
+  return {
+    ...config,
+    show_thinking: show_thinking === true,
+    advanced: { ...limits, memoryInjectChars: memory_inject_chars },
+  };
 }
 
 function workspaceRequestPath(path: string, expectedWorkspace?: WorkspaceIdentity): string {
@@ -129,7 +133,7 @@ function chatEvent(frame: string): ChatEvent | undefined {
     if (line.startsWith('event:')) type = line.slice(6).replace(/^ /, '');
     if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
   }
-  if (!data.length || !['status', 'delta', 'tool', 'card', 'boundary', 'navigate', 'done', 'error'].includes(type)) return;
+  if (!data.length || !['status', 'delta', 'thinking_delta', 'tool', 'card', 'boundary', 'navigate', 'done', 'error'].includes(type)) return;
 
   let payload: unknown;
   try {

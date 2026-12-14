@@ -11,6 +11,7 @@ import {
 } from '../assistant/types';
 import { Button } from '../ui/button';
 import { Input, Select, Textarea } from '../ui/input';
+import { Switch } from '../ui/switch';
 import { PersonaSettings } from './PersonaSettings';
 import { ScopeBadge } from './ScopeBadge';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
@@ -46,6 +47,7 @@ interface Draft {
   cli: AssistantConfig['cli'];
   api: AssistantConfig['api'];
   headers: string;
+  showThinking: boolean;
   advanced: AdvancedDraft;
 }
 
@@ -77,6 +79,7 @@ function fromConfig(config: AssistantConfig): Draft {
     cli: { ...config.cli },
     api: { ...config.api, headers: { ...config.api.headers } },
     headers: headerText(config.api.headers),
+    showThinking: config.show_thinking === true,
     advanced: {
       contextWindow: String(config.advanced.context_window_tokens),
       compactPercent: String(Math.round(config.advanced.compact_ratio * 1000) / 10),
@@ -368,6 +371,7 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
     const previous = config;
     const payload: AssistantConfigUpdate = {
       mode: draft.mode,
+      show_thinking: draft.showThinking,
       advanced: {
         context_window_tokens: integerOr(draft.advanced.contextWindow, config.advanced.context_window_tokens),
         compact_ratio: ratioOr(draft.advanced.compactPercent, config.advanced.compact_ratio),
@@ -691,6 +695,14 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
           {probe.effort_fallback && <p className="assistant-settings__hint">{settings.effortFallback}</p>}
         </section>}
       </section>}
+      <SettingsRow label={settings.showThinking} description={settings.showThinkingHint}>
+        <Switch
+          aria-label={settings.showThinking}
+          data-assistant-show-thinking="true"
+          checked={draft.showThinking}
+          onCheckedChange={(checked) => update({ showThinking: checked })}
+        />
+      </SettingsRow>
       <SettingsRow label={copy.dataDestination}>
         <strong data-assistant-destination="true">{destination || EMPTY}</strong>
       </SettingsRow>

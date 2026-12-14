@@ -52,6 +52,10 @@ def _apply_settings(config: AssistantConfig, body: dict[str, object]) -> Assista
     document = config.to_dict()
     if "mode" in body:
         document["mode"] = body["mode"]
+    if "show_thinking" in body:
+        if not isinstance(body["show_thinking"], bool):
+            raise _BadRequest("show_thinking must be a boolean")
+        document["show_thinking"] = body["show_thinking"]
     for section in ("cli", "api", "advanced"):
         if section in body:
             edits = body[section]

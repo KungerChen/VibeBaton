@@ -791,6 +791,54 @@ describe('AssistantPanel', () => {
       await sending;
     });
   });
+
+  test('streams thinking in an expanded box during answering, auto-collapses on done, and stays toggleable', async () => {
+    const { store, turns } = scriptedChats();
+    store.setConnection(STREAM_CONNECTION);
+    const { container } = await mountPanel(store, { typewriter: false });
+    const { sending } = await startTurn(store, 'Explain why');
+
+    const turn = turns[0];
+    await act(async () => {
+      turn.emit({
+        type: 'status', session_id: 'session-1', phase: 'answering', channel: 'api',
+        tier: 'query_on_demand_stream', provider: 'custom', model: 'fixture-model',
+      });
+      turn.emit({ type: 'thinking_delta', session_id: 'session-1', text: 'First step. ' });
+      turn.emit({ type: 'thinking_delta', session_id: 'session-1', text: 'Second step.' });
+    });
+
+    const activeBox = collectElements(container, (el) => el.attributes['data-assistant-thinking-box'] === 'true')[0];
+    assert(activeBox, 'Expected expanded thinking box while generating');
+    expect(activeBox.attributes['data-expanded']).toBe('true');
+    expect(activeBox.textContent).toContain('First step. Second step.');
+
+    await act(async () => {
+      turn.emit({ type: 'delta', session_id: 'session-1', text: 'Final answer.' });
+      turn.emit({
+        type: 'done', session_id: 'session-1', text: 'Final answer.', thinking: 'First step. Second step.',
+        stopped: false, tier: 'query_on_demand_stream', references: [], usage: null, reported_cost_usd: null,
+        workspace: WORKSPACE,
+      });
+      turn.finish();
+      await sending;
+    });
+
+    const doneBox = collectElements(container, (el) => el.attributes['data-assistant-thinking-box'] === 'true')[0];
+    assert(doneBox, 'Expected thinking box to remain attached to finished reply');
+    expect(doneBox.attributes['data-expanded']).toBe('false');
+    expect(collectElements(doneBox, (el) => el.attributes['data-assistant-thinking-body'] === 'true')).toHaveLength(0);
+    expect(container.textContent).toContain('Final answer.');
+
+    const toggle = collectElements(doneBox, (el) => el.attributes['data-assistant-thinking-toggle'] === 'true')[0];
+    assert(toggle, 'Expected thinking toggle button');
+    await act(async () => { (propsOf(toggle).onClick as () => void)(); });
+    expect(doneBox.attributes['data-expanded']).toBe('true');
+    expect(doneBox.textContent).toContain('First step. Second step.');
+
+    await act(async () => { (propsOf(toggle).onClick as () => void)(); });
+    expect(doneBox.attributes['data-expanded']).toBe('false');
+  });
 });
 
 describe('AssistantReply', () => {

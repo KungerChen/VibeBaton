@@ -62,6 +62,7 @@ class TransportResult:
     usage: TokenUsage | None = None
     finish_reason: str | None = None
     cancelled: bool = False
+    thinking: str = ""
 
 
 class CancelToken:
@@ -335,12 +336,16 @@ def _read_completion(
     if not isinstance(message, dict):
         raise TransportError("Malformed Chat Completions response: missing message")
     content = message.get("content")
+    reasoning = message.get("reasoning_content")
+    if not isinstance(reasoning, str):
+        reasoning = message.get("reasoning")
     finish_reason = choices[0].get("finish_reason")
     return TransportResult(
         text=content if isinstance(content, str) else "",
         tool_calls=_parse_tool_calls(message.get("tool_calls")),
         usage=_parse_usage(data.get("usage")),
         finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+        thinking=reasoning if isinstance(reasoning, str) else "",
     )
 
 
@@ -348,8 +353,10 @@ def _read_stream(
     response: http.client.HTTPResponse,
     cancel_token: CancelToken | None,
     on_delta: Callable[[str], None] | None,
+    on_thinking_delta: Callable[[str], None] | None = None,
 ) -> TransportResult:
     parts: list[str] = []
+    thinking_parts: list[str] = []
     assembled: dict[int, _ToolCallFragments] = {}
     usage: TokenUsage | None = None
     finish_reason: str | None = None
@@ -383,6 +390,13 @@ def _read_stream(
         delta = choice.get("delta")
         if not isinstance(delta, dict):
             continue
+        reasoning = delta.get("reasoning_content")
+        if not isinstance(reasoning, str):
+            reasoning = delta.get("reasoning")
+        if isinstance(reasoning, str) and reasoning:
+            thinking_parts.append(reasoning)
+            if on_thinking_delta is not None:
+                on_thinking_delta(reasoning)
         content = delta.get("content")
         if isinstance(content, str) and content:
             parts.append(content)
@@ -400,6 +414,7 @@ def _read_stream(
         usage=usage,
         finish_reason=finish_reason,
         cancelled=cancelled,
+        thinking="".join(thinking_parts),
     )
 
 
@@ -415,6 +430,7 @@ def chat_completions(
     stream: bool = False,
     timeout_sec: float = 60.0,
     on_delta: Callable[[str], None] | None = None,
+    on_thinking_delta: Callable[[str], None] | None = None,
     cancel_token: CancelToken | None = None,
     cancel: CancelToken | None = None,
     timeout: float | None = None,
@@ -496,7 +512,7 @@ def chat_completions(
                     return anthropic_messages.read_messages_stream(response, cancel_token, on_delta)
                 return anthropic_messages.read_messages_completion(response, cancel_token)
             if stream:
-                return _read_stream(response, cancel_token, on_delta)
+                return _read_stream(response, cancel_token, on_delta, on_thinking_delta)
             return _read_completion(response, cancel_token)
     except (TransportError, OSError, ValueError, http.client.HTTPException) as exc:
         if cancel_token is not None and cancel_token.cancelled:

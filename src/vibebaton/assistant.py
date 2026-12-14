@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 from _thread import LockType
@@ -526,6 +527,20 @@ class _Stopped(Exception):
     """The active turn was cancelled."""
 
 
+def _accepts_kwarg(fn: object, name: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    param = params.get(name)
+    if param is not None and param.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    ):
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 @dataclass
 class _ModelCalls:
     channel: DefaultChoice[_CliTarget]
@@ -537,7 +552,9 @@ class _ModelCalls:
     emit: Callable[[str, dict[str, object]], None]
     advanced: AdvancedConfig
     locale: str
+    show_thinking: bool = False
     parts: list[str] = field(default_factory=list)
+    thinking_parts: list[str] = field(default_factory=list)
     usage: TokenUsage | None = None
     reported_cost_usd: float | None = None
 
@@ -561,6 +578,11 @@ class _ModelCalls:
         if text and not self.cancel.cancelled:
             self.parts.append(text)
             self.emit("delta", {"text": text})
+
+    def _thinking_delta(self, text: str) -> None:
+        if self.show_thinking and text and not self.cancel.cancelled:
+            self.thinking_parts.append(text)
+            self.emit("thinking_delta", {"text": text})
 
     def _emit_fenced_proposals(self, fences: FenceStripper, context: ToolContext) -> None:
         turn = context.turn
@@ -587,6 +609,7 @@ class _ModelCalls:
         first_delta = len(self.parts)
         fences = FenceStripper() if proposal_context is not None else None
         received_text = False
+        received_thinking = False
 
         def receive(text: str) -> None:
             nonlocal received_text
@@ -594,14 +617,30 @@ class _ModelCalls:
                 received_text = True
                 self._delta(fences.feed(text) if fences is not None else text)
 
+        def receive_thinking(text: str) -> None:
+            nonlocal received_thinking
+            if text and self.show_thinking:
+                received_thinking = True
+                self._thinking_delta(text)
+
         try:
             if (api := self.channel.api) is not None:
-                result = self.transport(
-                    base_url=api.base_url, model=model, messages=messages, api_key=self.api_key,
-                    headers=api.headers, effort=api.effort, tools=tools, stream=stream,
-                    on_delta=receive if stream else None, cancel_token=self.cancel,
-                    timeout_sec=ASSISTANT_API_TIMEOUT_SEC,
-                )
+                transport_kwargs: dict[str, object] = {
+                    "base_url": api.base_url,
+                    "model": model,
+                    "messages": messages,
+                    "api_key": self.api_key,
+                    "headers": api.headers,
+                    "effort": api.effort,
+                    "tools": tools,
+                    "stream": stream,
+                    "on_delta": receive if stream else None,
+                    "cancel_token": self.cancel,
+                    "timeout_sec": ASSISTANT_API_TIMEOUT_SEC,
+                }
+                if show_text and self.show_thinking and stream and _accepts_kwarg(self.transport, "on_thinking_delta"):
+                    transport_kwargs["on_thinking_delta"] = receive_thinking
+                result = self.transport(**transport_kwargs)  # type: ignore[arg-type]
             else:
                 target = self.channel.cli
                 assert target is not None
@@ -609,12 +648,17 @@ class _ModelCalls:
                 prompt = f"{messages[0].content}\n\nConversation data (JSON):\n" + json.dumps(
                     conversation, ensure_ascii=False,
                 )
+                cli_kwargs: dict[str, object] = {}
+                if show_text and _accepts_kwarg(run_read_only_cli, "on_delta"):
+                    cli_kwargs["on_delta"] = receive
+                if show_text and self.show_thinking and _accepts_kwarg(run_read_only_cli, "on_thinking_delta"):
+                    cli_kwargs["on_thinking_delta"] = receive_thinking
                 try:
                     # The assistant has its own cap instead of the build roles' long timeouts. A non-streaming CLI
                     # prints nothing while it thinks, so the no-output limit must equal the total limit.
                     provider = replace(target.provider, stall_timeout_sec=ASSISTANT_CLI_TIMEOUT_SEC,
                                        hard_timeout_sec=ASSISTANT_CLI_TIMEOUT_SEC)
-                    cli = run_read_only_cli(provider, model, target.effort, prompt, self.cancel)
+                    cli = run_read_only_cli(provider, model, target.effort, prompt, self.cancel, **cli_kwargs)
                 except ContextTooLongError:
                     raise
                 except (OSError, RuntimeError, ValueError):
@@ -625,7 +669,12 @@ class _ModelCalls:
                     tokens = TokenUsage(prompt_tokens=cli.usage["prompt_tokens"],
                                         completion_tokens=cli.usage["completion_tokens"])
                     cost = cli.usage["cost_usd"]
-                result = TransportResult(text=cli.text, usage=tokens, cancelled=cli.cancelled)
+                result = TransportResult(
+                    text=cli.text,
+                    thinking=getattr(cli, "thinking", ""),
+                    usage=tokens,
+                    cancelled=cli.cancelled,
+                )
         finally:
             usage = result.usage if result is not None else None
             stopped = self.cancel.cancelled or (result is not None and result.cancelled)
@@ -642,6 +691,8 @@ class _ModelCalls:
         if result.cancelled:
             self.cancel.cancel()
         self.check_stopped()
+        if show_text and self.show_thinking and not received_thinking and getattr(result, "thinking", ""):
+            receive_thinking(result.thinking)
         if show_text and not received_text:
             # Plain HTTP and the CLI return the completed text as one chunk.
             receive(result.text)
@@ -892,7 +943,10 @@ def answer(
                 raise TransportError("Enter the credential in the API key field only")
 
         locale = selected.get("locale", "en")
-        calls = _ModelCalls(choice, transport, api_key, ledger, repo_root, cancel, send, config.advanced, locale)
+        calls = _ModelCalls(
+            choice, transport, api_key, ledger, repo_root, cancel, send, config.advanced, locale,
+            show_thinking=config.show_thinking,
+        )
         calls.check_stopped()
         send("status", {"phase": "answering", "tier": tier, "channel": choice.mode,
                         "provider": calls.provider, "model": calls.model})
@@ -938,8 +992,10 @@ def answer(
     except Exception:
         error = {"code": "ASSISTANT_ERROR", "error": "The assistant could not finish this answer"}
     finally:
+        thinking = ""
         if calls is not None:
             text = "".join(calls.parts)
+            thinking = "".join(calls.thinking_parts)
         stopped = cancel.cancelled
         if session.mode == "project":
             try:
@@ -969,4 +1025,6 @@ def answer(
         send("done", {"text": text, "stopped": stopped, "tier": tier, "references": references,
                       "usage": calls.usage if calls is not None else None,
                       "reported_cost_usd": calls.reported_cost_usd if calls is not None else None,
-                      "workspace": workspace, **log_failure})
+                      "workspace": workspace,
+                      **({"thinking": thinking} if thinking else {}),
+                      **log_failure})

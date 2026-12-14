@@ -641,3 +641,47 @@ class TestAnthropicMessagesTransport(unittest.TestCase):
         self.assertEqual(recorded[0]["headers"]["anthropic-version"], "2023-06-01")
         self.assertNotIn("authorization", recorded[0]["headers"])
 
+    def test_openai_compatible_stream_and_completion_extract_reasoning_content(self) -> None:
+        sse_wire = (
+            'data: {"choices":[{"delta":{"reasoning_content":"step 1 "}}]}\n\n'
+            'data: {"choices":[{"delta":{"reasoning_content":"step 2"}}]}\n\n'
+            'data: {"choices":[{"delta":{"content":"Answer."},"finish_reason":"stop"}]}\n\n'
+            'data: [DONE]\n\n'
+        ).encode("utf-8")
+        plain_body = json.dumps({
+            "choices": [{
+                "message": {"role": "assistant", "content": "Done.", "reasoning_content": "quiet thought"},
+                "finish_reason": "stop",
+            }],
+        }).encode("utf-8")
+        thinking_deltas: list[str] = []
+        text_deltas: list[str] = []
+
+        with MockChatCompletionsServer([
+            MockResponse(status=200, body=sse_wire, headers={"Content-Type": "text/event-stream"}),
+            MockResponse.from_json(json.loads(plain_body)),
+        ]) as server:
+            streamed = chat_completions(
+                base_url=server.base_url,
+                api_key="sk-test",
+                model="deepseek-reasoner",
+                messages=[ChatMessage(role="user", content="Hi")],
+                stream=True,
+                on_delta=text_deltas.append,
+                on_thinking_delta=thinking_deltas.append,
+            )
+            plain = chat_completions(
+                base_url=server.base_url,
+                api_key="sk-test",
+                model="deepseek-reasoner",
+                messages=[ChatMessage(role="user", content="Hi")],
+                stream=False,
+            )
+
+        self.assertEqual(thinking_deltas, ["step 1 ", "step 2"])
+        self.assertEqual(text_deltas, ["Answer."])
+        self.assertEqual(streamed.thinking, "step 1 step 2")
+        self.assertEqual(streamed.text, "Answer.")
+        self.assertEqual(plain.thinking, "quiet thought")
+        self.assertEqual(plain.text, "Done.")
+

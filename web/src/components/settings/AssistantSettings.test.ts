@@ -722,6 +722,24 @@ describe('AssistantSettings probe and usage', () => {
     expect(byAttribute(container, 'data-persona-settings', 'persona block')).toBeDefined();
     expect(primaries(container)).toHaveLength(1);
   });
+
+  test('renders and persists the show_thinking toggle', async () => {
+    const { container, client } = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => ({ ...structuredClone(CONFIG), show_thinking: false })),
+      }),
+    });
+    const toggle = byAttribute(container, 'data-assistant-show-thinking', 'show thinking switch');
+    expect(propsOf(toggle)['aria-checked']).toBe(false);
+
+    await click(toggle);
+    expect(propsOf(toggle)['aria-checked']).toBe(true);
+
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+      show_thinking: true,
+    }));
+  });
 });
 
 test('the styles stack at 375px and avoid gradients, shadows, animations and status tokens', () => {

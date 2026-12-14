@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import subprocess
 import sys
@@ -48,6 +49,7 @@ class ReadOnlyCliResult:
     text: str
     usage: CliUsage | None
     cancelled: bool
+    thinking: str = ""
 
 
 def _read_only_provider(provider: ProviderConfig) -> tuple[ProviderConfig, str]:
@@ -151,6 +153,15 @@ def _stop_process(child: asyncio.SubprocessTransport, job: _WindowsJob | None) -
         child.close()
 
 
+def _extract_dsh_thinking(stdout: str) -> str:
+    """Extract concatenated thinking blocks from DSH JSONL stdout."""
+    blocks = [
+        text for event in _json_events(stdout)
+        if event.get("type") == "thinking" and isinstance(text := event.get("text"), str) and text
+    ]
+    return "\n\n".join(blocks)
+
+
 async def _invoke_cancellable(
     provider: ProviderConfig,
     *,
@@ -161,6 +172,7 @@ async def _invoke_cancellable(
     cwd: Path,
     prompt_file: Path,
     output_file: Path,
+    on_stdout_chunk: Callable[[bytes], None] | None = None,
 ) -> CLIResult | None:
     """Await the shared CLI runner, returning ``None`` when cancelled."""
     if cancel is not None and cancel.cancelled:
@@ -233,6 +245,7 @@ async def _invoke_cancellable(
             cwd=cwd,
             prompt_file=prompt_file,
             output_file=output_file,
+            **({"on_stdout_chunk": on_stdout_chunk} if on_stdout_chunk is not None else {}),
             **({"_managed_job": job} if job is not None else {}),
         ))
         try:
@@ -258,6 +271,9 @@ def run_read_only_cli(
     prompt: str,
     cancel: CancellationSignal | None,
     cwd_factory: Callable[[Path], Path] | None = None,
+    *,
+    on_delta: Callable[[str], None] | None = None,
+    on_thinking_delta: Callable[[str], None] | None = None,
 ) -> ReadOnlyCliResult:
     """Send one prompt to a configured CLI provider with read-only arguments.
 
@@ -273,6 +289,35 @@ def run_read_only_cli(
     if tool == "agy":
         prompt = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
 
+    streamed_thinking: list[str] = []
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    pending = ""
+
+    def _process_dsh_line(line: str) -> None:
+        event = _json_object(line)
+        if event is None:
+            return
+        event_type = event.get("type")
+        text_val = event.get("text")
+        if not isinstance(text_val, str) or not text_val:
+            return
+        if event_type == "thinking":
+            streamed_thinking.append(text_val)
+            if on_thinking_delta is not None and (cancel is None or not cancel.cancelled):
+                on_thinking_delta(text_val)
+        elif event_type == "text":
+            if on_delta is not None and (cancel is None or not cancel.cancelled):
+                on_delta(text_val)
+
+    def _on_dsh_chunk(chunk: bytes) -> None:
+        nonlocal pending
+        pending += decoder.decode(chunk, final=False)
+        while "\n" in pending:
+            line, pending = pending.split("\n", 1)
+            _process_dsh_line(line)
+
+    stream_hook = _on_dsh_chunk if tool == "dsh" and (on_delta is not None or on_thinking_delta is not None) else None
+
     with tempfile.TemporaryDirectory(prefix="vibebaton-assistant-") as tmp:
         root = Path(tmp).resolve()
         workspace = _workspace(root, cwd_factory)
@@ -285,11 +330,22 @@ def run_read_only_cli(
             cwd=workspace,
             prompt_file=root / "prompt.md",
             output_file=root / "out.json",
+            on_stdout_chunk=stream_hook,
         ))
+
+    if stream_hook is not None:
+        pending += decoder.decode(b"", final=True)
+        if pending:
+            _process_dsh_line(pending)
 
     if result is None:
         return ReadOnlyCliResult(model=spec, text="", usage=None, cancelled=True)
     if result.status != "ok":
         raise RuntimeError(f"{provider.name} returned {result.status}: {result.failure_excerpt(200)}")
     text = _agy_markdown(result.stdout) if tool == "agy" else result.text
-    return ReadOnlyCliResult(model=spec, text=text, usage=_usage(result, tool), cancelled=False)
+    thinking = (
+        "\n\n".join(streamed_thinking)
+        if streamed_thinking
+        else (_extract_dsh_thinking(result.stdout) if tool == "dsh" else "")
+    )
+    return ReadOnlyCliResult(model=spec, text=text, usage=_usage(result, tool), cancelled=False, thinking=thinking)

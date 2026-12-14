@@ -105,6 +105,46 @@ export function AssistantReply({ text, animate, replyKey }: { text: string; anim
   return <MarkdownView markdown={animating ? frames[Math.min(step, frames.length - 1)] : text} breaks streaming={isStreaming} />;
 }
 
+/** Collapsible container for model thinking process: expanded while streaming, auto-collapsed once finished. */
+export function ThinkingBox({
+  text,
+  defaultOpen,
+  streaming = false,
+  label,
+}: {
+  text: string;
+  defaultOpen: boolean;
+  streaming?: boolean;
+  label: string;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div
+      className="assistant-thinking-box"
+      data-assistant-thinking-box="true"
+      data-expanded={open ? 'true' : 'false'}
+    >
+      <button
+        type="button"
+        className="assistant-thinking-box__toggle"
+        data-assistant-thinking-toggle="true"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <span className="assistant-thinking-box__chevron" aria-hidden="true">
+          {open ? '▾' : '▸'}
+        </span>
+        <span className="assistant-thinking-box__label">{label}</span>
+      </button>
+      {open ? (
+        <div className="assistant-thinking-box__body" data-assistant-thinking-body="true">
+          <MarkdownView markdown={text} breaks streaming={streaming} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * The assistant conversation: header, messages, thinking state and composer. The panel itself
  * owns no transport state; the store keeps the conversation across panel remounts.
@@ -201,6 +241,10 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
   const shown = useSteadyReveal(
     answer ? answer.text : tail?.role === 'assistant' ? tail.content : '', stream.current.turn, paceStream, generating,
   );
+  const paceThinking = typewriterEnabled && !reducedMotion;
+  const shownThinking = useSteadyReveal(
+    answer?.thinking ?? '', stream.current.turn, paceThinking, generating,
+  );
   const primaryCardId = latestPendingCard(state)?.cardId;
   const workspace = state.currentWorkspace;
   const profile = state.profile;
@@ -279,9 +323,12 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         return <p className="assistant-panel__user-text">{message.content}</p>;
       case 'assistant': {
         const origin = renderOrigin(message.workspace);
-        if (!origin && !message.content && !message.stopped) return null;
+        if (!origin && !message.content && !message.thinking && !message.stopped) return null;
         return <>
           {origin}
+          {message.thinking ? (
+            <ThinkingBox text={message.thinking} defaultOpen={false} label={copy.thinking.done} />
+          ) : null}
           {!message.content ? null : message === tail && shown < message.content.length
             ? <MarkdownView markdown={revealedText(message.content, shown)} breaks streaming />
             : <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} />}
@@ -414,9 +461,17 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
             data-active-answer="true"
           >
             {renderOrigin(answer.workspace)}
+            {answer.thinking ? (
+              <ThinkingBox
+                text={revealedText(answer.thinking, shownThinking)}
+                defaultOpen
+                streaming={generating && (!answer.text || shownThinking < answer.thinking.length)}
+                label={answer.text ? copy.thinking.done : copy.thinking.active}
+              />
+            ) : null}
             {answer.text && !typewriterReply ? (
               <MarkdownView markdown={revealedText(answer.text, shown)} breaks streaming />
-            ) : (
+            ) : (!answer.thinking || answer.status === 'tool') ? (
               <div
                 className="assistant-panel__thinking"
                 role="status"
@@ -429,7 +484,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
                 <span className="assistant-panel__status">{statusText}</span>
                 {elapsedSec >= 60 && <span className="assistant-panel__slow-hint">{copy.slowHint}</span>}
               </div>
-            )}
+            ) : null}
           </li>
         ) : null}
         {awayFromBottom && (
