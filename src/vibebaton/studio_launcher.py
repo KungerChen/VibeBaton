@@ -864,6 +864,18 @@ def _target_studio_url(port: int, credentials_path: Path | None = None) -> str:
     return f"http://127.0.0.1:{port}/?desktop={code}"
 
 
+def _studio_bind_host(credentials_path: Path | None = None) -> str:
+    """Bind all IPv4 interfaces when remote access is enabled; otherwise stay loopback-only."""
+    try:
+        cred_path = default_credentials_path(credentials_path).resolve()
+        remote_auth = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(cred_path))
+        if remote_auth.is_enabled():
+            return "0.0.0.0"
+    except (OSError, ValueError):
+        pass
+    return "127.0.0.1"
+
+
 def _spawn_studio_server(
     *,
     install_root: Path,
@@ -872,6 +884,7 @@ def _spawn_studio_server(
     show_console: bool,
     exit_on_disconnect: bool,
     log_file: Path,
+    credentials_path: Path | None = None,
 ) -> subprocess.Popen[Any]:
     python_exe = resolve_python_executable(install_root, windowed=not show_console)
     cmd = [
@@ -885,6 +898,8 @@ def _spawn_studio_server(
         str(port),
         "--no-open",
     ]
+    if _studio_bind_host(credentials_path) == "0.0.0.0":
+        cmd.extend(["--host", "0.0.0.0"])
     if exit_on_disconnect:
         cmd.append("--exit-on-disconnect")
     env = _build_env(install_root)
@@ -1094,15 +1109,20 @@ def launch_studio(
                 _run_web_build(root, show_console=show_console, log_file=log_file)
 
         splash_state.set("starting_server")
-        spawner = server_spawner or _spawn_studio_server
-        spawner(
-            install_root=root,
-            repo_path=repo,
-            port=port,
-            show_console=show_console,
-            exit_on_disconnect=exit_on_disconnect,
-            log_file=log_file,
-        )
+        spawner_kwargs: dict[str, Any] = {
+            "install_root": root,
+            "repo_path": repo,
+            "port": port,
+            "show_console": show_console,
+            "exit_on_disconnect": exit_on_disconnect,
+            "log_file": log_file,
+        }
+        if server_spawner is None:
+            spawner = _spawn_studio_server
+            spawner_kwargs["credentials_path"] = cred
+        else:
+            spawner = server_spawner
+        spawner(**spawner_kwargs)
         waiter = health_waiter or _wait_for_health
         waiter(port)
 

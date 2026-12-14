@@ -16,7 +16,7 @@ from urllib.request import Request
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tests.test_web_server import WebServerTestCase, open_loopback_request
-from vibebaton import studio_launcher, studio_settings
+from vibebaton import studio_launcher, studio_settings, web_auth
 from vibebaton.web_server import VibeBatonWebServer
 
 
@@ -260,6 +260,61 @@ class StudioLauncherHelperTests(unittest.TestCase):
                     srv.shutdown()
                     srv.server_close()
                     t.join(timeout=2.0)
+
+    def test_spawn_studio_server_binds_all_interfaces_only_when_remote_auth_enabled(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = root / "repo"
+        repo.mkdir()
+        creds = root / "home" / "credentials.json"
+        creds.parent.mkdir(parents=True)
+        log_file = root / "home" / "studio.log"
+        scripts = root / ".venv" / "Scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "pythonw.exe").write_bytes(b"")
+        (scripts / "python.exe").write_bytes(b"")
+
+        # Absent remote_auth.json -> stays loopback-only (no --host 0.0.0.0).
+        self.assertEqual(studio_launcher._studio_bind_host(creds), "127.0.0.1")
+        captured: list[list[str]] = []
+
+        def fake_popen(cmd: list[str], **_kwargs: object) -> None:
+            captured.append(list(cmd))
+            return None
+
+        with patch.object(studio_launcher.subprocess, "Popen", side_effect=fake_popen):
+            studio_launcher._spawn_studio_server(
+                install_root=root,
+                repo_path=repo,
+                port=7860,
+                show_console=False,
+                exit_on_disconnect=True,
+                log_file=log_file,
+                credentials_path=creds,
+            )
+        self.assertEqual(len(captured), 1)
+        self.assertNotIn("--host", captured[0])
+
+        # Disabled remote_auth.json -> still loopback-only.
+        mgr = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(creds))
+        mgr.update_config(enabled=False)
+        self.assertEqual(studio_launcher._studio_bind_host(creds), "127.0.0.1")
+
+        # Enabled remote_auth.json -> passes --host 0.0.0.0.
+        mgr.update_config(enabled=True)
+        self.assertEqual(studio_launcher._studio_bind_host(creds), "0.0.0.0")
+        with patch.object(studio_launcher.subprocess, "Popen", side_effect=fake_popen):
+            studio_launcher._spawn_studio_server(
+                install_root=root,
+                repo_path=repo,
+                port=7860,
+                show_console=False,
+                exit_on_disconnect=True,
+                log_file=log_file,
+                credentials_path=creds,
+            )
+        self.assertEqual(len(captured), 2)
+        idx = captured[1].index("--host")
+        self.assertEqual(captured[1][idx + 1], "0.0.0.0")
 
 
 if __name__ == "__main__":
