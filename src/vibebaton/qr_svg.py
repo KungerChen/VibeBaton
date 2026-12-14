@@ -258,18 +258,20 @@ def _draw_format_bits(modules: list[list[bool]], mask: int) -> None:
         rem = (rem << 1) ^ ((rem >> 9) * 0x537)
     bits = ((data << 10) | rem) ^ 0x5412
 
+    # First copy around top-left finder: bit 0 at (x=8, y=0) .. bit 14 at (x=0, y=8)
     for i in range(6):
-        modules[8][i] = bool((bits >> i) & 1)
-    modules[8][7] = bool((bits >> 6) & 1)
+        modules[i][8] = bool((bits >> i) & 1)
+    modules[7][8] = bool((bits >> 6) & 1)
     modules[8][8] = bool((bits >> 7) & 1)
-    modules[7][8] = bool((bits >> 8) & 1)
+    modules[8][7] = bool((bits >> 8) & 1)
     for i in range(9, 15):
-        modules[14 - i][8] = bool((bits >> i) & 1)
+        modules[8][14 - i] = bool((bits >> i) & 1)
 
-    for i in range(7):
-        modules[size - 1 - i][8] = bool((bits >> i) & 1)
-    for i in range(7, 15):
-        modules[8][size - 15 + i] = bool((bits >> i) & 1)
+    # Second copy: bits 0..7 along row 8 from right edge, bits 8..14 along col 8 to bottom edge
+    for i in range(8):
+        modules[8][size - 1 - i] = bool((bits >> i) & 1)
+    for i in range(8, 15):
+        modules[size - 15 + i][8] = bool((bits >> i) & 1)
     modules[size - 8][8] = True
 
 
