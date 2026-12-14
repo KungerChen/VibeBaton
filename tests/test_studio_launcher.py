@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -315,6 +316,15 @@ class StudioLauncherHelperTests(unittest.TestCase):
         self.assertEqual(len(captured), 2)
         idx = captured[1].index("--host")
         self.assertEqual(captured[1][idx + 1], "0.0.0.0")
+
+    def test_wait_for_health_accepts_401_when_remote_auth_enabled(self) -> None:
+        url = "http://127.0.0.1:7860/api/health"
+        with patch.object(
+            studio_launcher,
+            "urlopen",
+            side_effect=HTTPError(url, 401, "Unauthorized", None, None),
+        ):
+            studio_launcher._wait_for_health(7860, timeout_sec=1.0)
 
 
 if __name__ == "__main__":

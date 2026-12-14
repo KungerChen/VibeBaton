@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from typing import Any, Callable
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 from . import studio_settings, web_auth
@@ -849,6 +849,9 @@ def _wait_for_health(port: int, timeout_sec: float = 30.0) -> None:
             with urlopen(url, timeout=1.0) as resp:
                 if resp.status == 200:
                     return
+        except HTTPError as exc:
+            if exc.code == 401:
+                return
         except (OSError, URLError):
             pass
         time.sleep(0.15)
