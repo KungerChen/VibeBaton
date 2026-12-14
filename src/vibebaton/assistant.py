@@ -394,6 +394,10 @@ def resolve_api_config(api: ApiConfig, project: BatonConfig) -> tuple[ApiConfig,
     if api.source == "custom":
         return api, CUSTOM_API_PROVIDER
     provider = project.providers.get(api.source)
+    if provider is None and api.source == "opencode_http":
+        from .opencode_api import OPENCODE_HTTP_PROVIDER
+
+        provider = OPENCODE_HTTP_PROVIDER
     if provider is None or provider.type != "http":
         return None
     return replace(api, base_url=_non_secret_url(provider.base_url), headers=provider.headers), provider

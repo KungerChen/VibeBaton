@@ -150,6 +150,7 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   openai_http: 'OpenAI API',
   gemini_http: 'Gemini API',
   anthropic_http: 'Anthropic API',
+  opencode_http: 'OpenCode API',
 };
 
 export function formatProviderDisplay(provider: string): string {

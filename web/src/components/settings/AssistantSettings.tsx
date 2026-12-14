@@ -12,6 +12,7 @@ import {
 import { Button } from '../ui/button';
 import { Input, Select, Textarea } from '../ui/input';
 import { Switch } from '../ui/switch';
+import { defaultOpenCodeApiClient } from './OpenCodeApiSettings';
 import { PersonaSettings } from './PersonaSettings';
 import { ScopeBadge } from './ScopeBadge';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
@@ -221,6 +222,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
   const [keyDirty, setKeyDirty] = useState(false);
   const [busy, setBusy] = useState<'save' | 'probe' | null>(null);
   const [error, setError] = useState('');
+  const [opencodeGo, setOpencodeGo] = useState<boolean>(true);
+  const [opencodeBusy, setOpencodeBusy] = useState(false);
   const modelsRequest = useRef(0);
   const probeRequest = useRef(0);
   // Marks every user edit so a save response that arrives late cannot reset a newer form.
@@ -279,6 +282,45 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
       probeRequest.current += 1;
     };
   }, [api]);
+
+  const isOpenCodeSelected = draft?.mode === 'api' && draft.api.source === 'opencode_http';
+  useEffect(() => {
+    if (!isOpenCodeSelected) return;
+    let active = true;
+    void defaultOpenCodeApiClient.getStatus().then(
+      (st) => { if (active) setOpencodeGo(st.use_go); },
+      () => {},
+    );
+    return () => { active = false; };
+  }, [isOpenCodeSelected]);
+
+  async function toggleOpenCodeGo(nextGo: boolean) {
+    if (!draft || opencodeBusy) return;
+    setOpencodeBusy(true);
+    try {
+      const st = await defaultOpenCodeApiClient.updateSettings({ use_go: nextGo });
+      setOpencodeGo(st.use_go);
+      await defaultOpenCodeApiClient.getModels({ useGo: st.use_go, refresh: true }).catch(() => {});
+      loadModels(draft.api.source, draft.api.base_url);
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setOpencodeBusy(false);
+    }
+  }
+
+  async function refreshOpenCodeModels() {
+    if (!draft || opencodeBusy) return;
+    setOpencodeBusy(true);
+    try {
+      await defaultOpenCodeApiClient.getModels({ useGo: opencodeGo, refresh: true });
+      loadModels(draft.api.source, draft.api.base_url);
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setOpencodeBusy(false);
+    }
+  }
 
   function invalidateProbe() {
     probeRequest.current += 1;
@@ -597,8 +639,28 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
           onChange={(event) => chooseSource(event.currentTarget.value)}
         >
           <option value="custom">{settings.custom}</option>
-          {providerNames.map((name) => <option key={name} value={name}>{name}</option>)}
+          {providerNames.map((name) => <option key={name} value={name}>{formatProviderDisplay(name)}</option>)}
         </Select>, settings.providerHint)}
+        {draft.api.source === 'opencode_http' && <SettingsRow label={settings.opencodeGo} description={settings.opencodeGoHint}>
+          <div className="assistant-settings__control">
+            <Switch
+              aria-label={settings.opencodeGo}
+              data-assistant-opencode-go="true"
+              checked={opencodeGo}
+              disabled={opencodeBusy}
+              onCheckedChange={(checked) => void toggleOpenCodeGo(checked)}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              data-assistant-opencode-refresh="true"
+              disabled={opencodeBusy}
+              onClick={() => void refreshOpenCodeModels()}
+            >
+              {settings.refreshModels}
+            </Button>
+          </div>
+        </SettingsRow>}
         {draft.api.source === 'custom' && <>
           {select(`${id}-base-url`, settings.baseUrl, <Input
             id={`${id}-base-url`}

@@ -250,10 +250,36 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
 
     catalog = model_catalog.get_model_catalog(cache_path=_model_catalog_cache_path(server.credentials_path))["models"]
     providers = http_model_options(config, catalog)
+    from . import opencode_api, studio_settings
+
+    use_go = studio_settings.load_opencode_use_go(server.credentials_path)
+    oc_cached = opencode_api.load_cached_models(use_go=use_go, credentials_path=server.credentials_path)
+    if not oc_cached and api.source == opencode_api.OPENCODE_PROVIDER_ID:
+        oc_key = opencode_api.resolve_opencode_api_key(server.credentials_path)
+        try:
+            fetched = opencode_api.fetch_models(oc_key, use_go=use_go, credentials_path=server.credentials_path)
+            oc_cached = [opencode_api.OpenCodeModel.from_dict(m) for m in fetched.get("models", []) if isinstance(m, dict)]
+        except opencode_api.OpenCodeApiError:
+            pass
+    oc_options: list[ModelOption] = [
+        {"id": m.id, "label": m.name or m.id, "efforts": list(m.efforts)}
+        for m in oc_cached
+    ]
+    if oc_options:
+        providers[opencode_api.OPENCODE_PROVIDER_ID] = oc_options
+    else:
+        providers.setdefault(opencode_api.OPENCODE_PROVIDER_ID, [])
+
     provider_options = [
         {"name": name, "base_url": _non_secret_url(provider.base_url), "models": providers.get(name, [])}
         for name, provider in config.providers.items() if provider.type == "http"
     ]
+    if opencode_api.OPENCODE_PROVIDER_ID not in config.providers:
+        provider_options.append({
+            "name": opencode_api.OPENCODE_PROVIDER_ID,
+            "base_url": opencode_api.OPENCODE_GO_INFERENCE_BASE if use_go else opencode_api.OPENCODE_INFERENCE_BASE,
+            "models": providers.get(opencode_api.OPENCODE_PROVIDER_ID, []),
+        })
     try:
         readiness = build_readiness_snapshot(
             repo_root, config, server.credentials_path, models=catalog,

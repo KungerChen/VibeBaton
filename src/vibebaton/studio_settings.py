@@ -14,6 +14,7 @@ MAX_CLI_SCAN_CACHE_MINUTES = 1440
 DEFAULT_SHOW_CONSOLE_ON_LAUNCH = False
 DEFAULT_MOTION_PREFERENCE = "system"
 VALID_MOTION_PREFERENCES = ("system", "full", "reduced")
+DEFAULT_OPENCODE_USE_GO = True
 _UNSET = object()
 # An organization-scoped Anthropic key must name a workspace on every Claude API request.
 ANTHROPIC_API_HOST = "api.anthropic.com"
@@ -193,3 +194,17 @@ def save_scene_mode(credentials_path: Path, state: object, table: object = None)
     saved: dict[str, object] = {"state": state, "table": validated}
     _write(credentials_path, {**_document(credentials_path), "scene_mode": saved})
     return saved
+
+
+def load_opencode_use_go(credentials_path: Path) -> bool:
+    """Return whether OpenCode API requests route through OpenCode Go (default True)."""
+    value = _document(credentials_path).get("opencode_use_go")
+    return value if isinstance(value, bool) else DEFAULT_OPENCODE_USE_GO
+
+
+def save_opencode_use_go(credentials_path: Path, value: object) -> bool:
+    """Validate and atomically store whether OpenCode API uses the Go subscription endpoint."""
+    if not isinstance(value, bool):
+        raise ValueError("opencode_use_go must be a boolean")
+    _write(credentials_path, {**_document(credentials_path), "opencode_use_go": value})
+    return value

@@ -39,7 +39,7 @@ from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
     handoff, live_output, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, signoff_diff,
     studio_settings,
-    translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis,
+    translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
 )
 from .approval_policy import (
     ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
@@ -233,6 +233,10 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/credentials"), "_get_credentials"),
     ("POST", re.compile(r"/api/credentials"), "_post_credentials"),
     ("POST", re.compile(r"/api/credentials/verify"), "_post_credentials_verify"),
+    ("GET", re.compile(r"/api/opencode/status"), "_get_opencode_status"),
+    ("PUT", re.compile(r"/api/opencode/settings"), "_put_opencode_settings"),
+    ("GET", re.compile(r"/api/opencode/models"), "_get_opencode_models"),
+    ("GET", re.compile(r"/api/opencode/usage"), "_get_opencode_usage"),
     ("GET", re.compile(r"/api/attention/dismissed"), "_get_attention_dismissed"),
     ("POST", re.compile(r"/api/attention/dismiss"), "_post_attention_dismiss"),
     ("POST", re.compile(r"^/api/notifications/test$"), "_post_notifications_test"),
@@ -4295,6 +4299,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             assistant_path=self.server.assistant_config_path,
         )
         self._send_json(200, result)
+
+    def _get_opencode_status(self) -> None:
+        self._send_json(*web_opencode.get_status(self.server))
+
+    def _put_opencode_settings(self) -> None:
+        self._send_json(*web_opencode.put_settings(self.server, self._read_json_body()))
+
+    def _get_opencode_models(self) -> None:
+        query = parse_qs(urlsplit(self.path).query)
+        self._send_json(*web_opencode.get_models(self.server, query))
+
+    def _get_opencode_usage(self) -> None:
+        query = parse_qs(urlsplit(self.path).query)
+        self._send_json(*web_opencode.get_usage(self.server, query))
 
     def _get_attention_dismissed(self) -> None:
         path = _dismissed_alerts_path(self.server.credentials_path)
