@@ -189,12 +189,26 @@ def estimate_tokens(text: str) -> int:
     return (len(text) + 1) // 2
 
 
-def build_system_prompt(locale: str = "en", *, action_fences: bool = False) -> str:
+def build_system_prompt(
+    locale: str = "en",
+    *,
+    action_fences: bool = False,
+    show_thinking: bool = False,
+) -> str:
     """Build trusted instructions using the validated UI language."""
     if locale == "zh":
         language, records, inference = "Simplified Chinese", "记录显示", "推测"
     else:
         language, records, inference = "English", "Records show", "Inference"
+    if show_thinking:
+        thinking_instruction = (
+            "Also write your thinking process (internal reasoning) in Simplified Chinese. "
+            "请务必全程使用简体中文进行思考（思考过程）和回答。\n"
+            if locale == "zh"
+            else "Also write your thinking process (internal reasoning) in English.\n"
+        )
+    else:
+        thinking_instruction = ""
     if action_fences:
         facts = "Use prefetched records for project facts."
         actions = assistant_tools_actions.fence_instructions()
@@ -204,6 +218,7 @@ def build_system_prompt(locale: str = "en", *, action_fences: bool = False) -> s
     return (
         "You are the VibeBaton Studio assistant. Answer project questions and general questions.\n"
         f"Answer in {language}, the Studio UI language.\n"
+        f"{thinking_instruction}"
         f"{facts} You cannot change anything directly. "
         "You can only propose whitelisted actions. The user decides on a confirmation card.\n"
         f"{actions}\n"
@@ -971,7 +986,7 @@ def answer(
                 data["current_view_facts"] = facts
             data["studio_directory"] = build_studio_directory(evidence)
         current = replace(user, content=json.dumps(data, ensure_ascii=False)) if len(data) > 1 else user
-        kernel = build_system_prompt(locale, action_fences=not tool_tier)
+        kernel = build_system_prompt(locale, action_fences=not tool_tier, show_thinking=config.show_thinking)
         memory_section = render_memory_section(memories, locale)
         persona_section = render_persona_section(profile, locale) if profile is not None else ""
         suffix = "".join(f"\n\n{section}" for section in (memory_section, persona_section) if section)
