@@ -776,7 +776,8 @@ def _add_reference(
         return
     run_id, task_id = arguments.get("run_id"), arguments.get("task_id")
     if isinstance(run_id, str):
-        ref = _Reference(run_id=run_id, task_id=task_id if name == "get_task_detail" else None)
+        task_ref = task_id if name in ("get_task_detail", "get_task_diff", "read_task_file") and isinstance(task_id, str) else None
+        ref = _Reference(run_id=run_id, task_id=task_ref)
         if ref not in references:
             references.append(ref)
 
