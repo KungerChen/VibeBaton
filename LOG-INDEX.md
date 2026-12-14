@@ -413,3 +413,6 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261213-072022-p30-onboarding-launch | 2026-12-13 | Phase 30「新手上路」立项（DSH 与 DeepSeek 官方密钥，引导第一步通用改进） | [LOG.md](LOG.md#20261213-072022-p30-onboarding-launch) | 见条目
 20261213-092100-p30-final-review | 2026-12-13 | Phase 30「新手上路」接管复验、干净环境 DSH 实测与隔离浏览器走查通过 | [LOG.md](LOG.md#20261213-092100-p30-final-review) | `d4ba438` 待快进合入 `main`
 20261213-093000-p31-model-defaults-launch | 2026-12-13 | 合入 Phase 30（`b52527d`）并立项 Phase 31「默认模型机制」（VibeBaton 自举施工） | [LOG.md](LOG.md#20261213-093000-p31-model-defaults-launch) | 见条目
+20261213-105602-p31-m1-gates | 2026-12-13 | Phase 31 M1 修复蓝图编辑解析及场景设置断言 | [LOG.md](LOG.md#20261213-105602-p31-m1-gates) | 已自测，待用户验收
+20261213-133013-p31-m1-review | 2026-12-13 | Phase 31 M1 交叉评审确认身份与跨渠道别名 | [LOG.md](LOG.md#20261213-133013-p31-m1-review) | 已自测，待用户验收
+20261213-145427-p31-m1-presets | 2026-12-13 | Phase 31 M1 外部预设保留目录外型号 | [LOG.md](LOG.md#20261213-145427-p31-m1-presets) | 已自测，待用户验收

@@ -88,9 +88,20 @@ _BUNDLED_IDS = frozenset(entry["id"] for entry in model_catalog.BUNDLED_MODELS)
 _EFFORT_IDS = frozenset(level["id"] for level in model_catalog.EFFORT_LEVELS)
 
 
-def _model_and_effort(provider: str, model: str) -> tuple[str, str]:
+def _split_identity(provider: str, model: str) -> tuple[str, str, str]:
     channel, model_id, effort = model_catalog.split_spec(model, provider)
-    entry = model_catalog.find_catalog_model(channel, model_id, model_catalog.BUNDLED_MODELS)
+    if channel == "claude_sub":
+        # An alias keeps its identity even after the channel retires its target.
+        model_id = model_catalog.CLAUDE_MODEL_ALIASES.get(model_id, model_id)
+    return channel, model_id, effort
+
+
+def _model_and_effort(
+    provider: str, model: str,
+    models: Sequence[model_catalog.ModelCatalogEntry] = model_catalog.BUNDLED_MODELS,
+) -> tuple[str, str]:
+    channel, model_id, effort = _split_identity(provider, model)
+    entry = model_catalog.find_catalog_model(channel, model_id, models)
     if entry is not None:
         return entry["id"], effort
 
@@ -101,19 +112,46 @@ def _model_and_effort(provider: str, model: str) -> tuple[str, str]:
     return model_id, effort
 
 
-def canonical_model_key(provider: str, model: str) -> str:
+def canonical_model_key(
+    provider: str, model: str,
+    models: Sequence[model_catalog.ModelCatalogEntry] = model_catalog.BUNDLED_MODELS,
+) -> str:
     """Return the catalog identity across channels, aliases and effort variants.
 
-    A model outside the bundled catalog keeps its base ID. Callers resolve
-    model readiness against the active catalog before planning a dispatch.
+    A model outside the given catalog (the bundled one by default) keeps its
+    base ID. Callers resolve model readiness against the active catalog before
+    planning a dispatch.
     """
-    return _model_and_effort(provider, model)[0]
+    return _model_and_effort(provider, model, models)[0]
 
 
-def distinct_models(members: Sequence[PanelMemberConfig]) -> list[str]:
+def reviewer_model_key(
+    member_id: str, provider: str, model: str,
+    snapshot: Mapping[str, object] | None, models: Sequence[model_catalog.ModelCatalogEntry],
+) -> str:
+    """Keep the confirmed interpretation of an ambiguous effort suffix on dispatch and resume."""
+    seats = snapshot.get("seats") if snapshot else None
+    if isinstance(seats, list):
+        _, raw_id, effort = _split_identity(provider, model)
+        for seat in seats:
+            if not isinstance(seat, Mapping) or seat.get("id") != member_id or seat.get("provider") != provider:
+                continue
+            confirmed = seat.get("model"), seat.get("effort")
+            if confirmed == (raw_id, effort):
+                return raw_id
+            legacy = _model_and_effort(provider, model, ())
+            if confirmed == legacy:
+                return legacy[0]
+    return canonical_model_key(provider, model, models)
+
+
+def distinct_models(
+    members: Sequence[PanelMemberConfig],
+    models: Sequence[model_catalog.ModelCatalogEntry] = model_catalog.BUNDLED_MODELS,
+) -> list[str]:
     """List the specialists' canonical models in first-seat order."""
-    models = (canonical_model_key(member.provider, member.model) for member in members)
-    return list(dict.fromkeys(model for model in models if model))
+    canonical = (canonical_model_key(member.provider, member.model, models) for member in members)
+    return list(dict.fromkeys(model for model in canonical if model))
 
 
 def _eligibility_reason(model_count: int) -> EligibilityReason | None:
@@ -124,9 +162,12 @@ def _eligibility_reason(model_count: int) -> EligibilityReason | None:
     return None
 
 
-def eligibility(members: Sequence[PanelMemberConfig]) -> CrossReviewEligibility:
+def eligibility(
+    members: Sequence[PanelMemberConfig],
+    models: Sequence[model_catalog.ModelCatalogEntry] = model_catalog.BUNDLED_MODELS,
+) -> CrossReviewEligibility:
     """Require two or three distinct models among resolved specialist seats."""
-    reason = _eligibility_reason(len(distinct_models(members)))
+    reason = _eligibility_reason(len(distinct_models(members, models)))
     return {"eligible": reason is None, "reason": reason}
 
 
@@ -155,15 +196,20 @@ def pair_reviewers(first_round_success: Sequence[tuple[str, str]]) -> ReviewAssi
     )
 
 
-def build_confirmation_snapshot(settings: PanelSettings, synthesizer: Mapping[str, str]) -> ConfirmationSnapshot:
+def build_confirmation_snapshot(
+    settings: PanelSettings,
+    synthesizer: Mapping[str, str],
+    models: Sequence[model_catalog.ModelCatalogEntry] = model_catalog.BUNDLED_MODELS,
+) -> ConfirmationSnapshot:
     """Describe the enabled cross-review plan for consent before changing settings.
 
     ``synthesizer`` is the resolved ``{provider, model}`` selection, with its
     full model spec. Each specialist's effort is explicit (empty if unset).
+    ``models`` is the active catalog used to recognize full model IDs.
     """
     seats: list[ConfirmationSeat] = []
     for member in settings.members:
-        model, effort = _model_and_effort(member.provider, member.model)
+        model, effort = _model_and_effort(member.provider, member.model, models)
         seats.append({"id": member.id, "provider": member.provider, "model": model, "effort": effort})
     model_count = len({seat["model"] for seat in seats if seat["model"]})
     return {

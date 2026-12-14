@@ -5982,7 +5982,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 return
             resolved = build_confirmation_snapshot(settings, {
                 "provider": settings.synthesizer_provider, "model": settings.synthesizer_model,
-            })
+            }, models=_catalog_models(self.server))
             valid, code, confirmed = validate_snapshot(payload.get("cross_review_snapshot"), resolved)
             if not valid:
                 self._send_json(409, {"code": code, "snapshot": confirmed})

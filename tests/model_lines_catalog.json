@@ -1,0 +1,53 @@
+{
+  "base": "BUNDLED_MODELS",
+  "synced": [
+    {"id":"gpt-6.4-astra","family":"openai","providers":["codex_sub","openai_http"],"provider_listed":["codex_sub"]},
+    {"id":"gpt-6.3-astra","family":"openai","providers":["codex_sub","openai_http"],"provider_listed":["codex_sub"]},
+    {"id":"gpt-6.5-astra","family":"openai","providers":["codex_sub","openai_http"],"provider_listed":[]},
+    {"id":"gpt-7-astra-mini","family":"openai","providers":["codex_sub","openai_http"],"provider_listed":["openai_http"]},
+    {"id":"gpt-6.3-sol","family":"openai","providers":["codex_sub","openai_http"],"provider_listed":["codex_sub"]},
+    {"id":"gemini-5-carbon","family":"gemini","providers":["agy_sub","gemini_http"],"provider_listed":["agy_sub"]},
+    {"id":"gemini-5-neon","family":"gemini","providers":["agy_sub","gemini_sub","gemini_http"],"provider_listed":["gemini_sub","gemini_http"]},
+    {"id":"gemini-4-neon-high","family":"gemini","providers":["agy_sub"],"provider_listed":["agy_sub"]},
+    {"id":"claude-opus-5-6","family":"claude","providers":["claude_sub","agy_sub"],"provider_listed":["agy_sub"]},
+    {"id":"deepseek-v4.2-flash","family":"deepseek","providers":["dsh_deepseek","dsh_opencode"],"provider_listed":["dsh_deepseek"]}
+  ],
+  "cli_models": {
+    "codex_sub":{"gpt-6.4-astra":["medium","high"],"gpt-6.3-astra":["high"],"gpt-6.3-sol":["low","medium"]},
+    "agy_sub":{"gemini-5-carbon":["medium","high"],"gemini-4-neon-high":["high"],"claude-opus-5-6":["high"]},
+    "gemini_sub":{"gemini-5-neon":[]}
+  },
+  "cli_speeds":{"codex_sub":{"gpt-6.4-astra":["fast"],"gpt-6.3-sol":[]}},
+  "vendor_ids":["gpt-7-astra-mini","gemini-5-neon","deepseek-v4.2-flash","claude-opus-5-6"],
+  "retired_ids":["gpt-6.2-astra"],
+  "resolution": [
+    {"provider":"codex_sub","model":"gpt-6.2-astra","successor":"gpt-6.5-astra","latest":"gpt-6.4-astra"},
+    {"provider":"openai_http","model":"gpt-6.2-astra","successor":"gpt-6.5-astra","latest":"gpt-6.2-astra"},
+    {"provider":"codex_sub","model":"gpt-6.2-sol","successor":"gpt-6.3-sol","latest":"gpt-6.3-sol"},
+    {"provider":"agy_sub","model":"gemini-4-carbon","successor":"gemini-5-carbon","latest":"gemini-5-carbon"},
+    {"provider":"gemini_http","model":"gemini-4-carbon","successor":"gemini-5-carbon","latest":"gemini-4-carbon"},
+    {"provider":"claude_sub","model":"claude-opus-5-5","successor":"claude-opus-5-6","latest":"claude-opus-5-5"},
+    {"provider":"agy_sub","model":"claude-opus-5-5","successor":"claude-opus-5-6","latest":"claude-opus-5-6"}
+  ],
+  "expected": {
+    "bundled": {
+      "l0":"codex_sub:gpt-6.2-astra@high",
+      "carbon":[[["agy_sub","gemini_http"],"gemini-4-carbon"]],
+      "execute":"codex_sub:gpt-6.2-sol@high+fast",
+      "preset":["gpt-6.2-sol@max","gpt-6.2-astra@xhigh"]
+    },
+    "extended": {
+      "l0":"codex_sub:gpt-6.4-astra@high",
+      "carbon":[[["agy_sub"],"gemini-5-carbon"],[["gemini_http"],"gemini-4-carbon"]],
+      "execute":"codex_sub:gpt-6.3-sol@medium",
+      "preset":["gpt-6.3-sol@medium","gpt-6.4-astra@high"]
+    }
+  },
+  "cross_review": [
+    {"provider":"agy_sub","model":"gemini-4-neon-high","bundled":["gemini-4-neon","high"],"extended":["gemini-4-neon-high",""]},
+    {"provider":"agy_sub","model":"gemini-4-neon-high@low","bundled":["gemini-4-neon","low"],"extended":["gemini-4-neon-high","low"]},
+    {"provider":"agy_sub","model":"gemini-4-neon-medium","bundled":["gemini-4-neon","medium"],"extended":["gemini-4-neon","medium"]},
+    {"provider":"claude_sub","model":"opus@high","bundled":["claude-opus-5-5","high"],"extended":["claude-opus-5-5","high"]},
+    {"provider":"codex_sub","model":"private-high","bundled":["private-high",""],"extended":["private-high",""]}
+  ]
+}

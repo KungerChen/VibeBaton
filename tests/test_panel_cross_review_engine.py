@@ -45,6 +45,7 @@ from vibebaton.panel_cross_review import build_confirmation_snapshot, canonical_
 from vibebaton.report import compute_run_limit_state, compute_run_telemetry
 from vibebaton.schemas import RunStatus
 from vibebaton.workflow_recommend import ReadinessSnapshot
+from vibebaton.web_server import _catalog_models, _model_catalog_cache_path
 
 from tests.readiness_fixtures import all_ready_host, make_readiness_snapshot
 from tests.test_panel_engine import PLAN, PanelEngineTestCase
@@ -175,6 +176,29 @@ class CrossReviewPhaseTest(unittest.IsolatedAsyncioTestCase):
         panel_dir = run_dir / "panel"
         trace = json.loads((panel_dir / "trace.json").read_text(encoding="utf-8"))
         return phase, panel_dir, trace
+
+    async def test_confirmed_full_id_survives_different_default_catalog(self) -> None:
+        custom = self.root / "custom" / "credentials.json"
+        custom.parent.mkdir()
+        base, full = "gemini-4-neon", "gemini-4-neon-high"
+        _model_catalog_cache_path(custom).write_text(json.dumps({"models": [
+            {"id": full, "label": full, "family": "gemini", "providers": ["gemini_http"], "rank": 50},
+        ]}), encoding="utf-8")
+        self.enterContext(patch("vibebaton.model_catalog.DEFAULT_CATALOG_CACHE_PATH", self.root / "empty.json"))
+        self.cfg.providers["gemini_http"] = self.cfg.providers["http"]
+        settings = _settings((base, full))
+        settings.members = [replace(m, provider="gemini_http") for m in settings.members]
+        models = _catalog_models(SimpleNamespace(credentials_path=custom))
+        snapshot = build_confirmation_snapshot(settings, {"provider": "http", "model": "S"}, models)
+        self.assertEqual(snapshot["planned_calls"], 5)
+        dispatch = RecordingDispatcher({
+            "panel_seat_1": _report("First."), "panel_seat_2": _report("Second."),
+            "panel-cross-review-1": "[]", "panel-cross-review-2": "[]", "panel_synthesizer": MASTER,
+        })
+        await self.run_phase(replace(settings, cross_review_snapshot=snapshot), RFC, dispatch)
+        self.assertEqual(len(dispatch.calls), snapshot["planned_calls"])
+        self.assertCountEqual([c["model"] for c in dispatch.calls
+                               if c["artifact_key"].startswith("panel-cross-review-")], [base, full])
 
     async def test_distinct_model_counts_and_parallel_reviewer_inputs(self) -> None:
         for models, expected_reviewers in ((('A', 'B', 'C'), ['A', 'B', 'C']), (('A', 'A@high', 'B'), ['A', 'B'])):

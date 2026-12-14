@@ -74,14 +74,17 @@ class SceneModeSettingsTests(unittest.TestCase):
             self.assertEqual(self.settings_file.read_text(encoding="utf-8"), before)
 
     def test_saving_preserves_other_studio_settings_keys(self) -> None:
-        studio_settings.save(self.credentials_path, 42)
+        studio_settings.save(self.credentials_path, 42, show_console_on_launch=True)
         studio_settings.save_anthropic_workspace_id(self.credentials_path, "wrkspc_AbCdEf123456")
         studio_settings.save_scene_mode(
             self.credentials_path,
             "on",
             {"backend_core": {"execute": ["codex_sub:gpt-6.2-sol@high+fast"]}},
         )
-        self.assertEqual(studio_settings.load(self.credentials_path), {"cli_scan_cache_minutes": 42})
+        self.assertEqual(
+            studio_settings.load(self.credentials_path),
+            {"cli_scan_cache_minutes": 42, "show_console_on_launch": True},
+        )
         self.assertEqual(
             studio_settings.load_anthropic_workspace_id(self.credentials_path),
             "wrkspc_AbCdEf123456",

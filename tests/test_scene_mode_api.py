@@ -124,7 +124,7 @@ class SceneModeApiTests(GuidedApiTestCase):
             self.assertEqual(settings_path.read_bytes(), before_bytes)
 
         # Existing studio_settings keys preserved
-        self.assertEqual(studio_settings.load(creds), {"cli_scan_cache_minutes": 35})
+        self.assertEqual(studio_settings.load(creds), {"cli_scan_cache_minutes": 35, "show_console_on_launch": False})
         self.assertEqual(studio_settings.load_anthropic_workspace_id(creds), "wrkspc_SceneTest1234")
 
     def test_launch_and_revision_scenes_contract(self) -> None:

@@ -72,8 +72,8 @@ from .model_catalog import (
     EFFORT_LEVELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, allowed_efforts, get_model_catalog, normalize_spec_string,
 )
 from .panel_cross_review import (
-    PeerReview, ProposalOwner, ReviewAssignment, ReviewDiagnostic, canonical_model_key, pair_reviewers,
-    parse_cross_review,
+    PeerReview, ProposalOwner, ReviewAssignment, ReviewDiagnostic, pair_reviewers,
+    parse_cross_review, reviewer_model_key,
 )
 from .model_speed import split_speed
 from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
@@ -894,7 +894,11 @@ async def run_panel_phase(
             )
 
         cross_review = {"enabled": True}
-        successful_models = [(r.member_id, canonical_model_key(r.provider, r.model)) for r in succeeded]
+        models = get_model_catalog()["models"]
+        successful_models = [
+            (r.member_id, reviewer_model_key(r.member_id, r.provider, r.model, settings.cross_review_snapshot, models))
+            for r in succeeded
+        ]
         assignments = pair_reviewers(successful_models)
         if assignments.skipped_reason is not None:
             cross_review["skipped_reason"] = assignments.skipped_reason

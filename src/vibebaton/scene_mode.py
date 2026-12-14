@@ -8,7 +8,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Literal, TypedDict
 
 from . import model_catalog, panel_ranking
-from .model_catalog import ModelCatalogEntry
+from .model_catalog import ModelCatalogEntry, _FAMILY_LATEST_FLOOR, _is_usable_entry
 from .schemas import TaskSpec, _TASK_DOMAINS
 from .workflow_recommend import ReadinessSnapshot, _ready_providers
 
@@ -175,30 +175,6 @@ def _catalog(snapshot: ReadinessSnapshot) -> Sequence[ModelCatalogEntry]:
     return model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
 
 
-_FAMILY_LATEST_FLOOR: dict[str, tuple[int, ...]] = {}
-for _bundled_entry in model_catalog.BUNDLED_MODELS:
-    if _bundled_entry["status"] != "latest":
-        continue
-    _ver = model_catalog._model_version(_bundled_entry["id"])
-    if not _ver:
-        continue
-    _fam = _bundled_entry["family"]
-    if _fam not in _FAMILY_LATEST_FLOOR or _ver < _FAMILY_LATEST_FLOOR[_fam]:
-        _FAMILY_LATEST_FLOOR[_fam] = _ver
-
-
-def _is_usable_entry(entry: ModelCatalogEntry) -> bool:
-    if entry["status"] == "latest":
-        return True
-    if entry["status"] != "synced":
-        return False
-    version = model_catalog._model_version(entry["id"])
-    if not version:
-        return False
-    floor = _FAMILY_LATEST_FLOOR.get(entry["family"])
-    return floor is None or version >= floor
-
-
 def _usable_targets(ready: Sequence[str], catalog: Sequence[ModelCatalogEntry]) -> list[_Target]:
     return [
         (provider, entry) for provider in ready for entry in catalog
@@ -212,7 +188,10 @@ def usable_targets(snapshot: ReadinessSnapshot) -> list[_Target]:
 
 
 def _with_cli_fallbacks(preferred: str, entry: ModelCatalogEntry, ready_cli: set[str]) -> list[str]:
-    return [preferred, *(p for p in entry["providers"] if p != preferred and p in ready_cli)]
+    return [
+        preferred,
+        *(p for p in entry["providers"] if p != preferred and p in ready_cli and model_catalog.is_auto_adoptable(p, entry)),
+    ]
 
 
 def _default_effort(entry: ModelCatalogEntry, provider: str, allowed: list[str]) -> str:
@@ -269,17 +248,34 @@ def recommend_scene_table(
         for slot in _SCENE_SLOTS:
             model, effort = SCENE_DEFAULTS[scene][slot]
             entry = entries_by_id.get(model)
-            preferred = next((p for p in entry["providers"] if p in provider_order), None) if entry else None
+            # Keep the representative's provider order, then consider successor-only providers.
+            original = entry["providers"] if entry else []
+            defaults: dict[str, str] = {}
+            for provider in dict.fromkeys([*original, *ready]):
+                if provider not in provider_order or (defaults and provider not in ready_cli):
+                    continue
+                resolved = model_catalog.latest_in_line(provider, model, catalog)
+                target_entry = entries_by_id.get(resolved)
+                if (
+                    (provider in original or resolved != model)
+                    and target_entry is not None
+                    and model_catalog.is_auto_adoptable(provider, target_entry)
+                ):
+                    defaults[provider] = resolved
             source: SceneSource
-            if entry is not None and preferred is not None:
+            if defaults:
+                model = next(iter(defaults.values()))
                 specs = [
-                    model_catalog.normalize_spec(provider, model, effort, catalog)["spec"]
-                    for provider in _with_cli_fallbacks(preferred, entry, ready_cli)
+                    model_catalog.normalize_spec(provider, resolved, effort, catalog)["spec"]
+                    for provider, resolved in defaults.items()
                 ]
                 source = "default"
             else:
                 tiers = _SLOT_COST_TIERS[level, slot]
-                eligible = [target for target in candidates if target[1]["cost_tier"] in tiers]
+                eligible = [
+                    target for target in candidates
+                    if target[1]["cost_tier"] in tiers and model_catalog.is_auto_adoptable(target[0], target[1])
+                ]
                 chosen = _ranked_target(eligible, provider_order, ranking, SCENE_BOARDS[domain], review_model)
                 if chosen is None:
                     cells[slot], cell_sources[slot] = [], "none"

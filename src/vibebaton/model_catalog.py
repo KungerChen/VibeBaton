@@ -81,6 +81,8 @@ class ModelCatalogEntry(TypedDict):
     label: str
     family: str
     providers: list[str]
+    # Confirmed by this provider, as distinct from a public feed.
+    provider_listed: list[str]
     status: ModelStatus
     cost_tier: ModelCostTier
     rank: int
@@ -122,6 +124,7 @@ def _model(
         "label": _model_label(model_id),
         "family": family,
         "providers": list(providers),
+        "provider_listed": list(providers) if status == "latest" else [],
         "status": status,
         "cost_tier": cost_tier,
         "rank": rank,
@@ -224,21 +227,21 @@ TIER_RECOMMENDATIONS: dict[RoleTier, list[TierRecommendation]] = {
             "model": "claude-fable-5-2",
             "effort": "medium",
             "note_en": "Secondary flagship architect choice at medium effort.",
-            "note_zh": "次选旗舰模型 Fable 5.2（中等思考强度）。",
+            "note_zh": "次选旗舰模型 Fable（中等思考强度）。",
         },
         {
             "providers": ["codex_sub"],
             "model": "gpt-6.2-astra",
             "effort": "xhigh",
             "note_en": "High-reasoning flagship fallback.",
-            "note_zh": "第三顺位：GPT-6.2 Astra（XHigh 思考强度）。",
+            "note_zh": "第三顺位：GPT Astra（XHigh 思考强度）。",
         },
         {
             "providers": ["openai_http"],
             "model": "gpt-6.2-astra",
             "effort": "high",
             "note_en": "High-reasoning flagship fallback over the API.",
-            "note_zh": "第三顺位（API）：GPT-6.2 Astra（High 思考强度）。",
+            "note_zh": "第三顺位（API）：GPT Astra（High 思考强度）。",
         },
     ],
     "L1": [
@@ -247,28 +250,28 @@ TIER_RECOMMENDATIONS: dict[RoleTier, list[TierRecommendation]] = {
             "model": "claude-opus-5-5",
             "effort": "medium",
             "note_en": "Top L1 planning & milestone-gate model at medium effort.",
-            "note_zh": "L1 首选：Opus 5.5（中等思考强度，稳健规划与把关）。",
+            "note_zh": "L1 首选：Opus（中等思考强度，稳健规划与把关）。",
         },
         {
             "providers": ["agy_sub", "gemini_http"],
             "model": "gemini-4-neon",
             "effort": "medium",
             "note_en": "Secondary L1 planning model at medium effort.",
-            "note_zh": "次选：Gemini 4N（中等思考强度）。",
+            "note_zh": "次选：Gemini Neon（中等思考强度）。",
         },
         {
             "providers": ["codex_sub"],
             "model": "gpt-6.2-sol",
             "effort": "max",
             "note_en": "Third L1 ranked alternative.",
-            "note_zh": "第三顺位：GPT-6.2 Sol（Max 思考强度）。",
+            "note_zh": "第三顺位：GPT Sol（Max 思考强度）。",
         },
         {
             "providers": ["openai_http"],
             "model": "gpt-6.2-sol",
             "effort": "high",
             "note_en": "Third L1 ranked alternative over the API.",
-            "note_zh": "第三顺位（API）：GPT-6.2 Sol（High 思考强度）。",
+            "note_zh": "第三顺位（API）：GPT Sol（High 思考强度）。",
         },
     ],
     "L2": [
@@ -277,35 +280,35 @@ TIER_RECOMMENDATIONS: dict[RoleTier, list[TierRecommendation]] = {
             "model": "gpt-6.2-sol",
             "effort": "max",
             "note_en": "Top L2 code execution & micro-review model at Max effort.",
-            "note_zh": "L2 首选：GPT-6.2 Sol（Max 思考强度，专注核心代码攻坚）。",
+            "note_zh": "L2 首选：GPT Sol（Max 思考强度，专注核心代码攻坚）。",
         },
         {
             "providers": ["openai_http"],
             "model": "gpt-6.2-sol",
             "effort": "high",
             "note_en": "Top L2 code execution model over the API.",
-            "note_zh": "L2 首选（API）：GPT-6.2 Sol（High 思考强度）。",
+            "note_zh": "L2 首选（API）：GPT Sol（High 思考强度）。",
         },
         {
             "providers": ["claude_sub"],
             "model": "claude-sonnet-5-5",
             "effort": "max",
             "note_en": "Secondary L2 specialist at Max effort.",
-            "note_zh": "次选：Sonnet 5.5（Max 思考强度）。",
+            "note_zh": "次选：Sonnet（Max 思考强度）。",
         },
         {
             "providers": ["agy_sub"],
             "model": "gemini-4-hydrogen",
             "effort": "xhigh",
             "note_en": "Third L2 specialist at XHigh effort, the highest Antigravity offers.",
-            "note_zh": "第三顺位：Gemini 4H（XHigh 思考强度，Antigravity 的最高档）。",
+            "note_zh": "第三顺位：Gemini Hydrogen（XHigh 思考强度，Antigravity 的最高档）。",
         },
         {
             "providers": ["gemini_http"],
             "model": "gemini-4-hydrogen",
             "effort": "high",
             "note_en": "Third L2 specialist over the API.",
-            "note_zh": "第三顺位（API）：Gemini 4H（High 思考强度）。",
+            "note_zh": "第三顺位（API）：Gemini Hydrogen（High 思考强度）。",
         },
     ],
     "L3": [
@@ -314,7 +317,7 @@ TIER_RECOMMENDATIONS: dict[RoleTier, list[TierRecommendation]] = {
             "model": "deepseek-v4.1-flash",
             "effort": "max",
             "note_en": "Best value high-concurrency worker at Max effort.",
-            "note_zh": "L3 首选高性价比主力：DeepSeek V4.1 Flash（Max 思考强度）。",
+            "note_zh": "L3 首选高性价比主力：DeepSeek Flash（Max 思考强度）。",
         },
         {
             "providers": ["dsh_deepseek"],
@@ -328,28 +331,28 @@ TIER_RECOMMENDATIONS: dict[RoleTier, list[TierRecommendation]] = {
             "model": "claude-haiku-5-5",
             "effort": "max",
             "note_en": "Secondary value worker at Max effort.",
-            "note_zh": "次选高性价比：Haiku 5.5（Max 思考强度）。",
+            "note_zh": "次选高性价比：Haiku（Max 思考强度）。",
         },
         {
             "providers": ["codex_sub"],
             "model": "gpt-6.1-terra",
             "effort": "max",
             "note_en": "Third value worker option at Max effort.",
-            "note_zh": "第三顺位：GPT-6.1 Terra（Max 思考强度）。",
+            "note_zh": "第三顺位：GPT Terra（Max 思考强度）。",
         },
         {
             "providers": ["openai_http"],
             "model": "gpt-6.1-terra",
             "effort": "high",
             "note_en": "Third value worker option over the API.",
-            "note_zh": "第三顺位（API）：GPT-6.1 Terra（High 思考强度）。",
+            "note_zh": "第三顺位（API）：GPT Terra（High 思考强度）。",
         },
         {
             "providers": ["codex_sub"],
             "model": "gpt-6-luna",
             "effort": "max",
             "note_en": "Fourth value worker option at Max effort.",
-            "note_zh": "第四顺位：GPT-6 Luna（Max 思考强度）。",
+            "note_zh": "第四顺位：GPT Luna（Max 思考强度）。",
         },
     ],
 }
@@ -447,16 +450,101 @@ def _is_noise(model_id: str, known_ids: set[str]) -> bool:
     return snapshot is not None and snapshot.group("base") in known_ids
 
 
-def _model_version(model_id: str) -> tuple[int, ...]:
-    """Leading version numbers, e.g. claude-opus-4-7 -> (4, 7), gpt-5.4-mini -> (5, 4), o3 -> (3,)."""
+@functools.lru_cache(maxsize=1024)
+def _line_and_version(model_id: str) -> tuple[tuple[str, str] | None, tuple[int, ...]]:
+    lower = model_id.lower()
+    family = next((key for key, pattern in _FAMILY_ID_PATTERNS.items() if re.match(pattern, lower)), None)
+    snapshot = _SNAPSHOT_PATTERN.match(lower)
+    tokens = (snapshot["base"] if snapshot else lower).split("-")
+    line: list[str] = []
     parts: list[int] = []
-    for token in model_id.lower().split("-"):
+    for index, token in enumerate(tokens):
         match = _VERSION_TOKEN.match(token) or re.match(r"^o(\d{1,2})$", token)
         if match:
+            if token.startswith("o"):
+                line.append("o")
             parts.extend(int(piece) for piece in match.group(1).split("."))
         elif parts:
+            line.extend(tokens[index:])
             break
-    return tuple(parts)
+        else:
+            line.append(token)
+    return ((family, "-".join(line)) if family else None), tuple(parts)
+
+
+def _model_version(model_id: str) -> tuple[int, ...]:
+    return _line_and_version(model_id)[1]
+
+
+def model_line(model_id: str) -> tuple[str, str] | None:
+    """Family and product line with the snapshot and first contiguous version removed."""
+    return _line_and_version(model_id)[0]
+
+
+_FAMILY_LATEST_FLOOR: dict[str, tuple[int, ...]] = {}
+for _bundled_entry in BUNDLED_MODELS:
+    if _bundled_entry["status"] != "latest":
+        continue
+    _ver = _model_version(_bundled_entry["id"])
+    if not _ver:
+        continue
+    _fam = _bundled_entry["family"]
+    if _fam not in _FAMILY_LATEST_FLOOR or _ver < _FAMILY_LATEST_FLOOR[_fam]:
+        _FAMILY_LATEST_FLOOR[_fam] = _ver
+
+
+def _is_usable_entry(entry: ModelCatalogEntry) -> bool:
+    if entry["status"] == "latest":
+        return True
+    if entry["status"] != "synced":
+        return False
+    version = _model_version(entry["id"])
+    if not version:
+        return False
+    floor = _FAMILY_LATEST_FLOOR.get(entry["family"])
+    return floor is None or version >= floor
+
+
+def is_auto_adoptable(provider: str, entry: ModelCatalogEntry) -> bool:
+    """Whether ``provider`` may automatically adopt ``entry`` as a default or fallback choice."""
+    if provider not in entry["providers"]:
+        return False
+    if entry.get("status") == "synced":
+        return provider in entry.get("provider_listed", [])
+    return True
+
+
+def _best_successor(
+    provider: str, model_id: str, models: Sequence[ModelCatalogEntry], *, listed_only: bool,
+) -> ModelCatalogEntry | None:
+    line, best_version = _line_and_version(model_id)
+    if line is None or not best_version:
+        return None
+    best = None
+    for entry in models:
+        if provider not in entry["providers"] or (listed_only and provider not in entry.get("provider_listed", [])):
+            continue
+        candidate_line, version = _line_and_version(entry["id"])
+        if candidate_line == line and version > best_version and _is_usable_entry(entry):
+            best, best_version = entry, version
+    return best
+
+
+def successor_of(
+    provider: str, model_id: str, models: Sequence[ModelCatalogEntry],
+) -> ModelCatalogEntry | None:
+    """Newest upgrade for a configured model, including feed-only suggestions."""
+    if provider == "claude_sub" and model_id in CLAUDE_MODEL_ALIASES:
+        return None
+    if find_catalog_model(provider, model_id, models) is None:
+        return None
+    return _best_successor(provider, model_id, models, listed_only=False)
+
+
+def latest_in_line(provider: str, model_id: str, models: Sequence[ModelCatalogEntry]) -> str:
+    """Resolve a shipped representative, even after it leaves the catalog."""
+    best = _best_successor(provider, model_id, models, listed_only=True)
+    return best["id"] if best else model_id
 
 
 def _rank_catalog(entries: list[ModelCatalogEntry]) -> list[ModelCatalogEntry]:
@@ -516,6 +604,7 @@ def _classify_remote_model(model_id: str, row: Mapping[str, Any]) -> ModelCatalo
         "family": family,
         "providers": providers,
         "status": "synced",
+        "provider_listed": [],
         "cost_tier": cost_tier,
         "rank": 50,
         "efforts": list(DEFAULT_EFFORTS),
@@ -925,6 +1014,7 @@ def _read_catalog_entries(raw: Any) -> list[ModelCatalogEntry]:
             "family": str(item.get("family") or "other"),
             "providers": [str(p) for p in item.get("providers", []) if isinstance(p, str)],
             "status": "synced",
+            "provider_listed": [],
             "cost_tier": item.get("cost_tier") if item.get("cost_tier") in ("flagship", "standard", "eco") else "standard",
             "rank": int(item.get("rank", 50)),
             "efforts": list(DEFAULT_EFFORTS),
@@ -1263,6 +1353,18 @@ def _catalog_snapshot(
         feed_efforts=cached.get("feed_efforts", {}),
         cli_speeds=cli_speeds,
     )
+    vendor_providers = {"openai": "openai_http", "gemini": "gemini_http", "deepseek": "dsh_deepseek"}
+    vendor_listed = {
+        (entry["id"], vendor_providers[entry["family"]])
+        for entry in cached.get("vendor_models", []) if entry["family"] in vendor_providers
+    }
+    for entry in models:
+        entry["provider_listed"] = [
+            provider for provider in entry["providers"]
+            if entry["status"] == "latest"
+            or (provider in ("codex_sub", "agy_sub", "gemini_sub") and entry["id"] in cli_models.get(provider, {}))
+            or (entry["id"], provider) in vendor_listed
+        ]
     snapshot = {
         "models": models,
         "tier_recommendations": aligned_tier_recommendations(models),
@@ -1364,9 +1466,10 @@ def recommend_role_assignment(
 ) -> dict[str, str] | None:
     """Pick the top-ranked {provider, model, effort} for ``role_name`` filtered to ``ready_providers``.
 
-    A recommended model the provider does not offer (per ``models``) falls back to that provider's
-    best model of the same cost tier; the frontend's ``recommendRoleSpec`` mirrors this. The effort is
-    always legal for that provider and model (``""`` when the tool takes none).
+    Each provider's representative model is resolved to the provider's latest listed model in the
+    same product line. A model the provider does not offer (per ``models``) falls back to that
+    provider's best model of the same cost tier; the frontend's ``recommendRoleSpec`` mirrors this.
+    The effort is always legal for that provider and resolved model (``""`` when the tool takes none).
     """
     ready_list = list(dict.fromkeys(ready_providers))
     if not ready_list:
@@ -1378,29 +1481,49 @@ def recommend_role_assignment(
     for rec in TIER_RECOMMENDATIONS[tier]:
         for pid in rec["providers"]:
             if pid in ready_set:
-                if any(m["id"] == rec["model"] and pid in m["providers"] for m in models):
-                    return _legal_pick(pid, rec["model"], rec["effort"], models)
-                return _provider_tier_fallback(pid, tier, models)
+                model = latest_in_line(pid, rec["model"], models)
+                matched = find_catalog_model(pid, model, models)
+                if matched is None or not is_auto_adoptable(pid, matched):
+                    return _provider_tier_fallback(pid, tier, models)
+                return _legal_pick(pid, model, rec["effort"], models)
 
     return _provider_tier_fallback(ready_list[0], tier, models)
 
 
 def aligned_tier_recommendations(models: Sequence[ModelCatalogEntry]) -> dict[RoleTier, list[TierRecommendation]]:
-    """TIER_RECOMMENDATIONS with ``efforts_by_provider``: each listed provider's effort put through
-    ``normalize_spec`` against ``models``, the same value ``recommend_role_assignment`` returns. Providers
-    that do not offer the model in this catalog are left out of the map (the recommendation is skipped
-    for them)."""
+    """TIER_RECOMMENDATIONS resolved per provider and split where the resolved models differ.
+
+    Within one recommendation each provider's model is resolved with ``latest_in_line`` against
+    ``models``; adjacent providers with the same resolved model are merged, in their original order.
+    A provider whose resolved model is not in the catalog stays in ``providers`` (``recommend_role_assignment``
+    still matches it and falls back), but is left out of ``efforts_by_provider``; the entries present are
+    ``normalize_spec``'s value for that provider and resolved model, the same value
+    ``recommend_role_assignment`` returns."""
     resolved = ensure_resolved(models)
     aligned: dict[RoleTier, list[TierRecommendation]] = {}
     for tier, recs in TIER_RECOMMENDATIONS.items():
         aligned[tier] = []
         for rec in recs:
-            by_provider = {
-                provider: normalize_spec(provider, rec["model"], rec["effort"], resolved)["effort"]
-                for provider in rec["providers"]
-                if find_catalog_model(provider, rec["model"], resolved) is not None
-            }
-            aligned[tier].append({**rec, "providers": list(rec["providers"]), "efforts_by_provider": by_provider})
+            groups: list[tuple[list[str], str, dict[str, str]]] = []
+            for provider in rec["providers"]:
+                model = latest_in_line(provider, rec["model"], resolved)
+                offered = find_catalog_model(provider, model, resolved) is not None
+                effort = normalize_spec(provider, model, rec["effort"], resolved)["effort"] if offered else None
+                if groups and groups[-1][1] == model:
+                    providers, _, by_provider = groups[-1]
+                    providers.append(provider)
+                    if effort is not None:
+                        by_provider[provider] = effort
+                else:
+                    by_provider = {provider: effort} if effort is not None else {}
+                    groups.append(([provider], model, by_provider))
+            for providers, model, by_provider in groups:
+                aligned[tier].append({
+                    **rec,
+                    "providers": providers,
+                    "model": model,
+                    "efforts_by_provider": by_provider,
+                })
     return aligned
 
 
@@ -1419,7 +1542,7 @@ _PROVIDER_TIER_FALLBACK_EFFORT: dict[str, dict[RoleTier, str]] = {
 def _provider_tier_fallback(provider: str, tier: RoleTier, models: Sequence[ModelCatalogEntry]) -> dict[str, str]:
     generic = "medium" if tier in ("L0", "L1") else "max"
     effort = _PROVIDER_TIER_FALLBACK_EFFORT.get(provider, {}).get(tier, generic)
-    provider_models = sorted((m for m in models if provider in m["providers"]), key=lambda m: m["rank"])
+    provider_models = sorted((m for m in models if is_auto_adoptable(provider, m)), key=lambda m: m["rank"])
     if not provider_models:
         return {"provider": provider, "model": "", "effort": effort}
     target_tier: ModelCostTier = "flagship" if tier == "L0" else "eco" if tier == "L3" else "standard"

@@ -1627,19 +1627,23 @@ class BrainstormGuideTests(unittest.TestCase):
         first = brainstorm_turn(self.repo, messages, locale="zh")
         messages += [{"role": "assistant", "content": first["reply"]}, {"role": "user", "content": "我的团队或同事"}]
         second = brainstorm_turn(self.repo, messages, locale="zh")  # now asks about scope
-        messages += [{"role": "assistant", "content": second["reply"]},
-                     {"role": "user", "content": "关于「给谁用」，我想改成：只给管理员用"}]
-        third = brainstorm_turn(self.repo, messages, locale="zh")
-        by_id = {item["id"]: item for item in third["guide"]["checklist"]}
-        self.assertEqual((by_id["who"]["status"], by_id["who"]["value"]), ("clear", "只给管理员用"))
-        self.assertEqual(by_id["scope"]["status"], "open")
-        self.assertEqual(third["guide"]["question"], second["guide"]["question"])  # still asks about scope
+        for prefix in ("关于「目标用户」，调整为：", "关于「给谁用」，我想改成："):
+            with self.subTest(prefix=prefix):
+                edited = messages + [
+                    {"role": "assistant", "content": second["reply"]},
+                    {"role": "user", "content": prefix + "只给管理员用"},
+                ]
+                third = brainstorm_turn(self.repo, edited, locale="zh")
+                by_id = {item["id"]: item for item in third["guide"]["checklist"]}
+                self.assertEqual((by_id["who"]["status"], by_id["who"]["value"]), ("clear", "只给管理员用"))
+                self.assertEqual(by_id["scope"]["status"], "open")
+                self.assertEqual(third["guide"]["question"], second["guide"]["question"])  # still asks about scope
 
     def test_change_labels_match_the_studio_copy(self) -> None:
         messages_ts = (Path(__file__).resolve().parents[1] / "web" / "src" / "i18n" / "messages.ts").read_text(encoding="utf-8")
-        for label in brainstorm._ITEM_LABELS:
-            self.assertIn(f"'{label}'", messages_ts)
-        self.assertIn("`关于「${item}」，我想改成：`", messages_ts)
+        for label, item_id in brainstorm._ITEM_LABELS.items():
+            self.assertIn(f"{item_id}: '{label}'", messages_ts, msg=f"Missing Studio label for {item_id}: {label}")
+        self.assertIn("`关于「${item}」，调整为：`", messages_ts)
         self.assertIn('`About "${item}", I want to change it to: `', messages_ts)
 
     ZH_FLOW = ("只有我自己", "我不确定，你帮我定", "不要引入新的依赖", "我自己打开看一眼就行")

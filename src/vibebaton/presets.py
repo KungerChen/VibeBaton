@@ -4,9 +4,10 @@ Every preset is a ``*.baton.json`` document accepted by
 ``WorkflowGraph.from_dict``. ``presets_dir`` finds the repository ``presets/``
 folder beside the package and falls back to ``presets/`` under the current
 working directory. ``list_presets`` summarizes the matching files sorted by
-filename, ``load_preset`` resolves a preset by id, filename, or existing path,
-and ``validate_all_presets`` validates every preset keyed by its id. Files are
-read as UTF-8; non-matching files such as ``.patch.yml`` are ignored.
+filename, ``load_preset`` resolves a preset by id, filename, or existing path
+and can upgrade node models from an optional catalog, and
+``validate_all_presets`` validates every preset keyed by its id. Files are read
+as UTF-8; non-matching files such as ``.patch.yml`` are ignored.
 
     >>> from vibebaton.presets import list_presets
     >>> summaries = list_presets()
@@ -18,12 +19,16 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, NoReturn
 
 from vibebaton import RESOURCE_ROOT
 from vibebaton.graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
+from vibebaton.model_catalog import (
+    ModelCatalogEntry, find_catalog_model, join_spec, latest_in_line, normalize_spec, split_spec,
+)
 
 PRESET_SUFFIX = ".baton.json"
 
@@ -111,8 +116,29 @@ def _validate_preset_in_directory(candidate: Path, directory: str | Path) -> Pat
     return resolved
 
 
-def load_preset(id_or_path: str | Path, directory: str | Path | None = None) -> WorkflowGraph:
-    """Load a preset by id, filename, or an existing path to a ``.baton.json`` file."""
+def load_preset(
+    id_or_path: str | Path,
+    directory: str | Path | None = None,
+    models: Sequence[ModelCatalogEntry] | None = None,
+) -> WorkflowGraph:
+    """Load a preset by id, filename, or an existing path to a ``.baton.json`` file.
+
+    ``models`` is an optional catalog used to upgrade each node's representative model: a node
+    changes only when ``latest_in_line`` finds a newer one for its provider, in which case the
+    effort is normalized for that successor. Aliases, unrecognized specs, and nodes whose model is
+    already the latest keep their config exactly as written. The representative does not have to
+    remain in the catalog: a shipped default that was retired still resolves within its product line.
+    """
+    path = _resolve_preset_path(id_or_path, directory)
+    graph = _load_graph(path)
+    if models is not None:
+        shipped = path.resolve().parent == (RESOURCE_ROOT / "presets").resolve()
+        _resolve_preset_models(graph, models, shipped=shipped)
+    return graph
+
+
+def _resolve_preset_path(id_or_path: str | Path, directory: str | Path | None) -> Path:
+    """Locate the file so catalog resolution can distinguish shipped and external presets."""
     source = Path(id_or_path)
     target = Path(directory) if directory is not None else presets_dir()
 
@@ -122,10 +148,10 @@ def load_preset(id_or_path: str | Path, directory: str | Path | None = None) -> 
         if directory is not None:
             checked = _validate_preset_in_directory(source, directory)
             if checked.is_file():
-                return _load_graph(checked)
+                return checked
             _raise_preset_not_found(id_or_path, target)
         if source.is_file():
-            return _load_graph(source)
+            return source
         _raise_preset_not_found(id_or_path, target)
 
     filename = source.name
@@ -135,16 +161,16 @@ def load_preset(id_or_path: str | Path, directory: str | Path | None = None) -> 
     if directory is not None:
         candidate = _validate_preset_in_directory(candidate, directory)
     if candidate.is_file():
-        return _load_graph(candidate)
+        return candidate
 
     # Only a bare *.baton.json filename may fall back to the working directory when no directory was specified.
     if directory is None and source.name.endswith(PRESET_SUFFIX) and source.is_file():
-        return _load_graph(source)
+        return source
 
     presets = list_presets(target)
     for summary in presets:
         if summary.id == source.name:
-            return _load_graph(Path(summary.path))
+            return Path(summary.path)
 
     _raise_preset_not_found(id_or_path, target, presets)
 
@@ -209,3 +235,29 @@ def _raise_preset_not_found(
 
 def _load_graph(path: Path) -> WorkflowGraph:
     return WorkflowGraph.from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _resolve_preset_models(graph: WorkflowGraph, models: Sequence[ModelCatalogEntry], *, shipped: bool) -> None:
+    """Upgrade the nodes whose model has a newer listed model in its product line.
+
+    Resolution delegates directly to ``latest_in_line`` for models present in ``models`` and for
+    shipped representatives even after they leave ``models``. Out-of-catalog custom models,
+    provider-prefixed specs, aliases (``opus@high``), and free-form values (``any``) are kept
+    verbatim. A node already on its latest model keeps its config, including an effort the
+    successor would normalize.
+    """
+    for node in graph.nodes:
+        provider = node.config.get("provider")
+        spec = node.config.get("model")
+        if not isinstance(provider, str) or not isinstance(spec, str):
+            continue
+        spec_provider, model, effort = split_spec(spec)
+        if spec_provider or not provider or not model:
+            continue
+        if not shipped and find_catalog_model(provider, model, models) is None:
+            continue
+        successor = latest_in_line(provider, model, models)
+        if successor == model:
+            continue
+        normalized = normalize_spec(provider, successor, effort, models)
+        node.config["model"] = join_spec("", normalized["model"], normalized["effort"], normalized["speed"])

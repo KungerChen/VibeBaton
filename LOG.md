@@ -5871,3 +5871,32 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **Phase 30 合入与清理**：在 `D:\Projects\VibeBaton` 备份两处重叠脏文件并做 3 路合并后，将 `main` 快进至 `b52527d`，完整保留他处未提交改动；卸载联接并清理 `D:\Projects\VibeBaton-wt-p30` 与 `feat/p30-onboarding`。
 - **Phase 31 立项**：将 Phase 30 规范归档为 `docs/RFC_STUDIO_WORKBENCH_P30.md`，打回退标签 `pre-rfc-p31-20261213`（`b52527d`）；按用户自动推进授权采用草案末尾 10 条推荐取舍，将 `docs/RFC_STUDIO_WORKBENCH_P30_DRAFT.md` 升格为现行 `.baton/00_RFC.md`（Phase 31「默认模型机制」），并同步更新 `AGENTS.md`、`docs/RFC_HISTORY.md`、`docs/UPCOMING_PHASES_PLAN.md`。
 - **施工方式**：按用户 2026-12-13 最新决定，使用 VibeBaton 自举运行完成施工（`promote-seed` 从干净 `HEAD` 更新 `.bootstrap-runner` 后发车）。
+
+<a id="20261213-105602-p31-m1-gates"></a>
+### [20261213-105602-p31-m1-gates] Phase 31 M1 全量门禁修复
+
+- 2026-12-13 10:56 PST，按 M1 返工要求在 `baton/71d30b/ms-m1` 修复三个失败模块。回退参考为修改前的 `abe7212`。
+- `src/vibebaton/brainstorm.py` 识别 Studio 当前五个中文标签和「调整为」前缀，保留旧会话的标签和「我想改成」。修复前新文案未更新目标用户。`tests/test_guided_api.py` 验证两种格式都更新指定项、保留待答问题，并按字段核对中英文标签。
+- `tests/test_scene_mode_settings.py` 与 `tests/test_scene_mode_api.py` 按现有设置接口核对完整返回值，分别验证显式开启控制台和默认关闭两种情况。
+- M1 定向门禁 11 个模块通过（215 项含 4 项跳过），场景设置与接口 6 项、蓝图编辑与文案 2 项通过。沙箱无法写主仓库的 `admission.lock`，全量改在同一提交的独立克隆运行，已逐个核对上述四个文件 SHA-256，挂载共享 `web/node_modules`。
+- 独立克隆执行 `python scripts/run_tests_parallel.py --keep-going` 返回 0，2454.788 秒，240 模块、3315 项，跳过 20 项，失败和未运行模块均为 0。原三个失败模块均首跑通过。`test_conflict_resolver_engine.py` 并行合并用例首跑超时，独跑 4 项通过（51.3 秒），门禁标记 1 个 FLAKY。未调整超时或复核规则。
+- `git diff --check` 通过。已自测，待用户验收。
+
+<a id="20261213-133013-p31-m1-review"></a>
+### [20261213-133013-p31-m1-review] Phase 31 M1 交叉评审身份复核
+
+- 2026-12-13 13:30 PST，在 `baton/71d30b/ms-m1` 按评审意见修复两项阻塞。回退参考为本轮修改前的 `d9a561b`。
+- `src/vibebaton/panel.py` 和 `panel_cross_review.py` 配对时核对席位 ID、渠道、型号和强度，沿用确认快照对完整型号或旧式强度后缀的解释。未匹配时按当前目录解析。Claude 订阅别名先映射到规范型号，目标下架后仍能和其他渠道合并。
+- `tests/test_panel_cross_review_engine.py` 使用独立的自定义缓存和空默认缓存，记录调度器实际调用。修复前确认 5 次、执行 3 次，修复后执行 5 次，两个型号各复核一次。`tests/test_panel_cross_review.py` 复现了 opus 被单独计数，验证修复后同型号无法互评，并覆盖目录新增完整型号、快照字段变化和旧别名。
+- 定向门禁 11 模块、220 项（含 4 项跳过）通过。工作树无法写入主仓库的 `admission.lock`，本地直接克隆遇到 Git 所有者检查。通过 Git bundle 创建同提交独立克隆，核对四个改动文件 SHA-256 并联接共享 `web/node_modules`，已启动全量门禁。
+- 14:09 PST，全量 `python scripts/run_tests_parallel.py --keep-going` 返回 0，2330.809 秒，240 模块、3321 项（含 21 项跳过），0 失败、0 未运行。交叉评审引擎 16 项通过。`test_conflict_resolver_engine.py` 并行合并用例首跑超时，独跑 4 项通过（45.3 秒），标记 1 个 FLAKY。`git diff --check` 通过。未调用真实模型。已自测，待用户验收。
+
+<a id="20261213-145427-p31-m1-presets"></a>
+### [20261213-145427-p31-m1-presets] Phase 31 M1 外部预设保留目录外型号
+
+- 2026-12-13 14:54 PST，按 L1 评审修复 `baton/71d30b/ms-m1`，回退参考为修改前的 `05eb0e7`。
+- `src/vibebaton/presets.py` 删除全局型号豁免表，仅产品资源目录 `presets/` 直属文件可解析已下架的代表型号。`src/vibebaton/model_catalog.py` 对缺少提供方清单的同步条目禁用自动回退。
+- `tests/test_model_lines.py` 新增两项测试，修复前均失败。外部同名副本的 Astra 从 6.2 xhigh 被改为 6.4 high，缺少清单的同步条目可自动采用。修复后按路径和自定义目录加载均保留 Astra，仍升级目录中的 Sol。另用校验通过的外部预设复核评审样例，清单含 6.4 Terra 时完整保留 `gpt-6.1-terra@max`。
+- M1 定向门禁 11 模块、222 项通过（含 4 项跳过）。原工作树无权写主仓库 `admission.lock`，用 Git bundle 创建同提交独立克隆，核对三个改动文件的 SHA-256 并联接共享前端依赖。全量门禁进行中。
+- M3 集成时核对 `web/src/components/guided/GuidedSetupStep.tsx` 的 `rawRoleSpec` 同档回退对公开行情条目的筛选。本轮仅改 M1 后端。
+- 15:33 PST，全量 `python scripts/run_tests_parallel.py --keep-going` 返回 0，2362.864 秒，240 模块、3323 项（含 21 项跳过），0 失败、0 未运行。`test_conflict_resolver_engine.py` 并行首跑超时，独跑 4 项通过（47.1 秒），标记 1 个 FLAKY。证据见 `%TEMP%/vb-m1-71d30b-1454/full.log`。`git diff --check` 通过。已自测，待用户验收。

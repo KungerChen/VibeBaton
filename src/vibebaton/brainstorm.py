@@ -21,7 +21,8 @@ from typing import Any, Literal, NotRequired, TypedDict, cast
 from .config import BatonConfig, FallbackTarget, ProviderConfig
 from .evidence import acceptance_criteria
 from .model_catalog import (
-    BUNDLED_MODELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, normalize_spec, recommend_role_assignment,
+    BUNDLED_MODELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, is_auto_adoptable, latest_in_line, normalize_spec,
+    recommend_role_assignment,
 )
 from .rfc_checker import RFCReadiness, check_rfc_readiness, extract_verification_commands
 from .schemas import CriterionBinding, SchemaValidationError, extract_json_object
@@ -285,9 +286,16 @@ _SECRET_TOKEN = re.compile(
 )
 
 # The blueprint's "Change" prefill (web/src/i18n/messages.ts guided.brainstorm.editPrefill and items).
-_EDIT_MESSAGE = re.compile(r'^(?:关于「(?P<zh>[^」]+)」，我想改成：|About "(?P<en>[^"]+)", I want to change it to:)(?P<value>.*)$', re.S)
-_ITEM_LABELS = {
+_EDIT_MESSAGE = re.compile(
+    r'^(?:关于「(?P<zh>[^」]+)」，(?:调整为|我想改成)：|About "(?P<en>[^"]+)", I want to change it to:)(?P<value>.*)$',
+    re.S,
+)
+# Older conversations are replayed in full when reconstructing offline answers.
+_LEGACY_ITEM_LABELS = {
     "做什么": "what", "给谁用": "who", "做到什么程度": "scope", "不能动什么": "limits", "怎么算完成": "done",
+}
+_ITEM_LABELS = {
+    "目标功能": "what", "目标用户": "who", "功能范围": "scope", "修改边界": "limits", "验收标准": "done",
     "What to make": "what", "Who it is for": "who", "How far this round goes": "scope",
     "What must not change": "limits", "How we know it is done": "done",
 }
@@ -599,7 +607,7 @@ def _clip(text: str, limit: int = _GUIDE_VALUE_MAX) -> str:
 def _answers(messages: list[ChatMessage]) -> dict[str, str]:
     """Map checklist ids to the user reply that followed the offline question for that item.
 
-    A "Change" message from the blueprint (``关于「给谁用」，我想改成：…``) updates the named item
+    A "Change" message from the blueprint (``关于「目标用户」，调整为：…``) updates the named item
     instead of answering the pending question.
     """
     answers: dict[str, str] = {}
@@ -608,7 +616,8 @@ def _answers(messages: list[ChatMessage]) -> dict[str, str]:
         if message["role"] != "assistant" or reply["role"] != "user" or not reply["content"].strip():
             continue
         edit = _EDIT_MESSAGE.match(reply["content"].strip())
-        edited = _ITEM_LABELS.get((edit.group("zh") or edit.group("en") or "").strip()) if edit else None
+        label = (edit.group("zh") or edit.group("en") or "").strip() if edit else ""
+        edited = _ITEM_LABELS.get(label) or _LEGACY_ITEM_LABELS.get(label)
         if edited is not None:
             if edit.group("value").strip():
                 answers[edited] = edit.group("value").strip()
@@ -1023,6 +1032,8 @@ def auto_select_l0_model(
 ) -> str | None:
     """Return the strongest catalogued ready L0 choice as ``provider:model@effort``.
 
+    Each recommendation's representative model resolves through the provider's own confirmed line, so a
+    ready provider can move to a successor its catalog lists while feed-only suggestions are ignored.
     Readiness is provider-level; pass the current filtered catalog to exclude models a provider
     no longer offers. Unknown providers or an empty catalog do not create an invented model.
     """
@@ -1031,11 +1042,12 @@ def auto_select_l0_model(
     ))
     for recommendation in TIER_RECOMMENDATIONS["L0"]:
         for provider in recommendation["providers"]:
-            if provider in ready and any(
-                model["id"] == recommendation["model"] and provider in model["providers"] for model in models
-            ):
-                return normalize_spec(provider, recommendation["model"], recommendation["effort"], models)["spec"]
-    known_ready = [provider for provider in ready if any(provider in model["providers"] for model in models)]
+            if provider not in ready:
+                continue
+            model = latest_in_line(provider, recommendation["model"], models)
+            if any(entry["id"] == model and is_auto_adoptable(provider, entry) for entry in models):
+                return normalize_spec(provider, model, recommendation["effort"], models)["spec"]
+    known_ready = [provider for provider in ready if any(is_auto_adoptable(provider, model) for model in models)]
     choice = recommend_role_assignment("brainstorm_and_final_gate", known_ready, models)
     if choice is None or not choice["model"]:
         return None
