@@ -1,6 +1,6 @@
 import { Term } from '../term/Term';
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
-import type { BatonApiClient, ModelCatalogEntry, RolesConfigResponse } from '../../api/client';
+import type { BatonApiClient, ModelCatalogEntry, ModelUpgrade, RolesConfigResponse, UpgradeSlot } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, translateRole } from '../../i18n/presets';
@@ -21,7 +21,7 @@ import {
 
 export interface ProjectDefaultsProps {
   locale?: Locale;
-  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'updateRunLimits'> & Partial<Pick<BatonApiClient, 'getModelCatalog' | 'syncModelCatalog'>>;
+  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'updateRunLimits'> & Partial<Pick<BatonApiClient, 'getModelCatalog' | 'syncModelCatalog' | 'queryModelUpgrades'>>;
   defaultsVersion?: number;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   onSaved?: () => void;
@@ -48,6 +48,38 @@ function modelWithEffort(model: string, effort: string, speed = ''): string {
   return model && effort ? model + '@' + withSpeed(effort, speed) : model;
 }
 
+type UpgradeLineup = { roles: Record<string, string>; model_overrides: Record<string, string> };
+
+/** The read-only lineup built from saved project role primaries, never from an in-progress edit. */
+function upgradeLineup(roles: Record<string, RoleConfig>): UpgradeLineup | null {
+  const entries = Object.entries(roles);
+  if (!entries.length) return null;
+  const lineup: UpgradeLineup = { roles: {}, model_overrides: {} };
+  for (const [role, entry] of entries) {
+    if (!entry.provider.trim() || !entry.model.trim()) return null;
+    lineup.roles[role] = entry.provider;
+    lineup.model_overrides[role] = entry.model.startsWith(`${entry.provider}:`)
+      ? entry.model
+      : `${entry.provider}:${entry.model}`;
+  }
+  return lineup;
+}
+
+function roleUpgrade(
+  upgrades: readonly ModelUpgrade[], role: string, provider: string, model: string,
+): { upgrade: ModelUpgrade; slot: UpgradeSlot } | null {
+  for (const upgrade of upgrades) {
+    if (upgrade.provider !== provider) continue;
+    const slot = upgrade.slots.find((entry) => entry.kind === 'role' && entry.id === role);
+    if (!slot) continue;
+    const source = parseRoleSpec(slot.from_spec, provider);
+    if (source.provider !== provider) continue;
+    if (upgrade.from_model !== model && source.model !== model) continue;
+    return { upgrade, slot };
+  }
+  return null;
+}
+
 export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersion, onToast, onSaved }: ProjectDefaultsProps) {
   const context = useI18n();
   const locale = requestedLocale ?? context.locale;
@@ -66,6 +98,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   const [editedRoles, setEditedRoles] = useState<Record<string, Partial<Pick<RoleConfig, 'provider' | 'model'>>>>({});
   const [customMode, setCustomMode] = useState<Record<string, boolean>>({});
   const [openRoles, setOpenRoles] = useState<Record<string, boolean>>({});
+  const [upgrades, setUpgrades] = useState<{ key: string; rows: ModelUpgrade[] } | null>(null);
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
   const [editedLimits, setEditedLimits] = useState<Partial<Record<RunLimitKey, string>>>({});
@@ -91,6 +124,11 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     setConfig(updated);
     setFailed(false);
   });
+
+  const savedUpgradeLineup = config ? upgradeLineup(config.roles) : null;
+  const upgradeKey = config && savedUpgradeLineup
+    ? `${workspace?.path ?? ''}|${workspace?.generation ?? ''}|${config.config_path ?? ''}|${JSON.stringify(savedUpgradeLineup)}`
+    : '';
 
   useEffect(() => {
     let current = true;
@@ -119,6 +157,24 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     );
     return () => { current = false; };
   }, [client, defaultsVersion]);
+
+  useEffect(() => {
+    const lineup = config ? upgradeLineup(config.roles) : null;
+    const queryUpgrades = client.queryModelUpgrades?.bind(client);
+    if (!lineup || !queryUpgrades) {
+      setUpgrades(null);
+      return;
+    }
+    let current = true;
+    setUpgrades(null);
+    void queryUpgrades({ lineup }).then(
+      (reply) => {
+        if (current) setUpgrades({ key: upgradeKey, rows: reply.upgrades ?? [] });
+      },
+      () => { if (current) setUpgrades(null); },
+    );
+    return () => { current = false; };
+  }, [client, defaultsVersion, upgradeKey]);
 
   // The project groups only exist once the config arrives; retry after that commit.
   useEffect(() => { notifyLandingData(); }, [config]);
@@ -392,6 +448,36 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                       </Button>
                     )}
                   </div>
+                  {(() => {
+                    const savedSpec = parseRoleSpec(saved.model, saved.provider);
+                    if (draft.provider !== saved.provider || draft.model !== saved.model) return null;
+                    const activeUpgrades = upgrades && upgrades.key === upgradeKey ? upgrades.rows : [];
+                    const found = roleUpgrade(activeUpgrades, role, savedSpec.provider, savedSpec.model);
+                    if (!found) return null;
+                    const label = found.upgrade.to_label || found.upgrade.to_model;
+                    const target = parseRoleSpec(found.slot.to_spec, savedSpec.provider);
+                    if (!target.model) return null;
+                    return (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="justify-self-start"
+                        data-role-upgrade={role}
+                        onClick={() => {
+                          const currentDraft = { ...saved, ...editedRoles[role] };
+                          if (currentDraft.provider !== saved.provider || currentDraft.model !== saved.model) return;
+                          editRole(role, {
+                            ...(target.provider !== currentDraft.provider && { provider: target.provider }),
+                            model: modelWithEffort(target.model, target.effort, target.speed),
+                          });
+                          setCustomMode((current) => ({ ...current, [role]: false }));
+                        }}
+                      >
+                        {`${messages.guided.m3.lineup.firstUse.newModel}${locale === 'zh' ? '：' : ': '}${label}`}
+                      </Button>
+                    );
+                  })()}
                   <div id={fieldsId} className="grid min-w-0 gap-2" hidden={!expanded}>
                   {/* One row of equal-height fields; anything optional goes on its own full-width line below. */}
                   <div className="grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)]">
