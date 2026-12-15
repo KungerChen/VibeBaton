@@ -387,6 +387,42 @@ test('upgrading a plan_changed seat back to the initial recommendation clears co
   }));
 });
 
+test('role-only upgrade preserves confirmed plan_changed seats when resetting cross-review', async () => {
+  const workbench = await mount(THREE, initialSession(), { path: '/repo', generation: 1 });
+  workbench.start.mockReturnValueOnce(Response.json({ code: 'plan_changed', snapshot: CHANGED }, { status: 409 }));
+  await click(workbench.trigger());
+  await workbench.confirm();
+  await workbench.launch();
+  await workbench.confirm();
+
+  const upgradedRoleSpec = `${PROVIDER}:gemini-4.1-carbon`;
+  workbench.query.mockResolvedValueOnce({ refreshing: false, upgrades: [{
+    fingerprint: `model-upgrade:${PROVIDER}:${A}->gemini-4.1-carbon`, provider: PROVIDER,
+    from_model: A, to_model: 'gemini-4.1-carbon', from_label: A, to_label: 'gemini-4.1-carbon',
+    availability: 'provider_list', price_from: null, price_to: null,
+    slots: [{ kind: 'role', id: 'brainstorm_and_final_gate', from_spec: `${PROVIDER}:${A}`, to_spec: upgradedRoleSpec }],
+  }] });
+  await click(workbench.button(m3.launch.action));
+  await click(workbench.button(m3.launch.upgrades.all));
+
+  expect(workbench.trigger().getAttribute('aria-checked')).toBe('false');
+  expect(workbench.query.mock.calls.at(-1)?.[0].panelists).toEqual(recommended(CHANGED).panelists);
+  await click(workbench.trigger());
+  expectDisplayedPlan(workbench.dialog(), CHANGED);
+  await workbench.confirm();
+  await click(workbench.button(m3.launch.confirm));
+
+  expect(workbench.startRun).toHaveBeenCalledTimes(2);
+  expect(workbench.start.mock.calls[1][0]).toEqual(expect.objectContaining({
+    lineup: expect.objectContaining({
+      model_overrides: expect.objectContaining({ brainstorm_and_final_gate: upgradedRoleSpec }),
+    }),
+    panelists: recommended(CHANGED).panelists,
+    cross_review: true,
+    cross_review_snapshot: CHANGED,
+  }));
+});
+
 test('server ineligibility disables cross-review and explains the refusal', async () => {
   const workbench = await mount(TWO);
   workbench.start.mockReturnValueOnce(Response.json({ code: 'ineligible', snapshot: null }, { status: 409 }));
