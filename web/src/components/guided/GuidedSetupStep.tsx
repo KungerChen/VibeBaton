@@ -916,6 +916,7 @@ export function GuidedDriverRow({
 }
 
 export interface GuidedSetupStepProps {
+  blueprintCustomized?: boolean;
   firstUse?: import('./GuidedWorkbench').FirstUseState;
   onFirstUseRead?(state: 'first' | 'configured' | 'failed'): void;
   /** Resolve after last_used is saved and accepted. Reject to keep the card open. */
@@ -981,7 +982,7 @@ function GuidedSetupBody({
   locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
   api, guidedSession, onWorkspaceChanged,
   onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, onToast,
-  firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
+  blueprintCustomized, firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
@@ -1462,7 +1463,7 @@ function GuidedSetupBody({
   }, [baselineLineup, customModelOverrides, customRoles, modelCatalog, selectableProviders]);
 
   const lineupCustomized = Boolean(effectiveLineup?.customized) || isLineupCustomized(baselineLineup, effectiveLineup);
-  const firstUseActive = firstUse === 'first' && !lineupCustomized;
+  const firstUseActive = firstUse === 'first' && !blueprintCustomized && !lineupCustomized;
   const firstUseLoading = firstUse === 'loading';
   const firstUseBlocksAutoContinue = firstUseLoading || firstUseActive;
   const lineupWithStatus = effectiveLineup ? { ...effectiveLineup, customized: lineupCustomized } : null;

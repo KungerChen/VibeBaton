@@ -5954,3 +5954,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - GuidedLaunchBar 用升级查询字段、工作区和场景状态决定组件身份。GuidedLaunchBar.upgrades.test 改用实际型号变化验证迟到查询作废，并检查正文变化不重复查询。GuidedBrainstormStep 在 last_used 保存成功后通知 GuidedWorkbench，保存失败保持原状态。GuidedWorkbench.phase31.test 覆盖场景写入与绑定交错、最终发车载荷和手工配置保存成功与失败。
 - 20:15 PST，定向 50 项、前端全量 195 文件 2993 项、类型检查和生产构建通过，构建提示部分分块超过 500 kB。Python 全量验证中。
 - 20:27 PST，隔离 HOME 和 USERPROFILE 的独立副本完成 Python 全量。241 模块共 3357 项，跳过 21 项，0 失败、0 不稳定。运行期间同步注释与日志，核对 1125 个跟踪文件统一换行后内容一致。五项门禁退出码均为 0，见 `%TEMP%/m3sol31{target2,web,type2,build,python}.log`。已解除依赖联接，策略阻止递归清理，保留 `%TEMP%/m3sol31-b410933` 和 `%TEMP%/m3sol31-home-b410933`。交互使用 React 挂载和模拟接口，未实际发车。已自测，待用户验收。
+
+### [20261214-205230-p31-m3-reopen] M3 确认卡重开与手工阵容
+
+- 2026-12-14 20:52 PST，分支 baton/71d30b/ms-m3，基线 685d4aa。按 L1 复审处理三项阻断。GuidedWorkbench.phase31.test.tsx 新增或扩展的挂载检查在修改前有 5 项失败，见 %TEMP%/m3fix685red.log。
+- GuidedLaunchBar 更换期间禁用返回、场景调整及阵容编辑。GuidedWorkbench 记录成功关闭与失败的指纹，确认卡重开后仍能过滤旧结果、显示失败及更高版本。GuidedSetupStep 读取蓝图手工状态，完成就绪检查时保留手工阵容。回归检查涵盖保存与发车载荷一致性。
+- npm.ps1 受执行策略限制，改用 npm.cmd。定向 52 项、类型检查与构建通过，Vite 提示部分分块超过 500 kB。通过 Git bundle 建立独立副本，隔离 HOME 和 USERPROFILE，联接 web/node_modules 运行 Python 门禁。
+- 21:43 PST，前端全量 195 文件 2995 项通过。Python 副本 1125 个跟踪文件统一换行后与工作树一致。241 模块 3357 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行时 3 项超出 30 秒，原时限独跑 4 项通过，记 1 个 FLAKY。五项门禁退出码均为 0，见 %TEMP%/m3fix685{target2,web,type,build,python}.log。交互通过 React 挂载和模拟接口验证，未实际发车。已自测，待用户验收。
+- 已解除临时依赖联接并确认工作树依赖仍可用。自动审批策略阻止递归清理，保留 %TEMP%/m3fix685repo 和 %TEMP%/m3fix685home。

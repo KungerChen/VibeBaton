@@ -765,6 +765,8 @@ export type FirstUseState = 'loading' | 'first' | 'configured' | 'failed' | 'acc
 
 export interface ModelUpgradeSession {
   skipped: ReadonlySet<string>;
+  failedDismissals?: ReadonlySet<string>;
+  onDismissFailed?(fingerprints: readonly string[]): void;
   onSkip(fingerprints: readonly string[]): void;
 }
 
@@ -1094,6 +1096,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const setupMounted = Boolean(session || apiMode === 'demo' || (apiMode === undefined && !guidedSession.loading));
   // A ready workspace still needs the wizard while the first team awaits consent.
   const advancing = readiness?.state === 'ready' && !checkFailed && Boolean(session) && !guidedSession.error;
+  const blueprintCustomized = shownStep === 'brainstorm' && session?.workflow.lineup.customized === true;
   const setupShown = setupOpen || (shownStep === 'setup' && (readiness !== null || checkFailed) && (!advancing || firstUse === 'first'));
   const launchBlock = checkFailed || readiness?.state === 'blocked'
     ? readinessReasonTexts(readiness, checkFailed, locale).join(locale === 'zh' ? '；' : '; ') : null;
@@ -2086,6 +2089,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 if (generation === undefined) handleWorkspaceChanged(path);
                 else dispatchWorkspaceChanged({ path, generation });
               }}
+              blueprintCustomized={blueprintCustomized}
               firstUse={firstUse}
               onFirstUseRead={reportFirstUse}
               onAcceptRecommendation={async (selected) => {
@@ -2107,6 +2111,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 setSetupOpen(false);
                 // During a run the wizard only fixes the folder and tools; the stage stays with the run.
                 if (runId || resetBusy || resetInFlight.current) return;
+                if (blueprintCustomized) return;
                 setLineup(ready);
                 // A serialized value replaces the previous selection instead of recursively merging role maps.
                 if (session && guidedSession.canSave !== false) {
@@ -2630,7 +2635,10 @@ function WorkspaceWorkbench({ draftRecovery, upgradeSession, ...props }: GuidedW
 export function GuidedWorkbench(props: GuidedWorkbenchProps) {
   const [workspace, setWorkspace] = useState<WorkspaceIdentity | null>(null);
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set());
+  const [failedDismissals, setFailedDismissals] = useState<ReadonlySet<string>>(() => new Set());
   const upgradeSession: ModelUpgradeSession = {
+    failedDismissals,
+    onDismissFailed: ids => setFailedDismissals(new Set(ids)),
     skipped,
     onSkip: fingerprints => setSkipped(previous => new Set([...previous, ...fingerprints])),
   };

@@ -290,6 +290,11 @@ describe('Phase 31 workbench', () => {
     const change = propsOf(select).onChange as (event: { currentTarget: { value: string } }) => void;
     await act(async () => { change({ currentTarget: { value: '' } }); });
     expect(propsOf(button(container, copy.launch.action)).disabled).toBe(false);
+    const readiness = collectElements(container, el => propsOf(el).className === 'readiness-capsule__pill')[0];
+    await act(async () => { readiness.dispatchEvent(new Event('click', { bubbles: true })); });
+    expect(propsOf(readiness)['aria-expanded']).toBe(true);
+    expect(container.textContent).not.toContain(copy.lineup.firstUse.title);
+    await click(container, copy.readiness.done);
     expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
     await click(container, copy.launch.action);
     await click(container, copy.launch.confirm);
@@ -307,6 +312,7 @@ describe('Phase 31 workbench', () => {
     await act(async () => { pill.dispatchEvent(new Event('click', { bubbles: true })); });
     expect(propsOf(pill)['aria-expanded']).toBe(true);
     expect(container.textContent.includes(copy.lineup.firstUse.title)).toBe(!saved);
+    expect(api.startRun.mock.calls[0][0].lineup?.model_overrides).toEqual(manual.model_overrides);
     expect(manual.model_overrides).not.toHaveProperty('critical_executor');
     expect((await api.getGuidedSession()).workflow.lineup.model_overrides)
       .toEqual({ ...manual.model_overrides, critical_executor: null });
@@ -474,10 +480,16 @@ describe('Phase 31 workbench', () => {
       bindings: [{ ...row, source: 'model_proposed' }], status: 'proposed', model: null, error: null,
     }));
     expect(propsOf(button(container, copy.confirm)).disabled).toBe(true);
+    expect(propsOf(button(container, copy.back)).disabled).toBe(true);
+    const roles = collectElements(container, el => propsOf(el).className === 'guided-launch-bar__role');
+    expect(roles.length).toBeGreaterThan(0);
+    expect(roles.every(role => propsOf(role).disabled)).toBe(true);
     expect(api.queryModelUpgrades).toHaveBeenCalledOnce();
     const mode = { ...await api.getSceneMode(), table: api.updateSceneMode.mock.calls[0][0].table! };
     await act(async () => put.resolve(mode));
     expect(updated).toHaveBeenCalledExactlyOnceWith(mode);
+    await click(container, copy.back);
+    await click(container, copy.action);
     await click(container, copy.confirm);
     const changed = 'codex_sub:gpt-6.3-sol@medium';
     expect(api.startRun.mock.calls[0][0]).toMatchObject({
@@ -513,6 +525,26 @@ describe('Phase 31 workbench', () => {
       expect(api.updateSceneMode).toHaveBeenCalledTimes(2);
       expect((await api.getGuidedSession()).workflow.lineup.model_overrides.bulk_worker).toBe('codex_sub:gpt-6.3-sol@medium');
     }
+  });
+
+  test.each([true, false])('dismiss settles after reopening with stale results (success: %s)', async success => {
+    const { container, api, copy, labels } = await open();
+    const save = deferred<Awaited<ReturnType<BatonApiClient['dismissModelUpgrades']>>>();
+    api.dismissModelUpgrades.mockReturnValueOnce(save.promise);
+    await click(container, labels.dismiss);
+    await click(container, copy.back);
+    const stale = upgrades();
+    stale.upgrades.push({ ...stale.upgrades[0], fingerprint: 'higher', to_model: 'gpt-6.4-sol', to_label: 'GPT-6.4 Sol' });
+    api.queryModelUpgrades.mockResolvedValueOnce(stale);
+    await click(container, copy.action);
+    expect(container.textContent).toContain('GPT-6.3 Sol');
+    await act(async () => {
+      if (success) save.resolve({ ok: true });
+      else save.reject(new Error('offline'));
+    });
+    expect(container.textContent.includes('GPT-6.3 Sol')).toBe(!success);
+    expect(container.textContent.includes(labels.dismissFailed)).toBe(!success);
+    expect(container.textContent).toContain('GPT-6.4 Sol');
   });
 
   test('skip is scoped to exact fingerprints across reopen, dismiss is persisted', async () => {

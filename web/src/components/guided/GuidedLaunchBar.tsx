@@ -588,6 +588,7 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
 
   const visible = items.filter(item => !session.skipped.has(item.fingerprint) && !hidden.includes(item.fingerprint));
   const fingerprints = visible.map(item => item.fingerprint);
+  const dismissalFailed = visible.some(item => session.failedDismissals?.has(item.fingerprint));
   const selected = visible.filter(item => chosen?.includes(item.fingerprint));
   const disabled = busy || pending;
 
@@ -601,6 +602,7 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
     try {
       if (action === 'dismiss') {
         await client.dismissModelUpgrades({ fingerprints: ids });
+        session.onSkip(ids);
       } else {
         setApplying(true);
         const project = targets.filter(item => item.slots.some(slot => slot.kind === 'fallback'));
@@ -633,6 +635,7 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
         setChosen(null);
       }
     } catch {
+      if (action === 'dismiss') session.onDismissFailed?.(ids);
       if (active.current) setError(failure);
     } finally {
       if (active.current) {
@@ -647,7 +650,7 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
   return (
     <section className="guided-launch-bar__bindings" aria-label={copy.title}>
       {queryFailed && <p role="status">{copy.queryFailed}</p>}
-      {error && <p role="alert">{copy[error]}</p>}
+      {error ? <p role="alert">{copy[error]}</p> : dismissalFailed && !busy && <p role="alert">{copy.dismissFailed}</p>}
       {visible.length > 0 && <>
         <h4>{copy.title}</h4>
         {visible.map(item => {
@@ -719,7 +722,8 @@ export function GuidedLaunchBar({
     onLineupEditorOpened?.();
   }, [lineupEditorRequested, onLineupEditorOpened]);
   const cardRef = useRef<HTMLElement>(null);
-  const controlsDisabled = pending || locked;
+  const [applying, setApplying] = useState(false);
+  const controlsDisabled = pending || locked || applying;
   const panelBlocked = recommendation.mode === 'panel' && !!panelFailure;
   const [draftApprovalGates, setDraftApprovalGates] = useState<ApprovalGate[]>();
   // Match the start API's legacy interactive default. A replan inherits its parent's baseline.
@@ -759,7 +763,6 @@ export function GuidedLaunchBar({
   const reason = crossReviewState?.status === 'ineligible' ? crossReviewState.reason
     : modelEligibility.reason ?? (!snapshot ? 'ineligible' : null);
   const awaitingCrossReview = mode === 'panel' && crossReview !== null && needsCrossReviewConfirmation(crossReview);
-  const [applying, setApplying] = useState(false);
   const launchDisabled = disabled || pending || awaitingCrossReview || applying;
   const crossReviewConfirm = primary && mode === 'panel' && !controlsDisabled && crossReviewState?.status === 'confirming'
     ? crossReviewState : null;
@@ -920,7 +923,7 @@ export function GuidedLaunchBar({
                 type="button"
                 data-action="scene-adjust"
                 className="guided-launch-bar__link"
-                onClick={onOpenSceneSettings}
+                disabled={applying} onClick={onOpenSceneSettings}
               >
                 {copy.lineup.sceneMode.launchAdjust}
               </button>
@@ -1294,7 +1297,7 @@ export function GuidedLaunchBar({
             <p className="guided-launch-bar__confirm-warning" role="alert">{confirmation.missingSections}</p>
           ) : null}
           <div className="guided-launch-bar__confirm-actions">
-            <button type="button" className="guided-setup__button" disabled={pending} onClick={onCancelConfirm}>
+            <button type="button" className="guided-setup__button" disabled={pending || applying} onClick={onCancelConfirm}>
               {copy.launch.back}
             </button>
             <button type="button" className="guided-launch-bar__confirm-start" data-primary="true"
