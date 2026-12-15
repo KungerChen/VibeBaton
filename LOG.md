@@ -5962,3 +5962,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - npm.ps1 受执行策略限制，改用 npm.cmd。定向 52 项、类型检查与构建通过，Vite 提示部分分块超过 500 kB。通过 Git bundle 建立独立副本，隔离 HOME 和 USERPROFILE，联接 web/node_modules 运行 Python 门禁。
 - 21:43 PST，前端全量 195 文件 2995 项通过。Python 副本 1125 个跟踪文件统一换行后与工作树一致。241 模块 3357 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行时 3 项超出 30 秒，原时限独跑 4 项通过，记 1 个 FLAKY。五项门禁退出码均为 0，见 %TEMP%/m3fix685{target2,web,type,build,python}.log。交互通过 React 挂载和模拟接口验证，未实际发车。已自测，待用户验收。
 - 已解除临时依赖联接并确认工作树依赖仍可用。自动审批策略阻止递归清理，保留 %TEMP%/m3fix685repo 和 %TEMP%/m3fix685home。
+
+## 20261214-234103-p31-m3-viewport
+
+- 2026-12-14 23:41 PST，分支 baton/71d30b/ms-m3，回退参考 9a09531。按 M3 复审修复两项阻断。修复前定向回归两项失败，移动视图保存后再次发车仍提交 gpt-6.2-sol@high，英文提醒包含非 ASCII 分隔符。见 %TEMP%/m3viewport-red2.log。
+- GuidedBrainstormStep 将场景保存回调直接传给 GuidedLaunchBar。PUT 成功时先通知 App，再检查蓝图是否仍有效，避免对已卸载会话应用阵容。型号、强度与价格使用同一组本地化分隔符。
+- GuidedWorkbench.phase31.test.tsx 挂载 App，模拟延迟 PUT 和 1280 → 390 → 1280 窗口切换，核对 startRun 的场景型号为 gpt-6.3-sol@medium。GuidedLaunchBar.upgrades.test.tsx 检查完整英文提醒的可打印 ASCII 字符。使用模拟接口，未实际发车。
+- 定向 54 项、前端全量 195 文件 2998 项、类型检查及构建通过。Vite 提示分块超过 500 kB。见 %TEMP%/m3viewport-{target,web,type,build}.log。Python 全量在隔离 HOME 和 USERPROFILE 的临时 Git 副本中运行，副本验证快照 d0c04ee，仅用于测试。
+- 2026-12-15 00:32 PST，Python 门禁退出码 0。启动前核对 1125 个跟踪文件，统一换行后内容一致。241 模块共 3357 项，跳过 21 项，0 失败。test_wave1_engine_git_db 与 test_conflict_resolver_engine 并行首跑失败，原时限独立复核各 12、4 项通过，记 2 个 FLAKY。见 %TEMP%/m3viewport-python.log。已解除 %TEMP%/m3viewport-9a09531/repo 的依赖联接。已自测，待用户验收。

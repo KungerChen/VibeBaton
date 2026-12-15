@@ -147,8 +147,11 @@ describe('model upgrades on the launch card', () => {
       lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
       panelists: request.panelists, scenes: request.scenes,
     });
-    for (const text of [copy.title, 'GPT-6.2 Sol → GPT-6.3 Sol', 'max+fast → medium', copy.unverified,
-      copy.samePrice, copy.noPrice, '1 / 2 / 0.5 → 1 / 3 / 0.5']) expect(container.textContent).toContain(text);
+    const [notice] = collectElements(container, el => propsOf(el)['aria-label'] === copy.title);
+    expect(notice.textContent).toMatch(/^[\x20-\x7E]+$/);
+    expect(notice.textContent).toContain(' | ');
+    for (const text of [copy.title, 'GPT-6.2 Sol -> GPT-6.3 Sol', 'max+fast -> medium', copy.unverified,
+      copy.samePrice, copy.noPrice, '1 / 2 / 0.5 -> 1 / 3 / 0.5']) expect(container.textContent).toContain(text);
     for (const action of [copy.all, copy.choose, copy.skip, copy.dismiss]) expect(button(action)).toBeDefined();
     expect(collectElements(container, el => propsOf(el)['data-primary'] === 'true')).toEqual([button(m3.launch.confirm)]);
   });

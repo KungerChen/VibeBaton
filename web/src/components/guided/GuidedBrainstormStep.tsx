@@ -1347,7 +1347,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   /** Replace this run's team, specialists and scenes after upgrades were applied on the confirmation card. */
-  function applyUpgrades(selection: UpgradedSelection, updatedSceneMode?: SceneModeResponse) {
+  function applyUpgrades(selection: UpgradedSelection) {
     if (revisionLaunch || pendingLaunch) return;
     const nextLineup: RecommendedLineup = {
       ...selectedLineup,
@@ -1362,7 +1362,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       setCustomPanelists(selection.panelists);
     }
     if (selection.scenes !== undefined) setScenes(selection.scenes);
-    if (updatedSceneMode) onSceneModeUpdated?.(updatedSceneMode);
   }
 
   function changeMode(next: WorkflowMode) {
@@ -1823,6 +1822,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                 ? { ...request, panelists: activeRecommendation.panelists } : request,
               sceneMode: () => upgradeClient.getSceneMode(),
             } : undefined}
+            onSceneModeUpdated={onSceneModeUpdated}
             onUpgradesApplied={applyUpgrades}
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}
             notReady={launchNotReady} authUnverified={authUnverified}

@@ -377,7 +377,8 @@ export interface GuidedLaunchBarProps {
   onLineupEditorOpened?(): void;
   upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
   upgradeContext?: LaunchUpgradeContext;
-  onUpgradesApplied?(selection: UpgradedSelection, sceneMode?: SceneModeResponse): void;
+  onSceneModeUpdated?(sceneMode: SceneModeResponse): void;
+  onUpgradesApplied?(selection: UpgradedSelection): void;
   recommendation: WorkflowRecommendation;
   lineup: RecommendedLineup;
   mode: WorkflowMode;
@@ -444,11 +445,11 @@ export interface GuidedLaunchBarProps {
 
 type UpgradeCopy = GuidedM3Messages['launch']['upgrades'];
 
-function priceText({ price_from: before, price_to: after }: ModelUpgrade, copy: UpgradeCopy) {
+function priceText({ price_from: before, price_to: after }: ModelUpgrade, copy: UpgradeCopy, separator: string, arrow: string) {
   if (!before || !after) return copy.noPrice;
   const rates = (price: UpgradePrice) =>
     [price.input_per_1m, price.output_per_1m, price.cached_input_per_1m].join(' / ');
-  return rates(before) === rates(after) ? copy.samePrice : `${copy.rates} · ${rates(before)} → ${rates(after)}`;
+  return rates(before) === rates(after) ? copy.samePrice : copy.rates + separator + rates(before) + arrow + rates(after);
 }
 
 function upgradedSelection({ lineup, panelists, scenes }: UpgradedSelection, selected: ModelUpgrade[]) {
@@ -521,7 +522,9 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
   onReplace(targets: ModelUpgrade[]): Promise<boolean>;
 }) {
   const { client, request } = context;
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
+  const separator = locale === 'zh' ? ' · ' : ' | ';
+  const arrow = locale === 'zh' ? ' → ' : ' -> ';
   const copy = messages.guided.m3.launch.upgrades;
   const [items, setItems] = useState<ModelUpgrade[]>([]);
   const [hidden, setHidden] = useState<string[]>([]);
@@ -636,10 +639,14 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
           const id = item.fingerprint;
           const effort = (spec: string) => spec.split('@')[1] || messages.projectDefaults.effortDefault;
           const changes = new Set(item.slots.filter(s => effort(s.from_spec) !== effort(s.to_spec))
-            .map(s => `${effort(s.from_spec)} → ${effort(s.to_spec)}`));
-          const label = <span>{item.from_label} → {item.to_label} · {formatProviderDisplay(item.provider)}
-            {changes.size > 0 && ` · ${copy.effort} ${[...changes].join(', ')}`}
-            {item.availability === 'feed' && ` · ${copy.unverified}`} · {priceText(item, copy)}</span>;
+            .map(s => effort(s.from_spec) + arrow + effort(s.to_spec)));
+          const label = <span>{[
+            item.from_label + arrow + item.to_label,
+            formatProviderDisplay(item.provider),
+            changes.size > 0 && `${copy.effort} ${[...changes].join(', ')}`,
+            item.availability === 'feed' && copy.unverified,
+            priceText(item, copy, separator, arrow),
+          ].filter(Boolean).join(separator)}</span>;
           return chosen ? <label key={id}>
             <input type="checkbox" value={id} checked={chosen.includes(id)} disabled={disabled}
               onChange={event => setChosen(event.currentTarget.checked ? [...chosen, id] : chosen.filter(key => key !== id))} />
@@ -667,7 +674,7 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
 
 /** The parent owns readiness, persisted launch choices and launch idempotency. */
 export function GuidedLaunchBar({
-  upgradeContext, upgradeSession, onUpgradesApplied, lineupEditorRequested, onLineupEditorOpened,
+  upgradeContext, upgradeSession, onSceneModeUpdated, onUpgradesApplied, lineupEditorRequested, onLineupEditorOpened,
   recommendation, lineup, mode, previousSize, showSwitch, panelFailure, notReady, authUnverified = [],
   panelists, onPanelistsChange,
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
@@ -749,19 +756,19 @@ export function GuidedLaunchBar({
       }
       failure = 'sceneFailed';
       const next = upgradedSelection(request, targets);
-      let updatedSceneMode: SceneModeResponse | undefined;
       if (next.scenes && next.scenes !== request.scenes) {
         const current = typeof sceneMode === 'function' ? await sceneMode() : sceneMode;
         if (!barMounted.current || epoch !== replaceEpoch.current) return false;
         if (current.customized) {
           if (current.state === 'unset') { setUpgradeError('sceneFailed'); return false; }
-          updatedSceneMode = await client.updateSceneMode({ state: current.state, table: upgradedSavedTable(current, targets) });
+          const saved = await client.updateSceneMode({ state: current.state, table: upgradedSavedTable(current, targets) });
+          // App retains the saved table even if switching to mobile unmounted this blueprint.
+          onSceneModeUpdated?.(saved);
           if (!barMounted.current || epoch !== replaceEpoch.current) return false;
         }
       }
       // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists.
-      if (updatedSceneMode) onUpgradesApplied(next, updatedSceneMode);
-      else onUpgradesApplied(next);
+      onUpgradesApplied(next);
       return true;
     } catch {
       if (barMounted.current && epoch === replaceEpoch.current) setUpgradeError(failure);

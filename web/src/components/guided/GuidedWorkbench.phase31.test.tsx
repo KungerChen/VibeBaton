@@ -209,12 +209,12 @@ describe('Phase 31 workbench', () => {
     expect(primary[0].textContent).toBe(label);
   }
 
-  test('App requests one background refresh after local initialization, independent of opening the card', async () => {
+  async function mountApp() {
     const { api } = server({ draft: true });
     const document = new TestDocument();
     const storage = { getItem: () => null, setItem() {}, removeItem() {} };
     const win = Object.assign(new TestNode(0, 'window'), {
-      HTMLIFrameElement: document.defaultView.HTMLIFrameElement, localStorage: storage, setInterval, clearInterval,
+      innerWidth: 1280, HTMLIFrameElement: document.defaultView.HTMLIFrameElement, localStorage: storage, setInterval, clearInterval,
       location: { hash: '#/blueprint', search: '' }, history: { state: null, replaceState() {}, pushState() {} },
       matchMedia: () => ({ matches: true }),
     });
@@ -243,6 +243,38 @@ describe('Phase 31 workbench', () => {
     root = createRoot(container as unknown as HTMLElement);
     await act(async () => root!.render(<App />));
     await act(async () => root!.render(<App />));
+    async function resize(width: number) {
+      await act(async () => {
+        win.innerWidth = width;
+        win.dispatchEvent(new Event('resize'));
+      });
+    }
+    return { api, container, resize };
+  }
+
+  test('a custom scene PUT completed in mobile view reaches the next desktop launch', async () => {
+    const { api, container, resize } = await mountApp();
+    const copy = MESSAGES.en.guided.m3.launch;
+    const put = deferred<SceneModeResponse>();
+    api.updateSceneMode.mockReturnValueOnce(put.promise);
+    await click(container, copy.action);
+    await click(container, copy.upgrades.all);
+    expect(api.updateSceneMode).toHaveBeenCalledOnce();
+    const table = api.updateSceneMode.mock.calls[0][0].table!;
+    expect(table.backend_core.review).toEqual(['codex_sub:gpt-6.3-sol@medium']);
+    await resize(390);
+    expect(collectElements(container, el => propsOf(el)['data-mobile-workbench'] === 'true')).toHaveLength(1);
+    const saved = { ...await api.getSceneMode(), table };
+    await act(async () => put.resolve(saved));
+    api.queryModelUpgrades.mockResolvedValue({ upgrades: [], refreshing: false });
+    await resize(1280);
+    await click(container, copy.action);
+    await click(container, copy.confirm);
+    expect(api.startRun.mock.calls[0][0].scenes?.backend_core.review).toEqual(['codex_sub:gpt-6.3-sol@medium']);
+  });
+
+  test('App requests one background refresh after local initialization, independent of opening the card', async () => {
+    const { api, container } = await mountApp();
     expect(api.refreshModelCatalogInBackground).toHaveBeenCalledOnce();
     expect(api.queryModelUpgrades).not.toHaveBeenCalled();
     await click(container, MESSAGES.en.guided.m3.launch.action);
