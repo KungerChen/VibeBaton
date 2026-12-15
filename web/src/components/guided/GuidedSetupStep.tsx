@@ -905,6 +905,7 @@ export function GuidedDriverRow({
 
 export interface GuidedSetupStepProps {
   firstUse?: import('./GuidedWorkbench').FirstUseState;
+  onFirstUseRead?(state: 'first' | 'configured' | 'failed'): void;
   /** Resolve after last_used is saved and accepted. Reject to keep the card open. */
   onAcceptRecommendation?(lineup: RecommendedLineup): Promise<void>;
   /** Continue without saving and request the lineup editor. */
@@ -968,7 +969,7 @@ function GuidedSetupBody({
   locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
   api, guidedSession, onWorkspaceChanged,
   onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, onToast,
-  firstUse, onAcceptRecommendation, onConfigureManually,
+  firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
@@ -992,6 +993,15 @@ function GuidedSetupBody({
   const [customModelOverrides, setCustomModelOverrides] = useState<Record<string, string> | null>(() => initialModelOverrides);
   // Saved settings the server just corrected (shown once; the server already saved the fix).
   const [savedCorrections, setSavedCorrections] = useState<EffortCorrection[]>([]);
+  // Restoring the session can supply initialRoles while the first profile read is still pending.
+  const readProfiles = useMemo(() => {
+    let pending: ReturnType<BatonApiClient['getLineupProfiles']> | undefined;
+    return () => {
+      if (providersOnly || !api.getLineupProfiles) return Promise.resolve(null);
+      pending ??= api.getLineupProfiles().finally(() => { pending = undefined; });
+      return pending.catch(() => null);
+    };
+  }, [api, apiMode, providersOnly]);
   const [savedProfiles, setSavedProfiles] = useState<SavedLineupProfile[]>([]);
   const [driverFilter, setDriverFilter] = useState<DriverFilter>('all');
   const [scanResult, setScanResult] = useState<CliScanResult | null>(null);
@@ -1153,12 +1163,16 @@ function GuidedSetupBody({
     if (apiMode === null) return;
     let active = true;
     void run('load', async () => {
+      const profiles = readProfiles();
+      void profiles.then(store => {
+        if (active) onFirstUseRead?.(!store ? 'failed' : store.last_used === null ? 'first' : 'configured');
+      });
       const [info, registry, rolesCfg, remoteCatalog, lineupStore, presetsInfo] = await Promise.all([
         api.getWorkspaceInfo(),
         api.getCliRegistry(),
         api.getRoles ? api.getRoles().catch(() => null) : Promise.resolve(null),
         !providersOnly && api.getModelCatalog ? api.getModelCatalog().catch(() => null) : Promise.resolve(null),
-        !providersOnly && api.getLineupProfiles ? api.getLineupProfiles().catch(() => null) : Promise.resolve(null),
+        profiles,
         !providersOnly && typeof api.getWorktreePresets === 'function'
           ? api.getWorktreePresets().catch(() => null)
           : Promise.resolve(null),
@@ -1193,7 +1207,7 @@ function GuidedSetupBody({
       await scanAfterLoad(info.path);
     });
     return () => { active = false; };
-  }, [api, apiMode, initialModelOverrides, initialRoles, run, scanRegistry, applyRemoteCatalog, providersOnly]);
+  }, [api, apiMode, initialModelOverrides, initialRoles, run, scanRegistry, applyRemoteCatalog, providersOnly, onFirstUseRead, readProfiles]);
 
   useEffect(() => () => cancelCatalogRefetch.current?.(), []);
 
@@ -1468,19 +1482,11 @@ function GuidedSetupBody({
   }, [api, configuredProviders, drivers, run, scanRegistry]);
 
   const handleConfirmLineup = () => {
-    if (!effectiveLineup || !canContinue || !workspaceSaved) return;
+    if (firstUseBlocksAutoContinue || !effectiveLineup || !canContinue || !workspaceSaved) return;
     void run('continue', async () => {
       if (workspace?.path) await rememberWorkspace(workspace);
-      if (api.saveLastUsedLineup) {
-        void api.saveLastUsedLineup({
-          roles: effectiveLineup.roles,
-          model_overrides: effectiveLineup.model_overrides ?? {},
-          profile_id: matchedProfile?.id ?? null,
-          profile_name: matchedProfile?.name ?? null,
-        }).catch(() => {});
-      }
       // A hand-changed team is kept by the Blueprint recommendation; an untouched one follows the project size.
-      confirmLineup({ ...effectiveLineup, customized: isLineupCustomized(baselineLineup, effectiveLineup) }, onReady);
+      confirmLineup({ ...effectiveLineup, customized: lineupCustomized }, onReady);
     });
   };
 
@@ -1552,7 +1558,7 @@ function GuidedSetupBody({
     onReadiness?.({ input: readinessInput, checking, recheck });
   }, [checking, onReadiness, readinessInput, recheck]);
 
-  // The same Continue the button runs, once per request, so saving the last-used team is unchanged.
+  // Continue once per request. Only explicit acceptance saves a team before launch.
   useEffect(() => {
     if (!autoContinue) {
       autoContinued.current = false;
@@ -1808,7 +1814,7 @@ function GuidedSetupBody({
                   <div className="guided-setup__team-actions">
                     <button type="button" className="guided-setup__button guided-setup__button--primary"
                       data-primary={primaryTarget === 'continue' ? 'true' : undefined}
-                      disabled={isBusy || sessionUnavailable || !workspaceSaved || !canContinue}
+                      disabled={firstUseLoading || isBusy || sessionUnavailable || !workspaceSaved || !canContinue}
                       onClick={handleConfirmLineup}>
                       {continueLabel ?? copy.useLineup}
                     </button>

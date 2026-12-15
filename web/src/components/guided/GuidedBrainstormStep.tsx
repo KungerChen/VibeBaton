@@ -44,7 +44,7 @@ import scenarioList from './brainstormScenarios.json';
 import { MarkdownView, MarkdownInline } from '../ui/MarkdownView';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
-import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, panelistsShareOneModel, requestFlow, type UpgradedSelection } from './GuidedLaunchBar';
+import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
@@ -362,6 +362,7 @@ export interface GuidedBrainstormStepProps {
   firstUse?: import('./GuidedWorkbench').FirstUseState;
   lineupEditorRequested?: boolean;
   onLineupEditorOpened?(): void;
+  upgradeClient?: LaunchUpgradeContext['client'] & Pick<BatonApiClient, 'getSceneMode'>;
   upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
   labLineup?: (LabLineupHandoff & { token: number }) | null;
   /** A draft carried from the paste fast lane; a new token appends it to the unsent composer text once. */
@@ -703,7 +704,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
   onBusyChange,
-  firstUse, lineupEditorRequested, onLineupEditorOpened, upgradeSession,
+  firstUse, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onOpenSceneSettings, launchBlock = null,
   onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
@@ -1337,7 +1338,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     };
     setSelectedLineup(nextLineup);
     saveWorkflow(nextLineup, mode, preset, selection.lineup.size);
-    if (selection.panelists?.length) setCustomPanelists(selection.panelists);
+    const previous = request.panelists ?? activeRecommendation?.panelists;
+    if (selection.panelists?.some((seat, index) => seat.model !== previous?.[index]?.model)) {
+      setCustomPanelists(selection.panelists);
+    }
     if (selection.scenes !== undefined) setScenes(selection.scenes);
   }
 
@@ -1791,6 +1795,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             lineupEditorRequested={lineupEditorRequested}
             onLineupEditorOpened={onLineupEditorOpened}
             upgradeSession={upgradeSession}
+            upgradeContext={!pendingLaunch && upgradeClient && guidedSession.workspace ? {
+              client: upgradeClient, workspace: guidedSession.workspace,
+              request: mode === 'panel' && !request.panelists && activeRecommendation?.panelists?.length
+                ? { ...request, panelists: activeRecommendation.panelists } : request,
+              sceneMode: () => upgradeClient.getSceneMode(),
+            } : undefined}
             onUpgradesApplied={applyUpgrades}
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}
             notReady={launchNotReady} authUnverified={authUnverified}

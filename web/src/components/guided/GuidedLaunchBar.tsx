@@ -19,7 +19,7 @@ import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
 import {
   applySavedLineup, assignRoleModelSpec, assignRoleProvider, coerceEffort,
-  effortDisplayName, effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider, offersFastSpeed, parseRoleSpec,
+  effortDisplayName, effortOptionsFor, effortSourceFor, FAST_SPEED, matchSavedProfile, modelsForProvider, offersFastSpeed, parseRoleSpec,
 } from './GuidedSetupStep';
 import { WorkflowSwitchPill } from './WorkflowSwitchPill';
 import './GuidedLaunchBar.css';
@@ -369,7 +369,7 @@ export interface LaunchUpgradeContext {
     | 'applyRoleModelUpgrades' | 'updateSceneMode' | 'dismissModelUpgrades'>;
   request: import('./GuidedBrainstormStep').LaunchRequest;
   workspace: WorkspaceIdentity;
-  sceneMode: Pick<SceneModeResponse, 'state' | 'customized'>;
+  sceneMode: Pick<SceneModeResponse, 'state' | 'customized'> | (() => Promise<SceneModeResponse>);
 }
 
 export interface GuidedLaunchBarProps {
@@ -475,7 +475,8 @@ function upgradedSelection({ lineup, panelists, scenes }: UpgradedSelection, sel
 }
 
 /** Mounted for one open card and one request. A new request invalidates reads and unfinished writes. */
-function UpgradeNotice({ context, session, onApplied, pending, setApplying }: {
+function UpgradeNotice({ context, session, onApplied, pending, setApplying, refreshRequested }: {
+  refreshRequested: React.RefObject<boolean>;
   context: LaunchUpgradeContext;
   session: NonNullable<GuidedLaunchBarProps['upgradeSession']>;
   onApplied(selection: UpgradedSelection): void;
@@ -528,6 +529,8 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying }: {
       timer = setTimeout(poll, 1000);
     }
     async function refresh() {
+      if (refreshRequested.current) return false;
+      refreshRequested.current = true;
       try {
         return (await client.refreshModelCatalogInBackground()).started;
       } catch {
@@ -577,10 +580,14 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying }: {
         }
         failure = 'sceneFailed';
         const next = upgradedSelection(request, targets);
-        if (next.scenes && next.scenes !== request.scenes && sceneMode.customized) {
-          if (sceneMode.state === 'unset') { setError('sceneFailed'); return; }
-          await client.updateSceneMode({ state: sceneMode.state, table: next.scenes });
+        if (next.scenes && next.scenes !== request.scenes) {
+          const current = typeof sceneMode === 'function' ? await sceneMode() : sceneMode;
           if (!active.current) return;
+          if (current.customized) {
+            if (current.state === 'unset') { setError('sceneFailed'); return; }
+            await client.updateSceneMode({ state: current.state, table: next.scenes });
+            if (!active.current) return;
+          }
         }
         // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists.
         onApplied(next);
@@ -642,7 +649,7 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying }: {
 
 /** The parent owns readiness, persisted launch choices and launch idempotency. */
 export function GuidedLaunchBar({
-  upgradeContext, upgradeSession, onUpgradesApplied,
+  upgradeContext, upgradeSession, onUpgradesApplied, lineupEditorRequested, onLineupEditorOpened,
   recommendation, lineup, mode, previousSize, showSwitch, panelFailure, notReady, authUnverified = [],
   panelists, onPanelistsChange,
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
@@ -669,6 +676,12 @@ export function GuidedLaunchBar({
   const approvalPolicy = suppliedPolicy === undefined ? approval?.policy : suppliedPolicy;
   const approvalPolicyInherited = suppliedInheritance ?? approval?.inherited ?? false;
   const savedLaunch = suppliedLaunch === undefined ? approval?.saved : suppliedLaunch;
+  const editor = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    if (!lineupEditorRequested || !editor.current) return;
+    editor.current.open = true;
+    onLineupEditorOpened?.();
+  }, [lineupEditorRequested, onLineupEditorOpened]);
   const cardRef = useRef<HTMLElement>(null);
   const controlsDisabled = pending || locked;
   const panelBlocked = recommendation.mode === 'panel' && !!panelFailure;
@@ -703,8 +716,8 @@ export function GuidedLaunchBar({
   const specialists = plan ? seatSpecialists(plan) : selectedSpecialists;
   const dispatchCrossReview = crossReview?.dispatch;
   const crossReviewCopy = messages.guided.crossReview;
-  const snapshot = plan ?? (panelFailure ? null : buildSnapshot({ ...recommendation, panelists: [...selectedSpecialists] }));
-  const modelEligibility = eligibility(specialists);
+  const snapshot = plan ?? (panelFailure ? null : buildSnapshot({ ...recommendation, panelists: [...selectedSpecialists] }, catalog.models));
+  const modelEligibility = eligibility(specialists, catalog.models);
   const reason = crossReviewState?.status === 'ineligible' ? crossReviewState.reason
     : modelEligibility.reason ?? (!snapshot ? 'ineligible' : null);
   const awaitingCrossReview = mode === 'panel' && crossReview !== null && needsCrossReviewConfirmation(crossReview);
@@ -713,6 +726,11 @@ export function GuidedLaunchBar({
   const crossReviewConfirm = primary && mode === 'panel' && !controlsDisabled && crossReviewState?.status === 'confirming'
     ? crossReviewState : null;
   const confirmation = primary && !crossReviewConfirm ? confirmationView : null;
+  // A changed team needs a fresh query, but only opening the card starts a background scan.
+  const refreshRequested = useRef(false);
+  useLayoutEffect(() => {
+    if (!confirmationView) refreshRequested.current = false;
+  }, [confirmationView]);
   const bindings = confirmation?.bindings;
 
   // Compare choices from Blueprint, independent of any updated plan displayed after a conflict.
@@ -879,7 +897,7 @@ export function GuidedLaunchBar({
           onSwitch={onSwitch} onDismiss={onDismissSwitch} />
       ) : null}
 
-      <details className="guided-launch-bar__drawer">
+      <details ref={editor} className="guided-launch-bar__drawer">
         <summary>{copy.lineup.open}{thisRunOnly}</summary>
         <p className="guided-launch-bar__drawer-note">{copy.lineup.description}</p>
         {shown !== lineup ? <p className="guided-launch-bar__drawer-note">{copy.lineup.leanNote}</p> : null}
@@ -951,7 +969,7 @@ export function GuidedLaunchBar({
         {profiles.length ? (
           <div className="guided-launch-bar__saved">
             <label>{setup.savedProfilesTitle}{thisRunOnly}
-              <select className="guided-setup__input" disabled={controlsDisabled} value="" onChange={(event) => {
+              <select className="guided-setup__input" disabled={controlsDisabled} value={matchSavedProfile(profiles, lineup)?.id ?? ''} onChange={(event) => {
                 const profile = profiles.find((item) => item.id === event.currentTarget.value);
                 if (profile) {
                   onLineupChange(applySavedLineup(lineup, profile, choices, catalog));
@@ -1187,7 +1205,7 @@ export function GuidedLaunchBar({
           {!savedLaunch && upgradeContext && upgradeSession && onUpgradesApplied ? (
             <UpgradeNotice key={JSON.stringify([upgradeContext.workspace, upgradeContext.request, upgradeContext.sceneMode])}
               context={upgradeContext} session={upgradeSession} onApplied={onUpgradesApplied}
-              pending={pending} setApplying={setApplying} />
+              pending={pending} setApplying={setApplying} refreshRequested={refreshRequested} />
           ) : null}
           {bindings ? (
             <section className="guided-launch-bar__bindings" aria-label={copy.launch.bindingsTitle}>

@@ -830,9 +830,15 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, resetActionRef, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
-  onPaletteTargetsChange, onWorkspaceLoaded }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>) {
+  onPaletteTargetsChange, onWorkspaceLoaded }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>,
+  upgradeSession?: ModelUpgradeSession) {
   const copy = MESSAGES[locale].guided;
   const [step, setStep] = useState<GuidedStep>('setup');
+  const [firstUse, setFirstUse] = useState<FirstUseState>('loading');
+  const [editorRequested, setEditorRequested] = useState(false);
+  const reportFirstUse = useCallback((state: 'first' | 'configured' | 'failed') => {
+    setFirstUse(previous => previous === 'accepted' ? previous : state);
+  }, []);
   const [lineup, setLineup] = useState<RecommendedLineup | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   // An older run opened from the run history; the current run stays the session's `active_run_id` (runId).
@@ -981,6 +987,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     setWorkspaceGeneration((generation) => generation + 1);
     setCarriedDraft(undefined);
     setLineup(null);
+    setFirstUse('loading');
+    setEditorRequested(false);
     setRunId(null);
     setLaunchWarnings(null);
     setViewedRunId(null);
@@ -1083,9 +1091,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const readiness = setupReport ? workspaceReadiness(setupReport.input, team) : null;
   const checkFailed = recheckFailed || (setupReport !== null && readiness === null && !setupReport.checking);
   const setupMounted = Boolean(session || apiMode === 'demo' || (apiMode === undefined && !guidedSession.loading));
-  // Setup shows the wizard only when something is missing; a ready workspace continues to Blueprint by itself.
+  // A ready workspace still needs the wizard while the first team awaits consent.
   const advancing = readiness?.state === 'ready' && !checkFailed && Boolean(session) && !guidedSession.error;
-  const setupShown = setupOpen || (shownStep === 'setup' && (readiness !== null || checkFailed) && !advancing);
+  const setupShown = setupOpen || (shownStep === 'setup' && (readiness !== null || checkFailed) && (!advancing || firstUse === 'first'));
   const launchBlock = checkFailed || readiness?.state === 'blocked'
     ? readinessReasonTexts(readiness, checkFailed, locale).join(locale === 'zh' ? '；' : '; ') : null;
   const checkBeforeLaunch = setupReport ? async (launchTeam: WorkflowLineup): Promise<boolean> => {
@@ -1884,6 +1892,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
       setRunId(null);
       setViewedRunId(null);
       setLineup(null);
+      setFirstUse('loading');
+      setEditorRequested(false);
       setSelection(null);
       setResolvedDecisionKey(null);
       setLastSignOff(null);
@@ -2075,6 +2085,16 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 if (generation === undefined) handleWorkspaceChanged(path);
                 else dispatchWorkspaceChanged({ path, generation });
               }}
+              firstUse={firstUse}
+              onFirstUseRead={reportFirstUse}
+              onAcceptRecommendation={async (selected) => {
+                await client.saveLastUsedLineup({
+                  roles: selected.roles, model_overrides: selected.model_overrides ?? {},
+                  profile_id: null, profile_name: null,
+                });
+                setFirstUse('accepted');
+              }}
+              onConfigureManually={() => setEditorRequested(true)}
               initialRoles={lineup?.roles ?? null}
               initialModelOverrides={lineup?.model_overrides ?? null}
               onReadiness={reportSetup}
@@ -2117,6 +2137,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                   lineup={lineup}
                   api={brainstormApi}
                   services={client}
+                  firstUse={firstUse}
+                  lineupEditorRequested={editorRequested}
+                  onLineupEditorOpened={() => setEditorRequested(false)}
+                  upgradeSession={upgradeSession}
+                  upgradeClient={mode === 'local' ? client : undefined}
                   guidedSession={{ ...guidedSession, save: saveBlueprint }}
                   workspaceSwitchPending={workspaceSwitchPending}
                   hints={hints}
@@ -2592,15 +2617,23 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   );
 }
 
-function WorkspaceWorkbench({ draftRecovery, ...props }: GuidedWorkbenchProps & { draftRecovery: Map<string, BlueprintDraft> }) {
-  return useGuidedWorkbenchView(props, draftRecovery);
+function WorkspaceWorkbench({ draftRecovery, upgradeSession, ...props }: GuidedWorkbenchProps & {
+  draftRecovery: Map<string, BlueprintDraft>;
+  upgradeSession: ModelUpgradeSession;
+}) {
+  return useGuidedWorkbenchView(props, draftRecovery, upgradeSession);
 }
 
 export function GuidedWorkbench(props: GuidedWorkbenchProps) {
   const [workspace, setWorkspace] = useState<WorkspaceIdentity | null>(null);
+  const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set());
+  const upgradeSession: ModelUpgradeSession = {
+    skipped,
+    onSkip: fingerprints => setSkipped(previous => new Set([...previous, ...fingerprints])),
+  };
   const [draftRecovery] = useState(() => new Map<string, BlueprintDraft>());
   useEffect(() => subscribeWorkspaceChanged(setWorkspace), []);
   // A new workspace starts with its own session, readiness and run selection.
   return <WorkspaceWorkbench key={workspace ? `${workspace.generation}:${workspace.path}` : undefined}
-    {...props} draftRecovery={draftRecovery} />;
+    {...props} draftRecovery={draftRecovery} upgradeSession={upgradeSession} />;
 }

@@ -131,6 +131,13 @@ function AppContent() {
   const [briefing, setBriefing] = useState<BriefingResponse | null>(null);
   const [briefingOpen, setBriefingOpen] = useState(false);
   const briefingRequests = useRef({ sent: 0, applied: 0 });
+  const refreshRequested = useRef(false);
+  useEffect(() => {
+    if (mode !== 'local' || authRequired || refreshRequested.current) return;
+    refreshRequested.current = true;
+    void client.refreshModelCatalogInBackground?.().catch(() => {});
+  }, [client, mode, authRequired]);
+
   const [sceneMode, setSceneMode] = useState<SceneModeResponse | null>(null);
   const [sceneOfferOpen, setSceneOfferOpen] = useState(false);
   const [sceneOfferHidden, setSceneOfferHidden] = useState(false);

@@ -5,8 +5,10 @@ import {
   BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type GuidedSessionPatch,
   type LineupProfilesResponse, type UpgradeReply,
 } from '../../api/client';
+import App from '../../App';
+import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
+import { collectElements, propsOf, TestDocument, TestNode, type TestElement } from '../../testSupport/reactDom';
 import type { LaunchPayload } from './GuidedBrainstormStep';
 import { GuidedWorkbench } from './GuidedWorkbench';
 
@@ -49,7 +51,7 @@ function upgrades(): UpgradeReply {
   ] };
 }
 
-function server(options: { replay?: boolean; fail?: 'project' | 'scene' } = {}) {
+function server(options: { draft?: boolean; replay?: boolean; customized?: boolean; fail?: 'project' | 'scene' } = {}) {
   const driver: CliDriver = {
     id: 'codex', name: 'Codex', tier: 'official', binary: 'codex', summary_en: '', summary_zh: '', prereq: [],
     install_cmd: [], login_cmd: [], official_url: '', command_template: [], version_cmd: [], provider_ids: ['codex_sub'], env_keys: [],
@@ -70,11 +72,24 @@ function server(options: { replay?: boolean; fail?: 'project' | 'scene' } = {}) 
       { id: 'security', perspective: 'Security', provider: 'claude_sub', model: 'opus-4.6' },
     ],
   };
+  const turn = {
+    reply: 'Ready', rfc_markdown: replay.rfc_markdown, offline: false,
+    guide: { question: '', options: [], checklist: [] },
+    blueprint: { title: 'Blueprint', summary: 'Ready', deliverables: [], touched_areas: [],
+      verification_plan: [], readiness_score: 100, ready_to_launch: true },
+    recommendation: {
+      mode: 'panel', preset: null, size: 'medium', lineup, reason_code: 'medium_relay',
+      explanation_codes: ['medium_relay'], substitutions: [], panelists: replay.panelists, panel_blocked: null,
+      panel_synthesizer: { provider: 'codex_sub', model: 'gpt-6.2-astra' },
+    },
+  };
+  const draft = options.draft || options.replay;
   let saved: GuidedSession = {
     schema_version: 1, active_stage: options.replay ? 'blueprint' : 'setup', workspace_path: '/repo',
-    brainstorm: { messages: [], checklist: [], latest_rfc_draft: options.replay ? replay.rfc_markdown : '',
+    brainstorm: { messages: [], checklist: [], latest_rfc_draft: draft ? replay.rfc_markdown : '',
+      ...(draft && { guided_turn_snapshot: JSON.stringify(turn) }),
       selected_l0_model: null, has_online_draft: false },
-    workflow: { mode: options.replay ? 'panel' : 'overnight', lineup, preset: null, panel_enabled: !!options.replay,
+    workflow: { mode: draft ? 'panel' : 'overnight', lineup: { ...lineup, customized: false }, preset: null, panel_enabled: !!draft,
       launch_request_id: options.replay ? replay.launch_request_id : null,
       ...(options.replay && { guided_pending_launch: JSON.stringify(replay) }) },
     active_run_id: null, open_human_gate: null, open_drawer: null,
@@ -84,6 +99,16 @@ function server(options: { replay?: boolean; fail?: 'project' | 'scene' } = {}) 
   const client = new BatonApiClient('', fetch);
   client.mode = 'local';
   const api = {
+    withRunWorkspace: vi.fn(() => client),
+    startRun: vi.fn<BatonApiClient['startRun']>(async () => ({ run_id: 'run31', status: 'STARTED', daemon_pid: 42 })),
+    proposeBindings: vi.fn<BatonApiClient['proposeBindings']>(async () => ({
+      criteria: [], commands: [], bindings: [], status: 'no_criteria', model: null, error: null,
+    })),
+    getSceneMode: vi.fn<BatonApiClient['getSceneMode']>(async () => ({
+      state: 'on', customized: options.customized ?? true, table: scenes, eligible: true, usable_models: 4,
+      families: 2, min_models: 4, min_families: 2, recommended: { table: scenes, sources: {}, ranking_as_of: null },
+      adjustments: [], options: [],
+    })),
     getGuidedSession: vi.fn(async () => structuredClone({ ...saved, workspace })),
     saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch) => {
       saved = structuredClone({ ...saved, ...patch, brainstorm: { ...saved.brainstorm, ...patch.brainstorm },
@@ -133,22 +158,128 @@ describe('Phase 31 workbench', () => {
   afterEach(async () => {
     await act(async () => root?.unmount());
     root = undefined;
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  async function mount(client: BatonApiClient, locale: 'en' | 'zh') {
+  async function mount(client: BatonApiClient, locale: 'en' | 'zh', sceneTable?: LaunchPayload['scenes']) {
     const document = new TestDocument();
     vi.stubGlobal('document', document);
     vi.stubGlobal('window', { ...document.defaultView, matchMedia: () => ({ matches: true }),
       addEventListener() {}, removeEventListener() {},
-      localStorage: { getItem: () => null, setItem() {}, removeItem() {} } });
+      localStorage: { getItem: (key: string) => key === 'vibebaton.locale' ? locale : null, setItem() {}, removeItem() {} } });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const container = document.createElement('div');
     root = createRoot(container as unknown as HTMLElement);
-    await act(async () => root!.render(<GuidedWorkbench locale={locale} apiMode="local" client={client}
-      liveSnapshot={null} onFollowRun={vi.fn()} />));
+    await act(async () => root!.render(<I18nProvider><GuidedWorkbench sceneTable={sceneTable} locale={locale} apiMode="local" client={client}
+      liveSnapshot={null} onFollowRun={vi.fn()} /></I18nProvider>));
     return container;
   }
+
+  function button(container: TestElement, label: string) {
+    const found = collectElements(container, el => el.tagName === 'BUTTON' && el.textContent === label);
+    expect(found, label).toHaveLength(1);
+    return found[0];
+  }
+
+  async function click(container: TestElement, label: string) {
+    const target = button(container, label);
+    expect(propsOf(target).disabled, label).toBeFalsy();
+    await act(async () => { target.dispatchEvent(new Event('click', { bubbles: true })); });
+  }
+
+  function singlePrimary(container: TestElement, label: string) {
+    const primary = collectElements(container, el => propsOf(el)['data-primary'] === 'true');
+    expect(primary).toHaveLength(1);
+    expect(primary[0].textContent).toBe(label);
+  }
+
+  test('App requests one background refresh after local initialization, independent of opening the card', async () => {
+    const { api } = server({ draft: true });
+    const document = new TestDocument();
+    const storage = { getItem: () => null, setItem() {}, removeItem() {} };
+    const win = Object.assign(new TestNode(0, 'window'), {
+      HTMLIFrameElement: document.defaultView.HTMLIFrameElement, localStorage: storage, setInterval, clearInterval,
+      location: { hash: '#/blueprint', search: '' }, history: { state: null, replaceState() {}, pushState() {} },
+      matchMedia: () => ({ matches: true }),
+    });
+    win.appendChild(document);
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('localStorage', storage);
+    vi.stubGlobal('document', Object.assign(document, {
+      visibilityState: 'visible', getElementById: () => null,
+      querySelectorAll: (selector: string) => document.body.querySelectorAll(selector),
+    }));
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
+    vi.stubGlobal('MutationObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const prototype = BatonApiClient.prototype;
+    vi.spyOn(prototype, 'init').mockImplementation(async function (this: BatonApiClient) {
+      Object.assign(this, api);
+      this.mode = 'local';
+      return this.mode;
+    });
+    vi.spyOn(prototype, 'getDismissedAttention').mockResolvedValue([]);
+    vi.spyOn(prototype, 'getInbox').mockResolvedValue({ items: [], window: 20 });
+    vi.spyOn(prototype, 'getBriefing').mockResolvedValue({ window: 20, cursor: null, has_attention: false, runs: [] });
+    vi.spyOn(prototype, 'listRuns').mockResolvedValue([]);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => root!.render(<App />));
+    await act(async () => root!.render(<App />));
+    expect(api.refreshModelCatalogInBackground).toHaveBeenCalledOnce();
+    expect(api.queryModelUpgrades).not.toHaveBeenCalled();
+    await click(container, MESSAGES.en.guided.m3.launch.action);
+    expect(api.refreshModelCatalogInBackground).toHaveBeenCalledTimes(2);
+    expect(api.queryModelUpgrades).toHaveBeenCalledOnce();
+  });
+
+  test.each(['en', 'zh'] as const)('first use waits for a successful retry (%s)', async locale => {
+    const { api, client, profiles } = server({ draft: true });
+    profiles.last_used = null;
+    const copy = MESSAGES[locale].guided.m3;
+    const first = copy.lineup.firstUse;
+    const save = deferred<LineupProfilesResponse>();
+    api.saveLastUsedLineup.mockReturnValueOnce(save.promise);
+    const container = await mount(client, locale);
+    singlePrimary(container, first.accept);
+    expect(propsOf(collectElements(container, el => String(propsOf(el).className).includes('guided-workbench__setup'))[0]).hidden).toBe(false);
+    await click(container, first.accept);
+    expect((await api.getGuidedSession()).active_stage).toBe('setup');
+    await act(async () => save.reject(new Error('write failed')));
+    expect(container.textContent).toContain(first.failed);
+    await click(container, first.accept);
+    expect(api.saveLastUsedLineup).toHaveBeenCalledTimes(2);
+    expect(api.saveLastUsedLineup.mock.calls[1][0]).toEqual(api.saveLastUsedLineup.mock.calls[0][0]);
+    expect((await api.getGuidedSession()).active_stage).toBe('blueprint');
+    expect(propsOf(button(container, copy.launch.action)).disabled).toBe(false);
+    await click(container, copy.launch.action);
+    await click(container, copy.launch.confirm);
+    expect(api.startRun).toHaveBeenCalledOnce();
+  });
+
+  test('manual setup opens the editor and a role change releases the gate', async () => {
+    const { api, client, profiles } = server({ draft: true });
+    profiles.last_used = null;
+    const copy = MESSAGES.en.guided.m3;
+    const container = await mount(client, 'en');
+    await click(container, copy.lineup.firstUse.manual);
+    const drawer = collectElements(container, el => propsOf(el).className === 'guided-launch-bar__drawer')[0];
+    expect(drawer.open).toBe(true);
+    expect(propsOf(button(container, copy.launch.action)).disabled).toBe(true);
+    expect(container.textContent).toContain(copy.lineup.firstUse.blocked);
+    const select = collectElements(drawer, el => el.tagName === 'SELECT' && propsOf(el).value === 'gpt-6.2-astra')[0];
+    const change = propsOf(select).onChange as (event: { currentTarget: { value: string } }) => void;
+    await act(async () => { change({ currentTarget: { value: '' } }); });
+    expect(propsOf(button(container, copy.launch.action)).disabled).toBe(false);
+    expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
+    await click(container, copy.launch.action);
+    await click(container, copy.launch.confirm);
+    expect(api.startRun.mock.calls[0][0].lineup?.customized).toBe(true);
+    expect(api.saveLastUsedLineup).toHaveBeenCalledOnce();
+    expect(api.startRun.mock.invocationCallOrder[0]).toBeLessThan(api.saveLastUsedLineup.mock.invocationCallOrder[0]);
+  });
 
   test.each(['en', 'zh'] as const)('a configured user reaches Blueprint automatically (%s)', async (locale) => {
     const { api, client, profiles, fetch } = server();
@@ -156,11 +287,190 @@ describe('Phase 31 workbench', () => {
     api.getLineupProfiles.mockReturnValueOnce(read.promise);
     const container = await mount(client, locale);
     expect(api.getLineupProfiles).toHaveBeenCalled();
+    expect((await api.getGuidedSession()).active_stage).toBe('setup');
     await act(async () => read.resolve(profiles));
     const body = collectElements(container, el => propsOf(el).className === 'guided-workbench__body')[0];
     expect(propsOf(body)['data-step']).toBe('brainstorm');
     expect((await api.getGuidedSession()).active_stage).toBe('blueprint');
+    expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain(MESSAGES[locale].guided.m3.lineup.firstUse.title);
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([]);
+  });
+
+  test('a failed profile read does not prompt or overwrite the last team', async () => {
+    const { client, api } = server();
+    api.getLineupProfiles.mockRejectedValue(new Error('read failed'));
+    const container = await mount(client, 'en');
+    expect((await api.getGuidedSession()).active_stage).toBe('blueprint');
+    expect(container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
+    expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
+  });
+
+  async function open(options: Parameters<typeof server>[0] = {}, locale: 'en' | 'zh' = 'en') {
+    const fixture = server({ draft: true, ...options });
+    const { profiles, client, replay } = fixture;
+    if (options.replay) profiles.last_used = null;
+    profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
+    const container = await mount(client, locale, replay.scenes);
+    const copy = MESSAGES[locale].guided.m3.launch;
+    await click(container, copy.action);
+    singlePrimary(container, copy.confirm);
+    return { ...fixture, container, copy, labels: copy.upgrades };
+  }
+
+  test('pending replay bypasses first use and sends the frozen payload without a refresh', async () => {
+    const { api, container, copy, replay } = await open({ replay: true });
+    expect(api.queryModelUpgrades).not.toHaveBeenCalled();
+    expect(api.refreshModelCatalogInBackground).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain(copy.upgrades.title);
+    await click(container, copy.confirm);
+    expect(api.startRun.mock.calls[0][0]).toEqual(replay);
+  });
+
+  test.each(['en', 'zh'] as const)('all upgrades reach the confirmed request (%s)', async locale => {
+    const { api, container, copy, labels, profiles, workspace } = await open({}, locale);
+    const before = structuredClone(profiles.profiles);
+    const saved = collectElements(container, el => propsOf(el).className === 'guided-launch-bar__saved')[0];
+    const profile = () => propsOf(collectElements(saved, el => el.tagName === 'SELECT')[0]).value;
+    expect(profile()).toBe('saved');
+    for (const label of [labels.title, labels.unverified, labels.rates, labels.samePrice, labels.noPrice]) {
+      expect(container.textContent).toContain(label);
+    }
+    expect(api.refreshModelCatalogInBackground).toHaveBeenCalledOnce();
+    await click(container, labels.all);
+    expect(profile()).toBe('');
+    expect(api.refreshModelCatalogInBackground).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('gpt-6.3-sol');
+    expect(container.textContent).toContain('opus-4.7');
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledWith({
+      expected_workspace: workspace, fingerprints: [upgrades().upgrades[0].fingerprint],
+    });
+    expect(api.applyRoleModelUpgrades.mock.invocationCallOrder[0]).toBeLessThan(api.updateSceneMode.mock.invocationCallOrder[0]);
+    expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
+    const changed = 'codex_sub:gpt-6.3-sol@medium';
+    expect(api.updateSceneMode.mock.calls[0][0]).toMatchObject({ state: 'on', table: { backend_core: { review: [changed] } } });
+    singlePrimary(container, copy.confirm);
+    await click(container, copy.confirm);
+    expect(api.startRun.mock.calls[0][0]).toMatchObject({
+      lineup: { customized: false, model_overrides: { bulk_worker: changed, critical_executor: 'codex_sub:gpt-6.3-astra' } },
+      panelists: [{ model: 'gpt-6.3-sol@low' }, { model: 'opus-4.7' }],
+      scenes: { backend_core: { review: [changed] } },
+    });
+    expect(api.saveLastUsedLineup.mock.calls[0][0]).toMatchObject({ profile_id: null, profile_name: null });
+    expect(profiles.profiles).toEqual(before);
+  });
+
+  test.each(['project', 'scene'] as const)('a failed %s write stops before session changes', async fail => {
+    const { api, container, copy, labels, replay } = await open({ fail });
+    await click(container, labels.all);
+    expect(container.textContent).toContain(fail === 'project' ? labels.projectFailed : labels.sceneFailed);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledOnce();
+    expect(api.updateSceneMode).toHaveBeenCalledTimes(fail === 'scene' ? 1 : 0);
+    expect((await api.getGuidedSession()).workflow.lineup.model_overrides).toEqual(replay.lineup.model_overrides);
+    await click(container, copy.back);
+    // After a partial success the next server query no longer lists the project fallback.
+    if (fail === 'scene') {
+      const remaining = upgrades();
+      const sol = remaining.upgrades[0];
+      sol.slots = sol.slots.filter(slot => slot.kind !== 'fallback');
+      api.queryModelUpgrades.mockResolvedValueOnce(remaining);
+      api.updateSceneMode.mockResolvedValueOnce(await api.getSceneMode());
+    }
+    await click(container, copy.action);
+    expect(api.queryModelUpgrades).toHaveBeenCalledTimes(2);
+    expect(api.refreshModelCatalogInBackground).toHaveBeenCalledTimes(2);
+    if (fail === 'scene') {
+      await click(container, labels.all);
+      expect(api.applyRoleModelUpgrades).toHaveBeenCalledOnce();
+      expect(api.updateSceneMode).toHaveBeenCalledTimes(2);
+      expect((await api.getGuidedSession()).workflow.lineup.model_overrides.bulk_worker).toBe('codex_sub:gpt-6.3-sol@medium');
+    }
+  });
+
+  test('skip is scoped to exact fingerprints across reopen, dismiss is persisted', async () => {
+    const { container, api, copy, labels } = await open();
+    await click(container, labels.skip);
+    expect(api.dismissModelUpgrades).not.toHaveBeenCalled();
+    await click(container, copy.back);
+    const next = upgrades();
+    const higher = { ...next.upgrades[0], fingerprint: 'model-upgrade:codex_sub:gpt-6.2-sol->gpt-6.4-sol',
+      to_label: 'GPT-6.4 Sol', to_model: 'gpt-6.4-sol' };
+    next.upgrades.push(higher);
+    api.queryModelUpgrades.mockResolvedValueOnce(next);
+    await click(container, copy.action);
+    expect(container.textContent).not.toContain('GPT-6.3 Sol');
+    expect(container.textContent).toContain('GPT-6.4 Sol');
+    await click(container, labels.dismiss);
+    expect(api.dismissModelUpgrades).toHaveBeenCalledWith({ fingerprints: [higher.fingerprint] });
+    expect(container.textContent).not.toContain(labels.title);
+  });
+
+  test('selected expert changes clear cross-review consent and preserve the other choices', async () => {
+    const { client, api, replay } = server({ draft: true });
+    const container = await mount(client, 'en', replay.scenes);
+    const { crossReview, m3: { launch } } = MESSAGES.en.guided;
+    const group = collectElements(container, el => propsOf(el).className === 'guided-launch-bar__cross-review')[0];
+    const toggle = collectElements(group, el => propsOf(el).role === 'switch')[0];
+    await act(async () => { toggle.dispatchEvent(new Event('click', { bubbles: true })); });
+    await click(container, crossReview.confirmEnable);
+    expect(propsOf(toggle)['aria-checked']).toBe(true);
+    await click(container, launch.action);
+    await click(container, launch.upgrades.choose);
+    const id = upgrades().upgrades[2].fingerprint;
+    const input = collectElements(container, el => propsOf(el).value === id)[0];
+    const choose = propsOf(input).onChange as (event: { currentTarget: { checked: boolean } }) => void;
+    await act(async () => { choose({ currentTarget: { checked: true } }); });
+    await click(container, launch.upgrades.apply);
+    expect(propsOf(toggle)['aria-checked']).toBe(false);
+    expect(api.applyRoleModelUpgrades).not.toHaveBeenCalled();
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
+    await click(container, launch.confirm);
+    const payload = api.startRun.mock.calls[0][0];
+    expect(payload).not.toHaveProperty('cross_review_snapshot');
+    expect(payload.panelists).toMatchObject([{ model: 'gpt-6.2-sol@low' }, { model: 'opus-4.7' }]);
+    expect(payload.lineup?.model_overrides).toEqual(replay.lineup.model_overrides);
+  });
+
+  test('a role upgrade leaves automatic specialist selection to the server', async () => {
+    const { api, container, copy, labels } = await open();
+    await click(container, labels.choose);
+    const id = upgrades().upgrades[1].fingerprint;
+    const input = collectElements(container, el => propsOf(el).value === id)[0];
+    const choose = propsOf(input).onChange as (event: { currentTarget: { checked: boolean } }) => void;
+    await act(async () => { choose({ currentTarget: { checked: true } }); });
+    await click(container, labels.apply);
+    await click(container, copy.confirm);
+    const payload = api.startRun.mock.calls[0][0];
+    expect(payload.lineup?.model_overrides.critical_executor).toBe('codex_sub:gpt-6.3-astra');
+    expect(payload).not.toHaveProperty('panelists');
+  });
+
+  test('automatic scenes change only for this launch', async () => {
+    const { api, container, copy, labels } = await open({ customized: false });
+    await click(container, labels.all);
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
+    await click(container, copy.confirm);
+    expect(api.startRun.mock.calls[0][0].scenes?.backend_core.review).toEqual(['codex_sub:gpt-6.3-sol@medium']);
+  });
+
+  test('a normal launch does not wait for the query or background refresh', async () => {
+    const { client, api } = server({ draft: true });
+    const read = deferred<UpgradeReply>();
+    const refresh = deferred<{ ok: true; started: boolean }>();
+    api.queryModelUpgrades.mockReturnValueOnce(read.promise);
+    api.refreshModelCatalogInBackground.mockReturnValueOnce(refresh.promise);
+    const container = await mount(client, 'en');
+    const { launch } = MESSAGES.en.guided.m3;
+    await click(container, launch.action);
+    expect(api.queryModelUpgrades).toHaveBeenCalledOnce();
+    expect(api.refreshModelCatalogInBackground).toHaveBeenCalledOnce();
+    await click(container, launch.confirm);
+    expect(api.startRun).toHaveBeenCalledOnce();
+    await act(async () => {
+      refresh.resolve({ ok: true, started: false });
+      read.resolve(upgrades());
+    });
+    expect(container.textContent).not.toContain(launch.upgrades.title);
   });
 
   test('the replay fixture and each failure are isolated to one server', async () => {
