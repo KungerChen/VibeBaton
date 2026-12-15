@@ -44,7 +44,7 @@ import scenarioList from './brainstormScenarios.json';
 import { MarkdownView, MarkdownInline } from '../ui/MarkdownView';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
-import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, panelistsShareOneModel, requestFlow } from './GuidedLaunchBar';
+import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, panelistsShareOneModel, requestFlow, type UpgradedSelection } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
@@ -703,6 +703,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
   onBusyChange,
+  firstUse, lineupEditorRequested, onLineupEditorOpened, upgradeSession,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onOpenSceneSettings, launchBlock = null,
   onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
@@ -781,6 +782,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   // Off each time the launch step opens; unlike the lean switch it is not kept in the guided session.
   const [pauseAfterPlan, setPauseAfterPlan] = useState(false);
   const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean } | null>(null);
+  // An upgrade applied in the confirmation card replaces the host's scene table for this visit.
+  const [scenes, setScenes] = useState<SceneTable | null>(sceneTable);
   const [budget, setBudget] = useState<BudgetProfile | 'unavailable' | null>(null);
   const [runLimits, setRunLimits] = useState<RunLimits | null | undefined>(null);
   const launchFlight = useRef(createLaunchFlight());
@@ -792,6 +795,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const initializedSelection = useRef(false);
   const [sessionRestored, setSessionRestored] = useState(false);
   const busy = busyAction !== null;
+
+  useEffect(() => { setScenes(sceneTable); }, [sceneTable]);
 
   useEffect(() => {
     let active = true;
@@ -1048,7 +1053,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   const { bindings, changeRow } = useBindingDraft(reviewedRfc && !pendingLaunch ? markdown : null, services);
   const request = pendingLaunch ?? launchRequest(markdown, chosen, mode, preset,
-    leanFlow, activeRecommendation, panelistsForRun, bindings, revisionLaunch ? null : sceneTable,
+    leanFlow, activeRecommendation, panelistsForRun, bindings, revisionLaunch ? null : scenes,
     !revisionLaunch && pauseAfterPlan);
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
   // A saved tagged lineup can also become stale while the blueprint is unmounted.
@@ -1059,11 +1064,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const chatRfc = !pasting && !revisionPending && turn?.rfc_markdown.trim() ? turn.rfc_markdown : null;
   const refreshFor = refreshNeeded ? pastedRfc ?? chatRfc : null;
   const refreshSize = refreshFor && !pasting ? turn?.guide?.size ?? undefined : undefined;
+  // First use waits for an accepted recommendation or a hand-edited team; a pending replay is never gated.
+  const firstUseBlocked = firstUse === 'first' && selectedLineup.customized !== true && !pendingLaunch;
   const launchable = (pasting
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent && !replanLaunchBlocked
     : canLaunch(card) && !!recommendation && !typing && !revisionPending && !retryError && !replanLaunchBlocked)
     && selectedLineup.ready && !busy && sessionReady && flow !== null && !launchBlock
     && (!refreshFor || selectedLineup.customized === true)
+    && !firstUseBlocked
     && !(request.panelists && panelistsShareOneModel(request.panelists));
   // Refresh older chat recommendations so the launch card can show the actual flow.
   const recommendFor = refreshFor ?? (pasting ? pastedRfc
@@ -1316,6 +1324,21 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setLaunchNotReady([]);
     setSelectedLineup(custom);
     saveWorkflow(custom, mode, preset);
+  }
+
+  /** Replace this run's team, specialists and scenes after upgrades were applied on the confirmation card. */
+  function applyUpgrades(selection: UpgradedSelection) {
+    if (pendingLaunch) return;
+    const nextLineup: RecommendedLineup = {
+      ...selectedLineup,
+      roles: { ...selection.lineup.roles },
+      model_overrides: { ...selection.lineup.model_overrides },
+      ...(selection.lineup.budget ? { budget: selection.lineup.budget } : {}),
+    };
+    setSelectedLineup(nextLineup);
+    saveWorkflow(nextLineup, mode, preset, selection.lineup.size);
+    if (selection.panelists?.length) setCustomPanelists(selection.panelists);
+    if (selection.scenes !== undefined) setScenes(selection.scenes);
   }
 
   function changeMode(next: WorkflowMode) {
@@ -1765,6 +1788,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         {shownRecommendation ? (
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
             primary={!suppressPrimary}
+            lineupEditorRequested={lineupEditorRequested}
+            onLineupEditorOpened={onLineupEditorOpened}
+            upgradeSession={upgradeSession}
+            onUpgradesApplied={applyUpgrades}
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}
             notReady={launchNotReady} authUnverified={authUnverified}
             panelists={request.panelists} onPanelistsChange={setCustomPanelists}
@@ -1794,6 +1821,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             sceneModeOn={request.scenes !== undefined}
             onOpenSceneSettings={onOpenSceneSettings}
             budget={budgetLabel} runLimits={limitsLabel} onOpenBudget={onOpenBudget} configIsDefault={configIsDefault} />
+        ) : null}
+        {shownRecommendation && firstUseBlocked ? (
+          <div className="guided-brainstorm__failure guided-brainstorm__failure--launch-blocked guided-brainstorm__first-use" role="alert">
+            <p>{m3.lineup.firstUse.blocked}</p>
+          </div>
         ) : null}
         {shownRecommendation && launchBlock ? (
           <div className="guided-brainstorm__failure guided-brainstorm__failure--launch-blocked" role="alert">
