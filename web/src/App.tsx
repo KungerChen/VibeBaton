@@ -817,6 +817,10 @@ function AppContent() {
             onOpenBudget={() => openSettings('project')}
             onOpenPricing={() => openSettings('data')}
             sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}
+            onSceneModeUpdated={(updated) => {
+              sceneModeRequests.current.applied = sceneModeRequests.current.sent;
+              setSceneMode(updated);
+            }}
             onOpenSceneSettings={() => openSettings('data')}
             onOpenExpressionStyle={() => openSettings('preferences')}
             onOpenProviders={() => openSettings('providers')}

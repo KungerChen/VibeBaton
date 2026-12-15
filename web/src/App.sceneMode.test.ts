@@ -334,4 +334,45 @@ describe('App scene mode integration', () => {
 
     assert(env.container);
   });
+
+  test('updates persistent sceneTable immediately via onSceneModeUpdated and discards stale in-flight fetches', async () => {
+    setupDomEnv('#/blueprint');
+    const api = stubBaseApis('local');
+    const workbenchSpy = vi.spyOn(guidedBarrel, 'GuidedWorkbench');
+
+    const initial = makeSceneResponse({ state: 'on', customized: true });
+    const upgradedTable = emptySceneTable();
+    upgradedTable.frontend_core = {
+      review: ['claude_sub:claude-fable-5-3@high'],
+      execute: ['claude_sub:claude-opus-5-5@high'],
+    };
+    const upgraded = makeSceneResponse({ state: 'on', customized: true, table: upgradedTable });
+
+    let resolveStale!: (val: SceneModeResponse) => void;
+    const stalePromise = new Promise<SceneModeResponse>((resolve) => { resolveStale = resolve; });
+
+    vi.spyOn(api, 'getSceneMode')
+      .mockResolvedValueOnce(initial)
+      .mockReturnValueOnce(stalePromise);
+
+    await act(async () => { root!.render(createElement(App)); });
+    await flush();
+    expect(workbenchSpy.mock.lastCall?.[0].sceneTable).toEqual(initial.table);
+
+    // Start an in-flight refetch carrying old table
+    await act(async () => { dispatchWorkspaceChanged({ path: '/repo', generation: 2 }); });
+    await flush();
+
+    // GuidedWorkbench applies a custom scene upgrade and notifies App
+    const onSceneModeUpdated = workbenchSpy.mock.lastCall?.[0].onSceneModeUpdated;
+    expect(typeof onSceneModeUpdated).toBe('function');
+    await act(async () => { onSceneModeUpdated?.(upgraded); });
+    await flush();
+    expect(workbenchSpy.mock.lastCall?.[0].sceneTable).toEqual(upgraded.table);
+
+    // Resolving the earlier in-flight fetch must not revert App's upgraded sceneTable
+    await act(async () => { resolveStale(initial); });
+    await flush();
+    expect(workbenchSpy.mock.lastCall?.[0].sceneTable).toEqual(upgraded.table);
+  });
 });

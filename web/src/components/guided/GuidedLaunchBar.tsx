@@ -377,7 +377,7 @@ export interface GuidedLaunchBarProps {
   onLineupEditorOpened?(): void;
   upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
   upgradeContext?: LaunchUpgradeContext;
-  onUpgradesApplied?(selection: UpgradedSelection): void;
+  onUpgradesApplied?(selection: UpgradedSelection, sceneMode?: SceneModeResponse): void;
   recommendation: WorkflowRecommendation;
   lineup: RecommendedLineup;
   mode: WorkflowMode;
@@ -474,13 +474,14 @@ function upgradedSelection({ lineup, panelists, scenes }: UpgradedSelection, sel
   return next;
 }
 
-// Match against the normalized slot, then edit its source in the untouched saved table.
+// Match against each normalized slot, then replace all matching source entries while preserving unselected positions.
 function upgradedSavedTable(current: Pick<SceneModeResponse, 'table' | 'saved_table' | 'adjustments'>,
   selected: ModelUpgrade[]): SceneTable {
   const { table, saved_table: raw, adjustments } = current;
   if (!raw && adjustments.length) throw new Error('Original scene table unavailable');
   const original = raw ?? table;
   const result = structuredClone(original);
+  const touched = new Set<string>();
   for (const slot of selected.flatMap(item => item.slots)) {
     if (slot.kind !== 'scene') continue;
     const [name, lane, index] = slot.id.split(':');
@@ -488,12 +489,18 @@ function upgradedSavedTable(current: Pick<SceneModeResponse, 'table' | 'saved_ta
     if ((lane !== 'review' && lane !== 'execute') || table[scene]?.[lane][Number(index)] !== slot.from_spec) {
       throw new Error('Scene slot changed');
     }
-    const source = original[scene][lane].findIndex(spec => {
+    const sources: number[] = [];
+    original[scene][lane].forEach((spec, idx) => {
       const adjustment = adjustments.find(a => a.scene === scene && a.slot === lane && a.before === spec);
-      return (adjustment?.after ?? spec) === slot.from_spec;
+      if ((adjustment?.after ?? spec) === slot.from_spec) sources.push(idx);
     });
-    if (source < 0) throw new Error('Saved scene slot changed');
-    result[scene][lane][source] = slot.to_spec;
+    if (!sources.length) throw new Error('Saved scene slot changed');
+    for (const source of sources) result[scene][lane][source] = slot.to_spec;
+    touched.add(`${name}:${lane}`);
+  }
+  for (const key of touched) {
+    const [name, lane] = key.split(':') as [keyof SceneTable, 'review' | 'execute'];
+    result[name][lane] = Array.from(new Set(result[name][lane]));
   }
   return result;
 }
@@ -503,7 +510,7 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
   refreshRequested: React.RefObject<boolean>;
   context: LaunchUpgradeContext;
   session: NonNullable<GuidedLaunchBarProps['upgradeSession']>;
-  onApplied(selection: UpgradedSelection): void;
+  onApplied(selection: UpgradedSelection, sceneMode?: SceneModeResponse): void;
   pending: boolean;
   setApplying(value: boolean): void;
 }) {
@@ -604,17 +611,19 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
         }
         failure = 'sceneFailed';
         const next = upgradedSelection(request, targets);
+        let updatedSceneMode: SceneModeResponse | undefined;
         if (next.scenes && next.scenes !== request.scenes) {
           const current = typeof sceneMode === 'function' ? await sceneMode() : sceneMode;
           if (!active.current) return;
           if (current.customized) {
             if (current.state === 'unset') { setError('sceneFailed'); return; }
-            await client.updateSceneMode({ state: current.state, table: upgradedSavedTable(current, targets) });
+            updatedSceneMode = await client.updateSceneMode({ state: current.state, table: upgradedSavedTable(current, targets) });
             if (!active.current) return;
           }
         }
         // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists.
-        onApplied(next);
+        if (updatedSceneMode) onApplied(next, updatedSceneMode);
+        else onApplied(next);
       }
       if (active.current) {
         setHidden(previous => [...previous, ...ids]);

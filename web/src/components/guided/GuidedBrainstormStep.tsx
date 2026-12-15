@@ -33,7 +33,7 @@ import { formatRunLimitsSummary } from '../../i18n/runLimits';
 import type { LabLineupHandoff } from '../lab/labLineup';
 import { applyLabLineup } from './labLineupBridge';
 import { checkRfcReadiness } from '../../api/offlineRfc';
-import type { SceneTable } from '../../api/client';
+import type { SceneModeResponse, SceneTable } from '../../api/client';
 import type { BudgetProfile, RunLimits } from '../../types/graph';
 import { decideRfcSkip } from '../inspector/launchWizard';
 import { translateRfcSection } from '../inspector/wizard/messages';
@@ -397,6 +397,7 @@ export interface GuidedBrainstormStepProps {
   /** Opens the place where the project budget is changed (linked from the launch confirmation). */
   onOpenBudget?(): void;
   sceneTable?: SceneTable | null;
+  onSceneModeUpdated?(sceneMode: SceneModeResponse): void;
   onOpenSceneSettings?(): void;
   onOpenProviders?(): void;
   launchBlockCode?: string;
@@ -719,7 +720,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
   onBusyChange,
   firstUse, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
-  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onOpenSceneSettings, launchBlock = null,
+  labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
   onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
@@ -1345,7 +1346,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   /** Replace this run's team, specialists and scenes after upgrades were applied on the confirmation card. */
-  function applyUpgrades(selection: UpgradedSelection) {
+  function applyUpgrades(selection: UpgradedSelection, updatedSceneMode?: SceneModeResponse) {
     if (revisionLaunch || pendingLaunch) return;
     const nextLineup: RecommendedLineup = {
       ...selectedLineup,
@@ -1360,6 +1361,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       setCustomPanelists(selection.panelists);
     }
     if (selection.scenes !== undefined) setScenes(selection.scenes);
+    if (updatedSceneMode) onSceneModeUpdated?.(updatedSceneMode);
   }
 
   function changeMode(next: WorkflowMode) {

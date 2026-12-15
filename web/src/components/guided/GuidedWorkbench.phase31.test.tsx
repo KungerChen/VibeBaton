@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type GuidedSessionPatch,
-  type LineupProfilesResponse, type UpgradeReply,
+  type LineupProfilesResponse, type SceneModeResponse, type UpgradeReply,
 } from '../../api/client';
 import App from '../../App';
 import { I18nProvider } from '../../i18n';
@@ -170,7 +170,8 @@ describe('Phase 31 workbench', () => {
     vi.unstubAllGlobals();
   });
 
-  async function mount(client: BatonApiClient, locale: 'en' | 'zh', sceneTable?: LaunchPayload['scenes']) {
+  async function mount(client: BatonApiClient, locale: 'en' | 'zh', sceneTable?: LaunchPayload['scenes'],
+    onSceneModeUpdated?: (sceneMode: SceneModeResponse) => void) {
     const document = new TestDocument();
     vi.stubGlobal('document', document);
     vi.stubGlobal('window', { ...document.defaultView, matchMedia: () => ({ matches: true }),
@@ -179,12 +180,14 @@ describe('Phase 31 workbench', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const container = document.createElement('div');
     root = createRoot(container as unknown as HTMLElement);
-    await renderWorkbench(client, locale, sceneTable);
+    await renderWorkbench(client, locale, sceneTable, onSceneModeUpdated);
     return container;
   }
 
-  async function renderWorkbench(client: BatonApiClient, locale: 'en' | 'zh', sceneTable?: LaunchPayload['scenes']) {
-    await act(async () => root!.render(<I18nProvider><GuidedWorkbench sceneTable={sceneTable} locale={locale} apiMode="local" client={client}
+  async function renderWorkbench(client: BatonApiClient, locale: 'en' | 'zh', sceneTable?: LaunchPayload['scenes'],
+    onSceneModeUpdated?: (sceneMode: SceneModeResponse) => void) {
+    await act(async () => root!.render(<I18nProvider><GuidedWorkbench sceneTable={sceneTable}
+      onSceneModeUpdated={onSceneModeUpdated} locale={locale} apiMode="local" client={client}
       liveSnapshot={null} onFollowRun={vi.fn()} /></I18nProvider>));
   }
 
@@ -584,6 +587,66 @@ describe('Phase 31 workbench', () => {
     expect((await next.getGuidedSession()).workflow.guided_pending_launch).toBeUndefined();
     expect(await next.applyRoleModelUpgrades(selection)).toEqual({ changed: selection.fingerprints });
     await expect(next.updateSceneMode({ state: 'on', table: replay.scenes })).rejects.toThrow('scene write failed');
+  });
+
+  test('custom scene upgrades replace all raw specs that merged into one normalized slot', async () => {
+    const { api, container, labels, replay } = await open();
+    const current = structuredClone(await api.getSceneMode());
+    const raw = structuredClone(replay.scenes!);
+    raw.backend_core.review = ['offline:old', 'codex_sub:gpt-6.2-sol@high', 'codex_sub:gpt-6.2-sol@xhigh'];
+    raw.backend_core.execute.push('codex_sub:other@max');
+    current.table.backend_core.execute.push('codex_sub:other@high');
+    api.getSceneMode.mockResolvedValue({ ...current, saved_table: raw, adjustments: [
+      { scene: 'backend_core', slot: 'review', before: 'offline:old', after: '', reason: 'provider_not_ready' },
+      { scene: 'backend_core', slot: 'review', before: 'codex_sub:gpt-6.2-sol@xhigh', after: 'codex_sub:gpt-6.2-sol@high', reason: 'effort' },
+      { scene: 'backend_core', slot: 'execute', before: 'codex_sub:other@max', after: 'codex_sub:other@high', reason: 'effort' },
+    ] });
+    await click(container, labels.all);
+    const saved = api.updateSceneMode.mock.calls[0][0].table;
+    expect(saved?.backend_core).toEqual({
+      review: ['offline:old', 'codex_sub:gpt-6.3-sol@medium'], execute: ['codex_sub:other@max'],
+    });
+    expect(saved?.backend_core.review.some(spec => spec.includes('gpt-6.2-sol'))).toBe(false);
+  });
+
+  test('custom scene upgrades persist through host sceneTable across blueprint remount while automatic scenes do not', async () => {
+    let currentSceneTable: LaunchPayload['scenes'];
+    const onSceneModeUpdated = vi.fn<(sceneMode: SceneModeResponse) => void>((next) => {
+      currentSceneTable = next.state === 'on' ? next.table : undefined;
+    });
+    const custom = server({ draft: true, customized: true });
+    custom.profiles.profiles.push({ ...structuredClone(custom.replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
+    currentSceneTable = custom.replay.scenes;
+    const returned = {
+      state: 'on' as const, customized: true, eligible: true, usable_models: 4, families: 2,
+      min_models: 4, min_families: 2, adjustments: [], options: [],
+      table: { ...structuredClone(custom.replay.scenes!), backend_core: { review: ['codex_sub:gpt-6.3-sol@medium'], execute: [] } },
+      recommended: { table: custom.replay.scenes!, sources: {}, ranking_as_of: null },
+    };
+    custom.api.updateSceneMode.mockResolvedValueOnce(returned);
+    const customContainer = await mount(custom.client, 'en', currentSceneTable, onSceneModeUpdated);
+    const copy = MESSAGES.en.guided.m3.launch;
+    await click(customContainer, copy.action);
+    await click(customContainer, copy.upgrades.all);
+    expect(onSceneModeUpdated).toHaveBeenCalledWith(returned);
+
+    // Unmount and remount GuidedWorkbench with host's updated sceneTable (simulating reset / next workflow in same Studio page)
+    await act(async () => root!.render(<div />));
+    custom.api.queryModelUpgrades.mockClear().mockResolvedValueOnce({ upgrades: [], refreshing: false });
+    await renderWorkbench(custom.client, 'en', currentSceneTable, onSceneModeUpdated);
+    await click(customContainer, copy.action);
+    expect(custom.api.queryModelUpgrades.mock.calls[0]?.[0].scenes?.backend_core.review).toEqual(['codex_sub:gpt-6.3-sol@medium']);
+    await click(customContainer, copy.confirm);
+    expect(custom.api.startRun.mock.calls[0]?.[0].scenes?.backend_core.review).toEqual(['codex_sub:gpt-6.3-sol@medium']);
+
+    const auto = server({ draft: true, customized: false });
+    auto.profiles.profiles.push({ ...structuredClone(auto.replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
+    const autoUpdater = vi.fn();
+    const autoContainer = await mount(auto.client, 'en', auto.replay.scenes, autoUpdater);
+    await click(autoContainer, copy.action);
+    await click(autoContainer, copy.upgrades.all);
+    expect(auto.api.updateSceneMode).not.toHaveBeenCalled();
+    expect(autoUpdater).not.toHaveBeenCalled();
   });
 
   test('all new labels have both translations', () => {

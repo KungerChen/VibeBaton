@@ -5,7 +5,7 @@ import {
   ApiError, cliEntryReady, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
   type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunLineageFields,
-  type RunPanelTraceResponse, type RunSnapshot, type SceneTable, type StopAndReplanResult, type UpdateRunApprovalPolicyResult,
+  type RunPanelTraceResponse, type RunSnapshot, type SceneModeResponse, type SceneTable, type StopAndReplanResult, type UpdateRunApprovalPolicyResult,
   type WorkflowLineup, type WorkspaceInfo,
   type NodeModelsResponse, type PutNodeModelRequest,
 } from '../../api/client';
@@ -808,6 +808,7 @@ export interface GuidedWorkbenchProps {
   /** Model pricing lives with the per-device data in Settings. */
   onOpenPricing?: () => void;
   sceneTable?: SceneTable | null;
+  onSceneModeUpdated?(sceneMode: SceneModeResponse): void;
   onOpenSceneSettings?: () => void;
   /** From the run store; each control below shows only when its value or callback is given. */
   recentRuns?: readonly (RunListItem & Partial<Pick<RunLineageFields, 'parent_run_id'>>)[];
@@ -826,7 +827,7 @@ export interface GuidedWorkbenchProps {
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 export function useGuidedWorkbenchView({ active = true, locale, client, runClient = client, apiMode, liveSnapshot, onFollowRun, onResetSession,
-  onOpenBudget, onOpenPricing, sceneTable, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
+  onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
   onOpenProviders, onOpenExpressionStyle, resetActionRef, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
@@ -2156,6 +2157,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                   configIsDefault={workspaceInfo?.config_is_default === true}
                   onOpenBudget={onOpenBudget}
                   sceneTable={sceneTable}
+                  onSceneModeUpdated={onSceneModeUpdated}
                   onOpenSceneSettings={onOpenSceneSettings}
                   lineupDraftRef={lineupDraftRef}
                   onOpenProviders={onOpenProviders}
