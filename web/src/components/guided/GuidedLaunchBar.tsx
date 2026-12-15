@@ -505,7 +505,11 @@ function upgradedSavedTable(current: Pick<SceneModeResponse, 'table' | 'saved_ta
   return result;
 }
 
-/** Mounted for one open card and one request. A new request invalidates reads and unfinished writes. */
+/** Share the query with the React key so late binding suggestions cannot interrupt a replacement. */
+function upgradeQuery({ lineup: { roles, model_overrides }, panelists, scenes }: LaunchUpgradeContext['request']) {
+  return { lineup: { roles, model_overrides }, ...(panelists && { panelists }), ...(scenes && { scenes }) };
+}
+
 function UpgradeNotice({ context, session, onApplied, pending, setApplying, refreshRequested }: {
   refreshRequested: React.RefObject<boolean>;
   context: LaunchUpgradeContext;
@@ -531,8 +535,7 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
     let closed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let polling = false;
-    const { lineup: { roles, model_overrides }, panelists, scenes } = request;
-    const query = { lineup: { roles, model_overrides }, ...(panelists && { panelists }), ...(scenes && { scenes }) };
+    const query = upgradeQuery(request);
     async function read(initial: boolean) {
       try {
         const result = await client.queryModelUpgrades(query);
@@ -581,7 +584,7 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
       clearTimeout(timer);
       setApplying(false);
     };
-  }, [client, setApplying]); // request, workspace and scene state are part of the component key
+  }, [client, setApplying]); // The key tracks only the upgrade query, workspace and scene state.
 
   const visible = items.filter(item => !session.skipped.has(item.fingerprint) && !hidden.includes(item.fingerprint));
   const fingerprints = visible.map(item => item.fingerprint);
@@ -1238,7 +1241,7 @@ export function GuidedLaunchBar({
           </dl>
           <p className="guided-launch-bar__hard-floor">{policyCopy.hardFloor}</p>
           {!locked && !savedLaunch && upgradeContext && upgradeSession && onUpgradesApplied ? (
-            <UpgradeNotice key={JSON.stringify([upgradeContext.workspace, upgradeContext.request, upgradeContext.sceneMode])}
+            <UpgradeNotice key={JSON.stringify([upgradeContext.workspace, upgradeQuery(upgradeContext.request), upgradeContext.sceneMode])}
               context={upgradeContext} session={upgradeSession} onApplied={onUpgradesApplied}
               pending={pending} setApplying={setApplying} refreshRequested={refreshRequested} />
           ) : null}

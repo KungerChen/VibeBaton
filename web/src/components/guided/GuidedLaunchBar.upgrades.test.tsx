@@ -318,13 +318,17 @@ describe('model upgrades on the launch card', () => {
     expect(api.refreshModelCatalogInBackground).toHaveBeenCalledTimes(1);
   });
 
-  test('switching requests discards late queries, closing stops polling', async () => {
+  test('only switching upgrade inputs discards late queries, closing stops polling', async () => {
     vi.useFakeTimers();
     const { api, render, request, container } = card();
     const first = deferred<UpgradeReply>();
     api.queryModelUpgrades.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ upgrades: [astra], refreshing: true });
     await render();
     await render({}, { ...request, rfc_markdown: '# Another' });
+    expect(api.queryModelUpgrades).toHaveBeenCalledOnce();
+    await render({}, { ...request, lineup: { ...request.lineup,
+      model_overrides: { ...request.lineup.model_overrides, bulk_worker: sol.slots[2].to_spec },
+    } });
     await act(async () => first.resolve(upgrades()));
     expect(container.textContent).toContain(astra.to_label);
     expect(container.textContent).not.toContain(sol.to_label);

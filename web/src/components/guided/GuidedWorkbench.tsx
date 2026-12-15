@@ -2139,6 +2139,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                   api={brainstormApi}
                   services={client}
                   firstUse={firstUse}
+                  onLastUsedSaved={() => reportFirstUse('configured')}
                   lineupEditorRequested={editorRequested}
                   onLineupEditorOpened={() => setEditorRequested(false)}
                   upgradeSession={upgradeSession}

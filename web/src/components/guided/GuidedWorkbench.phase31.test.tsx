@@ -274,9 +274,11 @@ describe('Phase 31 workbench', () => {
     expect(api.startRun).toHaveBeenCalledOnce();
   });
 
-  test('manual setup opens the editor and a role change releases the gate', async () => {
+  test.each([true, false])('manual setup releases the gate and reflects last_used persistence (%s)', async saved => {
     const { api, client, profiles } = server({ draft: true });
     profiles.last_used = null;
+    const save = deferred<LineupProfilesResponse>();
+    api.saveLastUsedLineup.mockReturnValueOnce(save.promise);
     const copy = MESSAGES.en.guided.m3;
     const container = await mount(client, 'en');
     await click(container, copy.lineup.firstUse.manual);
@@ -294,6 +296,21 @@ describe('Phase 31 workbench', () => {
     expect(api.startRun.mock.calls[0][0].lineup?.customized).toBe(true);
     expect(api.saveLastUsedLineup).toHaveBeenCalledOnce();
     expect(api.startRun.mock.invocationCallOrder[0]).toBeLessThan(api.saveLastUsedLineup.mock.invocationCallOrder[0]);
+    const manual = api.saveLastUsedLineup.mock.calls[0][0];
+    await act(async () => {
+      if (saved) {
+        profiles.last_used = { profile_id: null, profile_name: null, model_overrides: {}, ...manual, updated_at: 1 };
+        save.resolve(profiles);
+      } else save.reject(new Error('offline'));
+    });
+    const pill = collectElements(container, el => propsOf(el).className === 'readiness-capsule__pill')[0];
+    await act(async () => { pill.dispatchEvent(new Event('click', { bubbles: true })); });
+    expect(propsOf(pill)['aria-expanded']).toBe(true);
+    expect(container.textContent.includes(copy.lineup.firstUse.title)).toBe(!saved);
+    expect(manual.model_overrides).not.toHaveProperty('critical_executor');
+    expect((await api.getGuidedSession()).workflow.lineup.model_overrides)
+      .toEqual({ ...manual.model_overrides, critical_executor: null });
+    expect(api.saveLastUsedLineup).toHaveBeenCalledOnce();
   });
 
   test.each(['en', 'zh'] as const)('a configured user reaches Blueprint automatically (%s)', async (locale) => {
@@ -437,6 +454,38 @@ describe('Phase 31 workbench', () => {
     });
     expect(api.saveLastUsedLineup.mock.calls[0][0]).toMatchObject({ profile_id: null, profile_name: null });
     expect(profiles.profiles).toEqual(before);
+  });
+
+  test('binding suggestions arriving during scene PUT preserve the upgrade and launch lock', async () => {
+    const { api, client, replay } = server({ draft: true });
+    const proposal = deferred<Awaited<ReturnType<BatonApiClient['proposeBindings']>>>();
+    const put = deferred<SceneModeResponse>();
+    api.proposeBindings.mockReturnValue(proposal.promise);
+    api.updateSceneMode.mockReturnValueOnce(put.promise);
+    const updated = vi.fn();
+    const container = await mount(client, 'en', replay.scenes, updated);
+    const copy = MESSAGES.en.guided.m3.launch;
+    await click(container, copy.action);
+    await click(container, copy.upgrades.all);
+    expect(api.updateSceneMode).toHaveBeenCalledOnce();
+    const row = { criterion_index: 0, criterion_text: 'build', gate_commands: ['npm run build'] };
+    await act(async () => proposal.resolve({
+      criteria: [{ index: 0, text: 'build' }], commands: row.gate_commands,
+      bindings: [{ ...row, source: 'model_proposed' }], status: 'proposed', model: null, error: null,
+    }));
+    expect(propsOf(button(container, copy.confirm)).disabled).toBe(true);
+    expect(api.queryModelUpgrades).toHaveBeenCalledOnce();
+    const mode = { ...await api.getSceneMode(), table: api.updateSceneMode.mock.calls[0][0].table! };
+    await act(async () => put.resolve(mode));
+    expect(updated).toHaveBeenCalledExactlyOnceWith(mode);
+    await click(container, copy.confirm);
+    const changed = 'codex_sub:gpt-6.3-sol@medium';
+    expect(api.startRun.mock.calls[0][0]).toMatchObject({
+      criterion_bindings: [{ ...row, source: 'human_confirmed' }],
+      lineup: { model_overrides: { bulk_worker: changed } },
+      panelists: [{ model: 'gpt-6.3-sol@low' }, { model: 'opus-4.7' }],
+      scenes: { backend_core: { review: [changed] } },
+    });
   });
 
   test.each(['project', 'scene'] as const)('a failed %s write stops before session changes', async fail => {

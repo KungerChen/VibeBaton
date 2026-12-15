@@ -360,6 +360,7 @@ export type LineupDraft = Pick<SavedLineupProfile, 'roles' | 'model_overrides' |
 
 export interface GuidedBrainstormStepProps {
   firstUse?: import('./GuidedWorkbench').FirstUseState;
+  onLastUsedSaved?(): void;
   lineupEditorRequested?: boolean;
   onLineupEditorOpened?(): void;
   upgradeClient?: LaunchUpgradeContext['client'] & Pick<BatonApiClient, 'getSceneMode'>;
@@ -719,7 +720,7 @@ function GuidedBrainstormWithSession(props: GuidedBrainstormStepProps & { servic
 
 function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [], api, projectPath, services, guidedSession,
   onBusyChange,
-  firstUse, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
+  firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
   onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
@@ -1543,7 +1544,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             profile_id: profile?.id ?? null,
             profile_name: profile?.name ?? null,
             ...(request.panelists?.length ? { panelists: request.panelists } : {}),
-          }).catch(() => {});
+          }).then(() => onLastUsedSaved?.()).catch(() => {});
         }
         if (request.panelists?.length) setLastCustomPanelists(request.panelists);
         setPendingLaunch(null);
