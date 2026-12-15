@@ -1525,6 +1525,12 @@ def start_background_catalog_refresh(
             _REFRESH_LOCK.release()
 
 
+def infer_family(model_id: str) -> str:
+    """Infer the model family from ``model_id``, falling back to ``other``."""
+    lower = model_id.lower()
+    return next((key for key, pattern in _FAMILY_ID_PATTERNS.items() if re.match(pattern, lower)), "other")
+
+
 def _merge_opencode_catalog_models(
     base_models: Sequence[ModelCatalogEntry],
     resolved_cache_path: Path,
@@ -1544,6 +1550,7 @@ def _merge_opencode_catalog_models(
         copied = {
             **entry,
             "providers": list(entry["providers"]),
+            "provider_listed": list(entry.get("provider_listed", [])),
             "efforts": list(entry["efforts"]),
             "provider_efforts": {k: list(v) for k, v in entry.get("provider_efforts", {}).items()},
             "effort_sources": dict(entry.get("effort_sources", {})),
@@ -1569,6 +1576,7 @@ def _merge_opencode_catalog_models(
                 "label": oc.name or oc.id,
                 "family": infer_family(oc.id),
                 "providers": ["opencode_http"],
+                "provider_listed": [],
                 "status": "synced",
                 "cost_tier": "eco" if oc.go_monthly_usage else "standard",
                 "rank": 50,
