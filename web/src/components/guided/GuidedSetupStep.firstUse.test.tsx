@@ -1,0 +1,321 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import {
+  type CliDriver, type CliRegistryScanResponse, type LineupProfilesResponse, type RecommendedLineup,
+} from '../../api/client';
+import { MESSAGES, type Locale } from '../../i18n/messages';
+import { translateRole } from '../../i18n/presets';
+import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import {
+  effortDisplayName, GuidedSetupStep, type GuidedSetupApi, type GuidedSetupStepProps,
+} from './GuidedSetupStep';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+const repo = { path: '/repo', branch: 'main', is_git_repo: true, has_commits: true, has_rfc: false };
+
+const claudeDriver: CliDriver = {
+  id: 'claude', name: 'Claude Code', tier: 'official', binary: 'claude', summary_en: '', summary_zh: '', prereq: [],
+  install_cmd: [], login_cmd: [], official_url: '', command_template: [], version_cmd: [],
+  provider_ids: ['claude_sub'], env_keys: [],
+};
+
+const sixRoles: Record<string, string> = {
+  brainstorm_and_final_gate: 'claude_sub', tactical_planner: 'claude_sub', milestone_reviewer: 'claude_sub',
+  critical_executor: 'claude_sub', micro_orchestrator: 'claude_sub', bulk_worker: 'claude_sub',
+};
+
+function scanResponse(options: { customized?: boolean } = {}): CliRegistryScanResponse {
+  return {
+    scan: {
+      drivers: [{
+        id: 'claude', status: 'ready', binary_path: null, version: null, prereq_missing: [],
+        reason_en: '', reason_zh: '',
+      }],
+      http_api_keys_present: [],
+      scanned_at: 1,
+    },
+    lineup: {
+      ready: true,
+      roles: { ...sixRoles },
+      ...(options.customized ? { customized: true } : {}),
+      source: 'cli',
+      notes_en: 'Ready',
+      notes_zh: '就绪',
+    },
+  };
+}
+
+function setupApi() {
+  return {
+    getWorkspaceInfo: vi.fn(async () => repo),
+    selectWorkspace: vi.fn(async (path: string) => ({ ...repo, path })),
+    initGitWorkspace: vi.fn(async () => ({ ...repo, created: true })),
+    getCliRegistry: vi.fn(async () => ({ schema_version: 1, drivers: [claudeDriver], tags: [] })),
+    scanCliRegistry: vi.fn(async () => scanResponse()),
+    installCli: vi.fn(async () => ({
+      id: 'claude', ok: true, command: claudeDriver.install_cmd, returncode: 0, output: '',
+    })),
+    loginCli: vi.fn(async () => ({
+      id: 'claude', launched: true, command: ['claude'], message_en: 'Sign in', message_zh: '登录',
+    })),
+  };
+}
+
+type SetupApi = ReturnType<typeof setupApi>;
+type MountProps = Omit<Partial<GuidedSetupStepProps>, 'api' | 'locale'>;
+
+let root: Root | undefined;
+
+afterEach(async () => {
+  if (root) await act(async () => { root?.unmount(); });
+  root = undefined;
+  vi.unstubAllGlobals();
+});
+
+async function mountSetup(
+  api: SetupApi = setupApi(),
+  options: { locale?: Locale; props?: MountProps } = {},
+) {
+  const { locale = 'en', props = {} } = options;
+  const document = new TestDocument();
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', {
+    ...document.defaultView,
+    matchMedia: () => ({ matches: true }),
+    addEventListener() {},
+    removeEventListener() {},
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  });
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = document.createElement('div');
+  root = createRoot(container as unknown as HTMLElement);
+  const onReady = props.onReady ?? vi.fn();
+  async function render(override: Partial<GuidedSetupStepProps> = {}) {
+    await act(async () => {
+      root!.render(
+        <GuidedSetupStep locale={locale} api={api} {...props} {...override} onReady={onReady} />,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+  await render();
+  const button = (label: string): TestElement | undefined =>
+    collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
+  async function click(node: TestElement | undefined) {
+    if (!node) throw new Error('Missing button');
+    expect(propsOf(node).disabled).not.toBe(true);
+    await act(async () => {
+      (propsOf(node).onClick as (event: object) => void)({ currentTarget: node });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
+  return {
+    container,
+    api,
+    onReady,
+    button,
+    click,
+    async clickLabel(label: string) { await click(button(label)); },
+    async rerender(override: Partial<GuidedSetupStepProps>) { await render(override); },
+  };
+}
+
+describe('GuidedSetupStep first-use recommended lineup', () => {
+  test.each(['en', 'zh'] as const)(
+    'shows the recommended lineup with tool, model and effort per role and blocks autoContinue (%s)',
+    async (locale) => {
+      const api = setupApi();
+      const onReady = vi.fn();
+      const screen = await mountSetup(api, {
+        locale,
+        props: { firstUse: 'first', autoContinue: true, onReady },
+      });
+      const copy = MESSAGES[locale].guided.m3.lineup;
+      expect(onReady).not.toHaveBeenCalled();
+      expect(screen.container.textContent).toContain(copy.firstUse.title);
+      expect(screen.button(copy.firstUse.accept)).toBeDefined();
+      expect(screen.button(copy.firstUse.manual)).toBeDefined();
+      expect(screen.button(MESSAGES[locale].guided.setup.useLineup)).toBeUndefined();
+
+      const rows = collectElements(screen.container, (el) => el.tagName === 'TR');
+      const planner = rows.find((row) => row.textContent.includes(translateRole('tactical_planner', locale)));
+      expect(planner).toBeDefined();
+      expect(planner!.textContent).toContain('Claude Code');
+      expect(planner!.textContent).toContain('Claude Opus 5.5');
+      expect(planner!.textContent).toContain(effortDisplayName('medium', 'Medium', locale));
+
+      const critical = rows.find((row) => row.textContent.includes(translateRole('critical_executor', locale)));
+      expect(critical).toBeDefined();
+      expect(critical!.textContent).toContain('Claude Code');
+      expect(critical!.textContent).toContain('Claude Sonnet 5.5');
+      expect(critical!.textContent).toContain(effortDisplayName('high', 'High', locale));
+    },
+  );
+
+  test('does not auto-continue before the first-use state is known', async () => {
+    const api = setupApi();
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, {
+      props: { firstUse: 'loading', autoContinue: true, onReady },
+    });
+    expect(onReady).not.toHaveBeenCalled();
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
+
+    await screen.rerender({ firstUse: 'configured' });
+    expect(onReady).toHaveBeenCalledOnce();
+    expect(onReady.mock.calls[0][0]).toMatchObject({ roles: sixRoles, customized: false });
+  });
+
+  test('accepting waits for the save, prevents duplicate submits and advances after success', async () => {
+    const api = setupApi();
+    const saved = deferred<void>();
+    const onAcceptRecommendation = vi.fn((_lineup: RecommendedLineup) => saved.promise);
+    const onConfigureManually = vi.fn();
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, {
+      props: { firstUse: 'first', autoContinue: true, onReady, onAcceptRecommendation, onConfigureManually },
+    });
+    const copy = MESSAGES.en.guided.m3.lineup.firstUse;
+    await screen.click(screen.button(copy.accept));
+    expect(onAcceptRecommendation).toHaveBeenCalledOnce();
+    expect(onAcceptRecommendation.mock.calls[0][0]).toMatchObject({ roles: sixRoles, customized: false });
+    expect(onReady).not.toHaveBeenCalled();
+
+    const saving = screen.button(copy.saving);
+    expect(saving).toBeDefined();
+    expect(propsOf(saving!).disabled).toBe(true);
+    await act(async () => {
+      (propsOf(saving!).onClick as (event: object) => void)({});
+    });
+    expect(onAcceptRecommendation).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      saved.resolve(undefined);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(onReady).toHaveBeenCalledOnce();
+    expect(onAcceptRecommendation).toHaveBeenCalledOnce();
+    expect(onConfigureManually).not.toHaveBeenCalled();
+  });
+
+  test('a failed save stays on the card with a retryable message', async () => {
+    const api = setupApi();
+    let attempts = 0;
+    const onAcceptRecommendation = vi.fn(async (_lineup: RecommendedLineup) => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('save failed');
+    });
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, {
+      props: { firstUse: 'first', onReady, onAcceptRecommendation },
+    });
+    const copy = MESSAGES.en.guided.m3.lineup.firstUse;
+    await screen.click(screen.button(copy.accept));
+    expect(onReady).not.toHaveBeenCalled();
+    expect(screen.container.textContent).toContain(copy.failed);
+
+    const retry = screen.button(copy.accept);
+    expect(retry).toBeDefined();
+    expect(propsOf(retry!).disabled).not.toBe(true);
+    await screen.click(retry);
+    expect(onAcceptRecommendation).toHaveBeenCalledTimes(2);
+    expect(onReady).toHaveBeenCalledOnce();
+    expect(screen.container.textContent).not.toContain(copy.failed);
+  });
+
+  test('without a callback it waits for saveLastUsedLineup before advancing', async () => {
+    const api = setupApi();
+    const saved = deferred<LineupProfilesResponse>();
+    const saveLastUsedLineup = vi.fn(
+      (_payload: Parameters<NonNullable<GuidedSetupApi['saveLastUsedLineup']>>[0]) => saved.promise,
+    );
+    Object.assign(api, { saveLastUsedLineup });
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, {
+      props: { firstUse: 'first', onReady },
+    });
+    await screen.click(screen.button(MESSAGES.en.guided.m3.lineup.firstUse.accept));
+    expect(saveLastUsedLineup).toHaveBeenCalledOnce();
+    expect(saveLastUsedLineup.mock.calls[0][0]).toMatchObject({
+      roles: sixRoles, profile_id: null, profile_name: null,
+    });
+    expect(onReady).not.toHaveBeenCalled();
+
+    await act(async () => {
+      saved.resolve({ profiles: [], last_used: null });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(onReady).toHaveBeenCalledOnce();
+  });
+
+  test('configuring manually advances without saving last_used and requests the lineup editor', async () => {
+    const api = setupApi();
+    const saveLastUsedLineup = vi.fn();
+    Object.assign(api, { saveLastUsedLineup });
+    const events: string[] = [];
+    const onAcceptRecommendation = vi.fn(async () => {});
+    const onConfigureManually = vi.fn(() => { events.push('editor'); });
+    const onReady = vi.fn(() => { events.push('ready'); });
+    const screen = await mountSetup(api, {
+      props: {
+        firstUse: 'first', autoContinue: true, onReady, onAcceptRecommendation, onConfigureManually,
+      },
+    });
+    await screen.click(screen.button(MESSAGES.en.guided.m3.lineup.firstUse.manual));
+    expect(onConfigureManually).toHaveBeenCalledOnce();
+    expect(onConfigureManually.mock.calls[0][0]).toMatchObject({ roles: sixRoles, customized: false });
+    expect(onReady).toHaveBeenCalledOnce();
+    expect(events).toEqual(['editor', 'ready']);
+    expect(onAcceptRecommendation).not.toHaveBeenCalled();
+    expect(saveLastUsedLineup).not.toHaveBeenCalled();
+  });
+
+  test.each(['configured', 'failed', 'accepted'] as const)(
+    'keeps the existing flow for first-use state %s',
+    async (firstUse) => {
+      const api = setupApi();
+      const onReady = vi.fn();
+      const screen = await mountSetup(api, {
+        props: { firstUse, autoContinue: true, onReady },
+      });
+      expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
+      expect(screen.button(MESSAGES.en.guided.setup.useLineup)).toBeDefined();
+      expect(onReady).toHaveBeenCalledOnce();
+    },
+  );
+
+  test('keeps the existing flow when the lineup is already customized', async () => {
+    const api = setupApi();
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, {
+      props: {
+        firstUse: 'first',
+        autoContinue: true,
+        onReady,
+        initialModelOverrides: { bulk_worker: 'claude_sub:claude-opus-5-5@medium' },
+      },
+    });
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
+    expect(screen.button(MESSAGES.en.guided.setup.useLineup)).toBeDefined();
+    expect(onReady).toHaveBeenCalledOnce();
+    expect(onReady.mock.calls[0][0].customized).toBe(true);
+  });
+
+  test('does not show the recommended card when the scan lineup is marked customized', async () => {
+    const api = setupApi();
+    api.scanCliRegistry.mockResolvedValue(scanResponse({ customized: true }));
+    const onReady = vi.fn();
+    const screen = await mountSetup(api, {
+      props: { firstUse: 'first', onReady },
+    });
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
+    expect(screen.button(MESSAGES.en.guided.setup.useLineup)).toBeDefined();
+  });
+});
