@@ -276,6 +276,58 @@ class ConfigRegressionTests(unittest.TestCase):
         self.assertFalse(entered_while_locked)
         self.assertEqual(loader.current.policies.budget_profile, "max_quality")
 
+    def test_passive_hot_reload_keeps_previous_config_on_invalid_file_and_recovers(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "baton.toml"
+        path.write_text('[policies]\nbudget_profile = "eco"\n', encoding="utf-8")
+        loader = config.HotReloadConfig(path)
+        t0 = path.stat().st_mtime_ns
+
+        # Broken syntax or unknown key on passive .current keeps previous valid config and warns once per mtime.
+        path.write_text('[policies]\nbudget_profile = "max_quality"\n[diagnosis]\nunknown_key = true\n', encoding="utf-8")
+        os.utime(path, ns=(t0, t0 + 1_000_000_000))
+        with self.assertLogs("vibebaton.config", level="WARNING") as logs:
+            self.assertEqual(loader.current.policies.budget_profile, "eco")
+            self.assertEqual(loader.current.policies.budget_profile, "eco")
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("unknown_key", logs.output[0])
+
+        # Explicit force reload still raises.
+        with self.assertRaises(ValueError):
+            loader.reload(force=True)
+
+        # Fixing the config with a newer mtime recovers cleanly.
+        path.write_text('[policies]\nbudget_profile = "max_quality"\n', encoding="utf-8")
+        os.utime(path, ns=(t0, t0 + 2_000_000_000))
+        self.assertEqual(loader.current.policies.budget_profile, "max_quality")
+
+    def test_passive_hot_reload_keeps_previous_config_when_file_missing_and_recovers(self) -> None:
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "baton.toml"
+        path.write_text('[policies]\nbudget_profile = "eco"\n', encoding="utf-8")
+        loader = config.HotReloadConfig(path)
+        t0 = path.stat().st_mtime_ns
+
+        path.unlink()
+        with self.assertLogs("vibebaton.config", level="WARNING") as logs:
+            self.assertEqual(loader.current.policies.budget_profile, "eco")
+            self.assertEqual(loader.current.policies.budget_profile, "eco")
+        self.assertEqual(len(logs.output), 1)
+
+        with self.assertRaises(OSError):
+            loader.reload(force=True)
+
+        path.write_text('[policies]\nbudget_profile = "max_quality"\n', encoding="utf-8")
+        os.utime(path, ns=(t0, t0 + 2_000_000_000))
+        self.assertEqual(loader.current.policies.budget_profile, "max_quality")
+
+    def test_initial_load_on_missing_or_invalid_config_raises(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with self.assertRaises(OSError):
+            config.HotReloadConfig(tmp / "missing.toml")
+        bad = tmp / "bad.toml"
+        bad.write_text("[diagnosis]\nunknown_key = true\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            config.HotReloadConfig(bad)
+
 
 class CliRegressionTests(unittest.TestCase):
     def setUp(self) -> None:

@@ -1,7 +1,7 @@
 import './DiagnosisDefaults.css';
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
-import type { DiagnosisSettings } from '../../api/diagnosis';
+import type { DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosis';
 import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
@@ -17,6 +17,22 @@ export interface DiagnosisDefaultsProps {
 }
 
 type SwitchKey = 'auto_on_failure' | 'auto_apply';
+
+function groupModelsByProvider(models: readonly DiagnosisModelOption[]): [string, DiagnosisModelOption[]][] {
+  const byProvider = new Map<string, DiagnosisModelOption[]>();
+  for (const model of models) {
+    const bucket = byProvider.get(model.provider);
+    if (bucket) bucket.push(model);
+    else byProvider.set(model.provider, [model]);
+  }
+  const primary: [string, DiagnosisModelOption[]][] = [];
+  const dsh: [string, DiagnosisModelOption[]][] = [];
+  for (const entry of byProvider.entries()) {
+    if (entry[0].startsWith('dsh_')) dsh.push(entry);
+    else primary.push(entry);
+  }
+  return [...primary, ...dsh];
+}
 
 /** The project's [diagnosis] switches and model preference. The engine reads them, so they live in baton.toml, not this browser. */
 export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
@@ -103,6 +119,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
   }
 
   const availableModels = config?.available_models ?? [];
+  const modelGroups = groupModelsByProvider(availableModels);
   const configuredModel = config?.model ?? null;
   const hasCustomConfigured = configuredModel !== null && !availableModels.some((opt) => opt.spec === configuredModel);
 
@@ -136,8 +153,12 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
               }}
             >
               <option value="">{copy.modelAuto}</option>
-              {availableModels.map((opt) => (
-                <option key={opt.spec} value={opt.spec}>{`${opt.label} (${opt.provider})`}</option>
+              {modelGroups.map(([provider, options]) => (
+                <optgroup key={provider} label={provider}>
+                  {options.map((opt) => (
+                    <option key={opt.spec} value={opt.spec}>{opt.label}</option>
+                  ))}
+                </optgroup>
               ))}
               {hasCustomConfigured && <option value={configuredModel}>{configuredModel}</option>}
             </Select>

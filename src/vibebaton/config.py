@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import math
 import os
 import re
@@ -19,6 +20,7 @@ from .approval_policy import APPROVAL_PRESETS, derive_preset, normalize_gates
 from .model_speed import split_speed
 from .schemas import is_panel_member_id
 
+_LOGGER = logging.getLogger(__name__)
 ALLOWED_BUDGET_PROFILES = ("eco", "balanced", "max_quality")
 _WEBHOOK_FORMATS = ("auto", "generic", "slack", "discord", "feishu", "wecom", "dingtalk")
 _DYNAMIC_EFFORTS = ("low", "high", "max")
@@ -759,15 +761,44 @@ class HotReloadConfig:
         self.path = path.resolve()
         self._lock = threading.RLock()
         self._mtime_ns: int = -1
+        self._failed_mtime_ns: int | None = None
+        self._last_error: str | None = None
         self._config: BatonConfig | None = None
         self.reload(force=True)
 
     def reload(self, force: bool = False) -> BatonConfig:
         with self._lock:
-            stat = os.stat(self.path)
-            if force or self._config is None or stat.st_mtime_ns != self._mtime_ns:
+            if force or self._config is None:
+                stat = os.stat(self.path)
                 self._config = load_config(self.path)
                 self._mtime_ns = stat.st_mtime_ns
+                self._failed_mtime_ns = None
+                self._last_error = None
+                return self._config
+
+            try:
+                stat = os.stat(self.path)
+            except OSError as exc:
+                msg = str(exc)
+                if msg != self._last_error:
+                    _LOGGER.warning("Failed to stat config %s; keeping previous valid config: %s", self.path, exc)
+                    self._last_error = msg
+                return self._config
+
+            if stat.st_mtime_ns == self._mtime_ns or stat.st_mtime_ns == self._failed_mtime_ns:
+                return self._config
+
+            try:
+                self._config = load_config(self.path)
+            except (OSError, ValueError) as exc:
+                self._failed_mtime_ns = stat.st_mtime_ns
+                self._last_error = str(exc)
+                _LOGGER.warning("Failed to hot-reload config %s; keeping previous valid config: %s", self.path, exc)
+                return self._config
+
+            self._mtime_ns = stat.st_mtime_ns
+            self._failed_mtime_ns = None
+            self._last_error = None
             return self._config
 
     @property

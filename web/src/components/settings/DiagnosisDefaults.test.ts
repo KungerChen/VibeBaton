@@ -283,6 +283,28 @@ describe('DiagnosisDefaults in the project settings', () => {
     const optionValues = collectElements(select, (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value);
     expect(optionValues).toEqual(['', 'custom_http:my-model']);
   });
+
+  test('groups available models by provider with non-dsh providers before dsh providers', async () => {
+    const availableModels: DiagnosisModelOption[] = [
+      { provider: 'dsh_qianwen', model: 'qwen-max', effort: '', spec: 'dsh_qianwen:qwen-max', label: 'Qwen Max' },
+      { provider: 'claude_sub', model: 'opus', effort: 'high', spec: 'claude_sub:opus@high', label: 'Claude Opus' },
+      { provider: 'dsh_qianwen', model: 'qwen-plus', effort: '', spec: 'dsh_qianwen:qwen-plus', label: 'Qwen Plus' },
+      { provider: 'agy_sub', model: 'gemini-4-neon', effort: 'medium', spec: 'agy_sub:gemini-4-neon@medium', label: 'Gemini 4 Neon' },
+    ];
+    const { modelSelect, writes } = await mount({
+      initial: { auto_on_failure: true, auto_apply: false, model: null },
+      availableModels,
+    });
+    const select = modelSelect();
+    const groups = collectElements(select, (el) => el.tagName === 'OPTGROUP');
+    expect(groups.map((el) => propsOf(el).label)).toEqual(['claude_sub', 'agy_sub', 'dsh_qianwen']);
+    expect(collectElements(groups[2], (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value)).toEqual([
+      'dsh_qianwen:qwen-max',
+      'dsh_qianwen:qwen-plus',
+    ]);
+    await selectValue(select, 'dsh_qianwen:qwen-max');
+    expect(writes).toEqual([{ auto_on_failure: true, auto_apply: false, model: 'dsh_qianwen:qwen-max' }]);
+  });
 });
 
 test('the client sends exactly the two keys and reads the flat response', async () => {
