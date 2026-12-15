@@ -789,15 +789,15 @@ describe('Phase 31 workbench', () => {
     expect(api.startRun.mock.calls[0][0].scenes).toEqual(refreshed);
   });
 
-  test('background catalog refresh syncs successor models so editing effort preserves the upgraded model', async () => {
+  test.each([true, false])('successor effort follows the provider catalog (refresh still running: %s)', async refreshing => {
     const { api, client, replay, profiles } = server({ draft: true, customized: false });
     profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
     api.getModelCatalog.mockResolvedValueOnce({
       ...BUILTIN_MODEL_CATALOG,
       cache: { path: '', fetched_at: 1, age_sec: 0, stale: false, refreshing: true, refresh_interval_hours: 24 },
     });
-    api.refreshModelCatalogInBackground.mockResolvedValueOnce({ ok: true, started: true });
-    api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [], refreshing: true });
+    api.refreshModelCatalogInBackground.mockResolvedValueOnce({ ok: true, started: refreshing });
+    if (refreshing) api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [], refreshing: true });
     const container = await mount(client, 'en', replay.scenes);
 
     const refreshedCatalog = {
@@ -813,6 +813,8 @@ describe('Phase 31 workbench', () => {
       cache: { path: '', fetched_at: 2, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 },
     };
     api.getModelCatalog.mockResolvedValue(refreshedCatalog);
+    const late = deferred<typeof refreshedCatalog>();
+    if (!refreshing) api.getModelCatalog.mockReturnValueOnce(late.promise);
     api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [upgrades().upgrades[0]], refreshing: false });
 
     const copy = MESSAGES.en.guided.m3.launch;
@@ -826,6 +828,21 @@ describe('Phase 31 workbench', () => {
     await click(container, copy.upgrades.all);
     await click(container, copy.back);
 
+    const upgradedPickers = () => collectElements(container, el => el.tagName === 'FIELDSET')
+      .map(row => collectElements(row, el => el.tagName === 'SELECT'))
+      .filter(row => row[1] && propsOf(row[1]).value === 'gpt-6.3-sol')
+      .map(row => row[2]);
+    if (!refreshing) {
+      expect(upgradedPickers()).toHaveLength(2);
+      for (const picker of upgradedPickers()) expect(propsOf(picker).disabled).toBe(true);
+      await act(async () => late.resolve(refreshedCatalog));
+    }
+    expect(upgradedPickers()).toHaveLength(2);
+    for (const picker of upgradedPickers()) {
+      expect(propsOf(picker).disabled).toBeFalsy();
+      expect(collectElements(picker, el => el.tagName === 'OPTION').map(el => propsOf(el).value).filter(Boolean))
+        .toEqual(['low', 'medium', 'high']);
+    }
     const editor = collectElements(container, el => Boolean(propsOf(el).className?.toString().includes('guided-launch-bar__panel-editor')))[0];
     const firstSeat = collectElements(editor, el => el.tagName === 'FIELDSET')[0];
     const effortSelect = collectElements(firstSeat, el => el.tagName === 'SELECT')[2];

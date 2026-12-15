@@ -552,7 +552,8 @@ function upgradeQuery({ lineup: { roles, model_overrides }, panelists, scenes }:
   return { lineup: { roles, model_overrides }, ...(panelists && { panelists }), ...(scenes && { scenes }) };
 }
 
-function UpgradeNotice({ context, session, pending, applying, upgradeError, onClearUpgradeError, onReplace, refreshRequested, onCatalogUpdated }: {
+function UpgradeNotice({ context, session, pending, applying, upgradeError, onClearUpgradeError, onReplace, refreshRequested, onCatalogUpdated, onTargets }: {
+  onTargets(targets: ModelUpgrade[]): void;
   refreshRequested: React.RefObject<boolean>;
   context: LaunchUpgradeContext;
   session: NonNullable<GuidedLaunchBarProps['upgradeSession']>;
@@ -566,6 +567,8 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
   const { client, request } = context;
   const catalogUpdatedRef = useRef(onCatalogUpdated);
   catalogUpdatedRef.current = onCatalogUpdated;
+  const targetsRef = useRef(onTargets);
+  targetsRef.current = onTargets;
   const { messages, locale } = useI18n();
   const separator = locale === 'zh' ? ' · ' : ' | ';
   const arrow = locale === 'zh' ? ' → ' : ' -> ';
@@ -593,6 +596,7 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
         setItems(result.upgrades);
         setQueryFailed(false);
         if (initial && result.refreshing) startPolling();
+        else targetsRef.current(result.upgrades);
       } catch {
         if (!closed) setQueryFailed(true);
       }
@@ -792,6 +796,27 @@ export function GuidedLaunchBar({
     : suppliedUpgradeContext;
   const latestUpgradeContext = useRef(upgradeContext);
   latestUpgradeContext.current = upgradeContext;
+  const upgradedModels = useRef(new Set<string>());
+  const latestCatalog = useRef(catalog);
+  latestCatalog.current = catalog;
+  const catalogRead = useRef<Catalog | null>(null);
+  // Page-load discovery can finish before the card opens. Keep this read alive
+  // when applying the upgrade remounts the notice or the user returns to edit.
+  function syncMissingTargets(targets: ModelUpgrade[]) {
+    if (!upgradeContext || !onCatalogUpdated || catalogRead.current === catalog) return;
+    const missing = targets.some(({ provider, to_model, slots }) =>
+      slots.some(slot => slot.kind === 'role' || slot.kind === 'panelist')
+      && !catalog.models.some(model => model.id === to_model && model.providers.includes(provider)));
+    if (!missing) return;
+    const { client } = upgradeContext;
+    catalogRead.current = catalog;
+    void client.getModelCatalog().then(fresh => {
+      if (!barMounted.current || latestUpgradeContext.current?.client !== client || latestCatalog.current !== catalog) return;
+      if (fresh.models.length) onCatalogUpdated(fresh);
+    }).catch(() => {}).finally(() => {
+      if (catalogRead.current === catalog) catalogRead.current = null;
+    });
+  }
   const latestCallbacks = useRef({
     onUpgradesApplied, onSceneModeUpdated, dispatchCrossReview: crossReview?.dispatch,
     hasUpdatedPlan: Boolean(crossReview?.updatedPlan),
@@ -869,6 +894,7 @@ export function GuidedLaunchBar({
       // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists,
       // and explicit dispatch handles upgrades returning to the prior custom/recommended lineup after plan_changed.
       if (next.lineup !== undefined || next.panelists !== undefined || next.scenes !== undefined) {
+        for (const target of targets) upgradedModels.current.add(`${target.provider}:${target.to_model}`);
         latestCallbacks.current.onUpgradesApplied?.(next);
         if (next.panelists !== undefined || next.lineup !== undefined) {
           latestCallbacks.current.dispatchCrossReview?.({ type: 'lineupChanged' });
@@ -1096,7 +1122,8 @@ export function GuidedLaunchBar({
           const parsed = parseRoleSpec(lineup.model_overrides?.[role] ?? '', provider);
           const models = modelsForProvider(catalog.models, provider);
           const selectedModel = models.find((model) => model.id === parsed.model);
-          const efforts = effortOptionsFor(selectedModel, provider, catalog.efforts);
+          const awaitingCatalog = !selectedModel && upgradedModels.current.has(`${provider}:${parsed.model}`);
+          const efforts = awaitingCatalog ? [] : effortOptionsFor(selectedModel, provider, catalog.efforts);
           // A known model whose tool takes no effort shows a note instead of a picker.
           const noEffort = !!selectedModel && efforts.length === 0;
           const unverified = effortSourceFor(selectedModel, provider) === 'default';
@@ -1136,7 +1163,7 @@ export function GuidedLaunchBar({
                       </span>
                     ) : null}
                   </span>
-                  <select className="guided-setup__input" value={parsed.effort} disabled={!parsed.model} onChange={(event) =>
+                  <select className="guided-setup__input" value={parsed.effort} disabled={!parsed.model || awaitingCatalog} onChange={(event) =>
                     onLineupChange(assignRoleModelSpec(lineup, role, provider, parsed.model, event.currentTarget.value,
                       parsed.speed))}>
                     <option value="">—</option>
@@ -1229,7 +1256,9 @@ export function GuidedLaunchBar({
               {specialists.map((member) => {
                 const parsed = parseRoleSpec(`${member.provider}:${member.model}`, member.provider);
                 const models = modelsForProvider(catalog.models, member.provider);
-                const efforts = effortOptionsFor(models.find((entry) => entry.id === parsed.model), member.provider, catalog.efforts);
+                const selectedModel = models.find((entry) => entry.id === parsed.model);
+                const awaitingCatalog = !selectedModel && upgradedModels.current.has(`${member.provider}:${parsed.model}`);
+                const efforts = awaitingCatalog ? [] : effortOptionsFor(selectedModel, member.provider, catalog.efforts);
                 const label = copy.recommendation.panelPerspectives[member.perspective] ?? member.perspective;
                 const change = (next: { provider?: string; model?: string; effort?: string }) =>
                   onPanelistsChange(assignPanelist(specialists, member.id, next, catalog));
@@ -1249,9 +1278,9 @@ export function GuidedLaunchBar({
                         {models.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
                       </select>
                     </label>
-                    {efforts.length ? (
+                    {efforts.length || awaitingCatalog ? (
                       <label>{copy.lineup.effort}
-                        <select className="guided-setup__input" value={parsed.effort}
+                        <select className="guided-setup__input" value={parsed.effort} disabled={awaitingCatalog}
                           onChange={(event) => change({ effort: event.currentTarget.value })}>
                           {efforts.some((effort) => effort.id === parsed.effort) ? null : <option value={parsed.effort}>{parsed.effort || '—'}</option>}
                           {efforts.map((effort) => <option key={effort.id} value={effort.id}>{effortDisplayName(effort.id, effort.label, locale)}</option>)}
@@ -1398,7 +1427,7 @@ export function GuidedLaunchBar({
               context={upgradeContext} session={upgradeSession}
               pending={pending} applying={applying} upgradeError={upgradeError}
               onClearUpgradeError={() => setUpgradeError(null)} onReplace={runReplace} refreshRequested={refreshRequested}
-              onCatalogUpdated={onCatalogUpdated} />
+              onCatalogUpdated={onCatalogUpdated} onTargets={syncMissingTargets} />
           ) : null}
           {bindings ? (
             <section className="guided-launch-bar__bindings" aria-label={copy.launch.bindingsTitle}>

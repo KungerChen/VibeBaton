@@ -5985,3 +5985,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - GuidedLaunchBar.tsx 在当前提醒中记录项目接口返回的 changed 指纹，过滤已写入的备用槽位，保留同一型号的角色、专家和场景。回归用例验证首次失败时会话未变，原卡重试只重写场景，成功后更新会话一次。使用模拟接口，未实际发车。
 - 定向 58 项、类型检查和构建通过，Vite 提示部分分块超过 500 kB。共享 admission.lock 写入受限，在 %TEMP%/m3retry85ca/repo 的干净 Git 副本执行 Python 全量，隔离 HOME 和 USERPROFILE。副本快照 73dc0a5 在追加日志前逐字节比对 1125 个跟踪文件一致。证据在 %TEMP%/m3retry85ca/ 下的 red、target、type、build、full、pywork 和 python 日志。全量验证中。
 - 05:21 PST，前端全量 195 文件 3004 项通过。Python 门禁退出码 0，241 模块共 3357 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行超时，原时限独立复核 4 项通过，记 1 个 FLAKY。已解除副本的依赖联接，保留工作树联接。已自测，待用户验收。
+
+## 20261215-131411-p31-m3-catalog
+
+- 2026-12-15 13:14 PST，分支 baton/71d30b/ms-m3，回退参考 80324cf。按 M3 复审修复页面刷新先于确认卡完成时的目录同步。保留已有后端席位和备用处理。
+- GuidedWorkbench.phase31.test.tsx 新增 started=false、refreshing=false 的挂载用例。修复前升级返回编辑器时强度仍可选。首次修复后提醒重挂载触发重复读取，合并同一目录的在途请求后通过。
+- GuidedLaunchBar.tsx 按提供方和型号检查角色及专家的后继，缺失时异步补读目录并同步给蓝图。返回编辑器后继续接收结果。目录缺失期间保留已规范化的规格，禁用该后继的强度选择，正常发车不等待补读。
+- 定向门禁 61 项通过。测试核对两个选择器只提供 low、medium、high，编辑专家后模拟发车保留 gpt-6.3-sol@medium。未实际发车，浏览器走查按 RFC 由宿主终审。证据在 %TEMP%/m3sol1313/，Python 使用独立 Git 副本 repo（临时快照 60c6248），隔离 HOME 与 USERPROFILE，追加本记录前已逐字节核对 1125 个跟踪文件。
+- 14:07 PST，类型检查、构建及前端全量（195 文件、3009 项）通过，Vite 提示部分分块超过 500 kB。Python 门禁退出码 0，241 模块、3358 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行首跑 3 项超时，原时限独立复核通过，记 1 个 FLAKY。已自测，待用户验收。
