@@ -90,6 +90,87 @@ class CustomizePanelPlanTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     customize_panel_plan(auto_plan(), bad, READY, MODELS)
 
+    def test_config_panel_preserves_fallbacks_and_untouched_seats_on_single_upgrade(self) -> None:
+        base = {
+            "source": "config",
+            "ranking_as_of": None,
+            "synthesizer_provider": "codex_sub",
+            "synthesizer_model": "gpt-6.2-astra@high",
+            "synthesizer_prompt": "prompts/panel_synthesize.md",
+            "synthesizer_fallback": [],
+            "max_concurrency": 3,
+            "members": [
+                {
+                    "id": "ux_copy", "perspective": "UX & Copy",
+                    "provider": "codex_sub", "model": "gpt-6.2-astra@high",
+                    "prompt_file": "prompts/ux.md", "fallback": [],
+                },
+                {
+                    "id": "visual_structure", "perspective": "Visual & Structure",
+                    "provider": "claude_sub", "model": "custom-internal-v1@high",
+                    "prompt_file": "prompts/visual.md",
+                    "fallback": [{"provider": "claude_sub", "model": "claude-sonnet-5-5@high"}],
+                },
+                {
+                    "id": "source_safety", "perspective": "Source & Safety",
+                    "provider": "agy_sub", "model": "gemini-4-carbon@high",
+                    "prompt_file": "prompts/source.md",
+                    "fallback": [{"provider": "codex_sub", "model": "gpt-6.2-astra@high"}],
+                },
+            ],
+        }
+        updated, error = customize_panel_plan(
+            base,
+            choices(
+                ("codex_sub", "gpt-6.2-sol@high"),
+                ("claude_sub", "custom-internal-v1@high"),
+                ("agy_sub", "gemini-4-carbon@high"),
+            ),
+            ["codex_sub", "claude_sub"],
+            MODELS,
+        )
+        self.assertIsNone(error)
+        assert updated is not None
+        self.assertEqual(updated["members"][0]["model"], "gpt-6.2-sol@high")
+        self.assertEqual(updated["members"][0]["fallback"], [])
+        self.assertEqual(updated["members"][1]["fallback"], [{"provider": "claude_sub", "model": "claude-sonnet-5-5@high"}])
+        self.assertEqual(updated["members"][2]["fallback"], [{"provider": "codex_sub", "model": "gpt-6.2-astra@high"}])
+
+        self.assertEqual(
+            customize_panel_plan(
+                base,
+                choices(
+                    ("codex_sub", "gpt-6.2-sol@high"),
+                    ("claude_sub", "custom-internal-v2@high"),
+                    ("agy_sub", "gemini-4-carbon@high"),
+                ),
+                ["codex_sub", "claude_sub"],
+                MODELS,
+            ),
+            (None, PANEL_CUSTOM_UNAVAILABLE),
+        )
+        same_plan = {
+            **base,
+            "members": [
+                base["members"][0],
+                {**base["members"][1], "provider": "codex_sub", "model": "gpt-6.2-sol@high"},
+                {**base["members"][2], "provider": "codex_sub", "model": "gpt-6.2-sol@high"},
+            ],
+        }
+        self.assertEqual(
+            customize_panel_plan(
+                same_plan,
+                choices(
+                    ("codex_sub", "gpt-6.2-sol@medium"),
+                    ("codex_sub", "gpt-6.2-sol@high"),
+                    ("codex_sub", "gpt-6.2-sol@high"),
+                ),
+                ["codex_sub"],
+                MODELS,
+            ),
+            (None, PANEL_CUSTOM_SAME_MODEL),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

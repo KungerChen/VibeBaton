@@ -1306,10 +1306,16 @@ def customize_panel_plan(
     if len(chosen) != len(choices) or set(chosen) != {member["id"] for member in members}:
         raise ValueError("panelists must name each specialist of this panel once")
     resolved_models = model_catalog.ensure_resolved(list(models))
+    is_config = plan.get("source") == "config"
     canonical_ids: list[str] = []
-    for provider, spec in chosen.values():
+    for member in members:
+        provider, spec = chosen[member["id"]]
+        unchanged = is_config and provider == member["provider"] and spec == member["model"]
         model_id, _, effort = split_speed(spec)[0].partition("@")
         entry = model_catalog.find_catalog_model(provider, model_id, resolved_models)
+        if unchanged:
+            canonical_ids.append(entry["id"] if entry is not None else model_id)
+            continue
         if (provider not in ready_providers or entry is None
                 or (effort and effort not in allowed_efforts(entry, provider))):
             return None, PANEL_CUSTOM_UNAVAILABLE
@@ -1322,9 +1328,13 @@ def customize_panel_plan(
         "members": [
             {
                 **member, "provider": chosen[member["id"]][0], "model": chosen[member["id"]][1],
-                # A specialist that fails falls back to the other choices.
-                "fallback": [{"provider": provider, "model": spec} for provider, spec in targets
-                             if (provider, spec) != chosen[member["id"]]],
+                # Preserve explicit config-panel fallbacks; custom auto/manual panels fall back to peer choices.
+                "fallback": (
+                    list(member.get("fallback") or [])
+                    if is_config
+                    else [{"provider": provider, "model": spec} for provider, spec in targets
+                          if (provider, spec) != chosen[member["id"]]]
+                ),
             }
             for member in members
         ],
