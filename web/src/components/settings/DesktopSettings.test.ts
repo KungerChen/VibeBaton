@@ -67,8 +67,7 @@ async function mountDesktopSettings({
   await act(async () => {
     testRoot.render(createElement(
       I18nProvider,
-      { initialLocale: 'en' },
-      createElement(DesktopSettings, { client, onToast }),
+      { children: createElement(DesktopSettings, { client, onToast }) },
     ));
   });
   await act(async () => { await Promise.resolve(); });

@@ -456,6 +456,9 @@ describe('mounted Settings Centre', () => {
     setup();
     vi.spyOn(client, 'getModelCatalog').mockRejectedValue(new Error());
     props.lineup = { roles: { critical_executor: 'codex_sub' }, model_overrides: { critical_executor: 'codex_sub:gpt-6@high' } };
+    vi.spyOn(client, 'getLineupProfiles').mockResolvedValue({
+      profiles: [], last_used: { ...props.lineup, profile_id: null, profile_name: null, panel_auto_team: true, updated_at: 1 },
+    });
     const save = vi.spyOn(client, 'saveLineupProfile');
     const remove = vi.spyOn(client, 'deleteLineupProfile');
     const saveLastUsed = vi.spyOn(client, 'saveLastUsedLineup').mockResolvedValue({
@@ -514,6 +517,9 @@ describe('mounted Settings Centre', () => {
     vi.spyOn(api, 'getL0Models').mockResolvedValue({ models: [], auto_selected: null });
     vi.spyOn(api, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
     const team = { ready: true, source: 'cli' as const, roles: { brainstorm_and_final_gate: 'codex_sub' }, notes_en: '', notes_zh: '' };
+    vi.spyOn(api, 'getLineupProfiles').mockResolvedValue({
+      profiles: [], last_used: { roles: team.roles, model_overrides: {}, profile_id: null, profile_name: null, updated_at: 1 },
+    });
     const readiness = { drivers: [], http_api_keys_present: [], scanned_at: 1 };
     const scan = vi.spyOn(api, 'scanCliRegistry').mockResolvedValue({ scan: readiness, lineup: { ...team, ready: false } });
     const recommendation = { mode: 'overnight', size: 'medium', preset: null,

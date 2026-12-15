@@ -1485,6 +1485,15 @@ function GuidedSetupBody({
     if (firstUseBlocksAutoContinue || !effectiveLineup || !canContinue || !workspaceSaved) return;
     void run('continue', async () => {
       if (workspace?.path) await rememberWorkspace(workspace);
+      // Standalone setup owns persistence. The workbench saves on acceptance or launch.
+      if (firstUse === undefined && api.saveLastUsedLineup) {
+        void api.saveLastUsedLineup({
+          roles: effectiveLineup.roles,
+          model_overrides: effectiveLineup.model_overrides ?? {},
+          profile_id: matchedProfile?.id ?? null,
+          profile_name: matchedProfile?.name ?? null,
+        }).catch(() => {});
+      }
       // A hand-changed team is kept by the Blueprint recommendation; an untouched one follows the project size.
       confirmLineup({ ...effectiveLineup, customized: lineupCustomized }, onReady);
     });

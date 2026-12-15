@@ -157,9 +157,16 @@ describe('the workbench with its real Workspace & tools wizard', () => {
     vi.unstubAllGlobals();
   });
 
-  test('a new session on a ready workspace lands on Blueprint by itself, saving the stage and the last team once', async () => {
+  test('a ready first session saves the team once on acceptance and then opens Blueprint', async () => {
     const server = fakeServer(session('setup'));
     await mount(server);
+    expect(step()).toBe('setup');
+    expect(server.saved().active_stage).toBe('setup');
+    expect(server.calls.saveLastUsedLineup).not.toHaveBeenCalled();
+    const accept = findNode(container, (_node, props) => props['data-primary'] === 'true');
+    assert(accept);
+    expect(accept.textContent).toBe(MESSAGES.en.guided.m3.lineup.firstUse.accept);
+    await act(async () => { (propsOf(accept).onClick as () => void)(); });
     expect(step()).toBe('brainstorm');
     expect(server.saved().active_stage).toBe('blueprint');
     expect(capsuleState()).toBe('ready');

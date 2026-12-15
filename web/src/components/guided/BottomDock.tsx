@@ -315,9 +315,7 @@ export function BottomDock({
       }
     } else if (!gateSelectionLocked && activeGates.length > 0) {
       const top = activeGates[0];
-      if (!gateSelection || gateSelection.kind !== 'live' || gateSelection.eventId !== top.event_id) {
-        setGateSelection({ kind: 'live', scope: top.scope, targetId: top.target_id, eventId: top.event_id });
-      }
+      setGateSelection({ kind: 'live', scope: top.scope, targetId: top.target_id, eventId: top.event_id });
     }
   }, [activeGates, sortedReceipts, gateSelection, gateSelectionLocked, gateCopy, relay.handoff.receiptFailed, relay.handoff.receiptPassed, relay.handoff.scopes]);
 

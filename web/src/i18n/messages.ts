@@ -2339,6 +2339,7 @@ export interface Messages {
     setup: {
       pickFolder: string;
       applyPath: string;
+      resetPath: string;
       pathPlaceholder: string;
       currentFolder: string;
       browsing: string;

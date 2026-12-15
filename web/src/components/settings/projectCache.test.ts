@@ -51,6 +51,7 @@ function setup() {
   const config = vi.spyOn(client, 'getRolesConfig').mockResolvedValue(initial);
   const catalogs = vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
   const lineups = vi.spyOn(client, 'getLineupProfiles').mockResolvedValue(profile('First lineup'));
+  vi.spyOn(client, 'queryModelUpgrades').mockResolvedValue({ upgrades: [], refreshing: false });
   const prices = vi.spyOn(client, 'getPricing').mockResolvedValue(pricing);
   // The project page also reads the failure-diagnosis and worktree-preset settings; keep those reads off the stubbed fetch.
   vi.spyOn(client, 'getDiagnosisConfig').mockResolvedValue({

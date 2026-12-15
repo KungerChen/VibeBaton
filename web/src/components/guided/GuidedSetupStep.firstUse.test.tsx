@@ -261,7 +261,7 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
     Object.assign(api, { saveLastUsedLineup });
     const events: string[] = [];
     const onAcceptRecommendation = vi.fn(async () => {});
-    const onConfigureManually = vi.fn(() => { events.push('editor'); });
+    const onConfigureManually = vi.fn((_lineup: RecommendedLineup) => { events.push('editor'); });
     const onReady = vi.fn(() => { events.push('ready'); });
     const screen = await mountSetup(api, {
       props: {

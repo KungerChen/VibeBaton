@@ -5928,3 +5928,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - `tests/test_model_upgrades_api.py` 用父表、根级及带引号和空格的点分键复现三次 HTTP 400（`%TEMP%/m2dotted-2a22903.log`）。修复后三种写法均返回 200，全文核对主备同时升级、注释和未选字段保留。
 - 沙箱拒绝写入公共 Git 目录的 `admission.lock`（`%TEMP%/m2full-2a22903.log`）。09:03 在 `%TEMP%/m2-2a22903-dotted` 逐字节核对 1117 个跟踪文件，联接前端依赖后启动全量门禁。验证中。
 - 09:49 PST，两道门禁退出码均为 0。工作树定向 9 模块 320 项通过（`%TEMP%/m2target-2a22903.log`）。副本全量 241 模块 3353 项，跳过 21 项，耗时 2769.550 秒（`%TEMP%/m2exportfull-2a22903.log`）。`test_conflict_resolver_engine.py` 并行首跑 3 项超时，独跑 4 项全过，记 FLAKY。临时依赖联接已解除，策略阻止递归清理副本。`git diff --check` 通过。已自测，待用户验收。
+
+### [20261214-180656-p31-m3-gates] Phase 31 M3 首次确认与设置回归
+
+- 2026-12-14 18:06 PST，分支 `baton/71d30b/ms-m3`，回退参考 `de45768`。复现 4 文件 5 项失败（`%TEMP%/m3before71.log`）。独立 GuidedSetupStep 恢复保存上次阵容，Workbench 仍由接受推荐或发车负责保存。
+- workbenchReadiness 覆盖首次暂停、点击主操作后单次保存并进入蓝图。设置测试显式提供已配置阵容，隔离型号查询，继续检查开关写入、草稿保留和审批请求。类型检查另发现 BottomDock 重复条件、resetPath 类型缺失和两处测试签名错误，均已修正。
+- 定向 57 项、前端全量 195 文件 3000 项、类型检查、生产构建和 git diff --check 通过。构建提示部分分块超过 500 kB。日志在 `%TEMP%/71m3{target,web2,types2,build2}.log`。交互由 React 挂载测试验证，未做真实桌面验收。
+- 原工作树无权写共享 Git 目录的 admission.lock。18:04 在 `%TEMP%/vb71m3-regression-de45768` 独立克隆并联接依赖后运行 Python 全量，期间同步了后续前端类型和测试修正，18:06 核对 1125 个跟踪文件内容一致。验证中，见 `%TEMP%/71m3pyrun.log`。
+- 18:42 PST，首轮仅 test_desktop_app 因真实用户目录的登录锁拒写而失败。将 USERPROFILE 和 HOME 指向临时目录后，定向 14 项通过，副本全量 241 模块 3357 项，跳过 21 项，0 失败、0 不稳定，退出码 0（`%TEMP%/71m3isolated.log`）。自动策略阻止递归清理临时副本和用户目录，已解除临时依赖联接。已自测，待用户验收。
