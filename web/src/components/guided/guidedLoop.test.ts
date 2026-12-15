@@ -1,4 +1,4 @@
-import { act, Children, createElement, isValidElement, useCallback, useState, type ReactElement, type ReactNode } from 'react';
+import { act, Children, createElement, isValidElement, useCallback, useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, BatonApiClient, type BrainstormTurnResult, type GuidedSession, type GuidedSessionPatch } from '../../api/client';
@@ -16,8 +16,10 @@ import { GuidedWorkbench, startReplannedRevision, useGuidedWorkbenchView, type G
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => createElement('div', { 'data-testid': 'live-canvas' }) }));
 vi.mock('./GuidedSetupStep', async (load) => {
   const actual = await load<typeof import('./GuidedSetupStep')>();
-  return { ...actual, GuidedSetupStep: (props: { onReady: (value: typeof lineup) => void }) =>
-    createElement('button', { onClick: () => props.onReady(lineup) }, 'Use team') };
+  return { ...actual, GuidedSetupStep: ({ onFirstUseRead, onReady }: import('./GuidedSetupStep').GuidedSetupStepProps) => {
+    useEffect(() => { onFirstUseRead?.('configured'); }, [onFirstUseRead]);
+    return createElement('button', { onClick: () => onReady(lineup) }, 'Use team');
+  } };
 });
 
 function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
@@ -225,7 +227,9 @@ function fakeServer(initial: GuidedSession) {
     getWorkspaceInfo: vi.fn(async () => ({ path: '/repo', is_git_repo: true, has_commits: true })),
     getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
     getModelCatalog: vi.fn(async () => { throw new Error('use built-in catalog'); }),
-    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })),
+    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: {
+      roles: lineup.roles, model_overrides: {}, profile_id: null, profile_name: null, updated_at: 1,
+    } })),
     saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
     saveLineupProfile: vi.fn(), deleteLineupProfile: vi.fn(),
     getRolesConfig: vi.fn(async () => ({ budget_profile: 'balanced' })),

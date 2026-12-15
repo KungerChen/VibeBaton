@@ -5936,3 +5936,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 定向 57 项、前端全量 195 文件 3000 项、类型检查、生产构建和 git diff --check 通过。构建提示部分分块超过 500 kB。日志在 `%TEMP%/71m3{target,web2,types2,build2}.log`。交互由 React 挂载测试验证，未做真实桌面验收。
 - 原工作树无权写共享 Git 目录的 admission.lock。18:04 在 `%TEMP%/vb71m3-regression-de45768` 独立克隆并联接依赖后运行 Python 全量，期间同步了后续前端类型和测试修正，18:06 核对 1125 个跟踪文件内容一致。验证中，见 `%TEMP%/71m3pyrun.log`。
 - 18:42 PST，首轮仅 test_desktop_app 因真实用户目录的登录锁拒写而失败。将 USERPROFILE 和 HOME 指向临时目录后，定向 14 项通过，副本全量 241 模块 3357 项，跳过 21 项，0 失败、0 不稳定，退出码 0（`%TEMP%/71m3isolated.log`）。自动策略阻止递归清理临时副本和用户目录，已解除临时依赖联接。已自测，待用户验收。
+
+### [20261214-191023-p31-m3-remediation] Phase 31 M3 发车确认复审修复
+
+- 2026-12-14 19:10 PST，分支 `baton/71d30b/ms-m3`，基线 `c5e33ac`。按 M3 复审修复五项阻断。修改前 React 挂载测试五项失败，见 `%TEMP%/m3red2.log`。
+- GuidedBrainstormStep 在首次判定期间拦截未手改、无重放的发车，读取失败放行。重新规划沿用父运行并关闭升级入口。普通刷新按场景、用途、位置和原规格保留选择，变更该位置或关闭场景时丢弃旧选择。
+- web_server 为场景响应增加 saved_table。GuidedLaunchBar 依据 adjustments 将选中位置映射回原表，保留未就绪提供方和未选强度。选中格已改变或存在调整却缺少原表时停止保存。阵容显示和 last_used 复用 GuidedSetupStep 的匹配函数，按专家 ID、提供方和完整规格核对保存的专家。
+- 移除 client.modelUpgrades.test.ts 的重复导入。首次全量发现 crossReviewFlow 和 guidedLoop 的设置替身未报告首次判定，14 项发车测试阻塞，现由替身报告已配置。补齐重新规划测试的 RevisionResult 字段。修正后定向 44 项通过。
+- 19:12 PST 在 `%TEMP%/m3reg71c5e33ac` 独立克隆联接 web/node_modules，隔离 USERPROFILE、HOME 后运行 Python 全量，期间同步前端修改。验证中。浏览器连接列表为空，交互验证使用 React 挂载和模拟接口。
+- 19:27 PST，补测锁定确认卡和只保存角色的命名阵容。四项前端门禁重跑通过，定向 46 项，全量 195 文件 2988 项，类型检查和生产构建退出码均为 0。构建提示部分分块超过 500 kB。见 `%TEMP%/m3final71{0,1,2,3}.log`。
+- Python 全量结束前核对副本 1125 个跟踪文件，统一换行后与工作树一致。241 个模块共 3357 项，跳过 21 项，0 失败，退出码 0，见 `%TEMP%/m3python71.log`。git diff --check 通过。已自测，待用户验收。未做真实浏览器或实际运行发车验收。
+- 已解除临时副本的依赖联接并确认工作树依赖仍可用。自动策略拒绝递归删除，保留 `%TEMP%/m3reg71c5e33ac` 和 `%TEMP%/m3home71c5e33ac`。

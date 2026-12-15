@@ -4642,6 +4642,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         return {
             "state": saved["state"],
             "customized": saved_table is not None,
+            "saved_table": saved_table,
             "eligible": offer["eligible"],
             "usable_models": offer["usable_models"],
             "families": offer["families"],

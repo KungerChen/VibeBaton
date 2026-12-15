@@ -85,6 +85,7 @@ class SceneModeApiTests(GuidedApiTestCase):
         status, customized = self._put("/api/scene-mode", {"state": "on", "table": custom_table})
         self.assertEqual(status, 200, customized)
         self.assertTrue(customized["customized"])
+        self.assertEqual(customized["saved_table"]["backend_core"], custom_table["backend_core"])
         self.assertEqual(customized["table"]["backend_core"]["review"], [valid_spec])
         self.assertTrue(
             any(

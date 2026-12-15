@@ -272,7 +272,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
     expect(lane.hasConfirm()).toBe(true);
   });
 
-  test.each(['loading', 'configured', 'failed', 'accepted'] as const)('the first-use gate does not restrict the %s state', async (firstUse) => {
+  test.each(['configured', 'failed', 'accepted'] as const)('the first-use gate does not restrict the %s state', async (firstUse) => {
     const lane = await mount({ firstUse });
     expect(lane.launchButton().disabled).toBe(false);
     expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.blocked);

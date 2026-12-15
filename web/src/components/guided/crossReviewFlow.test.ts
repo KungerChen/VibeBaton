@@ -1,4 +1,4 @@
-import { act, createElement, type ComponentProps } from 'react';
+import { act, createElement, useEffect, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, expect, test, vi } from 'vitest';
 import { BatonApiClient, type CrossReviewSnapshot, type GuidedLaunchRunRequest, type GuidedSession,
@@ -12,7 +12,10 @@ import { GuidedWorkbench } from './GuidedWorkbench';
 
 vi.mock('./GuidedSetupStep', async (load) => ({
   ...await load<typeof import('./GuidedSetupStep')>(),
-  GuidedSetupStep: () => null,
+  GuidedSetupStep: ({ onFirstUseRead }: import('./GuidedSetupStep').GuidedSetupStepProps) => {
+    useEffect(() => { onFirstUseRead?.('configured'); }, [onFirstUseRead]);
+    return null;
+  },
 }));
 
 const { crossReview: copy, m3 } = MESSAGES.en.guided;
@@ -150,7 +153,9 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession()) {
   vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {
     path: '', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24,
   } });
-  vi.spyOn(client, 'getLineupProfiles').mockResolvedValue({ profiles: [], last_used: null });
+  vi.spyOn(client, 'getLineupProfiles').mockResolvedValue({ profiles: [], last_used: {
+    ...LINEUP, profile_id: null, profile_name: null, updated_at: 1,
+  } });
   vi.spyOn(client, 'getL0Models').mockResolvedValue({
     models: [A, B, C, D].map((model) => ({ provider: PROVIDER, model, label: model, effort: 'high', spec: `${PROVIDER}:${model}@high` })),
     auto_selected: null,

@@ -908,6 +908,8 @@ export interface SceneModeResponse {
     ranking_as_of: string | null;
   };
   table: SceneTable;
+  /** Validated custom table before readiness filtering and effort normalization. */
+  saved_table?: SceneTable | null;
   adjustments: SceneAdjustment[];
   options: SceneTargetOption[];
 }

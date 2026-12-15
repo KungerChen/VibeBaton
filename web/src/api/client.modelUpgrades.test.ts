@@ -1,7 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
 import { BatonApiClient, emptySceneTable, type UpgradeReply } from './client';
-// vitest.config.cts collects only .test.ts. Register the real workbench suite here too.
-import '../components/guided/GuidedWorkbench.phase31.test';
 
 function transport() {
   const fetch = vi.fn<typeof globalThis.fetch>();

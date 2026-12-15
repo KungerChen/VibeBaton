@@ -17,6 +17,7 @@ import {
   type ModelCatalogEntry,
   type ModelCatalogResponse,
   type RecommendedLineup,
+  type PanelSpecialist,
   type SavedLineupProfile,
   type TierRecommendation,
   type WorkspaceInfo,
@@ -583,14 +584,25 @@ export function applySavedLineup(
 export function matchSavedProfile(
   profiles: readonly SavedLineupProfile[],
   lineup: RecommendedLineup | null,
+  panel?: { selected?: readonly PanelSpecialist[] | null; recommended?: readonly PanelSpecialist[] | null },
 ): SavedLineupProfile | null {
   if (!lineup || profiles.length === 0) return null;
   const roleKeys = Object.keys(lineup.roles);
   if (roleKeys.length === 0) return null;
-  return profiles.find((profile) => roleKeys.every((role) => (
-    profile.roles?.[role] === lineup.roles[role]
-    && (profile.model_overrides?.[role] ?? '') === (lineup.model_overrides?.[role] ?? '')
-  ))) ?? null;
+  return profiles.find((profile) => {
+    if (panel) {
+      // A role-only profile uses the automatic panel until the user changes a seat.
+      const expected = profile.panelists?.length ? profile.panelists : panel.recommended ?? [];
+      const actual = panel.selected ?? panel.recommended ?? [];
+      if (actual.length !== expected.length || !expected.every(saved =>
+        actual.some(seat => seat.id === saved.id && seat.provider === saved.provider && seat.model === saved.model)
+      )) return false;
+    }
+    return roleKeys.every((role) => (
+      profile.roles?.[role] === lineup.roles[role]
+      && (profile.model_overrides?.[role] ?? '') === (lineup.model_overrides?.[role] ?? '')
+    ));
+  }) ?? null;
 }
 
 /** One line listing who plays each role (with model & effort when specified); falls back to notes. */

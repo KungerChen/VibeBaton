@@ -369,7 +369,7 @@ export interface LaunchUpgradeContext {
     | 'applyRoleModelUpgrades' | 'updateSceneMode' | 'dismissModelUpgrades'>;
   request: import('./GuidedBrainstormStep').LaunchRequest;
   workspace: WorkspaceIdentity;
-  sceneMode: Pick<SceneModeResponse, 'state' | 'customized'> | (() => Promise<SceneModeResponse>);
+  sceneMode: Pick<SceneModeResponse, 'state' | 'customized' | 'table' | 'saved_table' | 'adjustments'> | (() => Promise<SceneModeResponse>);
 }
 
 export interface GuidedLaunchBarProps {
@@ -472,6 +472,30 @@ function upgradedSelection({ lineup, panelists, scenes }: UpgradedSelection, sel
     }
   }
   return next;
+}
+
+// Match against the normalized slot, then edit its source in the untouched saved table.
+function upgradedSavedTable(current: Pick<SceneModeResponse, 'table' | 'saved_table' | 'adjustments'>,
+  selected: ModelUpgrade[]): SceneTable {
+  const { table, saved_table: raw, adjustments } = current;
+  if (!raw && adjustments.length) throw new Error('Original scene table unavailable');
+  const original = raw ?? table;
+  const result = structuredClone(original);
+  for (const slot of selected.flatMap(item => item.slots)) {
+    if (slot.kind !== 'scene') continue;
+    const [name, lane, index] = slot.id.split(':');
+    const scene = name as keyof SceneTable;
+    if ((lane !== 'review' && lane !== 'execute') || table[scene]?.[lane][Number(index)] !== slot.from_spec) {
+      throw new Error('Scene slot changed');
+    }
+    const source = original[scene][lane].findIndex(spec => {
+      const adjustment = adjustments.find(a => a.scene === scene && a.slot === lane && a.before === spec);
+      return (adjustment?.after ?? spec) === slot.from_spec;
+    });
+    if (source < 0) throw new Error('Saved scene slot changed');
+    result[scene][lane][source] = slot.to_spec;
+  }
+  return result;
 }
 
 /** Mounted for one open card and one request. A new request invalidates reads and unfinished writes. */
@@ -585,7 +609,7 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
           if (!active.current) return;
           if (current.customized) {
             if (current.state === 'unset') { setError('sceneFailed'); return; }
-            await client.updateSceneMode({ state: current.state, table: next.scenes });
+            await client.updateSceneMode({ state: current.state, table: upgradedSavedTable(current, targets) });
             if (!active.current) return;
           }
         }
@@ -705,6 +729,8 @@ export function GuidedLaunchBar({
   const panel = panelToggleState(panelFailure, controlsDisabled);
   const choices = [...new Set([...providers, ...Object.values(lineup.roles)])];
   const selectedSpecialists = panelists ?? recommendation.panelists ?? [];
+  const matchedProfile = matchSavedProfile(profiles, lineup,
+    mode === 'panel' ? { selected: panelists, recommended: recommendation.panelists } : undefined);
   const crossReviewState = crossReview?.confirmation;
   const pendingSnapshot = crossReviewState?.status === 'off' || crossReviewState?.status === 'confirmed'
     ? crossReview?.pendingSnapshot : null;
@@ -969,7 +995,7 @@ export function GuidedLaunchBar({
         {profiles.length ? (
           <div className="guided-launch-bar__saved">
             <label>{setup.savedProfilesTitle}{thisRunOnly}
-              <select className="guided-setup__input" disabled={controlsDisabled} value={matchSavedProfile(profiles, lineup)?.id ?? ''} onChange={(event) => {
+              <select className="guided-setup__input" disabled={controlsDisabled} value={matchedProfile?.id ?? ''} onChange={(event) => {
                 const profile = profiles.find((item) => item.id === event.currentTarget.value);
                 if (profile) {
                   onLineupChange(applySavedLineup(lineup, profile, choices, catalog));
@@ -1202,7 +1228,7 @@ export function GuidedLaunchBar({
             ) : null}
           </dl>
           <p className="guided-launch-bar__hard-floor">{policyCopy.hardFloor}</p>
-          {!savedLaunch && upgradeContext && upgradeSession && onUpgradesApplied ? (
+          {!locked && !savedLaunch && upgradeContext && upgradeSession && onUpgradesApplied ? (
             <UpgradeNotice key={JSON.stringify([upgradeContext.workspace, upgradeContext.request, upgradeContext.sceneMode])}
               context={upgradeContext} session={upgradeSession} onApplied={onUpgradesApplied}
               pending={pending} setApplying={setApplying} refreshRequested={refreshRequested} />

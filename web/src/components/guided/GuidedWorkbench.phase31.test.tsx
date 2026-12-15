@@ -51,7 +51,7 @@ function upgrades(): UpgradeReply {
   ] };
 }
 
-function server(options: { draft?: boolean; replay?: boolean; customized?: boolean; fail?: 'project' | 'scene' } = {}) {
+function server(options: { draft?: boolean; restored?: boolean; replan?: boolean; replay?: boolean; customized?: boolean; fail?: 'project' | 'scene' } = {}) {
   const driver: CliDriver = {
     id: 'codex', name: 'Codex', tier: 'official', binary: 'codex', summary_en: '', summary_zh: '', prereq: [],
     install_cmd: [], login_cmd: [], official_url: '', command_template: [], version_cmd: [], provider_ids: ['codex_sub'], env_keys: [],
@@ -85,14 +85,17 @@ function server(options: { draft?: boolean; replay?: boolean; customized?: boole
   };
   const draft = options.draft || options.replay;
   let saved: GuidedSession = {
-    schema_version: 1, active_stage: options.replay ? 'blueprint' : 'setup', workspace_path: '/repo',
-    brainstorm: { messages: [], checklist: [], latest_rfc_draft: draft ? replay.rfc_markdown : '',
+    schema_version: 1, active_stage: options.replay || options.restored || options.replan ? 'blueprint' : 'setup', workspace_path: '/repo',
+    brainstorm: { messages: [],
+      ...(options.replan && { guided_draft_parent_run_id: 'parent', replan_contexts: { parent: JSON.stringify({
+        ok: true, status: 'SUPERSEDED', run_id: 'parent', failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: '',
+      }) } }), checklist: [], latest_rfc_draft: draft ? replay.rfc_markdown : '',
       ...(draft && { guided_turn_snapshot: JSON.stringify(turn) }),
       selected_l0_model: null, has_online_draft: false },
     workflow: { mode: draft ? 'panel' : 'overnight', lineup: { ...lineup, customized: false }, preset: null, panel_enabled: !!draft,
       launch_request_id: options.replay ? replay.launch_request_id : null,
       ...(options.replay && { guided_pending_launch: JSON.stringify(replay) }) },
-    active_run_id: null, open_human_gate: null, open_drawer: null,
+    active_run_id: options.replan ? 'parent' : null, open_human_gate: null, open_drawer: null,
   };
   const workspace = { path: '/repo', generation: 3 };
   const fetch = vi.fn<typeof globalThis.fetch>(async (url) => { throw new Error('Unexpected request ' + url); });
@@ -100,6 +103,11 @@ function server(options: { draft?: boolean; replay?: boolean; customized?: boole
   client.mode = 'local';
   const api = {
     withRunWorkspace: vi.fn(() => client),
+    requestChanges: vi.fn<BatonApiClient['requestChanges']>(async () => ({
+      ok: true, action: 'revise', run_id: 'parent', status: 'SUPERSEDED', revision_run_id: 'child',
+      backup_tag: null, base_branch: 'main', base_head: 'abc', revisions_path: 'revisions',
+      revision_status: 'STARTED', daemon_pid: 42,
+    })),
     startRun: vi.fn<BatonApiClient['startRun']>(async () => ({ run_id: 'run31', status: 'STARTED', daemon_pid: 42 })),
     proposeBindings: vi.fn<BatonApiClient['proposeBindings']>(async () => ({
       criteria: [], commands: [], bindings: [], status: 'no_criteria', model: null, error: null,
@@ -171,9 +179,13 @@ describe('Phase 31 workbench', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const container = document.createElement('div');
     root = createRoot(container as unknown as HTMLElement);
+    await renderWorkbench(client, locale, sceneTable);
+    return container;
+  }
+
+  async function renderWorkbench(client: BatonApiClient, locale: 'en' | 'zh', sceneTable?: LaunchPayload['scenes']) {
     await act(async () => root!.render(<I18nProvider><GuidedWorkbench sceneTable={sceneTable} locale={locale} apiMode="local" client={client}
       liveSnapshot={null} onFollowRun={vi.fn()} /></I18nProvider>));
-    return container;
   }
 
   function button(container: TestElement, label: string) {
@@ -318,6 +330,70 @@ describe('Phase 31 workbench', () => {
     return { ...fixture, container, copy, labels: copy.upgrades };
   }
 
+  test('restored blueprint waits for first-use lookup before launching', async () => {
+    const { client, api, profiles } = server({ draft: true, restored: true });
+    const read = deferred<LineupProfilesResponse>();
+    api.getLineupProfiles.mockReturnValue(read.promise);
+    const container = await mount(client, 'en');
+    const action = button(container, MESSAGES.en.guided.m3.launch.action);
+    expect(propsOf(action).disabled).toBe(true);
+    await act(async () => read.resolve({ ...profiles, last_used: null }));
+    expect(propsOf(action).disabled).toBe(true);
+    expect(api.startRun).not.toHaveBeenCalled();
+  });
+
+  test('a failed lookup releases the restored blueprint', async () => {
+    const { client, api } = server({ draft: true, restored: true });
+    const read = deferred<LineupProfilesResponse>();
+    api.getLineupProfiles.mockReturnValue(read.promise);
+    const container = await mount(client, 'en');
+    const copy = MESSAGES.en.guided.m3.launch;
+    expect(propsOf(button(container, copy.action)).disabled).toBe(true);
+    await act(async () => read.reject(new Error('offline')));
+    await click(container, copy.action);
+    await click(container, copy.confirm);
+    expect(api.startRun).toHaveBeenCalledOnce();
+  });
+
+  test('replan keeps the inherited team and requests a child without upgrade writes', async () => {
+    const { api, container, copy, labels, replay } = await open({ replan: true });
+    expect(container.textContent).not.toContain(labels.all);
+    expect(api.queryModelUpgrades).not.toHaveBeenCalled();
+    await click(container, copy.confirm);
+    expect(api.requestChanges.mock.calls[0]?.[0]).toBe('parent');
+    expect(api.startRun).not.toHaveBeenCalled();
+    expect((await api.getGuidedSession()).workflow.lineup).toMatchObject(replay.lineup);
+    expect(api.applyRoleModelUpgrades).not.toHaveBeenCalled();
+  });
+
+  test('custom scene upgrades preserve filtered providers and original efforts', async () => {
+    const { api, container, labels, replay } = await open();
+    const current = structuredClone(await api.getSceneMode());
+    const raw = structuredClone(replay.scenes!);
+    raw.backend_core.review.unshift('offline:old');
+    raw.backend_core.execute.push('codex_sub:other@max');
+    current.table.backend_core.execute.push('codex_sub:other@high');
+    api.getSceneMode.mockResolvedValue({ ...current, saved_table: raw, adjustments: [
+      { scene: 'backend_core', slot: 'review', before: 'offline:old', after: '', reason: 'provider_not_ready' },
+      { scene: 'backend_core', slot: 'execute', before: 'codex_sub:other@max', after: 'codex_sub:other@high', reason: 'effort' },
+    ] });
+    await click(container, labels.all);
+    expect(api.updateSceneMode.mock.calls[0][0].table?.backend_core).toEqual({
+      review: ['offline:old', 'codex_sub:gpt-6.3-sol@medium'], execute: ['codex_sub:other@max'],
+    });
+  });
+
+  test('a stale custom slot stops before saving or applying the selection', async () => {
+    const { api, container, labels, replay } = await open();
+    const current = structuredClone(await api.getSceneMode());
+    current.table.backend_core.review[0] = 'codex_sub:manual';
+    api.getSceneMode.mockResolvedValue(current);
+    await click(container, labels.all);
+    expect(container.textContent).toContain(labels.sceneFailed);
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
+    expect((await api.getGuidedSession()).workflow.lineup).toMatchObject(replay.lineup);
+  });
+
   test('pending replay bypasses first use and sends the frozen payload without a refresh', async () => {
     const { api, container, copy, replay } = await open({ replay: true });
     expect(api.queryModelUpgrades).not.toHaveBeenCalled();
@@ -405,9 +481,14 @@ describe('Phase 31 workbench', () => {
     expect(container.textContent).not.toContain(labels.title);
   });
 
-  test('selected expert changes clear cross-review consent and preserve the other choices', async () => {
-    const { client, api, replay } = server({ draft: true });
+  test.each([true, false])('expert edits reset consent and profile association (saved seats: %s)', async savedSeats => {
+    const { client, api, replay, profiles } = server({ draft: true });
+    profiles.profiles.push({ ...replay.lineup, panelists: savedSeats ? replay.panelists : undefined, id: 'saved', name: 'Stable', updated_at: 1 });
+    const before = structuredClone(profiles.profiles);
     const container = await mount(client, 'en', replay.scenes);
+    const saved = collectElements(container, el => propsOf(el).className === 'guided-launch-bar__saved')[0];
+    const profile = () => propsOf(collectElements(saved, el => el.tagName === 'SELECT')[0]).value;
+    expect(profile()).toBe('saved');
     const { crossReview, m3: { launch } } = MESSAGES.en.guided;
     const group = collectElements(container, el => propsOf(el).className === 'guided-launch-bar__cross-review')[0];
     const toggle = collectElements(group, el => propsOf(el).role === 'switch')[0];
@@ -421,11 +502,14 @@ describe('Phase 31 workbench', () => {
     const choose = propsOf(input).onChange as (event: { currentTarget: { checked: boolean } }) => void;
     await act(async () => { choose({ currentTarget: { checked: true } }); });
     await click(container, launch.upgrades.apply);
+    expect(profile()).toBe('');
     expect(propsOf(toggle)['aria-checked']).toBe(false);
     expect(api.applyRoleModelUpgrades).not.toHaveBeenCalled();
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     await click(container, launch.confirm);
     const payload = api.startRun.mock.calls[0][0];
+    expect(api.saveLastUsedLineup.mock.calls[0][0]).toMatchObject({ profile_id: null, profile_name: null });
+    expect(profiles.profiles).toEqual(before);
     expect(payload).not.toHaveProperty('cross_review_snapshot');
     expect(payload.panelists).toMatchObject([{ model: 'gpt-6.2-sol@low' }, { model: 'opus-4.7' }]);
     expect(payload.lineup?.model_overrides).toEqual(replay.lineup.model_overrides);
@@ -446,11 +530,27 @@ describe('Phase 31 workbench', () => {
   });
 
   test('automatic scenes change only for this launch', async () => {
-    const { api, container, copy, labels } = await open({ customized: false });
+    const { api, client, replay, container, copy, labels } = await open({ customized: false });
     await click(container, labels.all);
     expect(api.updateSceneMode).not.toHaveBeenCalled();
+    await renderWorkbench(client, 'en', structuredClone(replay.scenes));
+    const refreshed = structuredClone(replay.scenes!);
+    refreshed.backend_core.execute.push('codex_sub:new');
+    await renderWorkbench(client, 'en', refreshed);
     await click(container, copy.confirm);
+    expect(api.startRun.mock.calls[0][0].scenes?.backend_core.execute).toEqual(['codex_sub:new']);
     expect(api.startRun.mock.calls[0][0].scenes?.backend_core.review).toEqual(['codex_sub:gpt-6.3-sol@medium']);
+  });
+
+  test('editing an upgraded slot clears the launch replacement even if the original model returns', async () => {
+    const { api, client, replay, container, copy, labels } = await open({ customized: false });
+    await click(container, labels.all);
+    const edited = structuredClone(replay.scenes!);
+    edited.backend_core.review[0] = 'codex_sub:manual';
+    await renderWorkbench(client, 'en', edited);
+    await renderWorkbench(client, 'en', structuredClone(replay.scenes));
+    await click(container, copy.confirm);
+    expect(api.startRun.mock.calls[0][0].scenes).toEqual(replay.scenes);
   });
 
   test('a normal launch does not wait for the query or background refresh', async () => {

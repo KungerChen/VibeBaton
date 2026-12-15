@@ -121,7 +121,7 @@ function card() {
         pending={false} disabled={false} catalog={BUILTIN_MODEL_CATALOG} confirmation={confirmation}
         onLineupChange={vi.fn()} onModeChange={vi.fn()} onSwitch={vi.fn()} onDismissSwitch={vi.fn()} onLaunch={vi.fn()}
         upgradeSession={{ skipped, onSkip }} onUpgradesApplied={applied} onConfirm={confirm}
-        upgradeContext={{ client: api, workspace, request: current, sceneMode: { state: 'off', customized } }}
+        upgradeContext={{ client: api, workspace, request: current, sceneMode: { state: 'off', customized, table: scenes, adjustments: [] } }}
         {...overrides} />
     </CrossReviewLaunchContext.Provider></I18nProvider>);
   });
@@ -153,9 +153,9 @@ describe('model upgrades on the launch card', () => {
     expect(collectElements(container, el => propsOf(el)['data-primary'] === 'true')).toEqual([button(m3.launch.confirm)]);
   });
 
-  test('replay never starts a refresh or a query', async () => {
+  test.each([{ savedLaunch: {} }, { locked: true }])('no refresh or query for %o', async props => {
     const { render, api, container } = card();
-    await render({ savedLaunch: {} });
+    await render(props);
     expect(api.refreshModelCatalogInBackground).not.toHaveBeenCalled();
     expect(api.queryModelUpgrades).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain(copy.title);

@@ -456,6 +456,20 @@ export function refreshedRecommendation(current: WorkflowRecommendation | null,
   return { ...current, ...panel };
 }
 
+// A refresh may change other slots. Keep a launch edit only while its source still occupies that slot.
+function refreshLaunchScenes(previous: SceneTable | null, applied: SceneTable | null, current: SceneTable | null) {
+  if (!previous || !current || !applied || previous === applied) return current;
+  const next = structuredClone(current);
+  for (const scene of Object.keys(current) as (keyof SceneTable)[]) {
+    for (const lane of ['review', 'execute'] as const) {
+      current[scene][lane].forEach((spec, index) => {
+        if (previous[scene]?.[lane][index] === spec) next[scene][lane][index] = applied[scene][lane][index];
+      });
+    }
+  }
+  return next;
+}
+
 function hasNonEmptySceneSlot(scenes: SceneTable | null | undefined): scenes is SceneTable {
   if (!scenes) return false;
   return Object.values(scenes).some(
@@ -784,7 +798,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [pauseAfterPlan, setPauseAfterPlan] = useState(false);
   const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean } | null>(null);
   // An upgrade applied in the confirmation card replaces the host's scene table for this visit.
-  const [scenes, setScenes] = useState<SceneTable | null>(sceneTable);
+  const [hostScenes, setHostScenes] = useState(sceneTable);
+  const [scenes, setScenes] = useState(sceneTable);
+  if (hostScenes !== sceneTable) {
+    setHostScenes(sceneTable);
+    setScenes(refreshLaunchScenes(hostScenes, scenes, sceneTable));
+  }
   const [budget, setBudget] = useState<BudgetProfile | 'unavailable' | null>(null);
   const [runLimits, setRunLimits] = useState<RunLimits | null | undefined>(null);
   const launchFlight = useRef(createLaunchFlight());
@@ -796,8 +815,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const initializedSelection = useRef(false);
   const [sessionRestored, setSessionRestored] = useState(false);
   const busy = busyAction !== null;
-
-  useEffect(() => { setScenes(sceneTable); }, [sceneTable]);
 
   useEffect(() => {
     let active = true;
@@ -1066,7 +1083,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const refreshFor = refreshNeeded ? pastedRfc ?? chatRfc : null;
   const refreshSize = refreshFor && !pasting ? turn?.guide?.size ?? undefined : undefined;
   // First use waits for an accepted recommendation or a hand-edited team; a pending replay is never gated.
-  const firstUseBlocked = firstUse === 'first' && selectedLineup.customized !== true && !pendingLaunch;
+  const firstUseBlocked = (firstUse === 'loading' || firstUse === 'first') && selectedLineup.customized !== true && !pendingLaunch;
   const launchable = (pasting
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent && !replanLaunchBlocked
     : canLaunch(card) && !!recommendation && !typing && !revisionPending && !retryError && !replanLaunchBlocked)
@@ -1329,7 +1346,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   /** Replace this run's team, specialists and scenes after upgrades were applied on the confirmation card. */
   function applyUpgrades(selection: UpgradedSelection) {
-    if (pendingLaunch) return;
+    if (revisionLaunch || pendingLaunch) return;
     const nextLineup: RecommendedLineup = {
       ...selectedLineup,
       roles: { ...selection.lineup.roles },
@@ -1515,7 +1532,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           // Workspace reuses its confirmed team. The automatic budget pick belongs to the blueprint and run.
           const reusable = automatic ? lineup : launchedLineup;
           const modelOverrides = reusable.model_overrides ?? {};
-          const profile = matchSavedProfile(profiles, { ...selectedLineup, roles: reusable.roles, model_overrides: modelOverrides });
+          const profile = matchSavedProfile(profiles,
+            { ...selectedLineup, roles: reusable.roles, model_overrides: modelOverrides },
+            request.mode === 'panel' ? { selected: request.panelists, recommended: activeRecommendation?.panelists } : undefined);
           void services.saveLastUsedLineup({
             roles: reusable.roles,
             model_overrides: modelOverrides,
@@ -1795,7 +1814,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             lineupEditorRequested={lineupEditorRequested}
             onLineupEditorOpened={onLineupEditorOpened}
             upgradeSession={upgradeSession}
-            upgradeContext={!pendingLaunch && upgradeClient && guidedSession.workspace ? {
+            upgradeContext={!revisionLaunch && !pendingLaunch && upgradeClient && guidedSession.workspace ? {
               client: upgradeClient, workspace: guidedSession.workspace,
               request: mode === 'panel' && !request.panelists && activeRecommendation?.panelists?.length
                 ? { ...request, panelists: activeRecommendation.panelists } : request,
@@ -1832,7 +1851,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             onOpenSceneSettings={onOpenSceneSettings}
             budget={budgetLabel} runLimits={limitsLabel} onOpenBudget={onOpenBudget} configIsDefault={configIsDefault} />
         ) : null}
-        {shownRecommendation && firstUseBlocked ? (
+        {shownRecommendation && firstUse === 'first' && firstUseBlocked ? (
           <div className="guided-brainstorm__failure guided-brainstorm__failure--launch-blocked guided-brainstorm__first-use" role="alert">
             <p>{m3.lineup.firstUse.blocked}</p>
           </div>
