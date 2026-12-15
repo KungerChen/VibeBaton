@@ -362,7 +362,9 @@ function prefersReducedMotion(): boolean {
 }
 
 /** Commit together after project and custom scene writes succeed. Preserve customized. */
-export type UpgradedSelection = Pick<import('./GuidedBrainstormStep').LaunchRequest, 'lineup' | 'panelists' | 'scenes'>;
+export type UpgradedSelection = Partial<Pick<import('./GuidedBrainstormStep').LaunchRequest, 'lineup' | 'panelists' | 'scenes'>>;
+
+type UpgradeSelectionBase = Pick<import('./GuidedBrainstormStep').LaunchRequest, 'lineup' | 'panelists' | 'scenes'>;
 
 export interface LaunchUpgradeContext {
   client: Pick<BatonApiClient, 'queryModelUpgrades' | 'refreshModelCatalogInBackground' | 'getModelCatalog'
@@ -452,24 +454,57 @@ function priceText({ price_from: before, price_to: after }: ModelUpgrade, copy: 
   return rates(before) === rates(after) ? copy.samePrice : copy.rates + separator + rates(before) + arrow + rates(after);
 }
 
-function upgradedSelection({ lineup, panelists, scenes }: UpgradedSelection, selected: ModelUpgrade[]) {
+function upgradedSelection(
+  current: UpgradeSelectionBase,
+  selected: ModelUpgrade[],
+  baseline: UpgradeSelectionBase = current,
+  savedSceneTable?: SceneTable,
+): UpgradedSelection {
   const slots = selected.flatMap(item => item.slots);
-  const next: UpgradedSelection = { lineup: { ...lineup, model_overrides: { ...lineup.model_overrides } } };
-  if (panelists) next.panelists = panelists.map(member => {
-    const slot = slots.find(s => s.kind === 'panelist' && s.id === member.id);
-    return slot ? { ...member, model: slot.to_spec } : member;
-  });
-  const changeScenes = scenes && slots.some(slot => slot.kind === 'scene');
-  if (scenes) next.scenes = changeScenes ? structuredClone(scenes) : scenes;
-  for (const slot of slots) {
-    if (slot.kind === 'role') next.lineup.model_overrides[slot.id] = slot.to_spec;
-    if (slot.kind === 'scene' && next.scenes) {
-      const [scene, lane, index] = slot.id.split(':');
-      const row = next.scenes[scene as keyof SceneTable];
-      if (!row || (lane !== 'review' && lane !== 'execute') || row[lane][Number(index)] !== slot.from_spec) {
-        throw new Error('Scene slot changed');
+  const next: UpgradedSelection = {};
+  const roleSlots = slots.filter(slot => slot.kind === 'role');
+  if (roleSlots.length) {
+    const nextOverrides = { ...current.lineup.model_overrides };
+    let lineupChanged = false;
+    for (const slot of roleSlots) {
+      if (current.lineup.roles[slot.id] === baseline.lineup.roles[slot.id]
+        && current.lineup.model_overrides[slot.id] === baseline.lineup.model_overrides[slot.id]) {
+        nextOverrides[slot.id] = slot.to_spec;
+        lineupChanged = true;
       }
-      row[lane][Number(index)] = slot.to_spec;
+    }
+    if (lineupChanged) next.lineup = { ...current.lineup, model_overrides: nextOverrides };
+  }
+  const panelistSlots = slots.filter(slot => slot.kind === 'panelist');
+  if (panelistSlots.length && current.panelists) {
+    let panelistsChanged = false;
+    const updatedPanelists = current.panelists.map(member => {
+      const slot = panelistSlots.find(s => s.id === member.id);
+      if (!slot) return member;
+      const prior = baseline.panelists?.find(p => p.id === member.id);
+      if (member.model === slot.from_spec && (!prior || (member.provider === prior.provider && member.model === prior.model))) {
+        panelistsChanged = true;
+        return { ...member, model: slot.to_spec };
+      }
+      return member;
+    });
+    if (panelistsChanged) next.panelists = updatedPanelists;
+  }
+  const sceneSlots = slots.filter(slot => slot.kind === 'scene');
+  if (sceneSlots.length) {
+    if (savedSceneTable) {
+      next.scenes = savedSceneTable;
+    } else if (current.scenes) {
+      const cloned = structuredClone(current.scenes);
+      for (const slot of sceneSlots) {
+        const [scene, lane, index] = slot.id.split(':');
+        const row = cloned[scene as keyof SceneTable];
+        if (!row || (lane !== 'review' && lane !== 'execute') || row[lane][Number(index)] !== slot.from_spec) {
+          throw new Error('Scene slot changed');
+        }
+        row[lane][Number(index)] = slot.to_spec;
+      }
+      next.scenes = cloned;
     }
   }
   return next;
@@ -736,6 +771,10 @@ export function GuidedLaunchBar({
   const upgradeContext = suppliedUpgradeContext && mode === 'panel' && specialists.length
     ? { ...suppliedUpgradeContext, request: { ...suppliedUpgradeContext.request, panelists: [...specialists] } }
     : suppliedUpgradeContext;
+  const latestUpgradeContext = useRef(upgradeContext);
+  latestUpgradeContext.current = upgradeContext;
+  const latestCallbacks = useRef({ onUpgradesApplied, onSceneModeUpdated });
+  latestCallbacks.current = { onUpgradesApplied, onSceneModeUpdated };
   const confirmationOpen = Boolean(!locked && !savedLaunch && confirmationView && upgradeContext && upgradeSession && onUpgradesApplied);
   const upgradeQueryKey = upgradeContext
     ? JSON.stringify([upgradeContext.workspace, upgradeQuery(upgradeContext.request), upgradeContext.sceneMode]) : '';
@@ -755,7 +794,7 @@ export function GuidedLaunchBar({
       return false;
     }
     const epoch = replaceEpoch.current;
-    const { client, request, workspace, sceneMode } = upgradeContext;
+    const { client, request, workspace } = upgradeContext;
     replacing.current = true;
     setApplying(true);
     setUpgradeError(null);
@@ -771,20 +810,29 @@ export function GuidedLaunchBar({
         if (result.skipped) { setUpgradeError('projectSkipped'); return false; }
       }
       failure = 'sceneFailed';
-      const next = upgradedSelection(request, targets);
-      if (next.scenes && next.scenes !== request.scenes) {
-        const current = typeof sceneMode === 'function' ? await sceneMode() : sceneMode;
+      let savedSceneTable: SceneTable | undefined;
+      const hasSceneSlots = targets.some(item => item.slots.some(slot => slot.kind === 'scene'));
+      if (hasSceneSlots) {
+        const liveContext = latestUpgradeContext.current;
+        if (!liveContext) return false;
+        const current = typeof liveContext.sceneMode === 'function' ? await liveContext.sceneMode() : liveContext.sceneMode;
         if (!barMounted.current || epoch !== replaceEpoch.current) return false;
         if (current.customized) {
           if (current.state === 'unset') { setUpgradeError('sceneFailed'); return false; }
           const saved = await client.updateSceneMode({ state: current.state, table: upgradedSavedTable(current, targets) });
           // App retains the saved table even if switching to mobile unmounted this blueprint.
-          onSceneModeUpdated?.(saved);
+          latestCallbacks.current.onSceneModeUpdated?.(saved);
           if (!barMounted.current || epoch !== replaceEpoch.current) return false;
+          savedSceneTable = saved.table;
         }
       }
+      const latestRequest = latestUpgradeContext.current?.request;
+      if (!latestRequest) return false;
+      const next = upgradedSelection(latestRequest, targets, request, savedSceneTable);
       // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists.
-      onUpgradesApplied(next);
+      if (next.lineup !== undefined || next.panelists !== undefined || next.scenes !== undefined) {
+        latestCallbacks.current.onUpgradesApplied?.(next);
+      }
       return true;
     } catch {
       if (barMounted.current && epoch === replaceEpoch.current) setUpgradeError(failure);

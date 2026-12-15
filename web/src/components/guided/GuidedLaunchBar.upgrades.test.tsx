@@ -209,7 +209,7 @@ describe('model upgrades on the launch card', () => {
     expect(api.updateSceneMode).toHaveBeenCalledWith({ state: 'off',
       table: expect.objectContaining({ backend_core: { review: [sol.slots[3].to_spec, 'untouched'], execute: [] } }) });
     expect(applied).not.toHaveBeenCalled();
-    await act(async () => scene.resolve(saved));
+    await act(async () => scene.resolve({ ...saved, table: api.updateSceneMode.mock.calls[0][0].table! }));
     expect(applied).toHaveBeenCalledTimes(1);
     const next = applied.mock.calls[0][0];
     expect(next.lineup).toEqual({ ...request.lineup, model_overrides: {
@@ -232,9 +232,8 @@ describe('model upgrades on the launch card', () => {
     await click(copy.apply);
     expect(api.applyRoleModelUpgrades).not.toHaveBeenCalled();
     expect(api.updateSceneMode).not.toHaveBeenCalled();
-    expect(applied).toHaveBeenCalledWith({
+    expect(applied).toHaveBeenCalledExactlyOnceWith({
       lineup: { ...request.lineup, model_overrides: { ...request.lineup.model_overrides, critical_executor: astra.slots[0].to_spec } },
-      panelists: request.panelists, scenes: request.scenes,
     });
   });
 
@@ -381,7 +380,7 @@ describe('model upgrades on the launch card', () => {
 
     // Even if primary flips false before resolving, the in-flight upgrade completes and unlocks cleanly once returned.
     await render({ primary: false });
-    await act(async () => scene.resolve({ ...saved, state: 'on' }));
+    await act(async () => scene.resolve({ ...saved, state: 'on', table: api.updateSceneMode.mock.calls[0][0].table! }));
     expect(applied).toHaveBeenCalledTimes(1);
     const next = applied.mock.calls[0][0];
     expect(next.scenes?.backend_core.review[0]).toBe(sol.slots[3].to_spec);
@@ -390,5 +389,63 @@ describe('model upgrades on the launch card', () => {
     expect(propsOf(button(m3.launch.confirm)).disabled).toBeFalsy();
     await click(m3.launch.confirm);
     expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  test('fallback-only upgrade does not emit or overwrite scenes refreshed during project write', async () => {
+    const { api, render, click, applied, request } = card();
+    const fallbackOnly = { ...sol, slots: sol.slots.filter(slot => slot.kind === 'fallback') };
+    const project = deferred<ProjectResult>();
+    api.queryModelUpgrades.mockResolvedValue({ upgrades: [fallbackOnly], refreshing: false });
+    api.applyRoleModelUpgrades.mockReturnValueOnce(project.promise);
+    await render();
+    await click(copy.all);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledOnce();
+    const refreshed = structuredClone(request.scenes!);
+    refreshed.backend_core.review[0] = 'codex_sub:gpt-6.3-sol@high';
+    await render({}, { ...request, scenes: refreshed });
+    await act(async () => project.resolve({ changed: [fallbackOnly.fingerprint] }));
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
+    expect(applied).not.toHaveBeenCalled();
+  });
+
+  test('async replacement merges onto latest request and skips slots changed while waiting', async () => {
+    const { api, render, click, applied, request } = card();
+    const project = deferred<ProjectResult>();
+    api.applyRoleModelUpgrades.mockReturnValueOnce(project.promise);
+    await render({}, request, false);
+    await click(copy.all);
+    const updatedScenes = structuredClone(request.scenes!);
+    updatedScenes.frontend_core.execute.push('codex_sub:refreshed');
+    const updated = {
+      ...request,
+      lineup: {
+        ...request.lineup,
+        model_overrides: { ...request.lineup.model_overrides, critical_executor: 'codex_sub:manual-executor' },
+      },
+      panelists: [
+        request.panelists![0],
+        { ...request.panelists![1], model: 'opus-4.7' },
+      ],
+      scenes: updatedScenes,
+    };
+    await render({}, updated, false);
+    await act(async () => project.resolve({ changed: [sol.fingerprint] }));
+    expect(applied).toHaveBeenCalledExactlyOnceWith({
+      lineup: {
+        ...updated.lineup,
+        model_overrides: {
+          bulk_worker: sol.slots[2].to_spec,
+          critical_executor: 'codex_sub:manual-executor',
+        },
+      },
+      panelists: [
+        { ...request.panelists![0], model: sol.slots[1].to_spec },
+        { ...request.panelists![1], model: 'opus-4.7' },
+      ],
+      scenes: {
+        ...updatedScenes,
+        backend_core: { review: [sol.slots[3].to_spec, 'untouched'], execute: [] },
+      },
+    });
   });
 });

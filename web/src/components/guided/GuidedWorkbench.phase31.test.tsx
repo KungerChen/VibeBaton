@@ -762,6 +762,32 @@ describe('Phase 31 workbench', () => {
     expect(autoUpdater).not.toHaveBeenCalled();
   });
 
+  test('fallback-only upgrade preserves scenes refreshed while project write is pending', async () => {
+    const { api, client, replay, profiles } = server({ draft: true, customized: true });
+    profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
+    const fallbackOnly = upgrades();
+    fallbackOnly.upgrades = [{ ...fallbackOnly.upgrades[0], slots: fallbackOnly.upgrades[0].slots.filter(slot => slot.kind === 'fallback') }];
+    const project = deferred<Awaited<ReturnType<BatonApiClient['applyRoleModelUpgrades']>>>();
+    api.queryModelUpgrades.mockResolvedValue(fallbackOnly);
+    api.applyRoleModelUpgrades.mockReturnValueOnce(project.promise);
+    const container = await mount(client, 'en', structuredClone(replay.scenes));
+    const copy = MESSAGES.en.guided.m3.launch;
+    await click(container, copy.action);
+    await click(container, copy.upgrades.all);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledOnce();
+
+    const refreshed = structuredClone(replay.scenes!);
+    refreshed.backend_core.review = ['codex_sub:gpt-6.3-sol@high'];
+    await renderWorkbench(client, 'en', refreshed);
+    expect(api.queryModelUpgrades.mock.calls.at(-1)?.[0].scenes).toEqual(refreshed);
+
+    await act(async () => project.resolve({ changed: [fallbackOnly.upgrades[0].fingerprint] }));
+    await click(container, copy.confirm);
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
+    expect(api.startRun).toHaveBeenCalledOnce();
+    expect(api.startRun.mock.calls[0][0].scenes).toEqual(refreshed);
+  });
+
   test('all new labels have both translations', () => {
     const { en, zh } = MESSAGES;
     for (const group of [en.guided.m3.lineup.firstUse, en.guided.m3.launch.upgrades]) {

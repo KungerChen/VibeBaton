@@ -1349,20 +1349,24 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   /** Replace this run's team, specialists and scenes after upgrades were applied on the confirmation card. */
   function applyUpgrades(selection: UpgradedSelection) {
     if (revisionLaunch || pendingLaunch) return;
-    const nextLineup: RecommendedLineup = {
-      ...selectedLineup,
-      roles: { ...selection.lineup.roles },
-      model_overrides: { ...selection.lineup.model_overrides },
-      ...(selection.lineup.budget ? { budget: selection.lineup.budget } : {}),
-    };
-    setSelectedLineup(nextLineup);
-    saveWorkflow(nextLineup, mode, preset, selection.lineup.size);
-    const previous = request.panelists ?? activeRecommendation?.panelists;
-    if (selection.panelists && (selection.panelists.length !== previous?.length || selection.panelists.some((seat, index) => {
-      const prior = previous[index];
-      return seat.id !== prior.id || seat.provider !== prior.provider || seat.model !== prior.model;
-    }))) {
-      setCustomPanelists(selection.panelists);
+    if (selection.lineup) {
+      const nextLineup: RecommendedLineup = {
+        ...selectedLineup,
+        roles: { ...selection.lineup.roles },
+        model_overrides: { ...selection.lineup.model_overrides },
+        ...(selection.lineup.budget ? { budget: selection.lineup.budget } : {}),
+      };
+      setSelectedLineup(nextLineup);
+      saveWorkflow(nextLineup, mode, preset, selection.lineup.size);
+    }
+    if (selection.panelists) {
+      const previous = request.panelists ?? activeRecommendation?.panelists;
+      if (selection.panelists.length !== previous?.length || selection.panelists.some((seat, index) => {
+        const prior = previous[index];
+        return seat.id !== prior.id || seat.provider !== prior.provider || seat.model !== prior.model;
+      })) {
+        setCustomPanelists(selection.panelists);
+      }
     }
     if (selection.scenes !== undefined) setScenes(selection.scenes);
   }
