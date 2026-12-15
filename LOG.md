@@ -5978,3 +5978,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 指定前端定向 54 项、全量 195 文件 3000 项、类型检查和构建通过。Vite 提示部分分块超过 500 kB。证据见 %TEMP%/m3r8f0/{target,full,type2,build}.log。
 - 当前工作树无权写共享 admission.lock，按已有流程在 %TEMP%/m3r8f0/repo 的干净 Git 副本运行 Python 全量，隔离 HOME 和 USERPROFILE。测试快照 4f25c0c 仅在副本内，追加本记录前比对 1125 个跟踪文件，统一换行后全部一致。状态为验证中。
 - 02:27 PST，Python 门禁退出码 0，241 模块共 3357 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行超时，原时限独立复核 4 项通过，记 1 个 FLAKY。详见 %TEMP%/m3r8f0/python.log。已解除副本的依赖联接，工作树依赖保留。已自测，待用户验收。
+
+## 20261215-042751-p31-m3-retry
+
+- 2026-12-15 04:27 PST，分支 baton/71d30b/ms-m3，回退参考 85caaf5。按 M3 复审修复场景保存失败后的重试。GuidedLaunchBar.upgrades.test.tsx 在原卡连续点击两次，修复前项目接口调用 2 次，预期 1 次。
+- GuidedLaunchBar.tsx 在当前提醒中记录项目接口返回的 changed 指纹，过滤已写入的备用槽位，保留同一型号的角色、专家和场景。回归用例验证首次失败时会话未变，原卡重试只重写场景，成功后更新会话一次。使用模拟接口，未实际发车。
+- 定向 58 项、类型检查和构建通过，Vite 提示部分分块超过 500 kB。共享 admission.lock 写入受限，在 %TEMP%/m3retry85ca/repo 的干净 Git 副本执行 Python 全量，隔离 HOME 和 USERPROFILE。副本快照 73dc0a5 在追加日志前逐字节比对 1125 个跟踪文件一致。证据在 %TEMP%/m3retry85ca/ 下的 red、target、type、build、full、pywork 和 python 日志。全量验证中。
+- 05:21 PST，前端全量 195 文件 3004 项通过。Python 门禁退出码 0，241 模块共 3357 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行超时，原时限独立复核 4 项通过，记 1 个 FLAKY。已解除副本的依赖联接，保留工作树联接。已自测，待用户验收。

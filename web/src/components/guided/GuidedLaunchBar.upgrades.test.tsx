@@ -264,6 +264,26 @@ describe('model upgrades on the launch card', () => {
     expect(applied).toHaveBeenCalledTimes(1);
   });
 
+  test('retries custom scenes on the same card without resubmitting applied project fingerprints', async () => {
+    const { render, click, api, applied, container } = card();
+    api.updateSceneMode.mockRejectedValueOnce(new Error('disk'));
+    await render();
+    await click(copy.all);
+    expect(container.textContent).toContain(copy.sceneFailed);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(1);
+    expect(applied).not.toHaveBeenCalled();
+
+    await click(copy.all);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(1);
+    expect(api.updateSceneMode).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain(copy.sceneFailed);
+    expect(applied).toHaveBeenCalledTimes(1);
+    const next = applied.mock.calls[0][0];
+    expect(next.lineup?.model_overrides?.bulk_worker).toBe(sol.slots[2].to_spec);
+    expect(next.panelists?.[0].model).toBe(sol.slots[1].to_spec);
+    expect(next.scenes?.backend_core.review[0]).toBe(sol.slots[3].to_spec);
+  });
+
   test('a skipped project write stops before the custom table or session changes', async () => {
     const { render, click, api, applied, container } = card();
     api.applyRoleModelUpgrades.mockResolvedValueOnce({ changed: [], skipped: 'example' });

@@ -554,7 +554,7 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
   applying: boolean;
   upgradeError: keyof UpgradeCopy | null;
   onClearUpgradeError(): void;
-  onReplace(targets: ModelUpgrade[]): Promise<boolean>;
+  onReplace(targets: ModelUpgrade[], onProjectSaved: (ids: string[]) => void): Promise<boolean>;
 }) {
   const { client, request } = context;
   const { messages, locale } = useI18n();
@@ -562,6 +562,7 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
   const arrow = locale === 'zh' ? ' → ' : ' -> ';
   const copy = messages.guided.m3.launch.upgrades;
   const [items, setItems] = useState<ModelUpgrade[]>([]);
+  const [savedFallbacks, setSavedFallbacks] = useState<string[]>([]);
   const [hidden, setHidden] = useState<string[]>([]);
   const [chosen, setChosen] = useState<string[] | null>(null);
   const [queryFailed, setQueryFailed] = useState(false);
@@ -625,7 +626,13 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
     };
   }, [client]); // The key tracks only the upgrade query, workspace and scene state.
 
-  const visible = items.filter(item => !session.skipped.has(item.fingerprint) && !hidden.includes(item.fingerprint));
+  // A late catalog poll can still return slots written before a scene save failed.
+  const visible = items
+    .filter(item => !session.skipped.has(item.fingerprint) && !hidden.includes(item.fingerprint))
+    .map(item => savedFallbacks.includes(item.fingerprint)
+      ? { ...item, slots: item.slots.filter(slot => slot.kind !== 'fallback') }
+      : item)
+    .filter(item => item.slots.length > 0);
   const fingerprints = visible.map(item => item.fingerprint);
   const dismissalFailed = visible.some(item => session.failedDismissals?.has(item.fingerprint));
   const selected = visible.filter(item => chosen?.includes(item.fingerprint));
@@ -646,7 +653,9 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
         session.onSkip(ids);
         succeeded = true;
       } else {
-        succeeded = await onReplace(targets);
+        succeeded = await onReplace(targets, changed => {
+          setSavedFallbacks(previous => [...previous, ...changed]);
+        });
       }
       if (active.current && succeeded) {
         setHidden(previous => [...previous, ...ids]);
@@ -789,7 +798,7 @@ export function GuidedLaunchBar({
     }
   }, [confirmationOpen, upgradeQueryKey]);
 
-  async function runReplace(targets: ModelUpgrade[]): Promise<boolean> {
+  async function runReplace(targets: ModelUpgrade[], onProjectSaved: (ids: string[]) => void): Promise<boolean> {
     if (!confirmationOpen || !upgradeContext || !onUpgradesApplied || replacing.current || pending || !targets.length) {
       return false;
     }
@@ -808,6 +817,7 @@ export function GuidedLaunchBar({
         });
         if (!barMounted.current || epoch !== replaceEpoch.current) return false;
         if (result.skipped) { setUpgradeError('projectSkipped'); return false; }
+        onProjectSaved(result.changed);
       }
       failure = 'sceneFailed';
       let savedSceneTable: SceneTable | undefined;
