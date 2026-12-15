@@ -857,6 +857,62 @@ describe('Phase 31 workbench', () => {
     });
   });
 
+  test('syncs refreshed catalog when an existing successor narrows efforts before the card opens', async () => {
+    const { api, client, replay, profiles } = server({ draft: true, customized: false });
+    profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
+    const wideSol = {
+      ...BUILTIN_MODEL_CATALOG.models[0],
+      id: 'gpt-6.3-sol', label: 'GPT-6.3 Sol', providers: ['codex_sub'],
+      efforts: ['low', 'medium', 'high', 'max'], provider_efforts: { codex_sub: ['low', 'medium', 'high', 'max'] },
+    };
+    const narrowSol = {
+      ...wideSol,
+      efforts: ['low', 'medium', 'high'], provider_efforts: { codex_sub: ['low', 'medium', 'high'] },
+    };
+    api.getModelCatalog.mockResolvedValueOnce({
+      ...BUILTIN_MODEL_CATALOG,
+      models: [...BUILTIN_MODEL_CATALOG.models, wideSol],
+      cache: { path: '', fetched_at: 1, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 },
+    });
+    api.refreshModelCatalogInBackground.mockResolvedValueOnce({ ok: true, started: false });
+    api.queryModelUpgrades.mockResolvedValue({ upgrades: [upgrades().upgrades[0]], refreshing: false });
+    const container = await mount(client, 'en', replay.scenes);
+
+    api.getModelCatalog.mockResolvedValue({
+      ...BUILTIN_MODEL_CATALOG,
+      models: [...BUILTIN_MODEL_CATALOG.models, narrowSol],
+      cache: { path: '', fetched_at: 2, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 },
+    });
+
+    const copy = MESSAGES.en.guided.m3.launch;
+    await click(container, copy.action);
+    await click(container, copy.upgrades.all);
+    await click(container, copy.back);
+
+    const pickers = collectElements(container, el => el.tagName === 'FIELDSET')
+      .map(row => collectElements(row, el => el.tagName === 'SELECT'))
+      .filter(row => row[1] && propsOf(row[1]).value === 'gpt-6.3-sol')
+      .map(row => row[2]);
+    expect(pickers).toHaveLength(2);
+    for (const picker of pickers) {
+      expect(propsOf(picker).disabled).toBeFalsy();
+      expect(collectElements(picker, el => el.tagName === 'OPTION').map(el => propsOf(el).value).filter(Boolean))
+        .toEqual(['low', 'medium', 'high']);
+    }
+    const editor = collectElements(container, el => Boolean(propsOf(el).className?.toString().includes('guided-launch-bar__panel-editor')))[0];
+    const firstSeat = collectElements(editor, el => el.tagName === 'FIELDSET')[0];
+    const effortSelect = collectElements(firstSeat, el => el.tagName === 'SELECT')[2];
+    const onEffortChange = propsOf(effortSelect).onChange as (event: { currentTarget: { value: string } }) => void;
+    await act(async () => { onEffortChange({ currentTarget: { value: 'medium' } }); });
+
+    await click(container, copy.action);
+    await click(container, copy.confirm);
+    expect(api.startRun).toHaveBeenCalledOnce();
+    expect(api.startRun.mock.calls[0][0].panelists?.[0]).toEqual({
+      id: 'ux_copy', perspective: 'UX', provider: 'codex_sub', model: 'gpt-6.3-sol@medium',
+    });
+  });
+
   test('turning off scene mode while project upgrade write is pending does not save or re-inject scenes', async () => {
     const { api, client, replay, profiles } = server({ draft: true, customized: true });
     profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });

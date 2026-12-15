@@ -800,19 +800,27 @@ export function GuidedLaunchBar({
   const latestCatalog = useRef(catalog);
   latestCatalog.current = catalog;
   const catalogRead = useRef<Catalog | null>(null);
-  // Page-load discovery can finish before the card opens. Keep this read alive
-  // when applying the upgrade remounts the notice or the user returns to edit.
+  const syncedCatalog = useRef<Catalog | null>(null);
+  // Page-load discovery can finish before the card opens, adding or narrowing a successor's
+  // capabilities. Sync the latest catalog once per catalog snapshot whenever role or panelist
+  // upgrades are shown, without blocking normal launches.
   function syncMissingTargets(targets: ModelUpgrade[]) {
-    if (!upgradeContext || !onCatalogUpdated || catalogRead.current === catalog) return;
-    const missing = targets.some(({ provider, to_model, slots }) =>
-      slots.some(slot => slot.kind === 'role' || slot.kind === 'panelist')
-      && !catalog.models.some(model => model.id === to_model && model.providers.includes(provider)));
-    if (!missing) return;
+    if (!upgradeContext || !onCatalogUpdated || catalogRead.current === catalog || syncedCatalog.current === catalog) {
+      return;
+    }
+    const hasLineupUpgrade = targets.some(({ slots }) =>
+      slots.some(slot => slot.kind === 'role' || slot.kind === 'panelist'));
+    if (!hasLineupUpgrade || typeof upgradeContext.client.getModelCatalog !== 'function') return;
     const { client } = upgradeContext;
     catalogRead.current = catalog;
     void client.getModelCatalog().then(fresh => {
       if (!barMounted.current || latestUpgradeContext.current?.client !== client || latestCatalog.current !== catalog) return;
-      if (fresh.models.length) onCatalogUpdated(fresh);
+      if (fresh.models.length) {
+        syncedCatalog.current = fresh;
+        onCatalogUpdated(fresh);
+      } else {
+        syncedCatalog.current = catalog;
+      }
     }).catch(() => {}).finally(() => {
       if (catalogRead.current === catalog) catalogRead.current = null;
     });
