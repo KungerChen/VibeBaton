@@ -775,6 +775,7 @@ class TestUiCommand(unittest.TestCase):
                 with (
                     self.subTest(options=options),
                     redirect_stdout(stdout),
+                    patch.dict(os.environ, {"HOME": repo, "USERPROFILE": repo}),
                     patch.object(VibeBatonWebServer, "serve_forever", autospec=True, side_effect=KeyboardInterrupt) as serve,
                     patch.object(cli.webbrowser, "open") as open_browser,
                 ):

@@ -303,6 +303,146 @@ stored under `scene_mode` in `studio_settings.json` next to the server's
   `table` preserves any saved custom table; `"table": null` clears the custom
   table so routing follows `recommended.table` (`customized: false`).
 
+### Model upgrades (Phase 31)
+
+Studio determines first use when getLineupProfiles() succeeds with last_used
+equal to null and the current session has yet to accept a recommendation.
+A failed read, manual customization or pending launch replay leaves launch
+unblocked. Acceptance waits for last_used to save. This UI check adds no
+server gate, guided.m3 top-level key, SQLite table or baton.toml syntax.
+
+The following types use the launch WorkflowLineup and SceneTable above.
+
+```ts
+type UpgradeQuery = {
+  lineup: { roles: Record<string, string>, model_overrides: Record<string, string> }
+  panelists?: { id: string, provider: string, model: string }[]
+  scenes?: SceneTable
+}
+type UpgradePrice = {
+  input_per_1m: number
+  output_per_1m: number
+  cached_input_per_1m: number
+}
+type UpgradeSlot = {
+  kind: "role" | "panelist" | "scene" | "fallback"
+  id: string
+  from_spec: string
+  to_spec: string
+}
+type ModelUpgrade = {
+  fingerprint: string
+  provider: string
+  from_model: string
+  to_model: string
+  from_label: string
+  to_label: string
+  availability: "provider_list" | "feed"
+  price_from: UpgradePrice | null
+  price_to: UpgradePrice | null
+  slots: UpgradeSlot[]
+}
+type UpgradeReply = { upgrades: ModelUpgrade[], refreshing: boolean }
+type Selection = { fingerprints: string[] }
+type ProjectSelection = Selection & { expected_workspace: { path: string, generation: number } }
+type ProjectResult = { changed: string[], skipped?: string }
+```
+
+All three new POST routes use the same authentication, origin and remote
+access policy as role edits and catalog sync. They stay outside
+`_LOCAL_DESKTOP_ONLY_HANDLERS`. Success returns HTTP 200 JSON. Use the existing
+error envelope for malformed input (400), stale workspace (409
+`WORKSPACE_CHANGED`) and write failure (500).
+
+**POST /api/models/upgrades** accepts UpgradeQuery and returns UpgradeReply.
+Apply launch validation, including complete role assignments and provider
+agreement. Inspect effective role specs (including defaults for missing
+overrides), supplied seats and scene entries, plus project TOML fallbacks.
+Skip project fallbacks for example or non-TOML configurations. Read the
+cached catalog without starting or waiting for a refresh.
+
+| kind | id | Example |
+| --- | --- | --- |
+| role | Role key | `bulk_worker` |
+| panelist | Launch seat id, independent of display order | `ux_copy` |
+| scene | `<scene_id>:<review\|execute>:<index>` | `backend_core:review:2` |
+| fallback | `<role>:<index>` | `bulk_worker:1` |
+
+Indexes are zero-based in the original arrays, before filtering or scene
+deduplication. Two identical cells produce two slots. Match by
+(kind, id) and check from_spec before applying. Preserve the exact input
+string in from_spec and its provider-prefix convention in to_spec.
+For example, `codex_sub:gpt-6.2-sol@max+fast` becomes
+`codex_sub:gpt-6.3-sol@medium` in the M1 fixture. Each position normalizes
+effort and speed independently through normalize_spec.
+
+Query, doctor and run creation pass one model_catalog.UpgradeUse per position
+to model_upgrades(uses, models). It groups by
+`model-upgrade:<provider>:<from_model>-><to_model>`, sorted by fingerprint,
+then slots by kind, id and from_spec in lexical order. Labels come from the
+catalog. provider_list means the target lists this provider in provider_listed.
+Show feed as locally unverified. For each visible transition, the query calls
+pricing.resolve_model_pricing for each endpoint using that provider's rates
+and the workspace pricing settings. Rates are in USD per million tokens.
+Each unavailable side is null. Doctor scans project primaries and
+fallbacks. Run creation checks actual selections and project fallbacks using
+only cached data and emits one model_upgrade_available event when any
+undismissed suggestions remain. These checks never change a selection.
+
+**POST /api/models/upgrades/dismiss** accepts Selection and returns
+`{"ok":true}`. Under config_lock merge unique fingerprints into
+studio_settings.json's dismissed_model_upgrades, retaining the newest 200
+and preserving unrelated settings. Query and run events exclude exact
+dismissals. A newer target has a different fingerprint. “Skip this time”
+lives in Studio memory only.
+
+**POST /api/config/role-models** accepts ProjectSelection and returns
+ProjectResult. Under config_lock check the workspace and match selected
+fingerprints against current project primaries and fallbacks using the
+cached successors. Return distinct applied fingerprints in changed. If any
+selected fingerprint is stale or already applied, return 400 and leave the
+file intact. For example or non-TOML projects
+return `{"changed":[],"skipped":"..."}` with a reason and create no file.
+Edit only matching model strings in one atomic write, preserving comments
+and replacing inline fallback arrays as a unit. Compare tomllib parses
+before and after against the intended edits. Reject unsupported fallback
+arrays of tables or structural drift with 400 and leave the file intact.
+
+Apply selected changes in order and stop on the first failure.
+
+1. Filter selected upgrades with `upgrade.slots.some(slot => slot.kind === "fallback")`.
+   Submit only those fingerprints to the project endpoint. Skip this request
+   when the filtered list is empty. For example, selecting a Sol fallback
+   and a Claude panelist-only upgrade sends just the Sol fingerprint.
+   Keep both upgrades selected for the remaining steps. Report any skip reason.
+2. For selected scene cells in a saved custom table, PUT /api/scene-mode
+   with the current state and edited table. Keep recommended tables in memory.
+3. Update session roles, seats and scenes, preserve customized, dispatch
+   lineupChanged for seat changes and recompute confirmation. Leave named
+   profiles intact. Earlier successful writes stand. Reopen confirmation
+   to query remaining positions. Skip upgrade UI entirely during replay.
+
+**POST /api/models/catalog/sync** accepts `{"background":true}` and immediately
+returns `{ok:true, started:boolean}`. Omitted or false background retains
+foreground force and response semantics. Refresh expired public data with a
+full sync, otherwise probe locally when local_refreshed_at is missing or
+older than cli_scan_cache_minutes (default 10, zero allowed). Record local
+completion in both modes. Fresh data, a busy refresh or
+VIBEBATON_DISABLE_MODEL_SYNC=1 yields started=false.
+
+GET /api/models/catalog adds `cache.refreshing: boolean`. It reports the same
+active refresh as UpgradeReply.refreshing, independent of which caller
+started it. Daily and foreground sync wait for the shared refresh lock.
+Forced tool scans skip a busy local refresh. Keep catalog reads available
+during probes and merge local results into the latest cache under _CACHE_LOCK.
+Studio requests background sync on page load and confirmation open. If the
+query reports refreshing, poll the catalog until false and query once more
+without initiating another sync.
+
+The canvas reads the cached model catalog when loading presets through
+`GET /api/presets` and `GET /api/presets/{id}`. Graph simulation, CLI and
+MCP preset validation use the shipped defaults.
+
 ### Launch and lineage
 
 `POST /api/runs/start` accepts optional `lineup`, `preset`, and `scenes` fields in addition

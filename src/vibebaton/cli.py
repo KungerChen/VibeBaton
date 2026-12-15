@@ -23,10 +23,10 @@ from vibebaton import RESOURCE_ROOT
 from . import __version__, case_export, cli_registry, model_catalog, pricing, web_auth, workflow_recommend
 from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_launch_policy
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
-from .config import HotReloadConfig, find_config_path, parse_config_dict
+from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
 from .db import ActiveRunError, StateStore, resolve_plan_file
-from .engine import OrchestrationEngine
+from .engine import OrchestrationEngine, record_model_upgrades
 from .git_ops import GitError, _is_link_or_reparse, is_git_repository
 from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
@@ -43,6 +43,29 @@ def _resolve_store(repo: Path, config_path: Path) -> tuple[HotReloadConfig, Stat
     db_rel = Path(loader.current.daemon.db_path)
     db_path = db_rel if db_rel.is_absolute() else (repo / db_rel)
     return loader, StateStore(db_path, workspace=repo)
+
+
+def _print_model_upgrades(cfg: BatonConfig) -> None:
+    """List every configured role primary and fallback whose model has a successor in the cache."""
+    uses = []
+    for name, role in cfg.roles.items():
+        uses.append(model_catalog.UpgradeUse("role", name, role.model, role.provider))
+        for index, target in enumerate(role.fallback):
+            uses.append(model_catalog.UpgradeUse("fallback", f"{name}:{index}", target.model, target.provider))
+    upgrades = model_catalog.model_upgrades(uses, model_catalog.get_model_catalog()["models"])
+    if not upgrades:
+        print("  (none)")
+    for upgrade in upgrades:
+        status = "provider confirmed" if upgrade["availability"] == "provider_list" else "public feed only"
+        for slot in upgrade["slots"]:
+            location = f"{slot['id']} (primary)"
+            if slot["kind"] == "fallback":
+                role_name, index_text = slot["id"].rsplit(":", 1)
+                location = f"{role_name} (fallback {int(index_text) + 1})"
+            spec = slot["from_spec"]
+            if ":" not in spec:
+                spec = f"{upgrade['provider']}:{spec}"
+            print(f"  - {location:<40} {spec} -> {upgrade['to_model']}  [{status}]")
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -112,12 +135,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         fb = ", ".join(f"{f.provider}:{f.model}" for f in rcfg.fallback) or "-"
         print(f"  - {rname:<26} -> {rcfg.provider}:{rcfg.model}  (fallback: {fb})")
 
-    if args.role:
-        role_cfg, prov_cfg = cfg.resolve_role(args.role)
+    print("\nModel Upgrades:")
+    _print_model_upgrades(cfg)
+
+    smoke_role = getattr(args, "role", None)
+    if smoke_role:
+        role_cfg, prov_cfg = cfg.resolve_role(smoke_role)
         if prov_cfg is None:
-            print(f"\n[info] Role '{args.role}' is host_native (no CLI smoke test needed).")
+            print(f"\n[info] Role '{smoke_role}' is host_native (no CLI smoke test needed).")
             return 0
-        print(f"\nRunning live smoke test for role '{args.role}' ({prov_cfg.name}/{role_cfg.model})...")
+        print(f"\nRunning live smoke test for role '{smoke_role}' ({prov_cfg.name}/{role_cfg.model})...")
         smoke_dir = repo / ".baton" / "doctor_smoke"
         smoke_model = role_cfg.model
         smoke_effort: str | None = None
@@ -130,8 +157,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 model=smoke_model,
                 effort=smoke_effort,
                 cwd=repo,
-                prompt_file=smoke_dir / f"{args.role}.prompt.md",
-                output_file=smoke_dir / f"{args.role}.out.json",
+                prompt_file=smoke_dir / f"{smoke_role}.prompt.md",
+                output_file=smoke_dir / f"{smoke_role}.out.json",
                 default_stall_timeout=60,
                 default_hard_timeout=90,
                 cli_executor=run_provider_cli,
@@ -268,6 +295,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 plan_path=plan_path,
                 model_overrides=overrides,
                 approval_policy=approval_policy,
+                cli_panel_plan=cli_panel_plan,
             )
         else:
             run_id = store.create_run(
@@ -278,6 +306,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 model_overrides=overrides,
                 approval_policy=approval_policy,
             )
+            record_model_upgrades(store, run_id, cfg, args.mode, overrides, panel_plan=cli_panel_plan)
     except (ActiveRunError, GitError, ValueError, OSError, sqlite3.Error) as exc:
         print(str(exc), file=sys.stderr)
         return 1

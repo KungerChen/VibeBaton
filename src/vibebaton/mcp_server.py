@@ -15,7 +15,7 @@ from .approval_policy import resolve_launch_policy
 from .cli_runner import check_provider_binary
 from .config import BatonConfig, HotReloadConfig, find_config_path
 from .db import ActiveRunError, StateStore
-from .engine import OrchestrationEngine
+from .engine import OrchestrationEngine, record_model_upgrades
 from .git_ops import get_diff_against, is_git_repository, resolve_ref_sha
 from .report import generate_battle_report
 from .schemas import RunStatus, is_worktree_id
@@ -413,6 +413,7 @@ class VibeBatonMCPServer:
                     model_overrides=model_overrides,
                     approval_policy=approval_policy,
                 )
+                record_model_upgrades(store, run_id, cfg, mode, model_overrides or {})
             with store.daemon_launch(run_id, RunStatus.FAILED):
                 pid = _spawn_detached_daemon(repo, cfg_path, run_id)
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")

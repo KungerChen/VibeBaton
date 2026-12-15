@@ -22,7 +22,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator, TypedDict, TypeVar
 
 from vibebaton import RESOURCE_ROOT
-from . import diagnosis, evidence, handoff, plan_lint, pricing, scene_mode
+from . import credentials, diagnosis, evidence, handoff, model_catalog, plan_lint, pricing, scene_mode, studio_settings
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider
@@ -34,6 +34,7 @@ from .config import (
     ModelCapability,
     ProviderConfig,
     RoleConfig,
+    _load_raw_mapping,
     build_model_catalog,
 )
 from .db import ActiveRunError, ApprovalPolicySnapshot, DecisionKind, RunTerminalError, StateStore, run_directory
@@ -501,6 +502,68 @@ def windows_wake_lock(enabled: bool) -> Iterator[None]:
             pass
 
 
+def record_model_upgrades(
+    store: StateStore, run_id: str, config: BatonConfig, mode: str, overrides: dict[str, str],
+    *, credentials_path: Path | None = None, panel_plan: dict[str, Any] | None = None,
+    scenes: object = None,
+) -> None:
+    """Read local snapshots after admission. Diagnostics must never fail a committed launch."""
+    with suppress(Exception):
+        path = credentials.default_credentials_path(credentials_path)
+        cache = model_catalog.resolve_catalog_cache_path(
+            path.with_name("model_catalog_cache.json") if credentials_path else None,
+        )
+        models = model_catalog.get_model_catalog(cache_path=cache)["models"]
+        dismissed = set(studio_settings.load_dismissed_model_upgrades(path))
+        uses: list[model_catalog.UpgradeUse] = []
+        # The runtime parser retains only table entries. Preserve string specs and
+        # their original TOML indexes for the same slots as the upgrade editor.
+        raw_roles: dict[str, Any] = {}
+        if config.source_path and config.source_path.suffix.lower() == ".toml":
+            with suppress(OSError, ValueError):
+                raw_roles = _load_raw_mapping(config.source_path).get("roles", {})
+        for name, role in config.roles.items():
+            resolved, _ = config.resolve_role(name, overrides)
+            uses.append(model_catalog.UpgradeUse(
+                "role", name, overrides.get(name, role.model), resolved.provider, effective_spec=resolved.model,
+            ))
+            entries = raw_roles.get(name, {}).get("fallback", role.fallback)
+            for index, target in enumerate(entries):
+                if isinstance(target, str):
+                    spec, provider = target, "" if ":" in target else role.provider
+                elif isinstance(target, FallbackTarget):
+                    spec, provider = target.model, target.provider
+                elif isinstance(target, dict) and "model" in target and "provider" in target:
+                    spec, provider = str(target["model"]), str(target["provider"])
+                else:
+                    continue
+                uses.append(model_catalog.UpgradeUse("fallback", f"{name}:{index}", spec, provider))
+
+        if mode == "panel":
+            panel = panel_settings_from_plan(config.panel, panel_plan) or build_default_panel_settings(
+                config
+            )
+            for member in panel.members:
+                uses.append(model_catalog.UpgradeUse("panelist", member.id, member.model, member.provider))
+            if panel.synthesizer_model:
+                synth_provider = "" if ":" in panel.synthesizer_model else panel.synthesizer_provider
+                uses.append(model_catalog.UpgradeUse(
+                    "panelist", "panel:synthesizer", panel.synthesizer_model, synth_provider,
+                ))
+
+        if isinstance(scenes, dict):
+            with suppress(ValueError):
+                table = scene_mode.validate_scene_table(scenes.get("table"))
+                for scene, lanes in table.items():
+                    for lane, specs in lanes.items():
+                        for index, spec in enumerate(specs):
+                            uses.append(model_catalog.UpgradeUse("scene", f"{scene}:{lane}:{index}", spec))
+
+        upgrades = [item for item in model_catalog.model_upgrades(uses, models) if item["fingerprint"] not in dismissed]
+        if upgrades:
+            store.log_event(run_id, "model_upgrade_available", payload={"upgrades": upgrades})
+
+
 class OrchestrationEngine:
     """Self-hosting 4-tier DAG orchestration engine with hot-reload & quota awareness."""
 
@@ -568,6 +631,7 @@ class OrchestrationEngine:
         model_overrides: dict[str, str] | None = None, run_id: str | None = None,
         approval_policy: ApprovalPolicy | None = None,
         guided_launch_selection: dict[str, Any] | None = None,
+        cli_panel_plan: dict[str, Any] | None = None,
     ) -> str:
         """Create a lineage run with an immutable RFC and an exact starting ref.
 
@@ -622,6 +686,11 @@ class OrchestrationEngine:
             raise
         with suppress(Exception):
             ensure_runtime_excluded(self.repo_path, config)
+        selection = guided_launch_selection or {}
+        record_model_upgrades(
+            self.store, created_run_id, config, mode, model_overrides or {}, credentials_path=self.credentials_path,
+            panel_plan=cli_panel_plan or selection.get("panel"), scenes=selection.get("scenes"),
+        )
         return created_run_id
 
     async def resume_run(self, run_id: str) -> RunStatus:

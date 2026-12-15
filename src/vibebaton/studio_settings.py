@@ -6,12 +6,14 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlsplit
 
 DEFAULT_CLI_SCAN_CACHE_MINUTES = 10
 MAX_CLI_SCAN_CACHE_MINUTES = 1440
 DEFAULT_SHOW_CONSOLE_ON_LAUNCH = False
+MAX_DISMISSED_MODEL_UPGRADES = 200
 _UNSET = object()
 # An organization-scoped Anthropic key must name a workspace on every Claude API request.
 ANTHROPIC_API_HOST = "api.anthropic.com"
@@ -165,3 +167,44 @@ def save_scene_mode(credentials_path: Path, state: object, table: object = None)
     saved: dict[str, object] = {"state": state, "table": validated}
     _write(credentials_path, {**_document(credentials_path), "scene_mode": saved})
     return saved
+
+
+def _dismissed_fingerprints(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    fingerprints: list[str] = []
+    for item in value:
+        if isinstance(item, str) and item and item not in fingerprints:
+            fingerprints.append(item)
+    return fingerprints[-MAX_DISMISSED_MODEL_UPGRADES:]
+
+
+def load_dismissed_model_upgrades(credentials_path: Path) -> list[str]:
+    """Return dismissed model-upgrade fingerprints, oldest first, at most the newest 200."""
+    return _dismissed_fingerprints(_document(credentials_path).get("dismissed_model_upgrades"))
+
+
+def dismiss_model_upgrade(credentials_path: Path, fingerprint: object) -> list[str]:
+    """Store one dismissed fingerprint, dropping the oldest beyond 200, and return the list."""
+    return dismiss_model_upgrades(credentials_path, [fingerprint])
+
+
+def dismiss_model_upgrades(credentials_path: Path, selected: Sequence[object]) -> list[str]:
+    """Merge a whole request before replacing the settings file once."""
+    try:
+        document = json.loads(settings_path(credentials_path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        document = {}
+    if not isinstance(document, dict):
+        raise ValueError("Studio settings must be a JSON object")
+    fingerprints = _dismissed_fingerprints(document.get("dismissed_model_upgrades"))
+    for fingerprint in selected:
+        if not isinstance(fingerprint, str) or not fingerprint:
+            raise ValueError("fingerprint must be a non-empty string")
+        if fingerprint in fingerprints:
+            fingerprints.remove(fingerprint)
+        fingerprints.append(fingerprint)
+    fingerprints = fingerprints[-MAX_DISMISSED_MODEL_UPGRADES:]
+    document["dismissed_model_upgrades"] = fingerprints
+    _write(credentials_path, document)
+    return fingerprints

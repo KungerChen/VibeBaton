@@ -5900,3 +5900,31 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - M1 定向门禁 11 模块、222 项通过（含 4 项跳过）。原工作树无权写主仓库 `admission.lock`，用 Git bundle 创建同提交独立克隆，核对三个改动文件的 SHA-256 并联接共享前端依赖。全量门禁进行中。
 - M3 集成时核对 `web/src/components/guided/GuidedSetupStep.tsx` 的 `rawRoleSpec` 同档回退对公开行情条目的筛选。本轮仅改 M1 后端。
 - 15:33 PST，全量 `python scripts/run_tests_parallel.py --keep-going` 返回 0，2362.864 秒，240 模块、3323 项（含 21 项跳过），0 失败、0 未运行。`test_conflict_resolver_engine.py` 并行首跑超时，独跑 4 项通过（47.1 秒），标记 1 个 FLAKY。证据见 `%TEMP%/vb-m1-71d30b-1454/full.log`。`git diff --check` 通过。已自测，待用户验收。
+
+<a id="20261214-055227-p31-m2-review"></a>
+### [20261214-055227-p31-m2-review] Phase 31 M2 发车升级事件、混合选择与设置写入
+
+- 2026-12-14 05:52 PST，按 M2 评审修复六项阻断问题及两条建议。分支 `baton/71d30b/ms-m2`，修改前基线 `7d4193d`。
+- `src/vibebaton/engine.py` 的共享检查覆盖 Git 运行以及 `cli.py`、`mcp_server.py`、`web_server.py` 的非 Git 创建路径，使用实际会审方案。没有同步文件时仍读取本地目录。doctor 使用同一目录和分组函数，恢复提供方检查退出码。
+- `studio_settings.py` 仅在文件不存在时初始化，关闭提醒整批原子写入。读取或解析失败时接口返回 500，保留原文件。`docs/guided2/session_contract.md` 明确项目请求只提交含备用位置的选中指纹，场景和专家的选择保留到后续步骤。
+- `tests/test_model_upgrades_api.py` 改用运行时支持的备用表项。修复前 8 项断言失败（含子测试），证据见 `%TEMP%/m2red.log`。混合选择经筛选可写入，重复提交返回 400。首轮定向 315 项通过，随后加强自动组队、恢复阵容和跨入口指纹检查。
+- 当前工作树运行全量命令时，沙箱拒绝写入主仓库的 `admission.lock`。将 1117 个跟踪文件复制到 `%TEMP%/m2-477cabda`，逐文件比对字节，联接共享前端依赖，使用脚本支持的源码导出目录锁运行全量。验证中。
+- 06:38 PST，最终定向门禁 9 模块、315 项通过。全量 241 模块、3348 项（含 21 项跳过），耗时 2503.883 秒，退出码 0，无失败或未运行模块。`test_conflict_resolver_engine.py` 并行首跑超过 30 秒限制，独跑 4 项通过（46.2 秒），标记 FLAKY。证据见 `%TEMP%/m2final.log` 和 `%TEMP%/m2export.log`。已解除临时联接，策略阻止递归清理源码副本。`git diff --check` 通过。使用模拟守护进程和提供方，未调用真实模型。已自测，待用户验收。
+
+<a id="20261214-070428-p31-m2-toml"></a>
+### [20261214-070428-p31-m2-toml] Phase 31 M2 父表、三引号备用与 Claude 旧型号升级
+
+- 2026-12-14 07:04 PST，按 M2 评审修复三项阻断问题。分支 `baton/71d30b/ms-m2`，修改前基线 `0d0b986`。
+- `web_server.py` 跳过空的角色父表，复用 TOML 字符串结束位置判断，整段替换三引号备用值。`model_catalog.py`、`web_server.py` 和 `engine.py` 按角色解析结果查找后继与分组，保留原规格用于定位。
+- `tests/test_model_upgrades_api.py` 修复前复现 11 个子测试失败，见 `%TEMP%/m2red-0d0b986.log`。补齐同指纹的 micro_orchestrator 主型号预期后，定向门禁 9 模块 317 项通过，见 `%TEMP%/m2target-0d0b986.log`。
+- 沙箱拒绝写入主仓库的 `admission.lock`。核对导出目录 `%TEMP%/m2-0d0b986-r1` 中 1117 个跟踪文件与工作树内容逐字节一致，联接前端依赖，运行 `python scripts/run_tests_parallel.py --keep-going`。全量验证中。
+- 07:49 PST，全量 241 模块、3350 项（含 21 项跳过），2559.083 秒，退出码 0。冲突解决模块 `test_conflict_resolver_engine.py` 并行首跑超时，独跑 4 项通过，标记 FLAKY。详见 `%TEMP%/m2full-0d0b986.log`。临时依赖联接已解除，策略阻止递归删除源码副本。`git diff --check` 通过。发车测试使用隔离样本与模拟守护进程，未调用真实模型。已自测，待用户验收。
+
+<a id="20261214-090112-p31-m2-dotted"></a>
+### [20261214-090112-p31-m2-dotted] Phase 31 M2 点分角色键升级
+
+- 2026-12-14 09:01 PST，按 L1 复审意见修复项目型号升级。分支 `baton/71d30b/ms-m2`，回退参考为本轮修改前的 `2a22903`。
+- `src/vibebaton/web_server.py` 合并表头和赋值键路径，供备用数组提取和定点替换共用。保留表数组拒写、结构校验和原子替换。
+- `tests/test_model_upgrades_api.py` 用父表、根级及带引号和空格的点分键复现三次 HTTP 400（`%TEMP%/m2dotted-2a22903.log`）。修复后三种写法均返回 200，全文核对主备同时升级、注释和未选字段保留。
+- 沙箱拒绝写入公共 Git 目录的 `admission.lock`（`%TEMP%/m2full-2a22903.log`）。09:03 在 `%TEMP%/m2-2a22903-dotted` 逐字节核对 1117 个跟踪文件，联接前端依赖后启动全量门禁。验证中。
+- 09:49 PST，两道门禁退出码均为 0。工作树定向 9 模块 320 项通过（`%TEMP%/m2target-2a22903.log`）。副本全量 241 模块 3353 项，跳过 21 项，耗时 2769.550 秒（`%TEMP%/m2exportfull-2a22903.log`）。`test_conflict_resolver_engine.py` 并行首跑 3 项超时，独跑 4 项全过，记 FLAKY。临时依赖联接已解除，策略阻止递归清理副本。`git diff --check` 通过。已自测，待用户验收。

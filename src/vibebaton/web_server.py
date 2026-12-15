@@ -75,7 +75,7 @@ from .db import (
     StateStore,
     run_directory,
 )
-from .engine import OrchestrationEngine, StopRunTimeoutError
+from .engine import OrchestrationEngine, StopRunTimeoutError, record_model_upgrades
 from .gates import detect_editable_venv_warnings, read_gate_live_log, run_gate_suite
 from .panel import customize_panel_plan, panel_settings_from_plan
 from .panel_cross_review import build_confirmation_snapshot, validate_snapshot
@@ -228,6 +228,9 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/pricing/sync"), "_post_pricing_sync"),
     ("PUT", re.compile(r"/api/pricing/custom"), "_put_pricing_custom"),
     ("GET", re.compile(r"/api/models/catalog"), "_get_models_catalog"),
+    ("POST", re.compile(r"/api/models/upgrades"), "_post_models_upgrades"),
+    ("POST", re.compile(r"/api/models/upgrades/dismiss"), "_post_models_upgrades_dismiss"),
+    ("POST", re.compile(r"/api/config/role-models"), "_post_config_role_models"),
     ("POST", re.compile(r"/api/models/catalog/sync"), "_post_models_catalog_sync"),
     ("POST", re.compile(r"/api/doctor/role"), "_post_doctor_role"),
     ("GET", re.compile(r"/api/credentials"), "_get_credentials"),
@@ -313,8 +316,9 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/unarchive"), "_post_run_unarchive"),
 ]
 
+_TOML_KEY_PART = r"""(?:[\w-]+|"(?:[^"\\]|\\.)*"|'[^']*')"""
 _TOML_KEY_ASSIGNMENT = re.compile(
-    r"""(?P<assignment>[ \t]*(?P<quote>["']?)(?P<key>[\w-]+)(?P=quote)[ \t]*=[ \t]*)"""
+    rf"""(?P<assignment>[ \t]*(?P<key>{_TOML_KEY_PART}(?:[ \t]*\.[ \t]*{_TOML_KEY_PART})*)[ \t]*=[ \t]*)"""
 )
 _TOML_STRING_KEY_LINE = re.compile(
     _TOML_KEY_ASSIGNMENT.pattern
@@ -2044,28 +2048,36 @@ def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Pat
     }
 
 
-def _toml_statements(lines: list[str]) -> Iterator[tuple[int, int, int | None]]:
-    """Yield the first and last lines of each statement and any closing array bracket offset."""
+def _toml_multiline_end(text: str, offset: int, delimiter: str) -> int | None:
+    return next((match.end() for match in _TOML_MULTILINE_END[delimiter].finditer(text, offset)
+                 if match[0].startswith(delimiter)), None)
+
+
+_TOML_STATEMENT_TOKEN = re.compile(_TOML_LINE_TOKEN.pattern + r"|(?P<brace>[{}])")
+
+
+def _toml_statements(lines: list[str]) -> Iterator[tuple[int, int, int | None, int | None]]:
+    """Yield the first and last lines of each statement plus any array/multiline closing offset."""
     array_depth = 0
+    brace_depth = 0
     multiline = ""
     first = 0
     for index, raw_line in enumerate(lines):
         line = raw_line.removesuffix("\r")
         array_end = None
+        multiline_end = None
         offset = 0
         while offset < len(line):
             if multiline:
-                closing = next(
-                    (match for match in _TOML_MULTILINE_END[multiline].finditer(line, offset)
-                     if match[0].startswith(multiline)),
-                    None,
-                )
+                closing = _toml_multiline_end(line, offset, multiline)
                 if closing is None:
                     break
-                offset = closing.end()
+                offset = closing
                 multiline = ""
+                if array_depth == 0 and brace_depth == 0:
+                    multiline_end = closing
                 continue
-            token = _TOML_LINE_TOKEN.search(line, offset)
+            token = _TOML_STATEMENT_TOKEN.search(line, offset)
             if token is None or token["comment"]:
                 break
             offset = token.end()
@@ -2073,11 +2085,157 @@ def _toml_statements(lines: list[str]) -> Iterator[tuple[int, int, int | None]]:
                 multiline = token["multiline"]
             elif token["bracket"]:
                 array_depth += 1 if token["bracket"] == "[" else -1
-                if array_depth == 0:
+                if array_depth == 0 and brace_depth == 0:
                     array_end = offset
-        if array_depth == 0 and not multiline:
-            yield first, index, array_end
+            elif token["brace"]:
+                brace_depth += 1 if token["brace"] == "{" else -1
+        if array_depth == 0 and brace_depth == 0 and not multiline:
+            yield first, index, array_end, multiline_end
             first = index + 1
+
+
+def _toml_header_path(header: str) -> tuple[str, ...]:
+    """Let tomllib distinguish quoted dots and escaped names from path separators."""
+    node = tomllib.loads(header)
+    path = []
+    while isinstance(node, dict) and node:
+        name, node = next(iter(node.items()))
+        path.append(name)
+    return tuple(path)
+
+
+def _toml_field_path(table: tuple[str, ...], key: str) -> tuple[str, ...]:
+    return table + (_toml_header_path(f"[{key}]") if "." in key or key.startswith(('"', "'")) else (key,))
+
+
+_TOML_QUOTED_KEY_ASSIGNMENT = re.compile(
+    r"""(?P<assignment>[ \t]*(?P<key>"(?:[^"\\]|\\.)+"|'[^']+')[ \t]*=[ \t]*)"""
+)
+
+
+def _match_toml_key_assignment(line: str) -> re.Match[str] | None:
+    return _TOML_KEY_ASSIGNMENT.match(line) or _TOML_QUOTED_KEY_ASSIGNMENT.match(line)
+
+
+def _toml_skip_string(text: str, start: int) -> int:
+    if text.startswith('"""', start):
+        closing = _toml_multiline_end(text, start + 3, '"""')
+        return closing if closing is not None else len(text)
+    if text.startswith("'''", start):
+        closing = _toml_multiline_end(text, start + 3, "'''")
+        return closing if closing is not None else len(text)
+    if text[start] == '"':
+        pos = start + 1
+        while pos < len(text):
+            if text[pos] == "\\":
+                pos += 2
+                continue
+            if text[pos] == '"':
+                return pos + 1
+            pos += 1
+        return len(text)
+    if text[start] == "'":
+        closing = text.find("'", start + 1)
+        return closing + 1 if closing >= 0 else len(text)
+    return start + 1
+
+
+def _toml_inline_table_end(text: str, start: int) -> int | None:
+    if start >= len(text) or text[start] != "{":
+        return None
+    pos, depth = start, 0
+    while pos < len(text):
+        ch = text[pos]
+        if ch in "\"'":
+            pos = _toml_skip_string(text, pos)
+            continue
+        if ch == "#":
+            newline = text.find("\n", pos)
+            if newline < 0:
+                return None
+            pos = newline + 1
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+            if depth == 0:
+                return pos + 1
+        pos += 1
+    return None
+
+
+def _toml_inline_table_fields(table_text: str) -> dict[tuple[str, ...], tuple[int, int]]:
+    fields: dict[tuple[str, ...], tuple[int, int]] = {}
+    if not (table_text.startswith("{") and table_text.endswith("}")):
+        return fields
+    pos, limit = 1, len(table_text) - 1
+    while pos < limit:
+        while pos < limit and (table_text[pos] in " \t\r\n," or table_text[pos] == "#"):
+            if table_text[pos] == "#":
+                newline = table_text.find("\n", pos)
+                pos = newline + 1 if newline >= 0 else limit
+            else:
+                pos += 1
+        if pos >= limit:
+            break
+        key_start = pos
+        while pos < limit and table_text[pos] != "=":
+            if table_text[pos] in "\"'":
+                pos = _toml_skip_string(table_text, pos)
+            else:
+                pos += 1
+        if pos >= limit or table_text[pos] != "=":
+            break
+        raw_key = table_text[key_start:pos].strip()
+        pos += 1
+        while pos < limit and table_text[pos] in " \t\r\n":
+            pos += 1
+        val_start, depth, val_end_cap = pos, 0, None
+        while pos < limit:
+            ch = table_text[pos]
+            if ch in "\"'":
+                pos = _toml_skip_string(table_text, pos)
+                continue
+            if ch == "#":
+                if depth == 0 and val_end_cap is None:
+                    val_end_cap = pos
+                newline = table_text.find("\n", pos)
+                pos = newline + 1 if newline >= 0 else limit
+                continue
+            if ch in "{[":
+                depth += 1
+            elif ch in "}]":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif ch == "," and depth == 0:
+                break
+            pos += 1
+        val_end = min(pos, val_end_cap) if val_end_cap is not None else pos
+        while val_end > val_start and table_text[val_end - 1] in " \t\r\n":
+            val_end -= 1
+        if raw_key:
+            fields[_toml_header_path(f"[{raw_key}]")] = (val_start, val_end)
+        if pos < limit and table_text[pos] == ",":
+            pos += 1
+    return fields
+
+
+def _toml_inline_leaf_spans(
+    table_text: str, base_path: tuple[str, ...]
+) -> dict[tuple[str, ...], tuple[int, int]]:
+    leaves: dict[tuple[str, ...], tuple[int, int]] = {}
+    for key_path, (val_start, val_end) in _toml_inline_table_fields(table_text).items():
+        full_path = base_path + key_path
+        val_text = table_text[val_start:val_end]
+        if val_text.startswith("{"):
+            for sub_path, (sub_start, sub_end) in _toml_inline_leaf_spans(val_text, full_path).items():
+                leaves[sub_path] = (val_start + sub_start, val_start + sub_end)
+        else:
+            leaves[full_path] = (val_start, val_end)
+    return leaves
+
 
 def _set_toml_table_literals(
     text: str, table: str | tuple[str, ...], literals: dict[str, str], *, create: bool = False
@@ -2085,38 +2243,64 @@ def _set_toml_table_literals(
     """Replace literal values in a TOML table while retaining its formatting."""
     pending = dict(literals)
     lines = text.split("\n")
-    segments = table.split(".") if isinstance(table, str) else table
-    expected_header: dict[str, Any] = {}
-    for segment in reversed(segments):
-        expected_header = {segment: expected_header}
+    segments = tuple(table.split(".")) if isinstance(table, str) else table
+    current: tuple[str, ...] | None = ()
 
     start = None
     replacements: list[tuple[int, int, str]] = []
-    for first, last, array_end in _toml_statements(lines):
+    for first, last, array_end, multiline_end in _toml_statements(lines):
         line = lines[first].removesuffix("\r")
         if line.lstrip(" \t").startswith("["):
-            if start is not None:
-                break
-            if tomllib.loads(line) == expected_header:
+            current = None if line.lstrip().startswith("[[") else _toml_header_path(line)
+            if current == segments:
                 start = first
             continue
-        if start is None:
+        if current is None:
             continue
-        match = _TOML_KEY_ASSIGNMENT.match(line)
-        if match is None or match["key"] not in pending:
+        match = _match_toml_key_assignment(line)
+        if match is None:
+            continue
+        path = _toml_field_path(current, match["key"])
+        if path and path == segments[: len(path)] and line.startswith("{", match.end()):
+            statement = "\n".join(lines[first : last + 1])
+            table_end = _toml_inline_table_end(statement, match.end())
+            if table_end is None:
+                continue
+            table_text = statement[match.end() : table_end]
+            leaves = _toml_inline_leaf_spans(table_text, path)
+            edits: list[tuple[int, int, str]] = []
+            for key in list(pending):
+                target_path = (*segments, key)
+                if target_path in leaves:
+                    val_start, val_end = leaves[target_path]
+                    edits.append((val_start, val_end, pending.pop(key)))
+            if edits:
+                updated_table = table_text
+                for val_start, val_end, val in sorted(edits, key=lambda item: item[0], reverse=True):
+                    updated_table = updated_table[:val_start] + val + updated_table[val_end:]
+                replacements.append((first, last + 1, match["assignment"] + updated_table + statement[table_end:]))
+            continue
+        if path[:-1] != segments or path[-1] not in pending:
             continue
         if array_end is not None and line.startswith("[", match.end()):
             suffix = lines[last][array_end:]
-        else:
-            match = _TOML_STRING_KEY_LINE.fullmatch(line)
-            if match is None or first != last:
-                continue
+        elif multiline_end is not None and (line.startswith('"""', match.end()) or line.startswith("'''", match.end())):
+            suffix = lines[last][multiline_end:]
+        elif first == last and (string_match := _TOML_STRING_KEY_LINE.fullmatch(line)):
             carriage_return = "\r" if lines[first].endswith("\r") else ""
-            suffix = match["suffix"] + carriage_return
-        value = pending.pop(match["key"])
+            suffix = string_match["suffix"] + carriage_return
+            match = string_match
+        else:
+            continue
+        value = pending.pop(path[-1])
         replacements.append((first, last + 1, match["assignment"] + value + suffix))
 
+    for first, end, replacement in reversed(replacements):
+        lines[first:end] = [replacement]
+    if not pending:
+        return "\n".join(lines)
     if start is None:
+        text = "\n".join(lines)
         name = ".".join(segments)
         if not create:
             raise ValueError(f"Missing [{name}] section")
@@ -2126,8 +2310,6 @@ def _set_toml_table_literals(
         assignments = [f"{key} = {value}" for key, value in pending.items()]
         return text + newline.join([f"[{name}]", *assignments, ""])
 
-    for first, end, replacement in reversed(replacements):
-        lines[first:end] = [replacement]
     carriage_return = "\r" if lines[start].endswith("\r") else ""
     lines[start + 1 : start + 1] = [
         f"{key} = {value}{carriage_return}" for key, value in pending.items()
@@ -2183,6 +2365,178 @@ def _replace_config_file(path: Path, contents: bytes) -> None:
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
+
+
+def _role_fallback_literals(text: str) -> dict[str, str]:
+    """Keep the original array text, including comments and extra inline table fields."""
+    lines = text.split("\n")
+    arrays: dict[str, str] = {}
+    current: tuple[str, ...] | None = ()
+    for first, last, end, _multiline_end in _toml_statements(lines):
+        line = lines[first].removesuffix("\r")
+        if line.lstrip().startswith("["):
+            current = _toml_header_path(line)
+            if line.lstrip().startswith("[["):
+                if current[:1] == ("roles",) and current[2:3] == ("fallback",):
+                    raise ValueError("Use inline fallback arrays instead of [[roles.*.fallback]]")
+                current = None
+        elif current is not None:
+            match = _match_toml_key_assignment(line)
+            if not match:
+                continue
+            path = _toml_field_path(current, match["key"])
+            if len(path) <= 2 and path[:1] == ("roles",) and line.startswith("{", match.end()):
+                statement = "\n".join(lines[first : last + 1])
+                table_end = _toml_inline_table_end(statement, match.end())
+                if table_end is not None:
+                    table_text = statement[match.end() : table_end]
+                    for leaf_path, (val_start, val_end) in _toml_inline_leaf_spans(table_text, path).items():
+                        if len(leaf_path) == 3 and leaf_path[0] == "roles" and leaf_path[2] == "fallback":
+                            arrays[leaf_path[1]] = table_text[val_start:val_end]
+            elif end is not None and len(path) == 3 and path[0] == "roles" and path[2] == "fallback":
+                literal = "\n".join([*lines[first:last], lines[last][:end]])
+                arrays[path[1]] = literal[match.end():]
+    return arrays
+
+
+def _edit_fallback_literal(literal: str, replacements: dict[int, str]) -> str:
+    """Index only top-level array entries. The caller verifies the entire parsed result."""
+    index = depth = 0
+    edits = []
+    tokens = re.compile(_TOML_LINE_TOKEN.pattern + r"|[{},]")
+    offset = 0
+    while token := tokens.search(literal, offset):
+        value = token[0]
+        offset = token.end()
+        if token["comment"]:
+            offset = literal.find("\n", offset)
+            if offset < 0:
+                break
+            continue
+        if token["multiline"]:
+            closing = _toml_multiline_end(literal, offset, value)
+            if closing is None:
+                raise ValueError("Unclosed fallback string")
+            offset = closing
+        if value == "{" and depth == 1:
+            table_end = _toml_inline_table_end(literal, token.start())
+            if table_end is not None:
+                if index in replacements:
+                    fields = _toml_inline_table_fields(literal[token.start():table_end])
+                    if ("model",) in fields:
+                        val_start, val_end = fields[("model",)]
+                        edits.append((token.start() + val_start, token.start() + val_end, json.dumps(replacements[index])))
+                offset = table_end
+                continue
+        if value in "[{":
+            depth += 1
+        elif value in "]}":
+            depth -= 1
+        elif value == "," and depth == 1:
+            index += 1
+        elif index in replacements and value[0] in "\"'" and depth == 1:
+            edits.append((token.start(), offset, json.dumps(replacements[index])))
+    for start, end, value in reversed(edits):
+        literal = literal[:start] + value + literal[end:]
+    return literal
+
+
+def _upgrade_fingerprints(payload: Mapping[str, Any]) -> list[str]:
+    selected = payload.get("fingerprints")
+    if not isinstance(selected, list) or not selected or not all(
+        isinstance(item, str) and re.fullmatch(r"model-upgrade:[^:\s]+:[^\s]+->[^\s]+", item)
+        for item in selected
+    ):
+        raise _BadRequest("Expected a non-empty list of upgrade fingerprints")
+    return selected
+
+
+def _project_model_source(path: Path) -> tuple[str, str | None]:
+    if path.suffix.lower() != ".toml":
+        return "", "Project configuration is not TOML"
+    original = path.read_bytes().decode("utf-8")
+    example = RESOURCE_ROOT / "baton.example.toml"
+    if _is_example_config(path) or original.replace("\r\n", "\n") == example.read_text(encoding="utf-8"):
+        return "", "Using the example configuration"
+    return original, None
+
+
+def _project_model_uses(roles: Mapping[str, Any], *, primaries: bool) -> list[model_catalog.UpgradeUse]:
+    uses = []
+    for name, role in roles.items():
+        provider = role.get("provider", "")
+        if primaries and "model" in role:
+            uses.append(model_catalog.UpgradeUse("role", name, role["model"], provider))
+        entries = role.get("fallback", [])
+        if not isinstance(entries, list):
+            raise ValueError(f"Expected an inline fallback array for role {name!r}")
+        for index, entry in enumerate(entries):
+            if isinstance(entry, str):
+                spec, owner = entry, "" if ":" in entry else provider
+            elif isinstance(entry, dict) and isinstance(entry.get("model"), str) and isinstance(entry.get("provider"), str):
+                spec, owner = entry["model"], entry["provider"]
+            elif primaries:
+                raise ValueError(f"Invalid fallback for role {name!r}")
+            else:
+                continue
+            uses.append(model_catalog.UpgradeUse("fallback", f"{name}:{index}", spec, owner))
+    return uses
+
+
+def apply_role_model_upgrades(server: _CanvasHTTPServer, payload: Mapping[str, Any]) -> _JsonResponse:
+    """Recompute eligible project slots under the workspace lock and publish one verified edit."""
+    with server.config_lock:
+        try:
+            workspace = _expected_workspace(payload)
+            if workspace is not None and workspace != (str(server.repo_path), server.workspace_generation):
+                return 409, {"code": "WORKSPACE_CHANGED", "error": "The workspace changed before saving role models"}
+            fingerprints = set(_upgrade_fingerprints(payload))
+            path = server.loader.path
+            original, skipped = _project_model_source(path)
+            if skipped:
+                return 200, {"changed": [], "skipped": skipped}
+            if workspace is None:
+                raise _BadRequest("expected_workspace is required")
+            expected = tomllib.loads(original, parse_float=str)
+            arrays = _role_fallback_literals(original)
+            roles = expected.get("roles", {})
+            uses = _project_model_uses(roles, primaries=True)
+            upgrades = model_catalog.model_upgrades(uses, _catalog_models(server))
+            changes = [u for u in upgrades if u["fingerprint"] in fingerprints]
+            if len(changes) != len(fingerprints):
+                raise ValueError("Unknown or stale project model upgrade")
+
+            literals: dict[str, dict[str, str]] = {}
+            fallbacks: dict[str, dict[int, str]] = {}
+            for upgrade in changes:
+                for slot in upgrade["slots"]:
+                    target = slot["to_spec"]
+                    if slot["kind"] == "role":
+                        name = slot["id"]
+                        roles[name]["model"] = target
+                        literals.setdefault(name, {})["model"] = json.dumps(target)
+                    else:
+                        name, number = slot["id"].rsplit(":", 1)
+                        index = int(number)
+                        entries = roles[name]["fallback"]
+                        if isinstance(entries[index], str):
+                            entries[index] = target
+                        else:
+                            entries[index]["model"] = target
+                        fallbacks.setdefault(name, {})[index] = target
+            for name, replacements in fallbacks.items():
+                literals.setdefault(name, {})["fallback"] = _edit_fallback_literal(arrays[name], replacements)
+            updated = original
+            for name, fields in literals.items():
+                updated = _set_toml_table_literals(updated, ("roles", name), fields)
+            if tomllib.loads(updated, parse_float=str) != expected:
+                raise ValueError("The edit did not change exactly the selected role models")
+            _replace_config_file(path, updated.encode("utf-8"))
+            return 200, {"changed": [u["fingerprint"] for u in changes]}
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            return 400, {"error": f"Cannot upgrade role models ({exc})"}
+        except OSError as exc:
+            return 500, {"error": f"Cannot save role models ({exc})"}
 
 
 def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> list[_OpenDecision]:
@@ -3852,9 +4206,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if check["ok"] and configured_keys.issuperset(credentials.PROVIDER_KEY_MAP.get(provider, ()))
         }
 
+        models = self._catalog_models()
         rows = []
         for summary in summaries:
-            graph = presets.load_preset(summary.path)
+            graph = presets.load_preset(summary.path, models=models)
             validation = validate_graph(graph)
             missing = [provider for provider in summary.required_providers if provider not in ready]
             rows.append(
@@ -3873,7 +4228,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_preset(self, preset_id: str) -> None:
         try:
             summary = _find_preset(preset_id)
-            graph = presets.load_preset(summary.path)
+            graph = presets.load_preset(summary.path, models=self._catalog_models())
         except FileNotFoundError as exc:
             self._send_json(404, {"error": str(exc)})
             return
@@ -4103,20 +4458,105 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         # The daily loop started with the Studio server refreshes the cache; a stale reply tells the UI to re-poll.
         self._send_json(200, model_catalog.get_model_catalog(cache_path=cache_path))
 
+    def _post_models_upgrades(self) -> None:
+        payload = self._read_json_body()
+        with self.server.config_lock:
+            config = self.server.loader.current
+            lineup = self._structured_lineup(payload.get("lineup"), config)
+            settings = _workspace_pricing_settings(self.server)
+            dismissed = set(studio_settings.load_dismissed_model_upgrades(self.server.credentials_path))
+            original, skipped = _project_model_source(self.server.loader.path)
+            uses = [] if skipped else _project_model_uses(tomllib.loads(original).get("roles", {}), primaries=False)
+
+        for role, provider in lineup["roles"].items():
+            effective = lineup["model_overrides"][role].removeprefix(f"{provider}:")
+            spec = payload["lineup"]["model_overrides"].get(role)
+            if spec is None:
+                spec = effective if effective.startswith(f"{provider}:") else f"{provider}:{effective}"
+            uses.append(model_catalog.UpgradeUse("role", role, spec, provider, effective_spec=effective))
+        seats = payload.get("panelists", [])
+        if not isinstance(seats, list):
+            raise _BadRequest("panelists must be an array")
+        seen = set()
+        for seat in seats:
+            if not isinstance(seat, dict):
+                raise _BadRequest("Invalid panelist")
+            member, provider, spec = (_text_field(seat, key) for key in ("id", "provider", "model"))
+            owner, model, _ = model_catalog.split_spec(spec, provider)
+            if member in seen or owner != provider or not model.strip():
+                raise _BadRequest("Duplicate panelist or invalid provider/model")
+            seen.add(member)
+            uses.append(model_catalog.UpgradeUse("panelist", member, spec, provider))
+        scenes = payload.get("scenes", {})
+        try:
+            scene_mode.validate_scene_table(scenes)
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        # Validation deduplicates cells. The editor addresses the original indexes.
+        for scene, lanes in scenes.items():
+            for lane, specs in lanes.items():
+                for index, spec in enumerate(specs):
+                    uses.append(model_catalog.UpgradeUse("scene", f"{scene}:{lane}:{index}", spec))
+
+        cache = _model_catalog_cache_path(self.server.credentials_path)
+        snapshot = model_catalog.get_model_catalog(cache_path=cache)
+        upgrades = [u for u in model_catalog.model_upgrades(uses, snapshot["models"])
+                    if u["fingerprint"] not in dismissed]
+
+        def price(provider: str, model: str) -> model_catalog.UpgradePrice | None:
+            owner = config.providers.get(provider)
+            rate = pricing.resolve_model_pricing(
+                model, provider_pricing=owner.model_pricing if owner else None, custom_pricing=settings.custom,
+                custom_path=settings.custom_path, cache_path=settings.cache_path,
+            )
+            if rate is None:
+                return None
+            return {"input_per_1m": rate.input_per_1m, "output_per_1m": rate.output_per_1m,
+                    "cached_input_per_1m": rate.cached_input_per_1m}
+
+        for upgrade in upgrades:
+            upgrade["price_from"] = price(upgrade["provider"], upgrade["from_model"])
+            upgrade["price_to"] = price(upgrade["provider"], upgrade["to_model"])
+        self._send_json(200, {"upgrades": upgrades, "refreshing": snapshot["cache"]["refreshing"]})
+
+    def _post_models_upgrades_dismiss(self) -> None:
+        selected = _upgrade_fingerprints(self._read_json_body())
+        try:
+            with self.server.config_lock:
+                studio_settings.dismiss_model_upgrades(self.server.credentials_path, selected)
+        except (OSError, ValueError):
+            self._send_json(500, {"error": "Cannot update Studio settings"})
+            return
+        self._send_json(200, {"ok": True})
+
+    def _post_config_role_models(self) -> None:
+        payload = self._read_json_body()
+        if "expected_workspace" not in payload:
+            raise _BadRequest("expected_workspace is required")
+        self._send_json(*apply_role_model_upgrades(self.server, payload))
+
     def _post_models_catalog_sync(self) -> None:
-        force = self._read_json_body(optional=True).get("force", False)
+        payload = self._read_json_body(optional=True)
+        background = payload.get("background", False)
+        if not isinstance(background, bool):
+            raise _BadRequest("background must be a boolean")
+        force = payload.get("force", False)
         if not isinstance(force, bool):
             raise _BadRequest("force must be a boolean")
         cache_path = _model_catalog_cache_path(self.server.credentials_path)
         fetcher = getattr(self.server, "pricing_fetcher", None)
         kwargs: dict[str, Any] = {
-            "force": force,
             "cache_path": cache_path,
             **_catalog_probe_kwargs(self.server, include_vendor=True),
         }
         if fetcher is not None:
             kwargs["fetcher"] = fetcher
-        self._send_json(200, model_catalog.sync_model_catalog(**kwargs))
+        if background:
+            minutes = studio_settings.load(self.server.credentials_path)["cli_scan_cache_minutes"]
+            started = model_catalog.start_background_catalog_refresh(scan_cache_minutes=minutes, **kwargs)
+            self._send_json(200, {"ok": True, "started": started})
+            return
+        self._send_json(200, model_catalog.sync_model_catalog(force=force, **kwargs))
 
     def _put_pricing_custom(self) -> None:
         payload = self._read_json_body(parse_float=Decimal)
@@ -5659,9 +6099,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._check_run_workspace(self._run_expected)
             self._start_run(payload)
 
-    def _effective_lineup(self, overrides: dict[str, str]) -> dict[str, Any]:
-        with self.server.config_lock:
-            config = self.server.loader.current
+    def _effective_lineup(self, overrides: dict[str, str], config: BatonConfig | None = None) -> dict[str, Any]:
+        if config is None:
+            with self.server.config_lock:
+                config = self.server.loader.current
         roles, models = {}, {}
         for name in config.roles:
             role, _ = config.resolve_role(name, overrides)
@@ -5669,7 +6110,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             models[name] = f"{role.provider}:{role.model}"
         return {"roles": roles, "model_overrides": models}
 
-    def _structured_lineup(self, value: object) -> dict[str, Any]:
+    def _structured_lineup(self, value: object, config: BatonConfig | None = None) -> dict[str, Any]:
         if not isinstance(value, dict) or not isinstance(value.get("roles"), dict) or not isinstance(
             value.get("model_overrides"), dict
         ):
@@ -5682,8 +6123,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if any(role not in roles or not spec.startswith(f"{roles[role]}:")
                or not spec.partition(":")[2].strip() for role, spec in models.items()):
             raise _BadRequest("lineup model overrides must match their role providers")
-        overrides = self._lineup_overrides({"role_providers": roles, "model_overrides": models})
-        effective = self._effective_lineup(overrides)
+        overrides = self._lineup_overrides({"role_providers": roles, "model_overrides": models}, config)
+        effective = self._effective_lineup(overrides, config)
         # The caller supplies a complete lineup. Do not fill missing roles silently.
         if set(roles) != set(effective["roles"]):
             raise _BadRequest("lineup must include every configured role")
@@ -6042,6 +6483,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 run_id = creation_store.create_run(
                     repo_path=repo, rfc_path=rfc_path, mode=mode, plan_path=None, model_overrides=overrides,
                     run_id=deterministic_id, approval_policy=approval_policy, guided_launch_selection=selection,
+                )
+                record_model_upgrades(
+                    creation_store, run_id, self.server.loader.current, mode, overrides,
+                    credentials_path=self.server.credentials_path, panel_plan=selection.get("panel"),
+                    scenes=selection.get("scenes"),
                 )
         except (ActiveRunError, ValueError, sqlite3.IntegrityError, GitError) as exc:
             if request_id is not None:

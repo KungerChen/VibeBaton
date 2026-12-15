@@ -16,10 +16,12 @@ import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 
 from .model_speed import SPEED_SEPARATOR, with_speed
+from .studio_settings import DEFAULT_CLI_SCAN_CACHE_MINUTES
 
 # A Studio, daemon or MCP process without a console would flash a terminal window for each child.
 _NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
@@ -39,6 +41,7 @@ HOURLY_CHECK_INTERVAL_SEC = 3_600.0
 # A cache stamped this far in the future means the clock moved backwards or the file is corrupt.
 FUTURE_TIMESTAMP_TOLERANCE_SEC = 60.0
 _CACHE_LOCK = threading.Lock()
+_REFRESH_LOCK = threading.Lock()
 _MAX_FEED_BYTES = 32 * 1024 * 1024
 _STDLIB_URLOPEN = urllib.request.urlopen
 
@@ -974,6 +977,7 @@ def _apply_cli_models(models: list[ModelCatalogEntry], cli_models: CliModels) ->
 
 class _CatalogCache(TypedDict):
     fetched_at: float | None
+    local_refreshed_at: NotRequired[float | None]
     models: list[ModelCatalogEntry]
     retired_ids: list[str]
     cli_models: CliModels
@@ -1035,6 +1039,7 @@ def _read_catalog_cache(path: Path) -> _CatalogCache:
         return empty
     fetched_at = payload.get("fetched_at")
     fetched = float(fetched_at) if isinstance(fetched_at, (int, float)) and math.isfinite(fetched_at) else None
+    local = payload.get("local_refreshed_at")
     raw_retired = payload.get("retired_ids")
     if not isinstance(raw_retired, list) or any(key not in payload for key in _CACHE_REQUIRED_KEYS):
         # Written by an older sync (unfiltered, without CLI lists, or without effort sources): keep its
@@ -1046,6 +1051,7 @@ def _read_catalog_cache(path: Path) -> _CatalogCache:
     last_error = payload.get("last_error")
     return {
         "fetched_at": fetched,
+        "local_refreshed_at": float(local) if type(local) in (int, float) and math.isfinite(local) else None,
         "models": _read_catalog_entries(payload.get("models")),
         "retired_ids": retired,
         "cli_models": _read_cli_models(payload.get("cli_models")),
@@ -1136,6 +1142,15 @@ def _collect_local_and_vendor_probes(
     return cli_models, cli_declared, cli_speeds, vendor_models
 
 
+def is_catalog_refreshing() -> bool:
+    return _REFRESH_LOCK.locked()
+
+
+def _refresh_due(timestamp: float | None, now: float, interval: float) -> bool:
+    return (timestamp is None or timestamp > now + FUTURE_TIMESTAMP_TOLERANCE_SEC
+            or max(0.0, now - timestamp) >= interval)
+
+
 def refresh_local_catalog(
     *,
     cache_path: str | Path | None = None,
@@ -1146,27 +1161,43 @@ def refresh_local_catalog(
     vendor_probe: Callable[[], list[ModelCatalogEntry]] | None = None,
     codex_cache_path: Any = _UNSET_CODEX_PATH,
 ) -> dict[str, Any]:
-    """Refresh locally discovered CLI/vendor models without disturbing the 24h feed timestamp."""
+    """Attach a best-effort local refresh to a tool scan, skipping it if another refresh owns the lock."""
     resolved_cache = resolve_catalog_cache_path(cache_path)
+    if _REFRESH_LOCK.acquire(blocking=False):
+        try:
+            _refresh_local_catalog(
+                resolved_cache, now_fn, cli_probe=cli_probe, declared_probe=declared_probe,
+                speed_probe=speed_probe, vendor_probe=vendor_probe,
+            )
+        finally:
+            _REFRESH_LOCK.release()
+    return get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)
+
+
+def _refresh_local_catalog(
+    resolved_cache: Path,
+    now_fn: Callable[[], float],
+    *,
+    cli_probe: Callable[[], CliModels] | None,
+    declared_probe: Any,
+    speed_probe: Callable[[], CliModels] | None,
+    vendor_probe: Callable[[], list[ModelCatalogEntry]] | None,
+) -> None:
+    """The caller owns _REFRESH_LOCK. Only the final read-modify-write needs _CACHE_LOCK."""
     previous = _read_catalog_cache(resolved_cache)
     effective_declared = probe_cli_declared_efforts if declared_probe is _UNSET_DECLARED_PROBE else declared_probe
     cli_models, cli_declared, cli_speeds, vendor_models = _collect_local_and_vendor_probes(
         previous, cli_probe=cli_probe, declared_probe=effective_declared, speed_probe=speed_probe, vendor_probe=vendor_probe,
     )
-    updated: _CatalogCache = {
-        **previous,
-        "cli_models": cli_models,
-        "cli_declared": cli_declared,
-        "cli_speeds": cli_speeds,
-        "vendor_models": vendor_models,
-    }
-    if updated != previous:
-        try:
-            with _CACHE_LOCK:
-                _write_catalog_cache(resolved_cache, updated)
-        except OSError:
-            pass
-    return get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)
+    completed = now_fn()
+    try:
+        with _CACHE_LOCK:
+            updated = _read_catalog_cache(resolved_cache)
+            updated.update(cli_models=cli_models, cli_declared=cli_declared, cli_speeds=cli_speeds,
+                           vendor_models=vendor_models, local_refreshed_at=completed)
+            _write_catalog_cache(resolved_cache, updated)
+    except OSError:
+        pass
 
 
 def sync_model_catalog(
@@ -1188,14 +1219,37 @@ def sync_model_catalog(
     ``cli_probe`` (``probe_cli_models`` in the Studio server) refreshes the subscription CLIs' own model lists
     and ``vendor_probe`` queries configured first-party ``/models`` endpoints.
     """
+    with _REFRESH_LOCK:
+        result = _sync_model_catalog(
+            force=force, cache_path=cache_path, source_url=source_url, timeout_sec=timeout_sec,
+            fetcher=fetcher, now_fn=now_fn, cli_probe=cli_probe, declared_probe=declared_probe,
+            speed_probe=speed_probe, vendor_probe=vendor_probe, codex_cache_path=codex_cache_path,
+        )
+    result["synced"] = result["fetched"]
+    result["catalog"]["cache"]["refreshing"] = is_catalog_refreshing()
+    return result
+
+
+def _sync_model_catalog(
+    *,
+    force: bool,
+    cache_path: str | Path | None,
+    source_url: str,
+    timeout_sec: float,
+    fetcher: CatalogFetcher | None,
+    now_fn: Callable[[], float],
+    cli_probe: Callable[[], CliModels] | None,
+    declared_probe: Callable[[], dict[str, list[str]]] | None,
+    speed_probe: Callable[[], CliModels] | None,
+    vendor_probe: Callable[[], list[ModelCatalogEntry]] | None,
+    codex_cache_path: Any,
+) -> dict[str, Any]:
+    """Run under the foreground or background caller's refresh lock."""
     resolved_cache = resolve_catalog_cache_path(cache_path)
     now = now_fn()
     previous_cache = _read_catalog_cache(resolved_cache)
-    fetched_at = previous_cache["fetched_at"]
-    age_sec = None if fetched_at is None else max(0.0, now - fetched_at)
-    future = fetched_at is not None and fetched_at > now + FUTURE_TIMESTAMP_TOLERANCE_SEC
-    stale = (fetched_at is None or future
-             or (age_sec is not None and age_sec >= DAILY_SYNC_INTERVAL_SEC))
+    stale = _refresh_due(previous_cache["fetched_at"], now, DAILY_SYNC_INTERVAL_SEC)
+    has_probes = any(probe is not None for probe in (cli_probe, declared_probe, speed_probe, vendor_probe))
 
     if os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") == "1" and not force:
         return {
@@ -1213,18 +1267,12 @@ def sync_model_catalog(
     }
 
     if not force and not stale:
-        if any(probe is not None for probe in (cli_probe, declared_probe, speed_probe, vendor_probe)):
-            catalog = refresh_local_catalog(
-                cache_path=resolved_cache,
-                now_fn=now_fn,
-                cli_probe=cli_probe,
-                declared_probe=declared_probe,
-                speed_probe=speed_probe,
-                vendor_probe=vendor_probe,
-                codex_cache_path=codex_cache_path,
+        if has_probes:
+            _refresh_local_catalog(
+                resolved_cache, now_fn, cli_probe=cli_probe, declared_probe=declared_probe,
+                speed_probe=speed_probe, vendor_probe=vendor_probe,
             )
-        else:
-            catalog = get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)
+        catalog = get_model_catalog(cache_path=resolved_cache, now_fn=now_fn, codex_cache_path=codex_cache_path)
         after_ids = {m["id"] for m in catalog["models"]}
         return {
             "ok": True,
@@ -1239,6 +1287,7 @@ def sync_model_catalog(
     cli_models, cli_declared, cli_speeds, vendor_models = _collect_local_and_vendor_probes(
         previous_cache, cli_probe=cli_probe, declared_probe=declared_probe, speed_probe=speed_probe, vendor_probe=vendor_probe,
     )
+    local_refreshed_at = now_fn() if has_probes else previous_cache.get("local_refreshed_at")
     try:
         raw = fn(source_url, timeout_sec)
         payload = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw) if not isinstance(raw, Mapping) else raw
@@ -1273,6 +1322,7 @@ def sync_model_catalog(
             _write_catalog_cache(
                 resolved_cache,
                 {"fetched_at": now, "models": discovered, "retired_ids": retired_ids,
+                 "local_refreshed_at": local_refreshed_at,
                  "cli_models": cli_models, "last_error": None,
                  "cli_declared": cli_declared, "feed_efforts": feed_efforts,
                  "cli_speeds": cli_speeds, "vendor_models": vendor_models},
@@ -1295,6 +1345,7 @@ def sync_model_catalog(
                 _write_catalog_cache(
                     resolved_cache,
                     {**previous, "cli_models": cli_models, "cli_declared": cli_declared,
+                     "local_refreshed_at": local_refreshed_at,
                      "cli_speeds": cli_speeds, "vendor_models": vendor_models,
                      "last_error": str(exc) or type(exc).__name__},
                 )
@@ -1366,6 +1417,7 @@ def _catalog_snapshot(
             or (entry["id"], provider) in vendor_listed
         ]
     snapshot = {
+        "cache": {"local_refreshed_at": cached.get("local_refreshed_at")},
         "models": models,
         "tier_recommendations": aligned_tier_recommendations(models),
         "role_tiers": dict(ROLE_TIERS),
@@ -1399,21 +1451,77 @@ def get_model_catalog(
             except OSError:
                 codex_revision = None
         snapshot, fetched_at, last_error = _catalog_snapshot(resolved_cache, revision, resolved_codex, codex_revision)
+        # Sample before a writer can replace this revision and finish. Otherwise
+        # the UI could receive old models with refreshing=false and stop polling.
+        refreshing = is_catalog_refreshing()
 
     now = now_fn()
     age_sec = None if fetched_at is None else round(max(0.0, now - fetched_at), 1)
-    future = fetched_at is not None and fetched_at > now + FUTURE_TIMESTAMP_TOLERANCE_SEC
     return {
         **snapshot,
         "cache": {
+            **snapshot["cache"],
             "path": str(requested_path),
             "fetched_at": fetched_at,
+            "refreshing": refreshing,
             "age_sec": age_sec,
-            "stale": age_sec is None or future or age_sec >= DAILY_SYNC_INTERVAL_SEC,
+            "stale": _refresh_due(fetched_at, now, DAILY_SYNC_INTERVAL_SEC),
             "last_error": last_error,
             "refresh_interval_hours": 24,
         },
     }
+
+
+def start_background_catalog_refresh(
+    *,
+    cache_path: str | Path | None = None,
+    scan_cache_minutes: int = DEFAULT_CLI_SCAN_CACHE_MINUTES,
+    source_url: str = DEFAULT_CATALOG_SOURCE_URL,
+    timeout_sec: float = DEFAULT_SYNC_TIMEOUT_SEC,
+    fetcher: CatalogFetcher | None = None,
+    now_fn: Callable[[], float] = time.time,
+    cli_probe: Callable[[], CliModels] | None = probe_cli_models,
+    declared_probe: Callable[[], dict[str, list[str]]] | None = None,
+    speed_probe: Callable[[], CliModels] | None = None,
+    vendor_probe: Callable[[], list[ModelCatalogEntry]] | None = None,
+    codex_cache_path: Any = _UNSET_CODEX_PATH,
+) -> bool:
+    """Reserve the refresh before returning. A stale feed takes priority over local scan expiry."""
+    if os.environ.get("VIBEBATON_DISABLE_MODEL_SYNC") == "1" or not _REFRESH_LOCK.acquire(blocking=False):
+        return False
+
+    started = False
+    try:
+        path = resolve_catalog_cache_path(cache_path)
+        cached = _read_catalog_cache(path)
+        now = now_fn()
+        full = _refresh_due(cached["fetched_at"], now, DAILY_SYNC_INTERVAL_SEC)
+        if not full and not _refresh_due(cached.get("local_refreshed_at"), now, scan_cache_minutes * 60):
+            return False
+
+        def run() -> None:
+            try:
+                if not full:
+                    _refresh_local_catalog(
+                        path, now_fn, cli_probe=cli_probe, declared_probe=declared_probe,
+                        speed_probe=speed_probe, vendor_probe=vendor_probe,
+                    )
+                    return
+                _sync_model_catalog(
+                    force=True, cache_path=path, source_url=source_url, timeout_sec=timeout_sec,
+                    fetcher=fetcher, now_fn=now_fn, cli_probe=cli_probe, declared_probe=declared_probe,
+                    speed_probe=speed_probe, vendor_probe=vendor_probe, codex_cache_path=codex_cache_path,
+                )
+            finally:
+                _REFRESH_LOCK.release()
+
+        threading.Thread(target=run, name="vibebaton-catalog-refresh", daemon=True).start()
+        started = True
+        return True
+    finally:
+        # Only a successfully launched worker takes responsibility for releasing the lock.
+        if not started:
+            _REFRESH_LOCK.release()
 
 
 def start_daily_sync(
@@ -1894,3 +2002,87 @@ def normalize_spec_string(spec: str, models: Sequence[ModelCatalogEntry], defaul
     elif not spec.partition(":")[1]:
         normalized["spec"] = join_spec("", model, normalized["effort"], normalized["speed"])
     return normalized
+
+
+UpgradeKind = Literal["role", "panelist", "scene", "fallback"]
+
+
+@dataclass(frozen=True)
+class UpgradeUse:
+    """One original position. Keep indexes from the unfiltered scene or fallback list."""
+
+    kind: UpgradeKind
+    id: str  # role, seat id, scene:lane:index, or role:index
+    spec: str
+    provider: str = ""  # supplied separately for unqualified specs
+    effective_spec: str | None = None  # resolved role model, preserving spec for editor slots
+
+
+class UpgradeSlot(TypedDict):
+    kind: UpgradeKind
+    id: str
+    from_spec: str
+    to_spec: str
+
+
+class UpgradePrice(TypedDict):
+    input_per_1m: float
+    output_per_1m: float
+    cached_input_per_1m: float
+
+
+class ModelUpgrade(TypedDict):
+    fingerprint: str
+    provider: str
+    from_model: str
+    to_model: str
+    from_label: str
+    to_label: str
+    availability: Literal["provider_list", "feed"]
+    price_from: UpgradePrice | None
+    price_to: UpgradePrice | None
+    slots: list[UpgradeSlot]
+
+
+def model_upgrades(
+    uses: Sequence[UpgradeUse],
+    models: Sequence[ModelCatalogEntry],
+    *,
+    prices: Mapping[tuple[str, str], UpgradePrice] | None = None,
+) -> list[ModelUpgrade]:
+    """Group configured uses by exact transition. Callers supply prices and filter dismissals."""
+    # Keep normalization pure even for raw bundled entries (no local DSH patch lookup).
+    raw = [entry for entry in models if "effort_sources" not in entry]
+    resolved = iter(resolve_catalog_efforts(raw, dsh_efforts={}))
+    catalog = [entry if "effort_sources" in entry else next(resolved) for entry in models]
+    groups: dict[str, ModelUpgrade] = {}
+    rates = prices or {}
+    for use in uses:
+        provider, model, effort = split_spec(use.effective_spec if use.effective_spec is not None else use.spec,
+                                             use.provider)
+        if use.provider and provider != use.provider:
+            continue
+        target = successor_of(provider, model, catalog)
+        if target is None:
+            continue
+        new = target["id"]
+        fingerprint = f"model-upgrade:{provider}:{model}->{new}"
+        if fingerprint not in groups:
+            source = find_catalog_model(provider, model, catalog)
+            assert source is not None  # successor_of requires a catalogued source
+            groups[fingerprint] = {
+                "fingerprint": fingerprint, "provider": provider,
+                "from_model": model, "to_model": new,
+                "from_label": source["label"], "to_label": target["label"],
+                "availability": "provider_list" if provider in target["provider_listed"] else "feed",
+                "price_from": rates.get((provider, model)), "price_to": rates.get((provider, new)),
+                "slots": [],
+            }
+        choice = normalize_spec(provider, new, effort, catalog)
+        replacement = join_spec(provider if ":" in use.spec else "", new, choice["effort"], choice["speed"])
+        groups[fingerprint]["slots"].append({
+            "kind": use.kind, "id": use.id, "from_spec": use.spec, "to_spec": replacement,
+        })
+    for group in groups.values():
+        group["slots"].sort(key=lambda slot: (slot["kind"], slot["id"], slot["from_spec"]))
+    return [groups[key] for key in sorted(groups)]
