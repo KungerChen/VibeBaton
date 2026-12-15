@@ -154,7 +154,11 @@ export function assignPanelist(panelists: readonly PanelSpecialist[], id: string
     const current = parseRoleSpec(`${member.provider}:${member.model}`, member.provider);
     const provider = change.provider ?? member.provider;
     const models = modelsForProvider(catalog.models, provider);
-    const model = change.model ?? (models.some((entry) => entry.id === current.model) ? current.model : models[0]?.id ?? '');
+    const model = change.model ?? (
+      change.provider !== undefined && !models.some((entry) => entry.id === current.model)
+        ? models[0]?.id ?? ''
+        : current.model
+    );
     const allowed = effortOptionsFor(models.find((entry) => entry.id === model), provider, catalog.efforts).map((option) => option.id);
     const wanted = change.effort ?? current.effort;
     const effort = allowed.includes(wanted) ? wanted : panelEffort(allowed, catalog.efforts.map((option) => option.id));
@@ -380,6 +384,7 @@ export interface GuidedLaunchBarProps {
   upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
   upgradeContext?: LaunchUpgradeContext;
   onSceneModeUpdated?(sceneMode: SceneModeResponse): void;
+  onCatalogUpdated?(catalog: ModelCatalogResponse): void;
   onUpgradesApplied?(selection: UpgradedSelection): void;
   recommendation: WorkflowRecommendation;
   lineup: RecommendedLineup;
@@ -459,6 +464,7 @@ function upgradedSelection(
   selected: ModelUpgrade[],
   baseline: UpgradeSelectionBase = current,
   savedSceneTable?: SceneTable,
+  allowScenes = true,
 ): UpgradedSelection {
   const slots = selected.flatMap(item => item.slots);
   const next: UpgradedSelection = {};
@@ -491,10 +497,10 @@ function upgradedSelection(
     if (panelistsChanged) next.panelists = updatedPanelists;
   }
   const sceneSlots = slots.filter(slot => slot.kind === 'scene');
-  if (sceneSlots.length) {
+  if (allowScenes && sceneSlots.length && current.scenes) {
     if (savedSceneTable) {
       next.scenes = savedSceneTable;
-    } else if (current.scenes) {
+    } else {
       const cloned = structuredClone(current.scenes);
       for (const slot of sceneSlots) {
         const [scene, lane, index] = slot.id.split(':');
@@ -546,7 +552,7 @@ function upgradeQuery({ lineup: { roles, model_overrides }, panelists, scenes }:
   return { lineup: { roles, model_overrides }, ...(panelists && { panelists }), ...(scenes && { scenes }) };
 }
 
-function UpgradeNotice({ context, session, pending, applying, upgradeError, onClearUpgradeError, onReplace, refreshRequested }: {
+function UpgradeNotice({ context, session, pending, applying, upgradeError, onClearUpgradeError, onReplace, refreshRequested, onCatalogUpdated }: {
   refreshRequested: React.RefObject<boolean>;
   context: LaunchUpgradeContext;
   session: NonNullable<GuidedLaunchBarProps['upgradeSession']>;
@@ -555,8 +561,11 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
   upgradeError: keyof UpgradeCopy | null;
   onClearUpgradeError(): void;
   onReplace(targets: ModelUpgrade[], onProjectSaved: (ids: string[]) => void): Promise<boolean>;
+  onCatalogUpdated?(catalog: ModelCatalogResponse): void;
 }) {
   const { client, request } = context;
+  const catalogUpdatedRef = useRef(onCatalogUpdated);
+  catalogUpdatedRef.current = onCatalogUpdated;
   const { messages, locale } = useI18n();
   const separator = locale === 'zh' ? ' · ' : ' | ';
   const arrow = locale === 'zh' ? ' → ' : ' -> ';
@@ -590,9 +599,10 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
     }
     async function poll() {
       try {
-        const { cache } = await client.getModelCatalog();
+        const fresh = await client.getModelCatalog();
         if (closed) return;
-        if (cache.refreshing) timer = setTimeout(poll, 1000);
+        if (fresh.models.length) catalogUpdatedRef.current?.(fresh);
+        if (fresh.cache.refreshing) timer = setTimeout(poll, 1000);
         else await read(false);
       } catch {
         if (!closed) setQueryFailed(true);
@@ -718,7 +728,7 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
 
 /** The parent owns readiness, persisted launch choices and launch idempotency. */
 export function GuidedLaunchBar({
-  upgradeContext: suppliedUpgradeContext, upgradeSession, onSceneModeUpdated, onUpgradesApplied, lineupEditorRequested, onLineupEditorOpened,
+  upgradeContext: suppliedUpgradeContext, upgradeSession, onSceneModeUpdated, onCatalogUpdated, onUpgradesApplied, lineupEditorRequested, onLineupEditorOpened,
   recommendation, lineup, mode, previousSize, showSwitch, panelFailure, notReady, authUnverified = [],
   panelists, onPanelistsChange,
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
@@ -827,13 +837,21 @@ export function GuidedLaunchBar({
       }
       failure = 'sceneFailed';
       let savedSceneTable: SceneTable | undefined;
+      let allowScenes = true;
       const hasSceneSlots = targets.some(item => item.slots.some(slot => slot.kind === 'scene'));
-      if (hasSceneSlots) {
+      if (hasSceneSlots && latestUpgradeContext.current?.request.scenes !== undefined) {
         const liveContext = latestUpgradeContext.current;
         if (!liveContext) return false;
-        const current = typeof liveContext.sceneMode === 'function' ? await liveContext.sceneMode() : liveContext.sceneMode;
+        const sceneModeSource = liveContext.sceneMode;
+        const fetched = typeof sceneModeSource === 'function' ? await sceneModeSource() : null;
+        const current = fetched ?? (typeof sceneModeSource === 'function' ? await sceneModeSource() : sceneModeSource);
         if (!barMounted.current || epoch !== replaceEpoch.current) return false;
-        if (current.customized) {
+        if ((fetched && fetched.state !== 'on') || latestUpgradeContext.current?.request.scenes === undefined) {
+          allowScenes = false;
+          if (fetched && fetched.state !== 'on') {
+            latestCallbacks.current.onSceneModeUpdated?.(fetched);
+          }
+        } else if (current.customized) {
           if (current.state === 'unset') { setUpgradeError('sceneFailed'); return false; }
           const saved = await client.updateSceneMode({ state: current.state, table: upgradedSavedTable(current, targets) });
           // App retains the saved table even if switching to mobile unmounted this blueprint.
@@ -844,7 +862,7 @@ export function GuidedLaunchBar({
       }
       const latestRequest = latestUpgradeContext.current?.request;
       if (!latestRequest) return false;
-      const next = upgradedSelection(latestRequest, targets, request, savedSceneTable);
+      const next = upgradedSelection(latestRequest, targets, request, savedSceneTable, allowScenes);
       if (next.lineup !== undefined && next.panelists === undefined && latestCallbacks.current.hasUpdatedPlan && latestRequest.panelists?.length) {
         next.panelists = latestRequest.panelists;
       }
@@ -1379,7 +1397,8 @@ export function GuidedLaunchBar({
             <UpgradeNotice key={upgradeQueryKey}
               context={upgradeContext} session={upgradeSession}
               pending={pending} applying={applying} upgradeError={upgradeError}
-              onClearUpgradeError={() => setUpgradeError(null)} onReplace={runReplace} refreshRequested={refreshRequested} />
+              onClearUpgradeError={() => setUpgradeError(null)} onReplace={runReplace} refreshRequested={refreshRequested}
+              onCatalogUpdated={onCatalogUpdated} />
           ) : null}
           {bindings ? (
             <section className="guided-launch-bar__bindings" aria-label={copy.launch.bindingsTitle}>

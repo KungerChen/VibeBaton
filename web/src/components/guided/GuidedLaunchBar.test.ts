@@ -644,6 +644,9 @@ describe('specialists the user chooses', () => {
       .toBe('claude-fable-5-2@medium');
     expect(assignPanelist(planned, 'ux_copy', { effort: 'high' }, BUILTIN_MODEL_CATALOG)[0].model)
       .toBe('claude-opus-5-5@high');
+    const refreshedOnly = [{ ...planned[0], provider: 'codex_sub', model: 'gpt-6.3-sol@low' }, ...planned.slice(1)];
+    expect(assignPanelist(refreshedOnly, 'ux_copy', { effort: 'medium' }, BUILTIN_MODEL_CATALOG)[0])
+      .toEqual({ ...refreshedOnly[0], model: 'gpt-6.3-sol@medium' });
   });
 
   test('all on one model is told apart from two sharing one', () => {

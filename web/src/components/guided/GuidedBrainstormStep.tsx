@@ -1821,6 +1821,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
               sceneMode: () => upgradeClient.getSceneMode(),
             } : undefined}
             onSceneModeUpdated={onSceneModeUpdated}
+            onCatalogUpdated={setCatalog}
             onUpgradesApplied={applyUpgrades}
             previousSize={previousSize} showSwitch={showSwitch} panelFailure={panelError}
             notReady={launchNotReady} authUnverified={authUnverified}
