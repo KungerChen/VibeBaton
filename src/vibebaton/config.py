@@ -214,6 +214,7 @@ class DiagnosisSettings:
 
     auto_on_failure: bool = True
     auto_apply: bool = False
+    model: str | None = None
 
 
 @dataclass
@@ -473,14 +474,22 @@ def _parse_diagnosis(raw: object) -> DiagnosisSettings:
         return DiagnosisSettings()
     if not isinstance(raw, Mapping):
         raise ValueError("Invalid diagnosis. Expected a table.")
+    parsed: dict[str, Any] = {}
     for key, value in raw.items():
-        if key not in ("auto_on_failure", "auto_apply"):
+        if key not in ("auto_on_failure", "auto_apply", "model"):
             raise ValueError(
-                f"Invalid diagnosis.{key}: unknown key. Expected auto_on_failure or auto_apply."
+                f"Invalid diagnosis.{key}: unknown key. Expected auto_on_failure, auto_apply, or model."
             )
-        if type(value) is not bool:
-            raise ValueError(f"Invalid diagnosis.{key} {value!r}. Expected true or false.")
-    return DiagnosisSettings(**raw)
+        if key == "model":
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"Invalid diagnosis.model {value!r}. Expected a provider:model string.")
+            cleaned = value.strip() if isinstance(value, str) else ""
+            parsed[key] = cleaned or None
+        else:
+            if type(value) is not bool:
+                raise ValueError(f"Invalid diagnosis.{key} {value!r}. Expected true or false.")
+            parsed[key] = value
+    return DiagnosisSettings(**parsed)
 
 
 def normalize_worktree_relpath(raw: object, *, field_name: str) -> str:

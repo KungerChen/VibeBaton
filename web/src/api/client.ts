@@ -1791,7 +1791,7 @@ export class BatonApiClient {
     max_model_minutes: 0,
     max_reported_cost_usd: 0,
   };
-  private demoDiagnosis: DiagnosisSettings = { auto_on_failure: true, auto_apply: false };
+  private demoDiagnosis: DiagnosisSettings = { auto_on_failure: true, auto_apply: false, model: null };
   private demoApprovalPolicy: ApprovalPolicySummary = { gates: gatesForPreset('smart_guard'), preset: 'smart_guard' };
   private readonly demoCredentials = new Map<string, string>();
   private demoCustomPricing = new Map<string, PricingModelEntry>();
@@ -1986,15 +1986,24 @@ export class BatonApiClient {
     return { ...this.demoDiagnosis, config_path: DEMO_ROLES_CONFIG.config_path };
   }
 
-  /** Writes both switches; the server rejects any other key. */
+  /** Writes the `[diagnosis]` settings; omitting `model` preserves the existing value. */
   async setDiagnosisConfig(
-    { auto_on_failure, auto_apply }: DiagnosisSettings, expectedWorkspace?: WorkspaceIdentity,
+    { auto_on_failure, auto_apply, model }: DiagnosisSettings, expectedWorkspace?: WorkspaceIdentity,
   ): Promise<DiagnosisConfigResponse> {
     if (this.mode === 'local') {
-      const body = { auto_on_failure, auto_apply, ...(expectedWorkspace && { expected_workspace: expectedWorkspace }) };
+      const body = {
+        auto_on_failure,
+        auto_apply,
+        ...(model !== undefined && { model }),
+        ...(expectedWorkspace && { expected_workspace: expectedWorkspace }),
+      };
       return this.requestJson('/api/config/diagnosis', { method: 'PUT', body });
     }
-    this.demoDiagnosis = { auto_on_failure, auto_apply };
+    this.demoDiagnosis = {
+      auto_on_failure,
+      auto_apply,
+      model: model !== undefined ? model : (this.demoDiagnosis.model ?? null),
+    };
     return { ...this.demoDiagnosis, config_path: DEMO_ROLES_CONFIG.config_path };
   }
 

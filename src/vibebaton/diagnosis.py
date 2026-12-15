@@ -570,6 +570,20 @@ def pick_diagnosis_target(
         def provider_ready(name: str) -> bool:
             return bool(probe_role_or_provider(cfg, provider=name, credentials_path=credentials_path)["ok"])
 
+    readiness: dict[str, bool] = {}
+
+    def is_ready(name: str) -> bool:
+        if name not in readiness:
+            readiness[name] = provider_ready(name)
+        return readiness[name]
+
+    configured = cfg.diagnosis.model
+    if isinstance(configured, str) and configured.strip():
+        provider_name, separator, model = configured.strip().partition(":")
+        provider = cfg.providers.get(provider_name) if separator else None
+        if provider is not None and model.strip() and read_only_capable(provider) and is_ready(provider_name):
+            return target(provider_name, model.strip())
+
     candidates: list[tuple[str, str]] = []
     selected = _selected_l0_model(repo)
     if selected and ":" in selected:
@@ -580,15 +594,12 @@ def pick_diagnosis_target(
             candidates.append((role.provider, role.model))
             candidates.extend((fallback.provider, fallback.model) for fallback in role.fallback)
 
-    readiness: dict[str, bool] = {}
     same_model: dict[str, Any] | None = None
     for provider_name, model in dict.fromkeys(candidates):
         provider = cfg.providers.get(provider_name)
         if provider is None or not model.strip() or not read_only_capable(provider):
             continue
-        if provider_name not in readiness:
-            readiness[provider_name] = provider_ready(provider_name)
-        if not readiness[provider_name]:
+        if not is_ready(provider_name):
             continue
         found = target(provider_name, model)
         if found["heterogeneous"]:

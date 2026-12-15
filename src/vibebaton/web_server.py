@@ -2084,7 +2084,7 @@ def _toml_statements(lines: list[str]) -> Iterator[tuple[int, int, int | None]]:
             first = index + 1
 
 def _set_toml_table_literals(
-    text: str, table: str | tuple[str, ...], literals: dict[str, str], *, create: bool = False
+    text: str, table: str | tuple[str, ...], literals: dict[str, str | None], *, create: bool = False
 ) -> str:
     """Replace literal values in a TOML table while retaining its formatting."""
     pending = dict(literals)
@@ -2095,7 +2095,7 @@ def _set_toml_table_literals(
         expected_header = {segment: expected_header}
 
     start = None
-    replacements: list[tuple[int, int, str]] = []
+    replacements: list[tuple[int, int, str | None]] = []
     for first, last, array_end in _toml_statements(lines):
         line = lines[first].removesuffix("\r")
         if line.lstrip(" \t").startswith("["):
@@ -2109,6 +2109,10 @@ def _set_toml_table_literals(
         match = _TOML_KEY_ASSIGNMENT.match(line)
         if match is None or match["key"] not in pending:
             continue
+        if pending[match["key"]] is None:
+            pending.pop(match["key"])
+            replacements.append((first, last + 1, None))
+            continue
         if array_end is not None and line.startswith("[", match.end()):
             suffix = lines[last][array_end:]
         else:
@@ -2118,6 +2122,7 @@ def _set_toml_table_literals(
             carriage_return = "\r" if lines[first].endswith("\r") else ""
             suffix = match["suffix"] + carriage_return
         value = pending.pop(match["key"])
+        assert value is not None
         replacements.append((first, last + 1, match["assignment"] + value + suffix))
 
     if start is None:
@@ -2127,14 +2132,17 @@ def _set_toml_table_literals(
         newline = "\r\n" if "\r\n" in text else "\n"
         if text:
             text += newline if text.endswith("\n") else newline * 2
-        assignments = [f"{key} = {value}" for key, value in pending.items()]
+        assignments = [f"{key} = {value}" for key, value in pending.items() if value is not None]
         return text + newline.join([f"[{name}]", *assignments, ""])
 
     for first, end, replacement in reversed(replacements):
-        lines[first:end] = [replacement]
+        if replacement is None:
+            del lines[first:end]
+        else:
+            lines[first:end] = [replacement]
     carriage_return = "\r" if lines[start].endswith("\r") else ""
     lines[start + 1 : start + 1] = [
-        f"{key} = {value}{carriage_return}" for key, value in pending.items()
+        f"{key} = {value}{carriage_return}" for key, value in pending.items() if value is not None
     ]
     return "\n".join(lines)
 

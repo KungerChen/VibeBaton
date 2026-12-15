@@ -7,6 +7,7 @@ dispatcher's ``_BadRequest`` (400) or ``_LineageError`` (409 with a code).
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import tomllib
 from collections.abc import Callable
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from . import diagnosis
+from . import diagnosis, model_catalog
 from .config import BatonConfig, DiagnosisSettings, HotReloadConfig
 from .db import RetriedTasks, StateStore
 from .diagnosis import DiagnosisError, DiagnosisSkipped
@@ -197,13 +198,68 @@ def retry_failed_run(
         raise _BadRequest(str(exc)) from exc
 
 
+def _available_diagnosis_models(config: BatonConfig, credentials_path: Path | None) -> list[dict[str, Any]]:
+    """List configured read-only models from the model catalog cache and role definitions."""
+    from .web_server import _model_catalog_cache_path
+
+    read_only_providers = {
+        name for name, provider in config.providers.items() if diagnosis.read_only_capable(provider)
+    }
+    if not read_only_providers:
+        return []
+    catalog = model_catalog.get_model_catalog(cache_path=_model_catalog_cache_path(credentials_path))["models"]
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for model in catalog:
+        for provider in model["providers"]:
+            if provider not in read_only_providers:
+                continue
+            effort = model.get("provider_defaults", {}).get(provider, model["default_effort"])
+            spec = f"{provider}:{model['id']}@{effort}" if effort else f"{provider}:{model['id']}"
+            if spec in seen:
+                continue
+            seen.add(spec)
+            entries.append({
+                "provider": provider,
+                "model": model["id"],
+                "effort": effort,
+                "spec": spec,
+                "label": model["label"],
+            })
+    for role in config.roles.values():
+        role_entries = [(role.provider, role.model), *((fb.provider, fb.model) for fb in role.fallback)]
+        for provider_name, raw_model in role_entries:
+            cleaned = raw_model.strip()
+            if not cleaned or provider_name not in read_only_providers:
+                continue
+            spec = f"{provider_name}:{cleaned}"
+            if spec in seen:
+                continue
+            seen.add(spec)
+            model_id, sep, effort = cleaned.partition("@")
+            entries.append({
+                "provider": provider_name,
+                "model": model_id,
+                "effort": effort if sep else "",
+                "spec": spec,
+                "label": cleaned,
+            })
+    return entries
+
+
 def get_diagnosis_config(server: Any) -> tuple[int, dict[str, Any]]:
     with server.config_lock:
         loader = server.loader
-        settings = loader.current.diagnosis
+        config = loader.current
+        credentials_path = server.credentials_path
         # A later save echoes this identity so it cannot land in a workspace switched to since.
         workspace = {"path": str(server.repo_path), "generation": server.workspace_generation}
-    return 200, {**asdict(settings), "config_path": str(loader.path), "workspace": workspace}
+    return 200, {
+        **asdict(config.diagnosis),
+        "available_models": _available_diagnosis_models(config, credentials_path),
+        "config_path": str(loader.path),
+        "workspace": workspace,
+    }
 
 
 def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -213,19 +269,54 @@ def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dic
         _set_toml_table_literals,
     )
 
-    expected = _expected_workspace(payload)
+    expected_ws = _expected_workspace(payload)
     payload = {key: value for key, value in payload.items() if key != "expected_workspace"}
-    if set(payload) != set(_SETTINGS_KEYS) or any(type(payload[key]) is not bool for key in _SETTINGS_KEYS):
-        raise _BadRequest("Send exactly auto_on_failure and auto_apply, each true or false")
-    settings = DiagnosisSettings(**{key: payload[key] for key in _SETTINGS_KEYS})
-    literals = {key: "true" if payload[key] else "false" for key in _SETTINGS_KEYS}
+    unknown = set(payload) - {*(_SETTINGS_KEYS), "model"}
+    if unknown or not set(_SETTINGS_KEYS).issubset(payload) or any(type(payload[key]) is not bool for key in _SETTINGS_KEYS):
+        raise _BadRequest("Send auto_on_failure and auto_apply (booleans), and optional model (provider:model or null)")
+
+    has_model = "model" in payload
+    requested_model: str | None = None
+    if has_model:
+        raw_model = payload["model"]
+        if raw_model is not None:
+            if not isinstance(raw_model, str):
+                raise _BadRequest("model must be a provider:model string or null")
+            requested_model = raw_model.strip() or None
 
     with server.config_lock:
-        if expected is not None and expected != (str(server.repo_path), server.workspace_generation):
+        if expected_ws is not None and expected_ws != (str(server.repo_path), server.workspace_generation):
             raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the diagnosis settings could be saved")
         loader = server.loader
         if loader.path.suffix.lower() != ".toml":
             raise _BadRequest("Diagnosis settings editing requires a TOML configuration")
+        current_cfg = loader.current
+        if has_model:
+            next_model = requested_model
+            if next_model is not None:
+                provider_name, separator, model_name = next_model.partition(":")
+                if not separator or provider_name not in current_cfg.providers or not model_name.strip():
+                    raise _BadRequest("model must name a configured provider and model")
+                if not diagnosis.read_only_capable(current_cfg.providers[provider_name]):
+                    raise _BadRequest(f"{provider_name} has no read-only mode for a diagnosis")
+                next_model = f"{provider_name}:{model_name.strip()}"
+        else:
+            next_model = current_cfg.diagnosis.model
+
+        settings = DiagnosisSettings(
+            auto_on_failure=payload["auto_on_failure"],
+            auto_apply=payload["auto_apply"],
+            model=next_model,
+        )
+        literals: dict[str, str | None] = {
+            "auto_on_failure": "true" if settings.auto_on_failure else "false",
+            "auto_apply": "true" if settings.auto_apply else "false",
+            "model": (
+                json.dumps(next_model, ensure_ascii=False).replace("\x7f", r"\u007f")
+                if next_model is not None else None
+            ),
+        }
+
         try:
             config_path = _editable_config_path(server.repo_path, loader.path)
             if loader.path != config_path and config_path.exists():
@@ -233,12 +324,17 @@ def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dic
             original = loader.path.read_bytes().decode("utf-8")
             try:
                 updated = _set_toml_table_literals(original, "diagnosis", literals, create=True)
-                expected = tomllib.loads(original, parse_float=str)
-                table = expected.setdefault("diagnosis", {})
+                expected_toml = tomllib.loads(original, parse_float=str)
+                table = expected_toml.setdefault("diagnosis", {})
                 if not isinstance(table, dict):
                     raise TypeError("diagnosis is not a TOML table")
-                table.update(asdict(settings))
-                if tomllib.loads(updated, parse_float=str) != expected:
+                table["auto_on_failure"] = settings.auto_on_failure
+                table["auto_apply"] = settings.auto_apply
+                if settings.model is not None:
+                    table["model"] = settings.model
+                else:
+                    table.pop("model", None)
+                if tomllib.loads(updated, parse_float=str) != expected_toml:
                     raise ValueError("The edit did not change exactly the [diagnosis] keys")
             except (TypeError, ValueError) as exc:
                 raise _BadRequest(f"Cannot edit diagnosis settings ({exc})") from exc
@@ -251,5 +347,11 @@ def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dic
         if config.diagnosis != settings:
             return 500, {"error": "Reloaded diagnosis settings did not match the request"}
         server.loader = loader
+        credentials_path = server.credentials_path
         workspace = {"path": str(server.repo_path), "generation": server.workspace_generation}
-    return 200, {**asdict(config.diagnosis), "config_path": str(loader.path), "workspace": workspace}
+    return 200, {
+        **asdict(config.diagnosis),
+        "available_models": _available_diagnosis_models(config, credentials_path),
+        "config_path": str(loader.path),
+        "workspace": workspace,
+    }

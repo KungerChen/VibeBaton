@@ -378,22 +378,42 @@ class DiagnosisConfigApiTests(_ServerCase):
     def test_defaults_then_write_and_reload(self) -> None:
         status, body = self.request("GET", "/api/config/diagnosis")
         self.assertEqual(status, 200)
-        self.assertEqual({k: body[k] for k in ("auto_on_failure", "auto_apply")},
-                         {"auto_on_failure": True, "auto_apply": False})
+        self.assertEqual({k: body[k] for k in ("auto_on_failure", "auto_apply", "model")},
+                         {"auto_on_failure": True, "auto_apply": False, "model": None})
+        self.assertIsInstance(body["available_models"], list)
+        self.assertTrue(all(entry["provider"] in ("codex_sub", "agy_sub") for entry in body["available_models"]))
+        self.assertIn("agy_sub:gemini-4-carbon@medium", [entry["spec"] for entry in body["available_models"]])
 
         status, body = self.request("PUT", "/api/config/diagnosis", {"auto_on_failure": False, "auto_apply": True})
 
         self.assertEqual(status, 200, body)
-        self.assertEqual((body["auto_on_failure"], body["auto_apply"]), (False, True))
+        self.assertEqual((body["auto_on_failure"], body["auto_apply"], body["model"]), (False, True, None))
         text = self.config_path.read_text(encoding="utf-8")
         self.assertTrue(text.startswith("# Diagnosis API fixture\n"))
         self.assertEqual(tomllib.loads(text)["diagnosis"], {"auto_on_failure": False, "auto_apply": True})
         self.assertEqual(self.server.loader.current.diagnosis.auto_apply, True)
         _, body = self.request("GET", "/api/config/diagnosis")
-        self.assertEqual((body["auto_on_failure"], body["auto_apply"]), (False, True))
+        self.assertEqual((body["auto_on_failure"], body["auto_apply"], body["model"]), (False, True, None))
 
-        status, body = self.request("PUT", "/api/config/diagnosis", {"auto_on_failure": True, "auto_apply": False})
+        status, body = self.request("PUT", "/api/config/diagnosis",
+                                    {"auto_on_failure": True, "auto_apply": False, "model": "agy_sub:gemini-4-carbon@medium"})
         self.assertEqual(status, 200, body)
+        self.assertEqual(body["model"], "agy_sub:gemini-4-carbon@medium")
+        self.assertEqual(self.server.loader.current.diagnosis.model, "agy_sub:gemini-4-carbon@medium")
+        self.assertEqual(tomllib.loads(self.config_path.read_text(encoding="utf-8"))["diagnosis"],
+                         {"auto_on_failure": True, "auto_apply": False, "model": "agy_sub:gemini-4-carbon@medium"})
+
+        # Omitting model preserves the already-configured diagnosis model.
+        status, body = self.request("PUT", "/api/config/diagnosis", {"auto_on_failure": False, "auto_apply": False})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["model"], "agy_sub:gemini-4-carbon@medium")
+
+        # Sending model: null clears it back to automatic order and removes the TOML key.
+        status, body = self.request("PUT", "/api/config/diagnosis",
+                                    {"auto_on_failure": True, "auto_apply": False, "model": None})
+        self.assertEqual(status, 200, body)
+        self.assertIsNone(body["model"])
+        self.assertIsNone(self.server.loader.current.diagnosis.model)
         self.assertEqual(tomllib.loads(self.config_path.read_text(encoding="utf-8"))["diagnosis"],
                          {"auto_on_failure": True, "auto_apply": False})
 
@@ -420,9 +440,27 @@ class DiagnosisConfigApiTests(_ServerCase):
         before = self.config_path.read_bytes()
         for body in ({}, {"auto_on_failure": True}, {"auto_on_failure": "true", "auto_apply": False},
                      {"auto_on_failure": True, "auto_apply": 0},
-                     {"auto_on_failure": True, "auto_apply": False, "auto_retry": True}):
+                     {"auto_on_failure": True, "auto_apply": False, "auto_retry": True},
+                     {"auto_on_failure": True, "auto_apply": False, "model": 123},
+                     {"auto_on_failure": True, "auto_apply": False, "model": "no-colon"},
+                     {"auto_on_failure": True, "auto_apply": False, "model": "unknown_provider:m"},
+                     {"auto_on_failure": True, "auto_apply": False, "model": "agy_sub:"}):
             with self.subTest(body=body):
                 self.assertEqual(self.request("PUT", "/api/config/diagnosis", body)[0], 400)
+        self.assertEqual(self.config_path.read_bytes(), before)
+
+    def test_non_read_only_model_is_rejected_and_not_listed(self) -> None:
+        with self.config_path.open("a", encoding="utf-8") as fh:
+            fh.write('\n[providers.worker]\ncommand = ["python", "agent.py"]\n')
+        self.server.loader.reload(force=True)
+        status, body = self.request("GET", "/api/config/diagnosis")
+        self.assertEqual(status, 200)
+        self.assertFalse(any(entry["provider"] == "worker" for entry in body["available_models"]))
+
+        before = self.config_path.read_bytes()
+        status, body = self.request("PUT", "/api/config/diagnosis",
+                                    {"auto_on_failure": True, "auto_apply": False, "model": "worker:m"})
+        self.assertEqual(status, 400)
         self.assertEqual(self.config_path.read_bytes(), before)
 
     def test_roles_payload_keeps_its_keys(self) -> None:
