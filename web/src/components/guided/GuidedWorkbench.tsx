@@ -783,6 +783,7 @@ export interface GuidedWorkbenchProps {
   onLabLineupDone?: () => void;
   defaultsVersion?: number;
   providersVersion?: number;
+  upgradeSession?: ModelUpgradeSession;
   onOpenProviders?: () => void;
   onOpenExpressionStyle?: () => void;
   resetActionRef?: React.RefObject<(() => Promise<boolean>) | null>;
@@ -2636,7 +2637,7 @@ export function GuidedWorkbench(props: GuidedWorkbenchProps) {
   const [workspace, setWorkspace] = useState<WorkspaceIdentity | null>(null);
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(() => new Set());
   const [failedDismissals, setFailedDismissals] = useState<ReadonlySet<string>>(() => new Set());
-  const upgradeSession: ModelUpgradeSession = {
+  const localUpgradeSession: ModelUpgradeSession = {
     failedDismissals,
     onDismissFailed: ids => setFailedDismissals(new Set(ids)),
     skipped,
@@ -2646,5 +2647,5 @@ export function GuidedWorkbench(props: GuidedWorkbenchProps) {
   useEffect(() => subscribeWorkspaceChanged(setWorkspace), []);
   // A new workspace starts with its own session, readiness and run selection.
   return <WorkspaceWorkbench key={workspace ? `${workspace.generation}:${workspace.path}` : undefined}
-    {...props} draftRecovery={draftRecovery} upgradeSession={upgradeSession} />;
+    {...props} draftRecovery={draftRecovery} upgradeSession={props.upgradeSession ?? localUpgradeSession} />;
 }

@@ -375,4 +375,44 @@ describe('App scene mode integration', () => {
     await flush();
     expect(workbenchSpy.mock.lastCall?.[0].sceneTable).toEqual(upgraded.table);
   });
+
+  test('preserves skipped upgrade fingerprints across mobile viewport switches until App unmounts', async () => {
+    const env = setupDomEnv('#/blueprint');
+    (env.win as { innerWidth?: number }).innerWidth = 1200;
+    const api = stubBaseApis('local');
+    vi.spyOn(api, 'getSceneMode').mockResolvedValue(makeSceneResponse({ state: 'off' }));
+    const workbenchSpy = vi.spyOn(guidedBarrel, 'GuidedWorkbench');
+
+    await act(async () => { root!.render(createElement(App)); });
+    await flush();
+    const initialSession = workbenchSpy.mock.lastCall?.[0].upgradeSession;
+    expect(initialSession?.skipped.has('fp-sol-63')).toBe(false);
+
+    await act(async () => { initialSession?.onSkip(['fp-sol-63']); });
+    expect(workbenchSpy.mock.lastCall?.[0].upgradeSession?.skipped.has('fp-sol-63')).toBe(true);
+
+    // Narrow viewport unmounts GuidedWorkbench and shows MobileWorkbench.
+    (env.win as { innerWidth?: number }).innerWidth = 500;
+    await act(async () => { env.win.dispatchEvent(new Event('resize')); });
+    await flush();
+    const callsWhileMobile = workbenchSpy.mock.calls.length;
+
+    // Restoring desktop width remounts GuidedWorkbench with the same skipped set while higher versions remain unskipped.
+    (env.win as { innerWidth?: number }).innerWidth = 1200;
+    await act(async () => { env.win.dispatchEvent(new Event('resize')); });
+    await flush();
+    expect(workbenchSpy.mock.calls.length).toBeGreaterThan(callsWhileMobile);
+    const restoredSession = workbenchSpy.mock.lastCall?.[0].upgradeSession;
+    expect(restoredSession?.skipped.has('fp-sol-63')).toBe(true);
+    expect(restoredSession?.skipped.has('fp-sol-64')).toBe(false);
+
+    // Reopening Studio (fresh App mount) clears the in-memory skipped set.
+    await act(async () => { root?.unmount(); });
+    root = undefined;
+    const reopenedEnv = setupDomEnv('#/blueprint');
+    (reopenedEnv.win as { innerWidth?: number }).innerWidth = 1200;
+    await act(async () => { root!.render(createElement(App)); });
+    await flush();
+    expect(workbenchSpy.mock.lastCall?.[0].upgradeSession?.skipped.has('fp-sol-63')).toBe(false);
+  });
 });

@@ -510,15 +510,17 @@ function upgradeQuery({ lineup: { roles, model_overrides }, panelists, scenes }:
   return { lineup: { roles, model_overrides }, ...(panelists && { panelists }), ...(scenes && { scenes }) };
 }
 
-function UpgradeNotice({ context, session, onApplied, pending, setApplying, refreshRequested }: {
+function UpgradeNotice({ context, session, pending, applying, upgradeError, onClearUpgradeError, onReplace, refreshRequested }: {
   refreshRequested: React.RefObject<boolean>;
   context: LaunchUpgradeContext;
   session: NonNullable<GuidedLaunchBarProps['upgradeSession']>;
-  onApplied(selection: UpgradedSelection, sceneMode?: SceneModeResponse): void;
   pending: boolean;
-  setApplying(value: boolean): void;
+  applying: boolean;
+  upgradeError: keyof UpgradeCopy | null;
+  onClearUpgradeError(): void;
+  onReplace(targets: ModelUpgrade[]): Promise<boolean>;
 }) {
-  const { client, request, workspace, sceneMode } = context;
+  const { client, request } = context;
   const { messages } = useI18n();
   const copy = messages.guided.m3.launch.upgrades;
   const [items, setItems] = useState<ModelUpgrade[]>([]);
@@ -582,75 +584,52 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
       closed = true;
       active.current = false;
       clearTimeout(timer);
-      setApplying(false);
     };
-  }, [client, setApplying]); // The key tracks only the upgrade query, workspace and scene state.
+  }, [client]); // The key tracks only the upgrade query, workspace and scene state.
 
   const visible = items.filter(item => !session.skipped.has(item.fingerprint) && !hidden.includes(item.fingerprint));
   const fingerprints = visible.map(item => item.fingerprint);
   const dismissalFailed = visible.some(item => session.failedDismissals?.has(item.fingerprint));
   const selected = visible.filter(item => chosen?.includes(item.fingerprint));
-  const disabled = busy || pending;
+  const disabled = busy || applying || pending;
+  const shownError = error ?? upgradeError;
 
   async function perform(action: 'dismiss' | 'replace', targets: ModelUpgrade[]) {
-    if (!active.current || writing.current || pending || !targets.length) return;
+    if (!active.current || writing.current || disabled || !targets.length) return;
     writing.current = true;
     setBusy(true);
     setError(null);
+    onClearUpgradeError();
     const ids = targets.map(item => item.fingerprint);
-    let failure: keyof UpgradeCopy = 'dismissFailed';
+    let succeeded = false;
     try {
       if (action === 'dismiss') {
         await client.dismissModelUpgrades({ fingerprints: ids });
         session.onSkip(ids);
+        succeeded = true;
       } else {
-        setApplying(true);
-        const project = targets.filter(item => item.slots.some(slot => slot.kind === 'fallback'));
-        if (project.length) {
-          failure = 'projectFailed';
-          const result = await client.applyRoleModelUpgrades({
-            expected_workspace: workspace, fingerprints: project.map(item => item.fingerprint),
-          });
-          if (!active.current) return;
-          if (result.skipped) { setError('projectSkipped'); return; }
-        }
-        failure = 'sceneFailed';
-        const next = upgradedSelection(request, targets);
-        let updatedSceneMode: SceneModeResponse | undefined;
-        if (next.scenes && next.scenes !== request.scenes) {
-          const current = typeof sceneMode === 'function' ? await sceneMode() : sceneMode;
-          if (!active.current) return;
-          if (current.customized) {
-            if (current.state === 'unset') { setError('sceneFailed'); return; }
-            updatedSceneMode = await client.updateSceneMode({ state: current.state, table: upgradedSavedTable(current, targets) });
-            if (!active.current) return;
-          }
-        }
-        // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists.
-        if (updatedSceneMode) onApplied(next, updatedSceneMode);
-        else onApplied(next);
+        succeeded = await onReplace(targets);
       }
-      if (active.current) {
+      if (active.current && succeeded) {
         setHidden(previous => [...previous, ...ids]);
         setChosen(null);
       }
     } catch {
       if (action === 'dismiss') session.onDismissFailed?.(ids);
-      if (active.current) setError(failure);
+      if (active.current) setError('dismissFailed');
     } finally {
       if (active.current) {
         writing.current = false;
         setBusy(false);
-        setApplying(false);
       }
     }
   }
 
-  if (!visible.length && !error && !queryFailed) return null;
+  if (!visible.length && !shownError && !queryFailed) return null;
   return (
     <section className="guided-launch-bar__bindings" aria-label={copy.title}>
       {queryFailed && <p role="status">{copy.queryFailed}</p>}
-      {error ? <p role="alert">{copy[error]}</p> : dismissalFailed && !busy && <p role="alert">{copy.dismissFailed}</p>}
+      {shownError ? <p role="alert">{copy[shownError]}</p> : dismissalFailed && !busy && <p role="alert">{copy.dismissFailed}</p>}
       {visible.length > 0 && <>
         <h4>{copy.title}</h4>
         {visible.map(item => {
@@ -675,7 +654,7 @@ function UpgradeNotice({ context, session, onApplied, pending, setApplying, refr
             : <button type="button" className="guided-setup__button" disabled={disabled}
               onClick={() => setChosen([])}>{copy.choose}</button>}
           <button type="button" className="guided-setup__button" disabled={disabled}
-            onClick={() => { session.onSkip(fingerprints); setHidden(previous => [...previous, ...fingerprints]); setError(null); }}>
+            onClick={() => { session.onSkip(fingerprints); setHidden(previous => [...previous, ...fingerprints]); setError(null); onClearUpgradeError(); }}>
             {copy.skip}
           </button>
           <button type="button" className="guided-setup__button" disabled={disabled}
@@ -722,7 +701,78 @@ export function GuidedLaunchBar({
     onLineupEditorOpened?.();
   }, [lineupEditorRequested, onLineupEditorOpened]);
   const cardRef = useRef<HTMLElement>(null);
+  const barMounted = useRef(true);
   const [applying, setApplying] = useState(false);
+  const replacing = useRef(false);
+  const replaceEpoch = useRef(0);
+  const [upgradeError, setUpgradeError] = useState<keyof UpgradeCopy | null>(null);
+  useEffect(() => {
+    barMounted.current = true;
+    return () => {
+      barMounted.current = false;
+      replaceEpoch.current += 1;
+    };
+  }, []);
+  const confirmationOpen = Boolean(!locked && !savedLaunch && confirmationView && upgradeContext && upgradeSession && onUpgradesApplied);
+  const upgradeQueryKey = upgradeContext
+    ? JSON.stringify([upgradeContext.workspace, upgradeQuery(upgradeContext.request), upgradeContext.sceneMode]) : '';
+  useLayoutEffect(() => {
+    if (!confirmationOpen) {
+      replaceEpoch.current += 1;
+      replacing.current = false;
+      setApplying(false);
+      setUpgradeError(null);
+    } else if (!replacing.current) {
+      setUpgradeError(null);
+    }
+  }, [confirmationOpen, upgradeQueryKey]);
+
+  async function runReplace(targets: ModelUpgrade[]): Promise<boolean> {
+    if (!confirmationOpen || !upgradeContext || !onUpgradesApplied || replacing.current || pending || !targets.length) {
+      return false;
+    }
+    const epoch = replaceEpoch.current;
+    const { client, request, workspace, sceneMode } = upgradeContext;
+    replacing.current = true;
+    setApplying(true);
+    setUpgradeError(null);
+    let failure: keyof UpgradeCopy = 'sceneFailed';
+    try {
+      const project = targets.filter(item => item.slots.some(slot => slot.kind === 'fallback'));
+      if (project.length) {
+        failure = 'projectFailed';
+        const result = await client.applyRoleModelUpgrades({
+          expected_workspace: workspace, fingerprints: project.map(item => item.fingerprint),
+        });
+        if (!barMounted.current || epoch !== replaceEpoch.current) return false;
+        if (result.skipped) { setUpgradeError('projectSkipped'); return false; }
+      }
+      failure = 'sceneFailed';
+      const next = upgradedSelection(request, targets);
+      let updatedSceneMode: SceneModeResponse | undefined;
+      if (next.scenes && next.scenes !== request.scenes) {
+        const current = typeof sceneMode === 'function' ? await sceneMode() : sceneMode;
+        if (!barMounted.current || epoch !== replaceEpoch.current) return false;
+        if (current.customized) {
+          if (current.state === 'unset') { setUpgradeError('sceneFailed'); return false; }
+          updatedSceneMode = await client.updateSceneMode({ state: current.state, table: upgradedSavedTable(current, targets) });
+          if (!barMounted.current || epoch !== replaceEpoch.current) return false;
+        }
+      }
+      // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists.
+      if (updatedSceneMode) onUpgradesApplied(next, updatedSceneMode);
+      else onUpgradesApplied(next);
+      return true;
+    } catch {
+      if (barMounted.current && epoch === replaceEpoch.current) setUpgradeError(failure);
+      return false;
+    } finally {
+      if (barMounted.current) {
+        replacing.current = false;
+        setApplying(false);
+      }
+    }
+  }
   const controlsDisabled = pending || locked || applying;
   const panelBlocked = recommendation.mode === 'panel' && !!panelFailure;
   const [draftApprovalGates, setDraftApprovalGates] = useState<ApprovalGate[]>();
@@ -1244,9 +1294,10 @@ export function GuidedLaunchBar({
           </dl>
           <p className="guided-launch-bar__hard-floor">{policyCopy.hardFloor}</p>
           {!locked && !savedLaunch && upgradeContext && upgradeSession && onUpgradesApplied ? (
-            <UpgradeNotice key={JSON.stringify([upgradeContext.workspace, upgradeQuery(upgradeContext.request), upgradeContext.sceneMode])}
-              context={upgradeContext} session={upgradeSession} onApplied={onUpgradesApplied}
-              pending={pending} setApplying={setApplying} refreshRequested={refreshRequested} />
+            <UpgradeNotice key={upgradeQueryKey}
+              context={upgradeContext} session={upgradeSession}
+              pending={pending} applying={applying} upgradeError={upgradeError}
+              onClearUpgradeError={() => setUpgradeError(null)} onReplace={runReplace} refreshRequested={refreshRequested} />
           ) : null}
           {bindings ? (
             <section className="guided-launch-bar__bindings" aria-label={copy.launch.bindingsTitle}>

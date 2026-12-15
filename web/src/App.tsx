@@ -6,7 +6,7 @@ import { openAssistantMemory } from './components/assistant/AssistantPanel';
 import { ASSISTANT_STRINGS } from './components/assistant/strings';
 import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
 import { openDecisionInbox } from './components/guided/DecisionInbox';
-import { taskIdFromNodeId } from './components/guided/GuidedWorkbench';
+import { taskIdFromNodeId, type ModelUpgradeSession } from './components/guided/GuidedWorkbench';
 import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDialog';
 import { MobileWorkbench, useMobileViewport } from './components/guided/MobileWorkbench';
 import { RemoteLoginView } from './components/guided/RemoteLoginView';
@@ -142,6 +142,14 @@ function AppContent() {
   const [sceneOfferOpen, setSceneOfferOpen] = useState(false);
   const [sceneOfferHidden, setSceneOfferHidden] = useState(false);
   const sceneModeRequests = useRef({ sent: 0, applied: 0 });
+  const [upgradeSkipped, setUpgradeSkipped] = useState<ReadonlySet<string>>(() => new Set());
+  const [upgradeFailedDismissals, setUpgradeFailedDismissals] = useState<ReadonlySet<string>>(() => new Set());
+  const upgradeSession = useMemo<ModelUpgradeSession>(() => ({
+    skipped: upgradeSkipped,
+    onSkip: (fingerprints) => setUpgradeSkipped((previous) => new Set([...previous, ...fingerprints])),
+    failedDismissals: upgradeFailedDismissals,
+    onDismissFailed: (ids) => setUpgradeFailedDismissals(new Set(ids)),
+  }), [upgradeSkipped, upgradeFailedDismissals]);
   const { toasts, push } = useToasts();
   const landingRequested = hasLandingParams(route);
   const [readyRunLanding, setReadyRunLanding] = useState<RunRoute | null>(null);
@@ -831,6 +839,7 @@ function AppContent() {
             onPaletteTargetsChange={paletteOpen ? refreshPaletteTargets : undefined}
             providersVersion={providersVersion}
             defaultsVersion={defaultsVersion}
+            upgradeSession={upgradeSession}
           />
         </div>
       )}

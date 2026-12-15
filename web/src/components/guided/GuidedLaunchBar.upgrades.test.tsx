@@ -359,4 +359,33 @@ describe('model upgrades on the launch card', () => {
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
   });
+
+  test('toggling primary while a scene write is pending keeps launch locked and commits the saved result', async () => {
+    const { api, render, button, click, confirm, applied, request } = card();
+    const scene = deferred<SceneModeResponse>();
+    const saved = await api.updateSceneMode({ state: 'off', table: request.scenes });
+    api.updateSceneMode.mockClear().mockReturnValueOnce(scene.promise);
+    await render();
+    await click(copy.all);
+    expect(api.updateSceneMode).toHaveBeenCalledTimes(1);
+    expect(propsOf(button(m3.launch.confirm)).disabled).toBe(true);
+
+    // Simulate opening and closing readiness panel (`primary` false -> true) while scene write is still pending.
+    await render({ primary: false });
+    await render({ primary: true });
+    expect(propsOf(button(m3.launch.confirm)).disabled).toBe(true);
+    expect(applied).not.toHaveBeenCalled();
+
+    // Even if primary flips false before resolving, the in-flight upgrade completes and unlocks cleanly once returned.
+    await render({ primary: false });
+    await act(async () => scene.resolve({ ...saved, state: 'on' }));
+    expect(applied).toHaveBeenCalledTimes(1);
+    const next = applied.mock.calls[0][0];
+    expect(next.scenes?.backend_core.review[0]).toBe(sol.slots[3].to_spec);
+
+    await render({ primary: true }, { ...request, ...next });
+    expect(propsOf(button(m3.launch.confirm)).disabled).toBeFalsy();
+    await click(m3.launch.confirm);
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
 });
