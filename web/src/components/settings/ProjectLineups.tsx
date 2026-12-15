@@ -15,6 +15,7 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
   const project = readProjectCache(client);
   const [lineups, setLineups] = useState(() => project.lineupProfiles);
   const { profiles, last_used: lastUsed } = lineups ?? {};
+  const hasLastUsedLineup = !!lastUsed && Object.keys(lastUsed.roles).length > 0;
   const scopeId = useId();
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -61,18 +62,17 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
     finally { setBusy(false); }
   }
   async function toggleAutoTeam(nextAuto: boolean) {
+    if (!lastUsed || Object.keys(lastUsed.roles).length === 0) return;
     setBusy(true);
     setFailed(false);
     try {
-      const base = lastUsed && Object.keys(lastUsed.roles).length > 0
-        ? {
-          roles: lastUsed.roles,
-          model_overrides: lastUsed.model_overrides ?? {},
-          profile_id: lastUsed.profile_id ?? null,
-          profile_name: lastUsed.profile_name ?? null,
-          ...(lastUsed.panelists?.length ? { panelists: lastUsed.panelists } : {}),
-        }
-        : await currentLineupSeed();
+      const base = {
+        roles: lastUsed.roles,
+        model_overrides: lastUsed.model_overrides ?? {},
+        profile_id: lastUsed.profile_id ?? null,
+        profile_name: lastUsed.profile_name ?? null,
+        ...(lastUsed.panelists?.length ? { panelists: lastUsed.panelists } : {}),
+      };
       const result = await client.saveLastUsedLineup({ ...base, panel_auto_team: nextAuto });
       applyLineups(result);
     } catch { setFailed(true); }
@@ -91,9 +91,10 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
       <Input aria-describedby={scopeId} aria-label={setup.saveProfilePlaceholder} placeholder={setup.saveProfilePlaceholder} value={name} onChange={(event) => setName(event.target.value)} />
       <Button type="submit" size="sm" variant="outline" aria-describedby={scopeId} disabled={busy || !name.trim()}>{draft ? settings.saveCurrent : settings.saveDefaults}</Button>
     </form>
-    <SettingsRow label={settings.layout.autoTeam} description={settings.layout.autoTeamHelp}>
+    <SettingsRow label={settings.layout.autoTeam}
+      description={hasLastUsedLineup ? settings.layout.autoTeamHelp : m3.lineup.firstUse.autoTeamHint}>
       <Switch aria-describedby={scopeId} aria-label={settings.layout.autoTeam}
-        checked={panelAutoTeam} disabled={busy} onCheckedChange={(on) => void toggleAutoTeam(on)} />
+        checked={panelAutoTeam} disabled={busy || !hasLastUsedLineup} onCheckedChange={(on) => void toggleAutoTeam(on)} />
     </SettingsRow>
     <SceneModeSettings client={client} onSaved={onSaved} describedBy={scopeId} />
     {failed && <p className="settings-placeholder" role="alert">{settings.failed}</p>}
