@@ -432,7 +432,8 @@ function rawRoleSpec(
   const recs: readonly TierRecommendation[] = catalog.tier_recommendations[tier] ?? [];
 
   if (preferredProvider) {
-    const choices = modelsForProvider(catalog.models, preferredProvider);
+    const choices = modelsForProvider(catalog.models, preferredProvider)
+      .filter(entry => entry.status !== 'synced' || entry.provider_listed?.includes(preferredProvider));
     const rec = recs.find((item) => item.providers.includes(preferredProvider));
     // Mirrors the backend's recommend_role_assignment: a recommended model the provider does not offer
     // falls back to the provider's best model of the same cost tier.

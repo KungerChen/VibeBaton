@@ -2,7 +2,7 @@ import { act, createElement, useEffect, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, expect, test, vi } from 'vitest';
 import { BatonApiClient, type CrossReviewSnapshot, type GuidedLaunchRunRequest, type GuidedSession,
-  type GuidedSessionPatch, type WorkflowRecommendation } from '../../api/client';
+  type GuidedSessionPatch, type GuidedSessionSnapshot, type WorkflowRecommendation } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -49,7 +49,7 @@ function recommended(snapshot: CrossReviewSnapshot): WorkflowRecommendation {
     explanation_key: 'workflow.large_panel', fallback: false, size_changed: null, explanation_codes: [],
     substitutions: [], flow: 'full', panel_blocked: null, panel_synthesizer: snapshot.synthesizer,
     panelists: snapshot.seats.map(({ id, provider, model, effort }) => ({
-      id, perspective: id, provider, model: `${model}@${effort}`,
+      id, perspective: `expert-${id}`, provider, model: `${model}@${effort}`,
     })),
   };
 }
@@ -108,7 +108,7 @@ async function change(target: TestElement, selection: { value: string } | { chec
   await act(async () => { onChange({ currentTarget: selection }); });
 }
 
-async function mount(snapshot: CrossReviewSnapshot, saved = initialSession()) {
+async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), workspace?: GuidedSessionSnapshot['workspace']) {
   const doc = new TestDocument();
   vi.stubGlobal('document', doc);
   vi.stubGlobal('window', { ...doc.defaultView, matchMedia: () => ({ matches: true }) });
@@ -129,8 +129,11 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession()) {
   };
   const client = new BatonApiClient('', fetch);
   client.mode = 'local';
+  const query = vi.spyOn(client, 'queryModelUpgrades').mockResolvedValue({ refreshing: false, upgrades: [] });
+  vi.spyOn(client, 'refreshModelCatalogInBackground').mockResolvedValue({ ok: true, started: false });
   const startRun = vi.spyOn(client, 'startRun');
-  vi.spyOn(client, 'getGuidedSession').mockImplementation(async () => structuredClone(session));
+  vi.spyOn(client, 'getGuidedSession').mockImplementation(async () => structuredClone({ ...session, workspace }));
+  if (workspace) vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
   vi.spyOn(client, 'saveGuidedSession').mockImplementation(async (patch: GuidedSessionPatch) => {
     const { lineup: update, ...workflow } = patch.workflow ?? {};
     session = {
@@ -197,7 +200,7 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession()) {
     await click(button(m3.launch.action));
     await click(button(m3.launch.confirm));
   };
-  return { container, doc, find, trigger, control, dialog, button, confirm, launch, settle, start, startRun, pendingAtStart,
+  return { query, container, doc, find, trigger, control, dialog, button, confirm, launch, settle, start, startRun, pendingAtStart,
     saved: () => structuredClone(session) };
 }
 
@@ -326,6 +329,30 @@ test.each([
   await workbench.launch();
   expect(workbench.startRun).toHaveBeenCalledTimes(2);
   expect(workbench.start.mock.calls[1][0]).toEqual({ ...first, cross_review_snapshot: updated });
+});
+
+test('upgrades use the reconfirmed server seats and preserve untouched experts when consent resets', async () => {
+  const workbench = await mount(THREE, initialSession(), { path: '/repo', generation: 1 });
+  workbench.start.mockReturnValueOnce(Response.json({ code: 'plan_changed', snapshot: CHANGED }, { status: 409 }));
+  await click(workbench.trigger());
+  await workbench.confirm();
+  await workbench.launch();
+  await workbench.confirm();
+
+  const successor = 'gemini-4.1-carbon';
+  workbench.query.mockResolvedValueOnce({ refreshing: false, upgrades: [{
+    fingerprint: `model-upgrade:${PROVIDER}:${A}->${successor}`, provider: PROVIDER,
+    from_model: A, to_model: successor, from_label: A, to_label: successor,
+    availability: 'provider_list', price_from: null, price_to: null,
+    slots: [{ kind: 'panelist', id: 'seat_1', from_spec: `${A}@high`, to_spec: `${successor}@high` }],
+  }] });
+  await click(workbench.button(m3.launch.action));
+  expect(workbench.query.mock.calls.at(-1)?.[0].panelists).toEqual(recommended(CHANGED).panelists);
+  await click(workbench.button(m3.launch.upgrades.all));
+  expect(workbench.trigger().getAttribute('aria-checked')).toBe('false');
+  await click(workbench.trigger());
+  expectDisplayedPlan(workbench.dialog(), plan([successor, B, D], 7));
+  expect(workbench.startRun).toHaveBeenCalledOnce();
 });
 
 test('server ineligibility disables cross-review and explains the refusal', async () => {

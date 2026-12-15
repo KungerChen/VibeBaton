@@ -419,6 +419,23 @@ describe('CLI filtering and team lineup customization helpers', () => {
       .toEqual(['dsh_opencode', 'dsh_deepseek', 'claude_sub']);
   });
 
+  test('a retired flagship falls back only to provider-confirmed synced models or builtins', () => {
+    const provider = 'openai_http';
+    const base: RecommendedLineup = {
+      ready: true, roles: { brainstorm_and_final_gate: provider }, source: 'cli', notes_en: '', notes_zh: '',
+    };
+    const astra = BUILTIN_MODEL_CATALOG.models.find(entry => entry.id === 'gpt-6.2-astra')!;
+    const successor = { ...astra, id: 'gpt-6.5-astra', status: 'synced' as const, rank: 0 };
+    function pick(provider_listed: string[]) {
+      const models = [...BUILTIN_MODEL_CATALOG.models.filter(entry => entry !== astra), { ...successor, provider_listed }];
+      expect(modelsForProvider(models, provider)).toContainEqual(expect.objectContaining({ id: successor.id }));
+      return buildTieredLineup(base, [provider], { ...BUILTIN_MODEL_CATALOG, models }).model_overrides?.brainstorm_and_final_gate;
+    }
+    expect(pick([])).toBe('openai_http:gpt-6.2-sol@medium');
+    expect(pick(['codex_sub'])).toBe('openai_http:gpt-6.2-sol@medium');
+    expect(pick([provider])).toBe('openai_http:gpt-6.5-astra@medium');
+  });
+
   test('assignAllRoles, assignRoleProvider, assignRoleModelSpec, and isLineupCustomized update roles and overrides immutably', () => {
     const base: RecommendedLineup = {
       ready: true,

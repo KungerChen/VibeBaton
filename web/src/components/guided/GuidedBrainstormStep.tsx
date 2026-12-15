@@ -1358,7 +1358,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setSelectedLineup(nextLineup);
     saveWorkflow(nextLineup, mode, preset, selection.lineup.size);
     const previous = request.panelists ?? activeRecommendation?.panelists;
-    if (selection.panelists?.some((seat, index) => seat.model !== previous?.[index]?.model)) {
+    if (selection.panelists && (selection.panelists.length !== previous?.length || selection.panelists.some((seat, index) => {
+      const prior = previous[index];
+      return seat.id !== prior.id || seat.provider !== prior.provider || seat.model !== prior.model;
+    }))) {
       setCustomPanelists(selection.panelists);
     }
     if (selection.scenes !== undefined) setScenes(selection.scenes);
@@ -1818,8 +1821,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             upgradeSession={upgradeSession}
             upgradeContext={!revisionLaunch && !pendingLaunch && upgradeClient && guidedSession.workspace ? {
               client: upgradeClient, workspace: guidedSession.workspace,
-              request: mode === 'panel' && !request.panelists && activeRecommendation?.panelists?.length
-                ? { ...request, panelists: activeRecommendation.panelists } : request,
+              request,
               sceneMode: () => upgradeClient.getSceneMode(),
             } : undefined}
             onSceneModeUpdated={onSceneModeUpdated}

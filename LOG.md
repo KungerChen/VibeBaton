@@ -5970,3 +5970,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - GuidedWorkbench.phase31.test.tsx 挂载 App，模拟延迟 PUT 和 1280 → 390 → 1280 窗口切换，核对 startRun 的场景型号为 gpt-6.3-sol@medium。GuidedLaunchBar.upgrades.test.tsx 检查完整英文提醒的可打印 ASCII 字符。使用模拟接口，未实际发车。
 - 定向 54 项、前端全量 195 文件 2998 项、类型检查及构建通过。Vite 提示分块超过 500 kB。见 %TEMP%/m3viewport-{target,web,type,build}.log。Python 全量在隔离 HOME 和 USERPROFILE 的临时 Git 副本中运行，副本验证快照 d0c04ee，仅用于测试。
 - 2026-12-15 00:32 PST，Python 门禁退出码 0。启动前核对 1125 个跟踪文件，统一换行后内容一致。241 模块共 3357 项，跳过 21 项，0 失败。test_wave1_engine_git_db 与 test_conflict_resolver_engine 并行首跑失败，原时限独立复核各 12、4 项通过，记 2 个 FLAKY。见 %TEMP%/m3viewport-python.log。已解除 %TEMP%/m3viewport-9a09531/repo 的依赖联接。已自测，待用户验收。
+
+## 20261215-013650-p31-m3-seats
+
+- 2026-12-15 01:36 PST，分支 baton/71d30b/ms-m3，回退参考 8f0edf4。按 M3 复审修正首次推荐与交叉评审的升级查询。修复前 GuidedSetupStep.test.ts 复现未获提供方确认的 gpt-6.5-astra 进入推荐，crossReviewFlow.test.ts 复现重新确认 A/B/D 后仍查询 A/B/C。证据见 %TEMP%/m3r8f0/red.log、red3.log。
+- GuidedSetupStep 在自动推荐时按当前提供方过滤同步型号，保留手选目录。GuidedBrainstormStep 将原始请求交给 GuidedLaunchBar，查询和更换共用确认卡按席位还原的专家。测试覆盖公开行情、其他提供方确认、当前提供方确认，以及更换第一席后保留 B/D 并重新确认。使用模拟接口，未实际发车。
+- 指定前端定向 54 项、全量 195 文件 3000 项、类型检查和构建通过。Vite 提示部分分块超过 500 kB。证据见 %TEMP%/m3r8f0/{target,full,type2,build}.log。
+- 当前工作树无权写共享 admission.lock，按已有流程在 %TEMP%/m3r8f0/repo 的干净 Git 副本运行 Python 全量，隔离 HOME 和 USERPROFILE。测试快照 4f25c0c 仅在副本内，追加本记录前比对 1125 个跟踪文件，统一换行后全部一致。状态为验证中。
+- 02:27 PST，Python 门禁退出码 0，241 模块共 3357 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行超时，原时限独立复核 4 项通过，记 1 个 FLAKY。详见 %TEMP%/m3r8f0/python.log。已解除副本的依赖联接，工作树依赖保留。已自测，待用户验收。

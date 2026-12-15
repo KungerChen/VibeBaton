@@ -674,7 +674,7 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
 
 /** The parent owns readiness, persisted launch choices and launch idempotency. */
 export function GuidedLaunchBar({
-  upgradeContext, upgradeSession, onSceneModeUpdated, onUpgradesApplied, lineupEditorRequested, onLineupEditorOpened,
+  upgradeContext: suppliedUpgradeContext, upgradeSession, onSceneModeUpdated, onUpgradesApplied, lineupEditorRequested, onLineupEditorOpened,
   recommendation, lineup, mode, previousSize, showSwitch, panelFailure, notReady, authUnverified = [],
   panelists, onPanelistsChange,
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
@@ -720,6 +720,22 @@ export function GuidedLaunchBar({
       replaceEpoch.current += 1;
     };
   }, []);
+  const selectedSpecialists = panelists ?? recommendation.panelists ?? [];
+  const matchedProfile = matchSavedProfile(profiles, lineup,
+    mode === 'panel' ? { selected: panelists, recommended: recommendation.panelists } : undefined);
+  const crossReviewState = crossReview?.confirmation;
+  const pendingSnapshot = crossReviewState?.status === 'off' || crossReviewState?.status === 'confirmed'
+    ? crossReview?.pendingSnapshot : null;
+  const plan = crossReview?.updatedPlan ?? pendingSnapshot;
+  const seatSpecialists = (shown: CrossReviewSnapshot): PanelSpecialist[] => shown.seats.map(({ id, provider, model, effort }) => ({
+    id, provider, model: effort ? `${model}@${effort}` : model,
+    perspective: selectedSpecialists.find((seat) => seat.id === id)?.perspective ?? id,
+  }));
+  const specialists = plan ? seatSpecialists(plan) : selectedSpecialists;
+  // Query and replace against the same seats shown after a server plan change.
+  const upgradeContext = suppliedUpgradeContext && mode === 'panel' && specialists.length
+    ? { ...suppliedUpgradeContext, request: { ...suppliedUpgradeContext.request, panelists: [...specialists] } }
+    : suppliedUpgradeContext;
   const confirmationOpen = Boolean(!locked && !savedLaunch && confirmationView && upgradeContext && upgradeSession && onUpgradesApplied);
   const upgradeQueryKey = upgradeContext
     ? JSON.stringify([upgradeContext.workspace, upgradeQuery(upgradeContext.request), upgradeContext.sceneMode]) : '';
@@ -801,18 +817,6 @@ export function GuidedLaunchBar({
     ? copy.launch.lineupByBudget(messages.budgetProfile.options[lineup.budget].label) : null;
   const panel = panelToggleState(panelFailure, controlsDisabled);
   const choices = [...new Set([...providers, ...Object.values(lineup.roles)])];
-  const selectedSpecialists = panelists ?? recommendation.panelists ?? [];
-  const matchedProfile = matchSavedProfile(profiles, lineup,
-    mode === 'panel' ? { selected: panelists, recommended: recommendation.panelists } : undefined);
-  const crossReviewState = crossReview?.confirmation;
-  const pendingSnapshot = crossReviewState?.status === 'off' || crossReviewState?.status === 'confirmed'
-    ? crossReview?.pendingSnapshot : null;
-  const plan = crossReview?.updatedPlan ?? pendingSnapshot;
-  const seatSpecialists = (shown: CrossReviewSnapshot): PanelSpecialist[] => shown.seats.map(({ id, provider, model, effort }) => ({
-    id, provider, model: effort ? `${model}@${effort}` : model,
-    perspective: selectedSpecialists.find((seat) => seat.id === id)?.perspective ?? id,
-  }));
-  const specialists = plan ? seatSpecialists(plan) : selectedSpecialists;
   const dispatchCrossReview = crossReview?.dispatch;
   const crossReviewCopy = messages.guided.crossReview;
   const snapshot = plan ?? (panelFailure ? null : buildSnapshot({ ...recommendation, panelists: [...selectedSpecialists] }, catalog.models));
