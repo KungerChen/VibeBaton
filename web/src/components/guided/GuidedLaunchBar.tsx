@@ -4,8 +4,9 @@ import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, u
 import type {
   ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, LaunchNotReadyEntry, PanelSpecialist,
   ModelCatalogResponse, ProjectSize, RecommendedLineup, RoleFallbackWarning, SavedLineupProfile, WorkflowLineup, WorkflowMode,
-  WorkflowRecommendation,
+  BatonApiClient, ModelUpgrade, SceneModeResponse, SceneTable, UpgradePrice, WorkflowRecommendation,
 } from '../../api/client';
+import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type GuidedM3Messages, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, translateRole } from '../../i18n/presets';
@@ -363,10 +364,19 @@ function prefersReducedMotion(): boolean {
 /** Commit together after project and custom scene writes succeed. Preserve customized. */
 export type UpgradedSelection = Pick<import('./GuidedBrainstormStep').LaunchRequest, 'lineup' | 'panelists' | 'scenes'>;
 
+export interface LaunchUpgradeContext {
+  client: Pick<BatonApiClient, 'queryModelUpgrades' | 'refreshModelCatalogInBackground' | 'getModelCatalog'
+    | 'applyRoleModelUpgrades' | 'updateSceneMode' | 'dismissModelUpgrades'>;
+  request: import('./GuidedBrainstormStep').LaunchRequest;
+  workspace: WorkspaceIdentity;
+  sceneMode: Pick<SceneModeResponse, 'state' | 'customized'>;
+}
+
 export interface GuidedLaunchBarProps {
   lineupEditorRequested?: boolean;
   onLineupEditorOpened?(): void;
   upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
+  upgradeContext?: LaunchUpgradeContext;
   onUpgradesApplied?(selection: UpgradedSelection): void;
   recommendation: WorkflowRecommendation;
   lineup: RecommendedLineup;
@@ -432,8 +442,207 @@ export interface GuidedLaunchBarProps {
   onOpenSceneSettings?: () => void;
 }
 
-/** The parent owns API calls, readiness, persisted choices, and launch idempotency. */
+type UpgradeCopy = GuidedM3Messages['launch']['upgrades'];
+
+function priceText({ price_from: before, price_to: after }: ModelUpgrade, copy: UpgradeCopy) {
+  if (!before || !after) return copy.noPrice;
+  const rates = (price: UpgradePrice) =>
+    [price.input_per_1m, price.output_per_1m, price.cached_input_per_1m].join(' / ');
+  return rates(before) === rates(after) ? copy.samePrice : `${copy.rates} · ${rates(before)} → ${rates(after)}`;
+}
+
+function upgradedSelection({ lineup, panelists, scenes }: UpgradedSelection, selected: ModelUpgrade[]) {
+  const slots = selected.flatMap(item => item.slots);
+  const next: UpgradedSelection = { lineup: { ...lineup, model_overrides: { ...lineup.model_overrides } } };
+  if (panelists) next.panelists = panelists.map(member => {
+    const slot = slots.find(s => s.kind === 'panelist' && s.id === member.id);
+    return slot ? { ...member, model: slot.to_spec } : member;
+  });
+  const changeScenes = scenes && slots.some(slot => slot.kind === 'scene');
+  if (scenes) next.scenes = changeScenes ? structuredClone(scenes) : scenes;
+  for (const slot of slots) {
+    if (slot.kind === 'role') next.lineup.model_overrides[slot.id] = slot.to_spec;
+    if (slot.kind === 'scene' && next.scenes) {
+      const [scene, lane, index] = slot.id.split(':');
+      const row = next.scenes[scene as keyof SceneTable];
+      if (!row || (lane !== 'review' && lane !== 'execute') || row[lane][Number(index)] !== slot.from_spec) {
+        throw new Error('Scene slot changed');
+      }
+      row[lane][Number(index)] = slot.to_spec;
+    }
+  }
+  return next;
+}
+
+/** Mounted for one open card and one request. A new request invalidates reads and unfinished writes. */
+function UpgradeNotice({ context, session, onApplied, pending, setApplying }: {
+  context: LaunchUpgradeContext;
+  session: NonNullable<GuidedLaunchBarProps['upgradeSession']>;
+  onApplied(selection: UpgradedSelection): void;
+  pending: boolean;
+  setApplying(value: boolean): void;
+}) {
+  const { client, request, workspace, sceneMode } = context;
+  const { messages } = useI18n();
+  const copy = messages.guided.m3.launch.upgrades;
+  const [items, setItems] = useState<ModelUpgrade[]>([]);
+  const [hidden, setHidden] = useState<string[]>([]);
+  const [chosen, setChosen] = useState<string[] | null>(null);
+  const [queryFailed, setQueryFailed] = useState(false);
+  const [error, setError] = useState<keyof UpgradeCopy | null>(null);
+  const [busy, setBusy] = useState(false);
+  const writing = useRef(false);
+  const active = useRef(false);
+
+  useLayoutEffect(() => {
+    active.current = true;
+    let closed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let polling = false;
+    const { lineup: { roles, model_overrides }, panelists, scenes } = request;
+    const query = { lineup: { roles, model_overrides }, ...(panelists && { panelists }), ...(scenes && { scenes }) };
+    async function read(initial: boolean) {
+      try {
+        const result = await client.queryModelUpgrades(query);
+        if (closed) return;
+        setItems(result.upgrades);
+        setQueryFailed(false);
+        if (initial && result.refreshing) startPolling();
+      } catch {
+        if (!closed) setQueryFailed(true);
+      }
+    }
+    async function poll() {
+      try {
+        const { cache } = await client.getModelCatalog();
+        if (closed) return;
+        if (cache.refreshing) timer = setTimeout(poll, 1000);
+        else await read(false);
+      } catch {
+        if (!closed) setQueryFailed(true);
+      }
+    }
+    function startPolling() {
+      if (closed || polling) return;
+      polling = true;
+      timer = setTimeout(poll, 1000);
+    }
+    async function refresh() {
+      try {
+        return (await client.refreshModelCatalogInBackground()).started;
+      } catch {
+        return false; // The cached catalog is still usable.
+      }
+    }
+    // The query can reach the server before the background job starts.
+    queueMicrotask(() => {
+      if (closed) return;
+      void Promise.all([refresh(), read(true)]).then(([started]) => {
+        if (started) startPolling();
+      });
+    });
+    return () => {
+      closed = true;
+      active.current = false;
+      clearTimeout(timer);
+      setApplying(false);
+    };
+  }, [client, setApplying]); // request, workspace and scene state are part of the component key
+
+  const visible = items.filter(item => !session.skipped.has(item.fingerprint) && !hidden.includes(item.fingerprint));
+  const fingerprints = visible.map(item => item.fingerprint);
+  const selected = visible.filter(item => chosen?.includes(item.fingerprint));
+  const disabled = busy || pending;
+
+  async function perform(action: 'dismiss' | 'replace', targets: ModelUpgrade[]) {
+    if (!active.current || writing.current || pending || !targets.length) return;
+    writing.current = true;
+    setBusy(true);
+    setError(null);
+    const ids = targets.map(item => item.fingerprint);
+    let failure: keyof UpgradeCopy = 'dismissFailed';
+    try {
+      if (action === 'dismiss') {
+        await client.dismissModelUpgrades({ fingerprints: ids });
+      } else {
+        setApplying(true);
+        const project = targets.filter(item => item.slots.some(slot => slot.kind === 'fallback'));
+        if (project.length) {
+          failure = 'projectFailed';
+          const result = await client.applyRoleModelUpgrades({
+            expected_workspace: workspace, fingerprints: project.map(item => item.fingerprint),
+          });
+          if (!active.current) return;
+          if (result.skipped) { setError('projectSkipped'); return; }
+        }
+        failure = 'sceneFailed';
+        const next = upgradedSelection(request, targets);
+        if (next.scenes && next.scenes !== request.scenes && sceneMode.customized) {
+          if (sceneMode.state === 'unset') { setError('sceneFailed'); return; }
+          await client.updateSceneMode({ state: sceneMode.state, table: next.scenes });
+          if (!active.current) return;
+        }
+        // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists.
+        onApplied(next);
+      }
+      if (active.current) {
+        setHidden(previous => [...previous, ...ids]);
+        setChosen(null);
+      }
+    } catch {
+      if (active.current) setError(failure);
+    } finally {
+      if (active.current) {
+        writing.current = false;
+        setBusy(false);
+        setApplying(false);
+      }
+    }
+  }
+
+  if (!visible.length && !error && !queryFailed) return null;
+  return (
+    <section className="guided-launch-bar__bindings" aria-label={copy.title}>
+      {queryFailed && <p role="status">{copy.queryFailed}</p>}
+      {error && <p role="alert">{copy[error]}</p>}
+      {visible.length > 0 && <>
+        <h4>{copy.title}</h4>
+        {visible.map(item => {
+          const id = item.fingerprint;
+          const effort = (spec: string) => spec.split('@')[1] || messages.projectDefaults.effortDefault;
+          const changes = new Set(item.slots.filter(s => effort(s.from_spec) !== effort(s.to_spec))
+            .map(s => `${effort(s.from_spec)} → ${effort(s.to_spec)}`));
+          const label = <span>{item.from_label} → {item.to_label} · {formatProviderDisplay(item.provider)}
+            {changes.size > 0 && ` · ${copy.effort} ${[...changes].join(', ')}`}
+            {item.availability === 'feed' && ` · ${copy.unverified}`} · {priceText(item, copy)}</span>;
+          return chosen ? <label key={id}>
+            <input type="checkbox" value={id} checked={chosen.includes(id)} disabled={disabled}
+              onChange={event => setChosen(event.currentTarget.checked ? [...chosen, id] : chosen.filter(key => key !== id))} />
+            {label}
+          </label> : <p key={id}>{label}</p>;
+        })}
+        <div className="guided-launch-bar__confirm-actions">
+          <button type="button" className="guided-setup__button" disabled={disabled}
+            onClick={() => void perform('replace', visible)}>{copy.all}</button>
+          {chosen ? <button type="button" className="guided-setup__button" disabled={disabled || !selected.length}
+            onClick={() => void perform('replace', selected)}>{copy.apply}</button>
+            : <button type="button" className="guided-setup__button" disabled={disabled}
+              onClick={() => setChosen([])}>{copy.choose}</button>}
+          <button type="button" className="guided-setup__button" disabled={disabled}
+            onClick={() => { session.onSkip(fingerprints); setHidden(previous => [...previous, ...fingerprints]); setError(null); }}>
+            {copy.skip}
+          </button>
+          <button type="button" className="guided-setup__button" disabled={disabled}
+            onClick={() => void perform('dismiss', visible)}>{copy.dismiss}</button>
+        </div>
+      </>}
+    </section>
+  );
+}
+
+/** The parent owns readiness, persisted launch choices and launch idempotency. */
 export function GuidedLaunchBar({
+  upgradeContext, upgradeSession, onUpgradesApplied,
   recommendation, lineup, mode, previousSize, showSwitch, panelFailure, notReady, authUnverified = [],
   panelists, onPanelistsChange,
   panelAutoTeam = true, onPanelAutoTeamChange, savedPanelists, onRestoreSavedPanelists,
@@ -499,7 +708,8 @@ export function GuidedLaunchBar({
   const reason = crossReviewState?.status === 'ineligible' ? crossReviewState.reason
     : modelEligibility.reason ?? (!snapshot ? 'ineligible' : null);
   const awaitingCrossReview = mode === 'panel' && crossReview !== null && needsCrossReviewConfirmation(crossReview);
-  const launchDisabled = disabled || pending || awaitingCrossReview;
+  const [applying, setApplying] = useState(false);
+  const launchDisabled = disabled || pending || awaitingCrossReview || applying;
   const crossReviewConfirm = primary && mode === 'panel' && !controlsDisabled && crossReviewState?.status === 'confirming'
     ? crossReviewState : null;
   const confirmation = primary && !crossReviewConfirm ? confirmationView : null;
@@ -974,6 +1184,11 @@ export function GuidedLaunchBar({
             ) : null}
           </dl>
           <p className="guided-launch-bar__hard-floor">{policyCopy.hardFloor}</p>
+          {!savedLaunch && upgradeContext && upgradeSession && onUpgradesApplied ? (
+            <UpgradeNotice key={JSON.stringify([upgradeContext.workspace, upgradeContext.request, upgradeContext.sceneMode])}
+              context={upgradeContext} session={upgradeSession} onApplied={onUpgradesApplied}
+              pending={pending} setApplying={setApplying} />
+          ) : null}
           {bindings ? (
             <section className="guided-launch-bar__bindings" aria-label={copy.launch.bindingsTitle}>
               <h4>{copy.launch.bindingsTitle}</h4>
