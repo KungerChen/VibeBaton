@@ -13,17 +13,20 @@ the next page. Importing this module registers its tools in
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Iterator, Mapping
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
+from .assistant_boundaries import BOUNDARY_OUTSIDE_WORKSPACE
 from .assistant_tools import (
     REGISTRY,
     RepoPathError,
     ToolContext,
     ToolDef,
     ToolResult,
+    _check_repo_parts,
     reject,
     resolve_repo_path,
 )
@@ -33,9 +36,11 @@ _NO_WINDOW: dict[str, int] = {"creationflags": getattr(subprocess, "CREATE_NO_WI
 
 _LIST_PAGE_SIZE = 200
 _SEARCH_PAGE_SIZE = 100
+_DIFF_PAGE_LINES = 200
 _MAX_LINE_BYTES = 2000
 _GIT_TIMEOUT_SEC = 10
 _GIT = ("git", "--no-optional-locks")
+_COMMIT_REF_RE = re.compile(r"^[A-Za-z0-9._/~^@-]+$")
 
 
 class _ArgumentError(ValueError):
@@ -224,27 +229,25 @@ def _search_repo_code(context: ToolContext, arguments: Mapping[str, object]) -> 
     })
 
 
-def _read_repo_file(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
-    problem = _reject_unknown(arguments, {"path", "start_line", "line_count"})
-    if problem is not None:
-        return reject("read_repo_file", problem)
-    if "path" not in arguments:
-        return reject("read_repo_file", "`path` is required.")
-    try:
-        path = _path_argument(context, arguments.get("path"))
-        start_line = _integer_argument(arguments, "start_line", 1)
-        line_count = _integer_argument(arguments, "line_count", 400)
-    except _ArgumentError as exc:
-        return reject("read_repo_file", str(exc))
-
+def read_text_file_page(
+    root: Path,
+    path: Path,
+    start_line: int,
+    line_count: int,
+    *,
+    tool_name: str,
+    dir_error: str,
+    extra_data: Mapping[str, object] | None = None,
+) -> ToolResult:
+    """Read one paginated text slice of a resolved repository or worktree file."""
     if path.is_dir():
-        return reject("read_repo_file", "Path is a directory; use list_repo_files instead.")
+        return reject(tool_name, dir_error)
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         raise RepoPathError("Repository path is missing or unreadable.") from exc
     if "\x00" in text:
-        return reject("read_repo_file", "Binary files are excluded from repository reads.")
+        return reject(tool_name, "Binary files are excluded from repository reads.")
 
     lines = _text_lines(text)
     total = len(lines)
@@ -269,26 +272,50 @@ def _read_repo_file(context: ToolContext, arguments: Mapping[str, object]) -> To
             "next start line: none"
         )
 
-    root = context.repo_root.resolve()
     notes: list[str] = []
     if next_start is not None:
         notes.append(header)
     if truncated_lines:
         notes.append(f"{truncated_lines} line(s) exceeded {_MAX_LINE_BYTES} bytes and were truncated.")
+    data: dict[str, object] = dict(extra_data or ())
+    data.update({
+        "path": _display(root, path),
+        "start_line": start_line,
+        "end_line": last_line if page_lines else 0,
+        "line_count": len(page_lines),
+        "total_lines": total,
+        "next_start_line": next_start,
+        "truncated_lines": truncated_lines,
+        "header": header,
+        "content": "\n".join((header, *rendered)),
+    })
     return ToolResult(
         ok=True,
-        data={
-            "path": _display(root, path),
-            "start_line": start_line,
-            "end_line": last_line if page_lines else 0,
-            "line_count": len(page_lines),
-            "total_lines": total,
-            "next_start_line": next_start,
-            "truncated_lines": truncated_lines,
-            "header": header,
-            "content": "\n".join((header, *rendered)),
-        },
+        data=data,
         truncated=" ".join(notes) if notes else None,
+    )
+
+
+def _read_repo_file(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
+    problem = _reject_unknown(arguments, {"path", "start_line", "line_count"})
+    if problem is not None:
+        return reject("read_repo_file", problem)
+    if "path" not in arguments:
+        return reject("read_repo_file", "`path` is required.")
+    try:
+        path = _path_argument(context, arguments.get("path"))
+        start_line = _integer_argument(arguments, "start_line", 1)
+        line_count = _integer_argument(arguments, "line_count", 400)
+    except _ArgumentError as exc:
+        return reject("read_repo_file", str(exc))
+
+    return read_text_file_page(
+        context.repo_root.resolve(),
+        path,
+        start_line,
+        line_count,
+        tool_name="read_repo_file",
+        dir_error="Path is a directory; use list_repo_files instead.",
     )
 
 
@@ -341,6 +368,183 @@ def _get_git_summary(context: ToolContext, arguments: Mapping[str, object]) -> T
     if log.returncode != 0:
         data["message"] = "This repository has no commits yet."
     return ToolResult(ok=True, data=data)
+
+
+def validate_relative_filter_path(raw: str) -> str:
+    """Validate an optional repository-relative filter path using the repo boundary rules."""
+    if not raw or "\x00" in raw:
+        raise RepoPathError("Invalid repository path.")
+    requested = PureWindowsPath(raw)
+    if requested.anchor:
+        raise RepoPathError(
+            "Use a relative repository path without a drive or stream name.",
+            BOUNDARY_OUTSIDE_WORKSPACE,
+        )
+    if ":" in raw:
+        try:
+            _check_repo_parts(PureWindowsPath(raw.split(":", 1)[0]).parts)
+        except RepoPathError as exc:
+            code = exc.code
+        else:
+            code = None
+        raise RepoPathError(
+            "Use a relative repository path without a drive or stream name.",
+            code,
+        )
+    _check_repo_parts(requested.parts)
+    return requested.as_posix()
+
+
+def is_allowed_relative_path(raw_path: str) -> bool:
+    try:
+        validate_relative_filter_path(raw_path)
+    except RepoPathError:
+        return False
+    return True
+
+
+def filter_matches(rel_path: str, filter_path: str | None) -> bool:
+    if filter_path is None or filter_path == ".":
+        return True
+    norm = PureWindowsPath(rel_path).as_posix()
+    prefix = filter_path.rstrip("/")
+    return norm == prefix or norm.startswith(prefix + "/")
+
+
+def paginate_diff_lines(raw_diff: str, page: int, page_size: int = _DIFF_PAGE_LINES) -> dict[str, object]:
+    """Split unified diff text into bounded pages with line-byte truncation."""
+    lines = _text_lines(raw_diff.replace("\r\n", "\n"))
+    total_lines = len(lines)
+    start = (page - 1) * page_size
+    slice_lines = lines[start:start + page_size]
+    rendered: list[str] = []
+    truncated_lines = 0
+    for line in slice_lines:
+        shown, truncated = _truncate_line(line)
+        truncated_lines += int(truncated)
+        rendered.append(shown)
+    next_page = page + 1 if start + page_size < total_lines else None
+    notes: list[str] = []
+    if next_page is not None:
+        total_pages = (total_lines + page_size - 1) // page_size
+        notes.append(f"diff page {page} of {total_pages}; next page: {next_page}")
+    if truncated_lines:
+        notes.append(f"{truncated_lines} line(s) exceeded {_MAX_LINE_BYTES} bytes and were truncated.")
+    return {
+        "diff": "\n".join(rendered),
+        "page": page,
+        "page_size": page_size,
+        "total_lines": total_lines,
+        "next_page": next_page,
+        "truncated_lines": truncated_lines,
+        "truncated_note": " ".join(notes) if notes else None,
+    }
+
+
+def _get_git_diff(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
+    """Read main-workspace working-tree diff or a single commit's diff with boundary filtering."""
+    name = "get_git_diff"
+    problem = _reject_unknown(arguments, {"commit", "path", "page"})
+    if problem is not None:
+        return reject(name, problem)
+
+    commit: str | None = None
+    if "commit" in arguments:
+        raw_commit = arguments.get("commit")
+        if (
+            not isinstance(raw_commit, str)
+            or not raw_commit
+            or raw_commit.startswith("-")
+            or _COMMIT_REF_RE.fullmatch(raw_commit) is None
+        ):
+            return reject(name, "`commit` must be a valid Git commit or ref name.")
+        commit = raw_commit
+
+    filter_path: str | None = None
+    if "path" in arguments:
+        raw_path = arguments.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return reject(name, "`path` must be a non-empty string.")
+        filter_path = validate_relative_filter_path(raw_path)
+
+    try:
+        page = _integer_argument(arguments, "page", 1)
+    except _ArgumentError as exc:
+        return reject(name, str(exc))
+
+    root = resolve_repo_path(context.repo_root, ".")
+    if shutil.which("git") is None:
+        return _git_unavailable("Git is not installed or not available on PATH.")
+
+    pathspec: tuple[str, ...] = ("--", filter_path) if filter_path and filter_path != "." else ()
+    raw_diff = ""
+    allowed_files: list[str] = []
+    try:
+        head_ok = _run_git(root, "rev-parse", "--verify", "--quiet", "HEAD").returncode == 0
+        if not head_ok:
+            return _git_unavailable("This repository has no commits yet.")
+
+        if commit is None:
+            names_proc = _run_git(root, "-c", "core.quotepath=false", "diff", "--name-only", "-z", "HEAD", *pathspec)
+            if names_proc.returncode != 0:
+                return _git_unavailable("Git diff is unavailable for this workspace.")
+            allowed_files = [
+                rel for rel in names_proc.stdout.split("\0")
+                if rel and is_allowed_relative_path(rel) and filter_matches(rel, filter_path)
+            ]
+            if allowed_files:
+                diff_proc = _run_git(
+                    root, "-c", "core.quotepath=false", "diff", "--no-ext-diff", "HEAD", "--", *allowed_files,
+                )
+                if diff_proc.returncode == 0:
+                    raw_diff = diff_proc.stdout
+        else:
+            if _run_git(root, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}").returncode != 0:
+                return reject(name, f"Commit {commit!r} was not found in this repository.")
+            names_proc = _run_git(
+                root, "-c", "core.quotepath=false", "diff-tree", "--no-commit-id", "--name-only", "-r", "-z",
+                commit, *pathspec,
+            )
+            if names_proc.returncode != 0:
+                return _git_unavailable(f"Git diff could not be read for commit {commit!r}.")
+            allowed_files = [
+                rel for rel in names_proc.stdout.split("\0")
+                if rel and is_allowed_relative_path(rel) and filter_matches(rel, filter_path)
+            ]
+            if allowed_files:
+                diff_proc = _run_git(
+                    root, "-c", "core.quotepath=false", "show", "--format=medium", "--no-ext-diff",
+                    commit, "--", *allowed_files,
+                )
+                if diff_proc.returncode == 0:
+                    raw_diff = diff_proc.stdout
+            else:
+                # Return commit metadata header even when all changed files were excluded or absent.
+                header_proc = _run_git(
+                    root, "-c", "core.quotepath=false", "show", "--format=medium", "--stat", "--summary", commit,
+                )
+                if header_proc.returncode == 0:
+                    raw_diff = "\n".join(
+                        line for line in header_proc.stdout.splitlines()
+                        if not any(part in line for part in (".env", "credentials.json", ".pem", ".key"))
+                    )
+    except FileNotFoundError:
+        return _git_unavailable("Git is not installed or not available on PATH.")
+    except (OSError, subprocess.SubprocessError):
+        return _git_unavailable("Git diff could not be read in this workspace.")
+
+    paged = paginate_diff_lines(raw_diff, page, _DIFF_PAGE_LINES)
+    truncated_note = paged.pop("truncated_note")
+    return ToolResult(
+        ok=True,
+        data={
+            "available": True,
+            "commit": commit,
+            "files": allowed_files,
+            **paged,
+        },
+        truncated=str(truncated_note) if truncated_note else None,
+    )
 
 
 TOOLS: dict[str, ToolDef] = {
@@ -420,6 +624,36 @@ TOOLS: dict[str, ToolDef] = {
         description="Read the current branch, git status and the last five commits without locking Git.",
         parameters={"type": "object", "properties": {}, "additionalProperties": False},
         handler=_get_git_summary,
+    ),
+    "get_git_diff": ToolDef(
+        name="get_git_diff",
+        description=(
+            "Read the main workspace's paginated unified diff against HEAD or the diff of a specific commit, "
+            "filtering out excluded and credential paths."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "commit": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Optional Git commit SHA or ref name; omit for current working-tree diff vs HEAD.",
+                },
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Optional repository-relative file or directory path filter.",
+                },
+                "page": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": 1,
+                    "description": f"1-based page of up to {_DIFF_PAGE_LINES} diff lines.",
+                },
+            },
+            "additionalProperties": False,
+        },
+        handler=_get_git_diff,
     ),
 }
 

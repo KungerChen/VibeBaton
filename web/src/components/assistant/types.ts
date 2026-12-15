@@ -43,6 +43,7 @@ export interface AssistantConfig {
   // The backend groups probe records by base URL, then by model ID.
   probes: Record<string, Record<string, ProbeResult>>;
   advanced: AdvancedConfig;
+  show_thinking?: boolean;
   api_key_masked: string;
 }
 
@@ -51,6 +52,7 @@ export interface AssistantConfigUpdate {
   cli?: Partial<AssistantConfig['cli']>;
   api?: Partial<AssistantConfig['api']>;
   advanced?: Partial<AssistantConfig['advanced']>;
+  show_thinking?: boolean;
   /** An omitted key keeps the saved credential. An empty string clears it. */
   api_key?: string;
 }
@@ -367,6 +369,7 @@ type ChatStatus =
 export type ChatEvent = { session_id: string } & (
   | ({ type: 'status' } & ChatStatus)
   | { type: 'delta'; text: string }
+  | { type: 'thinking_delta'; text: string }
   | { type: 'tool'; name: string; ok: boolean }
   | { type: 'card'; card: CardView }
   | { type: 'boundary'; boundary: BoundaryView }
@@ -374,6 +377,7 @@ export type ChatEvent = { session_id: string } & (
   | {
     type: 'done';
     text: string;
+    thinking?: string;
     stopped: boolean;
     tier: TierDecision;
     references: ChatReference[];

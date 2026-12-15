@@ -173,3 +173,16 @@ class TestAssistantConfig(unittest.TestCase):
         }, saved)
         self.assertNotIn(secret, json.dumps(saved))
         self.assertEqual(json.loads(credentials_path.read_text(encoding="utf-8")), {key: secret})
+
+    def test_show_thinking_defaults_false_round_trips_and_validates(self) -> None:
+        self.assertFalse(AssistantConfig().show_thinking)
+        self.config_path.parent.mkdir(parents=True, exist_ok=True)
+        for bad in ("true", 1, None, []):
+            self.config_path.write_text(json.dumps({"show_thinking": bad}), encoding="utf-8")
+            self.assertFalse(assistant_config.load(self.config_path).show_thinking)
+
+        config = AssistantConfig(mode="cli", show_thinking=True)
+        assistant_config.save(config, self.config_path)
+        loaded = assistant_config.load(self.config_path)
+        self.assertTrue(loaded.show_thinking)
+        self.assertTrue(json.loads(self.config_path.read_text(encoding="utf-8"))["show_thinking"])

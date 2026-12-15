@@ -1,10 +1,11 @@
 import './DiagnosisDefaults.css';
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
-import type { DiagnosisSettings } from '../../api/diagnosis';
+import type { DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosis';
 import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
+import { Select } from '../ui/input';
 import { Switch } from '../ui/switch';
 import { Modal } from '../ui/Modal';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
@@ -15,9 +16,25 @@ export interface DiagnosisDefaultsProps {
   onToast(message: string, kind?: 'ok' | 'err'): void;
 }
 
-type SettingKey = keyof DiagnosisSettings;
+type SwitchKey = 'auto_on_failure' | 'auto_apply';
 
-/** The project's [diagnosis] switches. The engine reads them, so they live in baton.toml, not this browser. */
+function groupModelsByProvider(models: readonly DiagnosisModelOption[]): [string, DiagnosisModelOption[]][] {
+  const byProvider = new Map<string, DiagnosisModelOption[]>();
+  for (const model of models) {
+    const bucket = byProvider.get(model.provider);
+    if (bucket) bucket.push(model);
+    else byProvider.set(model.provider, [model]);
+  }
+  const primary: [string, DiagnosisModelOption[]][] = [];
+  const dsh: [string, DiagnosisModelOption[]][] = [];
+  for (const entry of byProvider.entries()) {
+    if (entry[0].startsWith('dsh_')) dsh.push(entry);
+    else primary.push(entry);
+  }
+  return [...primary, ...dsh];
+}
+
+/** The project's [diagnosis] switches and model preference. The engine reads them, so they live in baton.toml, not this browser. */
 export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
   const { messages } = useI18n();
   const copy = messages.settings.diagnosis;
@@ -67,9 +84,13 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
     }
   }
 
-  function toggle(key: SettingKey) {
+  function withPreservedModel(base: { auto_on_failure: boolean; auto_apply: boolean }): DiagnosisSettings {
+    return config?.model !== undefined ? { ...base, model: config.model } : base;
+  }
+
+  function toggle(key: SwitchKey) {
     if (!config) return;
-    const next = { auto_on_failure: config.auto_on_failure, auto_apply: config.auto_apply, [key]: !config[key] };
+    const next = withPreservedModel({ auto_on_failure: config.auto_on_failure, auto_apply: config.auto_apply, [key]: !config[key] });
     // Turning on the engine's own actions waits for the warning; nothing is written before "Enable anyway".
     if (key === 'auto_apply' && next.auto_apply) {
       setConfirming(true);
@@ -78,33 +99,73 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
     void save(next);
   }
 
-  const rows: readonly { key: SettingKey; label: string; help: string }[] = [
-    { key: 'auto_on_failure', label: copy.autoDiagnose, help: copy.autoDiagnoseHelp },
-    { key: 'auto_apply', label: copy.autoApply, help: copy.autoApplyHelp },
-  ];
+  function renderSwitchRow(key: SwitchKey, label: string, help: string) {
+    if (!config) return null;
+    // Applying a suggestion only follows an automatic diagnosis. The switch stays usable (and focusable);
+    // the description says it has no effect until automatic diagnosis is on.
+    const needsAuto = key === 'auto_apply' && !config.auto_on_failure;
+    return <SettingsRow key={key} label={<span id={`${id}-${key}`}>{label}</span>}
+      description={<span id={`${id}-${key}-help`}>{needsAuto ? copy.autoApplyNeedsAuto : help}</span>}>
+      <Switch
+        ref={key === 'auto_apply' ? autoApplySwitch : undefined}
+        checked={config[key]}
+        aria-labelledby={`${id}-${key}`}
+        aria-describedby={`${id}-${key}-help`}
+        data-diagnosis-setting={key}
+        disabled={saving}
+        onCheckedChange={() => toggle(key)}
+      />
+    </SettingsRow>;
+  }
+
+  const availableModels = config?.available_models ?? [];
+  const modelGroups = groupModelsByProvider(availableModels);
+  const configuredModel = config?.model ?? null;
+  const hasCustomConfigured = configuredModel !== null && !availableModels.some((opt) => opt.spec === configuredModel);
 
   return (
     <div className="diagnosis-defaults" data-diagnosis-defaults="true">
     <SettingsGroup id="settings-diagnosis" loading={!config} title={copy.title} scope="project">
       {failed && !config && <p className="settings-placeholder" role="alert">{copy.loadFailed}</p>}
       {!failed && !config && <p className="settings-placeholder" role="status">{messages.settings.layout.loading}</p>}
-      {config && rows.map(({ key, label, help }) => {
-        // Applying a suggestion only follows an automatic diagnosis. The switch stays usable (and focusable);
-        // the description says it has no effect until automatic diagnosis is on.
-        const needsAuto = key === 'auto_apply' && !config.auto_on_failure;
-        return <SettingsRow key={key} label={<span id={`${id}-${key}`}>{label}</span>}
-          description={<span id={`${id}-${key}-help`}>{needsAuto ? copy.autoApplyNeedsAuto : help}</span>}>
-          <Switch
-            ref={key === 'auto_apply' ? autoApplySwitch : undefined}
-            checked={config[key]}
-            aria-labelledby={`${id}-${key}`}
-            aria-describedby={`${id}-${key}-help`}
-            data-diagnosis-setting={key}
-            disabled={saving}
-            onCheckedChange={() => toggle(key)}
-          />
-        </SettingsRow>;
-      })}
+      {config && (
+        <>
+          {renderSwitchRow('auto_on_failure', copy.autoDiagnose, copy.autoDiagnoseHelp)}
+          <SettingsRow
+            label={copy.model}
+            htmlFor={`${id}-model`}
+            description={<span id={`${id}-model-help`}>{!config.auto_on_failure ? copy.modelNeedsAuto : copy.modelHelp}</span>}
+          >
+            <Select
+              id={`${id}-model`}
+              className="diagnosis-defaults__select w-auto"
+              value={configuredModel ?? ''}
+              aria-describedby={`${id}-model-help`}
+              data-diagnosis-setting="model"
+              disabled={saving}
+              onChange={(event) => {
+                const nextValue = event.currentTarget.value;
+                void save({
+                  auto_on_failure: config.auto_on_failure,
+                  auto_apply: config.auto_apply,
+                  model: nextValue || null,
+                });
+              }}
+            >
+              <option value="">{copy.modelAuto}</option>
+              {modelGroups.map(([provider, options]) => (
+                <optgroup key={provider} label={provider}>
+                  {options.map((opt) => (
+                    <option key={opt.spec} value={opt.spec}>{opt.label}</option>
+                  ))}
+                </optgroup>
+              ))}
+              {hasCustomConfigured && <option value={configuredModel}>{configuredModel}</option>}
+            </Select>
+          </SettingsRow>
+          {renderSwitchRow('auto_apply', copy.autoApply, copy.autoApplyHelp)}
+        </>
+      )}
     </SettingsGroup>
       {confirming && (
         <Modal open nested title={copy.confirm.title} onClose={() => setConfirming(false)}>
@@ -119,7 +180,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
               <Button variant="ghost" onClick={() => setConfirming(false)}>{copy.confirm.cancel}</Button>
               <Button variant="default" primary onClick={() => {
                 setConfirming(false);
-                if (config) void save({ auto_on_failure: config.auto_on_failure, auto_apply: true });
+                if (config) void save(withPreservedModel({ auto_on_failure: config.auto_on_failure, auto_apply: true }));
               }}>{copy.confirm.enable}</Button>
             </div>
           </div>

@@ -348,3 +348,98 @@ class TestAssistantCliSession(unittest.TestCase):
                         self.assertIn(RUN_B, done["text"])
                         self.assertNotIn(RUN_A, done["text"])
                         self.assertNotIn(ALPHA_COMMAND, done["text"])
+
+    def test_dsh_cli_streams_thinking_and_text_and_respects_show_thinking_setting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "fake_dsh.py"
+            script.write_text(
+                "import json, sys\n"
+                "_ = sys.stdin.read()\n"
+                "for row in [\n"
+                "    {'type': 'status', 'phase': 'turn_start'},\n"
+                "    {'type': 'thinking', 'text': 'Check the numbers first.'},\n"
+                "    {'type': 'text', 'text': 'The answer is 2.'},\n"
+                "    {'type': 'status', 'phase': 'step_end', 'usage': {'inputTokens': 5, 'outputTokens': 7}},\n"
+                "    {'type': 'final', 'text': 'The answer is 2.'},\n"
+                "]:\n"
+                "    print(json.dumps(row), flush=True)\n",
+                encoding="utf-8",
+            )
+            launcher = root / ("dsh.cmd" if sys.platform == "win32" else "dsh")
+            if sys.platform == "win32":
+                launcher.write_text(f'@echo off\n"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+            else:
+                launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n', encoding="utf-8")
+                launcher.chmod(0o755)
+
+            provider = ProviderConfig(name="dsh_deepseek", type="cli", command=[str(launcher)])
+            deltas: list[str] = []
+            thinking_deltas: list[str] = []
+            cli_result = assistant_cli.run_read_only_cli(
+                provider,
+                "deepseek-flash",
+                "low",
+                "1+1?",
+                CancelToken(),
+                on_delta=deltas.append,
+                on_thinking_delta=thinking_deltas.append,
+            )
+            self.assertEqual(thinking_deltas, ["Check the numbers first."])
+            self.assertEqual(deltas, ["The answer is 2."])
+            self.assertEqual(cli_result.thinking, "Check the numbers first.")
+            self.assertEqual(cli_result.text, "The answer is 2.")
+
+        with _chat_case() as case:
+            case.seed_runs()
+            case.project_config.write_text(
+                '[providers.dsh_deepseek]\ncommand = ["dsh", "--profile", "headless", "--patch", '
+                '"{package_root}/presets/dsh-headless-deepseek.patch.yml", "--json", '
+                '"--permission-mode", "workspace-write", "--approval-policy", "never", "-"]\n',
+                encoding="utf-8",
+            )
+            with tempfile.TemporaryDirectory() as tmp2:
+                root2 = Path(tmp2)
+                script2 = root2 / "fake_dsh2.py"
+                script2.write_text(
+                    "import json, sys\n"
+                    "_ = sys.stdin.read()\n"
+                    "for row in [\n"
+                    "    {'type': 'thinking', 'text': 'Reasoning line.'},\n"
+                    "    {'type': 'text', 'text': 'Final answer.'},\n"
+                    "    {'type': 'final', 'text': 'Final answer.'},\n"
+                    "]:\n"
+                    "    print(json.dumps(row), flush=True)\n",
+                    encoding="utf-8",
+                )
+                launcher2 = root2 / ("dsh.cmd" if sys.platform == "win32" else "dsh")
+                if sys.platform == "win32":
+                    launcher2.write_text(f'@echo off\n"{sys.executable}" "{script2}" %*\n', encoding="utf-8")
+                else:
+                    launcher2.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script2}" "$@"\n', encoding="utf-8")
+                    launcher2.chmod(0o755)
+                for module in (cli_registry, cli_runner):
+                    self.enterContext(patch.object(
+                        module, "resolve_cli_binary",
+                        side_effect=lambda name, path=str(launcher2): path if name == "dsh" else None,
+                    ))
+                self.enterContext(patch.dict(os.environ, {"DEEPSEEK_API_KEY": "sk-test-dsh-key"}))
+
+                assistant_config.save(AssistantConfig(
+                    mode="cli", cli=CliConfig("dsh_deepseek", "deepseek-flash", "low"), show_thinking=False,
+                ), case.settings)
+                events_off = case.ask("Hi")
+                self.assertFalse(any(kind == "thinking_delta" for kind, _ in events_off))
+                self.assertNotIn("thinking", events_off[-1][1])
+
+                assistant_config.save(AssistantConfig(
+                    mode="cli", cli=CliConfig("dsh_deepseek", "deepseek-flash", "low"), show_thinking=True,
+                ), case.settings)
+                events_on = case.ask("Hi again")
+                self.assertEqual(
+                    [data["text"] for kind, data in events_on if kind == "thinking_delta"],
+                    ["Reasoning line."],
+                )
+                self.assertEqual(events_on[-1][0], "done")
+                self.assertEqual(events_on[-1][1]["thinking"], "Reasoning line.")
+                self.assertEqual(events_on[-1][1]["text"], "Final answer.")

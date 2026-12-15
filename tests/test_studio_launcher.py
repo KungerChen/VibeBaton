@@ -11,12 +11,13 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from tests.test_web_server import WebServerTestCase, open_loopback_request
-from vibebaton import studio_launcher, studio_settings
+from vibebaton import studio_launcher, studio_settings, web_auth
 from vibebaton.web_server import VibeBatonWebServer
 
 
@@ -46,6 +47,24 @@ class StudioLauncherSettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             studio_settings.save(self.creds)
 
+    def test_motion_preference_defaults_round_trips_and_preserves_other_settings(self) -> None:
+        self.assertEqual(studio_settings.load_motion_preference(self.creds), "system")
+
+        studio_settings.save(self.creds, 35, show_console_on_launch=True)
+        for pref in ("reduced", "full", "system"):
+            self.assertEqual(studio_settings.save_motion_preference(self.creds, pref), pref)
+            self.assertEqual(studio_settings.load_motion_preference(self.creds), pref)
+
+        saved = studio_settings.save(self.creds, motion_preference="reduced")
+        self.assertEqual(saved, {"cli_scan_cache_minutes": 35, "show_console_on_launch": True})
+        self.assertEqual(studio_settings.load_motion_preference(self.creds), "reduced")
+
+        for bad in ("auto", "none", 1, True, None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                studio_settings.save_motion_preference(self.creds, bad)
+            with self.subTest(save_bad=bad), self.assertRaises(ValueError):
+                studio_settings.save(self.creds, motion_preference=bad)
+
 
 class StudioLauncherServerTests(WebServerTestCase):
     def test_put_studio_settings_updates_show_console_and_rejects_bad_values(self) -> None:
@@ -58,6 +77,19 @@ class StudioLauncherServerTests(WebServerTestCase):
         self.assertEqual(body, {"cli_scan_cache_minutes": 10, "show_console_on_launch": True})
 
         status, _, _ = self.send_json("/api/studio-settings", {"show_console_on_launch": "yes"}, method="PUT")
+        self.assertEqual(status, 400)
+
+    def test_put_studio_settings_updates_motion_preference_and_rejects_bad_values(self) -> None:
+        status, _, body = self.send_json("/api/studio-settings", {"motion_preference": "reduced"}, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"cli_scan_cache_minutes": 10, "show_console_on_launch": False})
+        self.assertEqual(studio_settings.load_motion_preference(self.server.credentials_path), "reduced")
+
+        status, _, body = self.send_json("/api/studio-settings", {"motion_preference": "full"}, method="PUT")
+        self.assertEqual(status, 200)
+        self.assertEqual(studio_settings.load_motion_preference(self.server.credentials_path), "full")
+
+        status, _, _ = self.send_json("/api/studio-settings", {"motion_preference": "invalid"}, method="PUT")
         self.assertEqual(status, 400)
 
     def test_restart_endpoint_requires_local_desktop_and_invokes_spawner(self) -> None:
@@ -204,6 +236,95 @@ class StudioLauncherHelperTests(unittest.TestCase):
         self.assertEqual(len(spawn_calls), 1)
         self.assertFalse(spawn_calls[0]["show_console"])
         self.assertTrue(spawn_calls[0]["exit_on_disconnect"])
+
+    def test_splash_server_renders_motion_preference_and_both_layouts(self) -> None:
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        log_path = tmp / "studio.log"
+        for pref in ("system", "full", "reduced"):
+            with self.subTest(pref=pref):
+                state = studio_launcher._SplashState(log_path, motion_preference=pref)
+                srv = studio_launcher._SplashHTTPServer(state)
+                t = threading.Thread(target=srv.serve_forever, daemon=True)
+                t.start()
+                try:
+                    with open_loopback_request(Request(srv.url), timeout=3) as resp:
+                        html = resp.read().decode("utf-8")
+                    self.assertIn(f'data-motion="{pref}"', html)
+                    self.assertIn('class="splash-rich"', html)
+                    self.assertIn('class="splash-simple"', html)
+                    self.assertIn('html[data-motion="reduced"] .splash-rich { display: none; }', html)
+                    self.assertIn("@media (prefers-reduced-motion: reduce)", html)
+                    with open_loopback_request(Request(f"{srv.url}status"), timeout=3) as resp:
+                        snap = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(snap["motion_preference"], pref)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    t.join(timeout=2.0)
+
+    def test_spawn_studio_server_binds_all_interfaces_only_when_remote_auth_enabled(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = root / "repo"
+        repo.mkdir()
+        creds = root / "home" / "credentials.json"
+        creds.parent.mkdir(parents=True)
+        log_file = root / "home" / "studio.log"
+        scripts = root / ".venv" / "Scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "pythonw.exe").write_bytes(b"")
+        (scripts / "python.exe").write_bytes(b"")
+
+        # Absent remote_auth.json -> stays loopback-only (no --host 0.0.0.0).
+        self.assertEqual(studio_launcher._studio_bind_host(creds), "127.0.0.1")
+        captured: list[list[str]] = []
+
+        def fake_popen(cmd: list[str], **_kwargs: object) -> None:
+            captured.append(list(cmd))
+            return None
+
+        with patch.object(studio_launcher.subprocess, "Popen", side_effect=fake_popen):
+            studio_launcher._spawn_studio_server(
+                install_root=root,
+                repo_path=repo,
+                port=7860,
+                show_console=False,
+                exit_on_disconnect=True,
+                log_file=log_file,
+                credentials_path=creds,
+            )
+        self.assertEqual(len(captured), 1)
+        self.assertNotIn("--host", captured[0])
+
+        # Disabled remote_auth.json -> still loopback-only.
+        mgr = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(creds))
+        mgr.update_config(enabled=False)
+        self.assertEqual(studio_launcher._studio_bind_host(creds), "127.0.0.1")
+
+        # Enabled remote_auth.json -> passes --host 0.0.0.0.
+        mgr.update_config(enabled=True)
+        self.assertEqual(studio_launcher._studio_bind_host(creds), "0.0.0.0")
+        with patch.object(studio_launcher.subprocess, "Popen", side_effect=fake_popen):
+            studio_launcher._spawn_studio_server(
+                install_root=root,
+                repo_path=repo,
+                port=7860,
+                show_console=False,
+                exit_on_disconnect=True,
+                log_file=log_file,
+                credentials_path=creds,
+            )
+        self.assertEqual(len(captured), 2)
+        idx = captured[1].index("--host")
+        self.assertEqual(captured[1][idx + 1], "0.0.0.0")
+
+    def test_wait_for_health_accepts_401_when_remote_auth_enabled(self) -> None:
+        url = "http://127.0.0.1:7860/api/health"
+        with patch.object(
+            studio_launcher,
+            "urlopen",
+            side_effect=HTTPError(url, 401, "Unauthorized", None, None),
+        ):
+            studio_launcher._wait_for_health(7860, timeout_sec=1.0)
 
 
 if __name__ == "__main__":

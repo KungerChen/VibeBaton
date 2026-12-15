@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Literal
 
-from . import anthropic_messages, pricing, quota_parser, studio_settings
+from . import anthropic_messages, openai_responses, opencode_api, pricing, quota_parser, studio_settings
 from .cli_runner import CLIResult, parse_retry_after_seconds
 from .config import PricingSettings, ProviderConfig
 from .credentials import (
@@ -73,10 +73,23 @@ def compute_token_cost_usd(
 
 def build_chat_completions_request(
     provider: ProviderConfig, model: str, prompt: str, effort: str | None,
+    *,
+    credentials_path: Path | None = None,
 ) -> tuple[str, bytes, dict[str, str]]:
     """Build the target URL, JSON bytes, and configured request headers."""
-    base = urllib.parse.urlsplit(provider.base_url.strip())
-    if anthropic_messages.is_anthropic_api(provider.base_url):
+    effective_base_url = provider.base_url.strip()
+    use_responses = False
+    if opencode_api.is_opencode_url(effective_base_url):
+        protocol, effective_base_url = opencode_api.resolve_opencode_target(
+            model, base_url=effective_base_url, credentials_path=credentials_path,
+        )
+        anthropic = protocol == "messages"
+        use_responses = protocol == "responses"
+    else:
+        anthropic = anthropic_messages.is_anthropic_api(effective_base_url)
+
+    base = urllib.parse.urlsplit(effective_base_url)
+    if anthropic:
         path = anthropic_messages.messages_resource_path(base.path)
         url = base._replace(path=path, fragment="").geturl()
         payload = anthropic_messages.build_messages_payload(
@@ -88,6 +101,18 @@ def build_chat_completions_request(
         headers.update(provider.headers)
         if not any(name.lower() == "anthropic-version" for name in headers):
             headers["anthropic-version"] = anthropic_messages.ANTHROPIC_VERSION
+        return url, json.dumps(payload).encode("utf-8"), headers
+
+    if use_responses:
+        path = openai_responses.responses_resource_path(base.path)
+        url = base._replace(path=path, fragment="").geturl()
+        payload = openai_responses.build_responses_payload(
+            model=model,
+            messages=(SimpleNamespace(role="user", content=prompt, tool_calls=(), tool_call_id=None),),  # type: ignore[arg-type]
+            effort=effort,
+        )
+        headers = {"Content-Type": "application/json"}
+        headers.update(provider.headers)
         return url, json.dumps(payload).encode("utf-8"), headers
 
     url = base._replace(path=f"{base.path.rstrip('/')}/chat/completions", fragment="").geturl()
@@ -287,21 +312,41 @@ async def run_http_provider(
     if error:
         return failure("error", _INVALID_BASE_URL)
 
-    anthropic = anthropic_messages.is_anthropic_api(provider.base_url)
-    url, payload, headers = build_chat_completions_request(provider, model, prompt, effort)
+    if opencode_api.is_opencode_url(provider.base_url):
+        protocol, effective_base_url = opencode_api.resolve_opencode_target(
+            model, base_url=provider.base_url, credentials_path=credentials_path,
+        )
+        anthropic = protocol == "messages"
+        use_responses = protocol == "responses"
+    else:
+        effective_base_url = provider.base_url
+        anthropic = anthropic_messages.is_anthropic_api(effective_base_url)
+        use_responses = False
+    url, payload, headers = build_chat_completions_request(
+        provider, model, prompt, effort, credentials_path=credentials_path,
+    )
+    sanitized_base, _ = http_endpoint_detail(effective_base_url)
+    target_base = sanitized_base or endpoint
     if anthropic:
         headers = anthropic_messages.apply_anthropic_headers(
             headers, api_key=api_key, url=url, credentials_path=credentials_path,
         )
-        endpoint_parts = urllib.parse.urlsplit(endpoint)
+        endpoint_parts = urllib.parse.urlsplit(target_base)
         target_endpoint = endpoint_parts._replace(
             path=anthropic_messages.messages_resource_path(endpoint_parts.path),
+        ).geturl()
+        command.append(_sanitize(f"POST {target_endpoint}", provider, api_key))
+    elif use_responses:
+        headers = {"Authorization": f"Bearer {api_key}", **headers}
+        endpoint_parts = urllib.parse.urlsplit(target_base)
+        target_endpoint = endpoint_parts._replace(
+            path=openai_responses.responses_resource_path(endpoint_parts.path),
         ).geturl()
         command.append(_sanitize(f"POST {target_endpoint}", provider, api_key))
     else:
         headers = {"Authorization": f"Bearer {api_key}", **headers}
         headers.update(studio_settings.anthropic_workspace_headers(url, credentials_path, headers))
-        command.append(_sanitize(f"POST {endpoint.rstrip('/')}/chat/completions", provider, api_key))
+        command.append(_sanitize(f"POST {target_base.rstrip('/')}/chat/completions", provider, api_key))
     timeout_sec = hard_timeout_sec if hard_timeout_sec is not None else provider.hard_timeout_sec
     if timeout_sec is None:
         timeout_sec = _DEFAULT_HARD_TIMEOUT_SEC
@@ -325,13 +370,14 @@ async def run_http_provider(
     message = f"HTTP {http_status}"
     if http_status == 200:
         try:
-            completion = (
-                anthropic_messages.parse_messages_completion_for_provider(raw)
-                if anthropic
-                else _parse_completion_with_usage(raw)
-            )
+            if anthropic:
+                completion = anthropic_messages.parse_messages_completion_for_provider(raw)
+            elif use_responses:
+                completion = openai_responses.parse_responses_completion_for_http(raw)
+            else:
+                completion = _parse_completion_with_usage(raw)
         except (ValueError, RecursionError) as exc:
-            kind = "Messages" if anthropic else "Chat Completions"
+            kind = "Messages" if anthropic else ("Responses" if use_responses else "Chat Completions")
             message = f"Malformed {kind} response: {exc}"
 
     # Valid completions can mention rate limits or contain 429 in their usage.

@@ -10,7 +10,7 @@ import sqlite3
 import sys
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -387,6 +387,46 @@ def run_directory(repo: Path, run_id: str) -> Path:
     if directory.resolve() != directory:
         raise ValueError("Run storage is redirected outside its designated directory")
     return directory
+
+
+def _is_zero_test_gate_error(last_error: str) -> bool:
+    if not last_error:
+        return False
+    lower = last_error.lower()
+    if "no tests ran" in lower or "ran 0 tests" in lower:
+        return True
+    return "exit=5" in lower and ("0 tests" in lower or "no test" in lower)
+
+
+def _path_matches_allowed(changed_path: str, allowed_entry: str) -> bool:
+    norm_changed = changed_path.replace("\\", "/").strip("/")
+    norm_allowed = allowed_entry.replace("\\", "/").strip("/")
+    if not norm_changed or not norm_allowed:
+        return False
+    return norm_changed == norm_allowed or norm_changed.startswith(norm_allowed + "/")
+
+
+def _should_rerun_after_handoff(task_row: Mapping[str, Any], changed_files: Sequence[str] | None) -> bool:
+    """Return whether a failed task should re-run instead of being marked PASSED on handoff return."""
+    last_error = str(task_row["last_error"] or "")
+    if not _is_zero_test_gate_error(last_error):
+        return False
+    raw_spec = task_row["spec_json"]
+    allowed_paths: list[str] = []
+    if isinstance(raw_spec, str) and raw_spec.strip():
+        try:
+            spec_data = json.loads(raw_spec)
+        except ValueError:
+            spec_data = {}
+        if isinstance(spec_data, dict) and isinstance(spec_data.get("allowed_paths"), list):
+            allowed_paths = [str(p) for p in spec_data["allowed_paths"] if isinstance(p, str) and p.strip()]
+    if not allowed_paths or changed_files is None:
+        return False
+    return not any(
+        _path_matches_allowed(changed, allowed)
+        for changed in changed_files
+        for allowed in allowed_paths
+    )
 
 
 class StateStore:
@@ -1379,6 +1419,8 @@ class StateStore:
         handoff_sha: str,
         note: str | None = None,
         idempotency_key: str | None = None,
+        rerun_failed_tasks: bool | None = None,
+        changed_files: Sequence[str] | None = None,
         before_return: Callable[[], None] | None = None,
         resume_message: str | None = None,
     ) -> RetriedTasks:
@@ -1432,15 +1474,39 @@ class StateStore:
             if before_return is not None:
                 before_return()
 
-            failed_tasks = (run_id, milestone_id, TaskStatus.FAILED.value)
-            resolved_task_ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM tasks WHERE run_id = ? AND milestone_id = ? AND status = ? ORDER BY id", failed_tasks,
-            )]
-            conn.execute(
-                "UPDATE tasks SET status = ?, last_error = NULL, updated_at = ? "
-                "WHERE run_id = ? AND milestone_id = ? AND status = ?",
-                (TaskStatus.PASSED.value, now, *failed_tasks),
-            )
+            failed_rows = conn.execute(
+                "SELECT id, spec_json, last_error FROM tasks WHERE run_id = ? AND milestone_id = ? AND status = ? ORDER BY id",
+                (run_id, milestone_id, TaskStatus.FAILED.value),
+            ).fetchall()
+            resolved_task_ids: list[str] = []
+            rerun_task_ids: list[str] = []
+            for failed_row in failed_rows:
+                task_id = failed_row["id"]
+                if rerun_failed_tasks is True:
+                    rerun_task_ids.append(task_id)
+                elif rerun_failed_tasks is False:
+                    resolved_task_ids.append(task_id)
+                elif _should_rerun_after_handoff(failed_row, changed_files):
+                    rerun_task_ids.append(task_id)
+                else:
+                    resolved_task_ids.append(task_id)
+
+            if resolved_task_ids:
+                placeholders = ", ".join("?" for _ in resolved_task_ids)
+                conn.execute(
+                    f"UPDATE tasks SET status = ?, last_error = NULL, updated_at = ? "
+                    f"WHERE run_id = ? AND milestone_id = ? AND id IN ({placeholders})",
+                    (TaskStatus.PASSED.value, now, run_id, milestone_id, *resolved_task_ids),
+                )
+            if rerun_task_ids:
+                placeholders = ", ".join("?" for _ in rerun_task_ids)
+                conn.execute(
+                    "UPDATE tasks SET status = ?, attempts = 0, self_heal_count = 0, "
+                    "review_reject_count = 0, escalated = 0, last_error = NULL, worktree_path = NULL, "
+                    f"updated_at = ? WHERE run_id = ? AND milestone_id = ? AND id IN ({placeholders})",
+                    (TaskStatus.PENDING.value, now, run_id, milestone_id, *rerun_task_ids),
+                )
+            all_task_ids = sorted([*resolved_task_ids, *rerun_task_ids])
             conn.execute("UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND status = ?",
                          (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value))
             status = RunStatus.RUNNING if resume_message is not None else RunStatus.PAUSED
@@ -1448,27 +1514,32 @@ class StateStore:
                          (status.value, now, run_id))
 
             receipt = {"branch_name": branch_name, "baseline_sha": baseline_sha, "handoff_sha": handoff_sha}
-            applied = {"handoff_sha": handoff_sha, "note": clean_note}
+            applied: dict[str, Any] = {"handoff_sha": handoff_sha, "note": clean_note}
+            if rerun_failed_tasks is not None:
+                applied["rerun_failed_tasks"] = rerun_failed_tasks
+            returned_payload: dict[str, Any] = {
+                "milestone_id": milestone_id, **receipt, "resolved_task_ids": resolved_task_ids,
+                **({"rerun_task_ids": rerun_task_ids} if (rerun_task_ids or rerun_failed_tasks is not None) else {}),
+                **({"note": clean_note} if clean_note else {}),
+            }
             self._log_event_in_conn(
                 conn, run_id, "manual_handoff_returned", actor="human", milestone_id=milestone_id,
                 message=f"Handed back manual commit {handoff_sha[:7]} on {branch_name}",
-                payload={
-                    "milestone_id": milestone_id, **receipt, "resolved_task_ids": resolved_task_ids,
-                    **({"note": clean_note} if clean_note else {}),
-                },
+                payload=returned_payload,
             )
             self._log_event_in_conn(
                 conn, run_id, "failure_retried", actor="human",
                 message=f"Resumed {milestone_id} after manual handoff ({handoff_sha[:7]})",
                 payload={
-                    "task_ids": resolved_task_ids, "milestone_ids": [milestone_id], "source": "human", "mode": "handoff",
+                    "task_ids": all_task_ids, "milestone_ids": [milestone_id], "source": "human", "mode": "handoff",
+                    **({"rerun_task_ids": rerun_task_ids} if (rerun_task_ids or rerun_failed_tasks is not None) else {}),
                     **receipt, "note": clean_note, "note_source": "human" if clean_note else None,
                     "diagnosis_id": None, "idempotency_key": idempotency_key, "applied": applied,
                 },
             )
             if resume_message is not None:
                 self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=resume_message)
-        return RetriedTasks(resolved_task_ids, applied=applied)
+        return RetriedTasks(all_task_ids, applied=applied)
 
     def open_decision(
         self, run_id: str, kind: DecisionKind, milestone_id: str | None, task_id: str | None,

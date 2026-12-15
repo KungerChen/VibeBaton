@@ -1459,6 +1459,7 @@ def get_model_catalog(
     age_sec = None if fetched_at is None else round(max(0.0, now - fetched_at), 1)
     return {
         **snapshot,
+        "models": _merge_opencode_catalog_models(snapshot["models"], resolved_cache),
         "cache": {
             **snapshot["cache"],
             "path": str(requested_path),
@@ -1522,6 +1523,63 @@ def start_background_catalog_refresh(
         # Only a successfully launched worker takes responsibility for releasing the lock.
         if not started:
             _REFRESH_LOCK.release()
+
+
+def _merge_opencode_catalog_models(
+    base_models: Sequence[ModelCatalogEntry],
+    resolved_cache_path: Path,
+) -> list[ModelCatalogEntry]:
+    """Merge cached OpenCode API models under ``opencode_http`` without mutating cached snapshots."""
+    from . import opencode_api, studio_settings
+
+    creds_path = resolved_cache_path.parent / "credentials.json"
+    use_go = studio_settings.load_opencode_use_go(creds_path)
+    oc_models = opencode_api.load_cached_models(use_go=use_go, credentials_path=creds_path)
+    if not oc_models:
+        return list(base_models)
+
+    merged: list[ModelCatalogEntry] = []
+    by_id: dict[str, int] = {}
+    for entry in base_models:
+        copied = {
+            **entry,
+            "providers": list(entry["providers"]),
+            "efforts": list(entry["efforts"]),
+            "provider_efforts": {k: list(v) for k, v in entry.get("provider_efforts", {}).items()},
+            "effort_sources": dict(entry.get("effort_sources", {})),
+        }
+        by_id[copied["id"]] = len(merged)
+        merged.append(copied)  # type: ignore[arg-type]
+
+    for oc in oc_models:
+        idx = by_id.get(oc.id)
+        if idx is not None:
+            existing = merged[idx]
+            if "opencode_http" not in existing["providers"]:
+                existing["providers"].append("opencode_http")
+            existing["provider_efforts"]["opencode_http"] = list(oc.efforts)
+            existing["effort_sources"]["opencode_http"] = "opencode_api"
+            if oc.efforts:
+                existing["efforts"] = list(dict.fromkeys([*existing["efforts"], *oc.efforts]))
+        else:
+            efforts = list(oc.efforts)
+            default_effort = "high" if "high" in efforts else (efforts[0] if efforts else "high")
+            entry: ModelCatalogEntry = {
+                "id": oc.id,
+                "label": oc.name or oc.id,
+                "family": infer_family(oc.id),
+                "providers": ["opencode_http"],
+                "status": "synced",
+                "cost_tier": "eco" if oc.go_monthly_usage else "standard",
+                "rank": 50,
+                "efforts": efforts,
+                "default_effort": default_effort,
+                "provider_efforts": {"opencode_http": efforts},
+                "effort_sources": {"opencode_http": "opencode_api"},
+            }
+            by_id[oc.id] = len(merged)
+            merged.append(entry)
+    return merged
 
 
 def start_daily_sync(

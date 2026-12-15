@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import inspect
 import json
 import logging
 import os
@@ -999,6 +1000,7 @@ async def run_provider_cli(
     pricing_settings: PricingSettings | None = None,
     recover_startup_errors: bool = False,
     live_file: Path | None = None,
+    on_stdout_chunk: Callable[[bytes], None] | None = None,
     _managed_job: _WindowsJob | None = None,
 ) -> CLIResult:
     """Execute a local CLI agent asynchronously with stdin prompt passing & stall protection.
@@ -1176,6 +1178,11 @@ async def run_provider_cli(
             last_activity = time.monotonic()
             if bucket is stdout_chunks:
                 _write_live(chunk)
+                if on_stdout_chunk is not None:
+                    try:
+                        on_stdout_chunk(chunk)
+                    except Exception:
+                        pass
 
     finished = asyncio.gather(send_prompt(), _drain(proc.stdout, stdout_chunks),
                               _drain(proc.stderr, stderr_chunks), proc.wait())
@@ -1310,6 +1317,7 @@ async def invoke_provider(
     cli_executor: Callable[..., Awaitable[CLIResult]] | None = None,
     pricing_settings: PricingSettings | None = None,
     live_file: Path | None = None,
+    on_stdout_chunk: Callable[[bytes], None] | None = None,
     **kwargs,
 ) -> CLIResult:
     """Dispatch HTTP with explicit effort or CLI with the original model spec.
@@ -1371,6 +1379,18 @@ async def invoke_provider(
     # Executors written before live output existed are called exactly as before when none is asked for.
     if live_file is not None:
         kwargs["live_file"] = live_file
+    if on_stdout_chunk is not None:
+        if execute_cli is run_provider_cli:
+            kwargs["on_stdout_chunk"] = on_stdout_chunk
+        else:
+            try:
+                params = inspect.signature(execute_cli).parameters
+            except (TypeError, ValueError):
+                params = {}
+            if "on_stdout_chunk" in params or any(
+                param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()
+            ):
+                kwargs["on_stdout_chunk"] = on_stdout_chunk
     return await execute_cli(
         provider,
         prompt=prompt,

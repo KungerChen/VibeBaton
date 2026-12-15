@@ -215,6 +215,21 @@ class RenderLineTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(rendered, expected)
 
+    def test_codex_benign_config_warnings_are_filtered_without_hiding_real_errors(self) -> None:
+        warnings = (
+            "Codex is ignoring 1 unrecognized configuration setting. Check for typos or deprecated settings.\n"
+            "  user (C:\\Users\\A\\.codex\\config.toml): `computer_use.windows.always_allowed_app_ids` is ignored.",
+            "Codex is ignoring 2 unrecognized configuration settings. Check for typos or deprecated settings.",
+        )
+        for msg in warnings:
+            with self.subTest(msg=msg):
+                self.assertEqual(render_line(json.dumps({"type": "error", "message": msg})), "")
+
+        self.assertEqual(
+            render_line(json.dumps({"type": "error", "message": "stream disconnected"})),
+            "[error] stream disconnected\n",
+        )
+
     def test_each_event_belongs_to_one_tool(self) -> None:
         # A top-level error is Codex's, so its message carries the marker instead of the generic rule.
         self.assertEqual(render_line('{"type":"error","message":"quota exceeded"}'), "[error] quota exceeded\n")

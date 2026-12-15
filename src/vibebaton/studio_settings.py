@@ -14,6 +14,9 @@ DEFAULT_CLI_SCAN_CACHE_MINUTES = 10
 MAX_CLI_SCAN_CACHE_MINUTES = 1440
 DEFAULT_SHOW_CONSOLE_ON_LAUNCH = False
 MAX_DISMISSED_MODEL_UPGRADES = 200
+DEFAULT_MOTION_PREFERENCE = "system"
+VALID_MOTION_PREFERENCES = ("system", "full", "reduced")
+DEFAULT_OPENCODE_USE_GO = True
 _UNSET = object()
 # An organization-scoped Anthropic key must name a workspace on every Claude API request.
 ANTHROPIC_API_HOST = "api.anthropic.com"
@@ -33,6 +36,10 @@ def _minutes(value: object) -> int:
 
 def _show_console(value: object) -> bool:
     return value if isinstance(value, bool) else DEFAULT_SHOW_CONSOLE_ON_LAUNCH
+
+
+def _motion_preference(value: object) -> str:
+    return value if isinstance(value, str) and value in VALID_MOTION_PREFERENCES else DEFAULT_MOTION_PREFERENCE
 
 
 def _document(credentials_path: Path) -> dict[str, object]:
@@ -57,6 +64,19 @@ def load_show_console_on_launch(credentials_path: Path) -> bool:
     return _show_console(_document(credentials_path).get("show_console_on_launch"))
 
 
+def load_motion_preference(credentials_path: Path) -> str:
+    """Return the persisted launch motion preference ('system', 'full', or 'reduced')."""
+    return _motion_preference(_document(credentials_path).get("motion_preference"))
+
+
+def save_motion_preference(credentials_path: Path, value: object) -> str:
+    """Validate and atomically store the motion preference while keeping other settings."""
+    if not isinstance(value, str) or value not in VALID_MOTION_PREFERENCES:
+        raise ValueError(f"motion_preference must be one of {VALID_MOTION_PREFERENCES}")
+    _write(credentials_path, {**_document(credentials_path), "motion_preference": value})
+    return value
+
+
 def load(credentials_path: Path) -> dict[str, int | bool]:
     """Return the settings, falling back to defaults for a missing or malformed file."""
     doc = _document(credentials_path)
@@ -71,9 +91,14 @@ def save(
     cli_scan_cache_minutes: object = _UNSET,
     *,
     show_console_on_launch: object = _UNSET,
+    motion_preference: object = _UNSET,
 ) -> dict[str, int | bool]:
     """Validate and atomically write the settings; raise ValueError for an invalid value."""
-    if cli_scan_cache_minutes is _UNSET and show_console_on_launch is _UNSET:
+    if (
+        cli_scan_cache_minutes is _UNSET
+        and show_console_on_launch is _UNSET
+        and motion_preference is _UNSET
+    ):
         raise ValueError("At least one Studio setting must be provided")
     updates: dict[str, object] = {}
     if cli_scan_cache_minutes is not _UNSET:
@@ -85,6 +110,10 @@ def save(
         if not isinstance(show_console_on_launch, bool):
             raise ValueError("show_console_on_launch must be a boolean")
         updates["show_console_on_launch"] = show_console_on_launch
+    if motion_preference is not _UNSET:
+        if not isinstance(motion_preference, str) or motion_preference not in VALID_MOTION_PREFERENCES:
+            raise ValueError(f"motion_preference must be one of {VALID_MOTION_PREFERENCES}")
+        updates["motion_preference"] = motion_preference
     # Keep the other settings stored in the same file.
     _write(credentials_path, {**_document(credentials_path), **updates})
     return load(credentials_path)
@@ -208,3 +237,17 @@ def dismiss_model_upgrades(credentials_path: Path, selected: Sequence[object]) -
     document["dismissed_model_upgrades"] = fingerprints
     _write(credentials_path, document)
     return fingerprints
+
+
+def load_opencode_use_go(credentials_path: Path) -> bool:
+    """Return whether OpenCode API requests route through OpenCode Go (default True)."""
+    value = _document(credentials_path).get("opencode_use_go")
+    return value if isinstance(value, bool) else DEFAULT_OPENCODE_USE_GO
+
+
+def save_opencode_use_go(credentials_path: Path, value: object) -> bool:
+    """Validate and atomically store whether OpenCode API uses the Go subscription endpoint."""
+    if not isinstance(value, bool):
+        raise ValueError("opencode_use_go must be a boolean")
+    _write(credentials_path, {**_document(credentials_path), "opencode_use_go": value})
+    return value

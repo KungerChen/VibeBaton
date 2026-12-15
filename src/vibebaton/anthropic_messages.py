@@ -25,12 +25,15 @@ _MAX_OUTPUT_MODERN = 32000
 
 
 def is_anthropic_api(base_url: str) -> bool:
-    """Return True when ``base_url`` targets Anthropic's official API host."""
+    """Return True when ``base_url`` targets Anthropic's official API or OpenCode's Anthropic route."""
     try:
-        host = urllib.parse.urlsplit(base_url.strip()).hostname or ""
+        parts = urllib.parse.urlsplit(base_url.strip())
     except ValueError:
         return False
-    return host.lower() == studio_settings.ANTHROPIC_API_HOST
+    host = (parts.hostname or "").lower()
+    if host == studio_settings.ANTHROPIC_API_HOST:
+        return True
+    return (host == "opencode.ai" or host.endswith(".opencode.ai")) and "/anthropic" in parts.path.lower()
 
 
 def messages_resource_path(base_path: str) -> str:
@@ -81,8 +84,13 @@ def apply_anthropic_headers(
         result[_ANTHROPIC_VERSION_HEADER] = ANTHROPIC_VERSION
 
     oauth = _is_oauth_token(api_key, result)
+    try:
+        host = (urllib.parse.urlsplit(url.strip()).hostname or "").lower()
+    except ValueError:
+        host = ""
+    bearer_auth = oauth or host == "opencode.ai" or host.endswith(".opencode.ai")
     if api_key and "x-api-key" not in existing_lower and "authorization" not in existing_lower:
-        if oauth:
+        if bearer_auth:
             result["authorization" if lowercase else "Authorization"] = f"Bearer {api_key}"
         else:
             result["x-api-key"] = api_key
@@ -299,12 +307,17 @@ def read_messages_completion(response: object, cancel_token: CancelToken | None)
         raise TransportError("Malformed Messages response: missing content")
 
     parts: list[str] = []
+    thinking_parts: list[str] = []
     tool_calls: list[ToolCall] = []
     for block in content:
         if not isinstance(block, dict):
             raise TransportError("Malformed Messages response: invalid content block")
         kind = block.get("type")
-        if kind == "text":
+        if kind == "thinking":
+            thinking_val = block.get("thinking")
+            if isinstance(thinking_val, str) and thinking_val:
+                thinking_parts.append(thinking_val)
+        elif kind == "text":
             text = block.get("text")
             if not isinstance(text, str):
                 raise TransportError("Malformed Messages response: invalid text block")
@@ -331,6 +344,7 @@ def read_messages_completion(response: object, cancel_token: CancelToken | None)
 
     return TransportResult(
         text="".join(parts),
+        thinking="\n\n".join(thinking_parts),
         tool_calls=tool_calls,
         usage=usage,
         finish_reason=map_stop_reason(data.get("stop_reason")),
@@ -341,6 +355,7 @@ def read_messages_stream(
     response: object,
     cancel_token: CancelToken | None,
     on_delta: Callable[[str], None] | None,
+    on_thinking_delta: Callable[[str], None] | None = None,
 ) -> TransportResult:
     """Read an Anthropic ``/v1/messages`` SSE response stream."""
     import http.client
@@ -353,6 +368,7 @@ def read_messages_stream(
     )
 
     parts: list[str] = []
+    thinking_parts: list[str] = []
     assembled: dict[int, _MessagesToolFragments] = {}
     finish_reason: str | None = None
     input_tokens = cache_creation = cache_read = output_tokens = 0
@@ -437,6 +453,12 @@ def read_messages_stream(
                     parts.append(text)
                     if on_delta is not None:
                         on_delta(text)
+            elif delta_type == "thinking_delta":
+                thinking_val = delta.get("thinking")
+                if isinstance(thinking_val, str) and thinking_val:
+                    thinking_parts.append(thinking_val)
+                    if on_thinking_delta is not None:
+                        on_thinking_delta(thinking_val)
             elif delta_type == "input_json_delta":
                 index = chunk.get("index")
                 partial = delta.get("partial_json")
@@ -466,6 +488,7 @@ def read_messages_stream(
     usage = _usage_dict(input_tokens, cache_creation, cache_read, output_tokens) if usage_seen else None
     return TransportResult(
         text="".join(parts),
+        thinking="".join(thinking_parts),
         tool_calls=tool_calls,
         usage=usage,
         finish_reason=finish_reason,

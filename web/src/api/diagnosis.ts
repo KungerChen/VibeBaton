@@ -263,14 +263,25 @@ export type PostRunHandoffResult =
       daemon_pid?: never;
     });
 
-/** The project's `[diagnosis]` table; `PUT /api/config/diagnosis` takes exactly these two keys. */
+/** One read-only model option selectable as the default failure diagnosis model. */
+export interface DiagnosisModelOption {
+  provider: string;
+  model: string;
+  effort: string;
+  spec: string;
+  label: string;
+}
+
+/** The project's `[diagnosis]` table; `PUT /api/config/diagnosis` accepts `auto_on_failure`, `auto_apply`, and optional `model`. */
 export interface DiagnosisSettings {
   auto_on_failure: boolean;
   auto_apply: boolean;
+  model?: string | null;
 }
 
-/** `GET/PUT /api/config/diagnosis`; a missing table reads as on and off. */
+/** `GET/PUT /api/config/diagnosis`; a missing table reads as on, off, and automatic model. */
 export interface DiagnosisConfigResponse extends DiagnosisSettings {
+  available_models?: DiagnosisModelOption[];
   config_path: string;
   /** The local server's workspace identity; a save echoes it so it cannot land in another project. */
   workspace?: WorkspaceIdentity;

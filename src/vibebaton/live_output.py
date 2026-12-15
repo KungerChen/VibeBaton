@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 
 from .gate_log_io import open_gate_log
@@ -27,6 +28,14 @@ _CODEX_TYPES = frozenset((
 ))
 _CLAUDE_TYPES = frozenset(("system", "assistant", "user", "result", "rate_limit_event"))
 _GENERIC_TEXT_KEYS = ("text", "message", "content", "delta")
+_CODEX_CONFIG_WARNING_RE = re.compile(
+    r"^\s*Codex is ignoring \d+ unrecognized configuration settings?\b",
+    re.IGNORECASE,
+)
+
+
+def _is_benign_codex_warning(message: object) -> bool:
+    return isinstance(message, str) and bool(_CODEX_CONFIG_WARNING_RE.match(message))
 
 
 def _line(prefix: str, value: object, limit: int | None = None) -> str:
@@ -70,7 +79,10 @@ def _render_agy(event: dict[str, Any]) -> str:
 def _render_codex(event: dict[str, Any]) -> str:
     kind = event["type"]
     if kind == "error":
-        return _line("[error] ", event.get("message"), 500)
+        msg = event.get("message")
+        if _is_benign_codex_warning(msg):
+            return ""
+        return _line("[error] ", msg, 500)
     if kind == "turn.failed":
         return "[failed]\n"
     item = event.get("item")

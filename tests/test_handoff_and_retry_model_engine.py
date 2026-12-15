@@ -1473,6 +1473,46 @@ class HandoffRetryEngineTests(HandoffRunCase, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.inspect()["worktree_exists"])
         self.assertTrue(self.inspect()["dirty"])
 
+    async def test_task_handoff_reruns_zero_test_failed_task_when_only_test_file_changed(self) -> None:
+        self.plan.milestones[0].tasks[0].allowed_paths = ["src/recovery.py"]
+        self.store.update_task(
+            self.run_id,
+            "M1-T1",
+            spec_json=json.dumps(self.plan.milestones[0].tasks[0].to_dict()),
+        )
+        self.use_plan()
+        self.store.update_task(
+            self.run_id,
+            "M1-T1",
+            status=TaskStatus.FAILED,
+            attempts=6,
+            last_error="Gate `python -m unittest` -> FAIL (exit=5)\nRan 0 tests in 0.000s\nNO TESTS RAN",
+        )
+        self.fail_run(failed_task_id=None)
+        wt = Path(self.prepare()["worktree_path"])
+        (wt / "tests").mkdir(parents=True, exist_ok=True)
+        (wt / "tests" / "test_empty.py").write_text("import unittest\n", encoding="utf-8")
+        self.git("-C", str(wt), "add", "tests/test_empty.py")
+        self.git("-C", str(wt), "commit", "-m", "Add missing tests only")
+        head = self.git("-C", str(wt), "rev-parse", "HEAD").strip()
+        info = self.inspect()
+        changed = handoff.changed_files_between(self.repo, info["baseline_sha"], head)
+        handoff.cleanup_takeover_worktrees(self.store, self.repo, self.cfg, self.run_id, refuse_dirty=True)
+        self.store.return_handoff_run(
+            self.run_id,
+            milestone_id="M1",
+            branch_name=self.branches["M1"],
+            baseline_sha=info["baseline_sha"],
+            handoff_sha=head,
+            changed_files=changed,
+            resume_message="Run resumed after manual handoff",
+        )
+        self.assertEqual(self.store.get_task(self.run_id, "M1-T1")["status"], TaskStatus.PENDING.value)
+        self.calls.clear()
+        await self.resume()
+        self.assertIn(("bulk_worker", "M1-T1", "M1"), [(c.role, c.task_id, c.milestone_id) for c in self.calls])
+        self.assertEqual(self.store.get_task(self.run_id, "M1-T1")["status"], TaskStatus.PASSED.value)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -349,6 +349,66 @@ class TargetChoiceTests(unittest.TestCase):
         target = pick_diagnosis_target(cfg, self.repo, "codex_sub:gpt-6.2-sol@max", "codex_sub:gpt-6.2-sol@low")
         self.assertFalse(target["heterogeneous"])
 
+    def test_configured_diagnosis_model_overrides_default_order_and_allows_same_model(self) -> None:
+        session = self.repo / ".baton" / "guided" / "session.json"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps({"brainstorm": {"selected_l0_model": "agy_sub:gemini-4-carbon@medium"}}),
+                           encoding="utf-8")
+        cfg = parse_config_dict({**LINEUP, "diagnosis": {"model": "codex_sub:gpt-6.2-sol@max"}})
+
+        target = pick_diagnosis_target(cfg, self.repo, "codex_sub:gpt-6.2-sol@max", provider_ready=always_ready)
+
+        self.assertEqual(target, {
+            "provider": "codex_sub",
+            "model": "gpt-6.2-sol@max",
+            "spec": "codex_sub:gpt-6.2-sol@max",
+            "heterogeneous": False,
+        })
+
+    def test_configured_diagnosis_model_falls_back_to_default_order_when_unavailable(self) -> None:
+        cfg_unready = parse_config_dict({**LINEUP, "diagnosis": {"model": "codex_sub:gpt-6.2-sol@max"}})
+        target_unready = pick_diagnosis_target(
+            cfg_unready, self.repo, "codex_sub:gpt-6.2-sol@max",
+            provider_ready=lambda name: name != "codex_sub",
+        )
+        self.assertEqual(target_unready["spec"], "agy_sub:gemini-4-carbon@medium")
+        self.assertTrue(target_unready["heterogeneous"])
+
+        cfg_write_only = parse_config_dict({
+            **LINEUP,
+            "providers": {**LINEUP["providers"], "worker": {"command": ["python", "agent.py"]}},
+            "diagnosis": {"model": "worker:m"},
+        })
+        target_write_only = pick_diagnosis_target(
+            cfg_write_only, self.repo, "codex_sub:gpt-6.2-sol@max", provider_ready=always_ready,
+        )
+        self.assertEqual(target_write_only["spec"], "agy_sub:gemini-4-carbon@medium")
+
+        cfg_missing = parse_config_dict({**LINEUP, "diagnosis": {"model": "removed_sub:m"}})
+        target_missing = pick_diagnosis_target(
+            cfg_missing, self.repo, "codex_sub:gpt-6.2-sol@max", provider_ready=always_ready,
+        )
+        self.assertEqual(target_missing["spec"], "agy_sub:gemini-4-carbon@medium")
+
+    def test_explicit_requested_model_overrides_configured_diagnosis_model(self) -> None:
+        cfg = parse_config_dict({**LINEUP, "diagnosis": {"model": "codex_sub:gpt-6.2-sol@max"}})
+        target = pick_diagnosis_target(
+            cfg, self.repo, "codex_sub:gpt-6.2-sol@max", "agy_sub:gemini-4-carbon@medium",
+            provider_ready=always_ready,
+        )
+        self.assertEqual(target["spec"], "agy_sub:gemini-4-carbon@medium")
+
+    def test_parse_diagnosis_config_validates_model_field(self) -> None:
+        cfg_set = parse_config_dict({**LINEUP, "diagnosis": {"model": "  agy_sub:gemini-4-carbon@medium  "}})
+        self.assertEqual(cfg_set.diagnosis.model, "agy_sub:gemini-4-carbon@medium")
+
+        cfg_blank = parse_config_dict({**LINEUP, "diagnosis": {"model": "   "}})
+        self.assertIsNone(cfg_blank.diagnosis.model)
+
+        for bad in (123, True, ["agy_sub:m"]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_config_dict({**LINEUP, "diagnosis": {"model": bad}})
+
 
 class ValidatorTests(unittest.TestCase):
     ALLOWED = ["src/api.py"]

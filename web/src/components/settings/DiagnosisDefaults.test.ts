@@ -2,10 +2,10 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient } from '../../api/client';
-import type { DiagnosisSettings } from '../../api/diagnosis';
+import type { DiagnosisConfigResponse, DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosis';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, findAncestor, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, findAncestor, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 
@@ -22,9 +22,16 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function mount({ locale = 'en', initial = { auto_on_failure: true, auto_apply: false }, failRead = false, workspace }: {
+async function mount({
+  locale = 'en',
+  initial = { auto_on_failure: true, auto_apply: false },
+  availableModels,
+  failRead = false,
+  workspace,
+}: {
   locale?: Locale;
   initial?: DiagnosisSettings;
+  availableModels?: DiagnosisModelOption[];
   failRead?: boolean;
   workspace?: { path: string; generation: number };
 } = {}) {
@@ -38,7 +45,13 @@ async function mount({ locale = 'en', initial = { auto_on_failure: true, auto_ap
       writes.push(body);
       stored = body;
     }
-    return Response.json({ ...stored, config_path: CONFIG_PATH, ...(workspace && { workspace }) });
+    const response: DiagnosisConfigResponse = {
+      ...stored,
+      ...(availableModels && { available_models: availableModels }),
+      config_path: CONFIG_PATH,
+      ...(workspace && { workspace }),
+    };
+    return Response.json(response);
   });
   const client = new BatonApiClient('', fetchImpl as unknown as typeof fetch);
   client.mode = 'local';
@@ -75,8 +88,10 @@ async function mount({ locale = 'en', initial = { auto_on_failure: true, auto_ap
     assert(element, `Missing ${label}`);
     return element;
   };
-  const settingSwitch = (key: keyof DiagnosisSettings) =>
+  const settingSwitch = (key: 'auto_on_failure' | 'auto_apply') =>
     find((el) => el.getAttribute('data-diagnosis-setting') === key, `${key} switch`);
+  const modelSelect = () =>
+    find((el) => el.getAttribute('data-diagnosis-setting') === 'model', 'model select');
   const confirmDialogs = () => collectElements(container, (el) => el.tagName === 'DIALOG'
     && collectElements(el, (child) => child.getAttribute('data-diagnosis-auto-apply-confirm') === 'true').length > 0
     && !el.getAttribute('data-settings-centre'));
@@ -87,7 +102,15 @@ async function mount({ locale = 'en', initial = { auto_on_failure: true, auto_ap
   };
   const settingsPanel = find((el) => el.getAttribute('data-diagnosis-defaults') === 'true', 'diagnosis settings');
   const puts = () => fetchImpl.mock.calls.filter(([, init]) => init?.method === 'PUT');
-  return { doc, container, props, onToast, writes, puts, settingSwitch, confirmDialogs, button, settingsPanel };
+  return { doc, container, props, onToast, writes, puts, settingSwitch, modelSelect, confirmDialogs, button, settingsPanel };
+}
+
+async function selectValue(target: TestElement, value: string) {
+  await act(async () => {
+    const onChange = propsOf(target).onChange as ((event: { currentTarget: { value: string } }) => void) | undefined;
+    assert(onChange, 'Missing select onChange handler');
+    onChange({ currentTarget: { value } });
+  });
 }
 
 async function click(target: TestElement) {
@@ -222,6 +245,65 @@ describe('DiagnosisDefaults in the project settings', () => {
     expect(container.textContent).toContain(MESSAGES.en.settings.diagnosis.loadFailed);
     expect(collectElements(container, (el) => el.hasAttribute('data-diagnosis-setting'))).toHaveLength(0);
     expect(puts()).toHaveLength(0);
+  });
+
+  test('selects automatic or a specific diagnosis model, preserves it across switch toggles, and resets to null', async () => {
+    const availableModels: DiagnosisModelOption[] = [
+      { provider: 'claude_sub', model: 'opus', effort: 'high', spec: 'claude_sub:opus@high', label: 'Claude Opus' },
+      { provider: 'codex_sub', model: 'gpt-6.2-sol', effort: 'max', spec: 'codex_sub:gpt-6.2-sol@max', label: 'GPT 6.2 Sol' },
+    ];
+    const { modelSelect, settingSwitch, writes } = await mount({
+      initial: { auto_on_failure: true, auto_apply: false, model: null },
+      availableModels,
+    });
+    const select = modelSelect();
+    expect(propsOf(select).value).toBe('');
+    const optionValues = collectElements(select, (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value);
+    expect(optionValues).toEqual(['', 'claude_sub:opus@high', 'codex_sub:gpt-6.2-sol@max']);
+
+    await selectValue(select, 'claude_sub:opus@high');
+    expect(writes).toEqual([{ auto_on_failure: true, auto_apply: false, model: 'claude_sub:opus@high' }]);
+    expect(propsOf(modelSelect()).value).toBe('claude_sub:opus@high');
+
+    await click(settingSwitch('auto_on_failure'));
+    expect(writes[1]).toEqual({ auto_on_failure: false, auto_apply: false, model: 'claude_sub:opus@high' });
+
+    await selectValue(modelSelect(), '');
+    expect(writes[2]).toEqual({ auto_on_failure: false, auto_apply: false, model: null });
+    expect(propsOf(modelSelect()).value).toBe('');
+  });
+
+  test('shows a custom configured model even if not in available_models', async () => {
+    const { modelSelect } = await mount({
+      initial: { auto_on_failure: true, auto_apply: false, model: 'custom_http:my-model' },
+      availableModels: [],
+    });
+    const select = modelSelect();
+    expect(propsOf(select).value).toBe('custom_http:my-model');
+    const optionValues = collectElements(select, (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value);
+    expect(optionValues).toEqual(['', 'custom_http:my-model']);
+  });
+
+  test('groups available models by provider with non-dsh providers before dsh providers', async () => {
+    const availableModels: DiagnosisModelOption[] = [
+      { provider: 'dsh_qianwen', model: 'qwen-max', effort: '', spec: 'dsh_qianwen:qwen-max', label: 'Qwen Max' },
+      { provider: 'claude_sub', model: 'opus', effort: 'high', spec: 'claude_sub:opus@high', label: 'Claude Opus' },
+      { provider: 'dsh_qianwen', model: 'qwen-plus', effort: '', spec: 'dsh_qianwen:qwen-plus', label: 'Qwen Plus' },
+      { provider: 'agy_sub', model: 'gemini-4-neon', effort: 'medium', spec: 'agy_sub:gemini-4-neon@medium', label: 'Gemini 4 Neon' },
+    ];
+    const { modelSelect, writes } = await mount({
+      initial: { auto_on_failure: true, auto_apply: false, model: null },
+      availableModels,
+    });
+    const select = modelSelect();
+    const groups = collectElements(select, (el) => el.tagName === 'OPTGROUP');
+    expect(groups.map((el) => propsOf(el).label)).toEqual(['claude_sub', 'agy_sub', 'dsh_qianwen']);
+    expect(collectElements(groups[2], (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value)).toEqual([
+      'dsh_qianwen:qwen-max',
+      'dsh_qianwen:qwen-plus',
+    ]);
+    await selectValue(select, 'dsh_qianwen:qwen-max');
+    expect(writes).toEqual([{ auto_on_failure: true, auto_apply: false, model: 'dsh_qianwen:qwen-max' }]);
   });
 });
 

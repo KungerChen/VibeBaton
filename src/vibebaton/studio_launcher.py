@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from typing import Any, Callable
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 from . import studio_settings, web_auth
@@ -24,8 +24,8 @@ from .cli_runner import _which_without_curdir
 from .credentials import default_credentials_path
 from .desktop_app import launch_studio_window
 
-_SPLASH_HTML = """<!doctype html>
-<html lang="en">
+_SPLASH_TEMPLATE = """<!doctype html>
+<html lang="en" data-motion="__MOTION__">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -35,23 +35,35 @@ _SPLASH_HTML = """<!doctype html>
       color-scheme: light dark;
       --bg: #f6f7f9;
       --card: #ffffff;
-      --text: #111827;
-      --muted: #6b7280;
-      --border: #e5e7eb;
+      --glass: rgba(255, 255, 255, 0.78);
+      --text: #0f172a;
+      --muted: #64748b;
+      --border: #e2e8f0;
       --accent: #2563eb;
-      --track: #e5e7eb;
+      --accent-2: #7c3aed;
+      --accent-glow: rgba(37, 99, 235, 0.24);
+      --track: rgba(148, 163, 184, 0.22);
+      --grid: rgba(15, 23, 42, 0.06);
       --danger: #dc2626;
+      --danger-glow: rgba(220, 38, 38, 0.22);
+      --success: #16a34a;
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0f1115;
-        --card: #161920;
-        --text: #f3f4f6;
-        --muted: #9ca3af;
-        --border: #262b36;
+        --bg: #0b0e14;
+        --card: #151922;
+        --glass: rgba(21, 25, 34, 0.78);
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --border: rgba(148, 163, 184, 0.16);
         --accent: #60a5fa;
-        --track: #262b36;
+        --accent-2: #a78bfa;
+        --accent-glow: rgba(96, 165, 250, 0.28);
+        --track: rgba(148, 163, 184, 0.16);
+        --grid: rgba(241, 245, 249, 0.05);
         --danger: #f87171;
+        --danger-glow: rgba(248, 113, 113, 0.25);
+        --success: #4ade80;
       }
     }
     * { box-sizing: border-box; }
@@ -62,11 +74,358 @@ _SPLASH_HTML = """<!doctype html>
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     }
-    body {
+
+    /* Motion mode switching: pure CSS so first paint has zero layout flash */
+    .splash-rich {
       display: grid;
       place-items: center;
+      position: relative;
+      min-height: 100%;
+      padding: 24px;
+      overflow: hidden;
+    }
+    .splash-simple {
+      display: none;
+      place-items: center;
+      min-height: 100%;
       padding: 24px;
     }
+    html[data-motion="reduced"] .splash-rich { display: none; }
+    html[data-motion="reduced"] .splash-simple { display: grid; }
+    @media (prefers-reduced-motion: reduce) {
+      html[data-motion="system"] .splash-rich { display: none; }
+      html[data-motion="system"] .splash-simple { display: grid; }
+      html[data-motion="system"] .splash__bar {
+        animation: none;
+        width: 100%;
+        opacity: 0.45;
+      }
+    }
+    html[data-motion="reduced"] .splash__bar {
+      animation: none;
+      width: 100%;
+      opacity: 0.45;
+    }
+
+    /* Upgraded animated stage (.splash-rich) */
+    .stage__grid {
+      position: absolute;
+      inset: 0;
+      background-image: radial-gradient(var(--grid) 1px, transparent 1px);
+      background-size: 24px 24px;
+      mask-image: radial-gradient(circle at 50% 45%, #000 18%, transparent 72%);
+      -webkit-mask-image: radial-gradient(circle at 50% 45%, #000 18%, transparent 72%);
+      pointer-events: none;
+    }
+    .stage__orb {
+      position: absolute;
+      width: 420px;
+      height: 420px;
+      border-radius: 50%;
+      filter: blur(72px);
+      opacity: 0.55;
+      pointer-events: none;
+      will-change: transform;
+    }
+    .stage__orb--a {
+      background: radial-gradient(circle, var(--accent-glow), transparent 68%);
+      top: calc(50% - 290px);
+      left: calc(50% - 310px);
+      animation: orb-drift-a 11s ease-in-out infinite alternate;
+    }
+    .stage__orb--b {
+      background: radial-gradient(circle, color-mix(in srgb, var(--accent-2) 28%, transparent), transparent 68%);
+      bottom: calc(50% - 290px);
+      right: calc(50% - 310px);
+      animation: orb-drift-b 13s ease-in-out infinite alternate;
+    }
+    .splash-rich[data-error="true"] .stage__orb--a,
+    .splash-rich[data-error="true"] .stage__orb--b {
+      background: radial-gradient(circle, var(--danger-glow), transparent 68%);
+      animation-play-state: paused;
+    }
+
+    .rich-card {
+      position: relative;
+      z-index: 1;
+      width: min(440px, 100%);
+      padding: 36px 32px 30px;
+      border-radius: 22px;
+      border: 1px solid var(--border);
+      background: var(--glass);
+      backdrop-filter: blur(20px) saturate(140%);
+      -webkit-backdrop-filter: blur(20px) saturate(140%);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      text-align: center;
+      transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 280ms ease;
+    }
+    .splash-rich[data-ready="true"] .rich-card {
+      transform: scale(1.015);
+    }
+
+    .emblem-wrap {
+      position: relative;
+      width: 88px;
+      height: 88px;
+      margin: 0 auto 20px;
+      display: grid;
+      place-items: center;
+    }
+    .emblem-pulse {
+      position: absolute;
+      inset: 0;
+      border-radius: 26px;
+      border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+      animation: pulse-ring 2.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+      pointer-events: none;
+    }
+    .emblem-pulse--delay {
+      animation-delay: 1.3s;
+    }
+    .splash-rich[data-error="true"] .emblem-pulse {
+      border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+      animation: none;
+      opacity: 0;
+    }
+    .emblem-halo {
+      position: absolute;
+      inset: -2px;
+      border-radius: 24px;
+      padding: 2px;
+      background: conic-gradient(
+        from 0deg,
+        transparent 0deg 210deg,
+        var(--accent) 275deg,
+        var(--accent-2) 330deg,
+        transparent 360deg
+      );
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor;
+      mask-composite: exclude;
+      animation: spin-halo 3.4s linear infinite;
+    }
+    .splash-rich[data-error="true"] .emblem-halo {
+      background: conic-gradient(from 0deg, var(--danger), color-mix(in srgb, var(--danger) 35%, transparent), var(--danger));
+      animation-play-state: paused;
+    }
+    .splash-rich[data-ready="true"] .emblem-halo {
+      background: conic-gradient(from 0deg, var(--accent), var(--success), var(--accent));
+      animation-duration: 1.2s;
+    }
+    .emblem {
+      position: relative;
+      width: 84px;
+      height: 84px;
+      border-radius: 22px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(
+        145deg,
+        color-mix(in srgb, var(--accent) 16%, var(--card)),
+        color-mix(in srgb, var(--accent-2) 10%, var(--card))
+      );
+      border: 1px solid var(--border);
+      color: var(--accent);
+      box-shadow: 0 10px 28px color-mix(in srgb, var(--accent) 18%, transparent);
+      transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), color 220ms ease;
+    }
+    .splash-rich[data-ready="true"] .emblem {
+      transform: scale(1.06);
+    }
+    .splash-rich[data-error="true"] .emblem {
+      color: var(--danger);
+      box-shadow: 0 10px 28px var(--danger-glow);
+    }
+    .baton-shaft {
+      stroke-dasharray: 20;
+      stroke-dashoffset: 0;
+    }
+    .baton-energy {
+      stroke: var(--accent-2);
+      stroke-dasharray: 7 18;
+      animation: baton-flow 1.4s linear infinite;
+    }
+    .splash-rich[data-error="true"] .baton-energy {
+      animation-play-state: paused;
+      stroke: var(--danger);
+    }
+    .baton-node {
+      transform-origin: center;
+      animation: node-glow 2s ease-in-out infinite alternate;
+    }
+
+    .rich-title {
+      margin: 0;
+      font-size: 21px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      background: linear-gradient(110deg, var(--text) 25%, var(--accent) 50%, var(--text) 75%);
+      background-size: 220% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: title-shimmer 4.2s ease-in-out infinite;
+    }
+    .splash-rich[data-error="true"] .rich-title {
+      background: none;
+      color: var(--text);
+      animation: none;
+    }
+
+    /* 3-stage relay stepper */
+    .stepper {
+      margin: 22px 0 18px;
+      display: grid;
+      grid-template-columns: auto 1fr auto 1fr auto;
+      align-items: center;
+      gap: 6px;
+    }
+    .step {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      min-width: 68px;
+    }
+    .step__dot {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      border: 1.5px solid var(--border);
+      background: var(--card);
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      transition: all 240ms ease;
+    }
+    .step__label {
+      font-size: 11.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      transition: color 240ms ease;
+    }
+    .step[data-state="active"] .step__dot {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent) 16%, var(--card));
+      color: var(--accent);
+      box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 16%, transparent);
+    }
+    .step[data-state="active"] .step__label {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .step[data-state="done"] .step__dot {
+      border-color: var(--success);
+      background: color-mix(in srgb, var(--success) 16%, var(--card));
+      color: var(--success);
+    }
+    .step[data-state="done"] .step__label {
+      color: var(--muted);
+    }
+    .splash-rich[data-error="true"] .step[data-state="active"] .step__dot {
+      border-color: var(--danger);
+      color: var(--danger);
+      box-shadow: 0 0 0 4px var(--danger-glow);
+    }
+    .conduit {
+      height: 2px;
+      margin-bottom: 18px;
+      border-radius: 999px;
+      background: var(--track);
+      overflow: hidden;
+      position: relative;
+    }
+    .conduit::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      transform: scaleX(0);
+      transform-origin: left center;
+      transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .conduit[data-done="true"]::after {
+      transform: scaleX(1);
+    }
+
+    .rich-track {
+      height: 5px;
+      width: 100%;
+      border-radius: 999px;
+      background: var(--track);
+      overflow: hidden;
+      position: relative;
+    }
+    .rich-track[hidden] { display: none; }
+    .rich-beam {
+      position: absolute;
+      inset-block: 0;
+      width: 44%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, transparent, var(--accent), var(--accent-2), transparent);
+      box-shadow: 0 0 12px var(--accent-glow);
+      animation: beam-sweep 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    .splash-rich[data-ready="true"] .rich-beam {
+      animation: none;
+      width: 100%;
+      transform: translateX(0);
+      background: linear-gradient(90deg, var(--accent), var(--success));
+      transition: width 220ms ease;
+    }
+
+    .rich-status {
+      margin: 14px 0 0;
+      min-height: 20px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .rich-status[data-error="true"] {
+      color: var(--danger);
+      word-break: break-word;
+    }
+    .rich-log {
+      margin: 10px 0 0;
+      font-size: 12px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+
+    @keyframes orb-drift-a {
+      0% { transform: translate(0, 0) scale(1); }
+      100% { transform: translate(48px, 34px) scale(1.08); }
+    }
+    @keyframes orb-drift-b {
+      0% { transform: translate(0, 0) scale(1); }
+      100% { transform: translate(-46px, -30px) scale(1.1); }
+    }
+    @keyframes spin-halo {
+      to { transform: rotate(360deg); }
+    }
+    @keyframes pulse-ring {
+      0% { transform: scale(0.92); opacity: 0.7; }
+      100% { transform: scale(1.42); opacity: 0; }
+    }
+    @keyframes baton-flow {
+      from { stroke-dashoffset: 25; }
+      to { stroke-dashoffset: 0; }
+    }
+    @keyframes node-glow {
+      0% { opacity: 0.72; }
+      100% { opacity: 1; }
+    }
+    @keyframes title-shimmer {
+      0%, 100% { background-position: 100% 0; }
+      50% { background-position: 0% 0; }
+    }
+    @keyframes beam-sweep {
+      0% { transform: translateX(-110%); }
+      100% { transform: translateX(250%); }
+    }
+
+    /* Simple fallback splash (.splash-simple) */
     .splash {
       width: min(380px, 100%);
       padding: 32px 28px;
@@ -132,54 +491,160 @@ _SPLASH_HTML = """<!doctype html>
   </style>
 </head>
 <body>
-  <main class="splash" role="status" aria-live="polite">
-    <div class="splash__logo" aria-hidden="true">
-      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M5 17 17 5" />
-        <circle cx="18" cy="4" r="2" />
-        <circle cx="5" cy="18" r="2" />
-      </svg>
-    </div>
-    <h1 class="splash__title">VibeBaton Studio</h1>
-    <p id="status" class="splash__status">Starting...</p>
-    <div id="track" class="splash__track"><div class="splash__bar"></div></div>
-    <p id="log" class="splash__log" hidden></p>
-  </main>
+  <div id="rich-stage" class="splash-rich">
+    <div class="stage__grid" aria-hidden="true"></div>
+    <div class="stage__orb stage__orb--a" aria-hidden="true"></div>
+    <div class="stage__orb stage__orb--b" aria-hidden="true"></div>
+    <main class="rich-card" role="status" aria-live="polite">
+      <div class="emblem-wrap" aria-hidden="true">
+        <div class="emblem-pulse"></div>
+        <div class="emblem-pulse emblem-pulse--delay"></div>
+        <div class="emblem-halo"></div>
+        <div class="emblem">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path class="baton-shaft" d="M5 17 17 5" />
+            <path class="baton-energy" d="M5 17 17 5" />
+            <circle class="baton-node" cx="18" cy="4" r="2.2" />
+            <circle class="baton-node" cx="5" cy="18" r="2.2" />
+          </svg>
+        </div>
+      </div>
+      <h1 class="rich-title">VibeBaton Studio</h1>
+      <div class="stepper" aria-hidden="true">
+        <div class="step" data-step="0" data-state="active">
+          <span class="step__dot">1</span>
+          <span class="step__label" data-label="0">Prepare</span>
+        </div>
+        <div class="conduit" data-conduit="0"></div>
+        <div class="step" data-step="1" data-state="pending">
+          <span class="step__dot">2</span>
+          <span class="step__label" data-label="1">Assets</span>
+        </div>
+        <div class="conduit" data-conduit="1"></div>
+        <div class="step" data-step="2" data-state="pending">
+          <span class="step__dot">3</span>
+          <span class="step__label" data-label="2">Server</span>
+        </div>
+      </div>
+      <div id="rich-track" class="rich-track"><div class="rich-beam"></div></div>
+      <p id="rich-status" class="rich-status">Starting...</p>
+      <p id="rich-log" class="rich-log" hidden></p>
+    </main>
+  </div>
+
+  <div class="splash-simple">
+    <main class="splash" role="status" aria-live="polite">
+      <div class="splash__logo" aria-hidden="true">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 17 17 5" />
+          <circle cx="18" cy="4" r="2" />
+          <circle cx="5" cy="18" r="2" />
+        </svg>
+      </div>
+      <h1 class="splash__title">VibeBaton Studio</h1>
+      <p id="status" class="splash__status">Starting...</p>
+      <div id="track" class="splash__track"><div class="splash__bar"></div></div>
+      <p id="log" class="splash__log" hidden></p>
+    </main>
+  </div>
+
   <script>
     const zh = /^zh\\b/i.test(navigator.language || '');
     const LABELS = {
-      starting: zh ? '正在启动 Studio…' : 'Starting Studio…',
-      stopping_old: zh ? '正在清理旧服务进程…' : 'Stopping previous instance…',
-      building_web: zh ? '正在构建前端资源…' : 'Building Studio assets…',
-      starting_server: zh ? '正在启动本地服务…' : 'Starting local server…',
-      ready: zh ? '已就绪，正在进入…' : 'Ready, opening Studio…',
+      starting: zh ? '正在启动 Studio…' : 'Starting Studio...',
+      stopping_old: zh ? '正在清理旧服务进程…' : 'Stopping previous instance...',
+      building_web: zh ? '正在构建前端资源…' : 'Building Studio assets...',
+      starting_server: zh ? '正在启动本地服务…' : 'Starting local server...',
+      ready: zh ? '已就绪，正在进入…' : 'Ready, opening Studio...',
     };
+    const STEP_LABELS = zh
+      ? ['准备环境', '构建资源', '启动服务']
+      : ['Prepare', 'Assets', 'Server'];
+    document.querySelectorAll('[data-label]').forEach((el) => {
+      const idx = Number(el.getAttribute('data-label'));
+      if (STEP_LABELS[idx]) el.textContent = STEP_LABELS[idx];
+    });
+
+    const richStage = document.getElementById('rich-stage');
+    const richStatusEl = document.getElementById('rich-status');
+    const richTrackEl = document.getElementById('rich-track');
+    const richLogEl = document.getElementById('rich-log');
     const statusEl = document.getElementById('status');
     const trackEl = document.getElementById('track');
     const logEl = document.getElementById('log');
-    statusEl.textContent = LABELS.starting;
+    const steps = Array.from(document.querySelectorAll('.step'));
+    const conduits = Array.from(document.querySelectorAll('.conduit'));
 
+    function setText(text) {
+      statusEl.textContent = text;
+      richStatusEl.textContent = text;
+    }
+
+    function updateStepper(phase) {
+      let activeIdx = 0;
+      if (phase === 'building_web') activeIdx = 1;
+      else if (phase === 'starting_server') activeIdx = 2;
+      else if (phase === 'ready') activeIdx = 3;
+
+      steps.forEach((step, idx) => {
+        const dot = step.querySelector('.step__dot');
+        if (idx < activeIdx) {
+          step.setAttribute('data-state', 'done');
+          if (dot) dot.textContent = '✓';
+        } else if (idx === activeIdx) {
+          step.setAttribute('data-state', 'active');
+          if (dot) dot.textContent = String(idx + 1);
+        } else {
+          step.setAttribute('data-state', 'pending');
+          if (dot) dot.textContent = String(idx + 1);
+        }
+      });
+      conduits.forEach((conduit, idx) => {
+        if (idx < activeIdx) conduit.setAttribute('data-done', 'true');
+        else conduit.removeAttribute('data-done');
+      });
+    }
+
+    setText(LABELS.starting);
+    updateStepper('starting');
+
+    let navigating = false;
     async function poll() {
+      if (navigating) return;
       try {
         const res = await fetch('/status', { cache: 'no-store' });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         if (data.phase === 'ready' && data.url) {
-          statusEl.textContent = LABELS.ready;
-          window.location.replace(data.url);
+          navigating = true;
+          setText(LABELS.ready);
+          updateStepper('ready');
+          richStage.setAttribute('data-ready', 'true');
+          const reduced = document.documentElement.dataset.motion === 'reduced' ||
+            (document.documentElement.dataset.motion === 'system' &&
+              window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+          setTimeout(() => window.location.replace(data.url), reduced ? 40 : 280);
           return;
         }
         if (data.phase === 'error') {
+          const msg = data.message || (zh ? '启动失败' : 'Failed to start Studio');
           statusEl.dataset.error = 'true';
-          statusEl.textContent = data.message || (zh ? '启动失败' : 'Failed to start Studio');
+          richStatusEl.dataset.error = 'true';
+          richStage.setAttribute('data-error', 'true');
+          setText(msg);
           trackEl.hidden = true;
+          richTrackEl.hidden = true;
           if (data.log_path) {
+            const logMsg = (zh ? '日志文件：' : 'Log: ') + data.log_path;
             logEl.hidden = false;
-            logEl.textContent = (zh ? '日志文件：' : 'Log: ') + data.log_path;
+            logEl.textContent = logMsg;
+            richLogEl.hidden = false;
+            richLogEl.textContent = logMsg;
           }
           return;
         }
-        statusEl.textContent = LABELS[data.phase] || LABELS.starting;
+        setText(LABELS[data.phase] || LABELS.starting);
+        updateStepper(data.phase || 'starting');
       } catch {
         // Keep polling briefly while the launcher initializes.
       }
@@ -190,6 +655,14 @@ _SPLASH_HTML = """<!doctype html>
 </body>
 </html>
 """
+
+
+def _render_splash_html(motion_preference: str = "system") -> str:
+    motion = motion_preference if motion_preference in studio_settings.VALID_MOTION_PREFERENCES else "system"
+    return _SPLASH_TEMPLATE.replace("__MOTION__", motion, 1)
+
+
+_SPLASH_HTML = _render_splash_html("system")
 
 
 def default_install_root() -> Path:
@@ -376,6 +849,9 @@ def _wait_for_health(port: int, timeout_sec: float = 30.0) -> None:
             with urlopen(url, timeout=1.0) as resp:
                 if resp.status == 200:
                     return
+        except HTTPError as exc:
+            if exc.code == 401:
+                return
         except (OSError, URLError):
             pass
         time.sleep(0.15)
@@ -391,6 +867,18 @@ def _target_studio_url(port: int, credentials_path: Path | None = None) -> str:
     return f"http://127.0.0.1:{port}/?desktop={code}"
 
 
+def _studio_bind_host(credentials_path: Path | None = None) -> str:
+    """Bind all IPv4 interfaces when remote access is enabled; otherwise stay loopback-only."""
+    try:
+        cred_path = default_credentials_path(credentials_path).resolve()
+        remote_auth = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(cred_path))
+        if remote_auth.is_enabled():
+            return "0.0.0.0"
+    except (OSError, ValueError):
+        pass
+    return "127.0.0.1"
+
+
 def _spawn_studio_server(
     *,
     install_root: Path,
@@ -399,6 +887,7 @@ def _spawn_studio_server(
     show_console: bool,
     exit_on_disconnect: bool,
     log_file: Path,
+    credentials_path: Path | None = None,
 ) -> subprocess.Popen[Any]:
     python_exe = resolve_python_executable(install_root, windowed=not show_console)
     cmd = [
@@ -412,6 +901,8 @@ def _spawn_studio_server(
         str(port),
         "--no-open",
     ]
+    if _studio_bind_host(credentials_path) == "0.0.0.0":
+        cmd.extend(["--host", "0.0.0.0"])
     if exit_on_disconnect:
         cmd.append("--exit-on-disconnect")
     env = _build_env(install_root)
@@ -503,12 +994,15 @@ def spawn_restart_launcher(
 
 
 class _SplashState:
-    def __init__(self, log_path: Path) -> None:
+    def __init__(self, log_path: Path, motion_preference: str = "system") -> None:
         self._lock = threading.Lock()
         self.phase = "starting"
         self.message = ""
         self.url = ""
         self.log_path = str(log_path)
+        self.motion_preference = (
+            motion_preference if motion_preference in studio_settings.VALID_MOTION_PREFERENCES else "system"
+        )
 
     def set(self, phase: str, *, message: str = "", url: str = "") -> None:
         with self._lock:
@@ -523,6 +1017,7 @@ class _SplashState:
                 "message": self.message,
                 "url": self.url,
                 "log_path": self.log_path,
+                "motion_preference": self.motion_preference,
             }
 
 
@@ -543,7 +1038,8 @@ class _SplashHTTPServer(ThreadingHTTPServer):
                     self.end_headers()
                     self.wfile.write(payload)
                     return
-                body = _SPLASH_HTML.encode("utf-8")
+                snap = self.server.splash_state.snapshot()  # type: ignore[attr-defined]
+                body = _render_splash_html(snap.get("motion_preference", "system")).encode("utf-8")
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
@@ -583,9 +1079,10 @@ def launch_studio(
     repo = repo_path.resolve()
     cred = default_credentials_path(credentials_path).resolve()
     show_console = bool(force_console or studio_settings.load_show_console_on_launch(cred))
+    motion_pref = studio_settings.load_motion_preference(cred)
     log_file = studio_log_path(cred)
 
-    splash_state = _SplashState(log_file)
+    splash_state = _SplashState(log_file, motion_preference=motion_pref)
     splash_server: _SplashHTTPServer | None = None
     splash_thread: threading.Thread | None = None
     icon_guard = None
@@ -615,15 +1112,20 @@ def launch_studio(
                 _run_web_build(root, show_console=show_console, log_file=log_file)
 
         splash_state.set("starting_server")
-        spawner = server_spawner or _spawn_studio_server
-        spawner(
-            install_root=root,
-            repo_path=repo,
-            port=port,
-            show_console=show_console,
-            exit_on_disconnect=exit_on_disconnect,
-            log_file=log_file,
-        )
+        spawner_kwargs: dict[str, Any] = {
+            "install_root": root,
+            "repo_path": repo,
+            "port": port,
+            "show_console": show_console,
+            "exit_on_disconnect": exit_on_disconnect,
+            "log_file": log_file,
+        }
+        if server_spawner is None:
+            spawner = _spawn_studio_server
+            spawner_kwargs["credentials_path"] = cred
+        else:
+            spawner = server_spawner
+        spawner(**spawner_kwargs)
         waiter = health_waiter or _wait_for_health
         waiter(port)
 

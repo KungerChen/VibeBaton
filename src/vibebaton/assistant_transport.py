@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, NoReturn, TypedDict
 
-from . import anthropic_messages
+from . import anthropic_messages, openai_responses, opencode_api
 from .assistant_cli import run_read_only_cli as run_read_only_cli
 from .studio_settings import anthropic_workspace_headers
 
@@ -62,6 +62,7 @@ class TransportResult:
     usage: TokenUsage | None = None
     finish_reason: str | None = None
     cancelled: bool = False
+    thinking: str = ""
 
 
 class CancelToken:
@@ -149,7 +150,9 @@ def _shutdown_socket(sock: socket.socket) -> None:
         pass
 
 
-def _endpoint_address(base_url: str, resource: str, *, anthropic: bool = False) -> tuple[str, str, int | None, str]:
+def _endpoint_address(
+    base_url: str, resource: str, *, anthropic: bool = False, responses: bool = False,
+) -> tuple[str, str, int | None, str]:
     cleaned = base_url.strip()
     try:
         parts = urllib.parse.urlsplit(cleaned)
@@ -163,11 +166,12 @@ def _endpoint_address(base_url: str, resource: str, *, anthropic: bool = False) 
         or any(char.isspace() for char in cleaned)
     ):
         raise TransportError(_INVALID_BASE_URL)
-    path = (
-        anthropic_messages.messages_resource_path(parts.path)
-        if anthropic
-        else f"{parts.path.rstrip('/')}/{resource}"
-    )
+    if anthropic:
+        path = anthropic_messages.messages_resource_path(parts.path)
+    elif responses:
+        path = openai_responses.responses_resource_path(parts.path)
+    else:
+        path = f"{parts.path.rstrip('/')}/{resource}"
     if parts.query:
         path = f"{path}?{parts.query}"
     return parts.scheme, host, port, path
@@ -335,12 +339,16 @@ def _read_completion(
     if not isinstance(message, dict):
         raise TransportError("Malformed Chat Completions response: missing message")
     content = message.get("content")
+    reasoning = message.get("reasoning_content")
+    if not isinstance(reasoning, str):
+        reasoning = message.get("reasoning")
     finish_reason = choices[0].get("finish_reason")
     return TransportResult(
         text=content if isinstance(content, str) else "",
         tool_calls=_parse_tool_calls(message.get("tool_calls")),
         usage=_parse_usage(data.get("usage")),
         finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+        thinking=reasoning if isinstance(reasoning, str) else "",
     )
 
 
@@ -348,8 +356,10 @@ def _read_stream(
     response: http.client.HTTPResponse,
     cancel_token: CancelToken | None,
     on_delta: Callable[[str], None] | None,
+    on_thinking_delta: Callable[[str], None] | None = None,
 ) -> TransportResult:
     parts: list[str] = []
+    thinking_parts: list[str] = []
     assembled: dict[int, _ToolCallFragments] = {}
     usage: TokenUsage | None = None
     finish_reason: str | None = None
@@ -383,6 +393,13 @@ def _read_stream(
         delta = choice.get("delta")
         if not isinstance(delta, dict):
             continue
+        reasoning = delta.get("reasoning_content")
+        if not isinstance(reasoning, str):
+            reasoning = delta.get("reasoning")
+        if isinstance(reasoning, str) and reasoning:
+            thinking_parts.append(reasoning)
+            if on_thinking_delta is not None:
+                on_thinking_delta(reasoning)
         content = delta.get("content")
         if isinstance(content, str) and content:
             parts.append(content)
@@ -400,6 +417,7 @@ def _read_stream(
         usage=usage,
         finish_reason=finish_reason,
         cancelled=cancelled,
+        thinking="".join(thinking_parts),
     )
 
 
@@ -415,6 +433,7 @@ def chat_completions(
     stream: bool = False,
     timeout_sec: float = 60.0,
     on_delta: Callable[[str], None] | None = None,
+    on_thinking_delta: Callable[[str], None] | None = None,
     cancel_token: CancelToken | None = None,
     cancel: CancelToken | None = None,
     timeout: float | None = None,
@@ -443,13 +462,26 @@ def chat_completions(
     if cancel_token is not None and cancel_token.cancelled:
         return TransportResult(cancelled=True)
 
-    anthropic = anthropic_messages.is_anthropic_api(base_url)
-    scheme, host, port, path = _endpoint_address(base_url, "messages" if anthropic else "chat/completions", anthropic=anthropic)
-    payload = (
-        anthropic_messages.build_messages_payload(model, messages, tools, effort, stream)
-        if anthropic
-        else _request_payload(model, messages, tools, effort, stream)
+    effective_base_url = base_url
+    use_responses = False
+    if opencode_api.is_opencode_url(base_url):
+        protocol, effective_base_url = opencode_api.resolve_opencode_target(model, base_url=base_url)
+        anthropic = protocol == "messages"
+        use_responses = protocol == "responses"
+    else:
+        anthropic = anthropic_messages.is_anthropic_api(effective_base_url)
+    scheme, host, port, path = _endpoint_address(
+        effective_base_url,
+        "messages" if anthropic else ("responses" if use_responses else "chat/completions"),
+        anthropic=anthropic,
+        responses=use_responses,
     )
+    if anthropic:
+        payload = anthropic_messages.build_messages_payload(model, messages, tools, effort, stream)
+    elif use_responses:
+        payload = openai_responses.build_responses_payload(model, messages, tools, effort, stream)
+    else:
+        payload = _request_payload(model, messages, tools, effort, stream)
     encoded = json.dumps(payload).encode("utf-8")
     request_headers = {"content-type": "application/json"}
     if stream:
@@ -493,10 +525,14 @@ def chat_completions(
                 _raise_http_error(response)
             if anthropic:
                 if stream:
-                    return anthropic_messages.read_messages_stream(response, cancel_token, on_delta)
+                    return anthropic_messages.read_messages_stream(response, cancel_token, on_delta, on_thinking_delta)
                 return anthropic_messages.read_messages_completion(response, cancel_token)
+            if use_responses:
+                if stream:
+                    return openai_responses.read_responses_stream(response, cancel_token, on_delta, on_thinking_delta)
+                return openai_responses.read_responses_completion(response, cancel_token)
             if stream:
-                return _read_stream(response, cancel_token, on_delta)
+                return _read_stream(response, cancel_token, on_delta, on_thinking_delta)
             return _read_completion(response, cancel_token)
     except (TransportError, OSError, ValueError, http.client.HTTPException) as exc:
         if cancel_token is not None and cancel_token.cancelled:

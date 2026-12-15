@@ -61,6 +61,102 @@ class QrSvgTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             qr_svg.encode_qr_svg("hi", border=-1)
 
+    def test_format_bits_and_payload_roundtrip_iso18004(self) -> None:
+        samples = [
+            "http://192.168.1.10:7860/?pair=ABCD-EFGH-JKLM",
+            "https://studio.example.ts.net/?pair=WXYZ-2345-6789&device=pixel-9-pro-max-remote",
+            "https://remote.example.com/" + ("a" * 115),
+        ]
+        mask_fns = [
+            lambda x, y: (x + y) % 2 == 0,
+            lambda x, y: y % 2 == 0,
+            lambda x, y: x % 3 == 0,
+            lambda x, y: (x + y) % 3 == 0,
+            lambda x, y: (x // 3 + y // 2) % 2 == 0,
+            lambda x, y: (x * y) % 2 + (x * y) % 3 == 0,
+            lambda x, y: ((x * y) % 2 + (x * y) % 3) % 2 == 0,
+            lambda x, y: ((x + y) % 2 + (x * y) % 3) % 2 == 0,
+        ]
+        for text in samples:
+            with self.subTest(text=text[:40]):
+                grid = qr_svg.encode_qr_matrix(text)
+                size = len(grid)
+                version = (size - 17) // 4
+                spec = next(s for s in qr_svg._VERSION_SPECS if s[0] == version)
+                _, total_data, _, block_groups, align_centers = spec
+
+                # Read both format-information copies using ISO/IEC 18004 coordinates.
+                copy1 = 0
+                for i in range(6):
+                    copy1 |= int(grid[i][8]) << i
+                copy1 |= int(grid[7][8]) << 6
+                copy1 |= int(grid[8][8]) << 7
+                copy1 |= int(grid[8][7]) << 8
+                for i in range(9, 15):
+                    copy1 |= int(grid[8][14 - i]) << i
+
+                copy2 = 0
+                for i in range(8):
+                    copy2 |= int(grid[8][size - 1 - i]) << i
+                for i in range(8, 15):
+                    copy2 |= int(grid[size - 15 + i][8]) << i
+
+                self.assertEqual(copy1, copy2)
+                unmasked_fmt = copy1 ^ 0x5412
+                # Verify BCH(15, 5) syndrome remainder == 0.
+                rem = unmasked_fmt
+                for shift in range(14, 9, -1):
+                    if (rem >> shift) & 1:
+                        rem ^= 0x537 << (shift - 10)
+                self.assertEqual(rem & 0x3FF, 0)
+                ec_level = (unmasked_fmt >> 13) & 0b11
+                mask = (unmasked_fmt >> 10) & 0b111
+                self.assertEqual(ec_level, 0b01)  # ECC Level L
+
+                # Recompute function-module mask and read data bits in zigzag order.
+                _, is_func = qr_svg._draw_function_patterns(size, version, align_centers)
+                bits: list[int] = []
+                upward = True
+                right = size - 1
+                while right >= 1:
+                    if right == 6:
+                        right = 5
+                    rows = range(size - 1, -1, -1) if upward else range(size)
+                    for y in rows:
+                        for j in range(2):
+                            x = right - j
+                            if not is_func[y][x]:
+                                bit = grid[y][x] ^ mask_fns[mask](x, y)
+                                bits.append(int(bit))
+                    upward = not upward
+                    right -= 2
+
+                all_cw = bytes(
+                    sum(bits[idx + b] << (7 - b) for b in range(8))
+                    for idx in range(0, (len(bits) // 8) * 8, 8)
+                )
+                # De-interleave data codewords across blocks.
+                block_lens = [blk_len for count, blk_len in block_groups for _ in range(count)]
+                blocks: list[list[int]] = [[] for _ in block_lens]
+                pos = 0
+                for col in range(max(block_lens)):
+                    for b_idx, blk_len in enumerate(block_lens):
+                        if col < blk_len:
+                            blocks[b_idx].append(all_cw[pos])
+                            pos += 1
+                data_bytes = bytes(byte for blk in blocks for byte in blk)[:total_data]
+
+                data_bits = "".join(f"{b:08b}" for b in data_bytes)
+                self.assertEqual(data_bits[:4], "0100")  # Byte mode
+                len_bits = 8 if version <= 9 else 16
+                payload_len = int(data_bits[4 : 4 + len_bits], 2)
+                start = 4 + len_bits
+                decoded = bytes(
+                    int(data_bits[start + i * 8 : start + (i + 1) * 8], 2)
+                    for i in range(payload_len)
+                ).decode("utf-8")
+                self.assertEqual(decoded, text)
+
 
 class RemoteAuthManagerTests(unittest.TestCase):
     """Verify one-time pairing, SHA-256 cookie hashing, backoff, and revocation."""

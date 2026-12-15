@@ -39,7 +39,7 @@ from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
     handoff, live_output, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, signoff_diff,
     studio_settings,
-    translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis,
+    translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
 )
 from .approval_policy import (
     ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
@@ -236,6 +236,10 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/credentials"), "_get_credentials"),
     ("POST", re.compile(r"/api/credentials"), "_post_credentials"),
     ("POST", re.compile(r"/api/credentials/verify"), "_post_credentials_verify"),
+    ("GET", re.compile(r"/api/opencode/status"), "_get_opencode_status"),
+    ("PUT", re.compile(r"/api/opencode/settings"), "_put_opencode_settings"),
+    ("GET", re.compile(r"/api/opencode/models"), "_get_opencode_models"),
+    ("GET", re.compile(r"/api/opencode/usage"), "_get_opencode_usage"),
     ("GET", re.compile(r"/api/attention/dismissed"), "_get_attention_dismissed"),
     ("POST", re.compile(r"/api/attention/dismiss"), "_post_attention_dismiss"),
     ("POST", re.compile(r"^/api/notifications/test$"), "_post_notifications_test"),
@@ -2238,7 +2242,7 @@ def _toml_inline_leaf_spans(
 
 
 def _set_toml_table_literals(
-    text: str, table: str | tuple[str, ...], literals: dict[str, str], *, create: bool = False
+    text: str, table: str | tuple[str, ...], literals: dict[str, str | None], *, create: bool = False
 ) -> str:
     """Replace literal values in a TOML table while retaining its formatting."""
     pending = dict(literals)
@@ -2247,7 +2251,7 @@ def _set_toml_table_literals(
     current: tuple[str, ...] | None = ()
 
     start = None
-    replacements: list[tuple[int, int, str]] = []
+    replacements: list[tuple[int, int, str | None]] = []
     for first, last, array_end, multiline_end in _toml_statements(lines):
         line = lines[first].removesuffix("\r")
         if line.lstrip(" \t").startswith("["):
@@ -2271,9 +2275,11 @@ def _set_toml_table_literals(
             edits: list[tuple[int, int, str]] = []
             for key in list(pending):
                 target_path = (*segments, key)
-                if target_path in leaves:
+                if target_path in leaves and pending[key] is not None:
                     val_start, val_end = leaves[target_path]
-                    edits.append((val_start, val_end, pending.pop(key)))
+                    val = pending.pop(key)
+                    assert val is not None
+                    edits.append((val_start, val_end, val))
             if edits:
                 updated_table = table_text
                 for val_start, val_end, val in sorted(edits, key=lambda item: item[0], reverse=True):
@@ -2281,6 +2287,10 @@ def _set_toml_table_literals(
                 replacements.append((first, last + 1, match["assignment"] + updated_table + statement[table_end:]))
             continue
         if path[:-1] != segments or path[-1] not in pending:
+            continue
+        if pending[path[-1]] is None:
+            pending.pop(path[-1])
+            replacements.append((first, last + 1, None))
             continue
         if array_end is not None and line.startswith("[", match.end()):
             suffix = lines[last][array_end:]
@@ -2293,11 +2303,15 @@ def _set_toml_table_literals(
         else:
             continue
         value = pending.pop(path[-1])
+        assert value is not None
         replacements.append((first, last + 1, match["assignment"] + value + suffix))
 
     for first, end, replacement in reversed(replacements):
-        lines[first:end] = [replacement]
-    if not pending:
+        if replacement is None:
+            del lines[first:end]
+        else:
+            lines[first:end] = [replacement]
+    if not any(v is not None for v in pending.values()):
         return "\n".join(lines)
     if start is None:
         text = "\n".join(lines)
@@ -2307,12 +2321,12 @@ def _set_toml_table_literals(
         newline = "\r\n" if "\r\n" in text else "\n"
         if text:
             text += newline if text.endswith("\n") else newline * 2
-        assignments = [f"{key} = {value}" for key, value in pending.items()]
+        assignments = [f"{key} = {value}" for key, value in pending.items() if value is not None]
         return text + newline.join([f"[{name}]", *assignments, ""])
 
     carriage_return = "\r" if lines[start].endswith("\r") else ""
     lines[start + 1 : start + 1] = [
-        f"{key} = {value}{carriage_return}" for key, value in pending.items()
+        f"{key} = {value}{carriage_return}" for key, value in pending.items() if value is not None
     ]
     return "\n".join(lines)
 
@@ -4590,6 +4604,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             save_args.append(payload.get("cli_scan_cache_minutes"))
         if "show_console_on_launch" in payload:
             kwargs["show_console_on_launch"] = payload.get("show_console_on_launch")
+        if "motion_preference" in payload:
+            kwargs["motion_preference"] = payload.get("motion_preference")
         try:
             with self.server.config_lock:
                 settings = studio_settings.save(self.server.credentials_path, *save_args, **kwargs)
@@ -4734,6 +4750,20 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             assistant_path=self.server.assistant_config_path,
         )
         self._send_json(200, result)
+
+    def _get_opencode_status(self) -> None:
+        self._send_json(*web_opencode.get_status(self.server))
+
+    def _put_opencode_settings(self) -> None:
+        self._send_json(*web_opencode.put_settings(self.server, self._read_json_body()))
+
+    def _get_opencode_models(self) -> None:
+        query = parse_qs(urlsplit(self.path).query)
+        self._send_json(*web_opencode.get_models(self.server, query))
+
+    def _get_opencode_usage(self) -> None:
+        query = parse_qs(urlsplit(self.path).query)
+        self._send_json(*web_opencode.get_usage(self.server, query))
 
     def _get_attention_dismissed(self) -> None:
         path = _dismissed_alerts_path(self.server.credentials_path)
@@ -6529,7 +6559,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_run_handoff(self, run_id: str) -> None:
         payload = self._read_json_body()
-        unknown = sorted(payload.keys() - {"action", "note", "idempotency_key"})
+        unknown = sorted(payload.keys() - {"action", "note", "idempotency_key", "rerun_failed_tasks"})
         if unknown:
             raise _BadRequest(f"Unknown handoff field(s): {', '.join(unknown)}")
         action = payload.get("action")
@@ -6544,6 +6574,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         note = payload.get("note")
         if "note" in payload and (not isinstance(note, str) or len(note) > diagnosis.MAX_NOTE_CHARS):
             raise _BadRequest(f"note must be text of at most {diagnosis.MAX_NOTE_CHARS} characters.")
+        rerun_failed_tasks: bool | None = None
+        if "rerun_failed_tasks" in payload:
+            raw_rerun = payload["rerun_failed_tasks"]
+            if not isinstance(raw_rerun, bool):
+                raise _BadRequest("rerun_failed_tasks must be a boolean")
+            rerun_failed_tasks = raw_rerun
 
         store, repo, loader = self.server.store, self.server.repo_path, self.server.loader
         if action == "prepare":
@@ -6610,9 +6646,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         )
                 handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True)
 
+            changed_files = handoff.changed_files_between(repo, baseline_sha, head_sha)
             retried = store.return_handoff_run(
                 run_id, milestone_id=info["milestone_id"], branch_name=branch_name,
                 baseline_sha=baseline_sha, handoff_sha=head_sha, note=note, idempotency_key=key,
+                rerun_failed_tasks=rerun_failed_tasks, changed_files=changed_files,
                 before_return=release_takeover, resume_message="Run resumed after manual handoff",
             )
         if retried.replayed:

@@ -56,6 +56,10 @@
   gap: 0.5rem;
 }
 
+.diagnosis-defaults__select {
+  max-width: 100%;
+}
+
 @media (max-width: 375px) {
   .diagnosis-defaults__row {
     grid-template-columns: minmax(0, 1fr);

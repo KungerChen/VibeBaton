@@ -43,7 +43,7 @@ interface AnswerTurn {
 export type AssistantMessage = Readonly<
   | { role: 'user'; content: string }
   | {
-    role: 'assistant'; content: string; stopped: boolean;
+    role: 'assistant'; content: string; thinking?: string; stopped: boolean;
     references: readonly ChatReference[]; workspace: WorkspaceIdentity | null;
   }
 > | AssistantAttachment;
@@ -68,6 +68,7 @@ type AnswerStatus = 'starting' | 'answering' | 'tool';
 
 export interface ActiveAnswer {
   readonly text: string;
+  readonly thinking: string;
   readonly status: AnswerStatus;
   readonly toolName: string | null;
   readonly stopping: boolean;
@@ -206,7 +207,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
 
   function finishAnswer(
     { workspace, attachments }: AnswerTurn, text: string, stopped: boolean, patch: Partial<AssistantState> = {},
-    references: readonly ChatReference[] = [],
+    references: readonly ChatReference[] = [], thinking = '',
   ) {
     const { currentWorkspace, messages: history } = state;
     const items = attachments.map((item) => {
@@ -218,8 +219,12 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
         : item.card;
       return { ...item, card: staleOutsideWorkspace(card, currentWorkspace) };
     });
-    const messages: readonly AssistantMessage[] = text || items.length
-      ? [...history, { role: 'assistant', content: text, stopped, references, workspace }, ...items]
+    const messages: readonly AssistantMessage[] = text || thinking || items.length
+      ? [
+        ...history,
+        { role: 'assistant', content: text, ...(thinking ? { thinking } : {}), stopped, references, workspace },
+        ...items,
+      ]
       : history;
     update({ ...patch, messages, activeAnswer: null });
   }
@@ -270,6 +275,9 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       case 'delta':
         update({ ...session, activeAnswer: { ...answer, text: answer.text + event.text } });
         break;
+      case 'thinking_delta':
+        update({ ...session, activeAnswer: { ...answer, thinking: answer.thinking + event.text } });
+        break;
       case 'tool':
         update({ ...session, activeAnswer: { ...answer, status: 'answering', toolName: null } });
         break;
@@ -287,7 +295,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
         break;
       case 'done':
         adoptTurnWorkspace(turn, event.workspace);
-        finishAnswer(turn, event.text, event.stopped, session, event.references);
+        finishAnswer(turn, event.text, event.stopped, session, event.references, event.thinking || answer.thinking);
         break;
       case 'error': {
         const offline = event.code === 'OFFLINE' && sameWorkspace(turn.workspace, state.currentWorkspace);
@@ -296,7 +304,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
           tier: offline ? 'offline' : state.tier,
           connection: offline ? null : state.connection,
           error: { code: event.code, message: event.error },
-        });
+        }, [], answer.thinking);
         break;
       }
     }
@@ -322,7 +330,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     update({
       messages: [...state.messages, question],
       draft: '',
-      activeAnswer: { text: '', status: 'starting', toolName: null, stopping: false, tierDecision: null, workspace: turn.workspace },
+      activeAnswer: { text: '', thinking: '', status: 'starting', toolName: null, stopping: false, tierDecision: null, workspace: turn.workspace },
       error: null,
     });
 
@@ -342,19 +350,21 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
           });
           return;
         }
-        const { text, stopping } = state.activeAnswer;
+        const { text, thinking, stopping } = state.activeAnswer;
         finishAnswer(turn, text, stopping, {
           error: {
             code: (cause instanceof ApiError && cause.code) || 'REQUEST_FAILED',
             message: cause instanceof Error ? cause.message : undefined,
           },
-        });
+        }, [], thinking);
       }
     } finally {
       if (activeChat === chat) {
         activeChat = null;
         // A local abort can close the stream before the server's final event arrives.
-        if (state.activeAnswer) finishAnswer(turn, state.activeAnswer.text, state.activeAnswer.stopping);
+        if (state.activeAnswer) {
+          finishAnswer(turn, state.activeAnswer.text, state.activeAnswer.stopping, {}, [], state.activeAnswer.thinking);
+        }
       }
     }
   }

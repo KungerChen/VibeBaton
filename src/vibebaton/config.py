@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import math
 import os
 import re
@@ -19,6 +20,7 @@ from .approval_policy import APPROVAL_PRESETS, derive_preset, normalize_gates
 from .model_speed import split_speed
 from .schemas import is_panel_member_id
 
+_LOGGER = logging.getLogger(__name__)
 ALLOWED_BUDGET_PROFILES = ("eco", "balanced", "max_quality")
 _WEBHOOK_FORMATS = ("auto", "generic", "slack", "discord", "feishu", "wecom", "dingtalk")
 _DYNAMIC_EFFORTS = ("low", "high", "max")
@@ -214,6 +216,7 @@ class DiagnosisSettings:
 
     auto_on_failure: bool = True
     auto_apply: bool = False
+    model: str | None = None
 
 
 @dataclass
@@ -473,14 +476,22 @@ def _parse_diagnosis(raw: object) -> DiagnosisSettings:
         return DiagnosisSettings()
     if not isinstance(raw, Mapping):
         raise ValueError("Invalid diagnosis. Expected a table.")
+    parsed: dict[str, Any] = {}
     for key, value in raw.items():
-        if key not in ("auto_on_failure", "auto_apply"):
+        if key not in ("auto_on_failure", "auto_apply", "model"):
             raise ValueError(
-                f"Invalid diagnosis.{key}: unknown key. Expected auto_on_failure or auto_apply."
+                f"Invalid diagnosis.{key}: unknown key. Expected auto_on_failure, auto_apply, or model."
             )
-        if type(value) is not bool:
-            raise ValueError(f"Invalid diagnosis.{key} {value!r}. Expected true or false.")
-    return DiagnosisSettings(**raw)
+        if key == "model":
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"Invalid diagnosis.model {value!r}. Expected a provider:model string.")
+            cleaned = value.strip() if isinstance(value, str) else ""
+            parsed[key] = cleaned or None
+        else:
+            if type(value) is not bool:
+                raise ValueError(f"Invalid diagnosis.{key} {value!r}. Expected true or false.")
+            parsed[key] = value
+    return DiagnosisSettings(**parsed)
 
 
 def normalize_worktree_relpath(raw: object, *, field_name: str) -> str:
@@ -686,6 +697,12 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
             auth_error_regex=auth_error_regex,
         )
 
+    if "opencode_http" not in providers:
+        from . import opencode_api
+
+        if opencode_api.resolve_opencode_api_key():
+            providers["opencode_http"] = opencode_api.OPENCODE_HTTP_PROVIDER
+
     roles: dict[str, RoleConfig] = {}
     for name, item in raw.get("roles", {}).items():
         fallbacks = _parse_fallback_targets(item.get("fallback", []))
@@ -744,15 +761,44 @@ class HotReloadConfig:
         self.path = path.resolve()
         self._lock = threading.RLock()
         self._mtime_ns: int = -1
+        self._failed_mtime_ns: int | None = None
+        self._last_error: str | None = None
         self._config: BatonConfig | None = None
         self.reload(force=True)
 
     def reload(self, force: bool = False) -> BatonConfig:
         with self._lock:
-            stat = os.stat(self.path)
-            if force or self._config is None or stat.st_mtime_ns != self._mtime_ns:
+            if force or self._config is None:
+                stat = os.stat(self.path)
                 self._config = load_config(self.path)
                 self._mtime_ns = stat.st_mtime_ns
+                self._failed_mtime_ns = None
+                self._last_error = None
+                return self._config
+
+            try:
+                stat = os.stat(self.path)
+            except OSError as exc:
+                msg = str(exc)
+                if msg != self._last_error:
+                    _LOGGER.warning("Failed to stat config %s; keeping previous valid config: %s", self.path, exc)
+                    self._last_error = msg
+                return self._config
+
+            if stat.st_mtime_ns == self._mtime_ns or stat.st_mtime_ns == self._failed_mtime_ns:
+                return self._config
+
+            try:
+                self._config = load_config(self.path)
+            except (OSError, ValueError) as exc:
+                self._failed_mtime_ns = stat.st_mtime_ns
+                self._last_error = str(exc)
+                _LOGGER.warning("Failed to hot-reload config %s; keeping previous valid config: %s", self.path, exc)
+                return self._config
+
+            self._mtime_ns = stat.st_mtime_ns
+            self._failed_mtime_ns = None
+            self._last_error = None
             return self._config
 
     @property
