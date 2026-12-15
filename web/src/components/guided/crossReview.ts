@@ -17,7 +17,15 @@ const CLAUDE_ALIASES = new Map([
 ]);
 const EFFORTS = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
 
-function modelAndEffort(provider: string, spec: string): { model: string; effort: string } {
+/** The catalog shape needed to recognize full model IDs, matching panel_cross_review.find_catalog_model. */
+export interface CrossReviewCatalogEntry {
+  readonly id: string;
+  readonly providers: readonly string[];
+}
+
+export function modelAndEffort(
+  provider: string, spec: string, models: readonly CrossReviewCatalogEntry[] = [],
+): { model: string; effort: string } {
   const text = spec.trim();
   const colon = text.indexOf(':');
   const channel = colon < 0 ? provider : text.slice(0, colon);
@@ -26,6 +34,10 @@ function modelAndEffort(provider: string, spec: string): { model: string; effort
   const id = at < 0 ? body : body.slice(0, at);
   const effort = at < 0 ? '' : body.slice(at + 1);
   const model = channel === 'claude_sub' ? CLAUDE_ALIASES.get(id) ?? id : id;
+
+  // A full model ID in the active catalog takes priority over the legacy effort suffix below.
+  const entry = models.find((candidate) => candidate.id === model && candidate.providers.includes(channel));
+  if (entry) return { model: entry.id, effort };
 
   // Older settings can use a bundled model ID followed by a hyphen and effort.
   const hyphen = model.lastIndexOf('-');
@@ -38,8 +50,10 @@ function modelAndEffort(provider: string, spec: string): { model: string; effort
 }
 
 /** Specialists on the same model share a key across providers and effort settings. */
-export function canonicalModelKey(provider: string, model: string): string {
-  return modelAndEffort(provider, model).model;
+export function canonicalModelKey(
+  provider: string, model: string, models: readonly CrossReviewCatalogEntry[] = [],
+): string {
+  return modelAndEffort(provider, model, models).model;
 }
 
 export type CrossReviewIneligibleReason = 'single_model' | 'too_many_models' | 'ineligible';
@@ -53,9 +67,14 @@ function modelEligibility(count: number): CrossReviewEligibility {
   return { eligible: true, reason: null };
 }
 
-export function eligibility(panelists: readonly Pick<PanelSpecialist, 'provider' | 'model'>[]): CrossReviewEligibility {
-  const models = new Set(panelists.map(({ provider, model }) => canonicalModelKey(provider, model)).filter(Boolean));
-  return modelEligibility(models.size);
+export function eligibility(
+  panelists: readonly Pick<PanelSpecialist, 'provider' | 'model'>[],
+  models: readonly CrossReviewCatalogEntry[] = [],
+): CrossReviewEligibility {
+  const distinct = new Set(
+    panelists.map(({ provider, model }) => canonicalModelKey(provider, model, models)).filter(Boolean),
+  );
+  return modelEligibility(distinct.size);
 }
 
 export function plannedCalls(seatCount: number, distinctModels: number, enabled: boolean): number {
@@ -63,12 +82,13 @@ export function plannedCalls(seatCount: number, distinctModels: number, enabled:
 }
 
 /** Pass the active panelists, including any manual choices, and the recommended synthesizer. */
-export function buildSnapshot({ panelists = [], panel_synthesizer: synthesizer }: Pick<
-  WorkflowRecommendation, 'panelists' | 'panel_synthesizer'
->): CrossReviewSnapshot | null {
+export function buildSnapshot(
+  { panelists = [], panel_synthesizer: synthesizer }: Pick<WorkflowRecommendation, 'panelists' | 'panel_synthesizer'>,
+  models: readonly CrossReviewCatalogEntry[] = [],
+): CrossReviewSnapshot | null {
   if (!synthesizer?.provider || !synthesizer.model) return null;
 
-  const seats = panelists.map(({ id, provider, model }) => ({ id, provider, ...modelAndEffort(provider, model) }));
+  const seats = panelists.map(({ id, provider, model }) => ({ id, provider, ...modelAndEffort(provider, model, models) }));
   const distinctModels = new Set(seats.map(({ model }) => model)).size;
   if (seats.some(({ model }) => !model) || !modelEligibility(distinctModels).eligible) return null;
 
