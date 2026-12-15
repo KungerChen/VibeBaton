@@ -5993,3 +5993,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - GuidedLaunchBar.tsx 按提供方和型号检查角色及专家的后继，缺失时异步补读目录并同步给蓝图。返回编辑器后继续接收结果。目录缺失期间保留已规范化的规格，禁用该后继的强度选择，正常发车不等待补读。
 - 定向门禁 61 项通过。测试核对两个选择器只提供 low、medium、high，编辑专家后模拟发车保留 gpt-6.3-sol@medium。未实际发车，浏览器走查按 RFC 由宿主终审。证据在 %TEMP%/m3sol1313/，Python 使用独立 Git 副本 repo（临时快照 60c6248），隔离 HOME 与 USERPROFILE，追加本记录前已逐字节核对 1125 个跟踪文件。
 - 14:07 PST，类型检查、构建及前端全量（195 文件、3009 项）通过，Vite 提示部分分块超过 500 kB。Python 门禁退出码 0，241 模块、3358 项，跳过 21 项，0 失败。test_conflict_resolver_engine 并行首跑 3 项超时，原时限独立复核通过，记 1 个 FLAKY。已自测，待用户验收。
+
+## 20261215-155300-p31-final-review
+
+- 2026-12-15 15:53 PST，宿主接管完成 Phase 31「默认模型机制」（`run-request-a2c85ede7330c3f89df0808077f2281270626a7c1dcbc706c39ac0331f71d30b`）L0 终审与收尾：在独立干净工作树 `D:\Projects\VibeBaton-wt-p31-final`（分支 `review/p31-final`）合入 `main`（`7e34a34`，解决 `model_catalog.py`、`studio_settings.py`、`web_server.py` 3 处冲突，提交 `b400669`）。按用户「不要再打回了」指令终止 M3 反复打回空转，由宿主直接补齐 `GuidedLaunchBar.tsx` `syncMissingTargets`（`syncedCatalog` 去重同步已存在后继强度收窄的目录）及 `GuidedWorkbench.phase31.test.tsx` 回归（`254f12d`，定向 3 文件 62 项全过），并修复合入 `main`（`10ab225`）后暴露的 `_merge_opencode_catalog_models` 缺少 `infer_family` 定义及 `provider_listed` 键问题（`b3fe1af`）。
+- 验证门禁（独立工作树 `D:\Projects\VibeBaton-wt-p31-final`）：
+  - `npm.cmd --prefix web run typecheck` 退出码 0；`npm.cmd --prefix web run build -- --configLoader runner` 退出码 0（1957 modules）。
+  - `npm.cmd --prefix web test`：193 文件 / 3015 项通过；4 文件 / 5 项失败均源自合入的 `main`（`7e34a34`）既有 OpenCode/Assistant 改动（`tokensContract.test.ts`、`movedControlsInventory.test.ts`、`assistant/api.test.ts`、`assistant/strings.test.ts`），Phase 31 相关测试全过。
+  - 隔离 `HOME` / `USERPROFILE` 运行 `python scripts/run_tests_parallel.py --keep-going`：244 模块 / 3404 项（1927.776s），242 模块通过（`test_conflict_resolver_engine.py` 并行超时后独跑复核通过，记 1 FLAKY；skipped=14，not run=0）；仅 2 模块失败且源自 `main`（`10ab225` / `c974ec8`）既有 Assistant 改动（`test_assistant_transport_probe_integration.py`、`test_assistant_actions_parity.py`），Phase 31 未改该 2 文件且自身零失败。
+- 独立临时端口浏览器走查（随机端口 `49213`/`59790`/`56921`，完全隔离 `HOME`/`USERPROFILE`，未触碰 7860 端口及 `~/.vibebaton/remote_auth.json`）：验证 EN/ZH 首次使用推荐卡不自动前进、「使用推荐阵容」写入 `last_used` 后直接发车（`201`）、「我自己配置」未改禁发与改 1 角色解锁发车（`201`）、设置页 `last_used` 为空禁用自动组队开关与「角色与模型」被动升级提示点击仅改下拉不自动保存、发车确认卡单主按钮及「有更新的型号」四动作（`这次不换`+重载复现、`逐个选择`、`不再提醒` 写入 `studio_settings.json`、`全部更换` 经 `POST /api/config/role-models` 写回替换 `baton.toml` `bulk_worker` 内联 `fallback` 为 `codex_sub:gpt-6.3-sol@medium` 且保留 `# preserve comment on upgrade` 注释）；全程 0 console errors、0 page errors。
+- 按用户授权完成 L0 终审结单并准备快进合入 `main`。
+
