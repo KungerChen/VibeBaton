@@ -399,6 +399,8 @@ export interface ModelCatalogEntry {
   label: string;
   family: string;
   providers: string[];
+  /** Providers whose own lists confirm this model. Absent on older servers. */
+  provider_listed?: string[];
   status: 'latest' | 'legacy' | 'synced';
   cost_tier: 'flagship' | 'standard' | 'eco';
   rank: number;
@@ -441,6 +443,8 @@ export interface ModelCatalogResponse {
   cache: {
     path: string;
     fetched_at: number | null;
+    local_refreshed_at?: number | null;
+    refreshing?: boolean;
     age_sec: number | null;
     stale: boolean;
     /** Last background sync failure; cleared after the next successful fetch. */
@@ -836,6 +840,45 @@ export interface SceneSlots {
   execute: string[];
 }
 export type SceneTable = Record<SceneId, SceneSlots>;
+
+export interface UpgradeQuery {
+  lineup: Pick<WorkflowLineup, 'roles' | 'model_overrides'>;
+  panelists?: GuidedLaunchRunRequest['panelists'];
+  scenes?: SceneTable;
+}
+
+export interface UpgradePrice {
+  input_per_1m: number;
+  output_per_1m: number;
+  cached_input_per_1m: number;
+}
+
+export interface UpgradeSlot {
+  kind: 'role' | 'panelist' | 'scene' | 'fallback';
+  id: string;
+  from_spec: string;
+  to_spec: string;
+}
+
+export interface ModelUpgrade {
+  fingerprint: string;
+  provider: string;
+  from_model: string;
+  to_model: string;
+  from_label: string;
+  to_label: string;
+  availability: 'provider_list' | 'feed';
+  price_from: UpgradePrice | null;
+  price_to: UpgradePrice | null;
+  slots: UpgradeSlot[];
+}
+
+export interface UpgradeReply { upgrades: ModelUpgrade[]; refreshing: boolean }
+export interface Selection { fingerprints: string[] }
+export interface ProjectSelection extends Selection { expected_workspace: WorkspaceIdentity }
+export interface ProjectResult { changed: string[]; skipped?: string }
+export interface BackgroundRefreshResult { ok: true; started: boolean }
+
 export interface SceneTargetOption {
   provider: string;
   model: string;
@@ -2530,6 +2573,28 @@ export class BatonApiClient {
 
   getModelCatalog(): Promise<ModelCatalogResponse> {
     return this.requestJson('/api/models/catalog');
+  }
+
+  refreshModelCatalogInBackground(): Promise<BackgroundRefreshResult> {
+    return this.requestJson('/api/models/catalog/sync', { method: 'POST', body: { background: true } });
+  }
+
+  queryModelUpgrades({ lineup, panelists, scenes }: UpgradeQuery): Promise<UpgradeReply> {
+    // A launch may include presentation and workflow fields outside the query contract.
+    const body: UpgradeQuery = {
+      lineup: { roles: lineup.roles, model_overrides: lineup.model_overrides },
+      panelists: panelists?.map(({ id, provider, model }) => ({ id, provider, model })),
+      scenes,
+    };
+    return this.requestJson('/api/models/upgrades', { method: 'POST', body });
+  }
+
+  dismissModelUpgrades(body: Selection): Promise<{ ok: true }> {
+    return this.requestJson('/api/models/upgrades/dismiss', { method: 'POST', body });
+  }
+
+  applyRoleModelUpgrades(body: ProjectSelection): Promise<ProjectResult> {
+    return this.requestJson('/api/config/role-models', { method: 'POST', body });
   }
 
   syncModelCatalog(force = false): Promise<ModelCatalogSyncResponse> {

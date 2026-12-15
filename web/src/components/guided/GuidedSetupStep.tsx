@@ -904,6 +904,11 @@ export function GuidedDriverRow({
 }
 
 export interface GuidedSetupStepProps {
+  firstUse?: import('./GuidedWorkbench').FirstUseState;
+  /** Resolve after last_used is saved and accepted. Reject to keep the card open. */
+  onAcceptRecommendation?(lineup: RecommendedLineup): Promise<void>;
+  /** Continue without saving and request the lineup editor. */
+  onConfigureManually?(lineup: RecommendedLineup): void;
   locale: Locale;
   onReady(lineup: RecommendedLineup): void;
   /** Resolved client mode (`null` waits until `client.init()` completes before scanning). */

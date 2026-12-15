@@ -359,6 +359,10 @@ type BrainstormLabels = (typeof MESSAGES)['en']['guided']['brainstorm'];
 export type LineupDraft = Pick<SavedLineupProfile, 'roles' | 'model_overrides' | 'panelists'>;
 
 export interface GuidedBrainstormStepProps {
+  firstUse?: import('./GuidedWorkbench').FirstUseState;
+  lineupEditorRequested?: boolean;
+  onLineupEditorOpened?(): void;
+  upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
   labLineup?: (LabLineupHandoff & { token: number }) | null;
   /** A draft carried from the paste fast lane; a new token appends it to the unsent composer text once. */
   carriedDraft?: { text: string; token: string };

@@ -760,6 +760,14 @@ export function GuidedLiveCanvas({
   );
 }
 
+/** Owned by the current Studio session. Never serialize these flags into GuidedSession. */
+export type FirstUseState = 'loading' | 'first' | 'configured' | 'failed' | 'accepted';
+
+export interface ModelUpgradeSession {
+  skipped: ReadonlySet<string>;
+  onSkip(fingerprints: readonly string[]): void;
+}
+
 export interface GuidedWorkbenchProps {
   /** The app keeps the workbench mounted while the Lab is open. */
   active?: boolean;

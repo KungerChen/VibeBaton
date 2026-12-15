@@ -360,7 +360,14 @@ function prefersReducedMotion(): boolean {
   }
 }
 
+/** Commit together after project and custom scene writes succeed. Preserve customized. */
+export type UpgradedSelection = Pick<import('./GuidedBrainstormStep').LaunchRequest, 'lineup' | 'panelists' | 'scenes'>;
+
 export interface GuidedLaunchBarProps {
+  lineupEditorRequested?: boolean;
+  onLineupEditorOpened?(): void;
+  upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
+  onUpgradesApplied?(selection: UpgradedSelection): void;
   recommendation: WorkflowRecommendation;
   lineup: RecommendedLineup;
   mode: WorkflowMode;
