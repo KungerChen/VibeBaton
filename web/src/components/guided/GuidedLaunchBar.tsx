@@ -782,8 +782,10 @@ export function GuidedLaunchBar({
     : suppliedUpgradeContext;
   const latestUpgradeContext = useRef(upgradeContext);
   latestUpgradeContext.current = upgradeContext;
-  const latestCallbacks = useRef({ onUpgradesApplied, onSceneModeUpdated });
-  latestCallbacks.current = { onUpgradesApplied, onSceneModeUpdated };
+  const latestCallbacks = useRef({
+    onUpgradesApplied, onSceneModeUpdated, dispatchCrossReview: crossReview?.dispatch,
+  });
+  latestCallbacks.current = { onUpgradesApplied, onSceneModeUpdated, dispatchCrossReview: crossReview?.dispatch };
   const confirmationOpen = Boolean(!locked && !savedLaunch && confirmationView && upgradeContext && upgradeSession && onUpgradesApplied);
   const upgradeQueryKey = upgradeContext
     ? JSON.stringify([upgradeContext.workspace, upgradeQuery(upgradeContext.request), upgradeContext.sceneMode]) : '';
@@ -839,9 +841,13 @@ export function GuidedLaunchBar({
       const latestRequest = latestUpgradeContext.current?.request;
       if (!latestRequest) return false;
       const next = upgradedSelection(latestRequest, targets, request, savedSceneTable);
-      // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists.
+      // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists,
+      // and explicit dispatch handles upgrades returning to the prior custom/recommended lineup after plan_changed.
       if (next.lineup !== undefined || next.panelists !== undefined || next.scenes !== undefined) {
         latestCallbacks.current.onUpgradesApplied?.(next);
+        if (next.panelists !== undefined || next.lineup !== undefined) {
+          latestCallbacks.current.dispatchCrossReview?.({ type: 'lineupChanged' });
+        }
       }
       return true;
     } catch {

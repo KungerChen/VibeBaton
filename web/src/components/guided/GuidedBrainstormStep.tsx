@@ -1359,15 +1359,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
       setSelectedLineup(nextLineup);
       saveWorkflow(nextLineup, mode, preset, selection.lineup.size);
     }
-    if (selection.panelists) {
-      const previous = request.panelists ?? activeRecommendation?.panelists;
-      if (selection.panelists.length !== previous?.length || selection.panelists.some((seat, index) => {
-        const prior = previous[index];
-        return seat.id !== prior.id || seat.provider !== prior.provider || seat.model !== prior.model;
-      })) {
-        setCustomPanelists(selection.panelists);
-      }
-    }
+    if (selection.panelists) setCustomPanelists(selection.panelists);
     if (selection.scenes !== undefined) setScenes(selection.scenes);
   }
 

@@ -355,6 +355,38 @@ test('upgrades use the reconfirmed server seats and preserve untouched experts w
   expect(workbench.startRun).toHaveBeenCalledOnce();
 });
 
+test('upgrading a plan_changed seat back to the initial recommendation clears consent and updates launch', async () => {
+  const workbench = await mount(THREE, initialSession(), { path: '/repo', generation: 1 });
+  workbench.start.mockReturnValueOnce(Response.json({ code: 'plan_changed', snapshot: CHANGED }, { status: 409 }));
+  await click(workbench.trigger());
+  await workbench.confirm();
+  await workbench.launch();
+  await workbench.confirm();
+
+  workbench.query.mockResolvedValueOnce({ refreshing: false, upgrades: [{
+    fingerprint: `model-upgrade:${PROVIDER}:${D}->${C}`, provider: PROVIDER,
+    from_model: D, to_model: C, from_label: D, to_label: C,
+    availability: 'provider_list', price_from: null, price_to: null,
+    slots: [{ kind: 'panelist', id: 'seat_3', from_spec: `${D}@high`, to_spec: `${C}@high` }],
+  }] });
+  await click(workbench.button(m3.launch.action));
+  expect(workbench.query.mock.calls.at(-1)?.[0].panelists).toEqual(recommended(CHANGED).panelists);
+  await click(workbench.button(m3.launch.upgrades.all));
+
+  expect(workbench.trigger().getAttribute('aria-checked')).toBe('false');
+  await click(workbench.trigger());
+  expectDisplayedPlan(workbench.dialog(), THREE);
+  await workbench.confirm();
+  await click(workbench.button(m3.launch.confirm));
+
+  expect(workbench.startRun).toHaveBeenCalledTimes(2);
+  expect(workbench.start.mock.calls[1][0]).toEqual(expect.objectContaining({
+    panelists: recommended(THREE).panelists,
+    cross_review: true,
+    cross_review_snapshot: THREE,
+  }));
+});
+
 test('server ineligibility disables cross-review and explains the refusal', async () => {
   const workbench = await mount(TWO);
   workbench.start.mockReturnValueOnce(Response.json({ code: 'ineligible', snapshot: null }, { status: 409 }));
