@@ -625,20 +625,27 @@ def derive_handoffs(
     return handoffs
 
 
-def acceptance_criteria(rfc_text: str) -> list[dict[str, Any]]:
-    """The numbered acceptance criteria of an RFC, each with its own text (fenced blocks excluded)."""
-    criteria: list[dict[str, Any]] = []
-    current: dict[str, Any] | None = None
-    for line in _parse_document(rfc_text)[0].get("acceptance", []):
-        match = _NUMBERED.match(line)
-        if match:
-            current = {"index": int(match.group("index")), "text": match.group("text").strip()}
-            criteria.append(current)
-        elif not line.strip():
+def _numbered_clauses(lines: Iterable[str]) -> list[tuple[int, list[str]]]:
+    """Group unfenced acceptance lines, retaining indentation and original line endings."""
+    clauses: list[tuple[int, list[str]]] = []
+    current = None
+    for line in lines:
+        body = line.rstrip("\r\n")
+        if match := _NUMBERED.match(body):
+            current = [match["text"] + line[len(body):]]
+            clauses.append((int(match["index"]), current))
+        elif not body.strip():
             current = None
         elif current is not None:
-            current["text"] += " " + line.strip()
-    return criteria
+            current.append(line)
+    return clauses
+
+
+def acceptance_criteria(rfc_text: str) -> list[dict[str, Any]]:
+    """The numbered acceptance criteria of an RFC, each with its own text (fenced blocks excluded)."""
+    lines = _parse_document(rfc_text)[0].get("acceptance", [])
+    return [{"index": index, "text": " ".join(line.strip() for line in parts)}
+            for index, parts in _numbered_clauses(lines)]
 
 
 def freeze_repair_rfc(run_dir: Path, source: Path) -> str:
@@ -674,63 +681,65 @@ def read_repair_rfc(run_dir: Path, expected_hash: str, recorded: str | None = No
 def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
     """Keep raw sections, including fenced examples, blank lines and subordinate headings."""
     sections: dict[str, list[list[str]]] = {"acceptance": [], "constraints": []}
-    clauses: dict[int, list[str]] = {}
-    current = None
+    acceptance_lines: list[str] = []
     section = fence = None
-    depth = 0
-    parent_depth = 0
-    for line in text.splitlines(keepends=True):
+    depth = parent_depth = 0
+    lines = text.splitlines(keepends=True)
+    headings = {}
+    fenced = set()
+    for pos, line in enumerate(lines):
         body = line.rstrip("\r\n")
         if fence:
+            fenced.add(pos)
             if _closes_fence(body, fence):
                 fence = None
-        else:
-            fence = _opening_fence(body)
-            heading = None if fence else _parse_heading(body)
-            if heading:
-                level = len(body.lstrip()) - len(body.lstrip().lstrip("#"))
-                current = None
-                kind = heading[1]
-                if kind is None and _BOUNDARY_HEADING.search(heading[0]):
-                    kind = "constraints"
-                if parent_depth and level <= depth:
-                    section, depth, parent_depth = "constraints", parent_depth, 0
-                # An explicit acceptance section can live inside Constraints.
-                # Keep generic headings such as "Testing" with the surrounding
-                # constraints and resume those constraints at the next sibling.
-                nested_acceptance = (
-                    section == "constraints" and depth and level > depth and kind == "acceptance"
-                    and not re.match(r"tests?\b|testing\b", heading[0], re.IGNORECASE)
-                )
-                if nested_acceptance:
-                    parent_depth = depth
-                if nested_acceptance or not section or not level or not depth or level <= depth:
-                    section = kind if kind in sections else None
-                    depth = level
-                    if section:
-                        sections[section].append([])
-                body = heading[2]
-            elif fence or not body.strip():
-                # Match acceptance_criteria boundaries. Detached examples and commands
-                # stay in the full section, not in the preceding criterion.
-                current = None
-            if section == "acceptance" and (item := _NUMBERED.match(body)):
-                index = int(item["index"])
-                if index in clauses:
-                    raise SchemaValidationError(f"Ambiguous RFC criterion AC-{index}")
-                ending = line[len(line.rstrip("\r\n")):]
-                current = clauses[index] = [item["text"] + ending]
-                sections[section][-1].append(line)
-                continue
+        elif fence := _opening_fence(body):
+            fenced.add(pos)
+        elif heading := _parse_heading(body):
+            headings[pos] = heading
+
+    ends = dict(zip(headings, [*list(headings)[1:], len(lines)]))
+    for pos, line in enumerate(lines):
+        if pos in headings:
+            label, kind, inline = headings[pos]
+            level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
+            acceptance_lines.append("")
+            if kind is None and _BOUNDARY_HEADING.search(label):
+                kind = "constraints"
+            if parent_depth and level <= depth:
+                section, depth, parent_depth = "constraints", parent_depth, 0
+            nested = section == "constraints" and depth and level > depth and kind == "acceptance"
+            if nested and re.match(r"tests?\b|testing\b", label, re.IGNORECASE):
+                # Keep unnumbered Testing notes in their surrounding constraints.
+                nested = bool(acceptance_criteria("".join(lines[pos:ends[pos]])))
+            if nested:
+                parent_depth = depth
+            if nested or not section or not level or not depth or level <= depth:
+                section = kind if kind in sections else None
+                depth = level
+                if section:
+                    sections[section].append([])
+            if section == "acceptance":
+                acceptance_lines.append(inline + line[len(line.rstrip("\r\n")):])
+        elif section == "acceptance" and pos not in fenced:
+            acceptance_lines.append(line)
         if section:
             sections[section][-1].append(line)
-        if current is not None:
-            current.append(line)
+
+    clauses = {}
+    for index, parts in _numbered_clauses(acceptance_lines):
+        if index in clauses:
+            raise SchemaValidationError(f"Ambiguous RFC criterion AC-{index}")
+        clauses[index] = parts
     return ({key: ["".join(lines) for lines in blocks] for key, blocks in sections.items()},
             {index: "".join(lines).rstrip("\r\n") for index, lines in clauses.items()})
 
 
-class MaterialTooLarge(SchemaValidationError):
+class MaterialNeedsSplit(SchemaValidationError):
+    """The reviewer cannot receive the entire repair delta."""
+
+
+class MaterialTooLarge(MaterialNeedsSplit):
     """Complete evidence cannot fit the selected review context."""
 
 
@@ -767,6 +776,11 @@ class ReviewSample:
             raise SchemaValidationError("Flagged change without repair delta")
         artifacts = dict(self.artifacts)
         receipts = {f"event/{e['id']}": _payload(e) for e in events if e["kind"] == "gate_receipt"}
+        bound = asdict(candidate)
+        recorded = [receipt.get("receipt_id") for receipt in receipts.values()
+                    if receipt.get("candidate") == bound and receipt.get("gate_suite_id") == suite.gate_suite_id]
+        if tuple(recorded) != suite.receipt_ids:
+            raise SchemaValidationError("Incomplete or conflicting candidate gate receipts")
         commands = {}
         for ref in self.evidence.refs:
             if ref.kind != "gate":
@@ -862,7 +876,7 @@ def build_repair_material(
         raise SchemaValidationError("Evidence belongs to another candidate or gate suite")
     changes = {r.id for r in evidence.refs if r.kind == "change"}
     if not evidence.delta_complete or (evidence.delta_present and not changes):
-        raise SchemaValidationError("Incomplete repair delta, manual split required")
+        raise MaterialNeedsSplit("Incomplete repair delta, manual split required")
     ids = {r.id for r in evidence.refs}
     gates = {r.id for r in evidence.refs if r.kind == "gate"}
     suite = evidence.gate_suite
@@ -888,7 +902,11 @@ def build_repair_material(
     required = selection.required_issue_ids
     priority = {issues[key].finding.criterion for key in required}
     criteria = tuple(sorted(refs.values(), key=lambda ref: ref.id not in priority))
+    repair = next((item for item in reversed(state.rounds)
+                   if item.billing_status == "charged" and item.output_candidate == state.candidate), None)
     payload = {
+        "cycle": state.cycle, "repair_round": repair.round if repair else 0,
+        "input_candidate": asdict(repair.input_candidate) if repair else None,
         "purpose": purpose, "target_id": spec.id, "candidate_id": state.candidate.candidate_id,
         "document_hash": expected_hash, "goal": spec.title,
         "tasks": [{"id": t.id, "title": t.title, "description": t.description,

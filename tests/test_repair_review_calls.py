@@ -34,7 +34,7 @@ class ReviewCalls(EngineHarness):
         self.request = self.state.pending.request
         self.cfg = self.engine.cfg
         for name in ("main", "backup"):
-            self.cfg.providers[name] = ProviderConfig(name, command=[sys.executable, "-c", "print(42)"])
+            self.cfg.providers[name] = ProviderConfig(name, command=[sys.executable, "-c", "print(42)", "{model}"])
         self.role = RoleConfig("milestone_reviewer", "main", "model", "old.md", [
             FallbackTarget("removed", "unused"), FallbackTarget("backup", "second"),
         ])
@@ -45,6 +45,7 @@ class ReviewCalls(EngineHarness):
         (self.templates / "repair_v1_task_review.md").write_text("TASK V1", encoding="utf-8")
 
     async def call(self, request=None, **kw):
+        self.git["resolve_ref_sha"].return_value = (request or self.request).candidate.candidate_sha
         return await self.engine._invoke_review_call(
             request=request or self.request, reviewer_role=self.role.name, prompt="candidate",
             workdir=self.repo, artifact_key="T_review_1" + "../" * 200, overrides={}, cfg=self.cfg, **kw,
@@ -53,6 +54,16 @@ class ReviewCalls(EngineHarness):
     def events(self, kind="role_completed"):
         return [json.loads(e["payload_json"]) for e in self.store.get_events("v1", limit=-1) if e["kind"] == kind]
 
+    def next_request(self):
+        """Independent probes must never reuse a completed or interrupted request."""
+        number = self.state.revision + 2
+        fresh = awaiting_review(number, self.state)
+        self.state = self.store.commit_repair(
+            TASK, ReviewDispatch(fresh.pending.request, fresh.gate_suite), expected_revision=self.state.revision,
+            operation_id=f"next-{number}", request_id=self.request.review_id,
+        )
+        self.request = self.state.pending.request
+
     def correct(self):
         corrected = replace(self.request, correction=1)
         self.store.commit_repair(TASK, ReviewDispatch(corrected, self.state.gate_suite),
@@ -60,19 +71,20 @@ class ReviewCalls(EngineHarness):
         return corrected
 
     async def test_golden_fallback_correction_and_restart(self):
-        self.cli.side_effect = [result("error"), result(text="invalid"), result(text="corrected"), result()]
+        self.cli.side_effect = [result("error"), result(text="invalid"), result(text="corrected")]
         first, actor = await self.call()
         self.assertEqual((first.text, actor), ("invalid", "backup:second"))
         self.engine.store = StateStore(self.store.db_path)
-        await self.call()
+        with self.assertRaisesRegex(SchemaValidationError, "already dispatched"):
+            await self.call()
         corrected = self.correct()
         await self.call(corrected)
         with self.assertRaisesRegex(SchemaValidationError, "Stale"):
             await self.call()
         invoked, completed = self.events("role_invoked"), self.events()
-        self.assertEqual([(p["correction"], p["attempt"]) for p in invoked], [(0, 1), (0, 2), (0, 3), (1, 1)])
-        self.assertEqual(len({p["call_id"] for p in invoked}), 4)
-        self.assertEqual(len({p["artifact_key"] for p in invoked}), 4)
+        self.assertEqual([(p["correction"], p["attempt"]) for p in invoked], [(0, 1), (0, 2), (1, 1)])
+        self.assertEqual(len({p["call_id"] for p in invoked}), 3)
+        self.assertEqual(len({p["artifact_key"] for p in invoked}), 3)
         self.assertEqual(first.artifact_key, invoked[1]["artifact_key"])
         self.assertEqual(first.call_id, invoked[1]["call_id"])
         root = self.engine._runtime_dir("v1")
@@ -90,6 +102,8 @@ class ReviewCalls(EngineHarness):
     async def test_invalid_template_is_not_a_dispatch(self):
         for command, model in [([], "m"), (["cli", "{bad}"], "m"), (["cli"], "m@high"),
                                (["cli"], "m@high+fast")]:
+            if self.events():
+                self.next_request()
             self.cfg.providers["main"].command = command
             self.role.model = model
             self.assertEqual((await self.call())[1], "backup:second")
@@ -97,13 +111,13 @@ class ReviewCalls(EngineHarness):
         self.assertEqual([e["reason"] for e in self.events("review_target_skipped")], ["template_error"] * 4)
 
     async def test_real_cli_startup_vs_started_error_and_legacy(self):
-        self.cfg.providers["backup"].command = [sys.executable, "-c", "raise SystemExit(126)"]
+        self.cfg.providers["backup"].command = [sys.executable, "-c", "raise SystemExit(126)", "{model}"]
         with patch("vibebaton.engine.run_provider_cli", run_provider_cli):
             from vibebaton import cli_runner
             start = cli_runner._start_cli_process
 
             async def launch(cmd, *args):
-                if cmd[-1] == "print(42)":
+                if "print(42)" in cmd:
                     raise PermissionError("denied")
                 return await start(cmd, *args)
 
@@ -120,6 +134,7 @@ class ReviewCalls(EngineHarness):
         self.cfg.providers["main"].type = "http"
         with patch("vibebaton.http_provider.run_http_provider", side_effect=[result("error"), result("auth_failed")]):
             await self.call()
+            self.next_request()
             self.cli.return_value = result("auth_failed")
             with self.assertRaises(_ProviderAuthExpired):
                 await self.call()
@@ -128,9 +143,11 @@ class ReviewCalls(EngineHarness):
     async def test_billing_and_cooldown(self):
         self.cli.side_effect = [result("rate_limited", quota_kind="billing_exhausted"), result(), result()]
         await self.call()
+        self.next_request()
         await self.call()
         self.assertEqual([e["provider"] for e in self.events()], ["main", "backup", "backup"])
         self.role.fallback.clear()
+        self.next_request()
         with self.assertRaises(_ProviderQuotaExhausted):
             await self.call()
         self.assertEqual(self.cli.await_count, 3)
@@ -182,6 +199,8 @@ class ReviewCalls(EngineHarness):
 
     async def test_internal_and_cancel_propagate(self):
         for error in (asyncio.CancelledError(), RuntimeError(), OSError("evidence"), FileNotFoundError()):
+            if self.events("role_invoked"):
+                self.next_request()
             self.cli.side_effect = error
             with self.assertRaises(type(error)):
                 await self.call()
@@ -251,6 +270,8 @@ class ReviewCalls(EngineHarness):
     async def test_workspace_and_internal_startup_faults(self):
         with patch("vibebaton.engine.run_provider_cli", run_provider_cli):
             for exc in (OSError(5, "IO error"), ValueError("internal"), PermissionError(13, "cwd", str(self.repo))):
+                if self.events("role_invoked"):
+                    self.next_request()
                 with patch("vibebaton.cli_runner._start_cli_process", side_effect=exc):
                     with self.assertRaises(type(exc)):
                         await self.call()
@@ -261,6 +282,7 @@ class ReviewCalls(EngineHarness):
         self.cli.side_effect = [result("timeout"), result()]
         await self.call(preferred=["backup:scene"])
         self.assertEqual([e["provider"] for e in self.events()], ["backup", "main"])
+        self.next_request()
         self.cli.side_effect = None
         self.cli.return_value = result()
         with patch("pathlib.Path.write_text", side_effect=OSError("output")):
@@ -268,8 +290,10 @@ class ReviewCalls(EngineHarness):
                 await self.call()
         self.assertEqual(len(self.events()), 3)
         self.assertFalse(self.events("role_fallback"))
+        self.assertEqual([e["reason"] for e in self.events("scene_fallback")], ["timeout"])
 
     async def test_orphan_output_blocks_reservation_without_charging(self):
+        self.git["resolve_ref_sha"].return_value = self.request.candidate.candidate_sha
         request_hash = hashlib.sha256(self.request.review_id.encode()).hexdigest()[:8]
         call_id = "f" * 32
         key = f"T_review_1_c0_{request_hash}_x0_a1_{call_id}"
@@ -294,3 +318,67 @@ class ReviewCalls(EngineHarness):
             with self.assertRaises(_ProviderQuotaExhausted):
                 await self.call(max_rate_limit_waits=1)
         self.assertEqual([e["attempt"] for e in self.events()], [1, 2])
+
+    async def test_template_skip_before_auth(self):
+        self.cfg.providers["main"].command = []
+        self.cli.return_value = result("auth_failed")
+        with self.assertRaises(_ProviderAuthExpired) as caught:
+            await self.call()
+        self.assertEqual(caught.exception.provider, "backup")
+
+    async def test_combined_parameter(self):
+        self.cfg.providers["main"].command = ["cli", "--model={model_name}", "--profile={effort}:{speed}"]
+        self.role.model = "model@high"
+        self.assertEqual((await self.call())[1], "backup:second")
+        self.assertEqual(len(self.events()), 1)
+
+    async def test_zero_wait_no_reset(self):
+        self.cfg.policies.max_quota_sleep_sec = 0
+        self.role.fallback.clear()
+        self.store.trigger_provider_cooldown("main", [86400], "busy")
+        with patch.object(self.engine, "_wait_provider_cooldown", side_effect=AssertionError("unexpected wait")):
+            with self.assertRaises(_ProviderQuotaExhausted):
+                await self.call()
+        self.assertFalse(self.events("quota_cooldown_wait"))
+
+    async def test_new_reset_retained_after_failed_backup(self):
+        self.cli.side_effect = [result("rate_limited", reliable_reset=True, reset_at=1),
+                                result("error"), result()]
+        with patch.object(self.store, "trigger_provider_cooldown", return_value=16):
+            await self.call(max_rate_limit_waits=1)
+        self.assertEqual([e["provider"] for e in self.events()], ["main", "backup", "main"])
+
+    async def test_cooling_preferred_recovers_after_main_failure(self):
+        self.role.fallback.clear()
+        self.cli.side_effect = [result("error"), result()]
+        with patch.object(self.store, "get_provider_cooldown",
+                          side_effect=lambda name: int(name == "backup" and not self.cli.await_count)):
+            await self.call(preferred=["backup:scene"])
+        self.assertEqual([e["model"] for e in self.events()], ["model", "scene"])
+
+    async def test_bounded_reset_after_failed_backup(self):
+        limited = result("rate_limited", reliable_reset=True, reset_at=1)
+        self.cli.side_effect = [limited, result("error"), limited]
+        with patch.object(self.store, "trigger_provider_cooldown", return_value=16):
+            with self.assertRaises(_ProviderQuotaExhausted):
+                await self.call(max_rate_limit_waits=1)
+        self.assertEqual([e["provider"] for e in self.events()], ["main", "backup", "main"])
+
+    async def test_inflight_and_empty_context_cannot_dispatch(self):
+        with self.assertRaisesRegex(SchemaValidationError, "context"):
+            await self.call(context_hash="")
+        self.cli.side_effect = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.call()
+        with self.assertRaisesRegex(SchemaValidationError, "already dispatched"):
+            await self.call()
+        self.assertEqual(len(self.events("role_invoked")), 1)
+
+    async def test_login_recovery_preserves_auth_seat(self):
+        self.cfg.providers["main"].command = []
+        self.cli.side_effect = [result("auth_failed"), result()]
+        with self.assertRaises(_ProviderAuthExpired):
+            await self.call()
+        self.store.log_event("v1", "human_decision", task_id=TASK.target_id, milestone_id="M1",
+                             payload=dict(decision="approve", candidate_sha=self.request.candidate.candidate_sha))
+        self.assertEqual((await self.call())[1], "backup:second")

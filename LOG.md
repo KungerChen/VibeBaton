@@ -6107,3 +6107,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 运行 55bd1d，节点交还前复现全部 5 条阻断。engine.py 在备用失败后保留可等待的冷却席位，认证提示指向实际失败的提供方，审核材料超长转入人工拆分待办。db.py 显示拆分提示，review_repair.py 拒绝 PASS 同时要求升级，范围挂账保留升级理由。evidence.py 处理约束中的显式验收章节和后续同级约束。
 - 新测试先复现 5 处失败，另证实无挂账的矛盾 PASS 也曾被接纳。初改误把普通 Testing 子标题移出约束，原始测试拦截，已修正。tests/test_repair_criteria.py、test_repair_review.py、test_repair_review_calls.py 与兼容、认证等 8 模块 157 项通过。证据在 vb-p32/evidence/m2-red.log、m2-targeted.log。待引擎重跑完整门禁、复审及用户验收。
 - 里程碑全量在 246/252 处超时 3600 秒，任务级时限选项不适用于里程碑。已将独立 bootstrap.toml 的外层门禁时限调至 7200 秒，单测断言和用例时限未变。用户提出微自举提速，按现有角色模板热加载功能在独立配置试行。修复模型跑定向测试，引擎在实际集成提交跑完整门禁，原计划未改。M2 前三轮执行者用时 4114.5、4179.4、4207.1 秒，换模板后首次 512.8 秒，随后 6 条门禁全部通过，复审仍发现本轮阻断。不同缺陷不可当作等量基准。仅限本次自举，试验记录在 evidence/micro-trial.json，配置回退副本 bootstrap.before-micro.toml。
+
+<a id="20261216-074706-p32-m2-fix5"></a>
+## 20261216-074706-p32-m2-fix5
+
+- 2026-12-16 07:47 PST，分支 baton/55bd1d/ms-m2，基线 638c428。按 M2 复审的 12 项阻断修复。新增测试已逐项复现，见 %TEMP%\m2-638-red.log。前轮 5 项修复保留。
+- evidence.py 按完整候选和验证轮核对有序回执，冻结条款与 acceptance_criteria 共用编号、续文规则。复审材料绑定返修轮和修前候选。增量不完整时进入人工拆分。review_repair.py、schemas.py 共同校验责任路径与关联路径。cli_runner.py 按渲染后保留的参数检查审核目标。
+- db.py 在事务内检查上下文和重复派发。engine.py 保存审核阵容，恢复原指令，按本次请求记录继续备用，补正优先原实际席位。按席位保留冷却重试次数，区分模板跳过与认证失败。初改后 7 个调用测试报错，分别为旧测试跨场景复用请求、过期请求错误顺序。独立场景改用独立请求，保留重启后拒绝重复派发的断言。
+- 回归覆盖 tests/test_repair_review.py、tests/test_repair_review_calls.py、tests/test_repair_criteria.py。条款、RFC、证据和 CLI 4 模块 71 项通过。第一组运行期间调整了条款共用逻辑和场景回退事件，复跑受影响的 5 模块 119 项通过，见 %TEMP%\m2-638-final.log。
+- 指定命令第一组 9 模块 168 项、第二组 5 模块 75 项通过，均无失败、波动或未运行模块。见 %TEMP%\m2-638-a.log 和 m2-638-b.log。git diff --check 通过。未调用真实模型，未提交。已自测，待引擎在集成提交上执行完整门禁、复审及用户验收。

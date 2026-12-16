@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from typing import Any, Literal, Mapping
 
-from .schemas import DeferredScopeItem, SchemaValidationError, VerdictKind, _issue_tier
+from .schemas import DeferredScopeItem, SchemaValidationError, VerdictKind, _issue_tier, is_reserved_filename
 
 REPAIR_CONTRACT = 1
 
@@ -726,8 +727,9 @@ def _ids(value: object, field: str) -> tuple[str, ...]:
 
 def _path(value: object, field: str) -> str:
     path = _text(value, field)
-    if (path != path.strip() or any(c in path for c in '\\:*?\x00')
-            or any(part in ("", ".", "..") for part in path.split("/"))):
+    if (path != path.strip() or re.search(r'[\\:*?"<>|\x00-\x1f\x7f]', path)
+            or any(not part or part.casefold() == ".git" or part.endswith((" ", "."))
+                   or is_reserved_filename(part) for part in path.split("/"))):
         raise SchemaValidationError(f"Expected exact repository path: {field}")
     return path
 

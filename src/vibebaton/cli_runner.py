@@ -841,6 +841,7 @@ def format_command_template(
     prompt_file: Path,
     output_file: Path,
     prompt: str = "",
+    require_review_target: bool = False,
 ) -> list[str]:
     model, speed = split_speed(model)
     if speed and not _SAFE_EFFORT_RE.fullmatch(speed):
@@ -876,12 +877,23 @@ def format_command_template(
     }
     placeholder_re = re.compile(r"\{(" + "|".join(re.escape(k) for k in mapping) + r")\}")
     rendered: list[str] = []
+    retained: list[str] = []
     for token in template:
         if (not effort and "{effort}" in token) or (not speed and "{speed}" in token):
             if rendered and rendered[-1] in ("--effort", "-c", "--config"):
                 rendered.pop()
+                retained.pop()
             continue
+        retained.append(token)
         rendered.append(placeholder_re.sub(lambda match: mapping[match.group(1)], token))
+    if require_review_target:
+        fields = {field for token in retained for field in placeholder_re.findall(token)}
+        if not fields.intersection({"model", "model_name"}):
+            raise ValueError("Command template cannot carry model")
+        if effort and not fields.intersection({"effort", "model"}):
+            raise ValueError("Command template cannot carry effort")
+        if speed and "speed" not in fields:
+            raise ValueError("Command template cannot carry speed")
     return rendered
 
 
@@ -903,11 +915,9 @@ def review_template_error(
         for name in re.findall(r"\{([^{}\s\"',]+)\}", token):
             if name not in allowed:
                 return f"Unknown command placeholder: {name}"
-    if "@" in model and not any("{effort}" in t or "{model}" in t for t in template):
-        return "Command template cannot carry effort"
     try:
         cmd = format_command_template(template, model=model, workdir=workdir, prompt=prompt,
-                                      prompt_file=prompt_file, output_file=output_file)
+                                      prompt_file=prompt_file, output_file=output_file, require_review_target=True)
     except ValueError as exc:
         return str(exc)
     if not cmd or not cmd[0].strip():

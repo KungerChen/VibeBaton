@@ -161,6 +161,9 @@ class RepairReviewTests(unittest.TestCase):
         for bad in ({"file": "../a"}, {"line": True}, {"related_paths": [{}]}, {"criterion": "AC99"}):
             self.invalid(dict(reject, blocking_issues=[blocker | bad]), ctx)
         del blocker["tier"]
+        for bad_path in ("src/a|b.py", "tests/b<.py", "src/a\\nb.py", "src/CON.txt", "src/dir./x"):
+            for bad in (dict(file=bad_path), dict(related_paths=[dict(path=bad_path, reason="test")])):
+                self.invalid(dict(reject, blocking_issues=[blocker | bad]), ctx)
         result = self.accept(dict(reject, blocking_issues=[blocker, blocker, dict(asdict(B), related_paths=[])]), ctx)
         self.assertEqual((len(result.issues), result.valid_rejects), (2, 1))
         amend = dict(target_id=TASK.target_id, candidate_id="C17", verdict="PLAN_AMENDMENT")
@@ -305,7 +308,7 @@ class ReviewIntegrationTests(EngineHarness):
         cfg = self.engine.cfg
         (self.repo / "prompts").mkdir()
         (self.repo / "legacy.md").write_text("conflicting template")
-        cfg.providers["main"] = ProviderConfig("main", command=[sys.executable, "-c", "print(42)"])
+        cfg.providers["main"] = ProviderConfig("main", command=[sys.executable, "-c", "print(42)", "{model}"])
         cfg.roles["milestone_reviewer"] = RoleConfig("milestone_reviewer", "main", "model", "legacy.md")
         self.args = dict(run_id="v1", target_id=self.node.target_id, task_id=None if final else TASK.target_id,
                          milestone_id="M1", context_title="test", acceptance_criteria=[], diff_text="legacy",
@@ -577,7 +580,7 @@ class ReviewIntegrationTests(EngineHarness):
 
     async def test_batch_skip_leaves_one_invocation(self):
         self.prepare_backup()
-        self.engine.cfg.providers["main"].command = ["sample", "{prompt}"]
+        self.engine.cfg.providers["main"].command = ["sample", "{model}", "{prompt}"]
         self.store.log_event("v1", "limits_in_force", payload={"max_invocations": 1})
         self.cli.side_effect = [self.reply(initial_pass())]
         with patch("vibebaton.cli_runner.sys.platform", "win32"), patch(
@@ -751,3 +754,78 @@ class ReviewIntegrationTests(EngineHarness):
         issue, = self.store.get_repair_state(TASK).issues
         self.assertEqual(issue.finding.file, "ui/[id].tsx")
         self.assertEqual(issue.finding.related_paths[0].path, "tests/[id].ts")
+
+    async def test_complete_gate_round(self):
+        self.prepare()
+        original = self.events("gate_receipt")[0]
+        events = self.store.get_events("v1")
+        for passed in (True, False):
+            duplicate = dict(original, passed=passed, exit_code=0 if passed else 1)
+            with self.subTest(passed=passed), self.assertRaises(SchemaValidationError):
+                self.sample.indexed_artifacts(events + [dict(id=999, kind="gate_receipt",
+                                                             payload_json=json.dumps(duplicate))])
+
+    async def test_incomplete_delta_waits(self):
+        self.prepare()
+        self.sample = replace(self.sample, evidence=replace(self.sample.evidence, delta_present=True,
+                                                             delta_complete=False))
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual(self.store.get_repair_state(TASK).pending.kind, "review_wait")
+        self.cli.assert_not_awaited()
+
+    async def resume_after_pause(self, response):
+        self.prepare_backup()
+        self.store.log_event("v1", "limits_in_force", payload={"max_invocations": 2})
+
+        def pause(*args, **kwargs):
+            self.store.pause_run("v1")
+            return response
+
+        self.cli.side_effect = pause
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        (self.repo / "prompts" / TASK_TEMPLATE.name).write_text("changed template")
+        self.args["overrides"]["milestone_reviewer"] = "main:changed"
+        self.store.resume_run("v1")
+        self.sample = replace(self.sample, request=self.store.get_repair_state(TASK).pending.request)
+        self.cli.side_effect = [self.reply(initial_pass())]
+        self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+        calls = self.events("role_invoked")
+        self.assertEqual(len({e["template_sha256"] for e in calls}), 1)
+        return [e["model"] for e in calls]
+
+    async def test_resume_initial_failure(self):
+        self.assertEqual(await self.resume_after_pause(CLIResult("error", 1, "", "failed", 1, [])),
+                         ["model", "second"])
+
+    async def test_resume_original_primary(self):
+        self.assertEqual(await self.resume_after_pause(self.reply({})), ["model", "model"])
+
+    async def test_invalid_windows_finding_requires_correction(self):
+        self.prepare()
+        finding = dict(asdict(A), criterion="AC-11", file="src/a|b.py",
+                       related_paths=[dict(path="tests/b<.py", reason="Regression")])
+        self.cli.side_effect = [self.reply(dict(initial_pass(), verdict="MINOR_FIX", blocking_issues=[finding])),
+                                self.reply(initial_pass())]
+        await self.call()
+        self.assertEqual(self.store.get_repair_state(TASK).valid_rejects, 0)
+        self.assertEqual([e["action"] for e in self.events("review_invalid")], ["correct"])
+
+    async def test_resume_changed_material_opens_decision(self):
+        self.prepare_backup()
+
+        def pause(*args, **kwargs):
+            self.store.pause_run("v1")
+            return CLIResult("error", 1, "", "failed", 1, [])
+
+        self.cli.side_effect = pause
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.store.resume_run("v1")
+        self.sample = replace(self.sample, known_limitations=("additional limitation",))
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual(self.cli.await_count, 1)
+        self.assertEqual(self.store.get_repair_state(TASK).pending.kind, "review_wait")
+        self.assertEqual(len(self.store.list_open_decisions("v1")), 1)

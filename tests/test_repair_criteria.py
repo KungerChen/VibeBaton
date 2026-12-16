@@ -7,9 +7,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tests.repair_fixtures import TASK, awaiting_review, initial_review
-from vibebaton.evidence import build_repair_material, freeze_repair_rfc, read_repair_rfc
+from vibebaton.evidence import acceptance_criteria, build_repair_material, freeze_repair_rfc, read_repair_rfc
 from vibebaton.review_repair import (
-    CandidateEvidence, Coverage, IssueStatus, NodeKey, apply_review,
+    CandidateEvidence, Coverage, IssueStatus, RepairRound, NodeKey, apply_review,
 )
 from vibebaton.schemas import CriterionBinding, MilestoneSpec, SchemaValidationError, TaskSpec
 
@@ -194,3 +194,24 @@ class RepairCriteriaTests(unittest.TestCase):
                     replace(linked, finding=replace(a.finding, criterion="AC-99"))):
             with self.assertRaisesRegex(SchemaValidationError, "issue reference"):
                 self.material("milestone", **(args | dict(state=replace(state, issues=(bad,)))))
+
+    def test_numbered_testing_and_fence_continuation(self):
+        for heading in ("## Constraints\n### Testing", "## Acceptance"):
+            with self.subTest(heading=heading):
+                text = heading + "\n11. first\n```sh\npytest\n```\n  continued\n12. second\n"
+                self.snapshot.write_bytes(text.encode())
+                binding = replace(BINDING, criterion_text=acceptance_criteria(text)[0]["text"])
+                material = self.material(expected_hash=hashlib.sha256(text.encode()).hexdigest(), bindings=[binding])
+                self.assertEqual(material.criteria[0].text, "first\n  continued")
+
+    def test_repair_round_bound_to_context(self):
+        before = rejected().candidate
+        repair = RepairRound(1, "R1", before, ("B001",), (), "main:model", "charged",
+                             output_candidate=self.state.candidate)
+        def material(number):
+            return self.material(state=replace(self.state, rounds=(replace(repair, round=number),)))
+        first = material(1)
+        self.assertNotEqual(first.context_hash, material(2).context_hash)
+        data = json.loads(first.content)
+        self.assertEqual(data["repair_round"], 1)
+        self.assertEqual(data["input_candidate"]["candidate_id"], before.candidate_id)

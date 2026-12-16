@@ -468,7 +468,9 @@ class _ReviewCall:
     purpose: str
     template: str
     instructions: str
-    context_hash: str = ""
+    context_hash: str
+    lineup: tuple[str, ...]
+    prior: tuple[dict[str, Any], ...]
 
 
 class _ReviewerUnavailable(_ProviderQuotaExhausted):
@@ -1185,7 +1187,8 @@ class OrchestrationEngine:
         async with self._provider_slot(active_provider):
             self._check_dispatch_pause(run_id)
             if review_call and self._provider_is_billing_exhausted(active_provider.name):
-                return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [], quota_kind="billing_exhausted")
+                return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
+                                 quota_kind="billing_exhausted", failure_kind="billing_skipped")
             # Another in-flight request may set or extend the cooldown while this call waits.
             if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
                 return None
@@ -1212,7 +1215,7 @@ class OrchestrationEngine:
                             f"policies.max_quota_sleep_sec ({max_sleep}s)"
                         ),
                     )
-                if max_sleep > 0 and cooldown > max_sleep:
+                if (review_call or max_sleep > 0) and cooldown > max_sleep:
                     raise _ProviderQuotaExhausted(
                         f"{active_provider.name}:{active_model}",
                         CLIResult(
@@ -1256,6 +1259,8 @@ class OrchestrationEngine:
 
                 def wake_on_reassigned() -> bool:
                     nonlocal reassigned
+                    if review_call:
+                        return False  # A seat override applies to the next review request.
                     reassigned = self._reassigned_ready_node_model(
                         run_id,
                         cfg,
@@ -1309,10 +1314,9 @@ class OrchestrationEngine:
                                 template=review_call.template,
                                 template_sha256=hashlib.sha256(review_call.instructions.encode()).hexdigest(),
                                 role=role_name, provider=active_provider.name, model=active_model)
-                if review_call.context_hash:
-                    metadata["context_hash"] = review_call.context_hash
-                    if resolve_ref_sha(workdir, "HEAD") != req.candidate.candidate_sha:
-                        raise SchemaValidationError("Review candidate changed before dispatch")
+                metadata.update(context_hash=review_call.context_hash, lineup=list(review_call.lineup))
+                if resolve_ref_sha(workdir, "HEAD") != req.candidate.candidate_sha:
+                    raise SchemaValidationError("Review candidate changed before dispatch")
                 with self.store.review_dispatch(
                     req, actor=f"{role_name}:{active_model}", task_id=task_id, milestone_id=milestone_id,
                     message=f"Invoking {role_name} ({active_provider.name}/{active_model})", payload=metadata,
@@ -1512,7 +1516,52 @@ class OrchestrationEngine:
         if provider is None and not preferred and not recover_lineup_cli_errors:
             raise RuntimeError(f"Role '{role_name}' uses 'host_native' and cannot be invoked as a CLI subprocess.")
 
+        review_preferences = preferred if review_call else ()
+        retries: dict[tuple[str, str], int] = {}
+        last_auth = None
+        prior_failure = None
         if review_call:
+            # Scene, primary and fallback seats share the same retry and cooldown budget.
+            seats = list(review_call.lineup)
+            for done in review_call.prior:
+                seat = (done["provider"], done["model"])
+                spec = ":".join(seat)
+                if done["correction"] != review_call.request.correction:
+                    if done["status"] == "ok" and spec in seats:
+                        seats.remove(spec)
+                        seats.insert(0, spec)
+                    continue
+                if done.get("login_approved"):
+                    continue
+                if done["status"] == "auth_failed":
+                    last_auth = seat[0]
+                else:
+                    prior_failure = CLIResult("error", 1, "", done["failure_kind"], 0, []), spec
+                if done["status"] == "rate_limited" and done["failure_kind"] != "billing_exhausted":
+                    retries[seat] = retries.get(seat, 0) + 1
+                    if retries[seat] <= max_rate_limit_waits:
+                        continue
+                if spec in seats:
+                    seats.remove(spec)
+            targets = []
+            for spec in seats:
+                name, _, model = spec.partition(":")
+                if name == "host_native" or name not in cfg.providers:
+                    self.store.log_event(
+                        run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                        payload=dict(provider=name, model=model, purpose=review_call.purpose, reason="provider_missing"),
+                    )
+                    continue
+                targets.append(FallbackTarget(name, model))
+            if not targets:
+                if last_auth and not prior_failure and last_auth in cfg.providers:
+                    self._raise_review_auth(cfg, last_auth)
+                raise _ReviewerUnavailable(role_name, CLIResult("error", 1, "", "No remaining reviewers", 0, []))
+            primary, *fallbacks = targets
+            role = replace(role, provider=primary.provider, model=primary.model, fallback=fallbacks)
+            provider = cfg.providers[primary.provider]
+            lineup_error = None
+            preferred = ()
             fallback_on_error = True
             system_prefix = review_call.instructions
         else:
@@ -1596,18 +1645,6 @@ class OrchestrationEngine:
                 "billing_exhausted" if preferred_result.quota_kind == "billing_exhausted" else preferred_result.status,
             )
 
-        if review_call and provider is None:
-            self.store.log_event(
-                run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
-                payload=dict(provider=role.provider, model=role.model, purpose=review_call.purpose,
-                             reason="provider_missing"),
-            )
-            for index, fb in enumerate(role.fallback):
-                if fb.provider in cfg.providers and fb.provider != "host_native":
-                    role = replace(role, provider=fb.provider, model=fb.model, fallback=role.fallback[index + 1:])
-                    provider = cfg.providers[fb.provider]
-                    lineup_error = None
-                    break
         if lineup_error is not None:
             if recover_lineup_cli_errors:
                 raise _ReviewerUnavailable(
@@ -1627,10 +1664,9 @@ class OrchestrationEngine:
         rate_limit_attempts = 0
         active_provider = provider
         active_model = role.model
-        remaining_fallbacks = [fb for fb in role.fallback if not review_call or fb.provider != "host_native"]
-        deferred_cooling: set[tuple[str, str]] = set()
+        remaining_fallbacks = list(role.fallback)
         following_auth_failure = False
-        last_non_auth: tuple[CLIResult, str] | None = None
+        last_non_auth: tuple[CLIResult, str] | None = prior_failure
 
         def _ready_fallback_available() -> bool:
             for fb in remaining_fallbacks:
@@ -1665,6 +1701,8 @@ class OrchestrationEngine:
             return None
 
         while True:
+            if review_call:
+                rate_limit_attempts = retries.get((active_provider.name, active_model), 0)
             switch = False
             if remaining_fallbacks:
                 cooldown = self.store.get_provider_cooldown(active_provider.name)
@@ -1675,10 +1713,8 @@ class OrchestrationEngine:
                 next_fb = _pop_next_fallback(skip_unavailable=True)
                 if next_fb is not None:
                     # A ready alternative can fail while the untried primary recovers.
-                    # Requeue at most once per seat, never replenishing its rate-limit budget.
                     seat = (active_provider.name, active_model)
-                    if review_call and not over_limit and not rate_limit_attempts and seat not in deferred_cooling:
-                        deferred_cooling.add(seat)
+                    if review_call and not over_limit:
                         remaining_fallbacks.insert(0, FallbackTarget(*seat))
                     reason_tag = "billing_exhausted" if exhausted else "cooldown"
                     target = f"{next_fb.provider}/{next_fb.model}"
@@ -1720,13 +1756,15 @@ class OrchestrationEngine:
                 continue
             assert res is not None  # The lineup waits for cooldowns.
             actor = f"{active_provider.name}:{active_model}"
-            if res.status != "auth_failed":
+            if res.status == "auth_failed":
+                last_auth = active_provider.name
+            elif not review_call or res.failure_kind not in ("template_error", "billing_skipped"):
                 last_non_auth = res, actor
             if res.status == "ok":
                 self.store.reset_provider_backoff(active_provider.name, only_if_expired=True)
                 return res, actor
 
-            if res.status == "rate_limited":
+            if res.status == "rate_limited" and res.failure_kind != "billing_skipped":
                 is_billing = res.quota_kind == "billing_exhausted"
                 wait_sec = self.store.trigger_provider_cooldown(
                     active_provider.name,
@@ -1760,17 +1798,19 @@ class OrchestrationEngine:
                 if is_billing:
                     # Hard balance exhaustion never enters a cooldown loop; try next fallback or escalate immediately.
                     pass
+                elif review_call:
+                    if rate_limit_attempts < max_rate_limit_waits and wait_sec <= cfg.policies.max_quota_sleep_sec:
+                        retries[active_provider.name, active_model] = rate_limit_attempts + 1
+                        remaining_fallbacks.append(FallbackTarget(active_provider.name, active_model))
                 elif res.reliable_reset and res.reset_at is not None:
                     if _ready_fallback_available():
                         # Zero-wait switch to an already-ready fallback rather than sleeping until reset.
                         pass
-                    elif max_rate_limit_waits == 0 or (review_call and rate_limit_attempts >= max_rate_limit_waits):
+                    elif max_rate_limit_waits == 0:
                         if not remaining_fallbacks:
                             return res, actor
                     elif wait_sec <= cfg.policies.max_quota_sleep_sec:
                         # Legacy deterministic resets do not consume the wait budget.
-                        if review_call:
-                            rate_limit_attempts += 1
                         continue
                     else:
                         if not any(
@@ -1805,10 +1845,13 @@ class OrchestrationEngine:
                     message = (f"{active_provider.name}/{active_model} failed ({res.status}); switching "
                                f"{role_name} to fallback {target}")
                     payload = {"reason": res.status}
-                self.store.log_event(
-                    run_id, "role_fallback", actor=role_name, task_id=task_id, milestone_id=milestone_id,
-                    message=message, payload=payload,
-                )
+                if actor in review_preferences:
+                    scene_fallback(actor, res.status)
+                else:
+                    self.store.log_event(
+                        run_id, "role_fallback", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                        message=message, payload=payload,
+                    )
                 active_provider = cfg.providers[fallback.provider]
                 active_model = fallback.model
                 rate_limit_attempts = 0
@@ -1818,11 +1861,16 @@ class OrchestrationEngine:
                     # A mixed chain retains the last failure the caller can handle normally.
                     return last_non_auth
                 # The responses already establish the auth state. Use the configured login recipe.
-                auth_provider = active_provider.name if review_call else provider.name
-                hint = provider_hints(
-                    ReadinessSnapshot(()), {"drivers": [], "http_api_keys_present": [], "scanned_at": 0.0}, cfg,
-                )[auth_provider]
-                raise _ProviderAuthExpired(auth_provider, login_cmd=hint.login_cmd, api_key_env=hint.api_key_env)
+                if not last_auth:
+                    return res, actor  # The entire lineup was skipped before dispatch.
+                self._raise_review_auth(cfg, last_auth if review_call else provider.name)
+
+    @staticmethod
+    def _raise_review_auth(cfg: BatonConfig, provider: str) -> None:
+        hint = provider_hints(
+            ReadinessSnapshot(()), {"drivers": [], "http_api_keys_present": [], "scanned_at": 0.0}, cfg,
+        )[provider]
+        raise _ProviderAuthExpired(provider, login_cmd=hint.login_cmd, api_key_env=hint.api_key_env)
 
     async def _run_gates(
         self, run_id: str, scope: str, target_id: str, commands: list[str], workdir: Path,
@@ -4151,12 +4199,44 @@ class OrchestrationEngine:
             raise ValueError(f"Missing or empty review template: {template}")
         return template, instructions
 
+    def _review_history(self, request: ReviewRequest) -> tuple[dict[str, Any], ...]:
+        candidate = request.candidate
+        node = candidate.node
+        binding = dict(node_kind=node.node_kind, target_id=node.target_id, cycle=candidate.cycle,
+                       candidate_id=candidate.candidate_id, review_id=request.review_id,
+                       review_kind=request.review_kind)
+        history = []
+        for event in self.store.get_events(node.run_id, limit=-1):
+            if event["kind"] == "role_completed":
+                payload = json.loads(event["payload_json"])
+                if all(payload.get(k) == v for k, v in binding.items()):
+                    history.append(payload)
+            elif event["kind"] == "human_decision" and history and history[-1]["status"] == "auth_failed":
+                decision = json.loads(event["payload_json"])
+                if (decision.get("decision") == "approve" and decision.get("candidate_sha") == candidate.candidate_sha
+                        and event["task_id"] == (node.target_id if node.node_kind == "task" else None)
+                        and (node.node_kind == "task" or event["milestone_id"] == node.target_id)):
+                    history[-1]["login_approved"] = True
+        return tuple(history)
+
+    def _saved_review_template(self, run_id: str, call: dict[str, Any]) -> str:
+        key = call["artifact_key"]
+        if re.fullmatch(r"[a-zA-Z0-9_-]+", key):
+            path = self._runtime_dir(run_id) / "prompts" / f"{key}.template"
+            try:
+                saved = path.read_bytes()
+                if hashlib.sha256(saved).hexdigest() == call.get("template_sha256"):
+                    return saved.decode("utf-8")
+            except (FileNotFoundError, UnicodeDecodeError):
+                pass
+        raise _ReviewerUnavailable(call["role"], CLIResult("error", 2, "", "Missing original instructions", 0, []))
+
     async def _invoke_review_call(
         self, *, request: ReviewRequest, reviewer_role: str, prompt: str, workdir: Path,
         artifact_key: str, overrides: dict[str, str], milestone_id: str | None = None,
         preferred: Sequence[str] = (), max_rate_limit_waits: int = 4, cfg: BatonConfig | None = None,
         instructions: str | None = None,
-        context_hash: str = "",
+        context_hash: str | None = None,
     ) -> tuple[CLIResult, str]:
         """Dispatch a persisted v1 request. Return raw output and the actual target for validation.
 
@@ -4173,12 +4253,41 @@ class OrchestrationEngine:
         else:
             purpose = ("task_scope_review" if request.review_kind in ("scope", "scope_review", "task_scope_review")
                        else "task_review")
+        state = self.store.get_repair_state(node)
+        if not state or state.pending != Pending("review", request):
+            raise SchemaValidationError("Stale review request")
+        prior = self._review_history(request)
+        if context_hash is None:
+            context_hash = hashlib.sha256(prompt.encode()).hexdigest()
+        if prior:
+            original = prior[0]
+            if (not original.get("lineup") or original.get("context_hash") != context_hash
+                    or original["role"] != reviewer_role):
+                raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Review context changed", 0, []))
+            lineup = tuple(original["lineup"])
+            instructions = self._saved_review_template(node.run_id, prior[-1])
+            if any(c["status"] == "ok" and c["correction"] == request.correction for c in prior):
+                raise SchemaValidationError("Review already dispatched or awaiting result processing")
+        else:
+            try:
+                role, _ = cfg.resolve_role(reviewer_role, model_overrides=overrides)
+            except KeyError:
+                role = cfg.roles[reviewer_role]
+            seats = []
+            for spec in preferred:
+                if spec.partition(":")[0] in cfg.providers:
+                    target, provider = cfg.resolve_role(reviewer_role, model_overrides={reviewer_role: spec})
+                    if provider:
+                        seats.append(f"{provider.name}:{target.model}")
+            seats.append(f"{role.provider}:{role.model}")
+            seats.extend(f"{fb.provider}:{fb.model}" for fb in role.fallback if fb.provider in cfg.providers)
+            lineup = tuple(dict.fromkeys(seats))
         template, instructions = self._review_template(node, cfg, reviewer_role, instructions)
         res, actor = await self._invoke_role(
             node.run_id, reviewer_role, prompt, workdir, artifact_key, overrides,
             task_id=node.target_id if node.node_kind == "task" else None, milestone_id=milestone_id,
             preferred=preferred, max_rate_limit_waits=max_rate_limit_waits, recover_lineup_cli_errors=True,
-            cfg=cfg, review_call=_ReviewCall(request, purpose, template, instructions, context_hash),
+            cfg=cfg, review_call=_ReviewCall(request, purpose, template, instructions, context_hash, lineup, prior),
         )
         if res.status == "rate_limited":
             raise _ProviderQuotaExhausted(actor, res)
@@ -4232,39 +4341,13 @@ class OrchestrationEngine:
         events = self.store.get_events(run_id, limit=-1)
         artifacts = sample.indexed_artifacts(events)
         instructions = None
-        # A pause can separate the invalid reply from its correction. Recover only
-        # the seat that supplied the rejected artifact for this exact request.
-        if request.correction:
-            rejected_key = None
-            for event in reversed(events):
-                if event["kind"] not in ("review_invalid", "role_completed"):
-                    continue
-                payload = json.loads(event["payload_json"])
-                if payload.get("review_id") != request.review_id:
-                    continue
-                if event["kind"] == "review_invalid" and payload.get("revision") == state.revision:
-                    rejected_key = payload.get("artifact_key")
-                elif (rejected_key and payload.get("artifact_key") == rejected_key
-                      and payload.get("node_kind") == node.node_kind and payload.get("target_id") == node.target_id
-                      and payload.get("role") == reviewer_role and payload.get("status") == "ok"):
-                    if re.fullmatch(r"[a-zA-Z0-9_-]+", rejected_key):
-                        path = self._runtime_dir(run_id) / "prompts" / f"{rejected_key}.template"
-                        try:
-                            saved = path.read_bytes()
-                            if hashlib.sha256(saved).hexdigest() == payload.get("template_sha256"):
-                                instructions = saved.decode("utf-8")
-                        except (FileNotFoundError, UnicodeDecodeError):
-                            pass
-                    actor = f"{payload['provider']}:{payload['model']}"
-                    role = cfg.roles.get(reviewer_role)
-                    if role and (actor in preferred or any(
-                            actor == f"{fb.provider}:{fb.model}" for fb in role.fallback)):
-                        preferred = (actor, *(spec for spec in preferred if spec != actor))
-                    break
+        history = self._review_history(request)
         purpose = "milestone" if milestone else "rereview" if state.issues else "initial"
         for _ in range(request.correction, 2):
             self._check_dispatch_pause(run_id)
             try:
+                if history:
+                    instructions = self._saved_review_template(run_id, history[-1])
                 if request.correction and instructions is None:
                     raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Missing original instructions", 0, []))
                 _, instructions = self._review_template(node, cfg, reviewer_role, instructions)
@@ -4285,7 +4368,7 @@ class OrchestrationEngine:
                 )
             except _ProviderAuthExpired:
                 raise
-            except evidence.MaterialTooLarge as exc:
+            except evidence.MaterialNeedsSplit as exc:
                 change = ReviewFailure(request, str(exc), "", unavailable=True, needs_split=True)
                 operation = uuid.uuid4().hex
             except _ProviderQuotaExhausted as exc:
@@ -4326,7 +4409,6 @@ class OrchestrationEngine:
                 if updated.pending != Pending("review", replace(request, correction=1)) or request.correction:
                     raise SchemaValidationError("Unexpected correction request")
                 state, request = updated, updated.pending.request
-                preferred = (actor, *(spec for spec in preferred if spec != actor))
                 continue
             projection = compatibility_projection(updated)
             return ReviewVerdict(

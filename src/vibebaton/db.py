@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -578,6 +579,9 @@ class StateStore:
             binding = dict(node_kind=node.node_kind, target_id=node.target_id, cycle=state.cycle,
                            candidate_id=state.candidate.candidate_id, review_id=request.review_id,
                            review_kind=request.review_kind, correction=request.correction)
+            if not all(isinstance(payload.get(k), str) and re.fullmatch("[0-9a-f]{64}", payload[k])
+                       for k in ("context_hash", "template_sha256")):
+                raise SchemaValidationError("Missing review context binding")
             attempt = 1
             outstanding = set()
             for event in events:
@@ -586,8 +590,8 @@ class StateStore:
                 previous = json.loads(event["payload_json"])
                 if any(previous.get(k) != v for k, v in binding.items() if k != "correction"):
                     continue
-                if payload.get("context_hash") and any(
-                    previous.get(field) != payload.get(field) for field in ("context_hash", "template_sha256")
+                if any(
+                    previous.get(field) != payload.get(field) for field in ("context_hash", "template_sha256", "lineup", "role")
                 ):
                     raise SchemaValidationError("Review context changed")
                 if previous.get("correction") != request.correction:
@@ -595,9 +599,9 @@ class StateStore:
                 if event["kind"] == "role_invoked":
                     attempt += 1
                     outstanding.add(previous["call_id"])
-                elif previous.get("status") != "ok":
+                elif previous.get("status") in ("error", "timeout", "stalled", "auth_failed", "rate_limited"):
                     outstanding.discard(previous["call_id"])
-            if payload.get("context_hash") and outstanding:
+            if outstanding:
                 raise SchemaValidationError("Review already dispatched or awaiting result processing")
             payload.update(binding, attempt=attempt)
             yield attempt
