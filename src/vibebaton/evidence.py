@@ -7,16 +7,24 @@ through literal path citations.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import sqlite3
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal, Mapping
 
-from .rfc_checker import _parse_document
-from .schemas import CriterionBinding, is_panel_member_id, is_worktree_id
+from .review_repair import (
+    CandidateEvidence, CriterionRef, IssueImpact, IssueStatus, NodeState,
+    _issue_index, select_required_issues,
+)
+from .rfc_checker import _closes_fence, _opening_fence, _parse_document, _parse_heading
+from .schemas import (
+    CriterionBinding, MilestoneSpec, SchemaValidationError, TaskSpec, is_panel_member_id, is_worktree_id,
+)
 
 OUTPUT_TAIL_CHARS = 4000
 ARTIFACT_MAX_BYTES = 200_000
@@ -620,6 +628,201 @@ def acceptance_criteria(rfc_text: str) -> list[dict[str, Any]]:
         elif current is not None:
             current["text"] += " " + line.strip()
     return criteria
+
+
+def freeze_repair_rfc(run_dir: Path, source: Path) -> str:
+    """First execution only, for v1 runs without a launch snapshot. Persist the returned SHA-256."""
+    path = run_snapshot_path(run_dir, None)
+    if path is None:
+        raise SchemaValidationError("Unsafe RFC snapshot path")
+    try:
+        data = source.read_bytes()
+        data.decode("utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as stream:
+            stream.write(data)
+    except (OSError, UnicodeError) as exc:
+        raise SchemaValidationError(f"Cannot freeze RFC snapshot: {exc}") from exc
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_repair_rfc(run_dir: Path, expected_hash: str, recorded: str | None = None) -> str:
+    """Read the full launch or first-execution snapshot. Never recreate missing input on resume."""
+    path = run_snapshot_path(run_dir, recorded)
+    if path is None:
+        raise SchemaValidationError("Unsafe RFC snapshot path")
+    try:
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected_hash:
+            raise SchemaValidationError("RFC snapshot hash mismatch")
+        return data.decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise SchemaValidationError(f"Cannot read RFC snapshot: {exc}") from exc
+
+
+def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
+    """Keep raw sections, including fenced examples, blank lines and subordinate headings."""
+    sections: dict[str, list[list[str]]] = {"acceptance": [], "constraints": []}
+    clauses: dict[int, list[str]] = {}
+    current = None
+    section = fence = None
+    depth = 0
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        if fence:
+            if _closes_fence(body, fence):
+                fence = None
+        else:
+            fence = _opening_fence(body)
+            heading = None if fence else _parse_heading(body)
+            if heading:
+                level = len(body.lstrip()) - len(body.lstrip().lstrip("#"))
+                current = None
+                if not section or level <= depth or heading[1] in sections:
+                    section = heading[1] if heading[1] in sections else None
+                    depth = level
+                    if section:
+                        sections[section].append([])
+            elif fence or not body.strip():
+                # Match acceptance_criteria boundaries. Detached examples and commands
+                # stay in the full section, not in the preceding criterion.
+                current = None
+            elif section == "acceptance" and (item := _NUMBERED.match(body)):
+                index = int(item["index"])
+                if index in clauses:
+                    raise SchemaValidationError(f"Ambiguous RFC criterion AC-{index}")
+                current = clauses[index] = [line[item.start("text"):]]
+                sections[section][-1].append(line)
+                continue
+        if section:
+            sections[section][-1].append(line)
+        if current is not None:
+            current.append(line)
+    return ({key: ["".join(lines) for lines in blocks] for key, blocks in sections.items()},
+            {index: "".join(lines).rstrip("\r\n") for index, lines in clauses.items()})
+
+
+@dataclass(frozen=True)
+class RepairMaterial:
+    """Use criteria directly in ReviewContext and send the complete JSON to the selected role."""
+    criteria: tuple[CriterionRef, ...]
+    content: str
+
+
+def build_repair_material(
+    purpose: Literal["initial", "rereview", "repair", "correction", "milestone"],
+    *, run_dir: Path, expected_hash: str, state: NodeState, spec: TaskSpec | MilestoneSpec,
+    evidence: CandidateEvidence, artifacts: Mapping[str, str], max_chars: int,
+    recorded: str | None = None, tasks: tuple[NodeState, ...] = (),
+    bindings: Iterable[CriterionBinding] = (), impacts: Mapping[str, IssueImpact] | None = None,
+    constraints: tuple[str, ...] = (), known_limitations: tuple[str, ...] = (),
+    approvals: tuple[str, ...] = (), correction_errors: tuple[str, ...] = (),
+) -> RepairMaterial:
+    """Build one independent v1 request. Artifacts are full contents keyed by evidence ID.
+
+    Supply the frozen plan and all milestone children. Gate bindings annotate requirements,
+    never narrow ownership. The caller reserves template overhead before passing max_chars.
+    """
+    text = read_repair_rfc(run_dir, expected_hash, recorded)
+    sections, clauses = _repair_sections(text)
+    if not sections["acceptance"]:
+        raise SchemaValidationError("Missing RFC acceptance section")
+    milestone = isinstance(spec, MilestoneSpec)
+    if (spec.id != state.node.target_id or milestone != (state.node.node_kind == "milestone")
+            or purpose not in ("initial", "rereview", "repair", "correction", "milestone")
+            or (purpose == "milestone" and not milestone)
+            or (purpose == "correction") != bool(correction_errors)
+            or any(not error.strip() for error in correction_errors)):
+        raise SchemaValidationError("Invalid repair material target or purpose")
+    specs = spec.tasks if milestone else [spec]
+    task_ids = {task.id for task in specs}
+    if len(task_ids) != len(specs) or (milestone and (
+            len(tasks) != len(specs) or {t.node.target_id for t in tasks} != task_ids)):
+        raise SchemaValidationError("Incomplete or duplicate milestone children")
+
+    refs: dict[str, CriterionRef] = {}
+
+    def add(key: str, index: int, clause: str) -> None:
+        if key in refs or index < 1 or not clause.strip():
+            raise SchemaValidationError(f"Invalid or ambiguous criterion {key}")
+        refs[key] = CriterionRef(key, expected_hash, index, clause)
+
+    normalized = {item["index"]: item["text"] for item in acceptance_criteria(text)}
+    for index, clause in clauses.items():
+        add(f"AC-{index}", index, clause)
+    if not clauses:
+        for index, section in enumerate(sections["acceptance"], 1):
+            add(f"acceptance/{index}", index, section)
+    for task in specs:
+        for index, clause in enumerate(task.acceptance_criteria, 1):
+            add(f"task/{task.id}/{index}", index, clause)
+    for index, clause in enumerate((*sections["constraints"], *constraints), 1):
+        add(f"constraint/{index}", index, clause)
+
+    confirmed = []
+    for binding in bindings:
+        if not binding.confirmed:
+            continue
+        ref = refs.get(binding.criterion_id)
+        if (binding.confirmed is not True or not ref or binding.criterion_id != f"AC-{binding.criterion_index}"
+                or normalized.get(ref.index) != binding.criterion_text
+                or binding.source not in ("human_confirmed", "human_edited")
+                or not binding.gate_commands or any(not cmd.strip() for cmd in binding.gate_commands)):
+            raise SchemaValidationError(f"Invalid confirmed binding {binding.criterion_id}")
+        confirmed.append(asdict(binding))
+
+    if evidence.candidate != state.candidate or evidence.gate_suite != state.gate_suite:
+        raise SchemaValidationError("Evidence belongs to another candidate or gate suite")
+    changes = {r.id for r in evidence.refs if r.kind == "change"}
+    if not evidence.delta_complete or (evidence.delta_present and not changes):
+        raise SchemaValidationError("Incomplete repair delta, manual split required")
+    ids = {r.id for r in evidence.refs}
+    gates = {r.id for r in evidence.refs if r.kind == "gate"}
+    suite = evidence.gate_suite
+    if (not ids or len(ids) != len(evidence.refs) or ids != set(artifacts)
+            or any(r.kind not in ("file", "gate", "change") or not r.id.strip()
+                   or not r.artifact_key.strip() or not artifacts[r.id].strip()
+                   for r in evidence.refs)
+            or gates != set(suite.receipt_ids if suite else ())
+            or not changes.issuperset(evidence.suspicious_ids)):
+        raise SchemaValidationError("Missing or invalid candidate evidence reference")
+    for receipt, coverage in evidence.bindings.items():
+        if (receipt not in gates or refs.get(coverage.criterion.id) != coverage.criterion
+                or not coverage.command.strip()):
+            raise SchemaValidationError(f"Invalid receipt criterion reference {receipt}")
+
+    issues = _issue_index(state, tasks)
+    for key, issue in issues.items():
+        if issue.finding.criterion not in refs or (issue.source_id and (
+                not key.startswith("milestone/") or not issue.source_id.startswith("task/")
+                or issue.source_id not in issues or issues[issue.source_id].finding != issue.finding)):
+            raise SchemaValidationError(f"Invalid issue reference {key}")
+    selection = select_required_issues(state, evidence, impacts or {}, tasks)
+    required = selection.required_issue_ids
+    priority = {issues[key].finding.criterion for key in required}
+    criteria = tuple(sorted(refs.values(), key=lambda ref: ref.id not in priority))
+    payload = {
+        "purpose": purpose, "target_id": spec.id, "candidate_id": state.candidate.candidate_id,
+        "document_hash": expected_hash, "goal": spec.title,
+        "tasks": [{"id": t.id, "title": t.title, "description": t.description,
+                   "allowed_paths": t.allowed_paths, "verify_cmd": t.verify_cmd} for t in specs],
+        "criteria": [asdict(ref) for ref in criteria], "acceptance_sections": sections["acceptance"],
+        "criterion_bindings": confirmed, "known_limitations": known_limitations, "approvals": approvals,
+        "issues": {key: asdict(issue) for key, issue in issues.items()},
+        **asdict(selection), "evidence": asdict(evidence), "artifacts": dict(artifacts),
+    }
+    if purpose == "repair":
+        payload["must_fix"] = [key for key in required if issues[key].status != IssueStatus.RESOLVED
+                               and not key.startswith("task/")]
+        payload["protect"] = [key for key in required if issues[key].status == IssueStatus.RESOLVED]
+    if purpose == "correction":
+        payload["original_purpose"] = "milestone" if milestone else ("rereview" if issues else "initial")
+        payload["correction_errors"] = correction_errors
+        payload["instruction"] = "Correct the review response only. Do not edit code."
+    content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(content) > max_chars:
+        raise SchemaValidationError(f"Complete material needs {len(content)} chars, manual split required")
+    return RepairMaterial(criteria, content)
 
 
 def _command_ends_cleanly(text: str, end: int) -> bool:

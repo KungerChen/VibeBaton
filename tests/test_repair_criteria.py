@@ -1,0 +1,161 @@
+"""Golden v1 material assembly using only a temporary run directory and scripted evidence."""
+import hashlib
+import json
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from tests.repair_fixtures import TASK, awaiting_review, initial_review
+from vibebaton.evidence import build_repair_material, freeze_repair_rfc, read_repair_rfc
+from vibebaton.review_repair import (
+    CandidateEvidence, Coverage, IssueStatus, NodeKey, apply_review,
+)
+from vibebaton.schemas import CriterionBinding, MilestoneSpec, SchemaValidationError, TaskSpec
+
+
+CLAUSE = "外部预设不得覆盖。\r\n  保留原始文件。"
+ACCEPTANCE = (
+    "## Verification & Acceptance Criteria\r\n"
+    f"11. {CLAUSE}\r\n12. 内置预设可以升级。\r\n\r\n"
+    "```sh\r\n11. example only\r\npython check.py\r\n```\r\n"
+)
+RFC = ("## Goals\n" + ("前言" * 100 + "\n") * 350 +
+       "## Constraints\n### Concurrency\n禁止并发写入。\n### Storage\n保留副本。\n" + ACCEPTANCE)
+SPEC = TaskSpec(TASK.target_id, "预设升级", "按来源区分", allowed_paths=["src/presets.py"],
+                acceptance_criteria=["升级内置预设", "保留外部预设"])
+BINDING = CriterionBinding("AC-11", 11, "外部预设不得覆盖。 保留原始文件。",
+                           ["python check.py"], "human_confirmed", True)
+
+
+def rejected(node=TASK):
+    state = awaiting_review(node=node)
+    review = initial_review(state)
+    findings = tuple(replace(f, criterion=f"AC-{i}") for i, f in enumerate(review.blocking_issues, 11))
+    return apply_review(state, replace(review, blocking_issues=findings))
+
+
+def candidate_evidence(state):
+    return CandidateEvidence(state.candidate, state.pending.request.evidence, state.gate_suite, {},
+                             delta_present=True, suspicious_ids=("H1",))
+
+
+class RepairCriteriaTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.source = Path(temp.name) / "live.md"
+        self.source.write_bytes(RFC.encode())
+        self.run = Path(temp.name) / "run"
+        self.digest = freeze_repair_rfc(self.run, self.source)
+        self.snapshot = self.run / "00_RFC.md"
+        self.state = awaiting_review(2, rejected())
+
+    def material(self, purpose="rereview", **changes):
+        state = changes.get("state", self.state)
+        args = dict(run_dir=self.run, expected_hash=self.digest, state=state, spec=SPEC,
+                    evidence=candidate_evidence(state), max_chars=100000,
+                    artifacts={"H1": "完整增量", state.gate_suite.receipt_ids[0]: "python check.py passed"},
+                    constraints=("只读外部副本",), approvals=("批准修改预设解析",),
+                    known_limitations=("旧格式只读",))
+        return build_repair_material(purpose, **(args | changes))
+
+    def test_golden_same_frozen_requirement_for_every_role(self):
+        self.source.write_text("new version", encoding="utf-8")
+        self.assertEqual(self.digest, hashlib.sha256(RFC.encode()).hexdigest())
+        milestone = awaiting_review(node=NodeKey("v1", "milestone", "M1"))
+        for purpose, options in (
+            ("initial", dict(state=awaiting_review())), ("rereview", {}), ("repair", {}),
+            ("correction", dict(correction_errors=("missing issue_checks",))),
+            ("milestone", dict(state=milestone, spec=MilestoneSpec("M1", "升级", tasks=[SPEC]),
+                               tasks=(self.state,))),
+        ):
+            with self.subTest(purpose=purpose):
+                material = self.material(purpose, **options)
+                data = json.loads(material.content)
+                refs = {c.id: c for c in material.criteria}
+                ref = refs["AC-11"]
+                self.assertEqual((ref.document_hash, ref.index, ref.text), (self.digest, 11, CLAUSE))
+                self.assertEqual(data["acceptance_sections"], [ACCEPTANCE])
+                self.assertIn("保留副本。", refs["constraint/1"].text)
+                self.assertEqual(refs["constraint/2"].text, "只读外部副本")
+                self.assertEqual(refs["task/M1-T05/2"].text, SPEC.acceptance_criteria[1])
+                self.assertEqual(data["known_limitations"], ["旧格式只读"])
+                self.assertEqual(data["approvals"], ["批准修改预设解析"])
+                self.assertEqual(data["artifacts"]["H1"], "完整增量")
+                if purpose == "correction":
+                    self.assertEqual(data["correction_errors"], ["missing issue_checks"])
+                    self.assertNotIn("must_fix", data)
+                if purpose == "repair":
+                    self.assertEqual(data["must_fix"], ["B001", "B002"])
+                    self.assertEqual(data["tasks"][0]["allowed_paths"], SPEC.allowed_paths)
+
+    def test_gate_binding_does_not_assign_ownership(self):
+        data = json.loads(self.material(bindings=[BINDING]).content)
+        self.assertEqual(data["criterion_bindings"], [BINDING.to_dict()])
+        self.assertEqual(data["acceptance_sections"], [ACCEPTANCE])
+        self.assertIn("AC-12", {ref["id"] for ref in data["criteria"]})
+        for field in (dict(criterion_text="wrong"), dict(criterion_index=12), dict(criterion_id="AC-13")):
+            with self.assertRaisesRegex(SchemaValidationError, "binding"):
+                self.material(bindings=[replace(BINDING, **field)])
+
+    def test_resume_does_not_refreeze_or_use_preview(self):
+        self.assertGreater(self.snapshot.stat().st_size, 200000)
+        self.assertEqual(read_repair_rfc(self.run, self.digest, str(self.snapshot)), RFC)
+        with self.assertRaisesRegex(SchemaValidationError, "Unsafe"):
+            self.material(recorded=str(self.source))
+        with self.assertRaisesRegex(SchemaValidationError, "freeze"):
+            freeze_repair_rfc(self.run, self.source)
+        self.snapshot.write_bytes(RFC.replace("\r\n", "\n").encode())
+        with self.assertRaisesRegex(SchemaValidationError, "hash mismatch"):
+            self.material()
+        self.snapshot.unlink()
+        with self.assertRaisesRegex(SchemaValidationError, "read RFC snapshot"):
+            self.material()
+        self.assertFalse(self.snapshot.exists())
+
+    def test_full_budget_and_evidence_references(self):
+        artifacts = {"H1": "x" * 41000 + "regression", "G2": "passed"}
+        material = self.material(artifacts=artifacts)
+        self.assertIn("regression", material.content)
+        with self.assertRaisesRegex(SchemaValidationError, "manual split"):
+            self.material(artifacts=artifacts, max_chars=len(material.content) - 1)
+        evidence = candidate_evidence(self.state)
+        ref = replace(material.criteria[0], document_hash="0" * 64)
+        with self.assertRaisesRegex(SchemaValidationError, "receipt criterion"):
+            self.material(evidence=replace(evidence, bindings={"G2": Coverage(ref, "python check.py")}))
+        with self.assertRaisesRegex(SchemaValidationError, "manual split"):
+            self.material(evidence=replace(evidence, delta_complete=False))
+        with self.assertRaisesRegex(SchemaValidationError, "evidence reference"):
+            self.material(artifacts={"H1": "diff", "G1": "wrong round"})
+
+    def test_ambiguous_and_oversized_clauses_stop_before_dispatch(self):
+        for suffix, error in (("11. 重复编号", "Ambiguous"), ("13. " + "长" * 100001, "manual split")):
+            content = (RFC + suffix).encode()
+            self.snapshot.write_bytes(content)
+            with self.assertRaisesRegex(SchemaValidationError, error):
+                self.material(expected_hash=hashlib.sha256(content).hexdigest())
+
+    def test_final_includes_resolved_children_and_linked_regression(self):
+        a, b = self.state.issues
+        child = replace(self.state, issues=(replace(a, status=IssueStatus.RESOLVED), b))
+        repair = json.loads(self.material("repair", state=child).content)
+        self.assertEqual(repair["protect"], ["B001"])
+        self.assertEqual(repair["must_fix"], ["B002"])
+        other = awaiting_review(node=NodeKey("v1", "task", "T2"))
+        spec = MilestoneSpec("M1", "升级", tasks=[SPEC, TaskSpec("T2", "导入", acceptance_criteria=["保留"])])
+        source = "task/M1-T05/B001"
+        linked = replace(a, source_id=source)
+        state = replace(awaiting_review(node=NodeKey("v1", "milestone", "M1")), issues=(linked,))
+        args = dict(state=state, spec=spec, tasks=(child, other))
+        data = json.loads(self.material("milestone", **args).content)
+        self.assertCountEqual(data["required_issue_ids"], ["milestone/M1/B001", source, "task/M1-T05/B002"])
+        self.assertEqual(data["issues"]["milestone/M1/B001"]["source_id"], source)
+        self.assertEqual(data["issues"][source]["finding"]["criterion"], "AC-11")
+        self.assertIn("task/T2/1", {ref["id"] for ref in data["criteria"]})
+        with self.assertRaisesRegex(SchemaValidationError, "children"):
+            self.material("milestone", **(args | dict(tasks=(child,))))
+        for bad in (replace(linked, source_id="task/T2/B999"),
+                    replace(linked, finding=replace(a.finding, criterion="AC-99"))):
+            with self.assertRaisesRegex(SchemaValidationError, "issue reference"):
+                self.material("milestone", **(args | dict(state=replace(state, issues=(bad,)))))
