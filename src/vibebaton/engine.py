@@ -1315,7 +1315,8 @@ class OrchestrationEngine:
                         metadata["artifact_key"] = artifact_key
                         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
                         prompt_file.parent.mkdir(parents=True, exist_ok=True)
-                        if os.path.lexists(rt_dir / "out" / f"{artifact_key}.json"):
+                        if any(os.path.lexists(rt_dir / "out" / f"{artifact_key}{suffix}")
+                               for suffix in (".json", ".provider.json")):
                             raise FileExistsError(artifact_key)
                         with prompt_file.open("x", encoding="utf-8") as stream:
                             stream.write(full_prompt)
@@ -1341,6 +1342,8 @@ class OrchestrationEngine:
                         stream.write(full_prompt)
                     break
             output_file = rt_dir / "out" / f"{artifact_key}.json"
+            # A CLI can write a different response from the one parsed from stdout.
+            provider_output = output_file.with_suffix(".provider.json") if review_call else output_file
             transport_model = active_model
             effort: str | None = None
             if active_provider.type == "http":
@@ -1376,7 +1379,7 @@ class OrchestrationEngine:
                 prompt=full_prompt,
                 cwd=workdir,
                 prompt_file=prompt_file,
-                output_file=None if review_call and active_provider.type == "http" else output_file,
+                output_file=None if review_call and active_provider.type == "http" else provider_output,
                 credentials_path=self.credentials_path,
                 cli_executor=None if run_provider_cli is _default_cli_executor else run_provider_cli,
                 pricing_settings=cfg.pricing,
@@ -1395,7 +1398,10 @@ class OrchestrationEngine:
 
             def save_reply() -> None:
                 # Some CLIs only reply on stdout. Keep the actual reply used by the engine.
-                if (review_call or res.text.strip()) and not (output_file.is_file() and output_file.stat().st_size):
+                if review_call:
+                    output_file.parent.mkdir(parents=True, exist_ok=True)
+                    output_file.write_text(res.text, encoding="utf-8", newline="")
+                elif res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
                     output_file.parent.mkdir(parents=True, exist_ok=True)
                     output_file.write_text(res.text, encoding="utf-8")
 
@@ -4183,21 +4189,44 @@ class OrchestrationEngine:
         selected = select_required_issues(state, sample.evidence, sample.impacts, children)
         if (request.required_issue_ids, request.reused) != (selected.required_issue_ids, selected.reused):
             raise SchemaValidationError("Stale required issues or reuse evidence")
-        artifacts = sample.indexed_artifacts(self.store.get_events(run_id, limit=-1))
-        _, instructions = self._review_template(node, cfg, reviewer_role)
+        events = self.store.get_events(run_id, limit=-1)
+        artifacts = sample.indexed_artifacts(events)
+        # A pause can separate the invalid reply from its correction. Recover only
+        # the seat that supplied the rejected artifact for this exact request.
+        if request.correction:
+            rejected_key = None
+            for event in reversed(events):
+                if event["kind"] not in ("review_invalid", "role_completed"):
+                    continue
+                payload = json.loads(event["payload_json"])
+                if payload.get("review_id") != request.review_id:
+                    continue
+                if event["kind"] == "review_invalid" and payload.get("revision") == state.revision:
+                    rejected_key = payload.get("artifact_key")
+                elif (rejected_key and payload.get("artifact_key") == rejected_key
+                      and payload.get("node_kind") == node.node_kind and payload.get("target_id") == node.target_id
+                      and payload.get("role") == reviewer_role and payload.get("status") == "ok"):
+                    actor = f"{payload['provider']}:{payload['model']}"
+                    role = cfg.roles.get(reviewer_role)
+                    if role and (actor in preferred or any(
+                            actor == f"{fb.provider}:{fb.model}" for fb in role.fallback)):
+                        preferred = (actor, *(spec for spec in preferred if spec != actor))
+                    break
+        instructions = None
         purpose = "milestone" if milestone else "rereview" if state.issues else "initial"
         for _ in range(request.correction, 2):
             self._check_dispatch_pause(run_id)
-            material = evidence.build_repair_material(
-                "correction" if request.correction else purpose, run_dir=self._runtime_dir(run_id),
-                expected_hash=sample.expected_hash, recorded=sample.recorded, state=state, spec=sample.spec,
-                evidence=sample.evidence, artifacts=artifacts, tasks=children,
-                max_chars=sample.max_chars - len(instructions.strip()) - len("\n\n---\n\n"),
-                bindings=sample.bindings, impacts=sample.impacts, known_limitations=sample.known_limitations,
-                approvals=approvals, deferrals=deferrals,
-                correction_errors=(state.correction_error,) if request.correction else (),
-            )
             try:
+                _, instructions = self._review_template(node, cfg, reviewer_role, instructions)
+                material = evidence.build_repair_material(
+                    "correction" if request.correction else purpose, run_dir=self._runtime_dir(run_id),
+                    expected_hash=sample.expected_hash, recorded=sample.recorded, state=state, spec=sample.spec,
+                    evidence=sample.evidence, artifacts=artifacts, tasks=children,
+                    max_chars=sample.max_chars - len(instructions.strip()) - len("\n\n---\n\n"),
+                    bindings=sample.bindings, impacts=sample.impacts, known_limitations=sample.known_limitations,
+                    approvals=approvals, deferrals=deferrals,
+                    correction_errors=(state.correction_error,) if request.correction else (),
+                )
                 result, actor = await self._invoke_review_call(
                     request=request, reviewer_role=reviewer_role, prompt=material.content, workdir=workdir,
                     instructions=instructions, context_hash=material.context_hash,
@@ -4239,6 +4268,7 @@ class OrchestrationEngine:
                 if updated.pending != Pending("review", replace(request, correction=1)) or request.correction:
                     raise SchemaValidationError("Unexpected correction request")
                 state, request = updated, updated.pending.request
+                preferred = (actor, *(spec for spec in preferred if spec != actor))
                 continue
             projection = compatibility_projection(updated)
             return ReviewVerdict(

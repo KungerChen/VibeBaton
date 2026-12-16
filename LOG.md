@@ -6073,3 +6073,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 21:44 PST，两组指定 Python 定向门禁分别通过 143、59 项，均无波动。隔离快照的改动源码、测试及模板已逐文件比对。全量脚本运行 252 个模块、3513 项，跳过 21 项，最终零失败、零未运行模块。test_assistant_chat_integration 停止计时首跑超限，重跑通过。test_conflict_resolver_engine 并行超时，单独复核 4 项通过。两模块标记 FLAKY。
 - Vitest 用 runner 加载配置时 3022 项通过，配置自测仍受目录权限影响。临时盘映射首次因路径解析不同无法收集测试，临时配置沿用原配置并增加 resolve.preserveSymlinks，197 个文件、3023 项全过。未修改项目的前端配置或断言。临时证据在 %TEMP% 下 m2gate-566qaco_-{g1,g2,full,vitall}.log。清理临时仓库的命令被策略拒绝，快照保留在 %TEMP%\m2gate-566qaco_。git diff --check 9d5877f 通过。
 - 已自测，待自举复审与用户验收。原工作树的全量排队锁和原 Vitest 启动命令仍需宿主环境复核。未调用真实模型，未发布。
+
+## 20261215-230100-p32-m2-fix2
+
+- 2026-12-15 23:01 PST，分支 baton/55bd1d/ms-m2，基线 0bf6217。按 M2 复审意见修正五项阻断，无待扩围事项。tests/test_repair_review.py 和 tests/test_repair_criteria.py 先复现重复字段覆盖、补正回到主选、DSH 判定与文件不符、角色异常逃逸及同级长章节缺失。
+- review_repair.py 拒绝任意层级重复键。engine.py 优先向实际回复的审核席位补正，暂停恢复时按无效回复证据查回席位。新版审核独立保存校验文本和 CLI 文件，角色不可用时保留候选并开启仅重审待办。evidence.py 沿用 RFC 边界标题规则，保留完整章节。回退可对照 0bf6217 逐项还原以上五个文件。
+- 验证中。原工作树公共 Git 锁 admission.lock 无写权限，Vitest 的 esbuild 无法读取上级目录。将 1149 个跟踪文件逐一比对后在 %TEMP%\m2fix2-0bf6217 建立独立测试快照，联接既有 web/node_modules。类型检查、构建及审核模块通过。日志位于 %TEMP%\m2fix2-0bf6217-*.log。
+- 2026-12-16 00:04 PST，指定两组 Python 定向门禁通过 149、59 项。独立快照全量运行 252 模块、3519 项，跳过 21 项，最终 0 失败、0 未运行模块。test_engine_lineage 和 test_engine_notifications 首跑超时后重跑通过，test_conflict_resolver_engine 并行超时后单独复核通过，三者记 FLAKY。复核五个变更源码和测试文件哈希与快照一致。
+- Vitest 临时盘符首次路径解析不一致，仅复制 web 时又缺共享样本。补齐整个仓库快照，临时配置继承原配置并启用 resolve.preserveSymlinks，197 文件、3023 项通过。未改仓库前端配置。证据见上述前缀的 g1、g2、full、vitfinal、typecheck、build 日志。原工作树直接执行全量和 Vitest 仍受权限限制。已自测，待自举复审与用户验收，未调用真实模型或发布。

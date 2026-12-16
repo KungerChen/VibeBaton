@@ -879,6 +879,15 @@ def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
     )
 
 
+def _review_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise SchemaValidationError(f"Duplicate review field: {ascii(key)}")
+        obj[key] = value
+    return obj
+
+
 def validate_review(raw: str | dict[str, Any], context: ReviewContext) -> Review | ReviewInvalid:
     """Dry-run the immutable transition. Only persist a returned Review via apply_review."""
     state, request, evidence = context.state, context.request, context.evidence
@@ -894,7 +903,7 @@ def validate_review(raw: str | dict[str, Any], context: ReviewContext) -> Review
                 if opening.strip().lower() not in ("```", "```json") or not body.endswith("```"):
                     raise SchemaValidationError("Invalid review fence")
                 document = body[:-3]
-            raw = json.loads(document)
+            raw = json.loads(document, object_pairs_hook=_review_object)
         if not isinstance(raw, dict):
             raise SchemaValidationError("Expected review object")
         # Escaped lone surrogates survive JSON decoding but cannot enter SQLite.

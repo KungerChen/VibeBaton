@@ -13,8 +13,8 @@ from vibebaton.review_repair import (
     compatibility_projection, decode_state, select_required_issues, validate_review,
 )
 from tests.test_engine_poll_and_cleanup import EngineHarness
-from vibebaton.cli_runner import CLIResult
-from vibebaton.config import ProviderConfig, RoleConfig
+from vibebaton.cli_runner import CLIResult, parse_cli_output_and_usage
+from vibebaton.config import FallbackTarget, ProviderConfig, RoleConfig
 from vibebaton.evidence import ReviewSample, record_gate_receipts
 from vibebaton.gates import GateCommandResult
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunLimitPause, SchemaValidationError, TaskSpec, VerdictKind
@@ -84,6 +84,17 @@ class RepairReviewTests(unittest.TestCase):
         self.assertEqual(error.action, action)
         self.assertEqual(before, asdict(ctx.state))
         return error.error
+
+    def test_duplicate_review_fields(self):
+        for key, value in (("blocking_issues", "[{}]"), ("verdict", '"MINOR_FIX"'),
+                           ("issue_checks", "[{}]"), ("result", '"open"')):
+            with self.subTest(key=key):
+                nested = key == "result"
+                raw = json.dumps(golden_review() if nested else initial_pass())
+                ctx = c17_context() if nested else scripted_context(blocks=0, suspicious=())
+                self.accept(raw, ctx)
+                raw = raw.replace(f'"{key}":', f'"{key}": {value}, "{key}":', 1)
+                self.invalid(raw, ctx)
 
     def test_golden_review(self):
         ctx = c17_context()
@@ -431,6 +442,78 @@ class ReviewIntegrationTests(EngineHarness):
         for call in self.cli.await_args_list:
             self.assertIn('"b.py"', call.kwargs["prompt"])
         self.assertEqual(len(self.events("review_invalid")), 1)
+
+    def prepare_backup(self):
+        self.prepare()
+        cfg = self.engine.cfg
+        cfg.providers["backup"] = replace(cfg.providers["main"], name="backup")
+        cfg.roles["milestone_reviewer"].fallback.append(FallbackTarget("backup", "second"))
+        self.store.log_event("v1", "limits_in_force", payload={"max_invocations": 3})
+
+    async def test_correction_prefers_actual_backup_with_one_call_left(self):
+        self.prepare_backup()
+        duplicate = '{"blocking_issues":[{}],' + json.dumps(initial_pass())[1:]
+        self.cli.side_effect = [CLIResult("error", 1, "", "failed", 1, []),
+                                CLIResult("ok", 0, duplicate, "", 1, []), self.reply(initial_pass())]
+        await self.call()
+        self.assertEqual([(e["provider"], e["model"]) for e in self.events("role_invoked")],
+                         [("main", "model"), ("backup", "second"), ("backup", "second")])
+        self.assertEqual([e["action"] for e in self.events("review_invalid")], ["correct"])
+
+    async def test_resume_correction_prefers_actual_backup(self):
+        self.prepare_backup()
+
+        def respond(provider, **kwargs):
+            if provider.name == "main":
+                return CLIResult("error", 1, "", "failed", 1, [])
+            self.store.pause_run("v1")
+            return self.reply({})
+
+        self.cli.side_effect = respond
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.store.resume_run("v1")
+        self.sample = replace(self.sample, request=self.store.get_repair_state(TASK).pending.request)
+        self.cli.side_effect = [self.reply(initial_pass())]
+        self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+        self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["main", "backup", "backup"])
+
+    async def test_structured_reply_is_the_accepted_artifact(self):
+        self.prepare()
+        accepted = json.dumps(initial_pass(), indent=2)
+        other = json.dumps(golden_review())
+        def respond(provider, **kwargs):
+            output = kwargs["output_file"]
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_text(other, encoding="utf-8")
+            stdout = json.dumps({"role": "assistant", "content": accepted})
+            parsed = parse_cli_output_and_usage(stdout, "", other, provider_type="cli",
+                                                command=["dsh"], provider_name="dsh")
+            self.assertEqual(parsed.text, accepted)
+            return CLIResult("ok", 0, stdout, "", 1, [], parsed_text=parsed.text)
+        self.cli.side_effect = respond
+        await self.call()
+        review = self.store.get_repair_state(TASK).reviews[-1].review
+        path = self.engine._runtime_dir("v1") / "out" / f"{review.artifact_key}.json"
+        self.assertEqual(path.read_bytes(), accepted.encode())
+
+    async def check_unavailable_role(self, role):
+        self.prepare()
+        self.args["reviewer_role"] = role
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.cli.assert_not_awaited()
+        state = self.store.get_repair_state(TASK)
+        self.assertEqual(state.pending.kind, "review_wait")
+        self.assertEqual(state.candidate, self.sample.request.candidate)
+        self.assertEqual([d["decision_kind"] for d in self.store.list_open_decisions("v1")], ["general"])
+        self.assertEqual([e["action"] for e in self.events("review_unavailable")], ["wait"])
+
+    async def test_missing_role_waits(self):
+        await self.check_unavailable_role("missing")
+
+    async def test_executor_role_waits(self):
+        await self.check_unavailable_role("critical_executor")
 
     async def test_service_failure_and_bad_evidence(self):
         self.prepare()

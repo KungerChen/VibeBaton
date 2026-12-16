@@ -21,7 +21,7 @@ from .review_repair import (
     CandidateEvidence, CriterionRef, GateSuite, IssueImpact, IssueStatus, NodeState, ReviewRequest,
     _issue_index, select_required_issues,
 )
-from .rfc_checker import _closes_fence, _opening_fence, _parse_document, _parse_heading
+from .rfc_checker import _BOUNDARY_HEADING, _closes_fence, _opening_fence, _parse_document, _parse_heading
 from .schemas import (
     CriterionBinding, MilestoneSpec, SchemaValidationError, TaskSpec, is_panel_member_id, is_worktree_id,
 )
@@ -689,8 +689,11 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
             if heading:
                 level = len(body.lstrip()) - len(body.lstrip().lstrip("#"))
                 current = None
-                if not section or level <= depth or heading[1] in sections:
-                    section = heading[1] if heading[1] in sections else None
+                kind = heading[1]
+                if kind is None and _BOUNDARY_HEADING.search(heading[0]):
+                    kind = "constraints"
+                if not section or level <= depth or (kind in sections and kind != section):
+                    section = kind if kind in sections else None
                     depth = level
                     if section:
                         sections[section].append([])

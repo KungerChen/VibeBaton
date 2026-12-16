@@ -20,8 +20,11 @@ ACCEPTANCE = (
     f"11. {CLAUSE}\r\n12. 内置预设可以升级。\r\n\r\n"
     "```sh\r\n11. example only\r\npython check.py\r\n```\r\n"
 )
+BOUNDARIES = "## Concurrency & Boundaries\n" + "保证顺序\n" * 1500 + "### Locks\n最后释放。\n"
+LIMITATIONS = "## Known limitations\n### Legacy\n只报告冲突。\n"
 RFC = ("## Goals\n" + ("前言" * 100 + "\n") * 350 +
-       "## Constraints\n### Concurrency\n禁止并发写入。\n### Storage\n保留副本。\n" + ACCEPTANCE)
+       "## Constraints\n### Concurrency\n禁止并发写入。\n### Storage\n保留副本。\n"
+       + BOUNDARIES + LIMITATIONS + ACCEPTANCE)
 SPEC = TaskSpec(TASK.target_id, "预设升级", "按来源区分", allowed_paths=["src/presets.py"],
                 acceptance_criteria=["升级内置预设", "保留外部预设"])
 BINDING = CriterionBinding("AC-11", 11, "外部预设不得覆盖。 保留原始文件。",
@@ -78,7 +81,9 @@ class RepairCriteriaTests(unittest.TestCase):
                 self.assertEqual((ref.document_hash, ref.index, ref.text), (self.digest, 11, CLAUSE))
                 self.assertEqual(data["acceptance_sections"], [ACCEPTANCE])
                 self.assertIn("保留副本。", refs["constraint/1"].text)
-                self.assertEqual(refs["constraint/2"].text, "只读外部副本")
+                self.assertEqual(refs["constraint/2"].text, BOUNDARIES)
+                self.assertEqual(refs["constraint/3"].text, LIMITATIONS)
+                self.assertEqual(refs["constraint/4"].text, "只读外部副本")
                 self.assertEqual(refs["task/M1-T05/2"].text, SPEC.acceptance_criteria[1])
                 self.assertEqual(data["known_limitations"], ["旧格式只读"])
                 self.assertEqual(data["approvals"], ["批准修改预设解析"])
