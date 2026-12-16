@@ -787,6 +787,17 @@ def _changes(raw: dict[str, Any], evidence: CandidateEvidence, issues: set[str],
     return tuple(checks)
 
 
+def summary_deferrals(summary: str) -> tuple[DeferredScopeItem, ...]:
+    items = []
+    for line in summary.splitlines():
+        if line.startswith("Scope deferred: "):
+            parts = [part.strip() for part in line.removeprefix("Scope deferred: ").split("|")]
+            if len(parts) != 3 or not all(parts):
+                raise SchemaValidationError("Invalid scope deferral in summary")
+            items.append(DeferredScopeItem(parts[0], parts[1], [], parts[2]))
+    return tuple(items)
+
+
 def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
     state, request, evidence = ctx.state, ctx.request, ctx.evidence
     if raw.get("target_id") != state.node.target_id or raw.get("candidate_id") != state.candidate.candidate_id:
@@ -857,6 +868,10 @@ def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
             raise SchemaValidationError(f"Unrelated change {change.id} requires an unresolved issue")
     nitpicks = tuple(_text(n, "nitpicks") for n in _array(raw.get("nitpicks", []), "nitpicks"))
     deferred = tuple(DeferredScopeItem.from_dict(d) for d in _objects(raw.get("deferred_items", []), "deferred_items"))
+    if ctx.scope_review:
+        if any(not item.suggested_paths for item in deferred):
+            raise SchemaValidationError("Structured deferrals require suggested_paths")
+        deferred += summary_deferrals(summary)
     if deferred and (not ctx.scope_review or state.node.node_kind != "task"
                      or any(d.criterion_ref not in criteria for d in deferred)):
         raise SchemaValidationError("Unexpected deferred_items or criterion_ref")
@@ -868,7 +883,7 @@ def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
             or not set(ctx.deferral_ids).issuperset(confirmed) or set(confirmed).intersection(issues)):
         raise SchemaValidationError("Unexpected resolved_deferral_ids")
     verified = ctx.deferrals_verified and sorted(confirmed) == sorted(ctx.deferral_ids)
-    if ctx.scope_review and "deferred_items" not in raw and not unresolved and not any(
+    if ctx.scope_review and not deferred and "deferred_items" not in raw and not unresolved and not any(
         f.tier == "blocking" for f in findings
     ):
         raise SchemaValidationError("Missing deferred_items")
@@ -897,6 +912,7 @@ def validate_review(raw: str | dict[str, Any], context: ReviewContext) -> Review
     try:
         if isinstance(raw, str):
             # Do not salvage a nested object from a damaged JSON document or array.
+            raw.encode("utf-8")
             document = raw.strip()
             if document.startswith("```"):
                 opening, _, body = document.partition("\n")

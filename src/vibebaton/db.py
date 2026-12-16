@@ -586,7 +586,9 @@ class StateStore:
                 previous = json.loads(event["payload_json"])
                 if any(previous.get(k) != v for k, v in binding.items() if k != "correction"):
                     continue
-                if payload.get("context_hash") and previous.get("context_hash") != payload["context_hash"]:
+                if payload.get("context_hash") and any(
+                    previous.get(field) != payload.get(field) for field in ("context_hash", "template_sha256")
+                ):
                     raise SchemaValidationError("Review context changed")
                 if previous.get("correction") != request.correction:
                     continue

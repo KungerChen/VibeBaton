@@ -29,7 +29,7 @@ from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, res
 from .cli_runner import CLIResult, invoke_provider, review_template_error
 from .review_repair import (
     Contract, NodeKey, Pending, ReviewContext, ReviewFailure, ReviewInvalid, ReviewRequest,
-    compatibility_projection, select_required_issues, validate_review,
+    compatibility_projection, select_required_issues, summary_deferrals, validate_review,
 )
 from .cli_runner import run_provider_cli as _default_cli_executor
 from .config import (
@@ -132,14 +132,10 @@ def _scope_deferral_items(verdict: ReviewVerdict, workdir: Path, allowed_paths: 
         return []
     items: list[DeferredScopeItem] = []
     if not verdict.deferred_items:
-        for line in verdict.summary.splitlines():
-            if line.startswith("Scope deferred: "):
-                details = [part.strip() for part in line.removeprefix("Scope deferred: ").split("|")]
-                if len(details) != 3 or not all(details):
-                    return []
-                criterion_ref, missing_behavior, verification_hint = details
-                items.append(DeferredScopeItem(criterion_ref, missing_behavior, [], verification_hint))
-        return items
+        try:
+            return list(summary_deferrals(verdict.summary))
+        except SchemaValidationError:
+            return []
 
     root = workdir.resolve()
     for item in verdict.deferred_items:
@@ -163,7 +159,11 @@ def _scope_deferral_items(verdict: ReviewVerdict, workdir: Path, allowed_paths: 
                 return []
             paths.append(relative)
         if not paths:
-            return []
+            try:
+                if item not in summary_deferrals(verdict.summary):
+                    return []
+            except SchemaValidationError:
+                return []
         items.append(replace(item, suggested_paths=list(dict.fromkeys(paths))))
     return items
 
@@ -1161,7 +1161,14 @@ class OrchestrationEngine:
             self._check_dispatch_pause(run_id)
             if not workdir.is_dir():
                 raise NotADirectoryError(workdir)
-            error = review_template_error(active_provider, active_model)
+            artifact_key = re.sub(r"[^a-zA-Z0-9_-]", "_", artifact_key)[:36]
+            # Dispatch appends only batch-safe ASCII identifiers to this basename.
+            root = self._runtime_dir(run_id)
+            error = review_template_error(
+                active_provider, active_model, workdir=workdir, prompt=full_prompt,
+                prompt_file=root / "prompts" / f"{artifact_key}.md",
+                output_file=root / "out" / f"{artifact_key}.provider.json",
+            )
             if error:
                 self.store.log_event(
                     run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
@@ -1169,7 +1176,6 @@ class OrchestrationEngine:
                                                 purpose=review_call.purpose, reason="template_error"),
                 )
                 return CLIResult("error", 2, "", error, 0, [], failure_kind="template_error")
-            artifact_key = re.sub(r"[^a-zA-Z0-9_-]", "_", artifact_key)[:36]
         rt_dir = self._runtime_dir(run_id)
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
         async with self._provider_slot(active_provider):
@@ -1318,6 +1324,8 @@ class OrchestrationEngine:
                         if any(os.path.lexists(rt_dir / "out" / f"{artifact_key}{suffix}")
                                for suffix in (".json", ".provider.json")):
                             raise FileExistsError(artifact_key)
+                        with prompt_file.with_suffix(".template").open("xb") as stream:
+                            stream.write(review_call.instructions.encode())
                         with prompt_file.open("x", encoding="utf-8") as stream:
                             stream.write(full_prompt)
                 if attempt is None:
@@ -1400,7 +1408,13 @@ class OrchestrationEngine:
                 # Some CLIs only reply on stdout. Keep the actual reply used by the engine.
                 if review_call:
                     output_file.parent.mkdir(parents=True, exist_ok=True)
-                    output_file.write_text(res.text, encoding="utf-8", newline="")
+                    try:
+                        reply = res.text
+                        reply.encode("utf-8")
+                    except UnicodeEncodeError:
+                        # Keep the invalid transport string reversible. Validate the original below.
+                        reply = json.dumps(reply, ensure_ascii=True)
+                    output_file.write_text(reply, encoding="utf-8", newline="")
                 elif res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
                     output_file.parent.mkdir(parents=True, exist_ok=True)
                     output_file.write_text(res.text, encoding="utf-8")
@@ -4191,6 +4205,7 @@ class OrchestrationEngine:
             raise SchemaValidationError("Stale required issues or reuse evidence")
         events = self.store.get_events(run_id, limit=-1)
         artifacts = sample.indexed_artifacts(events)
+        instructions = None
         # A pause can separate the invalid reply from its correction. Recover only
         # the seat that supplied the rejected artifact for this exact request.
         if request.correction:
@@ -4206,17 +4221,26 @@ class OrchestrationEngine:
                 elif (rejected_key and payload.get("artifact_key") == rejected_key
                       and payload.get("node_kind") == node.node_kind and payload.get("target_id") == node.target_id
                       and payload.get("role") == reviewer_role and payload.get("status") == "ok"):
+                    if re.fullmatch(r"[a-zA-Z0-9_-]+", rejected_key):
+                        path = self._runtime_dir(run_id) / "prompts" / f"{rejected_key}.template"
+                        try:
+                            saved = path.read_bytes()
+                            if hashlib.sha256(saved).hexdigest() == payload.get("template_sha256"):
+                                instructions = saved.decode("utf-8")
+                        except (FileNotFoundError, UnicodeDecodeError):
+                            pass
                     actor = f"{payload['provider']}:{payload['model']}"
                     role = cfg.roles.get(reviewer_role)
                     if role and (actor in preferred or any(
                             actor == f"{fb.provider}:{fb.model}" for fb in role.fallback)):
                         preferred = (actor, *(spec for spec in preferred if spec != actor))
                     break
-        instructions = None
         purpose = "milestone" if milestone else "rereview" if state.issues else "initial"
         for _ in range(request.correction, 2):
             self._check_dispatch_pause(run_id)
             try:
+                if request.correction and instructions is None:
+                    raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Missing original instructions", 0, []))
                 _, instructions = self._review_template(node, cfg, reviewer_role, instructions)
                 material = evidence.build_repair_material(
                     "correction" if request.correction else purpose, run_dir=self._runtime_dir(run_id),
@@ -4243,9 +4267,12 @@ class OrchestrationEngine:
                                         sample.evidence, sample.impacts, children, scope, ids)
                 checked = validate_review(result.text, context)
                 if scope and not isinstance(checked, ReviewInvalid) and checked.deferred_items:
-                    proposed = ReviewVerdict(node.target_id, actor, checked.verdict,
+                    proposed = ReviewVerdict(node.target_id, actor, checked.verdict, checked.summary,
                                              deferred_items=list(checked.deferred_items))
-                    if not _scope_deferral_items(proposed, workdir, sample.spec.allowed_paths):
+                    normalized = _scope_deferral_items(proposed, workdir, sample.spec.allowed_paths)
+                    if normalized:
+                        checked = replace(checked, deferred_items=tuple(normalized))
+                    else:
                         checked = ReviewInvalid("Invalid cross-scope deferral", "wait" if request.correction else "correct")
                 if isinstance(checked, ReviewInvalid):
                     if checked.action == "discard":

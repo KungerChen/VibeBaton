@@ -885,7 +885,9 @@ def format_command_template(
     return rendered
 
 
-def review_template_error(provider: ProviderConfig, model: str) -> str | None:
+def review_template_error(
+    provider: ProviderConfig, model: str, *, workdir: Path, prompt_file: Path, output_file: Path, prompt: str,
+) -> str | None:
     """Check target-specific arguments before reserving a metered review call."""
     if not model.strip() or ("@" in model and model.endswith(("@", "+"))):
         return "Invalid review model spec"
@@ -903,13 +905,14 @@ def review_template_error(provider: ProviderConfig, model: str) -> str | None:
     if "@" in model and not any("{effort}" in t or "{model}" in t for t in template):
         return "Command template cannot carry effort"
     try:
-        cmd = format_command_template(template, model=model, workdir=Path("."),
-                                      prompt_file=Path("prompt.md"), output_file=Path("out.json"))
+        cmd = format_command_template(template, model=model, workdir=workdir, prompt=prompt,
+                                      prompt_file=prompt_file, output_file=output_file)
     except ValueError as exc:
         return str(exc)
     if not cmd or not cmd[0].strip():
         return "Empty command template"
-    return dsh_effort_error(provider, model)
+    cmd[0] = resolve_cli_binary(cmd[0]) or cmd[0]
+    return _windows_batch_arg_error(cmd) or dsh_effort_error(provider, model)
 
 
 def resolve_cli_binary(binary: str) -> str | None:

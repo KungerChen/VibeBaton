@@ -3,6 +3,7 @@ import hashlib
 import json
 import sys
 import unittest
+from unittest.mock import patch
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -385,6 +386,15 @@ class ReviewIntegrationTests(EngineHarness):
         self.assertEqual(self.cli.await_count, 1)
         self.assertEqual(self.store.get_repair_state(TASK).pending.request.correction, 1)
 
+        key = self.events("role_invoked")[0]["artifact_key"]
+        (self.engine._runtime_dir("v1") / "prompts" / f"{key}.template").write_bytes(b"changed")
+        self.store.resume_run("v1")
+        self.sample = replace(self.sample, request=self.store.get_repair_state(TASK).pending.request)
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual(self.cli.await_count, 1)
+        self.assertEqual(self.store.get_repair_state(TASK).pending.kind, "review_wait")
+
     async def test_late_invalid_reply_cannot_correct_superseded_request(self):
         self.prepare()
 
@@ -443,6 +453,49 @@ class ReviewIntegrationTests(EngineHarness):
             self.assertIn('"b.py"', call.kwargs["prompt"])
         self.assertEqual(len(self.events("review_invalid")), 1)
 
+    async def test_scope_summary_and_mixed_refs(self):
+        self.prepare("scope_review")
+        item = dict(criterion_ref="AC-11", missing_behavior="Integration", suggested_paths=["b.py"],
+                    verification_hint="test integration")
+        invalid = dict(initial_pass(), summary="Scope deferred: UNKNOWN | Missing | Check")
+        valid = dict(initial_pass(), summary="Scope deferred: AC-11 | Missing | Check")
+        self.cli.side_effect = [self.reply(dict(invalid, deferred_items=[item])),
+                                self.reply(dict(valid, deferred_items=[item]))]
+        verdict = await self.call()
+        self.assertEqual(len(self.events("review_invalid")), 1)
+        self.assertEqual([i.suggested_paths for i in verdict.deferred_items], [["b.py"], []])
+        self.assertEqual(tuple(verdict.deferred_items), self.store.get_repair_state(TASK).reviews[-1].review.deferred_items)
+
+    async def test_scope_summary_only(self):
+        self.prepare("scope_review")
+        self.cli.side_effect = [self.reply(dict(initial_pass(), deferred_items=[],
+                                                summary=f"Scope deferred: {ref} | Missing | Check"))
+                                for ref in ("UNKNOWN", "AC-11")]
+        verdict = await self.call()
+        self.assertEqual(len(self.events("review_invalid")), 1)
+        self.assertEqual(verdict.deferred_items[0].criterion_ref, "AC-11")
+
+    async def test_unencodable_transport(self):
+        self.prepare()
+        text = json.dumps(initial_pass(), ensure_ascii=False) + "\ud800"
+        self.cli.side_effect = [CLIResult("ok", 0, text, "", 1, []), self.reply(initial_pass())]
+        self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+        invalid, = self.events("review_invalid")
+        path = self.engine._runtime_dir("v1") / "out" / (invalid["artifact_key"] + ".json")
+        self.assertEqual(json.loads(path.read_text(encoding="utf8")), text)
+
+    async def test_batch_skip_leaves_one_invocation(self):
+        self.prepare_backup()
+        self.engine.cfg.providers["main"].command = ["sample", "{prompt}"]
+        self.store.log_event("v1", "limits_in_force", payload={"max_invocations": 1})
+        self.cli.side_effect = [self.reply(initial_pass())]
+        with patch("vibebaton.cli_runner.sys.platform", "win32"), patch(
+            "vibebaton.cli_runner.resolve_cli_binary", side_effect=lambda exe: "sample.cmd" if exe == "sample" else exe
+        ):
+            self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+        self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["backup"])
+        self.assertEqual([e["reason"] for e in self.events("review_target_skipped")], ["template_error"])
+
     def prepare_backup(self):
         self.prepare()
         cfg = self.engine.cfg
@@ -472,11 +525,14 @@ class ReviewIntegrationTests(EngineHarness):
         self.cli.side_effect = respond
         with self.assertRaises(RunLimitPause):
             await self.call()
+        (self.repo / "prompts" / TASK_TEMPLATE.name).write_text("changed template")
         self.store.resume_run("v1")
         self.sample = replace(self.sample, request=self.store.get_repair_state(TASK).pending.request)
         self.cli.side_effect = [self.reply(initial_pass())]
         self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
         self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["main", "backup", "backup"])
+        self.assertEqual(len({e["template_sha256"] for e in self.events("role_invoked")}), 1)
+        self.assertNotIn("changed template", self.cli.await_args.kwargs["prompt"])
 
     async def test_structured_reply_is_the_accepted_artifact(self):
         self.prepare()

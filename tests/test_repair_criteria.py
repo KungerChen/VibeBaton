@@ -16,14 +16,14 @@ from vibebaton.schemas import CriterionBinding, MilestoneSpec, SchemaValidationE
 
 CLAUSE = "外部预设不得覆盖。\r\n  保留原始文件。"
 ACCEPTANCE = (
-    "## Verification & Acceptance Criteria\r\n"
+    "## Verification & Acceptance Criteria\r\n### Concurrency\r\n10. Ordered\r\n### Rate limits\r\n"
     f"11. {CLAUSE}\r\n12. 内置预设可以升级。\r\n\r\n"
     "```sh\r\n11. example only\r\npython check.py\r\n```\r\n"
 )
 BOUNDARIES = "## Concurrency & Boundaries\n" + "保证顺序\n" * 1500 + "### Locks\n最后释放。\n"
 LIMITATIONS = "## Known limitations\n### Legacy\n只报告冲突。\n"
 RFC = ("## Goals\n" + ("前言" * 100 + "\n") * 350 +
-       "## Constraints\n### Concurrency\n禁止并发写入。\n### Storage\n保留副本。\n"
+       "## Constraints\n### Concurrency\n禁止并发写入。\n### Testing\nCheck\n### Storage\n保留副本。\n"
        + BOUNDARIES + LIMITATIONS + ACCEPTANCE)
 SPEC = TaskSpec(TASK.target_id, "预设升级", "按来源区分", allowed_paths=["src/presets.py"],
                 acceptance_criteria=["升级内置预设", "保留外部预设"])
@@ -80,6 +80,7 @@ class RepairCriteriaTests(unittest.TestCase):
                 ref = refs["AC-11"]
                 self.assertEqual((ref.document_hash, ref.index, ref.text), (self.digest, 11, CLAUSE))
                 self.assertEqual(data["acceptance_sections"], [ACCEPTANCE])
+                self.assertEqual(refs["AC-10"].text, "Ordered")
                 self.assertIn("保留副本。", refs["constraint/1"].text)
                 self.assertEqual(refs["constraint/2"].text, BOUNDARIES)
                 self.assertEqual(refs["constraint/3"].text, LIMITATIONS)

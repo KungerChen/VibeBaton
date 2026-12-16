@@ -6081,3 +6081,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 验证中。原工作树公共 Git 锁 admission.lock 无写权限，Vitest 的 esbuild 无法读取上级目录。将 1149 个跟踪文件逐一比对后在 %TEMP%\m2fix2-0bf6217 建立独立测试快照，联接既有 web/node_modules。类型检查、构建及审核模块通过。日志位于 %TEMP%\m2fix2-0bf6217-*.log。
 - 2026-12-16 00:04 PST，指定两组 Python 定向门禁通过 149、59 项。独立快照全量运行 252 模块、3519 项，跳过 21 项，最终 0 失败、0 未运行模块。test_engine_lineage 和 test_engine_notifications 首跑超时后重跑通过，test_conflict_resolver_engine 并行超时后单独复核通过，三者记 FLAKY。复核五个变更源码和测试文件哈希与快照一致。
 - Vitest 临时盘符首次路径解析不一致，仅复制 web 时又缺共享样本。补齐整个仓库快照，临时配置继承原配置并启用 resolve.preserveSymlinks，197 文件、3023 项通过。未改仓库前端配置。证据见上述前缀的 g1、g2、full、vitfinal、typecheck、build 日志。原工作树直接执行全量和 Vitest 仍受权限限制。已自测，待自举复审与用户验收，未调用真实模型或发布。
+
+## 20261216-022741-p32-m2-fix3
+
+- 2026-12-16 02:27 PST，分支 baton/55bd1d/ms-m2，基线 1394cba。重试时工作树干净，第二轮提交仍能复现本次五条反馈。按 M2 复审范围修复，无新增扩围事项。原全量超时 3600 秒，沿用用户本次自举的 7200 秒外层配置，未改门禁命令、断言或 RFC。
+- evidence.py 保留外层完整章节并从同一原文核对绑定。cli_runner.py 和 engine.py 在计量前检查解析后的批处理参数，将无法编码的回复存成可逆 JSON 字符串，原文进入统一补正。engine.py 为每次审核保存 .template，恢复时按无效回复引用和摘要还原，证据损坏转入等待重审。db.py 同时核对上下文和模板摘要。review_repair.py 合并摘要与数组挂账，核对条款后由引擎校验路径并保存规范化结果。
+- tests/test_repair_criteria.py、tests/test_repair_review.py 已先复现再验证。证据在 %TEMP% 下 m2r3-*.log。首次修正用 write_bytes 导致已有写入错误测试未触发，改回 write_text 并保留文件系统错误传播。第二组 59 项、前端类型检查及构建通过。原工作树写公共 admission.lock 被拒，已在 %TEMP%\m2r3-1394cba 独立 Git 快照核对 1149 个跟踪文件并运行全量。原 Vitest 加载配置遇到目录权限限制，临时盘符复验中。
+- 状态为验证中。回退参考 1394cba 与本轮上述七个文件的差异。未调用真实模型或发布。
+- 03:32 PST，两组指定 Python 门禁分别通过 153、59 项，无波动。快照运行 python scripts/run_tests_parallel.py 用时 3834.402 秒，退出码 0。252 模块、3523 项、跳过 21 项，最终零失败、零未运行模块。test_conflict_resolver_engine 并行超时，脚本单独复核 4 项通过，标记 FLAKY。结束后复比 1149 个文件，仅两份施工日志不同。
+- 前端原类型检查、构建命令通过。Vitest 临时盘符与真实路径不一致导致未收集到测试，临时 TS 配置还需写共享依赖目录。在 %TEMP%\m2r3-vitroot 的 web/vitest.local.cts 继承原配置并设置 resolve.preserveSymlinks，以 npm --prefix web test -- --config vitest.local.cts 通过 197 文件、3023 项。web 跟踪文件逐字节一致。证据见 %TEMP%\m2r3-{g1,g2,full,vitfinal,ts,build}.log。
+- 已自测，待自举复审与用户验收。宿主仍需在有权限的环境直接复核全量锁与原 Vitest 命令。未修改仓库前端配置。

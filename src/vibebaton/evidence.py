@@ -692,7 +692,7 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
                 kind = heading[1]
                 if kind is None and _BOUNDARY_HEADING.search(heading[0]):
                     kind = "constraints"
-                if not section or level <= depth or (kind in sections and kind != section):
+                if not section or level <= depth:
                     section = kind if kind in sections else None
                     depth = level
                     if section:
@@ -816,7 +816,7 @@ def build_repair_material(
             raise SchemaValidationError(f"Invalid or ambiguous criterion {key}")
         refs[key] = CriterionRef(key, expected_hash, index, clause)
 
-    normalized = {item["index"]: item["text"] for item in acceptance_criteria(text)}
+    normalized = {i: " ".join(line.strip() for line in clause.splitlines()) for i, clause in clauses.items()}
     for index, clause in clauses.items():
         add(f"AC-{index}", index, clause)
     if not clauses:
