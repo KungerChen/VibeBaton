@@ -6004,3 +6004,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 独立临时端口浏览器走查（随机端口 `49213`/`59790`/`56921`，完全隔离 `HOME`/`USERPROFILE`，未触碰 7860 端口及 `~/.vibebaton/remote_auth.json`）：验证 EN/ZH 首次使用推荐卡不自动前进、「使用推荐阵容」写入 `last_used` 后直接发车（`201`）、「我自己配置」未改禁发与改 1 角色解锁发车（`201`）、设置页 `last_used` 为空禁用自动组队开关与「角色与模型」被动升级提示点击仅改下拉不自动保存、发车确认卡单主按钮及「有更新的型号」四动作（`这次不换`+重载复现、`逐个选择`、`不再提醒` 写入 `studio_settings.json`、`全部更换` 经 `POST /api/config/role-models` 写回替换 `baton.toml` `bulk_worker` 内联 `fallback` 为 `codex_sub:gpt-6.3-sol@medium` 且保留 `# preserve comment on upgrade` 注释）；全程 0 console errors、0 page errors。
 - 按用户授权完成 L0 终审结单并准备快进合入 `main`。
 
+
+<a id="20261216-063810-engineering-lessons"></a>
+### [20261216-063810-engineering-lessons] 跨项目工程经验检索与 VibeBaton 试用
+
+- 2026-12-16 06:38 PST，用户批准 JSON 索引、Python 标准库工具及全局规则，先在 VibeBaton 落地。宿主在独立分支 `codex/engineering-lessons`（起点 `6185cf0`）维护开发工具和协作约定。自举引擎、运行配置和模型调用均不在范围内。
+- 主工作区的经验文档原先未跟踪，两份日志已有其他改动。以 Markdown 为唯一正文，保留七章与原有证据，索引由本地命令生成，默认只回传候选，按 ID 回读原文。
+- 全局 AGENTS 与全局脚本规定各项目独立查阅、按 ID 回读、先查重再积累。项目 `AGENTS.md` 指向 `scripts/search_lessons.py`，在 `docs/ENGINEERING_LESSONS.md` 中给 70 条经验补稳定 ID、关键词、文件与可选关联。仅在 WIN-007 追加本次验证。用 `--build` 生成 `docs/ENGINEERING_LESSONS_INDEX.json`，用 `--check` 比对。索引缺失或损坏时检索只在内存重建，避免只读任务写仓库。
+- 初次 CLI 中文报错在管道中乱码。强制 CP936，对照组去掉 CLI 入口的编码设置后，成功输出和错误输出均无法用 UTF-8 解码。入口同时设置两条流后，两组均可读取。`tests/test_search_lessons.py` 保留对照条件。索引首轮文件校验还发现画布行距实际由 `web/src/engine/liveRunGraph.ts` 定义，已修正映射。
+- 独立工作树运行 `python scripts/run_tests_parallel.py -j 1 --no-retry --keep-going test_search_lessons test_stdlib_only test_release_collateral` 共 21 项通过，无重试。去掉标记及新增的 WIN-007 一行后，正文与备份一致。70 个 ID 的输出逐项比对原文，无缺段或重叠，文件映射均存在。全局脚本通过临时项目新增、跨库隔离、旧索引只读查询、重建和复查。1 万条模拟数据全命中时默认只显示前 5 条。
+- 示例 `--query "Windows 门禁 超时 路径" --files src/vibebaton/gates.py` 返回 252 字符，首条 WIN-001。按 ID 读取该条返回 444 字符。正文含标记共 25,600 字符，字符数按 LF 计，未测模型计费。关键词检索可能漏项，必要时查原文。
+- 本轮增量已带回本地主工作区，先前日志和索引前缀逐字节校验一致。全局工具与项目副本哈希一致，两者在主工作区的 `--check` 均通过，以上 21 项在主工作区再次无重试通过。未跑产品全量、真实模型或自举。已自测，待用户验收。未暂存或提交，新工作树从当前 HEAD 创建时仍不含这些新增文件。
+- 回退时用本记录 ID 对应的本机 Codex 备份目录核对全局及项目 AGENTS 和原始经验正文，仅撤回本次增量。全局和项目的检索脚本、项目索引与测试为本轮新增，移除前核对后续变化。日志保留更正痕迹。

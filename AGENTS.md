@@ -5,6 +5,8 @@
 - 整体设计：[Studio 总体方案书](docs/STUDIO_MASTER_PLAN.md)（后续各期的蓝本）、[路线图](docs/ROADMAP.md)、[Guided Lineage 契约](docs/guided2/lineage_contract.md)。
 - 历史各期 RFC 与简介：[docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
 - 施工记录：先查 [LOG-INDEX.md](LOG-INDEX.md)，再按 ID 查 [LOG.md](LOG.md)。
+- 工程经验见 [经验库](docs/ENGINEERING_LESSONS.md)。宿主立项、排错和终审前，在仓库根目录运行 `python scripts/search_lessons.py --files src/vibebaton/gates.py --query "门禁 超时"`（按任务替换，可单用一个条件）。用 `--id WIN-001 TEST-003` 读原文，把适用约束落实到 RFC 或任务验收条件，核对生成的计划。自举引擎不会自动注入这些条目。
+- 经验由宿主在收尾时查重、核实、脱敏后统一维护。沿用正文中的 `<!-- lesson: ... -->` 标记和稳定 ID，依次运行 `python scripts/search_lessons.py --build` 和 `python scripts/search_lessons.py --check`。索引仅由正文生成。工具回归用 `python scripts/run_tests_parallel.py test_search_lessons`。
 - 代码位置：Python 实现在 `src/vibebaton/`，回归测试在 `tests/`，Studio 前端在 `web/`。
 
 ## 施工方式

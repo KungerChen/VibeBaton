@@ -1,0 +1,1257 @@
+{
+  "version": 1,
+  "sha256": "d269113f99e139d5a03bd485002d602d7a06860c501fbb81238936c5a963beeb",
+  "entries": [
+    {
+      "id": "HTTP-001",
+      "title": "HTTP 连接复用与 SSE 尾块排空",
+      "section": "1. HTTP Keep-Alive 连接复用优先于盲目引入 WebSocket",
+      "tags": [
+        "Keep-Alive",
+        "WebSocket",
+        "TTFT",
+        "连接池",
+        "断线",
+        "ResponseNotReady"
+      ],
+      "files": [
+        "src/vibebaton/assistant_transport.py"
+      ],
+      "related": [],
+      "start": 11,
+      "end": 20
+    },
+    {
+      "id": "HTTP-002",
+      "title": "OpenCode Go 会话头与缓存命中",
+      "section": "2. OpenCode Go 会话亲和头与前缀缓存",
+      "tags": [
+        "MissingSessionID",
+        "400",
+        "前缀缓存"
+      ],
+      "files": [
+        "src/vibebaton/opencode_api.py",
+        "src/vibebaton/assistant.py"
+      ],
+      "related": [],
+      "start": 24,
+      "end": 27
+    },
+    {
+      "id": "HTTP-003",
+      "title": "DeepSeek 多渠道速度与调用成本实测",
+      "section": "3. DeepSeek V4.1 Flash 多渠道与速度档位实测规律",
+      "tags": [
+        "DSH",
+        "TTFT",
+        "吞吐",
+        "Fast",
+        "Ultra",
+        "速度档"
+      ],
+      "files": [
+        "src/vibebaton/opencode_api.py",
+        "src/vibebaton/pricing.py"
+      ],
+      "related": [],
+      "start": 31,
+      "end": 37
+    },
+    {
+      "id": "HTTP-004",
+      "title": "Anthropic 工作区头与转发协议",
+      "section": "4. 厂商协议兼容、思考强度与上下文窗口",
+      "tags": [
+        "Anthropic",
+        "鉴权",
+        "工作区"
+      ],
+      "files": [
+        "src/vibebaton/anthropic_messages.py",
+        "src/vibebaton/opencode_api.py"
+      ],
+      "related": [],
+      "start": 41,
+      "end": 41
+    },
+    {
+      "id": "HTTP-005",
+      "title": "工具 Schema 和流式参数被端点拒绝",
+      "section": "4. 厂商协议兼容、思考强度与上下文窗口",
+      "tags": [
+        "400",
+        "422",
+        "oneOf",
+        "stream_options"
+      ],
+      "files": [
+        "src/vibebaton/assistant_transport.py"
+      ],
+      "related": [],
+      "start": 43,
+      "end": 43
+    },
+    {
+      "id": "HTTP-006",
+      "title": "思考强度与速度档校验",
+      "section": "4. 厂商协议兼容、思考强度与上下文窗口",
+      "tags": [
+        "effort",
+        "fast",
+        "档位"
+      ],
+      "files": [
+        "src/vibebaton/model_catalog.py",
+        "src/vibebaton/cli_registry.py"
+      ],
+      "related": [],
+      "start": 45,
+      "end": 45
+    },
+    {
+      "id": "HTTP-007",
+      "title": "模型切换和手动上下文窗口",
+      "section": "4. 厂商协议兼容、思考强度与上下文窗口",
+      "tags": [
+        "contextWindow",
+        "上下文",
+        "窗口"
+      ],
+      "files": [
+        "src/vibebaton/model_catalog.py",
+        "web/src/components/settings/AssistantSettings.tsx"
+      ],
+      "related": [
+        "UI-004"
+      ],
+      "start": 47,
+      "end": 47
+    },
+    {
+      "id": "HTTP-008",
+      "title": "工具循环与实际请求次数",
+      "section": "4. 厂商协议兼容、思考强度与上下文窗口",
+      "tags": [
+        "账单",
+        "重复请求",
+        "tool",
+        "loop"
+      ],
+      "files": [
+        "src/vibebaton/assistant.py"
+      ],
+      "related": [],
+      "start": 49,
+      "end": 49
+    },
+    {
+      "id": "ENG-001",
+      "title": "评审服务失败与代码驳回分流",
+      "section": "1. 外部 CLI 故障不能当成“代码被驳回”",
+      "tags": [
+        "认证",
+        "过期",
+        "超时",
+        "fallback",
+        "返工"
+      ],
+      "files": [
+        "src/vibebaton/engine.py",
+        "src/vibebaton/cli_runner.py"
+      ],
+      "related": [
+        "ENG-003"
+      ],
+      "start": 57,
+      "end": 58
+    },
+    {
+      "id": "ENG-002",
+      "title": "按评审意见严重程度决定返工",
+      "section": "1. 外部 CLI 故障不能当成“代码被驳回”",
+      "tags": [
+        "分级",
+        "review",
+        "拒绝"
+      ],
+      "files": [
+        "src/vibebaton/engine.py"
+      ],
+      "related": [],
+      "start": 60,
+      "end": 60
+    },
+    {
+      "id": "ENG-003",
+      "title": "只读 CLI 的长提示词和空回答",
+      "section": "1. 外部 CLI 故障不能当成“代码被驳回”",
+      "tags": [
+        "agy",
+        "诊断",
+        "stream-json",
+        "denied_actions"
+      ],
+      "files": [
+        "src/vibebaton/cli_runner.py",
+        "src/vibebaton/rfc_format.py"
+      ],
+      "related": [],
+      "start": 62,
+      "end": 62
+    },
+    {
+      "id": "ENG-004",
+      "title": "修复预算耗尽前按故障类型排查",
+      "section": "1. 外部 CLI 故障不能当成“代码被驳回”",
+      "tags": [
+        "里程碑",
+        "熔断",
+        "故障注入"
+      ],
+      "files": [
+        "src/vibebaton/engine.py"
+      ],
+      "related": [],
+      "start": 64,
+      "end": 64
+    },
+    {
+      "id": "ENG-005",
+      "title": "审批和续跑时的进程锁交接",
+      "section": "2. 进程锁、并发回收与中断恢复",
+      "tags": [
+        "僵尸锁",
+        "双写",
+        "暂停",
+        "恢复",
+        "进程锁"
+      ],
+      "files": [
+        "src/vibebaton/db.py",
+        "src/vibebaton/engine.py",
+        "src/vibebaton/web_server.py"
+      ],
+      "related": [],
+      "start": 68,
+      "end": 73
+    },
+    {
+      "id": "ENG-006",
+      "title": "守护进程仍按旧门禁超时运行",
+      "section": "2. 进程锁、并发回收与中断恢复",
+      "tags": [
+        "600",
+        "1800",
+        "超时",
+        "重试",
+        "daemon",
+        "exit=124"
+      ],
+      "files": [
+        "src/vibebaton/gates.py",
+        "src/vibebaton/web_server.py",
+        "tests/test_web_server.py"
+      ],
+      "related": [
+        "TEST-003"
+      ],
+      "start": 75,
+      "end": 77
+    },
+    {
+      "id": "ENG-007",
+      "title": "任务白名单与门禁范围",
+      "section": "3. 计划期体检（Plan Lint）与任务白名单护栏",
+      "tags": [
+        "PlanLint",
+        "allowed_paths",
+        "叶子任务"
+      ],
+      "files": [
+        "src/vibebaton/plan_lint.py"
+      ],
+      "related": [],
+      "start": 81,
+      "end": 81
+    },
+    {
+      "id": "ENG-008",
+      "title": "门禁失败输出被截断",
+      "section": "3. 计划期体检（Plan Lint）与任务白名单护栏",
+      "tags": [
+        "白名单",
+        "反馈",
+        "失败日志"
+      ],
+      "files": [
+        "src/vibebaton/gates.py",
+        "src/vibebaton/engine.py"
+      ],
+      "related": [
+        "ENG-007"
+      ],
+      "start": 83,
+      "end": 83
+    },
+    {
+      "id": "ENG-009",
+      "title": "限制 DSH 工作者生成临时文件",
+      "section": "3. 计划期体检（Plan Lint）与任务白名单护栏",
+      "tags": [
+        "DSH",
+        "草稿",
+        "探测文件"
+      ],
+      "files": [
+        "src/vibebaton/engine.py"
+      ],
+      "related": [],
+      "start": 85,
+      "end": 85
+    },
+    {
+      "id": "ENG-010",
+      "title": "参考示例路径不存在时回退文本",
+      "section": "3. 计划期体检（Plan Lint）与任务白名单护栏",
+      "tags": [
+        "golden_example",
+        "路径"
+      ],
+      "files": [
+        "src/vibebaton/engine.py"
+      ],
+      "related": [],
+      "start": 87,
+      "end": 87
+    },
+    {
+      "id": "ENG-011",
+      "title": "配额重置时间与余额耗尽",
+      "section": "4. 配额精准休眠与快速升级",
+      "tags": [
+        "限额",
+        "休眠",
+        "退避",
+        "认证"
+      ],
+      "files": [
+        "src/vibebaton/quota_parser.py",
+        "src/vibebaton/engine.py"
+      ],
+      "related": [],
+      "start": 91,
+      "end": 92
+    },
+    {
+      "id": "GIT-001",
+      "title": "干净 HEAD 与自举工作树",
+      "section": "5. 自举与分支交付纪律",
+      "tags": [
+        "promote-seed",
+        "自举",
+        "工作树",
+        "分支"
+      ],
+      "files": [
+        "AGENTS.md"
+      ],
+      "related": [],
+      "start": 96,
+      "end": 96
+    },
+    {
+      "id": "GIT-002",
+      "title": "暂存恢复的换行符与原始字节",
+      "section": "5. 自举与分支交付纪律",
+      "tags": [
+        "stash",
+        "CRLF",
+        "LF",
+        "恢复"
+      ],
+      "files": [
+        "src/vibebaton/git_ops.py",
+        "src/vibebaton/web_server.py"
+      ],
+      "related": [],
+      "start": 98,
+      "end": 98
+    },
+    {
+      "id": "GIT-003",
+      "title": "临时工作树清理失败",
+      "section": "5. 自举与分支交付纪律",
+      "tags": [
+        "文件占用",
+        "清理",
+        "Windows"
+      ],
+      "files": [
+        "src/vibebaton/git_ops.py",
+        "src/vibebaton/engine.py"
+      ],
+      "related": [],
+      "start": 100,
+      "end": 100
+    },
+    {
+      "id": "GIT-004",
+      "title": "dev 与 main 起点不同造成假冲突",
+      "section": "5. 自举与分支交付纪律",
+      "tags": [
+        "merge",
+        "冲突",
+        "合并",
+        "分支",
+        "双亲"
+      ],
+      "files": [],
+      "related": [],
+      "start": 102,
+      "end": 102
+    },
+    {
+      "id": "CLI-001",
+      "title": "旧版 Codex 过滤可用模型",
+      "section": "6. 命令行调外部模型做只读评审",
+      "tags": [
+        "model_not_in_accessible_catalog",
+        "缓存",
+        "升级",
+        "tar"
+      ],
+      "files": [],
+      "related": [],
+      "start": 106,
+      "end": 106
+    },
+    {
+      "id": "CLI-002",
+      "title": "Windows 只读沙箱的本地读取限制",
+      "section": "6. 命令行调外部模型做只读评审",
+      "tags": [
+        "blocked",
+        "by",
+        "policy",
+        "评审"
+      ],
+      "files": [],
+      "related": [],
+      "start": 108,
+      "end": 108
+    },
+    {
+      "id": "CLI-003",
+      "title": "只读评审使用独立快照",
+      "section": "6. 命令行调外部模型做只读评审",
+      "tags": [
+        "git",
+        "archive",
+        "评审",
+        "快照"
+      ],
+      "files": [],
+      "related": [],
+      "start": 110,
+      "end": 110
+    },
+    {
+      "id": "WIN-003",
+      "title": "Windows 启动 .cmd 时解析绝对路径",
+      "section": "1. `.cmd` 启动路径解析与管道死锁",
+      "tags": [
+        "dsh.cmd",
+        "挂起",
+        "Popen",
+        "which"
+      ],
+      "files": [
+        "src/vibebaton/cli_runner.py"
+      ],
+      "related": [],
+      "start": 118,
+      "end": 118
+    },
+    {
+      "id": "WIN-004",
+      "title": "stderr 管道写满导致死锁",
+      "section": "1. `.cmd` 启动路径解析与管道死锁",
+      "tags": [
+        "堵塞",
+        "卡死",
+        "挂起",
+        "PIPE"
+      ],
+      "files": [
+        "src/vibebaton/cli_runner.py"
+      ],
+      "related": [
+        "WIN-002"
+      ],
+      "start": 120,
+      "end": 120
+    },
+    {
+      "id": "WIN-002",
+      "title": "CLI 超时后子进程仍在写入",
+      "section": "1. `.cmd` 启动路径解析与管道死锁",
+      "tags": [
+        "Windows",
+        "Job",
+        "进程树",
+        "取消",
+        "超时",
+        "回收"
+      ],
+      "files": [
+        "src/vibebaton/cli_runner.py",
+        "src/vibebaton/_windows_job.py",
+        "tests/test_gate_process_cleanup.py"
+      ],
+      "related": [],
+      "start": 122,
+      "end": 124
+    },
+    {
+      "id": "WIN-005",
+      "title": "后台探测闪现终端黑框",
+      "section": "1. `.cmd` 启动路径解析与管道死锁",
+      "tags": [
+        "CREATE_NO_WINDOW",
+        "Windows",
+        "弹窗"
+      ],
+      "files": [
+        "src/vibebaton/cli_runner.py",
+        "src/vibebaton/desktop_app.py"
+      ],
+      "related": [],
+      "start": 126,
+      "end": 126
+    },
+    {
+      "id": "WIN-006",
+      "title": "守护进程的 Git 子进程收到控制台中断",
+      "section": "1. `.cmd` 启动路径解析与管道死锁",
+      "tags": [
+        "3221225786",
+        "DETACHED_PROCESS",
+        "Windows"
+      ],
+      "files": [
+        "src/vibebaton/web_server.py",
+        "src/vibebaton/cli_runner.py"
+      ],
+      "related": [],
+      "start": 128,
+      "end": 128
+    },
+    {
+      "id": "WIN-001",
+      "title": "Windows 门禁程序路径被当作开关",
+      "section": "2. 门禁命令跨平台与编码问题",
+      "tags": [
+        "门禁",
+        "路径",
+        "斜杠",
+        "cmd.exe",
+        "Git",
+        "Bash",
+        "POSIX"
+      ],
+      "files": [
+        "src/vibebaton/gates.py",
+        "tests/test_gates.py"
+      ],
+      "related": [
+        "WIN-007"
+      ],
+      "start": 132,
+      "end": 135
+    },
+    {
+      "id": "WIN-007",
+      "title": "Windows 门禁与命令行的中文编码",
+      "section": "2. 门禁命令跨平台与编码问题",
+      "tags": [
+        "编码",
+        "UTF-8",
+        "CP936",
+        "GBK",
+        "乱码"
+      ],
+      "files": [
+        "src/vibebaton/gates.py",
+        "tests/test_gates.py",
+        "scripts/search_lessons.py",
+        "tests/test_search_lessons.py"
+      ],
+      "related": [],
+      "start": 137,
+      "end": 140
+    },
+    {
+      "id": "WIN-008",
+      "title": "PowerShell 5.1 命令语法差异",
+      "section": "3. PowerShell 5.1 与前端构建工具链",
+      "tags": [
+        "Shell",
+        "PowerShell"
+      ],
+      "files": [],
+      "related": [],
+      "start": 144,
+      "end": 144
+    },
+    {
+      "id": "WIN-009",
+      "title": "PowerShell 执行策略拦截前端工具",
+      "section": "3. PowerShell 5.1 与前端构建工具链",
+      "tags": [
+        "npm",
+        "npx",
+        "ps1"
+      ],
+      "files": [],
+      "related": [],
+      "start": 146,
+      "end": 146
+    },
+    {
+      "id": "WIN-010",
+      "title": "工作树共享只读前端依赖",
+      "section": "3. PowerShell 5.1 与前端构建工具链",
+      "tags": [
+        "node_modules",
+        "目录联接",
+        "Vite",
+        "构建"
+      ],
+      "files": [
+        "web/package.json",
+        "AGENTS.md"
+      ],
+      "related": [],
+      "start": 148,
+      "end": 148
+    },
+    {
+      "id": "WIN-011",
+      "title": "shell 转义改坏 Markdown 和脚本",
+      "section": "3. PowerShell 5.1 与前端构建工具链",
+      "tags": [
+        "heredoc",
+        "反引号",
+        "反斜杠"
+      ],
+      "files": [
+        "LOG.md"
+      ],
+      "related": [],
+      "start": 150,
+      "end": 150
+    },
+    {
+      "id": "WIN-012",
+      "title": "Windows 任务栏图标发糊",
+      "section": "4. Windows 桌面图标与沙箱进程树限制",
+      "tags": [
+        "favicon",
+        "ICO",
+        "缓存"
+      ],
+      "files": [
+        "src/vibebaton/desktop_app.py"
+      ],
+      "related": [],
+      "start": 154,
+      "end": 154
+    },
+    {
+      "id": "WIN-013",
+      "title": "受限沙箱无法终止进程树",
+      "section": "4. Windows 桌面图标与沙箱进程树限制",
+      "tags": [
+        "taskkill",
+        "权限",
+        "Windows"
+      ],
+      "files": [
+        "tests/process_tree_probe.py"
+      ],
+      "related": [],
+      "start": 156,
+      "end": 156
+    },
+    {
+      "id": "TEST-001",
+      "title": "依据首跑度量限制 Git 密集模块并发",
+      "section": "1. 并行测试调度与 `FLAKY` 判别（`scripts/run_tests_parallel.py`）",
+      "tags": [
+        "Windows",
+        "并行",
+        "并发",
+        "限流",
+        "重型",
+        "Git",
+        "长尾"
+      ],
+      "files": [
+        "scripts/run_tests_parallel.py",
+        "tests/test_run_tests_parallel.py"
+      ],
+      "related": [],
+      "start": 164,
+      "end": 169
+    },
+    {
+      "id": "TEST-003",
+      "title": "工作树排队与门禁超时计时",
+      "section": "1. 并行测试调度与 `FLAKY` 判别（`scripts/run_tests_parallel.py`）",
+      "tags": [
+        "全量",
+        "等锁",
+        "排队",
+        "门禁",
+        "超时"
+      ],
+      "files": [
+        "src/vibebaton/regression_lock.py",
+        "src/vibebaton/gates.py",
+        "tests/test_regression_lock.py"
+      ],
+      "related": [
+        "ENG-006"
+      ],
+      "start": 171,
+      "end": 173
+    },
+    {
+      "id": "TEST-004",
+      "title": "并行失败后独跑复核",
+      "section": "1. 并行测试调度与 `FLAKY` 判别（`scripts/run_tests_parallel.py`）",
+      "tags": [
+        "FLAKY",
+        "重试",
+        "零测试"
+      ],
+      "files": [
+        "scripts/run_tests_parallel.py"
+      ],
+      "related": [],
+      "start": 175,
+      "end": 175
+    },
+    {
+      "id": "TEST-005",
+      "title": "进程替身读流不结束耗尽内存",
+      "section": "2. Hermetic 测试隔离（杜绝本机配置污染）",
+      "tags": [
+        "83GB",
+        "内存",
+        "泄漏",
+        "死循环",
+        "mock",
+        "speed"
+      ],
+      "files": [
+        "tests/test_scene_mode_engine.py",
+        "src/vibebaton/cli_runner.py"
+      ],
+      "related": [],
+      "start": 179,
+      "end": 182
+    },
+    {
+      "id": "TEST-006",
+      "title": "非回环测试误读本机远程认证配置",
+      "section": "2. Hermetic 测试隔离（杜绝本机配置污染）",
+      "tags": [
+        "环境污染",
+        "隔离",
+        "credentials_path"
+      ],
+      "files": [
+        "tests/test_wave1_web_domain_security.py",
+        "src/vibebaton/web_auth.py"
+      ],
+      "related": [],
+      "start": 184,
+      "end": 186
+    },
+    {
+      "id": "TEST-002",
+      "title": "回归隔离本机配置与凭据",
+      "section": "2. Hermetic 测试隔离（杜绝本机配置污染）",
+      "tags": [
+        "测试",
+        "工作树",
+        "环境",
+        "隔离"
+      ],
+      "files": [
+        "scripts/run_tests_parallel.py",
+        "AGENTS.md"
+      ],
+      "related": [
+        "TEST-005",
+        "TEST-006"
+      ],
+      "start": 188,
+      "end": 190
+    },
+    {
+      "id": "TEST-007",
+      "title": "禁用字节码并非门禁耗时主因",
+      "section": "3. 基于度量做性能优化，不被直觉误导",
+      "tags": [
+        "性能",
+        "字节码",
+        "缓存"
+      ],
+      "files": [
+        "src/vibebaton/gates.py"
+      ],
+      "related": [],
+      "start": 194,
+      "end": 194
+    },
+    {
+      "id": "TEST-008",
+      "title": "度量并减少重复的 Git 和门禁命令",
+      "section": "3. 基于度量做性能优化，不被直觉误导",
+      "tags": [
+        "性能",
+        "提速",
+        "metrics-dir"
+      ],
+      "files": [
+        "src/vibebaton/git_ops.py",
+        "scripts/run_tests_parallel.py"
+      ],
+      "related": [],
+      "start": 196,
+      "end": 196
+    },
+    {
+      "id": "UI-001",
+      "title": "工作区切换后的过时响应",
+      "section": "1. 异步竞态与多工作区串数据防护",
+      "tags": [
+        "请求序号",
+        "并发",
+        "扫描",
+        "竞态"
+      ],
+      "files": [
+        "web/src/components/settings/AssistantSettings.tsx"
+      ],
+      "related": [
+        "UI-003"
+      ],
+      "start": 204,
+      "end": 204
+    },
+    {
+      "id": "UI-002",
+      "title": "底栏调用输出缺失与空结果缓存",
+      "section": "1. 异步竞态与多工作区串数据防护",
+      "tags": [
+        "终端",
+        "未记录",
+        "标准输出",
+        "artifact"
+      ],
+      "files": [
+        "src/vibebaton/engine.py",
+        "web/src/components/guided/BottomDock.tsx",
+        "web/src/components/guided/BottomDock.test.ts",
+        "tests/test_http_provider_engine.py"
+      ],
+      "related": [],
+      "start": 206,
+      "end": 208
+    },
+    {
+      "id": "UI-003",
+      "title": "服务端绑定源工作区避免串写",
+      "section": "1. 异步竞态与多工作区串数据防护",
+      "tags": [
+        "竞态",
+        "串数据",
+        "切换",
+        "workspace_generation"
+      ],
+      "files": [
+        "src/vibebaton/web_server.py",
+        "src/vibebaton/web_assistant.py"
+      ],
+      "related": [],
+      "start": 210,
+      "end": 210
+    },
+    {
+      "id": "UI-004",
+      "title": "React 闭包覆盖刚更新的上下文窗口",
+      "section": "2. React 状态更新的闭包陷阱",
+      "tags": [
+        "draft",
+        "chooseMode",
+        "状态",
+        "覆盖"
+      ],
+      "files": [
+        "web/src/components/settings/AssistantSettings.tsx"
+      ],
+      "related": [
+        "HTTP-007"
+      ],
+      "start": 214,
+      "end": 215
+    },
+    {
+      "id": "UI-005",
+      "title": "流式渲染开销与画布节点重叠",
+      "section": "3. 交互细节、渲染性能与视觉克制",
+      "tags": [
+        "打字",
+        "时间线",
+        "画布",
+        "行距"
+      ],
+      "files": [
+        "web/src/components/assistant/AssistantPanel.tsx",
+        "web/src/engine/liveRunGraph.ts"
+      ],
+      "related": [],
+      "start": 219,
+      "end": 221
+    },
+    {
+      "id": "UI-006",
+      "title": "键盘焦点和窄屏主操作",
+      "section": "3. 交互细节、渲染性能与视觉克制",
+      "tags": [
+        "Escape",
+        "375px",
+        "双语",
+        "键盘",
+        "窄屏"
+      ],
+      "files": [],
+      "related": [],
+      "start": 223,
+      "end": 225
+    },
+    {
+      "id": "UI-007",
+      "title": "状态色和主操作的视觉层级",
+      "section": "3. 交互细节、渲染性能与视觉克制",
+      "tags": [
+        "Unslop",
+        "视觉",
+        "按钮"
+      ],
+      "files": [],
+      "related": [],
+      "start": 227,
+      "end": 227
+    },
+    {
+      "id": "UI-008",
+      "title": "Markdown 宽表格被挤成一字一行",
+      "section": "3. 交互细节、渲染性能与视觉克制",
+      "tags": [
+        "overflow-wrap",
+        "横向滚动",
+        "表格"
+      ],
+      "files": [
+        "web/src/components/assistant/AssistantPanel.css",
+        "web/src/components/ui/MarkdownView.css"
+      ],
+      "related": [],
+      "start": 229,
+      "end": 229
+    },
+    {
+      "id": "UI-009",
+      "title": "底栏区分并行模型调用与重试",
+      "section": "3. 交互细节、渲染性能与视觉克制",
+      "tags": [
+        "运行中",
+        "高亮",
+        "计数",
+        "role_invoked"
+      ],
+      "files": [
+        "web/src/components/guided/BottomDock.tsx",
+        "web/src/components/guided/BottomDock.test.ts"
+      ],
+      "related": [
+        "UI-010"
+      ],
+      "start": 231,
+      "end": 234
+    },
+    {
+      "id": "UI-010",
+      "title": "运行中模型选中后变灰",
+      "section": "3. 交互细节、渲染性能与视觉克制",
+      "tags": [
+        "高亮",
+        "点击",
+        "选中",
+        "蓝色",
+        "CSS"
+      ],
+      "files": [
+        "web/src/components/guided/BottomDock.css",
+        "web/src/components/guided/BottomDock.tsx"
+      ],
+      "related": [
+        "UI-009"
+      ],
+      "start": 236,
+      "end": 238
+    },
+    {
+      "id": "UI-011",
+      "title": "助手重开时重复扫描模型",
+      "section": "4. 助手面板的打开速度、重放与会话记忆",
+      "tags": [
+        "CLI",
+        "探测",
+        "缓存",
+        "首屏",
+        "性能"
+      ],
+      "files": [
+        "src/vibebaton/cli_registry.py",
+        "web/src/components/settings/AssistantSettings.tsx"
+      ],
+      "related": [],
+      "start": 242,
+      "end": 243
+    },
+    {
+      "id": "UI-012",
+      "title": "重开面板重复播放最新回答",
+      "section": "4. 助手面板的打开速度、重放与会话记忆",
+      "tags": [
+        "重放",
+        "打字",
+        "store"
+      ],
+      "files": [
+        "web/src/components/assistant/assistantStore.ts"
+      ],
+      "related": [],
+      "start": 245,
+      "end": 245
+    },
+    {
+      "id": "UI-013",
+      "title": "确认卡结果丢失导致无法改回",
+      "section": "4. 助手面板的打开速度、重放与会话记忆",
+      "tags": [
+        "会话",
+        "历史",
+        "记忆",
+        "取消"
+      ],
+      "files": [
+        "src/vibebaton/assistant.py",
+        "src/vibebaton/web_assistant.py"
+      ],
+      "related": [],
+      "start": 247,
+      "end": 247
+    },
+    {
+      "id": "SAFE-001",
+      "title": "日志与配置脱敏、凭据只写",
+      "section": "1. 零密钥（Zero-Secret）红线",
+      "tags": [
+        "脱敏",
+        "泄露",
+        "零密钥"
+      ],
+      "files": [
+        "src/vibebaton/credentials.py",
+        "src/vibebaton/web_server.py"
+      ],
+      "related": [],
+      "start": 255,
+      "end": 256
+    },
+    {
+      "id": "SAFE-002",
+      "title": "桌面专属接口与远端鉴权",
+      "section": "2. 桌面回环 vs 远端隔离",
+      "tags": [
+        "回环",
+        "远程",
+        "Origin",
+        "同源",
+        "白名单"
+      ],
+      "files": [
+        "src/vibebaton/web_auth.py",
+        "src/vibebaton/web_server.py",
+        "src/vibebaton/web_assistant.py"
+      ],
+      "related": [],
+      "start": 260,
+      "end": 261
+    },
+    {
+      "id": "DATA-001",
+      "title": "外部记忆文件损坏后的降级",
+      "section": "3. 容错与原子写入",
+      "tags": [
+        "持久化",
+        "损坏",
+        "memory"
+      ],
+      "files": [
+        "src/vibebaton/assistant_memory.py"
+      ],
+      "related": [],
+      "start": 265,
+      "end": 265
+    },
+    {
+      "id": "DATA-002",
+      "title": "凭据与配置写入失败回滚",
+      "section": "3. 容错与原子写入",
+      "tags": [
+        "原子写入",
+        "回滚"
+      ],
+      "files": [
+        "src/vibebaton/web_assistant.py",
+        "src/vibebaton/credentials.py"
+      ],
+      "related": [],
+      "start": 267,
+      "end": 267
+    },
+    {
+      "id": "DATA-003",
+      "title": "SSE 发送首帧时仍占用 SQLite",
+      "section": "3. 容错与原子写入",
+      "tags": [
+        "WinError",
+        "32",
+        "Windows",
+        "文件锁",
+        "连接释放",
+        "实时推送"
+      ],
+      "files": [
+        "src/vibebaton/web_server.py",
+        "tests/test_web_server.py"
+      ],
+      "related": [],
+      "start": 269,
+      "end": 271
+    },
+    {
+      "id": "RFC-001",
+      "title": "立项复核接口和验收语义",
+      "section": "1. RFC 立项先做两轮对抗式复核与前置假设核实",
+      "tags": [
+        "RFC",
+        "规划",
+        "歧义",
+        "白名单",
+        "derive_evidence"
+      ],
+      "files": [
+        "src/vibebaton/evidence.py",
+        "src/vibebaton/plan_lint.py"
+      ],
+      "related": [],
+      "start": 279,
+      "end": 280
+    },
+    {
+      "id": "RFC-002",
+      "title": "外部项目首跑与冷启动盲区",
+      "section": "2. 外部真实项目试点才能暴露“冷启动”盲区",
+      "tags": [
+        "新项目",
+        "Git",
+        "身份",
+        "初始提交",
+        "试点"
+      ],
+      "files": [
+        "src/vibebaton/git_ops.py",
+        "src/vibebaton/gates.py"
+      ],
+      "related": [
+        "WIN-001"
+      ],
+      "start": 284,
+      "end": 284
+    },
+    {
+      "id": "RFC-003",
+      "title": "真实端点和设备验证的必要性",
+      "section": "3. Mock 永远不能替代真机与真实端点验证",
+      "tags": [
+        "联调",
+        "冒烟",
+        "Mock",
+        "声音"
+      ],
+      "files": [
+        "src/vibebaton/assistant_transport.py",
+        "src/vibebaton/opencode_api.py"
+      ],
+      "related": [
+        "HTTP-002",
+        "HTTP-005"
+      ],
+      "start": 288,
+      "end": 293
+    },
+    {
+      "id": "RFC-004",
+      "title": "价格和模型目录的完整查询顺序",
+      "section": "4. 下结论前查完整的事实源",
+      "tags": [
+        "行情",
+        "预设",
+        "缓存",
+        "排名"
+      ],
+      "files": [
+        "src/vibebaton/pricing.py",
+        "src/vibebaton/model_catalog.py"
+      ],
+      "related": [],
+      "start": 297,
+      "end": 297
+    },
+    {
+      "id": "RFC-005",
+      "title": "截断的搜索输出遗漏已支持的 CLI",
+      "section": "4. 下结论前查完整的事实源",
+      "tags": [
+        "搜索",
+        "截断",
+        "grep"
+      ],
+      "files": [
+        "src/vibebaton/rfc_format.py"
+      ],
+      "related": [],
+      "start": 299,
+      "end": 299
+    }
+  ]
+}
