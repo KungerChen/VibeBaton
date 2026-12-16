@@ -150,7 +150,8 @@ def parse_responses_completion_for_http(body: bytes, *, review: bool = False) ->
             raise ValueError("Responses API did not complete successfully.")
         items = data.get("output", [])
         if not isinstance(items, list) or any(
-            not isinstance(item, dict) or item.get("error") or item.get("status") not in (None, "completed")
+            not isinstance(item, dict) or item.get("error") or item.get("status", "completed") != "completed"
+            or item.get("role", "assistant") != "assistant"
             for item in items
         ):
             raise ValueError("Incomplete Responses API output item.")

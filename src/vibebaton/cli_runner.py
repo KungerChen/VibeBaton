@@ -128,6 +128,13 @@ _DSH_USAGE_KEYS = ("usage", "token_usage", "metrics")
 _DSH_RESPONSE_TYPES = ("assistant", "assistant_message", "message", "result", "text", "final", "done")
 
 
+def unique_transport_object(pairs: list[tuple[str, object]]) -> _JSONEvent:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Duplicate transport field")
+    return data
+
+
 def _json_object(text: str) -> _JSONEvent | None:
     if not text.lstrip().startswith("{"):
         return None
@@ -482,6 +489,13 @@ def parse_cli_output_and_usage(
 
     bare = False
     if review:
+        # Validate every transport object without discarding duplicate fields.
+        try:
+            for record in ([stdout] if _json_object(stdout) is not None else stdout.splitlines()):
+                if record.strip():
+                    json.loads(record, object_pairs_hook=unique_transport_object)
+        except (ValueError, RecursionError):
+            return ParsedCLIOutput(stdout, structured=True)
         # A verdict is user-controlled data, never a source of billing or provider errors.
         verdict_fields = {"target_id", "candidate_id", "review_id", "reviewer", "verdict", "summary",
                           "confidence", "blocking_issues", "issue_checks", "change_checks", "delta_result",
@@ -489,6 +503,7 @@ def parse_cli_output_and_usage(
         envelopes = [e for e in events if verdict_fields.isdisjoint(e) and (
             e.get("type") in _KNOWN_STREAM_BENIGN_TYPES or e.get("event") in _KNOWN_AGY_EVENTS
             or e.get("role") == "assistant" or "response" in e or "result" in e
+            or e.get("type") in ("progress", "stream_event") or _dsh_message_role(e) == "assistant"
             or "error" in e or "errors" in e or "token_usage" in e or "metrics" in e
             or (e.keys() == {"usage"} and len(events) > 1)
         )]
@@ -509,39 +524,75 @@ def parse_cli_output_and_usage(
     if not review:
         return parsed
 
-    # Preserve usage, but never approve an intermediate answer from a failed turn.
-    # Completed turns may include nonterminal progress warnings (e.g. Codex startup notices).
-    completed = False
-    for record in reversed(events):
-        kind = record.get("type")
-        item = record.get("item")
-        if (kind == "item.completed" and isinstance(item, dict)
-                and item.get("type") not in ("error", "agent_message")):
-            continue
-        if kind in ("item.updated", "item.started", "tool_call", "tool_result"):
-            continue
-        if completed and kind in ("item.completed", "error"):
-            continue
-        failure = record.get("error") or record.get("errors")
-        if failure:
-            error = "; ".join(_extract_error_strings(failure)) or "Provider reported an error"
-        elif kind == "result" and isinstance(record.get("result"), str) and record["result"].lstrip().startswith(("{", "[", "```")):
-            error = ""  # The answer itself cannot diagnose a provider failure.
-        else:
-            error = _event_error_excerpt(record)
-        if kind == "turn.completed":
-            completed = True
-        if kind == "rate_limit_event" and error:
-            error = "rate limit: " + error
-        failed = (kind in ("turn.failed", "error") or record.get("is_error") is True
-                  or str(record.get("status", "")).casefold() in ("error", "failed", "cancelled", "incomplete")
-                  or (kind == "item.completed" and isinstance(item, dict) and item.get("type") == "error"))
-        if error or failed:
-            detail = (error or parsed.error or "CLI failed").encode("utf-8", "replace").decode("utf-8")
-            return replace(parsed, text="", structured=True, error=detail)
+    error = _review_transport_failure(events)
+    if error:
+        return replace(parsed, text="", structured=True, error=error)
     if bare:
         return replace(parsed, text=stdout, structured=True, error=None)
     return parsed
+
+
+def _review_transport_failure(events: list[_JSONEvent]) -> str:
+    """Classify terminal states before reading a verdict. Keep only provider diagnostics."""
+    failures = []
+    pending_turn = False
+    pending_message = False
+    item_error = ""
+    ok = ("completed", "complete", "success", "succeeded", "ok", "done")
+    errors = ("error", "failed", "cancelled", "incomplete", "aborted", "rejected")
+    for record in events:
+        kind = record.get("type")
+        if kind in ("tool_call", "tool_result"):
+            continue
+        item = record.get("item")
+        if isinstance(item, dict):
+            if item.get("type") == "error":
+                item_error = _event_error_excerpt(record) or "CLI item failed"
+                continue
+            if item.get("type") != "agent_message":
+                continue
+            pending_message = kind != "item.completed"
+            if item.get("status", "completed") not in ok or item.get("error"):
+                if not pending_message:
+                    failures.append("Assistant message did not complete")
+            continue
+        if kind == "turn.started":
+            pending_turn = True
+            continue
+        if kind == "turn.completed":
+            pending_turn = False
+            item_error = ""  # Completed turns can contain nonterminal CLI notices.
+        if kind == "rate_limit_event":
+            if _event_error_excerpt(record):
+                failures.append(json.dumps(record, ensure_ascii=True))
+            continue
+        body = record.get("result") if record.get("event") == "result" else record
+        if not isinstance(body, dict):
+            failures.append("Invalid provider result")
+            continue
+        status = str(body.get("status", "")).lower()
+        detail = body.get("error") or body.get("errors")
+        failed = (bool(detail) or body.get("is_error") is True or kind in ("turn.failed", "error")
+                  or status in errors or str(body.get("subtype", "")).startswith("error")
+                  or body.get("stop_reason") not in (None, "end_turn", "stop_sequence", "stop")
+                  or bool(body.get("denied_actions")) or body.get("isApiErrorMessage"))
+        if failed:
+            # Quota parsing needs structured reset fields. Never copy an assistant answer,
+            # tool output or usage block into the set of quota signals.
+            signal = {k: body[k] for k in ("type", "error", "errors", "code", "status", "rate_limits",
+                                          "retry_after_timestamp", "retry_after", "details") if k in body}
+            if kind in ("status", "error", "turn.failed") and isinstance(body.get("message"), str):
+                signal["message"] = body["message"]
+            result = body.get("result")
+            if (not detail and kind == "result" and isinstance(result, str)
+                    and not result.lstrip().startswith(("{", "[", "```"))):
+                signal["message"] = result
+            failures.append(json.dumps(signal, ensure_ascii=True))
+    if pending_turn or pending_message:
+        failures.append("Incomplete assistant turn")
+    if item_error:
+        failures.append(item_error)
+    return "\n".join(failures).encode("utf8", "backslashreplace").decode("utf8")
 
 
 def _extract_error_strings(value: object) -> list[str]:
@@ -1421,6 +1472,10 @@ async def run_provider_cli(
             haystack = _rate_limit_haystack(stdout_text, stderr_text)
         billing_signal = quota_parser.has_billing_exhaustion_signal(haystack)
         rate_matched = bool(provider.rate_limit_regex and re.search(provider.rate_limit_regex, haystack, re.IGNORECASE))
+        if review_startup and any(key in haystack for key in (
+            "usage_limit_exceeded", "retry_after_timestamp", "rate_limit_info", "RetryInfo", "RESOURCE_EXHAUSTED"
+        )):
+            rate_matched = True
         if billing_signal or rate_matched:
             status = "rate_limited"
             quota_info = quota_parser.parse_quota_signal(
@@ -1446,7 +1501,8 @@ async def run_provider_cli(
         if parsed.error not in stderr_text:
             stderr_text = f"{stderr_text}\n{parsed.error}" if stderr_text else parsed.error
     if status == "error" and provider.auth_error_regex and (exit_code != 0 or review_startup):
-        auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error)))
+        auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error,
+                                              stdout_text[-4096:] if review_startup and not parsed.structured else "")))
         if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
             status = "auth_failed"
     cost_usd = None

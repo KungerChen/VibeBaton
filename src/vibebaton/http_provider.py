@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import Literal
 
 from . import anthropic_messages, openai_responses, opencode_api, pricing, quota_parser, studio_settings
-from .cli_runner import CLIResult, parse_retry_after_seconds
+from .cli_runner import CLIResult, parse_retry_after_seconds, unique_transport_object
 from .config import PricingSettings, ProviderConfig
 from .credentials import (
     _read_local_credentials,
@@ -338,7 +338,8 @@ async def run_http_provider(
             retry_after_sec=retry_after_sec,
             quota_kind=quota_kind,
             reset_at=reset_at,
-            quota_summary=_sanitize(quota_summary, provider, api_key)[:300] if quota_summary else "",
+            quota_summary=_sanitize(quota_summary, provider, api_key)[:300].encode(
+                "utf-8", "backslashreplace").decode("utf-8") if quota_summary else "",
             reliable_reset=reliable_reset,
         )
 
@@ -409,7 +410,7 @@ async def run_http_provider(
         # Only a transport envelope can supply a service error or usage.
         # Keep partial model output out of quota/authentication matching.
         try:
-            doc = json.loads(raw)
+            doc = json.loads(raw, object_pairs_hook=unique_transport_object)
             if not isinstance(doc, dict):
                 raise ValueError("Invalid review response")
             error = doc.get("error")
@@ -423,15 +424,17 @@ async def run_http_provider(
                 error_usage = openai_responses._parse_usage(doc.get("usage"))
             elif anthropic:
                 error_usage = anthropic_messages._parse_messages_usage(doc.get("usage"))
-                if doc.get("stop_reason") not in (None, "end_turn", "stop_sequence"):
+                if (doc.get("role", "assistant") != "assistant"
+                        or doc.get("stop_reason", "end_turn") not in ("end_turn", "stop_sequence")):
                     error_detail = error_detail or "Messages generation incomplete"
             else:
                 choices = doc.get("choices")
                 if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     choice = choices[0]
                     content = choice.get("message")
-                    if (choice.get("error") or choice.get("finish_reason") not in (None, "stop")
-                            or isinstance(content, dict) and (content.get("error") or content.get("refusal"))):
+                    if (choice.get("error") or choice.get("finish_reason", "stop") != "stop"
+                            or isinstance(content, dict) and (content.get("role", "assistant") != "assistant"
+                                                             or content.get("error") or content.get("refusal"))):
                         error_detail = error_detail or "Chat completion did not finish"
                 error_usage = _chat_usage(doc.get("usage"))
             if error_usage[2] > error_usage[0]:
@@ -456,6 +459,8 @@ async def run_http_provider(
     # Valid completions can mention rate limits or contain 429 in their usage.
     if completion is None:
         body_text = error_detail if review else raw.decode("utf-8", errors="replace").strip()
+        if review:
+            body_text = body_text.encode("utf-8", "backslashreplace").decode("utf-8")
         if body_text:
             message = f"{message}: {body_text}"
         if http_status == 401 or (review and provider.auth_error_regex and re.search(

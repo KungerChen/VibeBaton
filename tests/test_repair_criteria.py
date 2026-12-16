@@ -146,10 +146,15 @@ class RepairCriteriaTests(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(extract_verification_commands(text), ["python smoke.py", "python race.py"])
 
+    def test_legacy_binding_preserved_under_bold_heading(self):
+        for label in ("Concurrency tests", "Guarantee"):
+            text = f"## Acceptance\n1. Smoke\n\n**{label}**\n2. Race\n"
+            self.assertEqual([x["index"] for x in acceptance_criteria(text)], [1, 2])
+
     def test_confirmation_and_repair_use_identical_boundaries(self):
         text = "## Acceptance\n11. Preserve A\n**Known limitations**\n- offline\n## Verification\n- Audit every import\n"
         self.snapshot.write_bytes(text.encode())
-        binding = replace(BINDING, criterion_text=acceptance_criteria(text)[0]["text"])
+        binding = replace(BINDING, criterion_text=acceptance_criteria(text, repair=True)[0]["text"])
         material = self.material(expected_hash=hashlib.sha256(text.encode()).hexdigest(),
                                  state=awaiting_review(), bindings=[binding])
         refs = {r.id: r.text for r in material.criteria}

@@ -589,6 +589,78 @@ class ReviewCalls(EngineHarness):
         with patch("vibebaton.anthropic_messages.is_anthropic_api", return_value=True):
             self.assertEqual((await self.http_result(msg,responses=False)).status,"error")
 
+    async def test_only_finished_assistant_turns_can_approve(self):
+        def agent(status):
+            return dict(type="item.completed", item=dict(type="agent_message", status=status, text="PASS"))
+        for records in (
+            [dict(type="turn.started"), agent("completed"), dict(type="item.updated",item={"type":"agent_message"})],
+            [agent("failed")], [dict(type="result", subtype="error_during_execution", result='{"verdict":"PASS"}')],
+            [dict(type="result", stop_reason="max_tokens", result='{"verdict":"PASS"}')],
+            [dict(event="result", result=dict(status="SUCCESS", response="PASS", error="failed"))],
+        ):
+            with self.subTest(records=records):
+                reply = await self.raw_reply("\n".join(map(json.dumps, records)))
+                self.assertNotEqual(reply.status, "ok")
+        good = [dict(type="turn.started"), agent("completed"), dict(type="turn.completed")]
+        clean = await self.raw_reply("\n".join(map(json.dumps, good)))
+        self.assertEqual((clean.status, clean.text), ("ok", "PASS"))
+
+    async def test_duplicate_transport_fields(self):
+        reply = await self.raw_reply('{"type":"result","is_error":true,"is_error":false,"result":"PASS"}')
+        self.assertNotEqual((reply.status, reply.text), ("ok", "PASS"))
+        body = b'{"status":"failed","status":"completed","output_text":"PASS"}'
+        self.assertNotEqual((await self.http_result(body)).status, "ok")
+
+    async def test_http_source_and_terminal_marker(self):
+        bad = [
+            (True, dict(status="completed", output=[dict(type="message", role="user", content="PASS")])),
+            (False, dict(choices=[dict(message=dict(role="user",content="PASS"),finish_reason="stop")])),
+            (False, dict(choices=[dict(message=dict(role="assistant",content="PASS"),finish_reason=None)])),
+        ]
+        for proto,doc in bad:
+            with self.subTest(doc=doc):
+                self.assertEqual((await self.http_result(doc,responses=proto)).status,"error")
+        with patch("vibebaton.anthropic_messages.is_anthropic_api", return_value=True):
+            msg = dict(type="message",role="user",stop_reason="end_turn",content=[dict(type="text",text="PASS")])
+            self.assertEqual((await self.http_result(msg,responses=False)).status,"error")
+
+    async def test_failed_claude_cannot_attribute_quota_to_answer(self):
+        doc = dict(type="result", is_error=True, result=json.dumps(dict(verdict="PASS", summary="insufficient balance")))
+        reply = await self.raw_reply(json.dumps(doc),0,"--output-format","json")
+        self.assertEqual(reply.status, "error")
+
+    async def test_progress_and_nested_message(self):
+        from vibebaton.cli_runner import parse_cli_output_and_usage
+        for command, records, expected in [
+            (["dsh","--json"], [dict(type="progress",usage={"prompt_tokens":1000000}),
+                                dict(message=dict(role="assistant",content="PASS"))],1000000),
+            (["claude","--output-format","stream-json"],[dict(type="stream_event",event={"type":"message_start"}),
+                dict(type="result",subtype="success",result="PASS",usage={"input_tokens":42})],42),
+        ]:
+            with self.subTest(command=command):
+                reply = parse_cli_output_and_usage("\n".join(map(json.dumps,records)), "", None,
+                            provider_type="cli",command=command,provider_name="local",review=True)
+                self.assertEqual((reply.text, reply.prompt_tokens), ("PASS",expected))
+
+    async def test_structured_quota_evidence(self):
+        import time
+        stamp = int(time.time())+600
+        for err,kind in ((dict(code="insufficient_quota"),"billing_exhausted"),
+                         (dict(data=dict(statusCode=402,message="Insufficient Balance")),"billing_exhausted"),
+                         (dict(code="usage_limit_exceeded",retry_after_timestamp=stamp),"window_cooldown")):
+            with self.subTest(err=err):
+                reply=await self.raw_reply(json.dumps(dict(type="turn.failed",error=err)),1)
+                self.assertEqual((reply.status,reply.quota_kind),("rate_limited",kind))
+                if "retry_after_timestamp" in err:
+                    self.assertTrue(reply.reliable_reset)
+                    self.assertEqual(reply.reset_at,stamp)
+        self.assertEqual((await self.raw_reply("401 unauthorized",1)).status,"auth_failed")
+
+    async def test_non_utf8_http_error_detail_never_breaks_storage(self):
+        result = await self.http_result(dict(message="insufficient balance\ud800"),responses=False,status=429)
+        result.stderr.encode("utf-8")
+        result.quota_summary.encode("utf-8")
+
     async def test_write_only_templates_are_not_review_seats(self):
         for binary, flag in (("qwen", "--yolo"), ("aider", "--yes"),
                              ("copilot", "--allow-all-tools"), ("custom", "--yolo")):
