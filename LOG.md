@@ -6004,3 +6004,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 独立临时端口浏览器走查（随机端口 `49213`/`59790`/`56921`，完全隔离 `HOME`/`USERPROFILE`，未触碰 7860 端口及 `~/.vibebaton/remote_auth.json`）：验证 EN/ZH 首次使用推荐卡不自动前进、「使用推荐阵容」写入 `last_used` 后直接发车（`201`）、「我自己配置」未改禁发与改 1 角色解锁发车（`201`）、设置页 `last_used` 为空禁用自动组队开关与「角色与模型」被动升级提示点击仅改下拉不自动保存、发车确认卡单主按钮及「有更新的型号」四动作（`这次不换`+重载复现、`逐个选择`、`不再提醒` 写入 `studio_settings.json`、`全部更换` 经 `POST /api/config/role-models` 写回替换 `baton.toml` `bulk_worker` 内联 `fallback` 为 `codex_sub:gpt-6.3-sol@medium` 且保留 `# preserve comment on upgrade` 注释）；全程 0 console errors、0 page errors。
 - 按用户授权完成 L0 终审结单并准备快进合入 `main`。
 
+<a id="20261214-044620-p32-v02-approved"></a>
+## 20261214-044620-p32-v02-approved
+
+2026-12-14 04:46 PST，用户确认 v0.2，约定 Phase 31 合入后复核，Studio 助手第一批顺延至 Phase 33。原件 SHA-256 为 `30c15a157fd64a52f33f6a9815a3c0efcf60844fbdd8b7c6a7c3a11dcaa404e2`，排期版为 `47beee9484857e87ba1eb2148c3b7ea616f1a87c070fe41d4fe3dbc0f2503c9d`。原件和历史复核记录留在 `codex/review-repair-rfc` 工作树及其相邻备份目录。这里补录定稿结论。
+
+<a id="20261215-155900-p32-launch"></a>
+## 20261215-155900-p32-launch
+
+- 2026-12-15 15:59 PST。用户授权在 Phase 31 完成后继续施工至收尾。运行 `71d30b` 为 COMPLETED，三个里程碑通过，无执行锁，结果 `6185cf0` 已在本地 main。独立分支 `codex/p32-review-repair`，回退标签 `pre-rfc-p32-20261215`。归档 Phase 31，启用 v0.2，同步入口、历史和排期。验收条目与定稿一致。
+- 复核 `e5f1a4e..6185cf0`。执行、任务和里程碑审核的分支仍在，新增发车时的型号提醒与目录同步。新契约须区分后继型号提示、提供方证据与授权。现有诊断模型配置仍有效。数据库的批量重试、交还和完成事务、批准用途、精确路径、归档与签收证据、预算周期、模板打包等接口未改变本期目标。M7 才接通新运行，保留旧运行兼容。主工作区的未提交内容独立保留。
+- 独立工作树基线复现。临时 Git 仓库中，专家只改无关页脚也能通过任务，里程碑才拦截。A/B/C 不累计，第三次拒绝才尝试升档，损坏 JSON 被算作拒绝。四个隔离用例均复现。八个相关 Python 模块通过，含提前停派后单独补跑的 reviewer_fallback。两项既有助手模块复核仍失败，前端定向 163 通过、5 失败。见工作树上级 evidence 下的 legacy-223.log、legacy-237.log、baseline-python.log、baseline-reviewer.log、baseline-web.log。按全量门禁依赖单独处理，保留严格校验。
+- 自举用独立库和种子，沿用上期订阅 CLI 阵容与规划覆盖，单次调用硬超时从 1 小时调整至 2 小时以覆盖长门禁，保留停滞时限和返修上限。未修改主配置。RFC 自检 100 分，无警告，识别 4 条终审命令，7 个里程碑和 38 个验收项。状态为施工中，待自举、复验和签收。未推送。
