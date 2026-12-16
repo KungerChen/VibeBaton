@@ -6016,3 +6016,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 示例 `--query "Windows 门禁 超时 路径" --files src/vibebaton/gates.py` 返回 252 字符，首条 WIN-001。按 ID 读取该条返回 444 字符。正文含标记共 25,600 字符，字符数按 LF 计，未测模型计费。关键词检索可能漏项，必要时查原文。
 - 本轮增量已带回本地主工作区，先前日志和索引前缀逐字节校验一致。全局工具与项目副本哈希一致，两者在主工作区的 `--check` 均通过，以上 21 项在主工作区再次无重试通过。未跑产品全量、真实模型或自举。已自测，待用户验收。未暂存或提交，新工作树从当前 HEAD 创建时仍不含这些新增文件。
 - 回退时用本记录 ID 对应的本机 Codex 备份目录核对全局及项目 AGENTS 和原始经验正文，仅撤回本次增量。全局和项目的检索脚本、项目索引与测试为本轮新增，移除前核对后续变化。日志保留更正痕迹。
+
+<a id="20261216-065043-lessons-integration"></a>
+### [20261216-065043-lessons-integration] 经验库与检索工具合入本地主分支
+
+- 2026-12-16 06:50 PST，用户授权提交并合入 [经验检索改动](#20261216-063810-engineering-lessons)，保留其他会话的工作，暂不推送。独立分支 `codex/engineering-lessons` 在 `6185cf0` 上提交 `354c9e2`，仅含项目 AGENTS、经验正文和 JSON 索引、检索脚本、对应测试及两份日志的本轮增量。全局规则和已安装的脚本位于仓库外。
+- 在干净提交上运行 `python -I scripts/search_lessons.py --check` 核对 70 条，`python scripts/run_tests_parallel.py -j 1 --no-retry --keep-going test_search_lessons test_stdlib_only test_release_collateral` 共 21 项通过，0 跳过派发、0 重试。未运行全量、真实模型或自举。
+- 主工作区已有同一份工具和经验文件，两份日志另有未提交内容。用实际提交在临时仓库演练后，使用临时目录承接 Git 检出，执行 `merge --ff-only` 将本地 `main` 推进至 `354c9e2`。4 个新增文件因 LF 与临时检出的 CRLF 不同显示修改，核对内容等于提交后仅刷新这 4 项的索引缓存。主工作区的 140 个其余改动逐个比对状态和内容哈希均一致，暂存区为空，stash 和本地远端跟踪引用保持不变。
+- 已自测，待用户验收。主工作区再次检查索引通过。回退参考为 `6185cf0`，需要撤销时单独反向应用本次提交并保留其他会话的日志增量。

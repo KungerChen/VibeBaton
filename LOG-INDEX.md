@@ -430,3 +430,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261215-155300-p31-final-review | 2026-12-15 | Phase 31「默认模型机制」L0 终审、目录同步与 OpenCode 合并修复、全量回归与隔离浏览器走查通过并合入 main | [LOG.md](LOG.md#20261215-155300-p31-final-review) | 已自测终审并快进合入 `main`
 
 20261216-063810-engineering-lessons | 2026-12-16 | 全局经验检索规则、标准库脚本与 VibeBaton 70 条经验索引 | [LOG.md](LOG.md#20261216-063810-engineering-lessons) | 已自测，待用户验收
+20261216-065043-lessons-integration | 2026-12-16 | 经验库与检索工具 354c9e2 已快进合入本地 main，保留并行工作，未推送 | [LOG.md](LOG.md#20261216-065043-lessons-integration) | 已自测，待用户验收
