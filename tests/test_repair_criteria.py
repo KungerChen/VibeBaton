@@ -127,6 +127,17 @@ class RepairCriteriaTests(unittest.TestCase):
                 self.assertIn("1. Safety", constraints)
                 self.assertNotIn("1. Safety", "".join(sections["acceptance"]))
 
+    def test_bold_boundaries_keep_their_text_and_own_numbering(self):
+        from vibebaton.evidence import _repair_sections
+        for heading in ("**Known limitations**", "__并发与边界__", "**Concurrency & Boundaries:**"):
+            for prefix in ("## Goals", "## Acceptance\n1. Required"):
+                with self.subTest(heading=heading, prefix=prefix):
+                    text = f"{prefix}\n{heading}\n1. Report only\n## Acceptance\n2. Other\n"
+                    sections, criteria = _repair_sections(text)
+                    self.assertIn("Report only", "".join(sections["constraints"]))
+                    self.assertNotIn("Report only", str(criteria))
+                    self.assertEqual(criteria[2], "Other")
+
     def test_nested_known_limitations_do_not_become_criteria(self):
         from vibebaton.evidence import _repair_sections
         for heading in ("Known limitations", "已知限制", "Concurrency & Boundaries"):

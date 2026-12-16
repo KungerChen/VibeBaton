@@ -194,6 +194,17 @@ class RepairReviewTests(unittest.TestCase):
         self.accept(raw, ctx)
         self.invalid(dict(raw, verdict="PASS"), ctx)
 
+    def test_manual_resolution_cannot_become_retrospective_coverage(self):
+        for with_receipt in (False, True):
+            ctx = replace(c17_context(), bindings=())
+            raw = golden_review()
+            if not with_receipt:
+                raw["issue_checks"][0]["refs"] = ["H1"]
+            closed = self.accept(raw, ctx)
+            impact = IssueImpact(False, COVERAGE, "G1")
+            later = scripted_context(closed, number=18, impacts={"B001": impact})
+            self.assertIn("B001", later.request.required_issue_ids)
+
     def test_duplicate_keeps_all_related_paths(self):
         from vibebaton.review_repair import RelatedPath
         state = awaiting_review()
@@ -817,6 +828,54 @@ class ReviewIntegrationTests(EngineHarness):
 
     async def test_malformed_utf8_file(self):
         await self.check_bad_transport(True)
+
+    async def test_approved_retry_cannot_switch_document_digest(self):
+        await self.exhausted("task")
+        self.store.resolve_decision("v1", "approve")
+        frozen = self.engine._runtime_dir("v1") / "00_RFC.md"
+        frozen.write_text("## Acceptance\n99. Replaced requirement\n")
+        self.sample = replace(self.sample, request=self.store.get_repair_state(TASK).pending.request,
+                              expected_hash=hashlib.sha256(frozen.read_bytes()).hexdigest())
+        self.cli.side_effect = [self.reply(initial_pass())]
+        with self.assertRaisesRegex(SchemaValidationError, "snapshot"):
+            await self.call()
+        self.assertEqual(self.cli.await_count, 2)
+
+    async def test_registered_goal_and_child_commands_are_authoritative(self):
+        self.prepare("milestone")
+        self.sample.spec.title = "injected goal"
+        self.sample.spec.tasks[0].description = "injected description"
+        self.sample.spec.tasks[0].verify_cmd = "fake-check"
+        self.cli.return_value = self.reply(dict(initial_pass(), target_id="M1"))
+        await self.call()
+        prompt = self.cli.await_args.kwargs["prompt"]
+        self.assertNotIn("injected", prompt)
+        self.assertNotIn("fake-check", prompt)
+        self.assertIn("Integration", prompt)
+
+    def test_review_accepts_only_unchanged_preset_copies(self):
+        from vibebaton.config import WorktreeSettings
+        from vibebaton.git_ops import create_worktree
+        from vibebaton.engine import OrchestrationEngine
+        base = self.repo / "original"
+        base.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=base, text=True).strip()
+        git("init", "-q")
+        (base / ".gitignore").write_text("ignored.test\n")
+        git("add", ".gitignore")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "init")
+        for name in ("local.test", "ignored.test"):
+            (base / name).write_text("original")
+        tree = self.repo / "review-checkout"
+        create_worktree(base, tree, "review", "HEAD",
+                        worktree_settings=WorktreeSettings([], ["local.test", "ignored.test"], True))
+        sha = git("rev-parse", "HEAD^{tree}")
+        with self.subTest(case="unmodified"):
+            OrchestrationEngine._review_workspace(tree, sha)
+        (tree / "ignored.test").write_text("changed")
+        with self.assertRaisesRegex(SchemaValidationError, "candidate changed"):
+            OrchestrationEngine._review_workspace(tree, sha)
 
     async def test_alternate_file_cannot_replace_registered_snapshot(self):
         self.prepare()

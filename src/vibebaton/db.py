@@ -667,6 +667,18 @@ class StateStore:
                 state = change
                 kind = "repair_started"
                 event["entry"] = entry
+                # Pin the server-selected snapshot at the first v1 state transition.
+                # Review request IDs can change on a retry, but the run input cannot.
+                original = conn.execute(
+                    "SELECT repo_path, rfc_snapshot_path FROM runs WHERE id=?", (node.run_id,)
+                ).fetchone()
+                if original["rfc_snapshot_path"]:
+                    from .evidence import run_snapshot_path
+                    snapshot = run_snapshot_path(run_directory(Path(original["repo_path"]), node.run_id),
+                                                 original["rfc_snapshot_path"])
+                    if snapshot is None or not snapshot.is_file():
+                        raise SchemaValidationError("Missing or unsafe RFC snapshot")
+                    event["rfc_sha256"] = hashlib.sha256(snapshot.read_bytes()).hexdigest()
                 conn.execute(
                     "INSERT INTO review_repair_state(run_id,node_kind,target_id,revision,state_json) VALUES (?,?,?,?,?)",
                     (*key, state.revision, json.dumps(asdict(state), ensure_ascii=False)),

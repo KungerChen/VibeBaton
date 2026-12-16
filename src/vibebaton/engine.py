@@ -54,6 +54,7 @@ from .git_ops import (
     _run_git,
     _run_git_bytes,
     check_path_whitelist,
+    list_uncommitted_files,
     commit_worktree_changes,
     create_backup_tag,
     create_fresh_branch,
@@ -1288,9 +1289,18 @@ class OrchestrationEngine:
                 )
                 reassigned: tuple[ProviderConfig, str] | None = None
 
+                wait_start = time.monotonic()
+
                 def wake_on_reassigned() -> bool:
                     nonlocal reassigned
                     if review_call:
+                        left = self.store.get_provider_cooldown(active_provider.name)
+                        if left and time.monotonic() - wait_start + left > max_sleep + 0.01:
+                            skipped_quota("cooldown_exceeded")
+                            raise _ProviderQuotaExhausted(
+                                f"{active_provider.name}:{active_model}",
+                                CLIResult("rate_limited", 1, "", "Review wait limit exceeded", 0, []),
+                            )
                         return False  # A seat override applies to the next review request.
                     reassigned = self._reassigned_ready_node_model(
                         run_id,
@@ -4259,11 +4269,9 @@ class OrchestrationEngine:
     @staticmethod
     def _review_workspace(workdir: Path, tree_sha: str) -> str:
         tree = _run_git(workdir, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
-        status = _run_git(workdir, ["--no-optional-locks", "status", "--porcelain=v1", "--branch",
-                                    "--untracked-files=all", "--ignore-submodules=none"]).stdout.splitlines()
-        if tree != tree_sha or len(status) != 1 or not status[0].startswith("## "):
+        if tree != tree_sha or list_uncommitted_files(workdir):
             raise SchemaValidationError("Review candidate changed in index or working tree")
-        return status[0]
+        return _run_git(workdir, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
 
     def _review_template(
         self, node: NodeKey, cfg: BatonConfig, reviewer_role: str, instructions: str | None = None,
@@ -4451,19 +4459,24 @@ class OrchestrationEngine:
         recorded = evidence.run_snapshot_path(run_dir, frozen)
         if recorded is None or (sample.recorded and evidence.run_snapshot_path(run_dir, sample.recorded) != recorded):
             raise SchemaValidationError("Review RFC differs from registered snapshot")
+        digests = {evidence._payload(e).get("rfc_sha256") for e in events if e["kind"] == "repair_started"}
+        if digests != {sample.expected_hash}:
+            raise SchemaValidationError("RFC snapshot no longer matches the original review input")
         # The run owns the confirmed commands and the effective write scope.
         # An input sample can neither change a binding nor make an allowed file deferrable.
         bindings = tuple(
             CriterionBinding(f"AC-{index}", index, text, item["gate_commands"], item["source"], True)
             for (index, text), item in evidence._confirmed_bindings(events).items()
         )
+
         def registered_scope(spec: TaskSpec) -> TaskSpec:
-            paths = diagnosis.effective_allowed_paths(registered[spec.id].get("allowed_paths", []), events, spec.id)
+            spec = TaskSpec.from_dict(registered[spec.id])
+            paths = diagnosis.effective_allowed_paths(spec.allowed_paths, events, spec.id)
             if not milestone and allowed_paths is not None and paths:
                 paths = list(dict.fromkeys([*paths, *allowed_paths]))
             return replace(spec, allowed_paths=paths)
 
-        review_spec = (replace(sample.spec, tasks=[registered_scope(t) for t in specs])
+        review_spec = (replace(sample.spec, title=plan["title"], tasks=[registered_scope(t) for t in specs])
                        if milestone else registered_scope(sample.spec))
         sample = replace(sample, recorded=str(recorded), bindings=bindings, spec=review_spec)
         selected = select_required_issues(state, sample.evidence, sample.impacts, children, sample.bindings)
@@ -4549,6 +4562,10 @@ class OrchestrationEngine:
             if resolve_ref_sha(workdir, "HEAD") != candidate.candidate_sha:
                 raise SchemaValidationError("Review candidate changed during review")
             self._review_workspace(workdir, candidate.tree_sha)
+            evidence.read_repair_rfc(run_dir, sample.expected_hash, sample.recorded)
+            current_events = self.store.get_events(run_id, limit=-1)
+            if evidence._confirmed_bindings(current_events) != evidence._confirmed_bindings(events):
+                raise SchemaValidationError("Confirmed bindings changed during review")
             updated = self.store.commit_repair(
                 node, change, expected_revision=state.revision, request_id=request.review_id,
                 operation_id=f"review-result/{operation}", children=children, deferral_ids=ids if milestone else None,

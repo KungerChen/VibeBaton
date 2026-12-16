@@ -222,6 +222,8 @@ class Review:
     resolved_deferral_ids: tuple[str, ...] = ()
     deferred_items: tuple[DeferredScopeItem, ...] = ()
     task_findings: tuple[tuple[str, Finding], ...] = ()
+    # Receipt IDs refer to this accepted review's immutable gate suite.
+    resolution_proofs: tuple[tuple[str, str, Coverage], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -337,6 +339,10 @@ def decode_state(raw: str) -> NodeState:
             "resolved_deferral_ids": tuple(r.get("resolved_deferral_ids", ())),
             "deferred_items": tuple(map(DeferredScopeItem.from_dict, r.get("deferred_items", ()))),
             "task_findings": tuple((key, finding(f)) for key, f in r.get("task_findings", ())),
+            "resolution_proofs": tuple(
+                (key, receipt, Coverage(CriterionRef(**proof["criterion"]), proof["command"]))
+                for key, receipt, proof in r.get("resolution_proofs", ())
+            ),
         })
         return AcceptedReview(review, VerdictKind(d["effective_verdict"]), d["downgrade_reason"],
                               gate_suite(d.get("gate_suite")))
@@ -662,6 +668,9 @@ def select_required_issues(state: NodeState, evidence: CandidateEvidence,
     """Select before dispatch. The engine supplies all child states and verified impact facts."""
     required, reused, reasons = [], [], []
     receipts = evidence.receipts
+    proven = {(a.review.request.review_id, key): proof
+              for a in state.reviews if a.gate_suite and a.gate_suite.passed
+              for key, receipt, proof in a.review.resolution_proofs if receipt in a.gate_suite.receipt_ids}
     changed = {path.casefold() for item in state.rounds
                if item.billing_status == "charged" and item.output_candidate == state.candidate
                for path in item.changed_paths}
@@ -676,6 +685,7 @@ def select_required_issues(state: NodeState, evidence: CandidateEvidence,
               or any(p.path.casefold() in changed for p in issue.finding.related_paths)):
             reason = "affected_or_unknown"
         elif (evidence.candidate != state.candidate or evidence.gate_suite != state.gate_suite
+              or proven.get((issue.last_review_id, key)) != previous
               or not previous or not previous.command.strip() or previous.criterion.id != issue.finding.criterion
               or not previous.criterion.document_hash.strip() or not previous.criterion.text.strip()
               or impact.receipt_id not in receipts or evidence.bindings.get(impact.receipt_id) != previous):
@@ -911,10 +921,23 @@ def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
         f.tier == "blocking" for f in findings
     ):
         raise SchemaValidationError("Missing deferred_items")
+    proofs = []
+    for check in checks:
+        if check.result != "resolved":
+            continue
+        for receipt in check.refs:
+            proof = evidence.bindings.get(receipt)
+            if (receipt in evidence.receipts and proof and proof.criterion.id == issues[check.id].finding.criterion
+                    and proof.criterion in ctx.criteria
+                    and (ctx.bindings is None or any(b.confirmed and b.criterion_id == proof.criterion.id
+                                                    and b.gate_commands == [proof.command] for b in ctx.bindings))):
+                proofs.append((check.id, receipt, proof))
+                break
     return Review(
         request, ctx.reviewer, verdict, summary, findings, tuple(checks), nitpicks, reason, ctx.artifact_key,
         raw["delta_result"], verified, changes, confirmed, deferred,
         tuple((key, issue.finding) for key, issue in issues.items() if key.startswith("task/")),
+        tuple(proofs),
     )
 
 

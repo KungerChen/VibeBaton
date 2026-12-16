@@ -375,6 +375,68 @@ class ReviewCalls(EngineHarness):
             await self.call()
         self.assertEqual(len(self.events("role_invoked")), 1)
 
+    def test_untrusted_review_body_cannot_report_usage_or_quota(self):
+        from vibebaton.cli_runner import parse_cli_output_and_usage
+        doc = json.dumps({"verdict": "PASS", "target_id": "T1", "error": "insufficient balance",
+                          "usage": {"prompt_tokens": 1000000}})
+        parsed = parse_cli_output_and_usage(doc, "", None, provider_type="cli",
+                                            command=["raw"], provider_name="raw", review=True)
+        self.assertIsNone(parsed.error)
+        self.assertEqual(parsed.prompt_tokens, 0)
+        self.assertEqual(json.loads(parsed.text)["target_id"], "T1")
+
+    async def test_terminal_error_variations(self):
+        line = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "PASS"}})
+        for item in (dict(type="status", status="FAILED", message="401 unauthorized"),
+                     dict(type="item.completed", item={"type": "error", "message": "401 unauthorized"}),
+                     dict(type="rate_limit_event", rate_limit_info={"status": "rejected"})):
+            with self.subTest(item=item):
+                response = await self.raw_reply(line + "\n" + json.dumps(item))
+                self.assertNotEqual(response.status, "ok")
+
+    async def test_tool_output_does_not_supply_quota_evidence(self):
+        benign = dict(type="item.completed", item={"type": "command_execution", "text": "insufficient balance"})
+        failure = dict(type="turn.failed", error={"message": "429 rate limit exceeded"})
+        response = await self.raw_reply(json.dumps(benign) + "\n" + json.dumps(failure))
+        self.assertEqual((response.status, response.quota_kind), ("rate_limited", "window_cooldown"))
+
+    async def test_invalid_provider_error_is_safe_for_storage(self):
+        msg = json.dumps(dict(type="turn.failed", error={"message": "429 rate limit exceeded \ud800"}))
+        res = await self.raw_reply(msg)
+        self.assertEqual(res.status, "rate_limited")
+        res.failure_excerpt().encode("utf-8")
+        res.quota_summary.encode("utf-8")
+
+    def test_response_status_cannot_be_outvoted_by_output_text(self):
+        from vibebaton.openai_responses import parse_responses_completion_for_http
+        for status in ("failed", "cancelled", "in_progress", "incomplete"):
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                parse_responses_completion_for_http(json.dumps({"status": status, "error": {
+                    "code": "server_error"}, "output_text": "PASS"}).encode())
+
+    async def test_wrapped_write_options_and_broken_fields_never_dispatch(self):
+        for options in (["--approval-mode", "yolo"], ["--permission-mode=workspace-write"],
+                        ["--sandbox=danger-full-access"], ["--prompt={"], ["--prompt={}"], ["--prompt=}"]):
+            self.cfg.providers["main"].command = ["node", "driver.js", "--model", "{model_name}", *options]
+            with self.subTest(options=options):
+                self.assertEqual((await self.call())[1], "backup:second")
+            self.next_request()
+
+    async def test_cooldown_extension_cannot_renew_review_wait(self):
+        self.cfg.policies.max_quota_sleep_sec = 1
+        self.role.fallback.clear()
+        self.store.trigger_provider_cooldown("main", [1], "short", explicit_wait_sec=0.6)
+        async def extend():
+            await asyncio.sleep(0.1)
+            self.store.trigger_provider_cooldown("main", [10], "extended", explicit_wait_sec=10)
+        extension = asyncio.create_task(extend())
+        try:
+            with self.assertRaises(_ProviderQuotaExhausted):
+                await asyncio.wait_for(self.call(), 3)
+        finally:
+            await extension
+        self.cli.assert_not_awaited()
+
     async def test_write_only_templates_are_not_review_seats(self):
         for binary, flag in (("qwen", "--yolo"), ("aider", "--yes"),
                              ("copilot", "--allow-all-tools"), ("custom", "--yolo")):

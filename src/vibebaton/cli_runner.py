@@ -69,7 +69,8 @@ class CLIResult:
     def failure_excerpt(self, limit: int | None = 500) -> str:
         """Return a readable diagnostic excerpt from stderr or structured stdout."""
         def clip(value: str) -> str:
-            return value if limit is None else value[:limit]
+            excerpt = value if limit is None else value[:limit]
+            return excerpt.encode("utf-8", "backslashreplace").decode("utf-8")
 
         if self.stderr and self.stderr.strip():
             return clip(self.stderr.strip())
@@ -475,6 +476,16 @@ def parse_cli_output_and_usage(
     if not events:
         return ParsedCLIOutput(stdout)
 
+    bare = False
+    if review:
+        # A verdict is user-controlled data, never a source of billing or provider errors.
+        verdict_fields = {"target_id", "candidate_id", "verdict", "blocking_issues", "issue_checks"}
+        envelopes = [e for e in events if verdict_fields.isdisjoint(e)]
+        bare = len(envelopes) != len(events)
+        if not envelopes:
+            return ParsedCLIOutput(stdout, structured=True)
+        events = envelopes
+
     file_text = output_file_text if output_file_text and output_file_text.strip() else None
     output_format = _detect_cli_format(events, provider_type, command, provider_name)
     parsers = {"claude": _parse_claude_output, "codex": _parse_codex_output, "dsh": _parse_dsh_output,
@@ -483,20 +494,29 @@ def parse_cli_output_and_usage(
     if not review:
         return parsed
 
-    # Keep usage even when a terminal failure invalidates an earlier assistant message.
+    # Preserve usage, but never approve an intermediate answer from a failed turn.
+    # Completed turns may include nonterminal progress warnings (e.g. Codex startup notices).
+    completed = False
     for record in reversed(events):
         kind = record.get("type")
-        if (kind in ("turn.failed", "error") or record.get("is_error") is True
-                or (kind == "result" and str(record.get("subtype", "")).startswith("error"))
-                or (kind == "status" and record.get("status") in ("failed", "error"))
-                or record.get("error") and kind not in ("item.completed", "item.updated", "item.started")):
-            return replace(parsed, text="", structured=True,
-                           error=_event_error_excerpt(record) or parsed.error or "CLI failed")
-    # Validate a bare review as a whole. Fields such as role/content cannot
-    # turn part of the object into a substitute verdict.
-    if any({"target_id", "candidate_id", "verdict", "blocking_issues", "issue_checks"}.intersection(record)
-           for record in events):
-        return replace(parsed, text=stdout, structured=True)
+        item = record.get("item")
+        if kind == "turn.completed":
+            completed = True
+            continue
+        if kind == "item.completed" and isinstance(item, dict) and item.get("type") != "error":
+            continue
+        if kind in ("item.updated", "item.started", "tool_call", "tool_result"):
+            continue
+        if completed and kind in ("item.completed", "error"):
+            continue
+        error = _event_error_excerpt(record)
+        if kind == "rate_limit_event" and error:
+            error = "rate limit: " + error
+        if error or kind in ("turn.failed", "error") or record.get("is_error") is True:
+            detail = (error or parsed.error or "CLI failed").encode("utf-8", "replace").decode("utf-8")
+            return replace(parsed, text="", structured=True, error=detail)
+    if bare:
+        return replace(parsed, text=stdout, structured=True, error=None)
     return parsed
 
 
@@ -947,6 +967,10 @@ def review_template_error(
     allowed = {"model", "model_name", "speed", "effort", "prompt", "prompt_file",
                "output_file", "package_root", "workdir"}
     for token in template:
+        value = token.partition("=")[2] if token.startswith("-") and "=" in token else token
+        if (token.count("{") != token.count("}") or
+                (re.fullmatch(r"\{\s*\}", value) and (token != value or token != "{}"))):
+            return "Invalid command placeholder"
         # Nested placeholders would leave a literal pair of braces after rendering.
         if re.search(r"\{\s*\{", token) or re.search(r"\{[a-zA-Z_]+\}\}", token):
             return "Invalid command placeholder"
@@ -961,6 +985,21 @@ def review_template_error(
         return str(exc)
     if not cmd or not cmd[0].strip():
         return "Empty command template"
+    read_modes = {
+        "--sandbox": {"read-only"}, "-s": {"read-only"},
+        "--permission-mode": {"plan", "read-only"}, "--approval-mode": {"plan", "read-only"},
+        "--mode": {"plan", "read-only"},
+    }
+    for i, token in enumerate(cmd):
+        option, eq, value = token.partition("=")
+        if option not in read_modes:
+            continue
+        if not eq:
+            value = cmd[i + 1] if i + 1 < len(cmd) else ""
+        if option == "--sandbox" and "--mode" in cmd and (not value or value.startswith("-")):
+            continue  # AGY uses a standalone --sandbox with --mode plan.
+        if value.casefold() not in read_modes[option]:
+            return "Review target requests write access"
     cmd[0] = resolve_cli_binary(cmd[0]) or cmd[0]
     return _windows_batch_arg_error(cmd) or dsh_effort_error(provider, model)
 
@@ -1338,9 +1377,12 @@ async def run_provider_cli(
     elif stalled:
         status = "stalled"
     elif exit_code != 0 or (review_startup and parsed.error):
-        haystack = _rate_limit_haystack(stdout_text, stderr_text)
-        if review_startup and parsed.error:
-            haystack += "\n" + parsed.error
+        if review_startup:
+            # Do not rescan tool logs, review text or model-authored usage fields.
+            plain = stdout_text if not parsed.structured else ""
+            haystack = "\n".join(filter(None, (stderr_text, parsed.error, plain)))
+        else:
+            haystack = _rate_limit_haystack(stdout_text, stderr_text)
         billing_signal = quota_parser.has_billing_exhaustion_signal(haystack)
         rate_matched = bool(provider.rate_limit_regex and re.search(provider.rate_limit_regex, haystack, re.IGNORECASE))
         if billing_signal or rate_matched:
@@ -1349,8 +1391,8 @@ async def run_provider_cli(
                 provider.name,
                 provider_type=provider.type,
                 base_url=provider.base_url,
-                stdout=stdout_text,
-                stderr=stderr_text,
+                stdout=haystack if review_startup else stdout_text,
+                stderr="" if review_startup else stderr_text,
             )
             quota_kind = ("billing_exhausted" if review_startup and billing_signal
                           else quota_info.quota_kind or "window_cooldown")

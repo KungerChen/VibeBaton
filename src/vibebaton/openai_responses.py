@@ -145,8 +145,10 @@ def parse_responses_completion_for_http(body: bytes) -> tuple[str, int, int, int
     data = json.loads(body)
     if not isinstance(data, Mapping):
         raise ValueError("Responses API response must be a JSON object.")
+    if data.get("error") or data.get("status") not in (None, "completed"):
+        raise ValueError("Responses API did not complete successfully.")
     text, _, _ = _extract_output(data)
-    if not text and data.get("status") not in ("completed", "incomplete"):
+    if not text:
         raise ValueError("Responses API response is missing output text.")
     prompt_tokens, completion_tokens, cached_tokens, reported = _parse_usage(data.get("usage"))
     return text, prompt_tokens, completion_tokens, cached_tokens, reported
