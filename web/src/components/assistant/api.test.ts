@@ -248,7 +248,7 @@ describe('AssistantApiClient', () => {
     const client = new AssistantApiClient(fetch);
 
     await expect(client.getConfig()).resolves.toEqual({
-      ...configured, advanced: { ...configured.advanced, memoryInjectChars: 3000 },
+      ...configured, show_thinking: false, advanced: { ...configured.advanced, memoryInjectChars: 3000 },
     });
     await expect(client.updateConfig({ api_key: '' })).resolves.toMatchObject({ api_key_masked: '' });
     await expect(client.probe({ model: probe.model })).resolves.toEqual(probe);
@@ -264,15 +264,27 @@ describe('AssistantApiClient', () => {
     ]);
   });
 
+  test.each([true, false])('round-trips show_thinking=%s as a top-level boolean', async (show_thinking) => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () =>
+      Response.json({ ...config, show_thinking }));
+    const client = new AssistantApiClient(fetch);
+    const expected = { ...config, show_thinking, advanced: { ...config.advanced, memoryInjectChars: 3000 } };
+    await expect(client.getConfig()).resolves.toEqual(expected);
+    await expect(client.updateConfig({ show_thinking })).resolves.toEqual(expected);
+    expect(fetch.mock.calls[1]).toEqual(['/api/assistant/config', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ show_thinking }),
+    }]);
+  });
+
   test('translates the memory injection limit in both directions, including zero', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(Response.json({ ...config, advanced: { ...config.advanced, memory_inject_chars: 8000 } }))
       .mockResolvedValueOnce(Response.json({ ...config, advanced: { ...config.advanced, memory_inject_chars: 0 } }));
     const client = new AssistantApiClient(fetch);
 
-    await expect(client.getConfig()).resolves.toEqual({ ...config, advanced: { ...config.advanced, memoryInjectChars: 8000 } });
+    await expect(client.getConfig()).resolves.toEqual({ ...config, show_thinking: false, advanced: { ...config.advanced, memoryInjectChars: 8000 } });
     await expect(client.updateConfig({ advanced: { memoryInjectChars: 0 } })).resolves.toEqual({
-      ...config, advanced: { ...config.advanced, memoryInjectChars: 0 },
+      ...config, show_thinking: false, advanced: { ...config.advanced, memoryInjectChars: 0 },
     });
     expect(fetch).toHaveBeenLastCalledWith('/api/assistant/config', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"advanced":{"memory_inject_chars":0}}',

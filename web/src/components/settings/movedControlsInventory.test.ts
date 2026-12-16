@@ -9,6 +9,8 @@ import { assistantApi } from '../assistant/api';
 import { assistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
+import { CredentialSettings } from './CredentialSettings';
+import { defaultOpenCodeApiClient as openCode } from './OpenCodeApiSettings';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { TestDocument, type TestElement, collectElements, propsOf } from '../../testSupport/reactDom';
 import { markTermKnown, getKnownTermIds } from '../term/termStore';
@@ -428,6 +430,37 @@ describe('mounted Settings Centre', () => {
     expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);
     await click(button(MESSAGES.en.guided.setup.rescan));
     expect(scan).toHaveBeenCalledTimes(2);
+  });
+
+  test('OpenCode credentials stay write-only and refresh models after saving', async () => {
+    setup();
+    vi.spyOn(client, 'listCredentials').mockResolvedValue([]);
+    const status = { configured: false, api_key_masked: '', use_go: true, me: null,
+      me_error: '', models_count: 0, models_cached_at: null };
+    vi.spyOn(openCode, 'getStatus').mockResolvedValue(status);
+    vi.spyOn(openCode, 'getModels').mockResolvedValue({
+      use_go: true, provider_bucket: 'go', source: 'cache', cached_at: 0, models: [],
+    });
+    vi.spyOn(openCode, 'getUsage').mockRejectedValue(new Error('Usage unavailable'));
+    const save = vi.spyOn(openCode, 'updateSettings').mockResolvedValue({
+      ...status, configured: true, api_key_masked: '****1234',
+    });
+    await act(async () => root.render(createElement(I18nProvider, {
+      children: createElement(CredentialSettings, { client, onToast: vi.fn() }),
+    })));
+    const field = find((el) => el.hasAttribute('data-opencode-key-input'));
+    const submit = find((el) => el.hasAttribute('data-opencode-save-key'));
+    expect(propsOf(field)).toMatchObject({ type: 'password', autoComplete: 'off', value: '' });
+    expect(propsOf(submit).disabled).toBe(true);
+    await act(async () => {
+      (propsOf(field).onChange as (event: unknown) => void)({ currentTarget: { value: ' fixture-1234 ' } });
+    });
+    await click(submit);
+    expect(save.mock.calls).toEqual([[{ api_key: 'fixture-1234' }]]);
+    expect(propsOf(field).value).toBe('');
+    expect(container.textContent).toContain('****1234');
+    expect(container.textContent).not.toContain('fixture-1234');
+    expect(openCode.getModels).toHaveBeenLastCalledWith({ useGo: true, refresh: true });
   });
 
   test('the Anthropic workspace ID is a plain, editable field right under a set Anthropic key', async () => {

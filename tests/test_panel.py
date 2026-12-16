@@ -638,6 +638,8 @@ class TestPanelEndToEnd(unittest.TestCase):
             },
             "panel": {
                 "enabled": True,
+                # all_ready_host also advertises catalog models. Keep both specialists local.
+                "auto_team": False,
                 "max_concurrency": 3,
                 "synthesizer_provider": "cli_mock",
                 "synthesizer_model": "sonnet@high",
@@ -718,6 +720,8 @@ class TestPanelEndToEnd(unittest.TestCase):
         store = StateStore(self.repo / ".baton" / "state.sqlite")
         run_id = store.get_latest_run()["id"]
         self.assertEqual(code, 0, out)
+        self.assertIn("[panel] source=config UX & Copy=cli_mock:sonnet@high, "
+                      "Source & Safety=http_mock:mock-reasoner@high", out)
         self.assertIn(f"run_id={run_id} final_status=READY_FOR_FINAL_GATE", out)
         self._assert_panel_run(store, run_id)
 

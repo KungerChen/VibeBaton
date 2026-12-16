@@ -102,7 +102,7 @@
   border-radius: 999px;
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: var(--fs-badge);
+  font-size: var(--fs-meta);
 }
 
 .opencode-settings__toolbar {
@@ -156,7 +156,7 @@
 
 .opencode-settings__model-id {
   color: var(--muted-foreground);
-  font-size: var(--fs-badge);
+  font-size: var(--fs-meta);
 }
 
 .opencode-settings__totals {
@@ -175,7 +175,7 @@
 
 .opencode-settings__totals dt {
   color: var(--muted-foreground);
-  font-size: var(--fs-badge);
+  font-size: var(--fs-meta);
 }
 
 .opencode-settings__totals dd {

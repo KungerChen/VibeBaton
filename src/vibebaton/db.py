@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import math
 import os
@@ -12,7 +13,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, NamedTuple, TypedDict, cast, get_args
 
@@ -20,7 +21,11 @@ from .approval_policy import (
     ALLOWED_APPROVAL_GATES, ApprovalPolicy, derive_preset, normalize_gates, validate_idempotency_key,
 )
 from .config import BatonConfig
-from .schemas import PlanDAG, RunStatus, TaskStatus, is_worktree_id
+from .review_repair import (
+    Contract, NodeKey, NodeState, RepairRound, Review, ReviewDispatch, apply_review,
+    apply_round, compatibility_projection, decode_state, queue_review, require_contract,
+)
+from .schemas import PlanDAG, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
 
 
 class ApprovalPolicySnapshot(NamedTuple):
@@ -137,6 +142,27 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at REAL NOT NULL,
     PRIMARY KEY (run_id, id),
     FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS review_repair_state (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    node_kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    state_json TEXT NOT NULL,
+    PRIMARY KEY (run_id, node_kind, target_id)
+);
+
+CREATE TABLE IF NOT EXISTS review_repair_operations (
+    run_id TEXT NOT NULL,
+    node_kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    applied INTEGER NOT NULL,
+    PRIMARY KEY (run_id, node_kind, target_id, operation_id),
+    FOREIGN KEY (run_id, node_kind, target_id)
+        REFERENCES review_repair_state(run_id, node_kind, target_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS provider_quotas (
@@ -488,6 +514,170 @@ class StateStore:
             ):
                 if col_name not in quota_columns:
                     conn.execute(f"ALTER TABLE provider_quotas ADD COLUMN {col_name} {col_def}")
+
+    @staticmethod
+    def _repair_contract(conn: sqlite3.Connection, run_id: str) -> Contract:
+        event = conn.execute(
+            "SELECT payload_json FROM events WHERE run_id=? AND kind='run_created' ORDER BY id LIMIT 1",
+            (run_id,),
+        ).fetchone()
+        has_state = conn.execute("SELECT 1 FROM review_repair_state WHERE run_id=? LIMIT 1",
+                                 (run_id,)).fetchone() is not None
+        return require_contract(json.loads(event[0]) if event else {}, has_state=has_state)
+
+    @staticmethod
+    def _repair_state(conn: sqlite3.Connection, node: NodeKey) -> NodeState | None:
+        row = conn.execute(
+            "SELECT revision,state_json FROM review_repair_state WHERE run_id=? AND node_kind=? AND target_id=?",
+            (node.run_id, node.node_kind, node.target_id),
+        ).fetchone()
+        if row is None:
+            return None
+        state = decode_state(row["state_json"])
+        if state.node != node or state.revision != row["revision"]:
+            raise SchemaValidationError("Inconsistent repair state")
+        return state
+
+    def get_repair_state(self, node: NodeKey) -> NodeState | None:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            self._repair_contract(conn, node.run_id)
+            return self._repair_state(conn, node)
+
+    def commit_repair(
+        self, node: NodeKey, change: NodeState | ReviewDispatch | Review | RepairRound, *,
+        operation_id: str, expected_revision: int | None, request_id: str | None,
+        entry: Literal["review", "takeover", "milestone_repair"] = "review",
+    ) -> NodeState | None:
+        """NodeState is insert-only. Pass the previous pending ID and revision for updates.
+
+        Replay returns the current snapshot. A stale operation records one discard and
+        returns None. Only prepared, normalized values enter this transaction.
+        """
+        if not operation_id.strip():
+            raise SchemaValidationError("Missing repair operation ID")
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+            raise SchemaValidationError("Invalid expected revision")
+        key = (node.run_id, node.node_kind, node.target_id)
+        fingerprint = hashlib.sha256(json.dumps(
+            [type(change).__name__, entry, request_id, asdict(change)], sort_keys=True,
+        ).encode()).hexdigest()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_contract(conn, node.run_id) != Contract.V1:
+                raise SchemaValidationError("Legacy run cannot acquire repair state")
+            current = self._repair_state(conn, node)
+            prior = conn.execute(
+                "SELECT fingerprint,applied FROM review_repair_operations "
+                "WHERE run_id=? AND node_kind=? AND target_id=? AND operation_id=?", (*key, operation_id),
+            ).fetchone()
+            if prior:
+                if prior["fingerprint"] != fingerprint:
+                    raise SchemaValidationError("Conflicting repair operation ID")
+                return current if prior["applied"] else None
+
+            event: dict[str, Any] = {"operation_id": operation_id, "node_kind": node.node_kind,
+                                     "target_id": node.target_id, "request_id": request_id}
+            if current is None:
+                if (not isinstance(change, NodeState) or change.node != node or expected_revision is not None
+                        or request_id is not None or change.issues or change.reviews or change.rounds
+                        or change.revision or change.valid_rejects or change.repairs_used
+                        or change.superseded_candidates):
+                    raise SchemaValidationError("Expected initial repair state")
+                if change.pending:
+                    valid = (entry == "review" and change.pending.kind == "review"
+                             and not change.pending.request.correction)
+                else:
+                    valid = entry == ("takeover" if node.node_kind == "task" else "milestone_repair")
+                if not valid:
+                    raise SchemaValidationError("Invalid repair entry")
+                state = change
+                kind = "repair_started"
+                event["entry"] = entry
+                conn.execute(
+                    "INSERT INTO review_repair_state(run_id,node_kind,target_id,revision,state_json) VALUES (?,?,?,?,?)",
+                    (*key, state.revision, json.dumps(asdict(state), ensure_ascii=False)),
+                )
+            else:
+                pending = current.pending.request if current.pending else None
+                if isinstance(change, Review):
+                    event.update(review_id=change.request.review_id,
+                                 reviewed_candidate_id=change.request.candidate.candidate_id)
+                replayed_review = isinstance(change, Review) and any(a.review == change for a in current.reviews)
+                replayed_round = (
+                    isinstance(change, RepairRound)
+                    and (change.output_candidate is not None or change.billing_status == "voided")
+                    and change.trigger_review_id == request_id
+                    and change in current.rounds
+                )
+                if replayed_review or replayed_round:
+                    # A second delivery of the same terminal result only binds its new ID.
+                    conn.execute("INSERT INTO review_repair_operations VALUES (?,?,?,?,?,1)",
+                                 (*key, operation_id, fingerprint))
+                    return current
+                if expected_revision != current.revision:
+                    reason = "stale_revision"
+                elif request_id != (pending.review_id if pending else None):
+                    reason = "stale_request"
+                elif isinstance(change, Review) and (not current.pending or current.pending.kind != "review"
+                                                     or pending != change.request):
+                    reason = "stale_review"
+                else:
+                    reason = ""
+                if reason:
+                    state = current
+                    kind = "repair_result_discarded"
+                    event["reason"] = reason
+                elif isinstance(change, Review):
+                    state = apply_review(current, change)
+                    kind = "review_issues_updated"
+                    event.update(artifact_key=change.artifact_key,
+                                 verdict=state.reviews[-1].effective_verdict.value)
+                    for disposition in ("new_finding", "persistent", "regression", "resolved"):
+                        event[disposition] = [i.id for i in state.issues if i.last_review_id == change.request.review_id
+                                              and i.history[-1].disposition == disposition]
+                elif isinstance(change, ReviewDispatch):
+                    state = queue_review(current, change)
+                    kind = "review_requested"
+                elif isinstance(change, RepairRound):
+                    state = apply_round(current, change)
+                    kind = ("repair_round_voided" if change.billing_status == "voided" else
+                            "repair_round_finished" if change.output_candidate else "repair_round_registered")
+                    event.update(round=change.round, void_reason=change.void_reason, receipt_key=change.receipt_key)
+                else:
+                    raise SchemaValidationError("Cannot overwrite repair state")
+                if not reason:
+                    updated = conn.execute(
+                        "UPDATE review_repair_state SET revision=?,state_json=? "
+                        "WHERE run_id=? AND node_kind=? AND target_id=? AND revision=?",
+                        (state.revision, json.dumps(asdict(state), ensure_ascii=False), *key, expected_revision),
+                    )
+                    if updated.rowcount != 1:
+                        raise SchemaValidationError("Repair revision update failed")
+            applied = kind != "repair_result_discarded"
+            if applied:
+                projection = compatibility_projection(state)
+                raw = json.dumps(projection, ensure_ascii=False) if projection else None
+                if node.node_kind == "task":
+                    cursor = conn.execute(
+                        "UPDATE tasks SET last_review_json=?, review_reject_count=?, updated_at=? WHERE run_id=? AND id=?",
+                        (raw, state.valid_rejects, time.time(), node.run_id, node.target_id),
+                    )
+                else:
+                    cursor = conn.execute("UPDATE milestones SET review_json=?, updated_at=? WHERE run_id=? AND id=?",
+                                          (raw, time.time(), node.run_id, node.target_id))
+                if cursor.rowcount != 1:
+                    raise SchemaValidationError("Missing repair target")
+            conn.execute("INSERT INTO review_repair_operations VALUES (?,?,?,?,?,?)",
+                         (*key, operation_id, fingerprint, applied))
+            event.update(cycle=state.cycle, revision=state.revision, candidate_id=state.candidate.candidate_id,
+                         valid_rejects=state.valid_rejects, repairs_used=state.repairs_used,
+                         pending_id=state.pending.request.review_id if state.pending else None,
+                         unresolved=[i.id for i in state.unresolved])
+            self._log_event_in_conn(conn, node.run_id, kind, payload=event,
+                                    task_id=node.target_id if node.node_kind == "task" else None,
+                                    milestone_id=node.target_id if node.node_kind == "milestone" else None)
+            return state if applied else None
 
     # ------------------------------------------------------------------
     # Runs

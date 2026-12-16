@@ -53,6 +53,23 @@ PADDING = "#" + "x" * 2000 + "\n"
 
 
 class RunTestsParallelTests(unittest.TestCase):
+    def test_modules_do_not_inherit_host_opencode_credentials(self):
+        source = (
+            "import os, unittest\nfrom pathlib import Path\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_home(self):\n"
+            "        self.assertNotIn('OPENCODE_API_KEY', os.environ)\n"
+            "        self.assertFalse((Path.home() / '.vibebaton' / 'credentials.json').exists())\n"
+        )
+        with tempfile.TemporaryDirectory() as home:
+            credentials = Path(home) / ".vibebaton" / "credentials.json"
+            credentials.parent.mkdir()
+            credentials.write_text("{}", encoding="utf-8")
+            with patch.dict(os.environ, HOME=home, USERPROFILE=home, OPENCODE_API_KEY="fixture"):
+                result = self.run_script({"test_home": source})
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(credentials.exists())
+
     def run_script(self, modules: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (root / "tests").mkdir()
