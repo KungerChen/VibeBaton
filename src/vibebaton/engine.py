@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -15,7 +16,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from itertools import count, takewhile
 from pathlib import Path, PureWindowsPath
@@ -25,7 +26,8 @@ from vibebaton import RESOURCE_ROOT
 from . import credentials, diagnosis, evidence, handoff, model_catalog, plan_lint, pricing, scene_mode, studio_settings
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
-from .cli_runner import CLIResult, invoke_provider
+from .cli_runner import CLIResult, invoke_provider, review_template_error
+from .review_repair import Contract, ReviewRequest
 from .cli_runner import run_provider_cli as _default_cli_executor
 from .config import (
     BatonConfig,
@@ -450,6 +452,14 @@ class _GateEnvironmentError(RuntimeError):
         self.command = command
         self.environment_error = environment_error
         super().__init__(f"Could not start gate `{command}`: {environment_error}")
+
+
+@dataclass(frozen=True)
+class _ReviewCall:
+    request: ReviewRequest
+    purpose: str
+    template: str
+    instructions: str
 
 
 class _ReviewerUnavailable(_ProviderQuotaExhausted):
@@ -1091,12 +1101,13 @@ class OrchestrationEngine:
         role_name: str,
         task_id: str | None,
         milestone_id: str | None,
+        reviewing: bool = False,
     ) -> tuple[ProviderConfig, str] | None:
         events = self.store.get_events(run_id, limit=-1)
         spec: str | None = None
         if task_id:
             nm = diagnosis.node_models(events, "task", task_id)
-            spec = nm.review_model if role_name in ("micro_orchestrator", "milestone_reviewer") else nm.execute_model
+            spec = nm.review_model if reviewing or role_name in ("micro_orchestrator", "milestone_reviewer") else nm.execute_model
         elif milestone_id:
             nm = diagnosis.node_models(events, "milestone", milestone_id)
             spec = nm.fix_model if role_name in ("critical_executor", "bulk_worker") else nm.review_model
@@ -1137,12 +1148,29 @@ class OrchestrationEngine:
         record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
         skip_on_cooldown: bool = False, preserve_artifacts: bool = False,
         recover_cli_startup_errors: bool = False,
+        review_call: _ReviewCall | None = None,
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
+        metadata: dict[str, Any] = {}
+        if review_call:
+            self._check_dispatch_pause(run_id)
+            if not workdir.is_dir():
+                raise NotADirectoryError(workdir)
+            error = review_template_error(active_provider, active_model)
+            if error:
+                self.store.log_event(
+                    run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                    message=error, payload=dict(provider=active_provider.name, model=active_model,
+                                                purpose=review_call.purpose, reason="template_error"),
+                )
+                return CLIResult("error", 2, "", error, 0, [], failure_kind="template_error")
+            artifact_key = re.sub(r"[^a-zA-Z0-9_-]", "_", artifact_key)[:36]
         rt_dir = self._runtime_dir(run_id)
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
         async with self._provider_slot(active_provider):
             self._check_dispatch_pause(run_id)
+            if review_call and self._provider_is_billing_exhausted(active_provider.name):
+                return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [], quota_kind="billing_exhausted")
             # Another in-flight request may set or extend the cooldown while this call waits.
             if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
                 return None
@@ -1218,6 +1246,7 @@ class OrchestrationEngine:
                         cfg,
                         active_provider.name,
                         role_name=role_name,
+                        reviewing=review_call is not None,
                         task_id=task_id,
                         milestone_id=milestone_id,
                     )
@@ -1248,7 +1277,7 @@ class OrchestrationEngine:
                 if woken_early and reassigned is not None:
                     raise _NodeModelReassigned(reassigned[0], reassigned[1])
 
-            if run_id in self._limited_runs:
+            if not review_call and run_id in self._limited_runs:
                 state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
                 if state["reached"] is not None:
                     await self._pause_for_limit(
@@ -1258,7 +1287,36 @@ class OrchestrationEngine:
                         task_id=task_id,
                         milestone_id=milestone_id,
                     )
-            if preserve_artifacts:
+            if review_call:
+                req = review_call.request
+                call_id = uuid.uuid4().hex
+                metadata = dict(call_id=call_id, purpose=review_call.purpose, template_version=1,
+                                template=review_call.template,
+                                template_sha256=hashlib.sha256(review_call.instructions.encode()).hexdigest(),
+                                role=role_name, provider=active_provider.name, model=active_model)
+                with self.store.review_dispatch(
+                    req, actor=f"{role_name}:{active_model}", task_id=task_id, milestone_id=milestone_id,
+                    message=f"Invoking {role_name} ({active_provider.name}/{active_model})", payload=metadata,
+                ) as attempt:
+                    if attempt is not None:
+                        request_hash = hashlib.sha256(req.review_id.encode()).hexdigest()[:8]
+                        cycle = str(req.candidate.cycle)[-19:]
+                        artifact_key = (f"{artifact_key}_c{cycle}_{request_hash}_x{req.correction}"
+                                        f"_a{attempt}_{call_id}")
+                        metadata["artifact_key"] = artifact_key
+                        prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
+                        prompt_file.parent.mkdir(parents=True, exist_ok=True)
+                        if os.path.lexists(rt_dir / "out" / f"{artifact_key}.json"):
+                            raise FileExistsError(artifact_key)
+                        with prompt_file.open("x", encoding="utf-8") as stream:
+                            stream.write(full_prompt)
+                if attempt is None:
+                    await self._pause_for_limit(
+                        run_id, compute_run_limit_state(self.store.get_events(run_id, limit=-1)),
+                        role_name=role_name, task_id=task_id, milestone_id=milestone_id,
+                    )
+                    raise RunLimitPause()
+            elif preserve_artifacts:
                 # Keep the logical key for the first dispatch. Reserve a new prompt file
                 # for each later dispatch, including when an interrupted attempt resumes.
                 base_key = artifact_key
@@ -1280,17 +1338,18 @@ class OrchestrationEngine:
                 transport_model, _, effort_suffix = active_model.partition("@")
                 effort = effort_suffix or None
                 # The CLI runner saves the prompt itself; HTTP calls need it saved here.
-                if not preserve_artifacts:
+                if not preserve_artifacts and not review_call:
                     prompt_file.parent.mkdir(parents=True, exist_ok=True)
                     prompt_file.write_text(full_prompt, encoding="utf-8")
-            self._check_dispatch_pause(run_id)
+            if not review_call:
+                self._check_dispatch_pause(run_id)
             # Output left under this key belongs to an earlier call; the new call must not inherit it.
             live_file = rt_dir / "live" / f"{artifact_key}.log"
             try:
                 live_file.unlink(missing_ok=True)
             except OSError:
                 pass
-            if record_role:
+            if record_role and not review_call:
                 self.store.log_event(
                     run_id,
                     "role_invoked",
@@ -1308,7 +1367,7 @@ class OrchestrationEngine:
                 prompt=full_prompt,
                 cwd=workdir,
                 prompt_file=prompt_file,
-                output_file=output_file,
+                output_file=None if review_call and active_provider.type == "http" else output_file,
                 credentials_path=self.credentials_path,
                 cli_executor=None if run_provider_cli is _default_cli_executor else run_provider_cli,
                 pricing_settings=cfg.pricing,
@@ -1321,14 +1380,29 @@ class OrchestrationEngine:
                     "VIBEBATON_MILESTONE_ID": milestone_id or "",
                 },
                 **({"recover_startup_errors": True} if recover_cli_startup_errors else {}),
+                **({"review_startup": True} if review_call else {}),
                 **({} if active_provider.type == "http" else {"live_file": live_file}),
             )
-            # CLIs that reply on stdout leave no output file; save the reply the run used.
-            if res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
-                output_file.parent.mkdir(parents=True, exist_ok=True)
-                output_file.write_text(res.text, encoding="utf-8")
+
+            def save_reply() -> None:
+                # Some CLIs only reply on stdout. Keep the actual reply used by the engine.
+                if res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
+                    output_file.parent.mkdir(parents=True, exist_ok=True)
+                    output_file.write_text(res.text, encoding="utf-8")
+
+            if not review_call:
+                save_reply()
+            else:
+                kind = res.failure_kind or {
+                    "error": "http_error" if active_provider.type == "http" else "cli_error",
+                    "rate_limited": res.quota_kind or "window_cooldown",
+                }.get(res.status, res.status)
+                res = replace(res, call_id=metadata["call_id"], artifact_key=artifact_key,
+                              failure_kind=kind if res.status != "ok" else "")
+                metadata["failure_kind"] = res.failure_kind
             if record_role:
                 payload: dict[str, str | int | float] = {
+                    **metadata,
                     "role": role_name,
                     "provider": active_provider.name,
                     "model": active_model,
@@ -1359,6 +1433,8 @@ class OrchestrationEngine:
                     ),
                     payload=payload,
                 )
+            if review_call:
+                save_reply()
             if res.status == "ok":
                 # The reply is in the artifacts now. A failed call keeps its live output for diagnosis.
                 try:
@@ -1382,6 +1458,7 @@ class OrchestrationEngine:
         preferred: Sequence[str] = (),
         recover_lineup_cli_errors: bool = False,
         cfg: BatonConfig | None = None,
+        review_call: _ReviewCall | None = None,
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
@@ -1402,7 +1479,11 @@ class OrchestrationEngine:
         if provider is None and not preferred and not recover_lineup_cli_errors:
             raise RuntimeError(f"Role '{role_name}' uses 'host_native' and cannot be invoked as a CLI subprocess.")
 
-        system_prefix = self._load_prompt_template(role)
+        if review_call:
+            fallback_on_error = True
+            system_prefix = review_call.instructions
+        else:
+            system_prefix = self._load_prompt_template(role)
         full_prompt = f"{system_prefix.strip()}\n\n---\n\n{prompt}" if system_prefix.strip() else prompt
 
         def scene_fallback(target: str, reason: str) -> None:
@@ -1433,7 +1514,7 @@ class OrchestrationEngine:
                 preferred_result = await self._dispatch_provider(
                     run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
                     record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
-                    preserve_artifacts=True, recover_cli_startup_errors=True,
+                    preserve_artifacts=True, recover_cli_startup_errors=True, review_call=review_call,
                 )
             except _NodeModelReassigned as reassigned:
                 target_provider = reassigned.provider
@@ -1441,7 +1522,7 @@ class OrchestrationEngine:
                 preferred_result = await self._dispatch_provider(
                     run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
                     record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
-                    preserve_artifacts=True, recover_cli_startup_errors=True,
+                    preserve_artifacts=True, recover_cli_startup_errors=True, review_call=review_call,
                 )
             if preferred_result is None:
                 scene_fallback(target, "cooldown")
@@ -1482,6 +1563,18 @@ class OrchestrationEngine:
                 "billing_exhausted" if preferred_result.quota_kind == "billing_exhausted" else preferred_result.status,
             )
 
+        if review_call and provider is None:
+            self.store.log_event(
+                run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                payload=dict(provider=role.provider, model=role.model, purpose=review_call.purpose,
+                             reason="provider_missing"),
+            )
+            for index, fb in enumerate(role.fallback):
+                if fb.provider in cfg.providers and fb.provider != "host_native":
+                    role = replace(role, provider=fb.provider, model=fb.model, fallback=role.fallback[index + 1:])
+                    provider = cfg.providers[fb.provider]
+                    lineup_error = None
+                    break
         if lineup_error is not None:
             if recover_lineup_cli_errors:
                 raise _ReviewerUnavailable(
@@ -1501,7 +1594,7 @@ class OrchestrationEngine:
         rate_limit_attempts = 0
         active_provider = provider
         active_model = role.model
-        remaining_fallbacks = list(role.fallback)
+        remaining_fallbacks = [fb for fb in role.fallback if not review_call or fb.provider != "host_native"]
         following_auth_failure = False
         last_non_auth: tuple[CLIResult, str] | None = None
 
@@ -1553,7 +1646,7 @@ class OrchestrationEngine:
                 res = await self._dispatch_provider(
                     run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
                     record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred),
-                    recover_cli_startup_errors=recover_lineup_cli_errors,
+                    recover_cli_startup_errors=recover_lineup_cli_errors, review_call=review_call,
                 )
             except _NodeModelReassigned as reassigned:
                 old_target = f"{active_provider.name}/{active_model}"
@@ -1608,7 +1701,7 @@ class OrchestrationEngine:
                     ),
                     payload=q_payload,
                 )
-                if following_auth_failure:
+                if following_auth_failure and not review_call:
                     return res, actor
                 if is_billing:
                     # Hard balance exhaustion never enters a cooldown loop; try next fallback or escalate immediately.
@@ -1617,11 +1710,13 @@ class OrchestrationEngine:
                     if _ready_fallback_available():
                         # Zero-wait switch to an already-ready fallback rather than sleeping until reset.
                         pass
-                    elif max_rate_limit_waits == 0:
+                    elif max_rate_limit_waits == 0 or (review_call and rate_limit_attempts >= max_rate_limit_waits):
                         if not remaining_fallbacks:
                             return res, actor
                     elif wait_sec <= cfg.policies.max_quota_sleep_sec:
-                        # No ready fallback: sleep until deterministic reset without burning retry budgets.
+                        # Legacy deterministic resets do not consume the wait budget.
+                        if review_call:
+                            rate_limit_attempts += 1
                         continue
                     else:
                         if not any(
@@ -1642,7 +1737,7 @@ class OrchestrationEngine:
                     rate_limit_attempts += 1
                     if rate_limit_attempts <= max_rate_limit_waits:
                         continue
-            elif res.status != "auth_failed" and (following_auth_failure or not fallback_on_error):
+            elif res.status != "auth_failed" and ((following_auth_failure and not review_call) or not fallback_on_error):
                 return res, actor
 
             next_fb = _pop_next_fallback(skip_unavailable=False)
@@ -3987,6 +4082,45 @@ class OrchestrationEngine:
                         run_id, "worktree_cleanup_warning", milestone_id=milestone.id,
                         message=f"Could not remove worktree {review_wt}: {(str(exc).strip().splitlines() or [''])[0]}",
                     )
+
+    async def _invoke_review_call(
+        self, *, request: ReviewRequest, reviewer_role: str, prompt: str, workdir: Path,
+        artifact_key: str, overrides: dict[str, str], milestone_id: str | None = None,
+        preferred: Sequence[str] = (), max_rate_limit_waits: int = 4, cfg: BatonConfig | None = None,
+    ) -> tuple[CLIResult, str]:
+        """Dispatch a persisted v1 request. Return raw output and the actual target for validation.
+
+        Persist a correction with commit_repair(ReviewDispatch(...)) before calling again.
+        Scene preferences come from the review seat, never the execution lineup.
+        """
+        node = request.candidate.node
+        if self.store.repair_contract(node.run_id) != Contract.V1:
+            raise SchemaValidationError("Expected a v1 review request")
+        cfg = cfg or self.cfg
+        role = cfg.roles.get(reviewer_role)
+        if role is None or reviewer_role in ("critical_executor", "bulk_worker", "tactical_planner"):
+            raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Invalid review role", 0, []))
+        if node.node_kind == "milestone":
+            milestone_id = node.target_id
+            purpose = "milestone_review"
+        else:
+            purpose = ("task_scope_review" if request.review_kind in ("scope", "scope_review", "task_scope_review")
+                       else "task_review")
+        template = f"prompts/repair_v1_{node.node_kind}_review.md"
+        instructions = self._load_prompt_template(replace(role, prompt_file=template))
+        if not instructions.strip():
+            raise ValueError(f"Missing or empty review template: {template}")
+        res, actor = await self._invoke_role(
+            node.run_id, reviewer_role, prompt, workdir, artifact_key, overrides,
+            task_id=node.target_id if node.node_kind == "task" else None, milestone_id=milestone_id,
+            preferred=preferred, max_rate_limit_waits=max_rate_limit_waits, recover_lineup_cli_errors=True,
+            cfg=cfg, review_call=_ReviewCall(request, purpose, template, instructions),
+        )
+        if res.status == "rate_limited":
+            raise _ProviderQuotaExhausted(actor, res)
+        if res.status != "ok":
+            raise _ReviewerUnavailable(actor, res)
+        return res, actor
 
     async def _run_review(
         self,

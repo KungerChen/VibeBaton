@@ -22,10 +22,10 @@ from .approval_policy import (
 )
 from .config import BatonConfig
 from .review_repair import (
-    Contract, NodeKey, NodeState, RepairRound, Review, ReviewDispatch, apply_review,
+    Contract, NodeKey, NodeState, RepairRound, Review, ReviewDispatch, ReviewRequest, apply_review,
     apply_round, compatibility_projection, decode_state, queue_review, require_contract,
 )
-from .schemas import PlanDAG, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
+from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
 
 
 class ApprovalPolicySnapshot(NamedTuple):
@@ -537,6 +537,57 @@ class StateStore:
         if state.node != node or state.revision != row["revision"]:
             raise SchemaValidationError("Inconsistent repair state")
         return state
+
+    def repair_contract(self, run_id: str) -> Contract:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            return self._repair_contract(conn, run_id)
+
+    @contextmanager
+    def review_dispatch(
+        self, request: ReviewRequest, *, actor: str, message: str, task_id: str | None,
+        milestone_id: str | None, payload: dict[str, Any],
+    ) -> Iterator[int | None]:
+        """Reserve one metered invocation. Only prepare files inside this transaction.
+
+        None means a hard limit was reached. A failed file reservation rolls back.
+        The caller supplies artifact_key in payload before exiting the context.
+        """
+        from .report import compute_run_limit_state
+
+        node = request.candidate.node
+        rid = node.run_id
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_contract(conn, rid) != Contract.V1:
+                raise SchemaValidationError("Review dispatch requires repair_contract=1")
+            state = self._repair_state(conn, node)
+            if (not state or state.candidate != request.candidate or not state.pending
+                    or state.pending.kind != "review" or state.pending.request != request):
+                raise SchemaValidationError("Stale review request")
+            if (conn.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()[0]
+                    not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
+                    or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
+                raise RunLimitPause()
+            events = [dict(row) for row in conn.execute(
+                "SELECT id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (rid,)
+            )]
+            if compute_run_limit_state(events)["reached"] is not None:
+                yield None
+                return
+            binding = dict(node_kind=node.node_kind, target_id=node.target_id, cycle=state.cycle,
+                           candidate_id=state.candidate.candidate_id, review_id=request.review_id,
+                           review_kind=request.review_kind, correction=request.correction)
+            attempt = 1
+            for event in events:
+                if event["kind"] == "role_invoked":
+                    previous = json.loads(event["payload_json"])
+                    if all(previous.get(k) == v for k, v in binding.items()):
+                        attempt += 1
+            payload.update(binding, attempt=attempt)
+            yield attempt
+            self._log_event_in_conn(conn, rid, "role_invoked", actor=actor, message=message,
+                                    task_id=task_id, milestone_id=milestone_id, payload=payload)
 
     def get_repair_state(self, node: NodeKey) -> NodeState | None:
         with self._connect() as conn:

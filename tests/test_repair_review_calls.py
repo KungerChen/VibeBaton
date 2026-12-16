@@ -1,0 +1,257 @@
+"""M2-T05 · 20261215-194500-review-calls. Offline examples for the M2 review adapter."""
+import asyncio
+import hashlib
+import json
+import sys
+from dataclasses import replace
+from unittest.mock import patch
+
+from tests.repair_fixtures import TASK, V1_RUN, awaiting_review
+from tests.test_engine_poll_and_cleanup import EngineHarness
+from vibebaton.cli_runner import CLIResult, run_provider_cli
+from vibebaton.config import FallbackTarget, ProviderConfig, RoleConfig
+from vibebaton.db import StateStore
+from vibebaton.engine import _ProviderAuthExpired, _ProviderQuotaExhausted, _ReviewerUnavailable
+from vibebaton.review_repair import ReviewDispatch
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskSpec
+
+
+def result(status="ok", text="raw response", **kw):
+    return CLIResult(status, int(status != "ok"), text, "", 60, [], **kw)
+
+
+class ReviewCalls(EngineHarness):
+    def setUp(self):
+        super().setUp()
+        self.store.create_run(self.repo, self.rfc_path, run_id="v1")
+        self.store.register_plan("v1", PlanDAG("1", "small", [
+            MilestoneSpec("M1", "Example", tasks=[TaskSpec(TASK.target_id, "Task")]),
+        ]))
+        with self.store._connect() as conn:
+            conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", (json.dumps(V1_RUN),))
+        self.state = awaiting_review()
+        self.store.commit_repair(TASK, self.state, expected_revision=None, operation_id="start", request_id=None)
+        self.request = self.state.pending.request
+        self.cfg = self.engine.cfg
+        for name in ("main", "backup"):
+            self.cfg.providers[name] = ProviderConfig(name, command=[sys.executable, "-c", "print(42)"])
+        self.role = RoleConfig("milestone_reviewer", "main", "model", "old.md", [
+            FallbackTarget("removed", "unused"), FallbackTarget("backup", "second"),
+        ])
+        self.cfg.roles[self.role.name] = self.role
+        (self.repo / "old.md").write_text("LEGACY", encoding="utf-8")
+        self.templates = self.repo / "prompts"
+        self.templates.mkdir()
+        (self.templates / "repair_v1_task_review.md").write_text("TASK V1", encoding="utf-8")
+
+    async def call(self, request=None, **kw):
+        return await self.engine._invoke_review_call(
+            request=request or self.request, reviewer_role=self.role.name, prompt="candidate",
+            workdir=self.repo, artifact_key="T_review_1" + "../" * 200, overrides={}, cfg=self.cfg, **kw,
+        )
+
+    def events(self, kind="role_completed"):
+        return [json.loads(e["payload_json"]) for e in self.store.get_events("v1", limit=-1) if e["kind"] == kind]
+
+    def correct(self):
+        corrected = replace(self.request, correction=1)
+        self.store.commit_repair(TASK, ReviewDispatch(corrected, self.state.gate_suite),
+                                 expected_revision=0, operation_id="correct", request_id=self.request.review_id)
+        return corrected
+
+    async def test_golden_fallback_correction_and_restart(self):
+        self.cli.side_effect = [result("error"), result(text="invalid"), result(text="corrected"), result()]
+        first, actor = await self.call()
+        self.assertEqual((first.text, actor), ("invalid", "backup:second"))
+        self.engine.store = StateStore(self.store.db_path)
+        await self.call()
+        corrected = self.correct()
+        await self.call(corrected)
+        with self.assertRaisesRegex(SchemaValidationError, "Stale"):
+            await self.call()
+        invoked, completed = self.events("role_invoked"), self.events()
+        self.assertEqual([(p["correction"], p["attempt"]) for p in invoked], [(0, 1), (0, 2), (0, 3), (1, 1)])
+        self.assertEqual(len({p["call_id"] for p in invoked}), 4)
+        self.assertEqual(len({p["artifact_key"] for p in invoked}), 4)
+        self.assertEqual(first.artifact_key, invoked[1]["artifact_key"])
+        self.assertEqual(first.call_id, invoked[1]["call_id"])
+        root = self.engine._runtime_dir("v1")
+        for entry, done in zip(invoked, completed, strict=True):
+            self.assertEqual(entry, {k: done[k] for k in entry})
+            self.assertEqual(entry["purpose"], "task_review")
+            self.assertEqual(entry["template_sha256"], hashlib.sha256(b"TASK V1").hexdigest())
+            key = entry["artifact_key"]
+            self.assertRegex(key, r"^[a-zA-Z0-9_-]{1,120}$")
+            self.assertEqual((root / "prompts" / f"{key}.md").read_text(), "TASK V1\n\n---\n\ncandidate")
+            self.assertTrue((root / "out" / f"{key}.json").is_file())
+            self.assertNotIn("cost_usd", done)
+        self.assertEqual(self.store.get_repair_state(TASK).repairs_used, 0)
+
+    async def test_invalid_template_is_not_a_dispatch(self):
+        for command, model in [([], "m"), (["cli", "{bad}"], "m"), (["cli"], "m@high"),
+                               (["cli"], "m@high+fast")]:
+            self.cfg.providers["main"].command = command
+            self.role.model = model
+            self.assertEqual((await self.call())[1], "backup:second")
+        self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["backup"] * 4)
+        self.assertEqual([e["reason"] for e in self.events("review_target_skipped")], ["template_error"] * 4)
+
+    async def test_real_cli_startup_vs_started_error_and_legacy(self):
+        self.cfg.providers["backup"].command = [sys.executable, "-c", "raise SystemExit(126)"]
+        with patch("vibebaton.engine.run_provider_cli", run_provider_cli):
+            from vibebaton import cli_runner
+            start = cli_runner._start_cli_process
+
+            async def launch(cmd, *args):
+                if cmd[-1] == "print(42)":
+                    raise PermissionError("denied")
+                return await start(cmd, *args)
+
+            with patch.object(cli_runner, "_start_cli_process", launch):
+                with self.assertRaises(_ReviewerUnavailable):
+                    await self.call()
+                legacy = self.store.create_run(self.repo, self.rfc_path, run_id="old")
+                with self.assertRaises(PermissionError):
+                    await self.engine._invoke_role(legacy, self.role.name, "old", self.repo, "old", {}, cfg=self.cfg)
+        self.assertEqual([e["failure_kind"] for e in self.events()], ["startup_error", "cli_error"])
+        self.assertTrue((self.engine._runtime_dir("old") / "prompts/old.md").read_text().startswith("LEGACY"))
+
+    async def test_http_and_auth(self):
+        self.cfg.providers["main"].type = "http"
+        with patch("vibebaton.http_provider.run_http_provider", side_effect=[result("error"), result("auth_failed")]):
+            await self.call()
+            self.cli.return_value = result("auth_failed")
+            with self.assertRaises(_ProviderAuthExpired):
+                await self.call()
+        self.assertEqual([e["failure_kind"] for e in self.events()], ["http_error", "", "auth_failed", "auth_failed"])
+
+    async def test_billing_and_cooldown(self):
+        self.cli.side_effect = [result("rate_limited", quota_kind="billing_exhausted"), result(), result()]
+        await self.call()
+        await self.call()
+        self.assertEqual([e["provider"] for e in self.events()], ["main", "backup", "backup"])
+        self.role.fallback.clear()
+        with self.assertRaises(_ProviderQuotaExhausted):
+            await self.call()
+        self.assertEqual(self.cli.await_count, 3)
+
+    async def test_rate_limit_with_no_wait(self):
+        self.cli.side_effect = [result("rate_limited"), result()]
+        await self.call(max_rate_limit_waits=0)
+        self.assertGreater(self.store.get_provider_cooldown("main"), 0)
+        self.assertEqual([e["provider"] for e in self.events()], ["main", "backup"])
+
+    async def test_internal_and_cancel_propagate(self):
+        for error in (asyncio.CancelledError(), RuntimeError(), OSError("evidence"), FileNotFoundError()):
+            self.cli.side_effect = error
+            with self.assertRaises(type(error)):
+                await self.call()
+        self.assertFalse(self.events("role_fallback"))
+        self.assertEqual(self.store.get_repair_state(TASK), self.state)
+
+    async def test_pause_during_fallback(self):
+        async def pause(*args, **kwargs):
+            self.store.update_run_status("v1", RunStatus.PAUSED)
+            return result("error")
+        self.cli.side_effect = pause
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual(self.cli.await_count, 1)
+
+    async def check_limit(self, key):
+        self.store.log_event("v1", "limits_in_force", payload={key: 1})
+        self.cli.return_value = result("error", cost_usd=1)
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual(len(self.events("role_invoked")), 1)
+        self.assertEqual(self.events("limit_reached")[0]["limit"], key)
+        self.assertEqual(self.store.get_repair_state(TASK), self.state)
+
+    async def test_invocation_limit(self):
+        await self.check_limit("max_invocations")
+
+    async def test_time_limit(self):
+        await self.check_limit("max_model_minutes")
+
+    async def test_cost_limit(self):
+        await self.check_limit("max_reported_cost_usd")
+
+    async def test_missing_template_and_unknown_contract(self):
+        self.engine.package_root = self.repo
+        (self.templates / "repair_v1_task_review.md").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            await self.call()
+        with self.store._connect() as conn:
+            conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":2}',))
+        with self.assertRaises(SchemaValidationError):
+            await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_scope_candidate_change_and_milestone(self):
+        newer = awaiting_review(2, self.state)
+        scope = replace(newer.pending.request, review_kind="scope")
+        self.store.commit_repair(TASK, ReviewDispatch(scope, newer.gate_suite), expected_revision=0,
+                                 operation_id="scope", request_id=self.request.review_id)
+        with self.assertRaisesRegex(SchemaValidationError, "Stale"):
+            await self.call()
+        await self.call(scope)
+        node = replace(TASK, node_kind="milestone", target_id="M1")
+        state = awaiting_review(node=node)
+        self.store.commit_repair(node, state, expected_revision=None, operation_id="start", request_id=None)
+        (self.templates / "repair_v1_milestone_review.md").write_text("MILESTONE V1", encoding="utf-8")
+        await self.call(state.pending.request)
+        self.assertEqual([e["purpose"] for e in self.events()], ["task_scope_review", "milestone_review"])
+        self.assertTrue(self.cli.await_args.kwargs["prompt"].startswith("MILESTONE V1"))
+
+    async def test_missing_primary_and_ineligible_fallback(self):
+        self.role.provider = "removed"
+        self.role.fallback.insert(0, FallbackTarget("host_native", "unused"))
+        self.assertEqual((await self.call())[1], "backup:second")
+        self.assertEqual(self.cli.await_count, 1)
+
+    async def test_workspace_and_internal_startup_faults(self):
+        with patch("vibebaton.engine.run_provider_cli", run_provider_cli):
+            for exc in (OSError(5, "IO error"), ValueError("internal"), PermissionError(13, "cwd", str(self.repo))):
+                with patch("vibebaton.cli_runner._start_cli_process", side_effect=exc):
+                    with self.assertRaises(type(exc)):
+                        await self.call()
+        self.assertFalse(self.events("role_fallback"))
+        self.assertEqual(self.store.get_repair_state(TASK), self.state)
+
+    async def test_scene_preference_and_evidence_error(self):
+        self.cli.side_effect = [result("timeout"), result()]
+        await self.call(preferred=["backup:scene"])
+        self.assertEqual([e["provider"] for e in self.events()], ["backup", "main"])
+        self.cli.side_effect = None
+        self.cli.return_value = result()
+        with patch("pathlib.Path.write_text", side_effect=OSError("output")):
+            with self.assertRaisesRegex(OSError, "output"):
+                await self.call()
+        self.assertEqual(len(self.events()), 3)
+        self.assertFalse(self.events("role_fallback"))
+
+    async def test_orphan_output_blocks_reservation_without_charging(self):
+        request_hash = hashlib.sha256(self.request.review_id.encode()).hexdigest()[:8]
+        call_id = "f" * 32
+        key = f"T_review_1_c0_{request_hash}_x0_a1_{call_id}"
+        old = self.engine._runtime_dir("v1") / "out" / f"{key}.json"
+        old.parent.mkdir(exist_ok=True)
+        old.write_text("stale", encoding="utf-8")
+        with patch("vibebaton.engine.uuid.uuid4") as uuid4:
+            uuid4.return_value.hex = call_id
+            with self.assertRaises(FileExistsError):
+                await self.engine._invoke_review_call(
+                    request=self.request, reviewer_role=self.role.name, prompt="candidate",
+                    workdir=self.repo, artifact_key="T_review_1", overrides={}, cfg=self.cfg,
+                )
+        self.assertEqual(old.read_text(), "stale")
+        self.assertFalse(self.events("role_invoked"))
+        self.cli.assert_not_awaited()
+
+    async def test_bounded_reset_retries(self):
+        self.role.fallback.clear()
+        self.cli.return_value = result("rate_limited", reliable_reset=True, reset_at=1.0)
+        with patch.object(self.store, "trigger_provider_cooldown", return_value=0):
+            with self.assertRaises(_ProviderQuotaExhausted):
+                await self.call(max_rate_limit_waits=1)
+        self.assertEqual([e["attempt"] for e in self.events()], [1, 2])

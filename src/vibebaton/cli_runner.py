@@ -54,6 +54,9 @@ class CLIResult:
     reset_at: float | None = None
     quota_summary: str = ""
     reliable_reset: bool = False
+    failure_kind: str = ""
+    call_id: str = ""
+    artifact_key: str = ""
 
     @property
     def text(self) -> str:
@@ -882,6 +885,33 @@ def format_command_template(
     return rendered
 
 
+def review_template_error(provider: ProviderConfig, model: str) -> str | None:
+    """Check target-specific arguments before reserving a metered review call."""
+    if not model.strip() or ("@" in model and model.endswith(("@", "+"))):
+        return "Invalid review model spec"
+    if provider.type == "http":
+        if split_speed(model)[1]:
+            return "HTTP review transport cannot carry speed"
+        return None
+    template = provider.command
+    allowed = {"model", "model_name", "speed", "effort", "prompt", "prompt_file",
+               "output_file", "package_root", "workdir"}
+    for token in template:
+        for name in re.findall(r"\{(\w+)\}", token):
+            if name not in allowed:
+                return f"Unknown command placeholder: {name}"
+    if "@" in model and not any("{effort}" in t or "{model}" in t for t in template):
+        return "Command template cannot carry effort"
+    try:
+        cmd = format_command_template(template, model=model, workdir=Path("."),
+                                      prompt_file=Path("prompt.md"), output_file=Path("out.json"))
+    except ValueError as exc:
+        return str(exc)
+    if not cmd or not cmd[0].strip():
+        return "Empty command template"
+    return dsh_effort_error(provider, model)
+
+
 def resolve_cli_binary(binary: str) -> str | None:
     """Resolve a CLI binary name/path; on Windows, prefer a newer Codex Desktop bundled CLI over a stale PATH binary."""
     if not binary:
@@ -999,6 +1029,7 @@ async def run_provider_cli(
     extra_env: dict[str, str] | None = None,
     pricing_settings: PricingSettings | None = None,
     recover_startup_errors: bool = False,
+    review_startup: bool = False,
     live_file: Path | None = None,
     on_stdout_chunk: Callable[[bytes], None] | None = None,
     _managed_job: _WindowsJob | None = None,
@@ -1054,7 +1085,7 @@ async def run_provider_cli(
             status="error",
             exit_code=2,
             stdout="",
-            stderr=batch_err,
+            stderr=batch_err, failure_kind="template_error",
             duration_sec=0.0,
             command=cmd,
         )
@@ -1083,6 +1114,10 @@ async def run_provider_cli(
         ):
             raise
         winerror = getattr(exc, "winerror", None)
+        if (review_startup and not isinstance(exc, (FileNotFoundError, PermissionError, IsADirectoryError))
+                and exc.errno not in (errno.E2BIG, errno.ENAMETOOLONG, errno.ENOEXEC, errno.ENOTDIR, errno.ETXTBSY)
+                and winerror not in (2, 3, 5, 193, 206, 216, 740)):
+            raise
         if exc.errno in (errno.E2BIG, errno.ENAMETOOLONG) or winerror == 206:
             exit_code = 126
             detail = f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}'
@@ -1098,18 +1133,20 @@ async def run_provider_cli(
             status="error",
             exit_code=exit_code,
             stdout="",
-            stderr=detail,
+            stderr=detail, failure_kind="startup_error",
             duration_sec=time.monotonic() - start,
             command=cmd,
         )
     except ValueError as exc:
-        if not recover_startup_errors:
+        if not recover_startup_errors or (review_startup and not any(
+            marker in str(exc).lower() for marker in ("illegal environment", "embedded nul")
+        )):
             raise
         return CLIResult(
             status="error",
             exit_code=126,
             stdout="",
-            stderr=f"CLI executable could not start: {cmd[0]} ({exc})",
+            stderr=f"CLI executable could not start: {cmd[0]} ({exc})", failure_kind="startup_error",
             duration_sec=time.monotonic() - start,
             command=cmd,
         )
@@ -1353,6 +1390,7 @@ async def invoke_provider(
     execute_cli = run_provider_cli if cli_executor is None else cli_executor
     if execute_cli is not run_provider_cli:
         kwargs.pop("recover_startup_errors", None)
+        kwargs.pop("review_startup", None)
     from .credentials import (  # credentials imports this module
         DSH_CREDENTIAL_PROVIDERS, optional_env_for_provider, read_dsh_credential_refs, resolve_env_for_provider,
     )
