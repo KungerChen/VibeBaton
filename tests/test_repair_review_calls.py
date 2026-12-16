@@ -151,6 +151,29 @@ class ReviewCalls(EngineHarness):
         await self.call()
         self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["ready", "backup"])
 
+    async def test_primary_recovers_during_failed_fallback(self):
+        ready = False
+
+        async def reply(*args, **kwargs):
+            nonlocal ready
+            ready = True
+            return result("error") if self.cli.await_count == 1 else result()
+
+        self.cli.side_effect = reply
+        with patch.object(self.store, "get_provider_cooldown",
+                          side_effect=lambda name: int(name == "main" and not ready)):
+            await self.call()
+        self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["backup", "main"])
+
+    async def test_auth_failure_identifies_only_attempted_seat(self):
+        delay = self.cfg.policies.max_quota_sleep_sec + 100
+        self.store.trigger_provider_cooldown("main", [delay], "busy", explicit_wait_sec=delay)
+        self.cli.return_value = result("auth_failed")
+        with self.assertRaises(_ProviderAuthExpired) as caught:
+            await self.call()
+        self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["backup"])
+        self.assertEqual(caught.exception.provider, "backup")
+
     async def test_rate_limit_with_no_wait(self):
         self.cli.side_effect = [result("rate_limited"), result()]
         await self.call(max_rate_limit_waits=0)

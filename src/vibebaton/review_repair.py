@@ -244,6 +244,7 @@ class ReviewFailure:
     error: str
     artifact_key: str
     unavailable: bool = False
+    needs_split: bool = False
 
 
 @dataclass(frozen=True)
@@ -535,6 +536,8 @@ def apply_review(state: NodeState, review: Review) -> NodeState:
             raise SchemaValidationError("Amendment cannot adjudicate issues")
         pending = Pending("amendment", request)
     else:
+        if effective == VerdictKind.PASS and review.escalate_reason.strip():
+            raise SchemaValidationError("PASS cannot request escalation")
         issues = _merge_issues(state, review)
         unresolved = [issue.id for issue in issues if issue.status != IssueStatus.RESOLVED]
         if unresolved:

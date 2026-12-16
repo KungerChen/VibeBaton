@@ -1628,6 +1628,7 @@ class OrchestrationEngine:
         active_provider = provider
         active_model = role.model
         remaining_fallbacks = [fb for fb in role.fallback if not review_call or fb.provider != "host_native"]
+        deferred_cooling: set[tuple[str, str]] = set()
         following_auth_failure = False
         last_non_auth: tuple[CLIResult, str] | None = None
 
@@ -1673,6 +1674,12 @@ class OrchestrationEngine:
             if switch:
                 next_fb = _pop_next_fallback(skip_unavailable=True)
                 if next_fb is not None:
+                    # A ready alternative can fail while the untried primary recovers.
+                    # Requeue at most once per seat, never replenishing its rate-limit budget.
+                    seat = (active_provider.name, active_model)
+                    if review_call and not over_limit and not rate_limit_attempts and seat not in deferred_cooling:
+                        deferred_cooling.add(seat)
+                        remaining_fallbacks.insert(0, FallbackTarget(*seat))
                     reason_tag = "billing_exhausted" if exhausted else "cooldown"
                     target = f"{next_fb.provider}/{next_fb.model}"
                     self.store.log_event(
@@ -1811,10 +1818,11 @@ class OrchestrationEngine:
                     # A mixed chain retains the last failure the caller can handle normally.
                     return last_non_auth
                 # The responses already establish the auth state. Use the configured login recipe.
+                auth_provider = active_provider.name if review_call else provider.name
                 hint = provider_hints(
                     ReadinessSnapshot(()), {"drivers": [], "http_api_keys_present": [], "scanned_at": 0.0}, cfg,
-                )[provider.name]
-                raise _ProviderAuthExpired(provider.name, login_cmd=hint.login_cmd, api_key_env=hint.api_key_env)
+                )[auth_provider]
+                raise _ProviderAuthExpired(auth_provider, login_cmd=hint.login_cmd, api_key_env=hint.api_key_env)
 
     async def _run_gates(
         self, run_id: str, scope: str, target_id: str, commands: list[str], workdir: Path,
@@ -4278,9 +4286,7 @@ class OrchestrationEngine:
             except _ProviderAuthExpired:
                 raise
             except evidence.MaterialTooLarge as exc:
-                if not request.correction:
-                    raise
-                change = ReviewFailure(request, str(exc), "", unavailable=True)
+                change = ReviewFailure(request, str(exc), "", unavailable=True, needs_split=True)
                 operation = uuid.uuid4().hex
             except _ProviderQuotaExhausted as exc:
                 change = ReviewFailure(request, type(exc).__name__, "", unavailable=True)
@@ -4291,6 +4297,7 @@ class OrchestrationEngine:
                 checked = validate_review(result.text, context)
                 if scope and not isinstance(checked, ReviewInvalid) and checked.deferred_items:
                     proposed = ReviewVerdict(node.target_id, actor, checked.verdict, checked.summary,
+                                             escalate_reason=checked.escalate_reason or None,
                                              deferred_items=list(checked.deferred_items))
                     normalized = _scope_deferral_items(proposed, workdir, sample.spec.allowed_paths,
                                                        v1_summary_items=True)

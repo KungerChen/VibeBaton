@@ -678,6 +678,7 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
     current = None
     section = fence = None
     depth = 0
+    parent_depth = 0
     for line in text.splitlines(keepends=True):
         body = line.rstrip("\r\n")
         if fence:
@@ -692,7 +693,18 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
                 kind = heading[1]
                 if kind is None and _BOUNDARY_HEADING.search(heading[0]):
                     kind = "constraints"
-                if not section or not level or not depth or level <= depth:
+                if parent_depth and level <= depth:
+                    section, depth, parent_depth = "constraints", parent_depth, 0
+                # An explicit acceptance section can live inside Constraints.
+                # Keep generic headings such as "Testing" with the surrounding
+                # constraints and resume those constraints at the next sibling.
+                nested_acceptance = (
+                    section == "constraints" and depth and level > depth and kind == "acceptance"
+                    and not re.match(r"tests?\b|testing\b", heading[0], re.IGNORECASE)
+                )
+                if nested_acceptance:
+                    parent_depth = depth
+                if nested_acceptance or not section or not level or not depth or level <= depth:
                     section = kind if kind in sections else None
                     depth = level
                     if section:

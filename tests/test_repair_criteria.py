@@ -114,6 +114,17 @@ class RepairCriteriaTests(unittest.TestCase):
                     self.assertEqual(json.loads(material.content)["acceptance_sections"], [section])
                     self.assertEqual({c.id: c.text for c in material.criteria}["AC-11"], CLAUSE)
 
+    def test_explicit_nested_acceptance_heading(self):
+        section = "### Acceptance Criteria\n11. " + CLAUSE + "\n12. Next\n"
+        source = "## Constraints\nKeep data\n" + section + "### Storage\nKeep backups\n"
+        self.snapshot.write_bytes(source.encode())
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        material = self.material(expected_hash=digest, bindings=[BINDING])
+        self.assertEqual(json.loads(material.content)["acceptance_sections"], [section])
+        self.assertEqual({c.id: c.text for c in material.criteria}["AC-11"], CLAUSE)
+        self.assertIn("Keep data", material.content)
+        self.assertIn("Keep backups", material.content)
+
     def test_gate_binding_does_not_assign_ownership(self):
         data = json.loads(self.material(bindings=[BINDING]).content)
         self.assertEqual(data["criterion_bindings"], [BINDING.to_dict()])

@@ -716,7 +716,9 @@ class StateStore:
                         ).fetchone()[0]
                         decision_id = self._open_decision_in_conn(
                             conn, node.run_id, "general", milestone_id, task_id, current.candidate.candidate_sha,
-                            prompt="审核未完成。批准仅对原候选重新审核，拒绝将保持暂停。", reason="review_only",
+                            prompt=("审核材料超出容量，请先人工拆分。批准仅重审原候选，拒绝将保持暂停。"
+                                    if change.needs_split else "审核未完成。批准仅对原候选重新审核，拒绝将保持暂停。"),
+                            reason="review_only",
                         )
                         state = replace(current, pending=Pending("review_wait", request, decision_id),
                                         revision=current.revision + 1)

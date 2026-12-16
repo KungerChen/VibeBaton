@@ -6099,3 +6099,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - src/vibebaton/engine.py 隔离旧审批与 v1 摘要挂账，审核备用优先选择就绪目标并保留可等待目标。evidence.py 识别行内条款与混合标题，完整补正材料超限时由引擎创建人工待办。cli_runner.py 在计量前识别含连字符的错误占位符。review_repair.py 限制诊断长度，异常值保存在独立证据中。
 - 新增回归位于 tests/test_approval_policy_deferral.py、tests/test_repair_criteria.py、tests/test_repair_review_calls.py 和 tests/test_repair_review.py。第二组指定门禁先通过 61 项，补充就绪备用失败后再等短冷却目标的用例后通过 62 项。追加 test_repair_review、test_quota_parser、test_reviewer_fallback 共 63 项通过。证据见 %TEMP%\m2r4-{b,c,d}.log。
 - 第一组指定门禁 9 模块 159 项通过，见 %TEMP%\m2r4-a.log。两组均零失败、零波动、零未运行模块。git diff --check 通过。已自测，待引擎在集成提交执行 Python 全量、前端全量测试、类型检查和构建，待复审与用户验收。未调用真实模型，未提交或发布。
+
+<a id="20261216-061916-p32-m2-handoff"></a>
+## 20261216-061916-p32-m2-handoff
+
+- 2026-12-16 PST，Phase 32 M2 审核恢复、范围复核及返修提速实测。接管基线 bfdde4a。
+- 运行 55bd1d，节点交还前复现全部 5 条阻断。engine.py 在备用失败后保留可等待的冷却席位，认证提示指向实际失败的提供方，审核材料超长转入人工拆分待办。db.py 显示拆分提示，review_repair.py 拒绝 PASS 同时要求升级，范围挂账保留升级理由。evidence.py 处理约束中的显式验收章节和后续同级约束。
+- 新测试先复现 5 处失败，另证实无挂账的矛盾 PASS 也曾被接纳。初改误把普通 Testing 子标题移出约束，原始测试拦截，已修正。tests/test_repair_criteria.py、test_repair_review.py、test_repair_review_calls.py 与兼容、认证等 8 模块 157 项通过。证据在 vb-p32/evidence/m2-red.log、m2-targeted.log。待引擎重跑完整门禁、复审及用户验收。
+- 里程碑全量在 246/252 处超时 3600 秒，任务级时限选项不适用于里程碑。已将独立 bootstrap.toml 的外层门禁时限调至 7200 秒，单测断言和用例时限未变。用户提出微自举提速，按现有角色模板热加载功能在独立配置试行。修复模型跑定向测试，引擎在实际集成提交跑完整门禁，原计划未改。M2 前三轮执行者用时 4114.5、4179.4、4207.1 秒，换模板后首次 512.8 秒，随后 6 条门禁全部通过，复审仍发现本轮阻断。不同缺陷不可当作等量基准。仅限本次自举，试验记录在 evidence/micro-trial.json，配置回退副本 bootstrap.before-micro.toml。

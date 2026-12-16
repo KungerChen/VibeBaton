@@ -86,6 +86,10 @@ class RepairReviewTests(unittest.TestCase):
         self.assertEqual(before, asdict(ctx.state))
         return error.error
 
+    def test_pass_with_escalation_reason_requires_correction(self):
+        self.invalid(dict(initial_pass(), escalate_reason="Change approved scope"),
+                     scripted_context(blocks=0, suspicious=()))
+
     def test_duplicate_review_fields(self):
         for key, value in (("blocking_issues", "[{}]"), ("verdict", '"MINOR_FIX"'),
                            ("issue_checks", "[{}]"), ("result", '"open"')):
@@ -491,6 +495,29 @@ class ReviewIntegrationTests(EngineHarness):
         self.cli.side_effect = [self.reply(dict(raw, deferred_items=[item])), self.reply(raw)]
         self.assertEqual((await self.call()).deferred_items[0].suggested_paths, [])
         self.assertEqual(len(self.events("review_invalid")), 1)
+
+    async def test_initial_material_overflow_waits_without_calling_reviewer(self):
+        self.prepare()
+        self.sample = replace(self.sample, max_chars=256)
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.cli.assert_not_awaited()
+        state = self.store.get_repair_state(TASK)
+        self.assertEqual((state.pending.kind, state.repairs_used, state.valid_rejects), ("review_wait", 0, 0))
+        self.assertIn("manual split", self.events("review_unavailable")[0]["error"])
+        self.assertEqual(len(self.store.list_open_decisions("v1")), 1)
+
+    async def test_scope_escalation_cannot_be_hidden_by_deferred_item(self):
+        self.prepare("scope_review")
+        item = dict(criterion_ref="AC-11", missing_behavior="Integration", suggested_paths=["other.py"],
+                    verification_hint="test integration")
+        raw = dict(initial_pass(), deferred_items=[item], escalate_reason="Change scope")
+        self.cli.return_value = self.reply(raw)
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual(self.cli.await_count, 2)
+        self.assertFalse(self.store.get_repair_state(TASK).reviews)
+        self.assertEqual(len(self.events("review_invalid")), 2)
 
     async def test_insufficient_correction_space_opens_decision(self):
         self.prepare()
