@@ -6062,3 +6062,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - tests/test_repair_review.py 的集成测试首跑发现创建运行已生成快照，改为先准备 RFC 再创建运行，并改写源文件验证快照独立性。随后发现默认资源目录找不到新版模板，显式审核改从 Python 包内读取，并验证项目同名模板无法覆盖。指定的 test_repair_review、test_repair_review_calls、test_repair_verdicts、test_repair_criteria、test_repair_milestone_template 共 59 项通过，零波动、零未运行。
 - 测试采用临时 SQLite、脚本化模型返回和模拟候选引用。正常创建版本保持原样。实际 Git 增量采集、交付前校验、进程恢复及正式入口按 M4–M7 继续。未调用真实模型，未运行全量门禁。已自测，待用户验收。回退可对照 08edeaa 撤销 T06 白名单内差异。
 - 最终补充回归 test_review_tiers、test_reviewer_fallback、test_scene_mode_engine、test_repair_contract、test_repair_issue_history、test_repair_versions 共 107 项首跑通过。git diff --check 通过，七个变更文件均在授权范围内。
+
+<a id="20261215-204337-p32-m2-fix1"></a>
+## 20261215-204337-p32-m2-fix1
+
+- 2026-12-15 20:43 PST，分支 baton/55bd1d/ms-m2，基线 c8465e9。按 M2 首次复审处理七项阻断。新增测试先复现围栏数组误收、孤立代理码位写库异常、无审核任务阻断终审、额外回执和已扩围文件挂账等情况。
+- review_repair.py 完整解码单个文档或围栏正文，检查 UTF-8 编码，允许责任文件、相关文件及挂账路径含字面方括号。engine.py 将当前授权同时用于审核材料、补正和挂账判断。里程碑保留全部任务条款，允许已通过且未参与审核的任务没有问题状态。evidence.py 核对必要子任务和完整有序命令集合，空集合也须匹配。
+- 更正上条 T06 的模板处理。两份新版审核模板移至 pyproject.toml 收录的 prompts/，共用项目优先的安全加载入口，记录实际模板摘要。tests/test_repair_review.py、test_repair_verdicts.py、test_repair_milestone_template.py 覆盖上述行为，清除文件末尾空行。
+- 定向测试与全量验证进行中。原工作树无法写公共 Git 排队锁，使用临时独立 Git 快照及依赖联接运行全量脚本。前端类型检查、构建通过。原 Vitest 命令受 esbuild 目录权限限制，另做隔离复测。回退可按 c8465e9 对照本轮差异并还原模板位置。
+- 21:44 PST，两组指定 Python 定向门禁分别通过 143、59 项，均无波动。隔离快照的改动源码、测试及模板已逐文件比对。全量脚本运行 252 个模块、3513 项，跳过 21 项，最终零失败、零未运行模块。test_assistant_chat_integration 停止计时首跑超限，重跑通过。test_conflict_resolver_engine 并行超时，单独复核 4 项通过。两模块标记 FLAKY。
+- Vitest 用 runner 加载配置时 3022 项通过，配置自测仍受目录权限影响。临时盘映射首次因路径解析不同无法收集测试，临时配置沿用原配置并增加 resolve.preserveSymlinks，197 个文件、3023 项全过。未修改项目的前端配置或断言。临时证据在 %TEMP% 下 m2gate-566qaco_-{g1,g2,full,vitall}.log。清理临时仓库的命令被策略拒绝，快照保留在 %TEMP%\m2gate-566qaco_。git diff --check 9d5877f 通过。
+- 已自测，待自举复审与用户验收。原工作树的全量排队锁和原 Vitest 启动命令仍需宿主环境复核。未调用真实模型，未发布。

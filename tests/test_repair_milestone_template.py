@@ -14,7 +14,7 @@ from vibebaton.review_repair import (
 from vibebaton.schemas import VerdictKind
 
 MILESTONE_TEMPLATE = (
-    Path(__file__).resolve().parents[1] / "src/vibebaton/prompts/repair_v1_milestone_review.md"
+    Path(__file__).resolve().parents[1] / "prompts/repair_v1_milestone_review.md"
 )
 TASK_TEMPLATE = MILESTONE_TEMPLATE.with_name("repair_v1_task_review.md")
 MILESTONE = NodeKey(TASK.run_id, "milestone", "M1")

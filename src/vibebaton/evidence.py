@@ -767,7 +767,7 @@ class ReviewSample:
             commands[ref.id] = receipt["command"]
         required = (self.spec.gate_commands if isinstance(self.spec, MilestoneSpec)
                     else [self.spec.verify_cmd] if self.spec.verify_cmd else [])
-        if required and [commands.get(key) for key in suite.receipt_ids] != required:
+        if [commands.get(key) for key in suite.receipt_ids] != required:
             raise SchemaValidationError("Gate receipts do not match the required commands")
         return artifacts
 
@@ -784,7 +784,7 @@ def build_repair_material(
 ) -> RepairMaterial:
     """Build one independent v1 request. Artifacts are full contents keyed by evidence ID.
 
-    Supply the frozen plan and all milestone children. Gate bindings annotate requirements,
+    Supply the frozen plan and all existing child states. Gate bindings annotate requirements,
     never narrow ownership. The caller reserves template overhead before passing max_chars.
     """
     text = read_repair_rfc(run_dir, expected_hash, recorded)
@@ -800,8 +800,10 @@ def build_repair_material(
         raise SchemaValidationError("Invalid repair material target or purpose")
     specs = spec.tasks if milestone else [spec]
     task_ids = {task.id for task in specs}
+    child_ids = {t.node.target_id for t in tasks}
+    reviewed = {task.id for task in specs if task.reviewer_role is not None}
     if len(task_ids) != len(specs) or (milestone and (
-            len(tasks) != len(specs) or {t.node.target_id for t in tasks} != task_ids)):
+            len(child_ids) != len(tasks) or not reviewed <= child_ids <= task_ids)):
         raise SchemaValidationError("Incomplete or duplicate milestone children")
 
     refs: dict[str, CriterionRef] = {}

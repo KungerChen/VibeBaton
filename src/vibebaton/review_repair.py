@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from typing import Any, Literal, Mapping
 
-from .schemas import DeferredScopeItem, SchemaValidationError, VerdictKind, _issue_tier, extract_json_object
+from .schemas import DeferredScopeItem, SchemaValidationError, VerdictKind, _issue_tier
 
 REPAIR_CONTRACT = 1
 
@@ -723,7 +723,7 @@ def _ids(value: object, field: str) -> tuple[str, ...]:
 
 def _path(value: object, field: str) -> str:
     path = _text(value, field)
-    if (path != path.strip() or any(c in path for c in '\\:*?[]\x00')
+    if (path != path.strip() or any(c in path for c in '\\:*?\x00')
             or any(part in ("", ".", "..") for part in path.split("/"))):
         raise SchemaValidationError(f"Expected exact repository path: {field}")
     return path
@@ -888,9 +888,17 @@ def validate_review(raw: str | dict[str, Any], context: ReviewContext) -> Review
     try:
         if isinstance(raw, str):
             # Do not salvage a nested object from a damaged JSON document or array.
-            raw = json.loads(raw) if raw.lstrip().startswith(("{", "[")) else extract_json_object(raw)
+            document = raw.strip()
+            if document.startswith("```"):
+                opening, _, body = document.partition("\n")
+                if opening.strip().lower() not in ("```", "```json") or not body.endswith("```"):
+                    raise SchemaValidationError("Invalid review fence")
+                document = body[:-3]
+            raw = json.loads(document)
         if not isinstance(raw, dict):
             raise SchemaValidationError("Expected review object")
+        # Escaped lone surrogates survive JSON decoding but cannot enter SQLite.
+        json.dumps(raw, ensure_ascii=False, allow_nan=False).encode("utf-8")
         review = _validate_payload(raw, context)
         apply_review(state, review)
         return review

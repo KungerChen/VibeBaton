@@ -19,7 +19,7 @@ from vibebaton.evidence import ReviewSample, record_gate_receipts
 from vibebaton.gates import GateCommandResult
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunLimitPause, SchemaValidationError, TaskSpec, VerdictKind
 
-TASK_TEMPLATE = Path(__file__).resolve().parents[1] / "src/vibebaton/prompts/repair_v1_task_review.md"
+TASK_TEMPLATE = Path(__file__).resolve().parents[1] / "prompts/repair_v1_task_review.md"
 CRITERIA = tuple(CriterionRef(f.criterion, "f" * 64, n, f.suggested_fix)
                  for n, f in enumerate((A, B, C), 11))
 COVERAGE = Coverage(CRITERIA[0], "python -m unittest test_preserve_A")
@@ -249,12 +249,13 @@ class RepairReviewTests(unittest.TestCase):
 
 
 class ReviewIntegrationTests(EngineHarness):
-    def prepare(self, kind="task"):
+    def prepare(self, kind="task", *, extra=None, no_gate=False):
         self.rfc_path.write_text("x" * 4000 + "\n## Verification & Acceptance Criteria\n11. Preserve A\n")
         digest = hashlib.sha256(self.rfc_path.read_bytes()).hexdigest()
         self.store.create_run(self.repo, self.rfc_path, run_id="v1")
         task = TaskSpec(TASK.target_id, "Task", allowed_paths=["src/a.py"], verify_cmd="python check.py")
-        milestone = MilestoneSpec("M1", "Integration", tasks=[task], gate_commands=["python check.py"])
+        milestone = MilestoneSpec("M1", "Integration", tasks=[task, extra] if extra else [task],
+                                  gate_commands=[] if no_gate else ["python check.py"])
         self.store.register_plan("v1", PlanDAG("1", "small", [milestone]))
         with self.store._connect() as conn:
             conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
@@ -268,13 +269,18 @@ class ReviewIntegrationTests(EngineHarness):
         candidate = state.candidate
         self.git["resolve_ref_sha"].return_value = candidate.candidate_sha
         gate = GateCommandResult("python check.py", True, 0, "passed", "", 1)
-        record_gate_receipts(self.store, "v1", self.node.node_kind, self.node.target_id, [gate], suite=state.gate_suite)
-        event = self.store.get_events("v1")[-1]
+        if no_gate:
+            state = replace(state, gate_suite=replace(state.gate_suite, receipt_ids=()))
+        else:
+            record_gate_receipts(self.store, "v1", self.node.node_kind, self.node.target_id, [gate],
+                                 suite=state.gate_suite)
+            event = self.store.get_events("v1")[-1]
         artifacts = {"F1": "src/a.py\npreserve()", "H1": "+preserve()"}
         refs = tuple(EvidenceRef(key, category, f"{candidate.tree_sha}/{category}/"
                                  + hashlib.sha256(artifacts[key].encode()).hexdigest())
                      for key, category in (("F1", "file"), ("H1", "change")))
-        refs += (EvidenceRef("G17", "gate", f"event/{event['id']}"),)
+        if not no_gate:
+            refs += (EvidenceRef("G17", "gate", f"event/{event['id']}"),)
         evidence = CandidateEvidence(candidate, refs, state.gate_suite, {})
         request = replace(state.pending.request, review_kind=kind, evidence=refs)
         state = replace(state, pending=Pending("review", request))
@@ -282,7 +288,7 @@ class ReviewIntegrationTests(EngineHarness):
         self.sample = ReviewSample(request, milestone if final else task, digest, evidence, artifacts, 50000)
         cfg = self.engine.cfg
         (self.repo / "prompts").mkdir()
-        (self.repo / "prompts" / f"repair_v1_{self.node.node_kind}_review.md").write_text("conflicting template")
+        (self.repo / "legacy.md").write_text("conflicting template")
         cfg.providers["main"] = ProviderConfig("main", command=[sys.executable, "-c", "print(42)"])
         cfg.roles["milestone_reviewer"] = RoleConfig("milestone_reviewer", "main", "model", "legacy.md")
         self.args = dict(run_id="v1", target_id=self.node.target_id, task_id=None if final else TASK.target_id,
@@ -415,12 +421,15 @@ class ReviewIntegrationTests(EngineHarness):
 
     async def test_scope_cannot_defer_within_whitelist(self):
         self.prepare("scope_review")
-        item = dict(criterion_ref="AC-11", missing_behavior="Integration", suggested_paths=["src/a.py"],
+        self.args["allowed_paths"] = ["src/a.py", "b.py"]
+        item = dict(criterion_ref="AC-11", missing_behavior="Integration", suggested_paths=["b.py"],
                     verification_hint="test integration")
         self.cli.side_effect = [self.reply(dict(initial_pass(), deferred_items=[item])),
-                                self.reply(dict(initial_pass(), deferred_items=[dict(item, suggested_paths=["b.py"])]))]
+                                self.reply(dict(initial_pass(), deferred_items=[dict(item, suggested_paths=["ui/[id].tsx"])]))]
         verdict = await self.call()
-        self.assertEqual(verdict.deferred_items[0].suggested_paths, ["b.py"])
+        self.assertEqual(verdict.deferred_items[0].suggested_paths, ["ui/[id].tsx"])
+        for call in self.cli.await_args_list:
+            self.assertIn('"b.py"', call.kwargs["prompt"])
         self.assertEqual(len(self.events("review_invalid")), 1)
 
     async def test_service_failure_and_bad_evidence(self):
@@ -438,3 +447,77 @@ class ReviewIntegrationTests(EngineHarness):
         self.assertFalse(self.events("review_invalid"))
         self.assertEqual(self.store.get_repair_state(TASK).pending.kind, "review_wait")
 
+    async def test_project_template_and_unicode_correction(self):
+        self.prepare()
+        template = TASK_TEMPLATE.read_text(encoding="utf-8") + "\nProject instruction"
+        (self.repo / "prompts" / TASK_TEMPLATE.name).write_text(template, encoding="utf-8")
+        self.cli.side_effect = [self.reply(dict(initial_pass(), summary="\ud800")),
+                                self.reply(dict(initial_pass(), summary="\u901a\u8fc7\U0001f600"))]
+        self.assertEqual((await self.call()).summary, "\u901a\u8fc7\U0001f600")
+        self.assertEqual(len(self.events("review_invalid")), 1)
+        for call, event in zip(self.cli.await_args_list, self.events("role_invoked"), strict=True):
+            self.assertIn("Project instruction", call.kwargs["prompt"])
+            self.assertEqual(event["template_sha256"], hashlib.sha256(template.encode()).hexdigest())
+
+    async def test_invalid_unicode_wait(self):
+        self.prepare()
+        self.cli.side_effect = [self.reply(dict(initial_pass(), nitpicks=["\udfff"]))] * 2
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual([e["action"] for e in self.events("review_invalid")], ["correct", "wait"])
+
+    async def test_mixed_milestone(self):
+        extra = TaskSpec("T2", "Plain", reviewer_role=None, acceptance_criteria=["Plain criterion"])
+        self.prepare("milestone", extra=extra)
+        with self.assertRaises(SchemaValidationError):
+            await self.call()
+        self.store.update_task("v1", "T2", status="PASSED")
+        self.cli.return_value = self.reply(dict(initial_pass(), target_id="M1"))
+        self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+        self.assertIn("Plain criterion", self.cli.await_args.kwargs["prompt"])
+        self.assertIsNone(self.store.get_repair_state(NodeKey("v1", "task", "T2")))
+
+    async def test_missing_reviewed_child(self):
+        self.prepare("milestone", extra=TaskSpec("T2", "Reviewed"))
+        self.store.update_task("v1", "T2", status="PASSED")
+        with self.assertRaises(SchemaValidationError):
+            await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_unconfigured_receipt(self):
+        self.prepare("milestone")
+        self.sample = replace(self.sample, spec=replace(self.sample.spec, gate_commands=[]))
+        self.store.log_event("v1", "scope_deferred", milestone_id="M1", payload={"deferral_id": "D1"})
+        self.cli.return_value = self.reply(dict(initial_pass(), target_id="M1", resolved_deferral_ids=["D1"]))
+        with self.assertRaisesRegex(SchemaValidationError, "commands"):
+            await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_no_gate_without_deferral(self):
+        self.prepare("milestone", no_gate=True)
+        self.cli.return_value = self.reply(dict(initial_pass(), target_id="M1"))
+        self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+
+    async def test_missing_v1_template_ignores_legacy(self):
+        self.prepare()
+        self.engine.package_root = self.repo
+        with self.assertRaisesRegex(ValueError, "Missing"):
+            await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_no_gate_with_deferral(self):
+        self.prepare("milestone", no_gate=True)
+        self.store.log_event("v1", "scope_deferred", milestone_id="M1", payload={"deferral_id": "D1"})
+        with self.assertRaisesRegex(SchemaValidationError, "receipts"):
+            await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_literal_brackets_in_finding(self):
+        self.prepare()
+        finding = dict(asdict(A), criterion="AC-11", file="ui/[id].tsx",
+                       related_paths=[dict(path="tests/[id].ts", reason="Regression")])
+        self.cli.return_value = self.reply(dict(initial_pass(), verdict="MINOR_FIX", blocking_issues=[finding]))
+        await self.call()
+        issue, = self.store.get_repair_state(TASK).issues
+        self.assertEqual(issue.finding.file, "ui/[id].tsx")
+        self.assertEqual(issue.finding.related_paths[0].path, "tests/[id].ts")

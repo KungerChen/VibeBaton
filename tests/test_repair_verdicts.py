@@ -272,7 +272,10 @@ class RepairVerdictTests(unittest.TestCase):
             with self.subTest(context=kind, case="baseline"):
                 self.assertIsInstance(validate_review(raw, ctx), Review)
             with self.subTest(context=kind, case="corrupt JSON"):
-                for damaged in ("{broken", json.dumps([raw]), "null", ""):
+                body = json.dumps(raw)
+                self.assertIsInstance(validate_review(f"```json\n{body}\n```", ctx), Review)
+                for damaged in ("{broken", json.dumps([raw]), "null", "",
+                                f"```json\n[{body}]\n```", '```json\n{"outer":' + body + '\n```'):
                     self.invalid(damaged, ctx)
             with self.subTest(context=kind, case="missing and wrong-typed fields"):
                 for key in raw.keys() - {"nitpicks"}:

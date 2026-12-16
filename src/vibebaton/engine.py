@@ -4092,6 +4092,19 @@ class OrchestrationEngine:
                         message=f"Could not remove worktree {review_wt}: {(str(exc).strip().splitlines() or [''])[0]}",
                     )
 
+    def _review_template(
+        self, node: NodeKey, cfg: BatonConfig, reviewer_role: str, instructions: str | None = None,
+    ) -> tuple[str, str]:
+        role = cfg.roles.get(reviewer_role)
+        if role is None or reviewer_role in ("critical_executor", "bulk_worker", "tactical_planner"):
+            raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Invalid review role", 0, []))
+        template = f"prompts/repair_v1_{node.node_kind}_review.md"
+        if instructions is None:
+            instructions = self._load_prompt_template(replace(role, prompt_file=template))
+        if not instructions.strip():
+            raise ValueError(f"Missing or empty review template: {template}")
+        return template, instructions
+
     async def _invoke_review_call(
         self, *, request: ReviewRequest, reviewer_role: str, prompt: str, workdir: Path,
         artifact_key: str, overrides: dict[str, str], milestone_id: str | None = None,
@@ -4108,20 +4121,13 @@ class OrchestrationEngine:
         if self.store.repair_contract(node.run_id) != Contract.V1:
             raise SchemaValidationError("Expected a v1 review request")
         cfg = cfg or self.cfg
-        role = cfg.roles.get(reviewer_role)
-        if role is None or reviewer_role in ("critical_executor", "bulk_worker", "tactical_planner"):
-            raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Invalid review role", 0, []))
         if node.node_kind == "milestone":
             milestone_id = node.target_id
             purpose = "milestone_review"
         else:
             purpose = ("task_scope_review" if request.review_kind in ("scope", "scope_review", "task_scope_review")
                        else "task_review")
-        template = f"prompts/repair_v1_{node.node_kind}_review.md"
-        if instructions is None:
-            instructions = self._load_prompt_template(replace(role, prompt_file=template))
-        if not instructions.strip():
-            raise ValueError(f"Missing or empty review template: {template}")
+        template, instructions = self._review_template(node, cfg, reviewer_role, instructions)
         res, actor = await self._invoke_role(
             node.run_id, reviewer_role, prompt, workdir, artifact_key, overrides,
             task_id=node.target_id if node.node_kind == "task" else None, milestone_id=milestone_id,
@@ -4138,7 +4144,7 @@ class OrchestrationEngine:
         self, sample: evidence.ReviewSample, *, reviewer_role: str, workdir: Path, artifact_key: str,
         overrides: dict[str, str], milestone_id: str | None, preferred: Sequence[str],
         max_rate_limit_waits: int | None, cfg: BatonConfig, approvals: tuple[str, ...],
-        pending_scope_deferrals: list[dict[str, Any]] | None,
+        pending_scope_deferrals: list[dict[str, Any]] | None, allowed_paths: list[str] | None,
     ) -> ReviewVerdict:
         request = sample.request
         candidate = request.candidate
@@ -4154,10 +4160,21 @@ class OrchestrationEngine:
         deferrals = ()
         if milestone:
             tasks = self.store.get_tasks(run_id, node.target_id)
-            children = tuple(self.store.get_repair_state(NodeKey(run_id, "task", t["id"])) for t in tasks)
-            if None in children:
-                raise SchemaValidationError("Missing milestone child state")
+            if not isinstance(sample.spec, MilestoneSpec) or {t["id"] for t in tasks} != {
+                    task.id for task in sample.spec.tasks}:
+                raise SchemaValidationError("Incomplete milestone plan")
+            existing = []
+            for task in tasks:
+                child = self.store.get_repair_state(NodeKey(run_id, "task", task["id"]))
+                if child is not None:
+                    existing.append(child)
+                elif (task["reviewer_role"] is not None or task["status"] != TaskStatus.PASSED
+                      or task["last_review_json"]):
+                    raise SchemaValidationError("Missing milestone child state")
+            children = tuple(existing)
             deferrals = tuple(self.store.open_scope_deferrals(run_id, node.target_id))
+        elif isinstance(sample.spec, TaskSpec) and allowed_paths is not None:
+            sample = replace(sample, spec=replace(sample.spec, allowed_paths=list(allowed_paths)))
         ids = tuple(item["deferral_id"] for item in deferrals)
         if pending_scope_deferrals is not None and tuple(pending_scope_deferrals) != deferrals:
             raise SchemaValidationError("Stale scope deferrals")
@@ -4167,8 +4184,7 @@ class OrchestrationEngine:
         if (request.required_issue_ids, request.reused) != (selected.required_issue_ids, selected.reused):
             raise SchemaValidationError("Stale required issues or reuse evidence")
         artifacts = sample.indexed_artifacts(self.store.get_events(run_id, limit=-1))
-        template = Path(__file__).parent / "prompts" / f"repair_v1_{node.node_kind}_review.md"
-        instructions = template.read_text(encoding="utf-8")
+        _, instructions = self._review_template(node, cfg, reviewer_role)
         purpose = "milestone" if milestone else "rereview" if state.issues else "initial"
         for _ in range(request.correction, 2):
             self._check_dispatch_pause(run_id)
@@ -4274,7 +4290,7 @@ class OrchestrationEngine:
                 review_sample, reviewer_role=reviewer_role, workdir=workdir, artifact_key=artifact_key,
                 overrides=overrides, milestone_id=milestone_id, preferred=preferred,
                 max_rate_limit_waits=max_rate_limit_waits, cfg=cfg or self.cfg, approvals=approvals,
-                pending_scope_deferrals=pending_scope_deferrals,
+                pending_scope_deferrals=pending_scope_deferrals, allowed_paths=allowed_paths,
             )
         if review_sample is not None:
             raise SchemaValidationError("Legacy run cannot use a v1 review sample")
