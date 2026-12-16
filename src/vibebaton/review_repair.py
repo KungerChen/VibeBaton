@@ -765,7 +765,7 @@ def _changes(raw: dict[str, Any], evidence: CandidateEvidence, issues: set[str],
     for item in _objects(raw.get("change_checks"), "change_checks"):
         key = _text(item.get("id"), "change_checks.id")
         if not evidence.delta_present or key not in blocks or key in seen:
-            raise SchemaValidationError(f"Unexpected change {key}")
+            raise SchemaValidationError("Unexpected or duplicate change_checks.id")
         seen.add(key)
         result = item.get("result")
         ids = _ids(item.get("issue_ids", []), "issue_ids")
@@ -806,7 +806,11 @@ def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
         require_contract(raw, has_state=True)
     if raw.get("review_id", request.review_id) != request.review_id:
         raise SchemaValidationError("Incorrect review_id")
-    verdict = VerdictKind(_text(raw.get("verdict"), "verdict"))
+    value = _text(raw.get("verdict"), "verdict")
+    try:
+        verdict = VerdictKind(value)
+    except ValueError:
+        raise SchemaValidationError("Invalid verdict enum") from None
     reason = raw.get("escalate_reason")
     reason = "" if reason is None else _text(reason, "escalate_reason", optional=True)
     if verdict == VerdictKind.PLAN_AMENDMENT:
@@ -837,7 +841,7 @@ def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
         key = _text(item.get("id"), "issue_checks.id")
         result = item.get("result")
         if key in seen or key not in issues or (key not in required and result != "reopened"):
-            raise SchemaValidationError(f"Unexpected or duplicate issue {key}")
+            raise SchemaValidationError("Unexpected or duplicate issue_checks.id")
         seen.add(key)
         resolved = issues[key].status == IssueStatus.RESOLVED
         if result not in ("resolved", "reopened" if resolved else "open"):
@@ -898,7 +902,8 @@ def _review_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     obj: dict[str, Any] = {}
     for key, value in pairs:
         if key in obj:
-            raise SchemaValidationError(f"Duplicate review field: {ascii(key)}")
+            field = key if len(key) <= 48 and key.isascii() and key.isidentifier() else "<invalid key>"
+            raise SchemaValidationError(f"Duplicate review field: {field}")
         obj[key] = value
     return obj
 
@@ -928,4 +933,5 @@ def validate_review(raw: str | dict[str, Any], context: ReviewContext) -> Review
         apply_review(state, review)
         return review
     except (ValueError, RecursionError) as exc:
-        return ReviewInvalid(str(exc), "wait" if request.correction else "correct")
+        error = str(exc)[:256] if isinstance(exc, SchemaValidationError) else "Invalid review JSON or encoding"
+        return ReviewInvalid(error, "wait" if request.correction else "correct")

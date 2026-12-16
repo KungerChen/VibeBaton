@@ -899,7 +899,8 @@ def review_template_error(
     allowed = {"model", "model_name", "speed", "effort", "prompt", "prompt_file",
                "output_file", "package_root", "workdir"}
     for token in template:
-        for name in re.findall(r"\{(\w+)\}", token):
+        # Bare template fields only. JSON objects and empty braces are literals.
+        for name in re.findall(r"\{([^{}\s\"',]+)\}", token):
             if name not in allowed:
                 return f"Unknown command placeholder: {name}"
     if "@" in model and not any("{effort}" in t or "{model}" in t for t in template):

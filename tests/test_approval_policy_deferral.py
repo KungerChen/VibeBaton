@@ -301,6 +301,14 @@ class DeskPilotDeferralTests(unittest.IsolatedAsyncioTestCase):
         self.assert_waiting_for_scope(run_id, status)
         self.assertEqual(self.reviewer.await_count, 2)
 
+    async def test_matching_summary_does_not_authorize_empty_structured_paths(self) -> None:
+        run_id = self.start()
+        item = dict(_DEFERRED, suggested_paths=[])
+        statement = f"Scope deferred: 2 | {item['missing_behavior']} | {item['verification_hint']}"
+        status = await self.execute(run_id, _AMENDMENT, dict(_SCOPED_PASS, summary=statement, deferred_items=[item]))
+        self.assert_waiting_for_scope(run_id, status)
+        self.assertEqual(self.events(run_id, "scope_deferred"), [])
+
     async def test_explicit_deferral_without_paths_closes_the_task_and_can_be_resolved(self) -> None:
         plan = deskpilot_plan()
         plan.milestones[0].tasks[0].verify_cmd = None

@@ -484,6 +484,70 @@ class ReviewIntegrationTests(EngineHarness):
         path = self.engine._runtime_dir("v1") / "out" / (invalid["artifact_key"] + ".json")
         self.assertEqual(json.loads(path.read_text(encoding="utf8")), text)
 
+    async def test_scope_empty_structured_paths_require_summary_only_correction(self):
+        self.prepare("scope_review")
+        item = dict(criterion_ref="AC-11", missing_behavior="Missing", suggested_paths=[], verification_hint="Check")
+        raw = dict(initial_pass(), summary="Scope deferred: AC-11 | Missing | Check")
+        self.cli.side_effect = [self.reply(dict(raw, deferred_items=[item])), self.reply(raw)]
+        self.assertEqual((await self.call()).deferred_items[0].suggested_paths, [])
+        self.assertEqual(len(self.events("review_invalid")), 1)
+
+    async def test_insufficient_correction_space_opens_decision(self):
+        self.prepare()
+
+        def pause(*args, **kwargs):
+            self.store.pause_run("v1")
+            return self.reply({})
+
+        self.cli.side_effect = pause
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        limit = len(self.cli.await_args.kwargs["prompt"])
+        self.store.resume_run("v1")
+        self.sample = replace(self.sample, request=self.store.get_repair_state(TASK).pending.request,
+                              max_chars=limit)
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual(self.cli.await_count, 1)
+        self.assertIn("manual split", self.events("review_unavailable")[0]["error"])
+        self.assertEqual(len(self.store.list_open_decisions("v1")), 1)
+
+    async def test_oversized_verdict_can_be_corrected(self):
+        self.prepare()
+        value = "sensitive" * 6250
+        self.cli.side_effect = [self.reply(dict(initial_pass(), verdict=value)), self.reply(initial_pass())]
+        self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+        invalid, = self.events("review_invalid")
+        self.assertIn("verdict", invalid["error"])
+        self.assertNotIn("sensitive", str(self.store.get_events("v1")))
+        self.assertNotIn("sensitive", self.cli.await_args.kwargs["prompt"])
+        path = self.engine._runtime_dir("v1") / "out" / (invalid["artifact_key"] + ".json")
+        self.assertEqual(json.loads(path.read_text(encoding="utf8"))["verdict"], value)
+
+    async def test_oversized_ids_and_duplicate_keys_wait_after_correction(self):
+        self.prepare()
+        key = "sensitive" * 6250
+        duplicate = '{"%s":1,"%s":2}' % (key, key)
+        self.cli.side_effect = [self.reply(dict(initial_pass(), issue_checks=[dict(id=key)])),
+                                CLIResult("ok", 0, duplicate, "", 1, [])]
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        first, second = self.events("review_invalid")
+        self.assertIn("issue", first["error"])
+        self.assertIn("Duplicate", second["error"])
+        self.assertNotIn("sensitive", str(self.store.get_events("v1")))
+        self.assertNotIn("sensitive", self.store.get_repair_state(TASK).correction_error)
+        self.assertEqual(len(self.store.list_open_decisions("v1")), 1)
+
+    async def test_misspelled_placeholder_preserves_last_invocation(self):
+        self.prepare_backup()
+        self.engine.cfg.providers["main"].command = ["sample", "--model={model-name}"]
+        self.engine.cfg.providers["backup"].command = ["sample", '{"model":"{model}"}', "{}"]
+        self.store.log_event("v1", "limits_in_force", payload={"max_invocations": 1})
+        self.cli.return_value = self.reply(initial_pass())
+        self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+        self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["backup"])
+
     async def test_batch_skip_leaves_one_invocation(self):
         self.prepare_backup()
         self.engine.cfg.providers["main"].command = ["sample", "{prompt}"]

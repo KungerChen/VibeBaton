@@ -692,20 +692,22 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
                 kind = heading[1]
                 if kind is None and _BOUNDARY_HEADING.search(heading[0]):
                     kind = "constraints"
-                if not section or level <= depth:
+                if not section or not level or not depth or level <= depth:
                     section = kind if kind in sections else None
                     depth = level
                     if section:
                         sections[section].append([])
+                body = heading[2]
             elif fence or not body.strip():
                 # Match acceptance_criteria boundaries. Detached examples and commands
                 # stay in the full section, not in the preceding criterion.
                 current = None
-            elif section == "acceptance" and (item := _NUMBERED.match(body)):
+            if section == "acceptance" and (item := _NUMBERED.match(body)):
                 index = int(item["index"])
                 if index in clauses:
                     raise SchemaValidationError(f"Ambiguous RFC criterion AC-{index}")
-                current = clauses[index] = [line[item.start("text"):]]
+                ending = line[len(line.rstrip("\r\n")):]
+                current = clauses[index] = [item["text"] + ending]
                 sections[section][-1].append(line)
                 continue
         if section:
@@ -714,6 +716,10 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
             current.append(line)
     return ({key: ["".join(lines) for lines in blocks] for key, blocks in sections.items()},
             {index: "".join(lines).rstrip("\r\n") for index, lines in clauses.items()})
+
+
+class MaterialTooLarge(SchemaValidationError):
+    """Complete evidence cannot fit the selected review context."""
 
 
 @dataclass(frozen=True)
@@ -899,7 +905,7 @@ def build_repair_material(
         payload["instruction"] = "Correct the review response only. Do not edit code."
     content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if len(content) > max_chars:
-        raise SchemaValidationError(f"Complete material needs {len(content)} chars, manual split required")
+        raise MaterialTooLarge(f"Complete material needs {len(content)} chars, manual split required")
     return RepairMaterial(criteria, content, context_hash)
 
 

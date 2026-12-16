@@ -96,6 +96,24 @@ class RepairCriteriaTests(unittest.TestCase):
                     self.assertEqual(data["must_fix"], ["B001", "B002"])
                     self.assertEqual(data["tasks"][0]["allowed_paths"], SPEC.allowed_paths)
 
+    def test_bold_and_mixed_headings_keep_bound_clause_and_original_section(self):
+        for heading in ("**Acceptance criteria:** ", "## Acceptance criteria\r\n"):
+            section = f"{heading}11. {CLAUSE}\r\n12. Next\r\n"
+            source = "**Constraints**\r\nKeep data\r\n" + section
+            self.snapshot.write_bytes(source.encode())
+            digest = hashlib.sha256(source.encode()).hexdigest()
+            milestone = awaiting_review(node=NodeKey("v1", "milestone", "M1"))
+            for purpose, options in (
+                ("initial", dict(state=awaiting_review())),
+                ("correction", dict(correction_errors=("missing issue_checks",))),
+                ("milestone", dict(state=milestone, spec=MilestoneSpec("M1", "Review", tasks=[SPEC]),
+                                   tasks=(self.state,))),
+            ):
+                with self.subTest(heading=heading, purpose=purpose):
+                    material = self.material(purpose, expected_hash=digest, bindings=[BINDING], **options)
+                    self.assertEqual(json.loads(material.content)["acceptance_sections"], [section])
+                    self.assertEqual({c.id: c.text for c in material.criteria}["AC-11"], CLAUSE)
+
     def test_gate_binding_does_not_assign_ownership(self):
         data = json.loads(self.material(bindings=[BINDING]).content)
         self.assertEqual(data["criterion_bindings"], [BINDING.to_dict()])

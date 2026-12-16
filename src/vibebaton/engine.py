@@ -126,7 +126,9 @@ def build_policy_scope_note(policy: ApprovalPolicySnapshot) -> str:
     )
 
 
-def _scope_deferral_items(verdict: ReviewVerdict, workdir: Path, allowed_paths: list[str]) -> list[DeferredScopeItem]:
+def _scope_deferral_items(
+    verdict: ReviewVerdict, workdir: Path, allowed_paths: list[str], *, v1_summary_items: bool = False,
+) -> list[DeferredScopeItem]:
     """Accept only an explicit deferral or unambiguous cross-whitelist items."""
     if verdict.blocking_issues or verdict.escalate_reason:
         return []
@@ -159,6 +161,8 @@ def _scope_deferral_items(verdict: ReviewVerdict, workdir: Path, allowed_paths: 
                 return []
             paths.append(relative)
         if not paths:
+            if not v1_summary_items:
+                return []
             try:
                 if item not in summary_deferrals(verdict.summary):
                     return []
@@ -1636,6 +1640,17 @@ class OrchestrationEngine:
             return False
 
         def _pop_next_fallback(skip_unavailable: bool = False) -> FallbackTarget | None:
+            if review_call:
+                # Keep cooling targets in the lineup if a ready target fails.
+                eligible = (
+                    (self.store.get_provider_cooldown(fb.provider), index)
+                    for index, fb in enumerate(remaining_fallbacks)
+                    if fb.provider in cfg.providers and not self._provider_is_billing_exhausted(fb.provider)
+                )
+                best = min(eligible, default=None)
+                if best is None or best[0] > cfg.policies.max_quota_sleep_sec:
+                    return None
+                return remaining_fallbacks.pop(best[1])
             while remaining_fallbacks:
                 fb = remaining_fallbacks.pop(0)
                 if fb.provider not in cfg.providers:
@@ -1649,13 +1664,16 @@ class OrchestrationEngine:
             return None
 
         while True:
-            if remaining_fallbacks and (
-                self.store.get_provider_cooldown(active_provider.name) > 0
-                or self._provider_is_billing_exhausted(active_provider.name)
-            ) and _ready_fallback_available():
+            switch = False
+            if remaining_fallbacks:
+                cooldown = self.store.get_provider_cooldown(active_provider.name)
+                exhausted = self._provider_is_billing_exhausted(active_provider.name)
+                over_limit = review_call and (exhausted or cooldown > cfg.policies.max_quota_sleep_sec)
+                switch = over_limit or ((cooldown > 0 or exhausted) and _ready_fallback_available())
+            if switch:
                 next_fb = _pop_next_fallback(skip_unavailable=True)
                 if next_fb is not None:
-                    reason_tag = "billing_exhausted" if self._provider_is_billing_exhausted(active_provider.name) else "cooldown"
+                    reason_tag = "billing_exhausted" if exhausted else "cooldown"
                     target = f"{next_fb.provider}/{next_fb.model}"
                     self.store.log_event(
                         run_id,
@@ -4259,6 +4277,11 @@ class OrchestrationEngine:
                 )
             except _ProviderAuthExpired:
                 raise
+            except evidence.MaterialTooLarge as exc:
+                if not request.correction:
+                    raise
+                change = ReviewFailure(request, str(exc), "", unavailable=True)
+                operation = uuid.uuid4().hex
             except _ProviderQuotaExhausted as exc:
                 change = ReviewFailure(request, type(exc).__name__, "", unavailable=True)
                 operation = uuid.uuid4().hex
@@ -4269,7 +4292,8 @@ class OrchestrationEngine:
                 if scope and not isinstance(checked, ReviewInvalid) and checked.deferred_items:
                     proposed = ReviewVerdict(node.target_id, actor, checked.verdict, checked.summary,
                                              deferred_items=list(checked.deferred_items))
-                    normalized = _scope_deferral_items(proposed, workdir, sample.spec.allowed_paths)
+                    normalized = _scope_deferral_items(proposed, workdir, sample.spec.allowed_paths,
+                                                       v1_summary_items=True)
                     if normalized:
                         checked = replace(checked, deferred_items=tuple(normalized))
                     else:

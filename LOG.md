@@ -6091,3 +6091,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 03:32 PST，两组指定 Python 门禁分别通过 153、59 项，无波动。快照运行 python scripts/run_tests_parallel.py 用时 3834.402 秒，退出码 0。252 模块、3523 项、跳过 21 项，最终零失败、零未运行模块。test_conflict_resolver_engine 并行超时，脚本单独复核 4 项通过，标记 FLAKY。结束后复比 1149 个文件，仅两份施工日志不同。
 - 前端原类型检查、构建命令通过。Vitest 临时盘符与真实路径不一致导致未收集到测试，临时 TS 配置还需写共享依赖目录。在 %TEMP%\m2r3-vitroot 的 web/vitest.local.cts 继承原配置并设置 resolve.preserveSymlinks，以 npm --prefix web test -- --config vitest.local.cts 通过 197 文件、3023 项。web 跟踪文件逐字节一致。证据见 %TEMP%\m2r3-{g1,g2,full,vitfinal,ts,build}.log。
 - 已自测，待自举复审与用户验收。宿主仍需在有权限的环境直接复核全量锁与原 Vitest 命令。未修改仓库前端配置。
+
+## 20261216-045416-p32-m2-fix4
+
+- 2026-12-16 04:54 PST，baton/55bd1d/ms-m2 从干净基线 04d3daa 开始。按 M2 复审反馈修复五项阻断，无挂起的扩围事项。回退可逐文件核对本节列出的改动与该基线的差异。
+- 修复前四个测试模块均复现失败。DeskPilot 错进 READY_FOR_FINAL_GATE，粗体标题丢失 AC-11 或整个验收章节，主选冷却 22600 秒时遗漏冷却 2 秒的备用，错误占位符使主选获得唯一调用，超长回复使补正材料超过 50000 字符。证据见 %TEMP%\m2r4-red.log。
+- src/vibebaton/engine.py 隔离旧审批与 v1 摘要挂账，审核备用优先选择就绪目标并保留可等待目标。evidence.py 识别行内条款与混合标题，完整补正材料超限时由引擎创建人工待办。cli_runner.py 在计量前识别含连字符的错误占位符。review_repair.py 限制诊断长度，异常值保存在独立证据中。
+- 新增回归位于 tests/test_approval_policy_deferral.py、tests/test_repair_criteria.py、tests/test_repair_review_calls.py 和 tests/test_repair_review.py。第二组指定门禁先通过 61 项，补充就绪备用失败后再等短冷却目标的用例后通过 62 项。追加 test_repair_review、test_quota_parser、test_reviewer_fallback 共 63 项通过。证据见 %TEMP%\m2r4-{b,c,d}.log。
+- 第一组指定门禁 9 模块 159 项通过，见 %TEMP%\m2r4-a.log。两组均零失败、零波动、零未运行模块。git diff --check 通过。已自测，待引擎在集成提交执行 Python 全量、前端全量测试、类型检查和构建，待复审与用户验收。未调用真实模型，未提交或发布。

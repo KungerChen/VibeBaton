@@ -135,6 +135,22 @@ class ReviewCalls(EngineHarness):
             await self.call()
         self.assertEqual(self.cli.await_count, 3)
 
+    async def test_over_limit_primary_uses_cooling_backup(self):
+        for name, delay in (("main", self.cfg.policies.max_quota_sleep_sec + 1000), ("backup", 2)):
+            self.store.trigger_provider_cooldown(name, [delay], "busy", explicit_wait_sec=delay)
+        self.cli.return_value = result()
+        await self.call()
+        self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["backup"])
+
+    async def test_ready_fallback_failure_preserves_short_wait_target(self):
+        self.cfg.providers["ready"] = replace(self.cfg.providers["main"], name="ready")
+        self.role.fallback.append(FallbackTarget("ready", "third"))
+        for name, delay in (("main", self.cfg.policies.max_quota_sleep_sec + 1000), ("backup", 2)):
+            self.store.trigger_provider_cooldown(name, [delay], "busy", explicit_wait_sec=delay)
+        self.cli.side_effect = [result("error"), result()]
+        await self.call()
+        self.assertEqual([e["provider"] for e in self.events("role_invoked")], ["ready", "backup"])
+
     async def test_rate_limit_with_no_wait(self):
         self.cli.side_effect = [result("rate_limited"), result()]
         await self.call(max_rate_limit_waits=0)
