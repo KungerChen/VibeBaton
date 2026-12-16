@@ -4531,8 +4531,11 @@ class OrchestrationEngine:
             else:
                 context = ReviewContext(state, request, actor, result.artifact_key, material.criteria,
                                         sample.evidence, sample.impacts, children, scope, ids, bindings=sample.bindings)
-                checked = (ReviewInvalid("Malformed UTF-8 in review output", "wait" if request.correction else "correct")
-                           if result.invalid_utf8 else validate_review(result.text, context))
+                if result.invalid_utf8 or result.output_truncated:
+                    detail = "Truncated review output" if result.output_truncated else "Malformed UTF-8 in review output"
+                    checked = ReviewInvalid(detail, "wait" if request.correction else "correct")
+                else:
+                    checked = validate_review(result.text, context)
                 if scope and not isinstance(checked, ReviewInvalid) and checked.deferred_items:
                     proposed = ReviewVerdict(node.target_id, actor, checked.verdict, checked.summary,
                                              escalate_reason=checked.escalate_reason or None,

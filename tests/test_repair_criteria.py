@@ -138,6 +138,17 @@ class RepairCriteriaTests(unittest.TestCase):
                     self.assertNotIn("Report only", str(criteria))
                     self.assertEqual(criteria[2], "Other")
 
+    def test_confirmation_and_repair_use_identical_boundaries(self):
+        text = "## Acceptance\n11. Preserve A\n**Known limitations**\n- offline\n## Verification\n- Audit every import\n"
+        self.snapshot.write_bytes(text.encode())
+        binding = replace(BINDING, criterion_text=acceptance_criteria(text)[0]["text"])
+        material = self.material(expected_hash=hashlib.sha256(text.encode()).hexdigest(),
+                                 state=awaiting_review(), bindings=[binding])
+        refs = {r.id: r.text for r in material.criteria}
+        self.assertEqual(refs["AC-11"], "Preserve A")
+        self.assertIn("Audit every import", refs["acceptance/2"])
+        self.assertIn("offline", refs["constraint/1"])
+
     def test_nested_known_limitations_do_not_become_criteria(self):
         from vibebaton.evidence import _repair_sections
         for heading in ("Known limitations", "已知限制", "Concurrency & Boundaries"):

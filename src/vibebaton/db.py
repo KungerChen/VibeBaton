@@ -672,10 +672,10 @@ class StateStore:
                 original = conn.execute(
                     "SELECT repo_path, rfc_snapshot_path FROM runs WHERE id=?", (node.run_id,)
                 ).fetchone()
-                if original["rfc_snapshot_path"]:
+                directory = run_directory(Path(original["repo_path"]), node.run_id)
+                if original["rfc_snapshot_path"] or (directory / "00_RFC.md").is_file():
                     from .evidence import run_snapshot_path
-                    snapshot = run_snapshot_path(run_directory(Path(original["repo_path"]), node.run_id),
-                                                 original["rfc_snapshot_path"])
+                    snapshot = run_snapshot_path(directory, original["rfc_snapshot_path"])
                     if snapshot is None or not snapshot.is_file():
                         raise SchemaValidationError("Missing or unsafe RFC snapshot")
                     event["rfc_sha256"] = hashlib.sha256(snapshot.read_bytes()).hexdigest()

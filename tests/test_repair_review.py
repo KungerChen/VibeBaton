@@ -829,6 +829,32 @@ class ReviewIntegrationTests(EngineHarness):
     async def test_malformed_utf8_file(self):
         await self.check_bad_transport(True)
 
+    async def test_first_execution_snapshot_is_bound_without_lineage_path(self):
+        from vibebaton.db import StateStore
+        original = StateStore.create_run
+        def without_path(store, *args, **kwargs):
+            run_id = original(store, *args, **kwargs)
+            with store._connect() as conn:
+                conn.execute("UPDATE runs SET rfc_snapshot_path=NULL WHERE id=?", (run_id,))
+            return run_id
+        with patch.object(StateStore, "create_run", without_path):
+            self.prepare()
+        self.cli.return_value = self.reply(initial_pass())
+        self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+
+    async def test_truncated_transport_never_grants_pass(self):
+        from vibebaton.cli_runner import run_provider_cli
+        self.prepare()
+        script = self.repo / "oversized.py"
+        script.write_text(f"print('bad' + ' '*6000 + {json.dumps(initial_pass())!r})")
+        self.engine.cfg.providers["main"].command = [sys.executable, str(script), "{model}"]
+        with patch("vibebaton.engine.run_provider_cli", run_provider_cli), patch(
+                "vibebaton.cli_runner.MAX_CAPTURE_BYTES", 4096):
+            with self.assertRaises(RunLimitPause):
+                await self.call()
+        self.assertFalse(self.store.get_repair_state(TASK).reviews)
+        self.assertEqual([e["action"] for e in self.events("review_invalid")], ["correct", "wait"])
+
     async def test_approved_retry_cannot_switch_document_digest(self):
         await self.exhausted("task")
         self.store.resolve_decision("v1", "approve")

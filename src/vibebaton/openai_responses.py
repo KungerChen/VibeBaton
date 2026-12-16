@@ -140,17 +140,19 @@ def _extract_output(data: Mapping[str, object]) -> tuple[str, str, list[dict[str
     return "".join(text_parts), "\n\n".join(thinking_parts), calls
 
 
-def parse_responses_completion_for_http(body: bytes) -> tuple[str, int, int, int, bool]:
+def parse_responses_completion_for_http(body: bytes, *, review: bool = False) -> tuple[str, int, int, int, bool]:
     """Decode a Responses API JSON body for ``http_provider``."""
     data = json.loads(body)
     if not isinstance(data, Mapping):
         raise ValueError("Responses API response must be a JSON object.")
-    if data.get("error") or data.get("status") not in (None, "completed"):
+    if review and (data.get("error") or data.get("status") not in (None, "completed")):
         raise ValueError("Responses API did not complete successfully.")
     text, _, _ = _extract_output(data)
-    if not text:
+    if not text and data.get("status") not in ("completed", "incomplete"):
         raise ValueError("Responses API response is missing output text.")
     prompt_tokens, completion_tokens, cached_tokens, reported = _parse_usage(data.get("usage"))
+    if review and cached_tokens > prompt_tokens:
+        raise ValueError("Responses cached tokens exceed prompt tokens.")
     return text, prompt_tokens, completion_tokens, cached_tokens, reported
 
 

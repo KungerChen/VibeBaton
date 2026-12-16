@@ -168,7 +168,9 @@ def _parse_heading(line: str) -> tuple[str, str | None, str] | None:
     label = _clean_label(bold.group("label"))
     section = _match_section(label)
     if section is None:
-        return None
+        if not _BOUNDARY_HEADING.search(label):
+            return None
+        return label, None, ""
     rest = bold.group("rest").strip(" \t:：-—–")
     inline_body = " ".join(part for part in (_label_tail(label, section), rest) if part)
     return label, section, inline_body

@@ -58,6 +58,7 @@ class CLIResult:
     call_id: str = ""
     artifact_key: str = ""
     invalid_utf8: bool = False
+    output_truncated: bool = False
 
     @property
     def text(self) -> str:
@@ -479,8 +480,13 @@ def parse_cli_output_and_usage(
     bare = False
     if review:
         # A verdict is user-controlled data, never a source of billing or provider errors.
-        verdict_fields = {"target_id", "candidate_id", "verdict", "blocking_issues", "issue_checks"}
-        envelopes = [e for e in events if verdict_fields.isdisjoint(e)]
+        verdict_fields = {"target_id", "candidate_id", "review_id", "reviewer", "verdict", "summary",
+                          "confidence", "blocking_issues", "issue_checks", "change_checks", "delta_result",
+                          "deferred_items", "resolved_deferral_ids", "nitpicks", "escalate_reason", "known_limitations"}
+        envelopes = [e for e in events if verdict_fields.isdisjoint(e) and (
+            e.get("type") in _KNOWN_STREAM_BENIGN_TYPES or e.get("event") in _KNOWN_AGY_EVENTS
+            or e.get("role") == "assistant" or "response" in e or "result" in e
+        )]
         bare = len(envelopes) != len(events)
         if not envelopes:
             return ParsedCLIOutput(stdout, structured=True)
@@ -512,7 +518,10 @@ def parse_cli_output_and_usage(
         error = _event_error_excerpt(record)
         if kind == "rate_limit_event" and error:
             error = "rate limit: " + error
-        if error or kind in ("turn.failed", "error") or record.get("is_error") is True:
+        failed = (kind in ("turn.failed", "error") or record.get("is_error") is True
+                  or str(record.get("status", "")).casefold() in ("error", "failed", "cancelled", "incomplete")
+                  or (kind == "item.completed" and isinstance(item, dict) and item.get("type") == "error"))
+        if error or failed:
             detail = (error or parsed.error or "CLI failed").encode("utf-8", "replace").decode("utf-8")
             return replace(parsed, text="", structured=True, error=detail)
     if bare:
@@ -700,6 +709,8 @@ _RETRY_AFTER_RE = re.compile(
 def parse_retry_after_seconds(text: str) -> float | None:
     match = _RETRY_AFTER_RE.search(text)
     if not match:
+        return None
+    if len(match.group(1)) > 18:  # Not representable as a practical reset time.
         return None
     amount = int(match.group(1))
     unit = match.group(2).lower()
@@ -947,6 +958,7 @@ def review_template_error(
     # A reviewer must never inherit tool auto-approval from a worker template.
     write_options = {"--yolo", "-y", "--allow-all-tools", "--allow-all", "--yes", "--yes-always",
                      "--full-auto", "--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox"}
+    write_options.update({"--no-sandbox", "--auto-approve", "--auto-edit", "--allow-all-paths"})
     if any(token.partition("=")[0] in write_options for token in template):
         return "Review target enables unattended writes"
     # Both shipped DSH patches read model and effort from VIBEBATON_MODEL.
@@ -992,6 +1004,11 @@ def review_template_error(
     }
     for i, token in enumerate(cmd):
         option, eq, value = token.partition("=")
+        if option in ("-c", "--config"):
+            cfg = value if eq else (cmd[i + 1] if i + 1 < len(cmd) else "")
+            key, _, policy = cfg.partition("=")
+            if key.strip().casefold() == "sandbox_mode" and policy.strip(" \"'") != "read-only":
+                return "Review target requests write access"
         if option not in read_modes:
             continue
         if not eq:
@@ -1442,6 +1459,7 @@ async def run_provider_cli(
         cost_usd=cost_usd,
         parsed_text=parsed.text if parsed.structured else None,
         invalid_utf8=invalid_utf8,
+        output_truncated=review_startup and stdout_chunks.truncated,
         quota_kind=quota_kind,
         reset_at=reset_at,
         quota_summary=quota_summary,
@@ -1490,6 +1508,8 @@ async def invoke_provider(
         # Legacy transports/mocks receive the original arguments when pricing overrides are absent.
         if pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
             http_kwargs["pricing_settings"] = pricing_settings
+        if kwargs.get("review_startup"):
+            http_kwargs["review"] = True
         return await http_provider.run_http_provider(provider, **http_kwargs)
 
     if output_file is None:

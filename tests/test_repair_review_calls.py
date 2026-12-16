@@ -412,7 +412,7 @@ class ReviewCalls(EngineHarness):
         for status in ("failed", "cancelled", "in_progress", "incomplete"):
             with self.subTest(status=status), self.assertRaises(ValueError):
                 parse_responses_completion_for_http(json.dumps({"status": status, "error": {
-                    "code": "server_error"}, "output_text": "PASS"}).encode())
+                    "code": "server_error"}, "output_text": "PASS"}).encode(), review=True)
 
     async def test_wrapped_write_options_and_broken_fields_never_dispatch(self):
         for options in (["--approval-mode", "yolo"], ["--permission-mode=workspace-write"],
@@ -436,6 +436,80 @@ class ReviewCalls(EngineHarness):
         finally:
             await extension
         self.cli.assert_not_awaited()
+
+    async def test_error_envelope_without_message(self):
+        for tail in (dict(type="status", status="FAILED"),
+                     dict(type="item.completed", item={"type": "error", "code": "denied"}),
+                     dict(type="turn.failed", error={"code": "invalid_request_error"})):
+            with self.subTest(tail=tail):
+                doc = json.dumps(dict(type="item.completed", item=dict(type="agent_message", text="PASS")))
+                reply = await self.raw_reply(doc + "\n" + json.dumps(tail))
+                self.assertEqual(reply.status, "error")
+
+    async def test_partial_verdict_cannot_charge_or_change_quota(self):
+        for field in ("summary", "change_checks", "delta_result", "nitpicks", "reviewer"):
+            with self.subTest(field=field):
+                raw = json.dumps({field: "x", "usage": {"prompt_tokens": 1000000}, "error": "insufficient balance"})
+                reply = await self.raw_reply(raw)
+                self.assertEqual((reply.status, reply.prompt_tokens, reply.cost_usd), ("ok", 0, None))
+                self.assertEqual(json.loads(reply.text)[field], "x")
+
+    async def test_oversized_wait_does_not_escape_dispatch(self):
+        for digits in (380, 5000):
+            reply = await self.raw_reply(json.dumps(dict(type="turn.failed", error={
+                "message": "429 rate limit wait " + "9" * digits + " seconds"})))
+            self.assertEqual(reply.status, "rate_limited")
+            self.assertIsNone(reply.retry_after_sec)
+
+    async def test_wrapper_config_cannot_enable_write(self):
+        for tokens in (["--no-sandbox"], ["-c", 'sandbox_mode="workspace-write"'],
+                       ["--config=sandbox_mode=workspace-write"], ["--config", "sandbox_mode = danger-full-access"]):
+            self.cfg.providers["main"].command = ["node", "agent.js", "-m", "{model_name}", *tokens]
+            with self.subTest(tokens=tokens):
+                self.assertEqual((await self.call())[1], "backup:second")
+            self.next_request()
+
+    async def http_result(self, body, *, responses=True, review=True):
+        from vibebaton.cli_runner import invoke_provider
+        provider = ProviderConfig("stub", type="http", base_url="https://example.invalid/v1",
+                                  model_pricing={"model": {"input_per_1m": 2, "output_per_1m": 2}})
+        with patch("vibebaton.http_provider.resolve_http_api_key", return_value="fixture-key"), patch(
+                "vibebaton.http_provider._post_chat_completions_with_headers",
+                return_value=(200, {}, json.dumps(body).encode())), patch(
+                "vibebaton.opencode_api.is_opencode_url", return_value=responses), patch(
+                "vibebaton.opencode_api.resolve_opencode_target", return_value=("responses", provider.base_url)):
+            return await invoke_provider(provider, model="model", prompt="review", effort=None, cwd=self.repo,
+                                         output_file=None, review_startup=review)
+
+    async def test_http_review_and_legacy_are_isolated(self):
+        for status, content in (("completed", ""), ("incomplete", "PASS")):
+            body = {"status": status, "output_text": content}
+            with self.subTest(status=status):
+                legacy = await self.http_result(body, review=False)
+                self.assertEqual((legacy.status, legacy.text), ("ok", content))
+                current = await self.http_result(body)
+                self.assertEqual(current.status, "ok" if status == "completed" else "error")
+
+    async def test_http_failure_separates_body_from_metering(self):
+        for status in ("incomplete", "failed"):
+            body = dict(status=status, output_text="insufficient balance",
+                        usage={"input_tokens": 1000000, "output_tokens": 7})
+            with self.subTest(status=status):
+                reply = await self.http_result(body)
+                self.assertEqual((reply.status, reply.prompt_tokens, reply.completion_tokens), ("error", 1000000, 7))
+                self.assertAlmostEqual(reply.cost_usd, 2.000014)
+                self.assertNotIn("insufficient balance", reply.stderr)
+
+    async def test_http_error_outweighs_chat_text(self):
+        for extra in ({"error": {"code": "server_error"}}, {}):
+            reply = await self.http_result(dict(choices=[{"finish_reason": "error", "message": {
+                "content": "PASS"}}], **extra), responses=False)
+            self.assertEqual(reply.status, "error")
+
+    async def test_impossible_http_usage_is_a_provider_error(self):
+        reply = await self.http_result(dict(status="completed", output_text="PASS", usage={
+            "input_tokens": 42, "input_tokens_details": {"cached_tokens": 99}}))
+        self.assertEqual(reply.status, "error")
 
     async def test_write_only_templates_are_not_review_seats(self):
         for binary, flag in (("qwen", "--yolo"), ("aider", "--yes"),

@@ -21,7 +21,7 @@ from .review_repair import (
     CandidateEvidence, CriterionRef, GateSuite, IssueImpact, IssueStatus, NodeState, ReviewRequest,
     _issue_index, select_required_issues,
 )
-from .rfc_checker import _BOLD_RE, _BOUNDARY_HEADING, _closes_fence, _opening_fence, _parse_document, _parse_heading
+from .rfc_checker import _BOUNDARY_HEADING, _closes_fence, _opening_fence, _parse_document, _parse_heading
 from .schemas import (
     CriterionBinding, MilestoneSpec, SchemaValidationError, TaskSpec, is_panel_member_id, is_worktree_id,
 )
@@ -699,8 +699,6 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
             fenced.add(pos)
         elif heading := _parse_heading(body):
             headings[pos] = heading
-        elif (bold := _BOLD_RE.match(body)) and _BOUNDARY_HEADING.search(bold["label"]):
-            headings[pos] = (bold["label"], "constraints", "")
 
     ends = dict(zip(headings, [*list(headings)[1:], len(lines)]))
     for pos, line in enumerate(lines):
@@ -860,8 +858,8 @@ def build_repair_material(
     normalized = {i: " ".join(line.strip() for line in clause.splitlines()) for i, clause in clauses.items()}
     for index, clause in clauses.items():
         add(f"AC-{index}", index, clause)
-    if not clauses:
-        for index, section in enumerate(sections["acceptance"], 1):
+    for index, section in enumerate(sections["acceptance"], 1):
+        if not clauses or not acceptance_criteria(section):
             add(f"acceptance/{index}", index, section)
     for task in specs:
         for index, clause in enumerate(task.acceptance_criteria, 1):
