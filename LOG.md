@@ -6052,3 +6052,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 运行 55bd1d 由独立种子从 da9ed37 启动，规划 7 个里程碑、47 个任务。首次执行器未能启动沙箱，暂停后以独立 CLI 环境沿用 workspace-write 恢复。M1-T02 已校验并补正三个助手路径。主库保留在原工作区，17832 专用 Studio 连接本次工作树。
 - M1 上一轮七项门禁通过，复审在 AC19 发现新投递编号的封存和作废结果会误报过期。db.py 在版本比较前核对节点、周期、轮次、触发请求及完整结果。相同结果只登记新投递编号，冲突仍拒绝。未更改旧运行和返修上限。
 - test_repair_contract 新用例修复前 4 个断言失败，修复后连同 test_repair_issue_history、test_repair_versions 40 项通过。覆盖退款、两次封存、重启后的历史轮重放、冲突与不同回执。证据在 vb-p32/evidence/m1-red.log、m1-green.log。已自测，交还原运行复审，回退参考接管基线。
+
+<a id="20261215-201116-p32-m2-review"></a>
+## 20261215-201116-p32-m2-review
+
+- 2026-12-15 20:11 PST，分支 baton/55bd1d/m2-t06，接手基线 08edeaa。按 Phase 32 M2 汇总审核协议和隔离样本。T01 321bbb6 建立原始审核校验和任务模板，T02 994f311 增加里程碑模板，T03 08edeaa 扩充判定矩阵，T04 99fbfce 组装冻结条款，T05 8a3d238 处理调用故障、备用与计量。
+- T06 在 engine.py 的 _run_review 为创建时标记 repair_contract=1 的运行接入显式 ReviewSample。普通任务、场景核心、范围复核和里程碑共同校验原始回复。evidence.py 以候选树和内容摘要核对文件、变更，以事件编号、候选、验证轮、命令和结果核对门禁。审核与补正共用条款、影响、复用依据和必核集合。里程碑从数据库取全部子任务和未结挂账。
+- review_repair.py、db.py 保存首次错误及补正进度。再次无效或审核备用耗尽时，在同一事务登记事件和 general 待办。批准仅为原候选签发新审核 ID，拒绝保持暂停。有效结果原子更新问题、计数、原文证据键和兼容投影。过期回包不能接管后续请求。
+- tests/test_repair_review.py 的集成测试首跑发现创建运行已生成快照，改为先准备 RFC 再创建运行，并改写源文件验证快照独立性。随后发现默认资源目录找不到新版模板，显式审核改从 Python 包内读取，并验证项目同名模板无法覆盖。指定的 test_repair_review、test_repair_review_calls、test_repair_verdicts、test_repair_criteria、test_repair_milestone_template 共 59 项通过，零波动、零未运行。
+- 测试采用临时 SQLite、脚本化模型返回和模拟候选引用。正常创建版本保持原样。实际 Git 增量采集、交付前校验、进程恢复及正式入口按 M4–M7 继续。未调用真实模型，未运行全量门禁。已自测，待用户验收。回退可对照 08edeaa 撤销 T06 白名单内差异。
+- 最终补充回归 test_review_tiers、test_reviewer_fallback、test_scene_mode_engine、test_repair_contract、test_repair_issue_history、test_repair_versions 共 107 项首跑通过。git diff --check 通过，七个变更文件均在授权范围内。

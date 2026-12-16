@@ -12,13 +12,13 @@ import json
 import os
 import re
 import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping
 
 from .review_repair import (
-    CandidateEvidence, CriterionRef, IssueImpact, IssueStatus, NodeState,
+    CandidateEvidence, CriterionRef, GateSuite, IssueImpact, IssueStatus, NodeState, ReviewRequest,
     _issue_index, select_required_issues,
 )
 from .rfc_checker import _closes_fence, _opening_fence, _parse_document, _parse_heading
@@ -135,11 +135,22 @@ def receipt_payload(scope: str, target_id: str, result: Any) -> dict[str, Any]:
 def record_gate_receipts(
     store: Any, run_id: str, scope: str, target_id: str, results: Iterable[Any],
     *, task_id: str | None = None, milestone_id: str | None = None, conn: sqlite3.Connection | None = None,
+    suite: GateSuite | None = None,
 ) -> None:
     """Write one ``gate_receipt`` per command, using the caller's transaction when supplied."""
     log_event = store.log_event if conn is None else partial(store._log_event_in_conn, conn)
-    for result in results:
+    if suite is not None:
+        results = tuple(results)
+        node = suite.candidate.node
+        if ((node.run_id, node.node_kind, node.target_id) != (run_id, scope, target_id)
+                or len(results) != len(suite.receipt_ids)):
+            raise SchemaValidationError("Incorrect gate suite target or receipt count")
+    for index, result in enumerate(results):
         payload = receipt_payload(scope, target_id, result)
+        if suite is not None:
+            passed = result.get("passed") if isinstance(result, dict) else result.passed
+            payload.update(candidate=asdict(suite.candidate), gate_suite_id=suite.gate_suite_id,
+                           receipt_id=suite.receipt_ids[index], passed=passed is True and payload["passed"])
         verdict = "PASS" if payload["passed"] else f"FAIL (exit={payload['exit_code']})"
         log_event(
             run_id, "gate_receipt", task_id=task_id, milestone_id=milestone_id,
@@ -707,6 +718,58 @@ class RepairMaterial:
     """Use criteria directly in ReviewContext and send the complete JSON to the selected role."""
     criteria: tuple[CriterionRef, ...]
     content: str
+    context_hash: str
+
+
+@dataclass(frozen=True)
+class ReviewSample:
+    """Explicit v1 input from the candidate producer. Gate contents always come from the store."""
+    request: ReviewRequest
+    spec: TaskSpec | MilestoneSpec
+    expected_hash: str
+    evidence: CandidateEvidence
+    artifacts: Mapping[str, str]
+    max_chars: int
+    impacts: Mapping[str, IssueImpact] = field(default_factory=dict)
+    bindings: tuple[CriterionBinding, ...] = ()
+    recorded: str | None = None
+    known_limitations: tuple[str, ...] = ()
+
+    def indexed_artifacts(self, events: list[dict[str, Any]]) -> dict[str, str]:
+        candidate = self.evidence.candidate
+        suite = self.evidence.gate_suite
+        if not suite or not suite.passed or suite.candidate != candidate:
+            raise SchemaValidationError("Missing successful candidate gate suite")
+        if not any(ref.kind in ("file", "change") for ref in self.evidence.refs):
+            raise SchemaValidationError("Missing candidate files or changes")
+        if self.evidence.suspicious_ids and not self.evidence.delta_present:
+            raise SchemaValidationError("Flagged change without repair delta")
+        artifacts = dict(self.artifacts)
+        receipts = {f"event/{e['id']}": _payload(e) for e in events if e["kind"] == "gate_receipt"}
+        commands = {}
+        for ref in self.evidence.refs:
+            if ref.kind != "gate":
+                digest = hashlib.sha256(artifacts.get(ref.id, "").encode()).hexdigest()
+                if ref.artifact_key != f"{candidate.tree_sha}/{ref.kind}/{digest}":
+                    raise SchemaValidationError(f"Changed candidate artifact {ref.id}")
+                continue
+            receipt = receipts.get(ref.artifact_key, {})
+            coverage = self.evidence.bindings.get(ref.id)
+            if (ref.id in artifacts or receipt.get("candidate") != asdict(candidate)
+                    or receipt.get("gate_suite_id") != suite.gate_suite_id or receipt.get("receipt_id") != ref.id
+                    or receipt.get("target_id") != candidate.node.target_id or receipt.get("passed") is not True
+                    or type(receipt.get("exit_code")) is not int or receipt["exit_code"] != 0
+                    or receipt.get("scope") != candidate.node.node_kind or receipt.get("environment_error")
+                    or not isinstance(receipt.get("command"), str) or not receipt["command"].strip()
+                    or coverage and coverage.command != receipt["command"]):
+                raise SchemaValidationError(f"Invalid candidate gate receipt {ref.id}")
+            artifacts[ref.id] = json.dumps(receipt, ensure_ascii=False)
+            commands[ref.id] = receipt["command"]
+        required = (self.spec.gate_commands if isinstance(self.spec, MilestoneSpec)
+                    else [self.spec.verify_cmd] if self.spec.verify_cmd else [])
+        if required and [commands.get(key) for key in suite.receipt_ids] != required:
+            raise SchemaValidationError("Gate receipts do not match the required commands")
+        return artifacts
 
 
 def build_repair_material(
@@ -717,6 +780,7 @@ def build_repair_material(
     bindings: Iterable[CriterionBinding] = (), impacts: Mapping[str, IssueImpact] | None = None,
     constraints: tuple[str, ...] = (), known_limitations: tuple[str, ...] = (),
     approvals: tuple[str, ...] = (), correction_errors: tuple[str, ...] = (),
+    deferrals: tuple[dict[str, Any], ...] = (),
 ) -> RepairMaterial:
     """Build one independent v1 request. Artifacts are full contents keyed by evidence ID.
 
@@ -815,6 +879,15 @@ def build_repair_material(
         payload["must_fix"] = [key for key in required if issues[key].status != IssueStatus.RESOLVED
                                and not key.startswith("task/")]
         payload["protect"] = [key for key in required if issues[key].status == IssueStatus.RESOLVED]
+    if state.pending:
+        payload.update(review_id=state.pending.request.review_id, review_kind=state.pending.request.review_kind)
+    if impacts:
+        payload["impacts"] = {key: asdict(value) for key, value in impacts.items()}
+    if deferrals:
+        payload["pending_scope_deferrals"] = deferrals
+    # The correction may add diagnostics, but must not replace any original evidence.
+    context = {k: v for k, v in payload.items() if k != "purpose"}
+    context_hash = hashlib.sha256(json.dumps(context, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     if purpose == "correction":
         payload["original_purpose"] = "milestone" if milestone else ("rereview" if issues else "initial")
         payload["correction_errors"] = correction_errors
@@ -822,7 +895,7 @@ def build_repair_material(
     content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if len(content) > max_chars:
         raise SchemaValidationError(f"Complete material needs {len(content)} chars, manual split required")
-    return RepairMaterial(criteria, content)
+    return RepairMaterial(criteria, content, context_hash)
 
 
 def _command_ends_cleanly(text: str, end: int) -> bool:

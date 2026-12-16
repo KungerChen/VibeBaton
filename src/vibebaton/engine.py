@@ -27,7 +27,10 @@ from . import credentials, diagnosis, evidence, handoff, model_catalog, plan_lin
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider, review_template_error
-from .review_repair import Contract, ReviewRequest
+from .review_repair import (
+    Contract, NodeKey, Pending, ReviewContext, ReviewFailure, ReviewInvalid, ReviewRequest,
+    compatibility_projection, select_required_issues, validate_review,
+)
 from .cli_runner import run_provider_cli as _default_cli_executor
 from .config import (
     BatonConfig,
@@ -77,6 +80,7 @@ from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings,
 from .report import compute_run_limit_state
 from .rfc_checker import extract_boundary_sections, extract_verification_commands
 from .schemas import (
+    BlockingIssue,
     DeferredScopeItem,
     MilestoneSpec,
     PlanDAG,
@@ -460,6 +464,7 @@ class _ReviewCall:
     purpose: str
     template: str
     instructions: str
+    context_hash: str = ""
 
 
 class _ReviewerUnavailable(_ProviderQuotaExhausted):
@@ -1294,6 +1299,10 @@ class OrchestrationEngine:
                                 template=review_call.template,
                                 template_sha256=hashlib.sha256(review_call.instructions.encode()).hexdigest(),
                                 role=role_name, provider=active_provider.name, model=active_model)
+                if review_call.context_hash:
+                    metadata["context_hash"] = review_call.context_hash
+                    if resolve_ref_sha(workdir, "HEAD") != req.candidate.candidate_sha:
+                        raise SchemaValidationError("Review candidate changed before dispatch")
                 with self.store.review_dispatch(
                     req, actor=f"{role_name}:{active_model}", task_id=task_id, milestone_id=milestone_id,
                     message=f"Invoking {role_name} ({active_provider.name}/{active_model})", payload=metadata,
@@ -1386,7 +1395,7 @@ class OrchestrationEngine:
 
             def save_reply() -> None:
                 # Some CLIs only reply on stdout. Keep the actual reply used by the engine.
-                if res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
+                if (review_call or res.text.strip()) and not (output_file.is_file() and output_file.stat().st_size):
                     output_file.parent.mkdir(parents=True, exist_ok=True)
                     output_file.write_text(res.text, encoding="utf-8")
 
@@ -4087,6 +4096,8 @@ class OrchestrationEngine:
         self, *, request: ReviewRequest, reviewer_role: str, prompt: str, workdir: Path,
         artifact_key: str, overrides: dict[str, str], milestone_id: str | None = None,
         preferred: Sequence[str] = (), max_rate_limit_waits: int = 4, cfg: BatonConfig | None = None,
+        instructions: str | None = None,
+        context_hash: str = "",
     ) -> tuple[CLIResult, str]:
         """Dispatch a persisted v1 request. Return raw output and the actual target for validation.
 
@@ -4107,20 +4118,121 @@ class OrchestrationEngine:
             purpose = ("task_scope_review" if request.review_kind in ("scope", "scope_review", "task_scope_review")
                        else "task_review")
         template = f"prompts/repair_v1_{node.node_kind}_review.md"
-        instructions = self._load_prompt_template(replace(role, prompt_file=template))
+        if instructions is None:
+            instructions = self._load_prompt_template(replace(role, prompt_file=template))
         if not instructions.strip():
             raise ValueError(f"Missing or empty review template: {template}")
         res, actor = await self._invoke_role(
             node.run_id, reviewer_role, prompt, workdir, artifact_key, overrides,
             task_id=node.target_id if node.node_kind == "task" else None, milestone_id=milestone_id,
             preferred=preferred, max_rate_limit_waits=max_rate_limit_waits, recover_lineup_cli_errors=True,
-            cfg=cfg, review_call=_ReviewCall(request, purpose, template, instructions),
+            cfg=cfg, review_call=_ReviewCall(request, purpose, template, instructions, context_hash),
         )
         if res.status == "rate_limited":
             raise _ProviderQuotaExhausted(actor, res)
         if res.status != "ok":
             raise _ReviewerUnavailable(actor, res)
         return res, actor
+
+    async def _run_v1_review(
+        self, sample: evidence.ReviewSample, *, reviewer_role: str, workdir: Path, artifact_key: str,
+        overrides: dict[str, str], milestone_id: str | None, preferred: Sequence[str],
+        max_rate_limit_waits: int | None, cfg: BatonConfig, approvals: tuple[str, ...],
+        pending_scope_deferrals: list[dict[str, Any]] | None,
+    ) -> ReviewVerdict:
+        request = sample.request
+        candidate = request.candidate
+        node = candidate.node
+        run_id = node.run_id
+        milestone = node.node_kind == "milestone"
+        scope = request.review_kind in ("scope", "scope_review", "task_scope_review")
+        state = self.store.get_repair_state(node)
+        if (not state or state.pending != Pending("review", request)
+                or sample.evidence.refs != request.evidence or sample.evidence.candidate != candidate):
+            raise SchemaValidationError("Stale review sample")
+        children = ()
+        deferrals = ()
+        if milestone:
+            tasks = self.store.get_tasks(run_id, node.target_id)
+            children = tuple(self.store.get_repair_state(NodeKey(run_id, "task", t["id"])) for t in tasks)
+            if None in children:
+                raise SchemaValidationError("Missing milestone child state")
+            deferrals = tuple(self.store.open_scope_deferrals(run_id, node.target_id))
+        ids = tuple(item["deferral_id"] for item in deferrals)
+        if pending_scope_deferrals is not None and tuple(pending_scope_deferrals) != deferrals:
+            raise SchemaValidationError("Stale scope deferrals")
+        if ids and not sample.evidence.receipts:
+            raise SchemaValidationError("Scope deferrals require milestone receipts")
+        selected = select_required_issues(state, sample.evidence, sample.impacts, children)
+        if (request.required_issue_ids, request.reused) != (selected.required_issue_ids, selected.reused):
+            raise SchemaValidationError("Stale required issues or reuse evidence")
+        artifacts = sample.indexed_artifacts(self.store.get_events(run_id, limit=-1))
+        template = Path(__file__).parent / "prompts" / f"repair_v1_{node.node_kind}_review.md"
+        instructions = template.read_text(encoding="utf-8")
+        purpose = "milestone" if milestone else "rereview" if state.issues else "initial"
+        for _ in range(request.correction, 2):
+            self._check_dispatch_pause(run_id)
+            material = evidence.build_repair_material(
+                "correction" if request.correction else purpose, run_dir=self._runtime_dir(run_id),
+                expected_hash=sample.expected_hash, recorded=sample.recorded, state=state, spec=sample.spec,
+                evidence=sample.evidence, artifacts=artifacts, tasks=children,
+                max_chars=sample.max_chars - len(instructions.strip()) - len("\n\n---\n\n"),
+                bindings=sample.bindings, impacts=sample.impacts, known_limitations=sample.known_limitations,
+                approvals=approvals, deferrals=deferrals,
+                correction_errors=(state.correction_error,) if request.correction else (),
+            )
+            try:
+                result, actor = await self._invoke_review_call(
+                    request=request, reviewer_role=reviewer_role, prompt=material.content, workdir=workdir,
+                    instructions=instructions, context_hash=material.context_hash,
+                    artifact_key=artifact_key, overrides=overrides, milestone_id=milestone_id, preferred=preferred,
+                    max_rate_limit_waits=4 if max_rate_limit_waits is None else max_rate_limit_waits, cfg=cfg,
+                )
+            except _ProviderAuthExpired:
+                raise
+            except _ProviderQuotaExhausted as exc:
+                change = ReviewFailure(request, type(exc).__name__, "", unavailable=True)
+                operation = uuid.uuid4().hex
+            else:
+                context = ReviewContext(state, request, actor, result.artifact_key, material.criteria,
+                                        sample.evidence, sample.impacts, children, scope, ids)
+                checked = validate_review(result.text, context)
+                if scope and not isinstance(checked, ReviewInvalid) and checked.deferred_items:
+                    proposed = ReviewVerdict(node.target_id, actor, checked.verdict,
+                                             deferred_items=list(checked.deferred_items))
+                    if not _scope_deferral_items(proposed, workdir, sample.spec.allowed_paths):
+                        checked = ReviewInvalid("Invalid cross-scope deferral", "wait" if request.correction else "correct")
+                if isinstance(checked, ReviewInvalid):
+                    if checked.action == "discard":
+                        raise SchemaValidationError(checked.error)
+                    change = ReviewFailure(request, checked.error, result.artifact_key)
+                else:
+                    change = checked
+                operation = result.call_id
+            if resolve_ref_sha(workdir, "HEAD") != candidate.candidate_sha:
+                raise SchemaValidationError("Review candidate changed during review")
+            updated = self.store.commit_repair(
+                node, change, expected_revision=state.revision, request_id=request.review_id,
+                operation_id=f"review-result/{operation}", children=children, deferral_ids=ids if milestone else None,
+            )
+            if not updated:
+                raise SchemaValidationError("Discarded stale review result")
+            if isinstance(change, ReviewFailure):
+                if updated.pending and updated.pending.kind == "review_wait":
+                    raise RunLimitPause()
+                if updated.pending != Pending("review", replace(request, correction=1)) or request.correction:
+                    raise SchemaValidationError("Unexpected correction request")
+                state, request = updated, updated.pending.request
+                continue
+            projection = compatibility_projection(updated)
+            return ReviewVerdict(
+                node.target_id, change.reviewer, updated.reviews[-1].effective_verdict, change.summary,
+                blocking_issues=[BlockingIssue.from_dict(i) for i in projection["blocking_issues"]],
+                known_limitations=[BlockingIssue.from_dict(i) for i in projection["known_limitations"]],
+                nitpicks=projection["nitpicks"], downgraded_from=projection["downgraded_from"],
+                escalate_reason=change.escalate_reason or None, deferred_items=list(change.deferred_items),
+            )
+        raise SchemaValidationError("Review correction exhausted")
 
     async def _run_review(
         self,
@@ -4144,7 +4256,28 @@ class OrchestrationEngine:
         max_rate_limit_waits: int | None = None,
         recover_lineup_cli_errors: bool = False,
         cfg: BatonConfig | None = None,
+        review_sample: evidence.ReviewSample | None = None,
     ) -> ReviewVerdict:
+        if self.store.repair_contract(run_id) == Contract.V1:
+            if review_sample is None:
+                raise SchemaValidationError("Explicit review sample required for v1")
+            request = review_sample.request
+            node = NodeKey(run_id, "task" if task_id else "milestone", target_id)
+            kinds = (("milestone", "milestone_review") if not task_id else
+                     ("scope", "scope_review", "task_scope_review") if policy_scope_note is not None else
+                     ("task", "task_review", "scene_core", "scene_core_review"))
+            if (request.candidate.node != node or request.review_kind not in kinds
+                    or (task_id or milestone_id) != target_id):
+                raise SchemaValidationError("Incorrect review target or kind")
+            approvals = tuple(filter(None, (policy_scope_note, json.dumps(human_approval) if human_approval else None)))
+            return await self._run_v1_review(
+                review_sample, reviewer_role=reviewer_role, workdir=workdir, artifact_key=artifact_key,
+                overrides=overrides, milestone_id=milestone_id, preferred=preferred,
+                max_rate_limit_waits=max_rate_limit_waits, cfg=cfg or self.cfg, approvals=approvals,
+                pending_scope_deferrals=pending_scope_deferrals,
+            )
+        if review_sample is not None:
+            raise SchemaValidationError("Legacy run cannot use a v1 review sample")
         criteria_md = "\n".join(f"- {c}" for c in acceptance_criteria) or "- Ensure correctness and cleanliness"
         scope_section = ""
         if allowed_paths:

@@ -1,5 +1,7 @@
-"""Scripted v1 review fixtures. No model, database or Git checkout required."""
+"""Scripted v1 reviews with immutable fixtures and an isolated SQLite engine harness."""
+import hashlib
 import json
+import sys
 import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -7,10 +9,15 @@ from pathlib import Path
 from tests.repair_fixtures import A, B, C, TASK, awaiting_review, initial_review
 from vibebaton.review_repair import (
     CandidateEvidence, Coverage, CriterionRef, EvidenceRef, IssueImpact, IssueStatus,
-    NodeKey, Pending, Review, ReviewContext, ReviewInvalid, apply_review,
+    NodeKey, Pending, Review, ReviewContext, ReviewDispatch, ReviewInvalid, apply_review,
     compatibility_projection, decode_state, select_required_issues, validate_review,
 )
-from vibebaton.schemas import VerdictKind
+from tests.test_engine_poll_and_cleanup import EngineHarness
+from vibebaton.cli_runner import CLIResult
+from vibebaton.config import ProviderConfig, RoleConfig
+from vibebaton.evidence import ReviewSample, record_gate_receipts
+from vibebaton.gates import GateCommandResult
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunLimitPause, SchemaValidationError, TaskSpec, VerdictKind
 
 TASK_TEMPLATE = Path(__file__).resolve().parents[1] / "src/vibebaton/prompts/repair_v1_task_review.md"
 CRITERIA = tuple(CriterionRef(f.criterion, "f" * 64, n, f.suggested_fix)
@@ -239,4 +246,195 @@ class RepairReviewTests(unittest.TestCase):
             self.assertIn(field, template)
         self.assertIn("PASS requires all prior issues closed", template)
         self.assertNotIn("_REVIEW_TIER_RULES", template)
+
+
+class ReviewIntegrationTests(EngineHarness):
+    def prepare(self, kind="task"):
+        self.rfc_path.write_text("x" * 4000 + "\n## Verification & Acceptance Criteria\n11. Preserve A\n")
+        digest = hashlib.sha256(self.rfc_path.read_bytes()).hexdigest()
+        self.store.create_run(self.repo, self.rfc_path, run_id="v1")
+        task = TaskSpec(TASK.target_id, "Task", allowed_paths=["src/a.py"], verify_cmd="python check.py")
+        milestone = MilestoneSpec("M1", "Integration", tasks=[task], gate_commands=["python check.py"])
+        self.store.register_plan("v1", PlanDAG("1", "small", [milestone]))
+        with self.store._connect() as conn:
+            conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
+        self.rfc_path.write_text("changed after launch")
+        final = kind == "milestone"
+        if final:
+            self.store.commit_repair(TASK, awaiting_review(), expected_revision=None,
+                                     operation_id="child", request_id=None)
+        self.node = NodeKey("v1", "milestone", "M1") if final else TASK
+        state = awaiting_review(17, node=self.node)
+        candidate = state.candidate
+        self.git["resolve_ref_sha"].return_value = candidate.candidate_sha
+        gate = GateCommandResult("python check.py", True, 0, "passed", "", 1)
+        record_gate_receipts(self.store, "v1", self.node.node_kind, self.node.target_id, [gate], suite=state.gate_suite)
+        event = self.store.get_events("v1")[-1]
+        artifacts = {"F1": "src/a.py\npreserve()", "H1": "+preserve()"}
+        refs = tuple(EvidenceRef(key, category, f"{candidate.tree_sha}/{category}/"
+                                 + hashlib.sha256(artifacts[key].encode()).hexdigest())
+                     for key, category in (("F1", "file"), ("H1", "change")))
+        refs += (EvidenceRef("G17", "gate", f"event/{event['id']}"),)
+        evidence = CandidateEvidence(candidate, refs, state.gate_suite, {})
+        request = replace(state.pending.request, review_kind=kind, evidence=refs)
+        state = replace(state, pending=Pending("review", request))
+        self.store.commit_repair(self.node, state, expected_revision=None, operation_id="start", request_id=None)
+        self.sample = ReviewSample(request, milestone if final else task, digest, evidence, artifacts, 50000)
+        cfg = self.engine.cfg
+        (self.repo / "prompts").mkdir()
+        (self.repo / "prompts" / f"repair_v1_{self.node.node_kind}_review.md").write_text("conflicting template")
+        cfg.providers["main"] = ProviderConfig("main", command=[sys.executable, "-c", "print(42)"])
+        cfg.roles["milestone_reviewer"] = RoleConfig("milestone_reviewer", "main", "model", "legacy.md")
+        self.args = dict(run_id="v1", target_id=self.node.target_id, task_id=None if final else TASK.target_id,
+                         milestone_id="M1", context_title="test", acceptance_criteria=[], diff_text="legacy",
+                         policy_scope_note="Review scope" if kind == "scope_review" else None, workdir=self.repo,
+                         artifact_key="review", overrides={}, reviewer_role="milestone_reviewer", cfg=cfg)
+
+    def events(self, kind):
+        return [json.loads(e["payload_json"]) for e in self.store.get_events("v1") if e["kind"] == kind]
+
+    def call(self):
+        return self.engine._run_review(**self.args, review_sample=self.sample)
+
+    def reply(self, raw):
+        return CLIResult("ok", 0, json.dumps(raw), "", 1, [])
+
+    async def exhausted(self, kind):
+        self.prepare(kind)
+        self.cli.side_effect = [self.reply({}), self.reply(dict(initial_pass(), candidate_id="wrong"))]
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        state = self.store.get_repair_state(self.node)
+        self.assertEqual((state.valid_rejects, state.repairs_used, state.rounds, state.reviews), (0, 0, (), ()))
+        self.assertEqual([e["action"] for e in self.events("review_invalid")], ["correct", "wait"])
+        calls = self.events("role_invoked")
+        self.assertEqual([(c["review_kind"], c["correction"]) for c in calls], [(kind, 0), (kind, 1)])
+        prompts = [(self.engine._runtime_dir("v1") / "prompts" / (c["artifact_key"] + ".md")).read_text(
+            encoding="utf-8") for c in calls]
+        self.assertTrue(all("Preserve A" in p and "python check.py" in p for p in prompts))
+        self.assertFalse(any("conflicting template" in p for p in prompts))
+        self.assertEqual(calls[0]["context_hash"], calls[1]["context_hash"])
+        self.assertIn("correction_errors", prompts[1])
+        decision, = self.store.list_open_decisions("v1")
+        self.assertEqual((decision["decision_kind"], decision["decision_id"]), ("general", state.pending.decision_id))
+        with self.assertRaises(SchemaValidationError):
+            await self.call()
+        self.assertEqual(self.cli.await_count, 2)
+
+    async def test_task_wait_and_approved_rereview(self):
+        await self.exhausted("task")
+        with self.assertRaises(ValueError):
+            self.store.resolve_decision("v1", "revise")
+        self.store.resolve_decision("v1", "approve")
+        self.assertFalse(self.store.try_dispatch_task("v1", TASK.target_id))
+        self.assertEqual(self.store.get_task("v1", TASK.target_id)["status"], "REVIEWING")
+        request = self.store.get_repair_state(TASK).pending.request
+        self.assertNotEqual(request.review_id, self.sample.request.review_id)
+        self.sample = replace(self.sample, request=request)
+        self.cli.side_effect = [self.reply(initial_pass())]
+        self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+
+    async def test_scene_wait(self):
+        await self.exhausted("scene_core_review")
+        self.store.resolve_decision("v1", "reject")
+        self.assertEqual(self.store.get_run("v1")["status"], "PAUSED")
+        self.assertEqual(self.store.get_repair_state(TASK).pending.kind, "review_wait")
+
+    async def test_scope_wait(self):
+        await self.exhausted("scope_review")
+
+    async def test_milestone_wait(self):
+        await self.exhausted("milestone")
+
+    async def test_milestone_deferral_and_actor(self):
+        self.prepare("milestone")
+        self.store.log_event("v1", "scope_deferred", milestone_id="M1", payload={"deferral_id": "D1"})
+        raw = dict(initial_pass(), target_id="M1", reviewer="forged")
+        self.cli.side_effect = [self.reply(raw), self.reply(dict(raw, resolved_deferral_ids=["D1"]))]
+        verdict = await self.call()
+        self.assertEqual((verdict.verdict, verdict.reviewer), (VerdictKind.PASS, "main:model"))
+        accepted, = self.store.get_repair_state(self.node).reviews
+        self.assertEqual(accepted.review.artifact_key, self.events("role_completed")[-1]["artifact_key"])
+        self.assertEqual(accepted.review.resolved_deferral_ids, ("D1",))
+
+    async def test_pause_before_correction(self):
+        self.prepare()
+        def pause(*args, **kwargs):
+            self.store.pause_run("v1")
+            return self.reply({})
+        self.cli.side_effect = pause
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual(self.cli.await_count, 1)
+        self.assertEqual(self.store.get_repair_state(TASK).pending.request.correction, 1)
+
+    async def test_late_invalid_reply_cannot_correct_superseded_request(self):
+        self.prepare()
+
+        def supersede(*args, **kwargs):
+            request = replace(self.sample.request, review_id="next")
+            self.store.commit_repair(TASK, ReviewDispatch(request, self.sample.evidence.gate_suite),
+                                     operation_id="next", expected_revision=0, request_id="R17")
+            return self.reply({})
+
+        self.cli.side_effect = supersede
+        with self.assertRaisesRegex(SchemaValidationError, "stale"):
+            await self.call()
+        self.assertEqual(self.cli.await_count, 1)
+        self.assertEqual(len(self.events("repair_result_discarded")), 1)
+        self.assertFalse(self.events("review_invalid"))
+        self.assertEqual(self.store.get_repair_state(TASK).pending.request.review_id, "next")
+
+    async def test_candidate_changed_before_correction(self):
+        self.prepare()
+        sha = self.sample.request.candidate.candidate_sha
+        self.git["resolve_ref_sha"].side_effect = [sha, sha, "f" * 40]
+        self.cli.side_effect = [self.reply({})]
+        with self.assertRaisesRegex(SchemaValidationError, "candidate changed"):
+            await self.call()
+        self.assertEqual(len(self.events("role_invoked")), 1)
+        self.assertFalse(self.events("review_issues_updated"))
+
+    async def test_corrected_rejection_is_accepted_once(self):
+        self.prepare()
+        finding = dict(asdict(A), criterion="AC-11", related_paths=[])
+        raw = dict(initial_pass(), verdict="MINOR_FIX", blocking_issues=[finding], reviewer="worker")
+        self.cli.side_effect = [self.reply({}), self.reply(raw)]
+        verdict = await self.call()
+        self.assertEqual(verdict.blocking_issues[0].message, A.message)
+        state = self.store.get_repair_state(TASK)
+        self.assertEqual((state.valid_rejects, state.repairs_used), (1, 0))
+        accepted, = state.reviews
+        self.assertEqual(accepted.review.request.correction, 1)
+        self.store.commit_repair(TASK, accepted.review, operation_id="redelivery",
+                                 expected_revision=1, request_id="R17")
+        self.assertEqual(len(self.events("review_issues_updated")), 1)
+        self.assertEqual(self.store.get_repair_state(TASK), state)
+        projection = json.loads(self.store.get_task("v1", TASK.target_id)["last_review_json"])
+        self.assertEqual(projection["blocking_issues"][0]["id"], "B001")
+
+    async def test_scope_cannot_defer_within_whitelist(self):
+        self.prepare("scope_review")
+        item = dict(criterion_ref="AC-11", missing_behavior="Integration", suggested_paths=["src/a.py"],
+                    verification_hint="test integration")
+        self.cli.side_effect = [self.reply(dict(initial_pass(), deferred_items=[item])),
+                                self.reply(dict(initial_pass(), deferred_items=[dict(item, suggested_paths=["b.py"])]))]
+        verdict = await self.call()
+        self.assertEqual(verdict.deferred_items[0].suggested_paths, ["b.py"])
+        self.assertEqual(len(self.events("review_invalid")), 1)
+
+    async def test_service_failure_and_bad_evidence(self):
+        self.prepare()
+        sample = self.sample
+        for key in ("F1", "G17"):
+            self.sample = replace(sample, artifacts={**sample.artifacts, key: "forged"})
+            with self.assertRaises(SchemaValidationError):
+                await self.call()
+        self.cli.assert_not_awaited()
+        self.sample = sample
+        self.cli.return_value = CLIResult("error", 1, "", "failed", 1, [])
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertFalse(self.events("review_invalid"))
+        self.assertEqual(self.store.get_repair_state(TASK).pending.kind, "review_wait")
 

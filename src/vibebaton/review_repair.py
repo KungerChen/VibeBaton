@@ -233,8 +233,17 @@ class AcceptedReview:
 
 @dataclass(frozen=True)
 class Pending:
-    kind: Literal["review", "repair", "amendment"]
+    kind: Literal["review", "repair", "amendment", "review_wait"]
     request: ReviewRequest
+    decision_id: str = ""
+
+
+@dataclass(frozen=True)
+class ReviewFailure:
+    request: ReviewRequest
+    error: str
+    artifact_key: str
+    unavailable: bool = False
 
 
 @dataclass(frozen=True)
@@ -253,6 +262,7 @@ class NodeState:
     revision: int = 0
     repair_contract: int = REPAIR_CONTRACT
     superseded_candidates: tuple[Candidate, ...] = ()
+    correction_error: str = ""
 
     def __post_init__(self) -> None:
         require_contract({"repair_contract": self.repair_contract})
@@ -335,7 +345,7 @@ def decode_state(raw: str) -> NodeState:
     data["gate_suite"] = gate_suite(data["gate_suite"])
     data["superseded_candidates"] = tuple(map(candidate, data.get("superseded_candidates", ())))
     if (pending := data["pending"]) is not None:
-        data["pending"] = Pending(pending["kind"], request(pending["request"]))
+        data["pending"] = Pending(pending["kind"], request(pending["request"]), pending.get("decision_id", ""))
     data["issues"] = tuple(Issue(
         i["id"], finding(i["finding"]), IssueStatus(i["status"]),
         tuple(IssueEvent(**{**e, "refs": tuple(e["refs"]), "status": IssueStatus(e["status"])})
@@ -364,6 +374,8 @@ def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
     if any(a.review.request.review_id == request.review_id for a in state.reviews):
         raise SchemaValidationError("Already accepted review_id")
     pending = state.pending
+    if pending and pending.kind == "review_wait":
+        raise SchemaValidationError("Review requires human approval")
     if request.correction or (pending and pending.request.review_id == request.review_id):
         if (not pending or pending.kind != "review" or pending.request.correction
                 or request != replace(pending.request, correction=1) or dispatch.gate_suite != state.gate_suite):
@@ -377,7 +389,7 @@ def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
         history = (*history, state.candidate)
     return replace(state, candidate=request.candidate, gate_suite=dispatch.gate_suite,
                    superseded_candidates=history,
-                   pending=Pending("review", request), revision=state.revision + 1)
+                   pending=Pending("review", request), correction_error="", revision=state.revision + 1)
 
 
 def apply_round(state: NodeState, item: RepairRound) -> NodeState:
@@ -542,7 +554,7 @@ def apply_review(state: NodeState, review: Review) -> NodeState:
             rejects = 0
             pending = None
     accepted = AcceptedReview(review, effective, reason, state.gate_suite)
-    return replace(state, issues=issues, reviews=(*state.reviews, accepted), pending=pending,
+    return replace(state, issues=issues, reviews=(*state.reviews, accepted), pending=pending, correction_error="",
                    valid_rejects=rejects, revision=state.revision + 1)
 
 

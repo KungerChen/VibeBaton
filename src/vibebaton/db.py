@@ -22,7 +22,7 @@ from .approval_policy import (
 )
 from .config import BatonConfig
 from .review_repair import (
-    Contract, NodeKey, NodeState, RepairRound, Review, ReviewDispatch, ReviewRequest, apply_review,
+    Contract, NodeKey, NodeState, Pending, RepairRound, Review, ReviewDispatch, ReviewFailure, ReviewRequest, apply_review,
     apply_round, compatibility_projection, decode_state, queue_review, require_contract,
 )
 from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
@@ -579,11 +579,24 @@ class StateStore:
                            candidate_id=state.candidate.candidate_id, review_id=request.review_id,
                            review_kind=request.review_kind, correction=request.correction)
             attempt = 1
+            outstanding = set()
             for event in events:
+                if event["kind"] not in ("role_invoked", "role_completed"):
+                    continue
+                previous = json.loads(event["payload_json"])
+                if any(previous.get(k) != v for k, v in binding.items() if k != "correction"):
+                    continue
+                if payload.get("context_hash") and previous.get("context_hash") != payload["context_hash"]:
+                    raise SchemaValidationError("Review context changed")
+                if previous.get("correction") != request.correction:
+                    continue
                 if event["kind"] == "role_invoked":
-                    previous = json.loads(event["payload_json"])
-                    if all(previous.get(k) == v for k, v in binding.items()):
-                        attempt += 1
+                    attempt += 1
+                    outstanding.add(previous["call_id"])
+                elif previous.get("status") != "ok":
+                    outstanding.discard(previous["call_id"])
+            if payload.get("context_hash") and outstanding:
+                raise SchemaValidationError("Review already dispatched or awaiting result processing")
             payload.update(binding, attempt=attempt)
             yield attempt
             self._log_event_in_conn(conn, rid, "role_invoked", actor=actor, message=message,
@@ -596,8 +609,9 @@ class StateStore:
             return self._repair_state(conn, node)
 
     def commit_repair(
-        self, node: NodeKey, change: NodeState | ReviewDispatch | Review | RepairRound, *,
+        self, node: NodeKey, change: NodeState | ReviewDispatch | Review | ReviewFailure | RepairRound, *,
         operation_id: str, expected_revision: int | None, request_id: str | None,
+        children: tuple[NodeState, ...] = (), deferral_ids: tuple[str, ...] | None = None,
         entry: Literal["review", "takeover", "milestone_repair"] = "review",
     ) -> NodeState | None:
         """NodeState is insert-only. Pass the previous pending ID and revision for updates.
@@ -651,8 +665,10 @@ class StateStore:
                 )
             else:
                 pending = current.pending.request if current.pending else None
-                if isinstance(change, Review):
+                if isinstance(change, (Review, ReviewFailure)):
                     event.update(review_id=change.request.review_id,
+                                 review_kind=change.request.review_kind, correction=change.request.correction,
+                                 artifact_key=change.artifact_key,
                                  reviewed_candidate_id=change.request.candidate.candidate_id)
                 replayed_review = isinstance(change, Review) and any(a.review == change for a in current.reviews)
                 replayed_round = (
@@ -670,15 +686,39 @@ class StateStore:
                     reason = "stale_revision"
                 elif request_id != (pending.review_id if pending else None):
                     reason = "stale_request"
-                elif isinstance(change, Review) and (not current.pending or current.pending.kind != "review"
-                                                     or pending != change.request):
+                elif isinstance(change, (Review, ReviewFailure)) and current.pending != Pending("review", change.request):
                     reason = "stale_review"
+                elif any(self._repair_state(conn, child.node) != child for child in children):
+                    reason = "stale_child"
+                elif deferral_ids is not None and tuple(self._open_scope_deferrals_in_conn(
+                        conn, node.run_id, node.target_id)) != deferral_ids:
+                    reason = "stale_deferrals"
                 else:
                     reason = ""
                 if reason:
                     state = current
                     kind = "repair_result_discarded"
                     event["reason"] = reason
+                elif isinstance(change, ReviewFailure):
+                    kind = "review_unavailable" if change.unavailable else "review_invalid"
+                    event["error"] = change.error
+                    request = change.request
+                    if not request.correction and not change.unavailable:
+                        dispatch = ReviewDispatch(replace(request, correction=1), current.gate_suite)
+                        state = replace(queue_review(current, dispatch), correction_error=change.error)
+                        event["action"] = "correct"
+                    else:
+                        task_id = node.target_id if node.node_kind == "task" else None
+                        milestone_id = node.target_id if not task_id else conn.execute(
+                            "SELECT milestone_id FROM tasks WHERE run_id=? AND id=?", (node.run_id, task_id)
+                        ).fetchone()[0]
+                        decision_id = self._open_decision_in_conn(
+                            conn, node.run_id, "general", milestone_id, task_id, current.candidate.candidate_sha,
+                            prompt="审核未完成。批准仅对原候选重新审核，拒绝将保持暂停。", reason="review_only",
+                        )
+                        state = replace(current, pending=Pending("review_wait", request, decision_id),
+                                        revision=current.revision + 1)
+                        event.update(action="wait", decision_id=decision_id)
                 elif isinstance(change, Review):
                     state = apply_review(current, change)
                     kind = "review_issues_updated"
@@ -1042,6 +1082,10 @@ class StateStore:
             if (not row or row["archived_at"] is not None or row["status"] == RunStatus.PAUSED
                 or row["status"] in _TERMINAL_RUN_STATUSES
                 or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()):
+                return False
+            # Approval to re-review never grants a fresh worker invocation.
+            repair = self._repair_state(conn, NodeKey(run_id, "task", task_id))
+            if repair and repair.pending and repair.pending.kind in ("review", "review_wait"):
                 return False
             updated = conn.execute("UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ?",
                                    (TaskStatus.RUNNING.value, time.time(), run_id, task_id))
@@ -2095,6 +2139,27 @@ class StateStore:
         source: DecisionSource | Literal["policy"], now: float, policy_event_id: int | None = None,
     ) -> dict[str, Any]:
         run_id, task_id, milestone_id = waiting["run_id"], waiting["task_id"], waiting["milestone_id"]
+        next_status = TaskStatus.PENDING
+        if waiting["decision_kind"] == "general" and (task_id or milestone_id) and waiting["candidate_sha"]:
+            node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
+            current = self._repair_state(conn, node)
+            if current and current.pending and current.pending.kind == "review_wait":
+                if (current.pending.decision_id != waiting["decision_id"] or source != "human"
+                        or decision not in ("approve", "reject")
+                        or current.candidate.candidate_sha != waiting["candidate_sha"]):
+                    raise ValueError("Only a human can approve re-review of this candidate or pause")
+                if decision == "approve":
+                    next_status = TaskStatus.REVIEWING
+                    request = replace(current.pending.request, review_id=uuid.uuid4().hex, correction=0)
+                    resumed = replace(current, pending=Pending("review", request), correction_error="",
+                                      revision=current.revision + 1)
+                    conn.execute("UPDATE review_repair_state SET revision=?, state_json=? "
+                                 "WHERE run_id=? AND node_kind=? AND target_id=?",
+                                 (resumed.revision, json.dumps(asdict(resumed)), run_id, node.node_kind, node.target_id))
+                    self._log_event_in_conn(conn, run_id, "review_requested", task_id=task_id,
+                                            milestone_id=milestone_id, payload=dict(review_id=request.review_id,
+                                            candidate_id=current.candidate.candidate_id, review_kind=request.review_kind,
+                                            decision_id=waiting["decision_id"]))
         status = "auto_approved" if source == "policy" else "consumed"
         conn.execute(
             "UPDATE run_decisions SET status = ?, consumed_at = ? WHERE decision_id = ?",
@@ -2117,7 +2182,7 @@ class StateStore:
                 "UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ? "
                 "AND NOT EXISTS (SELECT 1 FROM run_decisions WHERE run_id = tasks.run_id AND task_id = tasks.id "
                 "AND status = 'open')",
-                (TaskStatus.PENDING.value, now, run_id, task_id, TaskStatus.WAITING_HUMAN.value),
+                (next_status.value, now, run_id, task_id, TaskStatus.WAITING_HUMAN.value),
             )
         elif waiting["decision_kind"] == "milestone_signoff":
             self._log_event_in_conn(
@@ -2129,7 +2194,7 @@ class StateStore:
                 "UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ? "
                 "AND NOT EXISTS (SELECT 1 FROM run_decisions WHERE run_id = milestones.run_id "
                 "AND milestone_id = milestones.id AND task_id IS NULL AND status = 'open')",
-                (TaskStatus.PENDING.value, now, run_id, milestone_id, TaskStatus.WAITING_HUMAN.value),
+                (next_status.value, now, run_id, milestone_id, TaskStatus.WAITING_HUMAN.value),
             )
         return payload
 
