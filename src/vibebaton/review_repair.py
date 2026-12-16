@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from typing import Any, Literal, Mapping
 
-from .schemas import SchemaValidationError, VerdictKind, _issue_tier
+from .schemas import DeferredScopeItem, SchemaValidationError, VerdictKind, _issue_tier, extract_json_object
 
 REPAIR_CONTRACT = 1
 
@@ -155,6 +156,7 @@ class Issue:
     finding: Finding
     status: IssueStatus
     history: tuple[IssueEvent, ...]
+    source_id: str = ""  # Qualified task ID for a milestone regression.
 
     @property
     def first_review_id(self) -> str:
@@ -189,6 +191,15 @@ class RepairRound:
 
 
 @dataclass(frozen=True)
+class ChangeCheck:
+    id: str
+    result: Literal["related", "unrelated"]
+    evidence: str
+    issue_ids: tuple[str, ...] = ()
+    new_issue_index: int | None = None
+
+
+@dataclass(frozen=True)
 class Review:
     """Normalized result from validate_review. Request and actual reviewer are engine supplied.
 
@@ -206,6 +217,10 @@ class Review:
     artifact_key: str = ""
     delta_result: Literal["related", "unrelated", "not_applicable"] = "not_applicable"
     deferrals_verified: bool = True
+    change_checks: tuple[ChangeCheck, ...] = ()
+    resolved_deferral_ids: tuple[str, ...] = ()
+    deferred_items: tuple[DeferredScopeItem, ...] = ()
+    task_findings: tuple[tuple[str, Finding], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -304,6 +319,11 @@ def decode_state(raw: str) -> NodeState:
             **r, "request": request(r["request"]), "verdict": VerdictKind(r["verdict"]),
             "blocking_issues": tuple(map(finding, r["blocking_issues"])), "nitpicks": tuple(r["nitpicks"]),
             "issue_checks": tuple(IssueCheck(**{**c, "refs": tuple(c["refs"])}) for c in r["issue_checks"]),
+            "change_checks": tuple(ChangeCheck(**{**c, "issue_ids": tuple(c["issue_ids"])})
+                                   for c in r.get("change_checks", ())),
+            "resolved_deferral_ids": tuple(r.get("resolved_deferral_ids", ())),
+            "deferred_items": tuple(map(DeferredScopeItem.from_dict, r.get("deferred_items", ()))),
+            "task_findings": tuple((key, finding(f)) for key, f in r.get("task_findings", ())),
         })
         return AcceptedReview(review, VerdictKind(d["effective_verdict"]), d["downgrade_reason"],
                               gate_suite(d.get("gate_suite")))
@@ -320,6 +340,7 @@ def decode_state(raw: str) -> NodeState:
         i["id"], finding(i["finding"]), IssueStatus(i["status"]),
         tuple(IssueEvent(**{**e, "refs": tuple(e["refs"]), "status": IssueStatus(e["status"])})
               for e in i["history"]),
+        i.get("source_id", ""),
     ) for i in data["issues"])
     data["reviews"] = tuple(map(accepted, data["reviews"]))
     data["rounds"] = tuple(RepairRound(**{
@@ -395,9 +416,22 @@ def _check_existing(state: NodeState, review: Review) -> list[Issue]:
     required = set(request.required_issue_ids)
     reused = dict(request.reused)
     checks = {check.id: check for check in review.issue_checks}
-    if (len(required) != len(request.required_issue_ids) or len(checks) != len(review.issue_checks)
-            or set(checks) != required or len(reused) != len(request.reused) or required.intersection(reused)
-            or required.union(reused) != {issue.id for issue in state.issues}):
+    # A reviewer may explicitly reopen a reused item without rewriting the signed request.
+    overrides = reused.keys() & checks.keys()
+    for key in overrides:
+        if checks[key].result != "reopened" or key in required:
+            raise SchemaValidationError(f"Invalid reuse override for {key}")
+        required.add(key)
+    local = {issue.id: issue for issue in state.issues}
+    children = dict(review.task_findings)
+    if state.node.node_kind == "milestone" and any(key.startswith("milestone/") for key in required):
+        prefix = f"milestone/{state.node.target_id}/"
+        local = {prefix + key: issue for key, issue in local.items()}
+    elif children and state.node.node_kind != "milestone":
+        raise SchemaValidationError("Unexpected child issues")
+    if (len(required) != len(request.required_issue_ids) + len(overrides) or len(checks) != len(review.issue_checks)
+            or set(checks) != required or len(reused) != len(request.reused)
+            or required.union(reused) != local.keys() | children.keys()):
         raise SchemaValidationError("Incomplete or duplicate issue checks")
     suite = state.gate_suite
     receipts = set(suite.receipt_ids) if suite and suite.passed else set()
@@ -409,14 +443,15 @@ def _check_existing(state: NodeState, review: Review) -> list[Issue]:
     ):
         raise SchemaValidationError("Invalid candidate evidence")
     issues = []
-    for issue in state.issues:
+    for key, issue in local.items():
         resolved = issue.status == IssueStatus.RESOLVED
-        if issue.id in reused:
-            if not resolved or state.node.node_kind == "milestone" or reused[issue.id] not in receipts:
+        if key in reused:
+            if not resolved or state.node.node_kind == "milestone" or reused[key] not in receipts:
                 raise SchemaValidationError(f"Must recheck {issue.id}")
-            issues.append(issue)
-            continue
-        check = checks[issue.id]
+            if key not in overrides:
+                issues.append(issue)
+                continue
+        check = checks[key]
         if not check.refs or not refs.issuperset(check.refs) or not check.evidence.strip():
             raise SchemaValidationError(f"Missing or invalid evidence for {issue.id}")
         if check.result not in ("resolved", "reopened" if resolved else "open"):
@@ -428,6 +463,18 @@ def _check_existing(state: NodeState, review: Review) -> list[Issue]:
             check.evidence, check.refs,
         )
         issues.append(replace(issue, status=status, history=(*issue.history, event)))
+    linked = {issue.source_id: issue for issue in issues if issue.source_id}
+    for key, finding in children.items():
+        check = checks[key]
+        if not check.refs or not refs.issuperset(check.refs) or not check.evidence.strip():
+            raise SchemaValidationError(f"Missing or invalid evidence for {key}")
+        if key in linked:
+            if (linked[key].status == IssueStatus.RESOLVED) != (check.result == "resolved"):
+                raise SchemaValidationError(f"Conflicting linked result for {key}")
+        elif check.result != "resolved":
+            event = IssueEvent(request.review_id, state.candidate.candidate_id, review.reviewer,
+                               IssueStatus.OPEN, "regression", check.evidence, check.refs)
+            issues.append(Issue(f"B{len(issues) + 1:03d}", finding, IssueStatus.OPEN, (event,), key))
     return issues
 
 
@@ -517,4 +564,323 @@ def compatibility_projection(state: NodeState) -> dict[str, object] | None:
         "nitpicks": [*review.nitpicks, *suggestions],
         "escalate_reason": review.escalate_reason or None,
         "downgraded_from": review.verdict.value if accepted.downgrade_reason else None,
+        "deferred_items": [item.to_dict() for item in review.deferred_items],
+        "resolved_deferral_ids": list(review.resolved_deferral_ids),
     }
+
+
+@dataclass(frozen=True)
+class CriterionRef:
+    id: str
+    document_hash: str
+    index: int
+    text: str
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """A confirmed automated check, including the exact command and frozen clause."""
+    criterion: CriterionRef
+    command: str
+
+
+@dataclass(frozen=True)
+class IssueImpact:
+    # False only after checking both rename endpoints, dependencies, tests, clauses and gates.
+    affected: bool | None = None
+    previous: Coverage | None = None
+    receipt_id: str = ""
+
+
+@dataclass(frozen=True)
+class CandidateEvidence:
+    candidate: Candidate
+    refs: tuple[EvidenceRef, ...]
+    gate_suite: GateSuite | None
+    bindings: Mapping[str, Coverage]
+    delta_present: bool = False
+    suspicious_ids: tuple[str, ...] = ()
+    delta_complete: bool = True
+
+    @property
+    def receipts(self) -> set[str]:
+        suite = self.gate_suite
+        if not suite or suite.candidate != self.candidate or not suite.passed:
+            return set()
+        return {r.id for r in self.refs if r.kind == "gate" and r.id in suite.receipt_ids and r.artifact_key.strip()}
+
+
+@dataclass(frozen=True)
+class IssueSelection:
+    required_issue_ids: tuple[str, ...]
+    reused: tuple[tuple[str, str], ...]
+    reasons: tuple[tuple[str, str], ...]
+
+
+def _issue_index(state: NodeState, tasks: tuple[NodeState, ...]) -> dict[str, Issue]:
+    if state.node.node_kind == "task":
+        if tasks:
+            raise SchemaValidationError("Tasks cannot have child reviews")
+        return {i.id: i for i in state.issues}
+    result = {f"milestone/{state.node.target_id}/{i.id}": i for i in state.issues}
+    for task in tasks:
+        if task.node.run_id != state.node.run_id or task.node.node_kind != "task":
+            raise SchemaValidationError("Invalid milestone child")
+        for issue in task.issues:
+            key = f"task/{task.node.target_id}/{issue.id}"
+            if key in result:
+                raise SchemaValidationError(f"Duplicate child {key}")
+            result[key] = issue
+    return result
+
+
+def select_required_issues(state: NodeState, evidence: CandidateEvidence,
+                           impacts: Mapping[str, IssueImpact], tasks: tuple[NodeState, ...] = ()) -> IssueSelection:
+    """Select before dispatch. The engine supplies all child states and verified impact facts."""
+    required, reused, reasons = [], [], []
+    receipts = evidence.receipts
+    for key, issue in _issue_index(state, tasks).items():
+        impact = impacts.get(key, IssueImpact())
+        previous = impact.previous
+        if state.node.node_kind == "milestone":
+            reason = "milestone"
+        elif issue.status != IssueStatus.RESOLVED:
+            reason = issue.status.value
+        elif impact.affected is not False:
+            reason = "affected_or_unknown"
+        elif (evidence.candidate != state.candidate or evidence.gate_suite != state.gate_suite
+              or not previous or not previous.command.strip() or previous.criterion.id != issue.finding.criterion
+              or not previous.criterion.document_hash.strip() or not previous.criterion.text.strip()
+              or impact.receipt_id not in receipts or evidence.bindings.get(impact.receipt_id) != previous):
+            reason = "missing_matching_receipt"
+        else:
+            reused.append((key, impact.receipt_id))
+            reasons.append((key, "unchanged_and_reverified"))
+            continue
+        required.append(key)
+        reasons.append((key, reason))
+    return IssueSelection(tuple(required), tuple(reused), tuple(reasons))
+
+
+@dataclass(frozen=True)
+class ReviewContext:
+    state: NodeState
+    request: ReviewRequest
+    reviewer: str
+    artifact_key: str
+    criteria: tuple[CriterionRef, ...]
+    evidence: CandidateEvidence
+    impacts: Mapping[str, IssueImpact]
+    tasks: tuple[NodeState, ...] = ()
+    scope_review: bool = False
+    deferral_ids: tuple[str, ...] = ()
+    deferrals_verified: bool = True
+
+
+@dataclass(frozen=True)
+class ReviewInvalid:
+    error: str
+    action: Literal["correct", "wait", "discard"]
+
+
+def _text(value: object, field: str, *, optional: bool = False) -> str:
+    if not isinstance(value, str) or (not optional and not value.strip()):
+        raise SchemaValidationError(f"Invalid or missing {field}")
+    return value
+
+
+def _array(value: object, field: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise SchemaValidationError(f"Expected array: {field}")
+    return value
+
+
+def _objects(value: object, field: str) -> list[dict[str, Any]]:
+    items = _array(value, field)
+    if not all(isinstance(item, dict) for item in items):
+        raise SchemaValidationError(f"Expected objects: {field}")
+    return items
+
+
+def _ids(value: object, field: str) -> tuple[str, ...]:
+    ids = tuple(_text(item, field) for item in _array(value, field))
+    if len(set(ids)) != len(ids):
+        raise SchemaValidationError(f"Duplicate {field}")
+    return ids
+
+
+def _path(value: object, field: str) -> str:
+    path = _text(value, field)
+    if (path != path.strip() or any(c in path for c in '\\:*?[]\x00')
+            or any(part in ("", ".", "..") for part in path.split("/"))):
+        raise SchemaValidationError(f"Expected exact repository path: {field}")
+    return path
+
+
+def _finding(item: dict[str, Any], criteria: set[str]) -> Finding:
+    if "id" in item:
+        raise SchemaValidationError("New findings cannot assign an id")
+    tier = _issue_tier(item.get("tier"))
+    optional = tier != "blocking"
+    message = _text(item.get("message"), "message")
+    file = "" if optional and item.get("file", "") == "" else _path(item.get("file"), "file")
+    line = item.get("line")
+    symbol = _text(item.get("symbol", ""), "symbol", optional=True)
+    if line is not None and (type(line) is not int or line <= 0):
+        raise SchemaValidationError("Invalid line")
+    if not optional and line is None and not symbol.strip():
+        raise SchemaValidationError("Missing line or symbol")
+    fields = {key: _text(item.get(key, ""), key, optional=optional)
+              for key in ("category", "criterion", "suggested_fix", "verification")}
+    if not optional and fields["criterion"] not in criteria:
+        raise SchemaValidationError("Unknown criterion")
+    paths = tuple(RelatedPath(_path(p.get("path"), "related_paths.path"), _text(p.get("reason"), "reason"))
+                  for p in _objects(item.get("related_paths", []), "related_paths"))
+    return Finding(file=file, message=message, line=line, symbol=symbol, related_paths=paths, tier=tier, **fields)
+
+
+def _changes(raw: dict[str, Any], evidence: CandidateEvidence, issues: set[str],
+             findings: tuple[Finding, ...]) -> tuple[ChangeCheck, ...]:
+    delta = raw.get("delta_result")
+    allowed = ("related", "unrelated") if evidence.delta_present else ("not_applicable",)
+    if delta not in allowed or not evidence.delta_complete:
+        raise SchemaValidationError("Invalid delta_result or incomplete delta")
+    blocks = {r.id for r in evidence.refs if r.kind == "change"}
+    if evidence.delta_present and not blocks:
+        raise SchemaValidationError("Missing delta blocks")
+    seen = set()
+    checks = []
+    for item in _objects(raw.get("change_checks"), "change_checks"):
+        key = _text(item.get("id"), "change_checks.id")
+        if not evidence.delta_present or key not in blocks or key in seen:
+            raise SchemaValidationError(f"Unexpected change {key}")
+        seen.add(key)
+        result = item.get("result")
+        ids = _ids(item.get("issue_ids", []), "issue_ids")
+        index = item.get("new_issue_index")
+        if result not in ("related", "unrelated") or not issues.issuperset(ids):
+            raise SchemaValidationError(f"Invalid change result or issue_ids for {key}")
+        if "new_issue_index" in item:
+            if (result != "unrelated" or type(index) is not int or not 0 <= index < len(findings)
+                    or findings[index].tier != "blocking"):
+                raise SchemaValidationError(f"Invalid new_issue_index for {key}")
+        elif not ids:
+            raise SchemaValidationError(f"Missing issue association for {key}")
+        checks.append(ChangeCheck(key, result, _text(item.get("evidence"), f"{key}.evidence"), ids, index))
+    missing = set(evidence.suspicious_ids) - seen
+    if missing:
+        raise SchemaValidationError(f"Missing change_checks: {sorted(missing)}")
+    if (delta == "unrelated") != any(check.result == "unrelated" for check in checks):
+        raise SchemaValidationError("delta_result contradicts change_checks")
+    return tuple(checks)
+
+
+def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
+    state, request, evidence = ctx.state, ctx.request, ctx.evidence
+    if raw.get("target_id") != state.node.target_id or raw.get("candidate_id") != state.candidate.candidate_id:
+        raise SchemaValidationError("Incorrect target_id or candidate_id")
+    if "repair_contract" in raw:
+        require_contract(raw, has_state=True)
+    if raw.get("review_id", request.review_id) != request.review_id:
+        raise SchemaValidationError("Incorrect review_id")
+    verdict = VerdictKind(_text(raw.get("verdict"), "verdict"))
+    reason = raw.get("escalate_reason")
+    reason = "" if reason is None else _text(reason, "escalate_reason", optional=True)
+    if verdict == VerdictKind.PLAN_AMENDMENT:
+        for field in ("blocking_issues", "issue_checks", "change_checks", "resolved_deferral_ids", "deferred_items"):
+            if raw.get(field, []) != []:
+                raise SchemaValidationError(f"Amendment cannot adjudicate {field}")
+        return Review(request, ctx.reviewer, verdict, _text(raw.get("summary", reason), "amendment reason"),
+                      escalate_reason=reason, artifact_key=ctx.artifact_key)
+
+    summary = _text(raw.get("summary"), "summary")
+    if "confidence" in raw:
+        confidence = raw["confidence"]
+        try:
+            if isinstance(confidence, bool) or not math.isfinite(float(confidence)):
+                raise ValueError
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise SchemaValidationError("confidence must be a finite number") from exc
+    selection = select_required_issues(state, evidence, ctx.impacts, ctx.tasks)
+    required = set(request.required_issue_ids)
+    if (required != set(selection.required_issue_ids) or len(required) != len(request.required_issue_ids)
+            or sorted(request.reused) != sorted(selection.reused)):
+        raise SchemaValidationError(f"Incorrect required_issue_ids: expected {selection.required_issue_ids}")
+    issues = _issue_index(state, ctx.tasks)
+    evidence_ids = {r.id for r in evidence.refs}
+    checks = []
+    seen = set()
+    for item in _objects(raw.get("issue_checks"), "issue_checks"):
+        key = _text(item.get("id"), "issue_checks.id")
+        result = item.get("result")
+        if key in seen or key not in issues or (key not in required and result != "reopened"):
+            raise SchemaValidationError(f"Unexpected or duplicate issue {key}")
+        seen.add(key)
+        resolved = issues[key].status == IssueStatus.RESOLVED
+        if result not in ("resolved", "reopened" if resolved else "open"):
+            raise SchemaValidationError(f"Invalid result for {key}")
+        refs = _ids(item.get("refs"), f"{key}.refs")
+        if not refs or not evidence_ids.issuperset(refs):
+            raise SchemaValidationError(f"Invalid refs for {key}")
+        checks.append(IssueCheck(key, result, refs, _text(item.get("evidence"), f"{key}.evidence")))
+    if required - seen:
+        raise SchemaValidationError(f"Missing issue_checks: {sorted(required - seen)}")
+
+    criteria = {c.id for c in ctx.criteria if c.document_hash.strip() and c.text.strip() and c.id.strip()}
+    if len(criteria) != len(ctx.criteria):
+        raise SchemaValidationError("Incomplete or duplicate criterion references")
+    for key, receipt in request.reused:
+        if evidence.bindings[receipt].criterion not in ctx.criteria:
+            raise SchemaValidationError(f"Stale criterion for {key}")
+    findings = tuple(_finding(item, criteria) for item in _objects(raw.get("blocking_issues"), "blocking_issues"))
+    known = {issue.finding.identity: key for key, issue in issues.items()}
+    for finding in findings:
+        if finding.identity in known:
+            raise SchemaValidationError(f"Use existing ID {known[finding.identity]}")
+    changes = _changes(raw, evidence, set(issues), findings)
+    unresolved = {c.id for c in checks if c.result != "resolved"}
+    for change in changes:
+        if (change.result == "unrelated" and change.new_issue_index is None
+                and unresolved.isdisjoint(change.issue_ids)):
+            raise SchemaValidationError(f"Unrelated change {change.id} requires an unresolved issue")
+    nitpicks = tuple(_text(n, "nitpicks") for n in _array(raw.get("nitpicks", []), "nitpicks"))
+    deferred = tuple(DeferredScopeItem.from_dict(d) for d in _objects(raw.get("deferred_items", []), "deferred_items"))
+    if deferred and (not ctx.scope_review or state.node.node_kind != "task"
+                     or any(d.criterion_ref not in criteria for d in deferred)):
+        raise SchemaValidationError("Unexpected deferred_items or criterion_ref")
+    for item in deferred:
+        for path in item.suggested_paths:
+            _path(path, "suggested_paths")
+    confirmed = _ids(raw.get("resolved_deferral_ids", []), "resolved_deferral_ids")
+    if ((confirmed or ctx.deferral_ids) and state.node.node_kind != "milestone"
+            or not set(ctx.deferral_ids).issuperset(confirmed) or set(confirmed).intersection(issues)):
+        raise SchemaValidationError("Unexpected resolved_deferral_ids")
+    verified = ctx.deferrals_verified and sorted(confirmed) == sorted(ctx.deferral_ids)
+    if ctx.scope_review and "deferred_items" not in raw and not unresolved and not any(
+        f.tier == "blocking" for f in findings
+    ):
+        raise SchemaValidationError("Missing deferred_items")
+    return Review(
+        request, ctx.reviewer, verdict, summary, findings, tuple(checks), nitpicks, reason, ctx.artifact_key,
+        raw["delta_result"], verified, changes, confirmed, deferred,
+        tuple((key, issue.finding) for key, issue in issues.items() if key.startswith("task/")),
+    )
+
+
+def validate_review(raw: str | dict[str, Any], context: ReviewContext) -> Review | ReviewInvalid:
+    """Dry-run the immutable transition. Only persist a returned Review via apply_review."""
+    state, request, evidence = context.state, context.request, context.evidence
+    if (state.pending != Pending("review", request) or evidence.candidate != state.candidate
+            or evidence.refs != request.evidence or evidence.gate_suite != state.gate_suite):
+        return ReviewInvalid("Stale request or candidate evidence", "discard")
+    try:
+        if isinstance(raw, str):
+            # Do not salvage a nested object from a damaged JSON document or array.
+            raw = json.loads(raw) if raw.lstrip().startswith(("{", "[")) else extract_json_object(raw)
+        if not isinstance(raw, dict):
+            raise SchemaValidationError("Expected review object")
+        review = _validate_payload(raw, context)
+        apply_review(state, review)
+        return review
+    except (ValueError, RecursionError) as exc:
+        return ReviewInvalid(str(exc), "wait" if request.correction else "correct")
