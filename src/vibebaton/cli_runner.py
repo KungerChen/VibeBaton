@@ -57,6 +57,7 @@ class CLIResult:
     failure_kind: str = ""
     call_id: str = ""
     artifact_key: str = ""
+    invalid_utf8: bool = False
 
     @property
     def text(self) -> str:
@@ -642,7 +643,7 @@ class _TailBuffer:
                 self._size -= excess
             self.truncated = True
 
-    def decode(self) -> str:
+    def decode(self, *, errors: str = "replace") -> str:
         if not self._chunks:
             return ""
         data = b"".join(self._chunks)
@@ -652,7 +653,7 @@ class _TailBuffer:
                 drop += 1
             if drop:
                 data = data[drop:]
-        text = data.decode("utf-8", errors="replace")
+        text = data.decode("utf-8", errors=errors)
         while len(text.encode("utf-8")) > self._limit and text:
             text = text[1:]
         return text
@@ -930,6 +931,9 @@ def review_template_error(
     allowed = {"model", "model_name", "speed", "effort", "prompt", "prompt_file",
                "output_file", "package_root", "workdir"}
     for token in template:
+        # Nested placeholders would leave a literal pair of braces after rendering.
+        if re.search(r"\{\s*\{", token) or re.search(r"\{[a-zA-Z_]+\}\}", token):
+            return "Invalid command placeholder"
         # JSON object keys are quoted. Bare fields must close and match exactly.
         for match in re.finditer(r"\{(?=\s*[^{}\s\"'])([^{}]*)(\}?)", token):
             if not match[2] or match[1] not in allowed:
@@ -1290,10 +1294,18 @@ async def run_provider_cli(
             job.release()
 
     duration = time.monotonic() - start
-    stdout_text = stdout_chunks.decode()
+    invalid_utf8 = False
+    errors = "strict" if review_startup else "replace"
+    try:
+        stdout_text = stdout_chunks.decode(errors=errors)
+        out_file_text = output_file.read_text(encoding="utf-8", errors=errors) if output_file.exists() else None
+    except UnicodeDecodeError:
+        # Preserve the distinction between corrupt transport and a real U+FFFD in user text.
+        invalid_utf8 = True
+        stdout_text = stdout_chunks.decode()
+        out_file_text = output_file.read_text(encoding="utf-8", errors="replace") if output_file.exists() else None
     stderr_text = stderr_chunks.decode()
     exit_code = proc.returncode if proc.returncode is not None else -1
-    out_file_text = output_file.read_text(encoding="utf-8", errors="replace") if output_file.exists() else None
 
     status: CLIStatus = "ok" if exit_code == 0 else "error"
     retry_after_sec = None
@@ -1332,14 +1344,14 @@ async def run_provider_cli(
         stdout_text, stderr_text, out_file_text,
         provider_type=provider.type, command=cmd, provider_name=provider.name,
     )
-    if status == "error" and provider.auth_error_regex:
-        auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error)))
-        if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
-            status = "auth_failed"
-    elif status == "ok" and parsed.error:
+    if status == "ok" and parsed.error:
         status = "error"
         if parsed.error not in stderr_text:
             stderr_text = f"{stderr_text}\n{parsed.error}" if stderr_text else parsed.error
+    if status == "error" and provider.auth_error_regex and (exit_code != 0 or review_startup):
+        auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error)))
+        if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
+            status = "auth_failed"
     cost_usd = None
     if parsed.prompt_tokens + parsed.completion_tokens > 0:
         try:
@@ -1368,6 +1380,7 @@ async def run_provider_cli(
         cached_tokens=parsed.cached_tokens,
         cost_usd=cost_usd,
         parsed_text=parsed.text if parsed.structured else None,
+        invalid_utf8=invalid_utf8,
         quota_kind=quota_kind,
         reset_at=reset_at,
         quota_summary=quota_summary,

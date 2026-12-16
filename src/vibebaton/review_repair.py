@@ -657,6 +657,9 @@ def select_required_issues(state: NodeState, evidence: CandidateEvidence,
     """Select before dispatch. The engine supplies all child states and verified impact facts."""
     required, reused, reasons = [], [], []
     receipts = evidence.receipts
+    changed = {path.casefold() for item in state.rounds
+               if item.billing_status == "charged" and item.output_candidate == state.candidate
+               for path in item.changed_paths}
     for key, issue in _issue_index(state, tasks).items():
         impact = impacts.get(key, IssueImpact())
         previous = impact.previous
@@ -664,7 +667,8 @@ def select_required_issues(state: NodeState, evidence: CandidateEvidence,
             reason = "milestone"
         elif issue.status != IssueStatus.RESOLVED:
             reason = issue.status.value
-        elif impact.affected is not False:
+        elif (impact.affected is not False or issue.finding.file.casefold() in changed
+              or any(p.path.casefold() in changed for p in issue.finding.related_paths)):
             reason = "affected_or_unknown"
         elif (evidence.candidate != state.candidate or evidence.gate_suite != state.gate_suite
               or not previous or not previous.command.strip() or previous.criterion.id != issue.finding.criterion

@@ -6127,3 +6127,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 已知 CLI 沿用只读参数。自定义脚本缺少统一权限开关，审核前后检查 Git 提交、树、分支、索引及工作区，拒收改树结果并保留现场。tests/test_repair_review.py 在临时 Git 仓库实际运行本地脚本，覆盖初审改写、补正暂存和备用新增文件。另在 tests/test_repair_criteria.py 和 tests/test_repair_review_calls.py 验证材料及派发。
 - 指定第一组 9 模块 171 项通过，第二组 5 模块先后 84、88 项通过。一次复跑误传会话号，测试未启动，改用模块名重跑通过。补齐用例及排队重选后，复跑第二组全部模块和第一组中的 test_repair_review、test_reviewer_fallback、test_review_tiers、test_evidence，共 194 项通过，零波动。见 %TEMP%/m2-580-a.log、m2-580-b.log、m2-580-b3.log、m2-580-final.log。附加 CLI、DSH、强度及审核 4 模块共 153 项，跳过 5 项，无失败，见 m2-580-extra.log。各次用例有重叠。
 - git diff --check 通过。未提交，回退时按基线核对本轮差异。已自测，待引擎在集成提交上执行全量 Python、前端测试、类型检查和构建，待复审及用户验收。未调用真实模型。
+
+<a id="20261216-104022-p32-review-host"></a>
+## 20261216-104022-p32-review-host
+
+- 2026-12-16 PST，M2 累计返修接管与验证。接管基线 8155d4a。
+- 运行 55bd1d 的 M2 已有 6 次自动返修。按用户要求，同一里程碑累计两次后由宿主直接解决，交还后保留机械门禁和独立复审。原引擎在每次 failure_retried 清零，后续在交还启动时按真实登记减作废计算剩余额度，仅对该里程碑应用，进入门禁后恢复下一里程碑预算。
+- 复审 11 项均复现。engine.py 核对已登记的验收原文，对固定 CLI 施加同等只读参数，冷却后复查余额，诊断包含跳过席位及分类。review_repair.py 根据实际改动阻止错误免核。evidence.py 保留粗体和嵌套章节。cli_runner.py 隔离损坏的 UTF-8、嵌套占位符和进程成功返回的认证错误。db.py 将拒绝重审后的新待办和原候选事务绑定，拒绝保持暂停，旧批准不能重放。
+- tests/test_repair_criteria.py、test_repair_review.py、test_repair_review_calls.py 新增 12 个用例，修复前先失败，修复后通过。另跑 17 模块 322 项，零失败、零波动、零未运行。证据见 vb-p32/evidence/m2-host-red.log、m2-host-verify.log。已自测，待引擎复审及用户验收。
+- 为减少多轮返工，独立运行的审核提示补充查阅完整条款和差异，执行者按同类变体做成组测试。早期两轮的 19 个可比用例回放在 638c428、580565b、8155d4a 未通过数为 19、11、0，不能当作总体缺陷率。报告和预先登记的后续 15 组检查在 evidence/M2-analysis.md、p32-forward-checks.json。Git 2.55 同安装目录入口 A/B 四次 test_core 21 项均通过，直接入口均值 10.6 秒，原入口 18.3 秒，后续仅在自举子进程试用。原配置和原种子保留。

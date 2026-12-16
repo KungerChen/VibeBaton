@@ -473,6 +473,14 @@ class _ReviewCall:
     lineup: tuple[str, ...]
     prior: tuple[dict[str, Any], ...]
 
+    def skipped(self, provider: str, model: str, reason: str) -> dict[str, Any]:
+        candidate = self.request.candidate
+        return dict(provider=provider, model=model, purpose=self.purpose, reason=reason,
+                    node_kind=candidate.node.node_kind, target_id=candidate.node.target_id,
+                    cycle=candidate.cycle, candidate_id=candidate.candidate_id,
+                    review_id=self.request.review_id, review_kind=self.request.review_kind,
+                    correction=self.request.correction)
+
 
 class _ReviewerUnavailable(_ProviderQuotaExhausted):
     """A review call failed on the role and every fallback; nothing was reviewed.
@@ -481,7 +489,8 @@ class _ReviewerUnavailable(_ProviderQuotaExhausted):
     send unchanged work through remediation rounds.
     """
 
-    def __init__(self, actor: str, result: CLIResult) -> None:
+    def __init__(self, actor: str, result: CLIResult, *, category: str = "review_unavailable") -> None:
+        self.category = category
         detail = result.failure_excerpt(300)
         RuntimeError.__init__(self, f"Reviewer {actor} could not run ({result.status})" + (f": {detail}" if detail else ""))
 
@@ -1169,7 +1178,10 @@ class OrchestrationEngine:
             self._check_dispatch_pause(run_id)
             if not workdir.is_dir():
                 raise NotADirectoryError(workdir)
-            active_provider = _panel_read_only_provider(active_provider, read_only_cli_flags(active_provider))
+            if active_provider.type != "http" and active_provider.command:
+                # Fixed command providers use the same CLI transport as type=cli.
+                flags = read_only_cli_flags(active_provider.command[0])
+                active_provider = _panel_read_only_provider(active_provider, flags)
             artifact_key = re.sub(r"[^a-zA-Z0-9_-]", "_", artifact_key)[:36]
             # Dispatch appends only batch-safe ASCII identifiers to this basename.
             root = self._runtime_dir(run_id)
@@ -1181,8 +1193,7 @@ class OrchestrationEngine:
             if error:
                 self.store.log_event(
                     run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
-                    message=error, payload=dict(provider=active_provider.name, model=active_model,
-                                                purpose=review_call.purpose, reason="template_error"),
+                    message=error, payload=review_call.skipped(active_provider.name, active_model, "template_error"),
                 )
                 return CLIResult("error", 2, "", error, 0, [], failure_kind="template_error")
         rt_dir = self._runtime_dir(run_id)
@@ -1305,6 +1316,9 @@ class OrchestrationEngine:
                 if woken_early and reassigned is not None:
                     raise _NodeModelReassigned(reassigned[0], reassigned[1])
 
+            if review_call and self._provider_is_billing_exhausted(active_provider.name):
+                return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
+                                 quota_kind="billing_exhausted", failure_kind="billing_skipped")
             if not review_call and run_id in self._limited_runs:
                 state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
                 if state["reached"] is not None:
@@ -1567,7 +1581,7 @@ class OrchestrationEngine:
                 if name == "host_native" or name not in cfg.providers:
                     self.store.log_event(
                         run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
-                        payload=dict(provider=name, model=model, purpose=review_call.purpose, reason="provider_missing"),
+                        payload=review_call.skipped(name, model, "provider_missing"),
                     )
                     continue
                 targets.append(FallbackTarget(name, model))
@@ -4243,7 +4257,7 @@ class OrchestrationEngine:
     ) -> tuple[str, str]:
         role = cfg.roles.get(reviewer_role)
         if role is None or reviewer_role in ("critical_executor", "bulk_worker", "tactical_planner"):
-            raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Invalid review role", 0, []))
+            raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Invalid review role", 0, []), category="invalid_review_role")
         template = f"prompts/repair_v1_{node.node_kind}_review.md"
         if instructions is None:
             instructions = self._load_prompt_template(replace(role, prompt_file=template))
@@ -4251,7 +4265,7 @@ class OrchestrationEngine:
             raise ValueError(f"Missing or empty review template: {template}")
         return template, instructions
 
-    def _review_history(self, request: ReviewRequest) -> tuple[dict[str, Any], ...]:
+    def _review_history(self, request: ReviewRequest, *, include_skipped: bool = False) -> tuple[dict[str, Any], ...]:
         candidate = request.candidate
         node = candidate.node
         binding = dict(node_kind=node.node_kind, target_id=node.target_id, cycle=candidate.cycle,
@@ -4260,9 +4274,11 @@ class OrchestrationEngine:
         history = []
         logins = {}
         for event in self.store.get_events(node.run_id, limit=-1):
-            if event["kind"] == "role_completed":
+            if event["kind"] == "role_completed" or (include_skipped and event["kind"] == "review_target_skipped"):
                 payload = json.loads(event["payload_json"])
                 if all(payload.get(k) == v for k, v in binding.items()):
+                    if event["kind"] == "review_target_skipped":
+                        payload.update(status="skipped", failure_kind=payload["reason"])
                     history.append(payload)
             elif event["kind"] in ("waiting_human_decision", "human_decision"):
                 decision = json.loads(event["payload_json"])
@@ -4292,7 +4308,7 @@ class OrchestrationEngine:
                     return saved.decode("utf-8")
             except (FileNotFoundError, UnicodeDecodeError):
                 pass
-        raise _ReviewerUnavailable(call["role"], CLIResult("error", 2, "", "Missing original instructions", 0, []))
+        raise _ReviewerUnavailable(call["role"], CLIResult("error", 2, "", "Missing original instructions", 0, []), category="review_instructions_missing")
 
     async def _invoke_review_call(
         self, *, request: ReviewRequest, reviewer_role: str, prompt: str, workdir: Path,
@@ -4326,7 +4342,7 @@ class OrchestrationEngine:
             original = prior[0]
             if (not original.get("lineup") or original.get("context_hash") != context_hash
                     or original["role"] != reviewer_role):
-                raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Review context changed", 0, []))
+                raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Review context changed", 0, []), category="review_context_changed")
             lineup = tuple(original["lineup"])
             instructions = self._saved_review_template(node.run_id, prior[-1])
             if any(c["status"] == "ok" and c["correction"] == request.correction for c in prior):
@@ -4409,6 +4425,15 @@ class OrchestrationEngine:
                        and json.loads(task["spec_json"]).get("verify_cmd") == sample.spec.verify_cmd)
         if not matches:
             raise SchemaValidationError("Review commands differ from registered plan")
+        # A reviewer cannot add or omit criteria by supplying a modified sample.
+        registered = {row["id"]: json.loads(row["spec_json"]) for row in (tasks if milestone else [task])}
+        specs = sample.spec.tasks if milestone else [sample.spec]
+        if len(specs) != len(registered) or any(
+            spec.id not in registered
+            or spec.acceptance_criteria != registered[spec.id].get("acceptance_criteria", [])
+            for spec in specs
+        ):
+            raise SchemaValidationError("Review criteria differ from registered plan")
         selected = select_required_issues(state, sample.evidence, sample.impacts, children, sample.bindings)
         if (request.required_issue_ids, request.reused) != (selected.required_issue_ids, selected.reused):
             raise SchemaValidationError("Stale required issues or reuse evidence")
@@ -4423,7 +4448,7 @@ class OrchestrationEngine:
                 if history:
                     instructions = self._saved_review_template(run_id, history[-1])
                 if request.correction and instructions is None:
-                    raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Missing original instructions", 0, []))
+                    raise _ReviewerUnavailable(reviewer_role, CLIResult("error", 2, "", "Missing original instructions", 0, []), category="review_instructions_missing")
                 _, instructions = self._review_template(node, cfg, reviewer_role, instructions)
                 material = evidence.build_repair_material(
                     "correction" if request.correction else purpose, run_dir=self._runtime_dir(run_id),
@@ -4448,21 +4473,22 @@ class OrchestrationEngine:
             except _ProviderQuotaExhausted as exc:
                 # Only report seat identifiers and engine categories, never provider output.
                 attempts = []
-                for call in self._review_history(request):
+                for call in self._review_history(request, include_skipped=True):
                     if call["correction"] != request.correction:
                         continue
                     seat = f"{call['provider']}:{call['model']}"
                     category = call["failure_kind"] or call["status"]
                     if re.fullmatch(r"[\w./:@+-]+", seat) and re.fullmatch(r"[a-z_]+", category):
                         attempts.append(f"{seat} ({category})")
-                reason = "review_unavailable" if isinstance(exc, _ReviewerUnavailable) else "quota_exhausted"
+                reason = exc.category if isinstance(exc, _ReviewerUnavailable) else "quota_exhausted"
                 detail = ", ".join(attempts) if attempts else "no dispatch"
                 change = ReviewFailure(request, f"{reason} [{detail}]", "", unavailable=True)
                 operation = uuid.uuid4().hex
             else:
                 context = ReviewContext(state, request, actor, result.artifact_key, material.criteria,
                                         sample.evidence, sample.impacts, children, scope, ids, bindings=sample.bindings)
-                checked = validate_review(result.text, context)
+                checked = (ReviewInvalid("Malformed UTF-8 in review output", "wait" if request.correction else "correct")
+                           if result.invalid_utf8 else validate_review(result.text, context))
                 if scope and not isinstance(checked, ReviewInvalid) and checked.deferred_items:
                     proposed = ReviewVerdict(node.target_id, actor, checked.verdict, checked.summary,
                                              escalate_reason=checked.escalate_reason or None,

@@ -2152,6 +2152,7 @@ class StateStore:
     ) -> dict[str, Any]:
         run_id, task_id, milestone_id = waiting["run_id"], waiting["task_id"], waiting["milestone_id"]
         next_status = TaskStatus.PENDING
+        reconsider = None
         if waiting["decision_kind"] == "general" and (task_id or milestone_id) and waiting["candidate_sha"]:
             node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
             current = self._repair_state(conn, node)
@@ -2172,6 +2173,8 @@ class StateStore:
                                             milestone_id=milestone_id, payload=dict(review_id=request.review_id,
                                             candidate_id=current.candidate.candidate_id, review_kind=request.review_kind,
                                             decision_id=waiting["decision_id"]))
+                else:
+                    reconsider = current
         status = "auto_approved" if source == "policy" else "consumed"
         conn.execute(
             "UPDATE run_decisions SET status = ?, consumed_at = ? WHERE decision_id = ?",
@@ -2186,6 +2189,19 @@ class StateStore:
             conn, run_id, "auto_approved" if source == "policy" else "human_decision", actor=actor,
             task_id=task_id, milestone_id=milestone_id, message=f"Resolved with '{decision}': {note}", payload=payload,
         )
+        if reconsider is not None:
+            # A refusal pauses the run. Only a fresh decision for this exact
+            # candidate can subsequently start a new review request.
+            fresh = self._open_decision_in_conn(
+                conn, run_id, "general", milestone_id, task_id, reconsider.candidate.candidate_sha,
+                prompt="审核已暂停。批准后只重新审核原候选，拒绝将保持暂停。", reason="review_only",
+            )
+            updated = replace(reconsider, pending=replace(reconsider.pending, decision_id=fresh),
+                              revision=reconsider.revision + 1)
+            conn.execute("UPDATE review_repair_state SET revision=?, state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (updated.revision, json.dumps(asdict(updated)), run_id,
+                          updated.node.node_kind, updated.node.target_id))
         if decision != "approve":
             return payload
 

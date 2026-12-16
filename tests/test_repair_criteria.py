@@ -114,6 +114,19 @@ class RepairCriteriaTests(unittest.TestCase):
                     self.assertEqual(json.loads(material.content)["acceptance_sections"], [section])
                     self.assertEqual({c.id: c.text for c in material.criteria}["AC-11"], CLAUSE)
 
+    def test_bold_root_keeps_subsections_and_nested_constraints_keep_their_own_numbers(self):
+        from vibebaton.evidence import _repair_sections
+        for heading in ("**Constraints**", "## Constraints"):
+            text = (heading + "\n### Storage\nNEVER DELETE DATA\n## Acceptance\n1. Keep backups\n"
+                    "### Constraints\n1. Safety\n### Rollback\n2. Verify restore\n")
+            with self.subTest(heading=heading):
+                sections, clauses = _repair_sections(text)
+                self.assertEqual(clauses, {1: "Keep backups", 2: "Verify restore"})
+                constraints = "".join(sections["constraints"])
+                self.assertIn("NEVER DELETE DATA", constraints)
+                self.assertIn("1. Safety", constraints)
+                self.assertNotIn("1. Safety", "".join(sections["acceptance"]))
+
     def test_bold_labels_do_not_end_markdown_sections(self):
         source = ("## Constraints\n**Testing**\nCheck\n### Storage\nKeep backups\n"
                   "## Acceptance\n**Verification**\n11. First\n### Rollback\n12. Second\n")

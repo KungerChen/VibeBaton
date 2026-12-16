@@ -683,7 +683,9 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
     sections: dict[str, list[list[str]]] = {"acceptance": [], "constraints": []}
     acceptance_lines: list[str] = []
     section = fence = None
-    depth = parent_depth = 0
+    depth = 0
+    parents: list[tuple[str, int, list[str]]] = []
+    block: list[str] = []
     lines = text.splitlines(keepends=True)
     headings = {}
     fenced = set()
@@ -706,28 +708,29 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
             acceptance_lines.append("")
             if kind is None and _BOUNDARY_HEADING.search(label):
                 kind = "constraints"
-            # A bold label inside a Markdown section has no heading rank of its own.
-            if not level and depth:
-                level = depth + 1
-            if parent_depth and level <= depth:
-                section, depth, parent_depth = "constraints", parent_depth, 0
-            nested = section == "constraints" and depth and level > depth and kind == "acceptance"
+            # A bold root must retain ordinary Markdown subheadings. Within
+            # a section a bold label is subordinate, never a new document root.
+            level = level or depth + 1
+            while parents and level <= depth:
+                section, depth, block = parents.pop()
+            nested = (section is not None and level > depth and kind != section
+                      and headings[pos][1] in sections)
             if nested and re.match(r"tests?\b|testing\b", label, re.IGNORECASE):
-                # Keep unnumbered Testing notes in their surrounding constraints.
                 nested = bool(acceptance_criteria("".join(lines[pos:ends[pos]])))
             if nested:
-                parent_depth = depth
-            if nested or not section or not level or not depth or level <= depth:
+                parents.append((section, depth, block))
+            if nested or not section or level <= depth:
                 section = kind if kind in sections else None
-                depth = level
+                depth = level if section else 0
                 if section:
-                    sections[section].append([])
+                    block = []
+                    sections[section].append(block)
             if section == "acceptance":
                 acceptance_lines.append(inline + line[len(line.rstrip("\r\n")):])
         elif section == "acceptance" and pos not in fenced:
             acceptance_lines.append(line)
         if section:
-            sections[section][-1].append(line)
+            block.append(line)
 
     clauses = {}
     for index, parts in _numbered_clauses(acceptance_lines):

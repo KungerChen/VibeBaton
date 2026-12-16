@@ -375,6 +375,47 @@ class ReviewCalls(EngineHarness):
             await self.call()
         self.assertEqual(len(self.events("role_invoked")), 1)
 
+    async def test_fixed_cli_cannot_retain_write_access(self):
+        main = self.cfg.providers["main"]
+        main.type = "fixed"
+        main.command = ["codex", "exec", "--sandbox", "workspace-write", "-m", "{model}", "-"]
+        await self.call()
+        actual = self.cli.call_args.args[0].command
+        self.assertIn("read-only", actual)
+        self.assertNotIn("workspace-write", actual)
+        self.assertIn("workspace-write", main.command)
+
+    async def test_nested_placeholder_skips_without_metering(self):
+        self.cfg.providers["main"].command = ["cli", "--model={{model}}"]
+        self.store.log_event("v1", "limits_in_force", payload={"max_invocations": 1})
+        self.assertEqual((await self.call())[1], "backup:second")
+        self.assertEqual([c["provider"] for c in self.events("role_invoked")], ["backup"])
+
+    async def test_structured_auth_error_on_successful_process(self):
+        from vibebaton.cli_runner import run_provider_cli
+        p = self.cfg.providers["main"]
+        p.command = [sys.executable, "-c", """print('{"type":"result","is_error":true,"result":"401 unauthorized"}')""",
+                     "--output-format", "json", "{model}"]
+        p.auth_error_regex = "401 unauthorized"
+        self.role.fallback.clear()
+        with patch("vibebaton.engine.run_provider_cli", run_provider_cli):
+            with self.assertRaises(_ProviderAuthExpired):
+                await self.call()
+        self.assertEqual(self.events()[-1]["status"], "auth_failed")
+
+    async def test_billing_exhausted_during_cooldown_blocks_dispatch(self):
+        self.role.fallback.clear()
+        self.store.trigger_provider_cooldown("main", [10], "short")
+        async def exhaust(*a, **kw):
+            self.store.trigger_provider_cooldown("main", [10], "balance", quota_kind="billing_exhausted")
+            return False
+        with patch.object(self.engine, "_wait_provider_cooldown", side_effect=exhaust):
+            with self.assertRaises(_ProviderQuotaExhausted):
+                await self.call()
+        self.cli.assert_not_awaited()
+        self.assertFalse(self.events("role_invoked"))
+        self.assertTrue(self.engine._provider_is_billing_exhausted("main"))
+
     async def test_removed_override_skips_default(self):
         _, actor = await self.call(overrides={self.role.name: "removed:model@high"})
         self.assertEqual(actor, "backup:second")

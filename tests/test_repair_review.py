@@ -194,6 +194,22 @@ class RepairReviewTests(unittest.TestCase):
         self.accept(raw, ctx)
         self.invalid(dict(raw, verdict="PASS"), ctx)
 
+    def test_sealed_paths_override_negative_impact(self):
+        from vibebaton.review_repair import RelatedPath, RepairRound
+        state = self.accept(golden_review(), c17_context())
+        first, *rest = state.issues
+        finding = replace(first.finding, related_paths=(RelatedPath("lib/dep.py", "used by A"),))
+        state = replace(state, issues=(replace(first, finding=finding), *rest))
+        proof = IssueImpact(False, COVERAGE, "G1")
+        ctx = scripted_context(state, number=18, impacts={"B001": proof})
+        for path, required in ((finding.file, True), ("lib/dep.py", True), ("other.py", False)):
+            with self.subTest(path=path):
+                repair = RepairRound(1, "R17", state.candidate, ("B002",), (path,), "worker", "charged",
+                                     output_candidate=ctx.state.candidate, changed_paths=(path,))
+                checked = replace(ctx.state, rounds=(repair,))
+                selected = select_required_issues(checked, ctx.evidence, ctx.impacts)
+                self.assertEqual("B001" in selected.required_issue_ids, required)
+
     def test_reuse_requires_matching_coverage_and_no_impact(self):
         state = self.accept(golden_review(), c17_context())
         proof = IssueImpact(False, COVERAGE, "G1")
@@ -720,6 +736,77 @@ class ReviewIntegrationTests(EngineHarness):
         with self.assertRaises(RunLimitPause):
             await self.call()
         self.assertEqual([e["action"] for e in self.events("review_invalid")], ["correct", "wait"])
+
+    async def test_unregistered_acceptance_cannot_be_added(self):
+        self.prepare()
+        self.sample = replace(self.sample, spec=replace(self.sample.spec, acceptance_criteria=["invented"]))
+        self.cli.return_value = self.reply(initial_pass())
+        with self.assertRaisesRegex(SchemaValidationError, "registered plan"):
+            await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_milestone_cannot_omit_child_criteria(self):
+        extra = TaskSpec("T2", "Plain", reviewer_role=None, acceptance_criteria=["essential"])
+        self.prepare("milestone", extra=extra)
+        self.store.update_task("v1", "T2", status="PASSED")
+        self.sample.spec.tasks[-1].acceptance_criteria.clear()
+        self.cli.return_value = self.reply(dict(initial_pass(), target_id="M1"))
+        with self.assertRaisesRegex(SchemaValidationError, "registered plan"):
+            await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_rejection_can_be_reconsidered_only_for_original_candidate(self):
+        from vibebaton.db import ActiveRunError
+        await self.exhausted("task")
+        old, = self.store.list_open_decisions("v1")
+        self.store.resolve_decision("v1", "reject", idempotency_key="decline")
+        self.store.resolve_decision("v1", "reject", idempotency_key="decline")
+        self.assertEqual(self.store.get_run("v1")["status"], "PAUSED")
+        with self.assertRaises(ActiveRunError):
+            self.store.resume_run("v1")
+        fresh, = self.store.list_open_decisions("v1")
+        state = self.store.get_repair_state(TASK)
+        self.assertNotEqual(fresh["decision_id"], old["decision_id"])
+        self.assertEqual(fresh["candidate_sha"], old["candidate_sha"])
+        self.assertEqual(state.pending.decision_id, fresh["decision_id"])
+        self.store.resolve_decision("v1", "approve", decision_id=fresh["decision_id"])
+        self.store.resume_run("v1")
+        request = self.store.get_repair_state(TASK).pending.request
+        self.assertNotEqual(request.review_id, state.pending.request.review_id)
+        self.assertEqual(request.candidate, state.candidate)
+        self.sample = replace(self.sample, request=request)
+        self.cli.side_effect = [self.reply(initial_pass())]
+        self.assertEqual((await self.call()).verdict, VerdictKind.PASS)
+
+    async def test_undispatched_seat_explained_without_provider_payload(self):
+        self.prepare()
+        self.engine.cfg.providers["main"].command = []
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.cli.assert_not_awaited()
+        for text in (self.events("review_unavailable")[-1]["error"], self.store.get_run("v1")["human_prompt"]):
+            self.assertIn("main:model", text)
+            self.assertIn("template_error", text)
+
+    async def check_bad_transport(self, output_file):
+        from vibebaton.cli_runner import run_provider_cli
+        self.prepare()
+        raw = json.dumps(dict(initial_pass(), summary="marker")).encode().replace(b"marker", b"\xff")
+        script = self.repo / "bad_bytes.py"
+        target = "Path(sys.argv[1]).write_bytes(data)" if output_file else "sys.stdout.buffer.write(data)"
+        script.write_text(f"from pathlib import Path\nimport sys\ndata = {raw!r}\n{target}\n")
+        self.engine.cfg.providers["main"].command = [sys.executable, str(script), "{output_file}", "{model}"]
+        with patch("vibebaton.engine.run_provider_cli", run_provider_cli):
+            with self.assertRaises(RunLimitPause):
+                await self.call()
+        self.assertEqual([e["action"] for e in self.events("review_invalid")], ["correct", "wait"])
+        self.assertFalse(self.events("review_issues_updated"))
+
+    async def test_malformed_utf8_stdout(self):
+        await self.check_bad_transport(False)
+
+    async def test_malformed_utf8_file(self):
+        await self.check_bad_transport(True)
 
     async def test_mixed_milestone(self):
         extra = TaskSpec("T2", "Plain", reviewer_role=None, acceptance_criteria=["Plain criterion"])
