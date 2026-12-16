@@ -127,6 +127,15 @@ class RepairCriteriaTests(unittest.TestCase):
                 self.assertIn("1. Safety", constraints)
                 self.assertNotIn("1. Safety", "".join(sections["acceptance"]))
 
+    def test_nested_known_limitations_do_not_become_criteria(self):
+        from vibebaton.evidence import _repair_sections
+        for heading in ("Known limitations", "已知限制", "Concurrency & Boundaries"):
+            with self.subTest(heading=heading):
+                text = f"## Acceptance\n1. Preserve A\n### {heading}\n1. Report only\n"
+                sections, clauses = _repair_sections(text)
+                self.assertEqual(clauses, {1: "Preserve A"})
+                self.assertIn("Report only", "".join(sections["constraints"]))
+
     def test_bold_labels_do_not_end_markdown_sections(self):
         source = ("## Constraints\n**Testing**\nCheck\n### Storage\nKeep backups\n"
                   "## Acceptance\n**Verification**\n11. First\n### Rollback\n12. Second\n")

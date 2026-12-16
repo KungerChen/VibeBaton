@@ -375,6 +375,56 @@ class ReviewCalls(EngineHarness):
             await self.call()
         self.assertEqual(len(self.events("role_invoked")), 1)
 
+    async def test_write_only_templates_are_not_review_seats(self):
+        for binary, flag in (("qwen", "--yolo"), ("aider", "--yes"),
+                             ("copilot", "--allow-all-tools"), ("custom", "--yolo")):
+            with self.subTest(binary=binary):
+                self.cfg.providers["main"].command = [binary, "--model", "{model_name}", flag]
+                self.assertEqual((await self.call())[1], "backup:second")
+            self.next_request()
+
+    async def raw_reply(self, doc, rc=0, *flags):
+        cmd = [sys.executable, "-c", f"print({doc!r});raise SystemExit({rc})", "{model}", *flags]
+        provider = ProviderConfig("raw", command=cmd, auth_error_regex="401 unauthorized")
+        return await run_provider_cli(provider, model="model", prompt="review", workdir=self.repo,
+                                      prompt_file=self.repo / "request", output_file=self.repo / "response",
+                                      review_startup=True)
+
+    async def test_structured_failure_retains_usage(self):
+        failure = dict(type="turn.failed", error={"message": "401 unauthorized"},
+                       usage={"input_tokens": 42, "output_tokens": 7})
+        reply = await self.raw_reply(json.dumps(failure))
+        self.assertEqual((reply.status, reply.prompt_tokens, reply.completion_tokens), ("auth_failed", 42, 7))
+
+    async def test_error_envelope_cannot_approve(self):
+        line = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "PASS"}})
+        for rc in (0, 1):
+            with self.subTest(rc=rc):
+                reply = await self.raw_reply(line + "\n" + json.dumps({
+                    "type": "turn.failed", "error": {"message": "401 unauthorized"}}), rc)
+                self.assertEqual(reply.status, "auth_failed")
+
+    async def test_mixed_protocol_review_objects_stay_raw(self):
+        for extra in (dict(role="assistant", content="nested"), dict(type="result", result="nested")):
+            doc = json.dumps(dict(candidate_id="WRONG", verdict="PASS", **extra))
+            with self.subTest(doc=doc):
+                reply = await self.raw_reply(doc)
+                self.assertEqual(json.loads(reply.text)["candidate_id"], "WRONG")
+
+    async def test_malformed_error_fields_do_not_escape(self):
+        for body in ({"event": []}, {"type": {}}, {"type": [], "event": {}}):
+            with self.subTest(body=body):
+                reply = await self.raw_reply(json.dumps(body), 1)
+                self.assertEqual(reply.status, "error")
+
+    async def test_structured_zero_exit_quota(self):
+        for msg, billing in (("429 rate limit exceeded", False), ("insufficient balance", True)):
+            with self.subTest(msg=msg):
+                reply = await self.raw_reply(json.dumps({"type": "result", "is_error": True,
+                                                         "result": msg}), 0, "--output-format", "json")
+                self.assertEqual(reply.status, "rate_limited")
+                self.assertEqual(reply.quota_kind == "billing_exhausted", billing)
+
     async def test_fixed_cli_cannot_retain_write_access(self):
         main = self.cfg.providers["main"]
         main.type = "fixed"

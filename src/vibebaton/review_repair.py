@@ -246,6 +246,7 @@ class ReviewFailure:
     artifact_key: str
     unavailable: bool = False
     needs_split: bool = False
+    diagnostic: str = ""
 
 
 @dataclass(frozen=True)
@@ -496,7 +497,7 @@ def _check_existing(state: NodeState, review: Review) -> list[Issue]:
 def _merge_issues(state: NodeState, review: Review) -> tuple[Issue, ...]:
     issues = _check_existing(state, review)
     known = {issue.finding.identity: issue.id for issue in issues}
-    added = set()
+    added: dict[tuple[str, ...], int] = {}
     for finding in review.blocking_issues:
         if not finding.message.strip():
             raise SchemaValidationError("Empty finding")
@@ -509,8 +510,12 @@ def _merge_issues(state: NodeState, review: Review) -> tuple[Issue, ...]:
         if finding.identity in known:
             raise SchemaValidationError(f"Use existing ID {known[finding.identity]}")
         if finding.identity in added:
-            continue  # All original locations remain in AcceptedReview.
-        added.add(finding.identity)
+            index = added[finding.identity]
+            original = issues[index].finding
+            paths = tuple(dict.fromkeys((*original.related_paths, *finding.related_paths)))
+            issues[index] = replace(issues[index], finding=replace(original, related_paths=paths))
+            continue
+        added[finding.identity] = len(issues)
         event = IssueEvent(review.request.review_id, state.candidate.candidate_id, review.reviewer,
                            IssueStatus.OPEN, "new_finding", finding.message)
         issues.append(Issue(f"B{len(issues) + 1:03d}", finding, IssueStatus.OPEN, (event,)))

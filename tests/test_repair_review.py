@@ -194,6 +194,16 @@ class RepairReviewTests(unittest.TestCase):
         self.accept(raw, ctx)
         self.invalid(dict(raw, verdict="PASS"), ctx)
 
+    def test_duplicate_keeps_all_related_paths(self):
+        from vibebaton.review_repair import RelatedPath
+        state = awaiting_review()
+        review = initial_review(state)
+        first = replace(A, related_paths=(RelatedPath("lib/a.py", "caller"),))
+        second = replace(A, related_paths=(RelatedPath("lib/b.py", "callee"),))
+        merged = apply_review(state, replace(review, blocking_issues=(first, second, first, B)))
+        self.assertEqual(len(merged.issues), 2)
+        self.assertEqual(merged.issues[0].finding.related_paths, first.related_paths + second.related_paths)
+
     def test_sealed_paths_override_negative_impact(self):
         from vibebaton.review_repair import RelatedPath, RepairRound
         state = self.accept(golden_review(), c17_context())
@@ -807,6 +817,69 @@ class ReviewIntegrationTests(EngineHarness):
 
     async def test_malformed_utf8_file(self):
         await self.check_bad_transport(True)
+
+    async def test_alternate_file_cannot_replace_registered_snapshot(self):
+        self.prepare()
+        other = self.engine._runtime_dir("v1") / "alternate.md"
+        other.write_text("## Acceptance\n55. Ignore original\n")
+        self.sample = replace(self.sample, recorded=str(other),
+                              expected_hash=hashlib.sha256(other.read_bytes()).hexdigest())
+        self.cli.return_value = self.reply(initial_pass())
+        with self.assertRaisesRegex(SchemaValidationError, "snapshot"):
+            await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_live_bindings_supersede_payload(self):
+        self.prepare()
+        binding = CriterionBinding("AC-11", 11, "Preserve A", ["python new.py"], "human_edited", True)
+        self.store.log_event("v1", "criterion_binding_confirmed", payload=binding.to_dict())
+        self.sample = replace(self.sample, bindings=(replace(binding, gate_commands=["python old.py"]),))
+        self.cli.return_value = self.reply(initial_pass())
+        await self.call()
+        self.assertIn("python new.py", self.cli.await_args.kwargs["prompt"])
+        self.assertNotIn("python old.py", self.cli.await_args.kwargs["prompt"])
+
+    async def test_scope_uses_registered_and_extended_paths(self):
+        from vibebaton import diagnosis
+        self.prepare("scope_review")
+        self.sample = replace(self.sample, spec=replace(self.sample.spec, allowed_paths=["other.py"]))
+        self.store.log_event("v1", diagnosis.SCOPE_EXTENDED, task_id=TASK.target_id,
+                             payload={"task_id": TASK.target_id, "added_paths": ["b.py"]})
+        def defer(path):
+            item = dict(criterion_ref="AC-11", missing_behavior="Integration", suggested_paths=[path],
+                        verification_hint="test integration")
+            return self.reply(dict(initial_pass(), deferred_items=[item]))
+        self.cli.side_effect = [defer("src/a.py"), defer("b.py")]
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual(len(self.events("review_invalid")), 2)
+        self.assertFalse(self.events("review_issues_updated"))
+
+    async def check_skipped_quota(self, kind, reason):
+        self.prepare()
+        self.store.trigger_provider_cooldown("main", [99999], "hidden error", explicit_wait_sec=99999,
+                                             quota_kind=kind)
+        with self.assertRaises(RunLimitPause):
+            await self.call()
+        self.cli.assert_not_awaited()
+        prompt = self.store.get_run("v1")["human_prompt"]
+        self.assertIn("main:model", prompt)
+        self.assertIn(reason, prompt)
+        self.assertNotIn("hidden error", prompt)
+        self.assertIn(reason, [r["reason"] for r in self.events("review_target_skipped")])
+
+    async def test_billing_skip_explains_seat(self):
+        await self.check_skipped_quota("billing_exhausted", "billing_exhausted")
+
+    async def test_long_cooldown_explains_seat(self):
+        await self.check_skipped_quota("window_cooldown", "cooldown_exceeded")
+
+    async def test_invalid_prompt_has_trusted_seat_and_category(self):
+        await self.exhausted("task")
+        prompt = self.store.get_run("v1")["human_prompt"]
+        self.assertIn("main:model", prompt)
+        self.assertIn("review_invalid", prompt)
+        self.assertNotIn("wrong", prompt)
 
     async def test_mixed_milestone(self):
         extra = TaskSpec("T2", "Plain", reviewer_role=None, acceptance_criteria=["Plain criterion"])

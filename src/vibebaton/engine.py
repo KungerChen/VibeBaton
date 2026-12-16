@@ -81,6 +81,7 @@ from .report import compute_run_limit_state
 from .rfc_checker import extract_boundary_sections, extract_verification_commands
 from .schemas import (
     BlockingIssue,
+    CriterionBinding,
     DeferredScopeItem,
     MilestoneSpec,
     PlanDAG,
@@ -1174,6 +1175,14 @@ class OrchestrationEngine:
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         metadata: dict[str, Any] = {}
+
+        def skipped_quota(reason: str) -> None:
+            if review_call:
+                self.store.log_event(
+                    run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                    payload=review_call.skipped(active_provider.name, active_model, reason),
+                )
+
         if review_call:
             self._check_dispatch_pause(run_id)
             if not workdir.is_dir():
@@ -1201,6 +1210,7 @@ class OrchestrationEngine:
         async with self._provider_slot(active_provider):
             self._check_dispatch_pause(run_id)
             if review_call and self._provider_is_billing_exhausted(active_provider.name):
+                skipped_quota("billing_exhausted")
                 return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
                                  quota_kind="billing_exhausted", failure_kind="billing_skipped")
             # Another in-flight request may set or extend the cooldown while this call waits.
@@ -1216,6 +1226,7 @@ class OrchestrationEngine:
                 reset_at_val = float(quota_row.get("reset_at") or 0.0) if quota_row else 0.0
                 max_sleep = cfg.policies.max_quota_sleep_sec
                 if reset_at_val > 0.0 and cooldown > max_sleep:
+                    skipped_quota("cooldown_exceeded")
                     raise _ProviderQuotaExhausted(
                         f"{active_provider.name}:{active_model}",
                         CLIResult(
@@ -1235,6 +1246,7 @@ class OrchestrationEngine:
                         ),
                     )
                 if (review_call or max_sleep > 0) and cooldown > max_sleep:
+                    skipped_quota("cooldown_exceeded")
                     raise _ProviderQuotaExhausted(
                         f"{active_provider.name}:{active_model}",
                         CLIResult(
@@ -1317,6 +1329,7 @@ class OrchestrationEngine:
                     raise _NodeModelReassigned(reassigned[0], reassigned[1])
 
             if review_call and self._provider_is_billing_exhausted(active_provider.name):
+                skipped_quota("billing_exhausted")
                 return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
                                  quota_kind="billing_exhausted", failure_kind="billing_skipped")
             if not review_call and run_id in self._limited_runs:
@@ -4409,8 +4422,6 @@ class OrchestrationEngine:
                     raise SchemaValidationError("Missing milestone child state")
             children = tuple(existing)
             deferrals = tuple(self.store.open_scope_deferrals(run_id, node.target_id))
-        elif isinstance(sample.spec, TaskSpec) and allowed_paths is not None:
-            sample = replace(sample, spec=replace(sample.spec, allowed_paths=list(allowed_paths)))
         ids = tuple(item["deferral_id"] for item in deferrals)
         if pending_scope_deferrals is not None and tuple(pending_scope_deferrals) != deferrals:
             raise SchemaValidationError("Stale scope deferrals")
@@ -4434,10 +4445,30 @@ class OrchestrationEngine:
             for spec in specs
         ):
             raise SchemaValidationError("Review criteria differ from registered plan")
+        events = self.store.get_events(run_id, limit=-1)
+        frozen = self.store.get_run(run_id).get("rfc_snapshot_path")
+        run_dir = self._runtime_dir(run_id)
+        recorded = evidence.run_snapshot_path(run_dir, frozen)
+        if recorded is None or (sample.recorded and evidence.run_snapshot_path(run_dir, sample.recorded) != recorded):
+            raise SchemaValidationError("Review RFC differs from registered snapshot")
+        # The run owns the confirmed commands and the effective write scope.
+        # An input sample can neither change a binding nor make an allowed file deferrable.
+        bindings = tuple(
+            CriterionBinding(f"AC-{index}", index, text, item["gate_commands"], item["source"], True)
+            for (index, text), item in evidence._confirmed_bindings(events).items()
+        )
+        def registered_scope(spec: TaskSpec) -> TaskSpec:
+            paths = diagnosis.effective_allowed_paths(registered[spec.id].get("allowed_paths", []), events, spec.id)
+            if not milestone and allowed_paths is not None and paths:
+                paths = list(dict.fromkeys([*paths, *allowed_paths]))
+            return replace(spec, allowed_paths=paths)
+
+        review_spec = (replace(sample.spec, tasks=[registered_scope(t) for t in specs])
+                       if milestone else registered_scope(sample.spec))
+        sample = replace(sample, recorded=str(recorded), bindings=bindings, spec=review_spec)
         selected = select_required_issues(state, sample.evidence, sample.impacts, children, sample.bindings)
         if (request.required_issue_ids, request.reused) != (selected.required_issue_ids, selected.reused):
             raise SchemaValidationError("Stale required issues or reuse evidence")
-        events = self.store.get_events(run_id, limit=-1)
         artifacts = sample.indexed_artifacts(events)
         instructions = None
         history = self._review_history(request)
@@ -4502,7 +4533,16 @@ class OrchestrationEngine:
                 if isinstance(checked, ReviewInvalid):
                     if checked.action == "discard":
                         raise SchemaValidationError(checked.error)
-                    change = ReviewFailure(request, checked.error, result.artifact_key)
+                    error = checked.error
+                    diagnostic = ""
+                    if request.correction:
+                        seat = actor if re.fullmatch(r"[\w./:@+-]{1,180}", actor) else reviewer_role
+                        # Give the operator the seat and validation family, never the raw reply.
+                        category = next((name for name in (
+                            "candidate", "target", "issue", "deferral", "evidence", "verdict", "utf-8", "json",
+                        ) if name in error.lower()), "protocol")
+                        diagnostic = f"{seat} (review_invalid/{category})"
+                    change = ReviewFailure(request, error, result.artifact_key, diagnostic=diagnostic)
                 else:
                     change = checked
                 operation = result.call_id

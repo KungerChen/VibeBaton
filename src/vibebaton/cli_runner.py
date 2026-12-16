@@ -19,7 +19,7 @@ import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 from typing import BinaryIO, Literal, cast
 
@@ -460,6 +460,7 @@ def parse_cli_output_and_usage(
     provider_type: str,
     command: list[str],
     provider_name: str,
+    review: bool = False,
 ) -> ParsedCLIOutput:
     """Extract response text and usage from CLI JSON or JSONL stdout.
 
@@ -476,17 +477,27 @@ def parse_cli_output_and_usage(
 
     file_text = output_file_text if output_file_text and output_file_text.strip() else None
     output_format = _detect_cli_format(events, provider_type, command, provider_name)
-    if output_format == "claude":
-        return _parse_claude_output(events, file_text, stdout)
-    if output_format == "codex":
-        return _parse_codex_output(events, file_text, stdout)
-    if output_format == "dsh":
-        return _parse_dsh_output(events, file_text, stdout)
-    if output_format == "gemini":
-        return _parse_gemini_output(events, file_text, stdout)
-    if output_format == "agy":
-        return _parse_agy_output(events, file_text, stdout)
-    return ParsedCLIOutput(stdout)
+    parsers = {"claude": _parse_claude_output, "codex": _parse_codex_output, "dsh": _parse_dsh_output,
+               "gemini": _parse_gemini_output, "agy": _parse_agy_output}
+    parsed = parsers[output_format](events, file_text, stdout) if output_format else ParsedCLIOutput(stdout)
+    if not review:
+        return parsed
+
+    # Keep usage even when a terminal failure invalidates an earlier assistant message.
+    for record in reversed(events):
+        kind = record.get("type")
+        if (kind in ("turn.failed", "error") or record.get("is_error") is True
+                or (kind == "result" and str(record.get("subtype", "")).startswith("error"))
+                or (kind == "status" and record.get("status") in ("failed", "error"))
+                or record.get("error") and kind not in ("item.completed", "item.updated", "item.started")):
+            return replace(parsed, text="", structured=True,
+                           error=_event_error_excerpt(record) or parsed.error or "CLI failed")
+    # Validate a bare review as a whole. Fields such as role/content cannot
+    # turn part of the object into a substitute verdict.
+    if any({"target_id", "candidate_id", "verdict", "blocking_issues", "issue_checks"}.intersection(record)
+           for record in events):
+        return replace(parsed, text=stdout, structured=True)
+    return parsed
 
 
 def _extract_error_strings(value: object) -> list[str]:
@@ -558,14 +569,14 @@ def _event_error_excerpt(event: _JSONEvent) -> str:
     return ""
 
 
-_KNOWN_STREAM_BENIGN_TYPES = frozenset((
+_KNOWN_STREAM_BENIGN_TYPES = (
     "system", "user", "assistant", "result", "rate_limit_event",
     "thread.started", "turn.started", "turn.completed", "turn.failed",
     "item.started", "item.updated", "item.completed", "error",
     "session", "status", "tool_call", "tool_result", "step_start", "step_finish",
     "text", "message", "assistant_message", "final", "done",
-))
-_KNOWN_AGY_EVENTS = frozenset(("init", "step_update", "result"))
+)
+_KNOWN_AGY_EVENTS = ("init", "step_update", "result")
 
 
 def _rate_limit_haystack(stdout_text: str, stderr_text: str) -> str:
@@ -913,6 +924,11 @@ def review_template_error(
             return "HTTP review transport cannot carry speed"
         return None
     template = provider.command
+    # A reviewer must never inherit tool auto-approval from a worker template.
+    write_options = {"--yolo", "-y", "--allow-all-tools", "--allow-all", "--yes", "--yes-always",
+                     "--full-auto", "--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox"}
+    if any(token.partition("=")[0] in write_options for token in template):
+        return "Review target enables unattended writes"
     # Both shipped DSH patches read model and effort from VIBEBATON_MODEL.
     dsh_env = bool(template and PureWindowsPath(template[0]).stem.lower() == "dsh" and any(
         token == "--patch" and path.replace("\\", "/") in (
@@ -1307,6 +1323,10 @@ async def run_provider_cli(
     stderr_text = stderr_chunks.decode()
     exit_code = proc.returncode if proc.returncode is not None else -1
 
+    parsed = parse_cli_output_and_usage(
+        stdout_text, stderr_text, out_file_text,
+        provider_type=provider.type, command=cmd, provider_name=provider.name, review=review_startup,
+    )
     status: CLIStatus = "ok" if exit_code == 0 else "error"
     retry_after_sec = None
     quota_kind = ""
@@ -1317,8 +1337,10 @@ async def run_provider_cli(
         status = "timeout"
     elif stalled:
         status = "stalled"
-    elif exit_code != 0:
+    elif exit_code != 0 or (review_startup and parsed.error):
         haystack = _rate_limit_haystack(stdout_text, stderr_text)
+        if review_startup and parsed.error:
+            haystack += "\n" + parsed.error
         billing_signal = quota_parser.has_billing_exhaustion_signal(haystack)
         rate_matched = bool(provider.rate_limit_regex and re.search(provider.rate_limit_regex, haystack, re.IGNORECASE))
         if billing_signal or rate_matched:
@@ -1330,7 +1352,8 @@ async def run_provider_cli(
                 stdout=stdout_text,
                 stderr=stderr_text,
             )
-            quota_kind = quota_info.quota_kind or "window_cooldown"
+            quota_kind = ("billing_exhausted" if review_startup and billing_signal
+                          else quota_info.quota_kind or "window_cooldown")
             reset_at = quota_info.reset_at
             quota_summary = quota_info.summary
             reliable_reset = quota_info.reliable_reset
@@ -1340,10 +1363,6 @@ async def run_provider_cli(
                 else parse_retry_after_seconds(haystack)
             )
 
-    parsed = parse_cli_output_and_usage(
-        stdout_text, stderr_text, out_file_text,
-        provider_type=provider.type, command=cmd, provider_name=provider.name,
-    )
     if status == "ok" and parsed.error:
         status = "error"
         if parsed.error not in stderr_text:

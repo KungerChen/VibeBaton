@@ -714,7 +714,8 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
             while parents and level <= depth:
                 section, depth, block = parents.pop()
             nested = (section is not None and level > depth and kind != section
-                      and headings[pos][1] in sections)
+                      and kind in sections
+                      and (headings[pos][1] is not None or not re.fullmatch(r"concurrency|并发", label, re.I)))
             if nested and re.match(r"tests?\b|testing\b", label, re.IGNORECASE):
                 nested = bool(acceptance_criteria("".join(lines[pos:ends[pos]])))
             if nested:
