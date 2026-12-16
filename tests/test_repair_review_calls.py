@@ -469,13 +469,13 @@ class ReviewCalls(EngineHarness):
                 self.assertEqual((await self.call())[1], "backup:second")
             self.next_request()
 
-    async def http_result(self, body, *, responses=True, review=True):
+    async def http_result(self, body, *, responses=True, review=True, status=200):
         from vibebaton.cli_runner import invoke_provider
         provider = ProviderConfig("stub", type="http", base_url="https://example.invalid/v1",
                                   model_pricing={"model": {"input_per_1m": 2, "output_per_1m": 2}})
         with patch("vibebaton.http_provider.resolve_http_api_key", return_value="fixture-key"), patch(
                 "vibebaton.http_provider._post_chat_completions_with_headers",
-                return_value=(200, {}, json.dumps(body).encode())), patch(
+                return_value=(status, {}, body if isinstance(body, bytes) else json.dumps(body).encode())), patch(
                 "vibebaton.opencode_api.is_opencode_url", return_value=responses), patch(
                 "vibebaton.opencode_api.resolve_opencode_target", return_value=("responses", provider.base_url)):
             return await invoke_provider(provider, model="model", prompt="review", effort=None, cwd=self.repo,
@@ -510,6 +510,84 @@ class ReviewCalls(EngineHarness):
         reply = await self.http_result(dict(status="completed", output_text="PASS", usage={
             "input_tokens": 42, "input_tokens_details": {"cached_tokens": 99}}))
         self.assertEqual(reply.status, "error")
+
+    async def test_bad_envelope_never_exposes_an_embedded_review(self):
+        result = json.dumps(dict(type="result", result="PASS", usage={"input_tokens": 1000000}))
+        for wrapper in ("\n[\n%s\n]", '```json\n{"target_id":"WRONG","blocking_issues":[\n%s\n]}\n```',
+                        'prefix\n%s\ntrailing junk', '{"item":\n%s'):
+            with self.subTest(wrapper=wrapper):
+                doc = wrapper % result
+                reply = await self.raw_reply(doc)
+                self.assertEqual((reply.text, reply.prompt_tokens), (reply.stdout, 0))
+                self.assertEqual(reply.text.strip().splitlines(), doc.strip().splitlines())
+
+    async def test_terminal_error_precedes_body_even_without_message(self):
+        for content in (dict(type="result", result="PASS", error={"code": "server_error"}),
+                        dict(type="turn.completed", status="failed", error="401 unauthorized"),
+                        dict(error={"message": "401 unauthorized"})):
+            with self.subTest(content=content):
+                reply = await self.raw_reply(json.dumps(content))
+                self.assertEqual(reply.status, "error" if "result" in content else "auth_failed")
+        for rc in (0, 1):
+            reply = await self.raw_reply(json.dumps({"error": {"message": "insufficient balance"}}), rc)
+            self.assertEqual(reply.quota_kind, "billing_exhausted")
+
+    async def test_partial_assistant_message_is_not_terminal(self):
+        for kind in ("item.started", "item.updated"):
+            reply = await self.raw_reply(json.dumps(dict(type=kind, item=dict(type="agent_message", text="PASS"))))
+            self.assertNotEqual(reply.text, "PASS")
+
+    async def test_error_record_with_model_text_never_changes_quota(self):
+        doc = dict(type="result", is_error=True, errors=["internal error"],
+                   result=json.dumps(dict(verdict="PASS", summary="insufficient balance")))
+        self.assertEqual((await self.raw_reply(json.dumps(doc))).status, "error")
+
+    async def test_review_keeps_separate_dsh_metering(self):
+        from vibebaton.cli_runner import parse_cli_output_and_usage
+        stream = "\n".join(map(json.dumps, [
+            {"type":"assistant","message":"Draft","usage":{"prompt_tokens":100,"completion_tokens":20,"cached_tokens":15}},
+            {"token_usage":{"input_tokens":50,"output_tokens":10,"cached_input_tokens":5},
+             "metrics":{"input_tokens":30,"output_tokens":8,"cache_read_input_tokens":10}},
+            {"type":"message","message":{"role":"assistant","content":"Final answer"}},
+        ]))
+        reply = parse_cli_output_and_usage(stream, "", None, provider_type="cli", command=["dsh", "--json"],
+                                           provider_name="local", review=True)
+        self.assertEqual((reply.text, reply.prompt_tokens, reply.completion_tokens, reply.cached_tokens),
+                         ("Final answer", 180, 38, 30))
+
+    async def test_write_switches_after_expansion(self):
+        for opt in ("-sworkspace-write", "-csandbox_mode=workspace-write", "--{model}"):
+            self.cfg.providers["main"].command = ["node", "driver.js", "-m", "{model}", opt]
+            with self.subTest(opt=opt):
+                self.assertEqual((await self.call(overrides={self.role.name:"yolo"}))[1], "backup:second")
+            self.next_request()
+
+    async def test_incomplete_message_under_success(self):
+        incomplete = dict(type="message", status="incomplete", content="PASS")
+        self.assertEqual((await self.http_result(dict(status="completed",output=[incomplete]))).status, "error")
+        choice = dict(finish_reason="stop", message={"content":"PASS"})
+        for body in (dict(status="error",choices=[choice]),dict(choices=[dict(choice,error={"code":"failure"})])):
+            with self.subTest(body=body):
+                self.assertEqual((await self.http_result(body,responses=False)).status, "error")
+
+    async def test_early_http_failures_retain_valid_usage(self):
+        for failure in ({"error": {"code":"failure"}},
+                        {"choices":[{"finish_reason":"content_filter","message":{"content":None}}]}):
+            reply = await self.http_result(dict(failure, usage={"prompt_tokens":1000000,"completion_tokens":7}),
+                                           responses=False)
+            self.assertEqual(reply.status,"error")
+            self.assertAlmostEqual(reply.cost_usd,2.000014)
+
+    async def test_non_success_http_uses_service_message(self):
+        for body in (b"insufficient balance", b'{"message":"insufficient balance"}'):
+            with self.subTest(body=body):
+                reply = await self.http_result(body, responses=False, status=429)
+                self.assertEqual(reply.quota_kind, "billing_exhausted")
+
+    async def test_anthropic_turn_must_be_final(self):
+        msg = dict(type="message", stop_reason="pause_turn", content=[dict(type="text", text="PASS")])
+        with patch("vibebaton.anthropic_messages.is_anthropic_api", return_value=True):
+            self.assertEqual((await self.http_result(msg,responses=False)).status,"error")
 
     async def test_write_only_templates_are_not_review_seats(self):
         for binary, flag in (("qwen", "--yolo"), ("aider", "--yes"),

@@ -262,7 +262,7 @@ def _commands_in_block(language: str, block: list[str], *, allow_custom: bool) -
 
 
 def _parse_document(
-    text: str,
+    text: str, *, include_bold_boundaries: bool = False,
 ) -> tuple[dict[str, list[str]], list[str], list[str], list[tuple[str, list[str]]], set[str]]:
     sections: dict[str, list[str]] = {}
     headings: list[str] = []
@@ -295,6 +295,8 @@ def _parse_document(
 
         commands.extend(_detect_commands(line))
         heading = _parse_heading(line)
+        if heading and heading[1] is None and not include_bold_boundaries and _BOLD_RE.match(line):
+            heading = None  # A bold note must not remove commands from an existing plan.
         if heading is not None:
             label, section, inline_body = heading
             headings.append(label)

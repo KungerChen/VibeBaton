@@ -643,7 +643,7 @@ def _numbered_clauses(lines: Iterable[str]) -> list[tuple[int, list[str]]]:
 
 def acceptance_criteria(rfc_text: str) -> list[dict[str, Any]]:
     """The numbered acceptance criteria of an RFC, each with its own text (fenced blocks excluded)."""
-    lines = _parse_document(rfc_text)[0].get("acceptance", [])
+    lines = _parse_document(rfc_text, include_bold_boundaries=True)[0].get("acceptance", [])
     return [{"index": index, "text": " ".join(line.strip() for line in parts)}
             for index, parts in _numbered_clauses(lines)]
 

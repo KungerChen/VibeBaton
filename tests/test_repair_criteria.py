@@ -138,6 +138,14 @@ class RepairCriteriaTests(unittest.TestCase):
                     self.assertNotIn("Report only", str(criteria))
                     self.assertEqual(criteria[2], "Other")
 
+    def test_legacy_commands_under_bold_labels_remain_scheduled(self):
+        from vibebaton.rfc_checker import extract_verification_commands
+        for label in ("**Concurrency tests**", "**Guarantee**: preserve inputs", "**Known limitations**"):
+            text = ("## Acceptance\n1. Smoke\n```bash\npython smoke.py\n```\n" + label +
+                    "\n2. Race\n```bash\npython race.py\n```\n")
+            with self.subTest(label=label):
+                self.assertEqual(extract_verification_commands(text), ["python smoke.py", "python race.py"])
+
     def test_confirmation_and_repair_use_identical_boundaries(self):
         text = "## Acceptance\n11. Preserve A\n**Known limitations**\n- offline\n## Verification\n- Audit every import\n"
         self.snapshot.write_bytes(text.encode())

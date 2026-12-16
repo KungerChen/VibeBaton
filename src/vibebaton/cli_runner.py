@@ -476,6 +476,9 @@ def parse_cli_output_and_usage(
     ]
     if not events:
         return ParsedCLIOutput(stdout)
+    if review and len(events) != len([line for line in stdout.split("\n") if line.strip()]) and _json_object(stdout) is None:
+        # Never salvage a JSONL record from within an array, fence or broken JSON document.
+        return ParsedCLIOutput(stdout, structured=True)
 
     bare = False
     if review:
@@ -486,6 +489,8 @@ def parse_cli_output_and_usage(
         envelopes = [e for e in events if verdict_fields.isdisjoint(e) and (
             e.get("type") in _KNOWN_STREAM_BENIGN_TYPES or e.get("event") in _KNOWN_AGY_EVENTS
             or e.get("role") == "assistant" or "response" in e or "result" in e
+            or "error" in e or "errors" in e or "token_usage" in e or "metrics" in e
+            or (e.keys() == {"usage"} and len(events) > 1)
         )]
         bare = len(envelopes) != len(events)
         if not envelopes:
@@ -496,7 +501,11 @@ def parse_cli_output_and_usage(
     output_format = _detect_cli_format(events, provider_type, command, provider_name)
     parsers = {"claude": _parse_claude_output, "codex": _parse_codex_output, "dsh": _parse_dsh_output,
                "gemini": _parse_gemini_output, "agy": _parse_agy_output}
-    parsed = parsers[output_format](events, file_text, stdout) if output_format else ParsedCLIOutput(stdout)
+    completed_events = events
+    if review and output_format == "codex":
+        completed_events = [record for record in events if record.get("type") not in ("item.started", "item.updated")]
+    parsed = (parsers[output_format](completed_events, file_text, stdout)
+              if output_format else ParsedCLIOutput(stdout))
     if not review:
         return parsed
 
@@ -506,16 +515,22 @@ def parse_cli_output_and_usage(
     for record in reversed(events):
         kind = record.get("type")
         item = record.get("item")
-        if kind == "turn.completed":
-            completed = True
-            continue
-        if kind == "item.completed" and isinstance(item, dict) and item.get("type") != "error":
+        if (kind == "item.completed" and isinstance(item, dict)
+                and item.get("type") not in ("error", "agent_message")):
             continue
         if kind in ("item.updated", "item.started", "tool_call", "tool_result"):
             continue
         if completed and kind in ("item.completed", "error"):
             continue
-        error = _event_error_excerpt(record)
+        failure = record.get("error") or record.get("errors")
+        if failure:
+            error = "; ".join(_extract_error_strings(failure)) or "Provider reported an error"
+        elif kind == "result" and isinstance(record.get("result"), str) and record["result"].lstrip().startswith(("{", "[", "```")):
+            error = ""  # The answer itself cannot diagnose a provider failure.
+        else:
+            error = _event_error_excerpt(record)
+        if kind == "turn.completed":
+            completed = True
         if kind == "rate_limit_event" and error:
             error = "rate limit: " + error
         failed = (kind in ("turn.failed", "error") or record.get("is_error") is True
@@ -1004,6 +1019,10 @@ def review_template_error(
     }
     for i, token in enumerate(cmd):
         option, eq, value = token.partition("=")
+        if option in write_options:
+            return "Review target enables unattended writes"
+        if token.startswith(("-s", "-c")) and len(token) > 2:
+            option, eq, value = token[:2], "=", token[2:].lstrip("=")
         if option in ("-c", "--config"):
             cfg = value if eq else (cmd[i + 1] if i + 1 < len(cmd) else "")
             key, _, policy = cfg.partition("=")

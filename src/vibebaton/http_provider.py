@@ -242,9 +242,12 @@ def _parse_completion_with_usage(body: bytes) -> tuple[str, int, int, int, bool]
     if not isinstance(text, str):
         raise ValueError("Chat Completions message content must be text.")
 
-    usage = data.get("usage")
+    return text, *_chat_usage(data.get("usage"))
+
+
+def _chat_usage(usage: object) -> tuple[int, int, int, bool]:
     if usage is None:
-        return text, 0, 0, 0, False
+        return 0, 0, 0, False
     if not isinstance(usage, dict):
         raise ValueError("Chat Completions usage must be an object.")
     details = usage.get("prompt_tokens_details")
@@ -261,7 +264,7 @@ def _parse_completion_with_usage(body: bytes) -> tuple[str, int, int, int, bool]
     if cached_tokens > prompt_tokens:
         raise ValueError("Chat Completions cached tokens exceed prompt tokens.")
     reported = "prompt_tokens" in usage or "completion_tokens" in usage
-    return text, prompt_tokens, completion_tokens, cached_tokens, reported
+    return prompt_tokens, completion_tokens, cached_tokens, reported
 
 
 async def run_http_provider(
@@ -412,24 +415,31 @@ async def run_http_provider(
             error = doc.get("error")
             if error:
                 error_detail = json.dumps(error, ensure_ascii=True)
-            elif doc.get("status") in ("failed", "cancelled", "incomplete", "in_progress"):
+            elif http_status != 200:
+                error_detail = str(doc.get("message") or doc.get("detail") or message)
+            elif doc.get("status") not in (None, "completed", "success", "ok"):
                 error_detail = "Provider did not complete the review"
             if use_responses:
                 error_usage = openai_responses._parse_usage(doc.get("usage"))
             elif anthropic:
                 error_usage = anthropic_messages._parse_messages_usage(doc.get("usage"))
-                if doc.get("stop_reason") in ("max_tokens", "refusal", "tool_use"):
+                if doc.get("stop_reason") not in (None, "end_turn", "stop_sequence"):
                     error_detail = error_detail or "Messages generation incomplete"
             else:
                 choices = doc.get("choices")
                 if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-                    if choices[0].get("finish_reason") not in (None, "stop"):
+                    choice = choices[0]
+                    content = choice.get("message")
+                    if (choice.get("error") or choice.get("finish_reason") not in (None, "stop")
+                            or isinstance(content, dict) and (content.get("error") or content.get("refusal"))):
                         error_detail = error_detail or "Chat completion did not finish"
-                error_usage = _parse_completion_with_usage(raw)[1:] if choices else error_usage
+                error_usage = _chat_usage(doc.get("usage"))
             if error_usage[2] > error_usage[0]:
                 error_usage = (0, 0, 0, False)
                 error_detail = error_detail or "Invalid cached token count"
         except (ValueError, TypeError, IndexError, OverflowError, RecursionError):
+            if http_status != 200 and not raw.lstrip().startswith((b"{", b"[")):
+                error_detail = raw.decode("utf-8", errors="replace").strip()
             error_detail = error_detail or "Malformed provider response"
     if http_status == 200 and not error_detail:
         try:

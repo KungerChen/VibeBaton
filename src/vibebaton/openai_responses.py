@@ -145,8 +145,15 @@ def parse_responses_completion_for_http(body: bytes, *, review: bool = False) ->
     data = json.loads(body)
     if not isinstance(data, Mapping):
         raise ValueError("Responses API response must be a JSON object.")
-    if review and (data.get("error") or data.get("status") not in (None, "completed")):
-        raise ValueError("Responses API did not complete successfully.")
+    if review:
+        if data.get("error") or data.get("status") not in (None, "completed"):
+            raise ValueError("Responses API did not complete successfully.")
+        items = data.get("output", [])
+        if not isinstance(items, list) or any(
+            not isinstance(item, dict) or item.get("error") or item.get("status") not in (None, "completed")
+            for item in items
+        ):
+            raise ValueError("Incomplete Responses API output item.")
     text, _, _ = _extract_output(data)
     if not text and data.get("status") not in ("completed", "incomplete"):
         raise ValueError("Responses API response is missing output text.")
