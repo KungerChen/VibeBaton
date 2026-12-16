@@ -443,6 +443,7 @@ class _ProviderAuthExpired(_ProviderQuotaExhausted):
 
     def __init__(self, provider: str, *, login_cmd: str | None, api_key_env: str | None) -> None:
         self.provider = provider
+        self.review_details: dict[str, str] = {}
         self.login_cmd = login_cmd
         self.api_key_env = api_key_env
         message = f"Provider authentication expired for {provider}."
@@ -959,6 +960,7 @@ class OrchestrationEngine:
     ) -> None:
         reason = "auth_expired"
         details = {"provider": exc.provider, "login_cmd": exc.login_cmd, "api_key_env": exc.api_key_env}
+        details.update(exc.review_details)
         extra = {"reason": reason, **details}
         self.store.log_event(
             run_id, "provider_auth_expired", actor=exc.provider, milestone_id=milestone_id, task_id=task_id,
@@ -1167,6 +1169,7 @@ class OrchestrationEngine:
             self._check_dispatch_pause(run_id)
             if not workdir.is_dir():
                 raise NotADirectoryError(workdir)
+            active_provider = _panel_read_only_provider(active_provider, read_only_cli_flags(active_provider))
             artifact_key = re.sub(r"[^a-zA-Z0-9_-]", "_", artifact_key)[:36]
             # Dispatch appends only batch-safe ASCII identifiers to this basename.
             root = self._runtime_dir(run_id)
@@ -1193,6 +1196,11 @@ class OrchestrationEngine:
             if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
                 return None
             while not skip_on_cooldown and (cooldown := self.store.get_provider_cooldown(active_provider.name)) > 0:
+                if review_call:
+                    limits = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
+                    if limits["reached"] is not None:
+                        await self._pause_for_limit(run_id, limits, role_name=role_name, task_id=task_id,
+                                                    milestone_id=milestone_id)
                 quota_row = self._provider_quota_row(active_provider.name)
                 reset_at_val = float(quota_row.get("reset_at") or 0.0) if quota_row else 0.0
                 max_sleep = cfg.policies.max_quota_sleep_sec
@@ -1317,8 +1325,10 @@ class OrchestrationEngine:
                 metadata.update(context_hash=review_call.context_hash, lineup=list(review_call.lineup))
                 if resolve_ref_sha(workdir, "HEAD") != req.candidate.candidate_sha:
                     raise SchemaValidationError("Review candidate changed before dispatch")
+                branch = self._review_workspace(workdir, req.candidate.tree_sha)
                 with self.store.review_dispatch(
-                    req, actor=f"{role_name}:{active_model}", task_id=task_id, milestone_id=milestone_id,
+                    req, expected_attempts=sum(c["correction"] == req.correction for c in review_call.prior),
+                    actor=f"{role_name}:{active_model}", task_id=task_id, milestone_id=milestone_id,
                     message=f"Invoking {role_name} ({active_provider.name}/{active_model})", payload=metadata,
                 ) as attempt:
                     if attempt is not None:
@@ -1472,6 +1482,14 @@ class OrchestrationEngine:
                 )
             if review_call:
                 save_reply()
+                try:
+                    if (resolve_ref_sha(workdir, "HEAD") != req.candidate.candidate_sha
+                            or self._review_workspace(workdir, req.candidate.tree_sha) != branch):
+                        raise SchemaValidationError("Review candidate changed during dispatch")
+                except (GitError, SchemaValidationError):
+                    self.store.log_event(run_id, "review_workspace_changed", task_id=task_id,
+                                         milestone_id=milestone_id, payload={"call_id": call_id})
+                    raise
             if res.status == "ok":
                 # The reply is in the artifacts now. A failed call keeps its live output for diagnosis.
                 try:
@@ -1555,7 +1573,7 @@ class OrchestrationEngine:
                 targets.append(FallbackTarget(name, model))
             if not targets:
                 if last_auth and not prior_failure and last_auth in cfg.providers:
-                    self._raise_review_auth(cfg, last_auth)
+                    self._raise_review_auth(cfg, last_auth, review_call)
                 raise _ReviewerUnavailable(role_name, CLIResult("error", 1, "", "No remaining reviewers", 0, []))
             primary, *fallbacks = targets
             role = replace(role, provider=primary.provider, model=primary.model, fallback=fallbacks)
@@ -1704,9 +1722,11 @@ class OrchestrationEngine:
             if review_call:
                 rate_limit_attempts = retries.get((active_provider.name, active_model), 0)
             switch = False
+            recheck_after_slot = False
             if remaining_fallbacks:
                 cooldown = self.store.get_provider_cooldown(active_provider.name)
                 exhausted = self._provider_is_billing_exhausted(active_provider.name)
+                recheck_after_slot = review_call is not None and cooldown <= 0
                 over_limit = review_call and (exhausted or cooldown > cfg.policies.max_quota_sleep_sec)
                 switch = over_limit or ((cooldown > 0 or exhausted) and _ready_fallback_available())
             if switch:
@@ -1737,7 +1757,17 @@ class OrchestrationEngine:
                     run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
                     record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred),
                     recover_cli_startup_errors=recover_lineup_cli_errors, review_call=review_call,
+                    skip_on_cooldown=recheck_after_slot,
                 )
+            except _ProviderQuotaExhausted:
+                if not review_call:
+                    raise
+                alternative = _pop_next_fallback()
+                if alternative is None:
+                    raise
+                active_provider = cfg.providers[alternative.provider]
+                active_model = alternative.model
+                continue
             except _NodeModelReassigned as reassigned:
                 old_target = f"{active_provider.name}/{active_model}"
                 active_provider = reassigned.provider
@@ -1754,8 +1784,14 @@ class OrchestrationEngine:
                     payload={"reason": "node_model_updated", "model": f"{active_provider.name}:{active_model}"},
                 )
                 continue
-            assert res is not None  # The lineup waits for cooldowns.
+            if res is None:
+                # Cooling began while queued. Re-evaluate every seat before waiting.
+                continue
             actor = f"{active_provider.name}:{active_model}"
+            if review_call and res.call_id:
+                review_call = replace(review_call, prior=(*review_call.prior, dict(
+                    correction=review_call.request.correction, provider=active_provider.name,
+                    model=active_model, call_id=res.call_id, status=res.status)))
             if res.status == "auth_failed":
                 last_auth = active_provider.name
             elif not review_call or res.failure_kind not in ("template_error", "billing_skipped"):
@@ -1863,14 +1899,21 @@ class OrchestrationEngine:
                 # The responses already establish the auth state. Use the configured login recipe.
                 if not last_auth:
                     return res, actor  # The entire lineup was skipped before dispatch.
-                self._raise_review_auth(cfg, last_auth if review_call else provider.name)
+                self._raise_review_auth(cfg, last_auth if review_call else provider.name, review_call)
 
     @staticmethod
-    def _raise_review_auth(cfg: BatonConfig, provider: str) -> None:
+    def _raise_review_auth(cfg: BatonConfig, provider: str, review: _ReviewCall | None = None) -> None:
         hint = provider_hints(
             ReadinessSnapshot(()), {"drivers": [], "http_api_keys_present": [], "scanned_at": 0.0}, cfg,
         )[provider]
-        raise _ProviderAuthExpired(provider, login_cmd=hint.login_cmd, api_key_env=hint.api_key_env)
+        error = _ProviderAuthExpired(provider, login_cmd=hint.login_cmd, api_key_env=hint.api_key_env)
+        if review:
+            failed = next(c for c in reversed(review.prior) if c["provider"] == provider
+                          and c["status"] == "auth_failed" and not c.get("login_approved")
+                          and c["correction"] == review.request.correction)
+            error.review_details = dict(review_id=review.request.review_id, call_id=failed["call_id"],
+                                        model=failed["model"])
+        raise error
 
     async def _run_gates(
         self, run_id: str, scope: str, target_id: str, commands: list[str], workdir: Path,
@@ -4186,6 +4229,15 @@ class OrchestrationEngine:
                         message=f"Could not remove worktree {review_wt}: {(str(exc).strip().splitlines() or [''])[0]}",
                     )
 
+    @staticmethod
+    def _review_workspace(workdir: Path, tree_sha: str) -> str:
+        tree = _run_git(workdir, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
+        status = _run_git(workdir, ["--no-optional-locks", "status", "--porcelain=v1", "--branch",
+                                    "--untracked-files=all", "--ignore-submodules=none"]).stdout.splitlines()
+        if tree != tree_sha or len(status) != 1 or not status[0].startswith("## "):
+            raise SchemaValidationError("Review candidate changed in index or working tree")
+        return status[0]
+
     def _review_template(
         self, node: NodeKey, cfg: BatonConfig, reviewer_role: str, instructions: str | None = None,
     ) -> tuple[str, str]:
@@ -4206,17 +4258,28 @@ class OrchestrationEngine:
                        candidate_id=candidate.candidate_id, review_id=request.review_id,
                        review_kind=request.review_kind)
         history = []
+        logins = {}
         for event in self.store.get_events(node.run_id, limit=-1):
             if event["kind"] == "role_completed":
                 payload = json.loads(event["payload_json"])
                 if all(payload.get(k) == v for k, v in binding.items()):
                     history.append(payload)
-            elif event["kind"] == "human_decision" and history and history[-1]["status"] == "auth_failed":
+            elif event["kind"] in ("waiting_human_decision", "human_decision"):
                 decision = json.loads(event["payload_json"])
-                if (decision.get("decision") == "approve" and decision.get("candidate_sha") == candidate.candidate_sha
-                        and event["task_id"] == (node.target_id if node.node_kind == "task" else None)
-                        and (node.node_kind == "task" or event["milestone_id"] == node.target_id)):
-                    history[-1]["login_approved"] = True
+                key = decision.get("decision_id")
+                if (not key or decision.get("decision_kind") != "general"
+                        or decision.get("candidate_sha") != candidate.candidate_sha
+                        or event["task_id"] != (node.target_id if node.node_kind == "task" else None)
+                        or (node.node_kind == "milestone" and event["milestone_id"] != node.target_id)):
+                    continue
+                if event["kind"] == "waiting_human_decision":
+                    if decision.get("reason") == "auth_expired" and decision.get("review_id") == request.review_id:
+                        for call in history:
+                            if call["status"] == "auth_failed" and all(
+                                    decision.get(k) == call[k] for k in ("call_id", "provider", "model")):
+                                logins[key] = call
+                elif key in logins and decision.get("decision") == "approve" and decision.get("source") == "human":
+                    logins[key]["login_approved"] = True
         return tuple(history)
 
     def _saved_review_template(self, run_id: str, call: dict[str, Any]) -> str:
@@ -4279,7 +4342,9 @@ class OrchestrationEngine:
                     target, provider = cfg.resolve_role(reviewer_role, model_overrides={reviewer_role: spec})
                     if provider:
                         seats.append(f"{provider.name}:{target.model}")
-            seats.append(f"{role.provider}:{role.model}")
+            override = overrides.get(reviewer_role, "").strip()
+            seats.append(override if ":" in override and override.partition(":")[0] not in cfg.providers
+                         else f"{role.provider}:{role.model}")
             seats.extend(f"{fb.provider}:{fb.model}" for fb in role.fallback if fb.provider in cfg.providers)
             lineup = tuple(dict.fromkeys(seats))
         template, instructions = self._review_template(node, cfg, reviewer_role, instructions)
@@ -4335,7 +4400,16 @@ class OrchestrationEngine:
             raise SchemaValidationError("Stale scope deferrals")
         if ids and not sample.evidence.receipts:
             raise SchemaValidationError("Scope deferrals require milestone receipts")
-        selected = select_required_issues(state, sample.evidence, sample.impacts, children)
+        if milestone:
+            plan = next((m for m in self.store.get_milestones(run_id) if m["id"] == node.target_id), None)
+            matches = plan and json.loads(plan["gate_commands_json"]) == sample.spec.gate_commands
+        else:
+            task = self.store.get_task(run_id, node.target_id)
+            matches = (task and isinstance(sample.spec, TaskSpec)
+                       and json.loads(task["spec_json"]).get("verify_cmd") == sample.spec.verify_cmd)
+        if not matches:
+            raise SchemaValidationError("Review commands differ from registered plan")
+        selected = select_required_issues(state, sample.evidence, sample.impacts, children, sample.bindings)
         if (request.required_issue_ids, request.reused) != (selected.required_issue_ids, selected.reused):
             raise SchemaValidationError("Stale required issues or reuse evidence")
         events = self.store.get_events(run_id, limit=-1)
@@ -4372,11 +4446,22 @@ class OrchestrationEngine:
                 change = ReviewFailure(request, str(exc), "", unavailable=True, needs_split=True)
                 operation = uuid.uuid4().hex
             except _ProviderQuotaExhausted as exc:
-                change = ReviewFailure(request, type(exc).__name__, "", unavailable=True)
+                # Only report seat identifiers and engine categories, never provider output.
+                attempts = []
+                for call in self._review_history(request):
+                    if call["correction"] != request.correction:
+                        continue
+                    seat = f"{call['provider']}:{call['model']}"
+                    category = call["failure_kind"] or call["status"]
+                    if re.fullmatch(r"[\w./:@+-]+", seat) and re.fullmatch(r"[a-z_]+", category):
+                        attempts.append(f"{seat} ({category})")
+                reason = "review_unavailable" if isinstance(exc, _ReviewerUnavailable) else "quota_exhausted"
+                detail = ", ".join(attempts) if attempts else "no dispatch"
+                change = ReviewFailure(request, f"{reason} [{detail}]", "", unavailable=True)
                 operation = uuid.uuid4().hex
             else:
                 context = ReviewContext(state, request, actor, result.artifact_key, material.criteria,
-                                        sample.evidence, sample.impacts, children, scope, ids)
+                                        sample.evidence, sample.impacts, children, scope, ids, bindings=sample.bindings)
                 checked = validate_review(result.text, context)
                 if scope and not isinstance(checked, ReviewInvalid) and checked.deferred_items:
                     proposed = ReviewVerdict(node.target_id, actor, checked.verdict, checked.summary,
@@ -4397,6 +4482,7 @@ class OrchestrationEngine:
                 operation = result.call_id
             if resolve_ref_sha(workdir, "HEAD") != candidate.candidate_sha:
                 raise SchemaValidationError("Review candidate changed during review")
+            self._review_workspace(workdir, candidate.tree_sha)
             updated = self.store.commit_repair(
                 node, change, expected_revision=state.revision, request_id=request.review_id,
                 operation_id=f"review-result/{operation}", children=children, deferral_ids=ids if milestone else None,

@@ -23,6 +23,7 @@ def result(status="ok", text="raw response", **kw):
 class ReviewCalls(EngineHarness):
     def setUp(self):
         super().setUp()
+        self.enterContext(patch.object(self.engine, "_review_workspace", return_value="## main"))
         self.store.create_run(self.repo, self.rfc_path, run_id="v1")
         self.store.register_plan("v1", PlanDAG("1", "small", [
             MilestoneSpec("M1", "Example", tasks=[TaskSpec(TASK.target_id, "Task")]),
@@ -48,7 +49,7 @@ class ReviewCalls(EngineHarness):
         self.git["resolve_ref_sha"].return_value = (request or self.request).candidate.candidate_sha
         return await self.engine._invoke_review_call(
             request=request or self.request, reviewer_role=self.role.name, prompt="candidate",
-            workdir=self.repo, artifact_key="T_review_1" + "../" * 200, overrides={}, cfg=self.cfg, **kw,
+            workdir=self.repo, artifact_key="T_review_1" + "../" * 200, overrides=kw.pop("overrides", {}), cfg=self.cfg, **kw,
         )
 
     def events(self, kind="role_completed"):
@@ -374,11 +375,120 @@ class ReviewCalls(EngineHarness):
             await self.call()
         self.assertEqual(len(self.events("role_invoked")), 1)
 
+    async def test_removed_override_skips_default(self):
+        _, actor = await self.call(overrides={self.role.name: "removed:model@high"})
+        self.assertEqual(actor, "backup:second")
+        self.assertEqual(self.events("review_target_skipped")[0]["reason"], "provider_missing")
+
+    async def test_both_shipped_dsh_targets(self):
+        for patch_name, model in (("opencode-go", "deepseek-v4.1-flash@max"), ("deepseek", "deepseek-flash@high")):
+            self.cfg.providers["main"].command = [
+                "dsh", "--patch", "{package_root}/presets/dsh-headless-" + patch_name + ".patch.yml",
+                "--permission-mode", "workspace-write", "-"]
+            _, actor = await self.call(overrides={self.role.name: model})
+            self.assertEqual(actor, "main:" + model)
+            self.assertIn("read-only", self.cli.call_args.args[0].command)
+            self.next_request()
+
+    async def test_dsh_unsupported_effort_and_speed_skip_before_dispatch(self):
+        for patch_name, model in (("opencode-go", "deepseek-v4.1-flash@xhigh"),
+                                  ("deepseek", "deepseek-flash@medium"),
+                                  ("deepseek", "deepseek-flash@high+fast")):
+            self.cfg.providers["main"].command = [
+                "dsh", "--patch", "{package_root}/presets/dsh-headless-" + patch_name + ".patch.yml", "-"]
+            _, actor = await self.call(overrides={self.role.name: model})
+            self.assertEqual(actor, "backup:second")
+            self.next_request()
+        self.assertEqual([e["provider"] for e in self.events()], ["backup"] * 3)
+
+    async def test_json_command_literal(self):
+        self.cfg.providers["main"].command = ["cli", "{model}", '--format={"a": {"b": 2}}']
+        self.assertEqual((await self.call())[1], "main:model")
+
+    async def test_limit_precedes_cooldown(self):
+        self.store.log_event("v1", "limits_in_force", payload={"max_invocations": 1})
+        self.role.fallback.clear()
+        self.cli.return_value = result("rate_limited", retry_after_sec=5)
+        with patch.object(self.engine, "_wait_provider_cooldown", side_effect=AssertionError("unexpected wait")):
+            with self.assertRaises(RunLimitPause):
+                await self.call()
+        self.assertEqual(self.cli.await_count, 1)
+        self.assertFalse(self.events("quota_cooldown_wait"))
+
+    async def test_malformed_targets_do_not_consume_last_call(self):
+        for token in ("--prompt={prompt_file", "--prompt={prompt file}", None):
+            self.store.log_event("v1", "limits_in_force", payload={"max_invocations": len(self.events()) + 1})
+            if token:
+                self.cfg.providers["main"].command = [sys.executable, "{model}", token]
+            else:
+                self.cfg.providers["main"].type = "http"
+            _, actor = await self.call(overrides={self.role.name: "model" if token else "@high"})
+            self.assertEqual(actor, "backup:second")
+            self.next_request()
+
+    async def test_short_cooldown_while_queued_prefers_ready_backup(self):
+        with patch.object(self.engine, "_wait_provider_cooldown", side_effect=AssertionError("unexpected wait")):
+            await self.check_queued_cooldown(10)
+
+    async def test_cooldown_changed_while_queued(self):
+        await self.check_queued_cooldown(self.cfg.policies.max_quota_sleep_sec + 100)
+
+    async def check_queued_cooldown(self, delay):
+        main = self.cfg.providers["main"]
+        main.max_concurrency = 1
+        async with self.engine._provider_slot(main):
+            pending = asyncio.create_task(self.call())
+            await asyncio.sleep(0)
+            self.store.trigger_provider_cooldown("main", [delay], "busy", explicit_wait_sec=delay)
+        self.assertEqual((await pending)[1], "backup:second")
+
+    async def test_stale_queue_does_not_repeat_failed_seat(self):
+        main, backup = self.cfg.providers["main"], self.cfg.providers["backup"]
+        main.max_concurrency = backup.max_concurrency = 1
+        self.store.log_event("v1", "limits_in_force", payload={"max_invocations": 2})
+        self.cli.side_effect = [result("error"), result()]
+        async with self.engine._provider_slot(backup):
+            async with self.engine._provider_slot(main):
+                calls = [asyncio.create_task(self.call()) for _ in range(2)]
+                await asyncio.sleep(0)
+            for _ in range(10):
+                await asyncio.sleep(0)
+        outcomes = await asyncio.gather(*calls, return_exceptions=True)
+        self.assertEqual([e["provider"] for e in self.events()], ["main", "backup"])
+        self.assertTrue(any(isinstance(o, SchemaValidationError) for o in outcomes))
+
+    async def test_unrelated_approval_cannot_resume_login(self):
+        self.role.fallback.clear()
+        self.cli.return_value = result("auth_failed")
+        with self.assertRaises(_ProviderAuthExpired):
+            await self.call()
+        for kind in ("general", "task_scope_amendment"):
+            self.store.open_decision("v1", kind, "M1", TASK.target_id, self.request.candidate.candidate_sha)
+            self.store.resolve_decision("v1", "approve")
+            with self.assertRaises(_ProviderAuthExpired):
+                await self.call()
+            self.assertEqual(self.cli.await_count, 1)
+
+    async def test_wrong_login_binding_never_authorizes_retry(self):
+        self.role.fallback.clear()
+        self.cli.return_value = result("auth_failed")
+        with self.assertRaises(_ProviderAuthExpired) as caught:
+            await self.call()
+        details = dict(caught.exception.review_details, provider="main")
+        for mismatch in (dict(review_id="old"), dict(call_id="old"), dict(model="other"), dict(provider="backup")):
+            self.store.open_decision("v1", "general", "M1", TASK.target_id, self.request.candidate.candidate_sha,
+                                     reason="auth_expired", details=details | mismatch)
+            self.store.resolve_decision("v1", "approve")
+            with self.assertRaises(_ProviderAuthExpired):
+                await self.call()
+        self.assertEqual(self.cli.await_count, 1)
+
     async def test_login_recovery_preserves_auth_seat(self):
         self.cfg.providers["main"].command = []
         self.cli.side_effect = [result("auth_failed"), result()]
-        with self.assertRaises(_ProviderAuthExpired):
+        with self.assertRaises(_ProviderAuthExpired) as caught:
             await self.call()
-        self.store.log_event("v1", "human_decision", task_id=TASK.target_id, milestone_id="M1",
-                             payload=dict(decision="approve", candidate_sha=self.request.candidate.candidate_sha))
+        await self.engine._request_auth_decision("v1", caught.exception, milestone_id="M1", task_id=TASK.target_id,
+                                                 candidate_sha=self.request.candidate.candidate_sha)
+        self.store.resolve_decision("v1", "approve")
         self.assertEqual((await self.call())[1], "backup:second")

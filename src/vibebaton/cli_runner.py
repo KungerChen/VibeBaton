@@ -901,23 +901,42 @@ def review_template_error(
     provider: ProviderConfig, model: str, *, workdir: Path, prompt_file: Path, output_file: Path, prompt: str,
 ) -> str | None:
     """Check target-specific arguments before reserving a metered review call."""
-    if not model.strip() or ("@" in model and model.endswith(("@", "+"))):
+    base, speed = split_speed(model)
+    name, at, effort = base.partition("@")
+    if (not _SAFE_MODEL_NAME_RE.fullmatch(name)
+            or at and (not _SAFE_EFFORT_RE.fullmatch(effort) or model.endswith("+"))
+            or speed and not _SAFE_EFFORT_RE.fullmatch(speed)):
         return "Invalid review model spec"
     if provider.type == "http":
-        if split_speed(model)[1]:
+        if speed:
             return "HTTP review transport cannot carry speed"
         return None
     template = provider.command
+    # Both shipped DSH patches read model and effort from VIBEBATON_MODEL.
+    dsh_env = bool(template and PureWindowsPath(template[0]).stem.lower() == "dsh" and any(
+        token == "--patch" and path.replace("\\", "/") in (
+            "{package_root}/presets/dsh-headless-opencode-go.patch.yml",
+            "{package_root}/presets/dsh-headless-deepseek.patch.yml",
+        ) for token, path in zip(template, template[1:])
+    ))
+    if dsh_env and speed:
+        return "DSH patch cannot carry speed"
+    if dsh_env and effort and any(t.endswith("dsh-headless-deepseek.patch.yml") for t in template):
+        from .model_catalog import _DSH_DEEPSEEK_EFFORTS
+
+        supported = _DSH_DEEPSEEK_EFFORTS.get(name)
+        if supported is not None and effort not in supported:
+            return "Unsupported DeepSeek review effort"
     allowed = {"model", "model_name", "speed", "effort", "prompt", "prompt_file",
                "output_file", "package_root", "workdir"}
     for token in template:
-        # Bare template fields only. JSON objects and empty braces are literals.
-        for name in re.findall(r"\{([^{}\s\"',]+)\}", token):
-            if name not in allowed:
-                return f"Unknown command placeholder: {name}"
+        # JSON object keys are quoted. Bare fields must close and match exactly.
+        for match in re.finditer(r"\{(?=\s*[^{}\s\"'])([^{}]*)(\}?)", token):
+            if not match[2] or match[1] not in allowed:
+                return "Invalid command placeholder"
     try:
         cmd = format_command_template(template, model=model, workdir=workdir, prompt=prompt,
-                                      prompt_file=prompt_file, output_file=output_file, require_review_target=True)
+                                      prompt_file=prompt_file, output_file=output_file, require_review_target=not dsh_env)
     except ValueError as exc:
         return str(exc)
     if not cmd or not cmd[0].strip():

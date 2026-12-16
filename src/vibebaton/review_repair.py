@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from typing import Any, Literal, Mapping
 
-from .schemas import DeferredScopeItem, SchemaValidationError, VerdictKind, _issue_tier, is_reserved_filename
+from .schemas import CriterionBinding, DeferredScopeItem, SchemaValidationError, VerdictKind, _issue_tier, is_reserved_filename
 
 REPAIR_CONTRACT = 1
 
@@ -487,7 +487,8 @@ def _check_existing(state: NodeState, review: Review) -> list[Issue]:
                 raise SchemaValidationError(f"Conflicting linked result for {key}")
         elif check.result != "resolved":
             event = IssueEvent(request.review_id, state.candidate.candidate_id, review.reviewer,
-                               IssueStatus.OPEN, "regression", check.evidence, check.refs)
+                               IssueStatus.OPEN, "regression" if check.result == "reopened" else "persistent",
+                               check.evidence, check.refs)
             issues.append(Issue(f"B{len(issues) + 1:03d}", finding, IssueStatus.OPEN, (event,), key))
     return issues
 
@@ -651,7 +652,8 @@ def _issue_index(state: NodeState, tasks: tuple[NodeState, ...]) -> dict[str, Is
 
 
 def select_required_issues(state: NodeState, evidence: CandidateEvidence,
-                           impacts: Mapping[str, IssueImpact], tasks: tuple[NodeState, ...] = ()) -> IssueSelection:
+                           impacts: Mapping[str, IssueImpact], tasks: tuple[NodeState, ...] = (),
+                           bindings: tuple[CriterionBinding, ...] | None = None) -> IssueSelection:
     """Select before dispatch. The engine supplies all child states and verified impact facts."""
     required, reused, reasons = [], [], []
     receipts = evidence.receipts
@@ -669,6 +671,9 @@ def select_required_issues(state: NodeState, evidence: CandidateEvidence,
               or not previous.criterion.document_hash.strip() or not previous.criterion.text.strip()
               or impact.receipt_id not in receipts or evidence.bindings.get(impact.receipt_id) != previous):
             reason = "missing_matching_receipt"
+        elif bindings is not None and [b.gate_commands for b in bindings
+                                       if b.confirmed and b.criterion_id == previous.criterion.id] != [[previous.command]]:
+            reason = "unconfirmed_or_changed_command"
         else:
             reused.append((key, impact.receipt_id))
             reasons.append((key, "unchanged_and_reverified"))
@@ -691,6 +696,7 @@ class ReviewContext:
     scope_review: bool = False
     deferral_ids: tuple[str, ...] = ()
     deferrals_verified: bool = True
+    bindings: tuple[CriterionBinding, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -833,7 +839,7 @@ def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
                 raise ValueError
         except (ValueError, TypeError, OverflowError) as exc:
             raise SchemaValidationError("confidence must be a finite number") from exc
-    selection = select_required_issues(state, evidence, ctx.impacts, ctx.tasks)
+    selection = select_required_issues(state, evidence, ctx.impacts, ctx.tasks, ctx.bindings)
     required = set(request.required_issue_ids)
     if (required != set(selection.required_issue_ids) or len(required) != len(request.required_issue_ids)
             or sorted(request.reused) != sorted(selection.reused)):

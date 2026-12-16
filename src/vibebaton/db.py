@@ -41,7 +41,7 @@ DecisionKind = Literal[
     "task_scope_amendment", "milestone_amendment", "milestone_signoff", "merge_conflict", "general", "plan_signoff",
 ]
 DecisionSource = Literal["human", "policy_apply"]
-DECISION_DETAIL_KEYS = ("provider", "login_cmd", "api_key_env", "command", "environment_error")
+DECISION_DETAIL_KEYS = ("provider", "login_cmd", "api_key_env", "command", "environment_error", "review_id", "call_id", "model")
 _POLICY_DECISION_KINDS = frozenset(ALLOWED_APPROVAL_GATES) - {"final_merge"}
 
 
@@ -547,7 +547,7 @@ class StateStore:
     @contextmanager
     def review_dispatch(
         self, request: ReviewRequest, *, actor: str, message: str, task_id: str | None,
-        milestone_id: str | None, payload: dict[str, Any],
+        milestone_id: str | None, payload: dict[str, Any], expected_attempts: int,
     ) -> Iterator[int | None]:
         """Reserve one metered invocation. Only prepare files inside this transaction.
 
@@ -603,6 +603,8 @@ class StateStore:
                     outstanding.discard(previous["call_id"])
             if outstanding:
                 raise SchemaValidationError("Review already dispatched or awaiting result processing")
+            if attempt != expected_attempts + 1:
+                raise SchemaValidationError("Stale review attempt history")
             payload.update(binding, attempt=attempt)
             yield attempt
             self._log_event_in_conn(conn, rid, "role_invoked", actor=actor, message=message,
@@ -721,7 +723,9 @@ class StateStore:
                         decision_id = self._open_decision_in_conn(
                             conn, node.run_id, "general", milestone_id, task_id, current.candidate.candidate_sha,
                             prompt=("审核材料超出容量，请先人工拆分。批准仅重审原候选，拒绝将保持暂停。"
-                                    if change.needs_split else "审核未完成。批准仅对原候选重新审核，拒绝将保持暂停。"),
+                                    if change.needs_split else
+                                    (f"审核未完成。{change.error}。" if change.unavailable else "审核未完成。")
+                                    + "批准仅对原候选重新审核，拒绝将保持暂停。"),
                             reason="review_only",
                         )
                         state = replace(current, pending=Pending("review_wait", request, decision_id),

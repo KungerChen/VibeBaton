@@ -114,6 +114,34 @@ class RepairCriteriaTests(unittest.TestCase):
                     self.assertEqual(json.loads(material.content)["acceptance_sections"], [section])
                     self.assertEqual({c.id: c.text for c in material.criteria}["AC-11"], CLAUSE)
 
+    def test_bold_labels_do_not_end_markdown_sections(self):
+        source = ("## Constraints\n**Testing**\nCheck\n### Storage\nKeep backups\n"
+                  "## Acceptance\n**Verification**\n11. First\n### Rollback\n12. Second\n")
+        self.snapshot.write_bytes(source.encode())
+        for purpose, options in (
+            ("initial", dict(state=awaiting_review())),
+            ("correction", dict(correction_errors=("missing checks",))),
+            ("milestone", dict(state=awaiting_review(node=NodeKey("v1", "milestone", "M1")),
+                               spec=MilestoneSpec("M1", "Review", tasks=[SPEC]), tasks=(self.state,))),
+        ):
+            material = self.material(purpose, expected_hash=hashlib.sha256(source.encode()).hexdigest(), **options)
+            self.assertIn("Keep backups", material.content)
+            self.assertEqual({c.id: c.text for c in material.criteria}["AC-12"], "Second")
+
+    def test_sealed_changes_require_delta(self):
+        from vibebaton.evidence import MaterialNeedsSplit
+        repair = RepairRound(1, "R1", rejected().candidate, ("B001",), (), "main:model", "charged",
+                             output_candidate=self.state.candidate, changed_paths=("src/a.py",))
+        evidence = replace(candidate_evidence(self.state), delta_present=False, suspicious_ids=())
+        with self.assertRaises(MaterialNeedsSplit):
+            self.material(state=replace(self.state, rounds=(repair,)), evidence=evidence)
+
+    def test_confirmed_command_supersedes_old_coverage(self):
+        ref = next(c for c in self.material().criteria if c.id == "AC-11")
+        evidence = replace(candidate_evidence(self.state), bindings={"G2": Coverage(ref, "python check.py")})
+        with self.assertRaisesRegex(SchemaValidationError, "binding"):
+            self.material(evidence=evidence, bindings=[replace(BINDING, gate_commands=["python new.py"])])
+
     def test_explicit_nested_acceptance_heading(self):
         section = "### Acceptance Criteria\n11. " + CLAUSE + "\n12. Next\n"
         source = "## Constraints\nKeep data\n" + section + "### Storage\nKeep backups\n"

@@ -6116,3 +6116,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - db.py 在事务内检查上下文和重复派发。engine.py 保存审核阵容，恢复原指令，按本次请求记录继续备用，补正优先原实际席位。按席位保留冷却重试次数，区分模板跳过与认证失败。初改后 7 个调用测试报错，分别为旧测试跨场景复用请求、过期请求错误顺序。独立场景改用独立请求，保留重启后拒绝重复派发的断言。
 - 回归覆盖 tests/test_repair_review.py、tests/test_repair_review_calls.py、tests/test_repair_criteria.py。条款、RFC、证据和 CLI 4 模块 71 项通过。第一组运行期间调整了条款共用逻辑和场景回退事件，复跑受影响的 5 模块 119 项通过，见 %TEMP%\m2-638-final.log。
 - 指定命令第一组 9 模块 168 项、第二组 5 模块 75 项通过，均无失败、波动或未运行模块。见 %TEMP%\m2-638-a.log 和 m2-638-b.log。git diff --check 通过。未调用真实模型，未提交。已自测，待引擎在集成提交上执行完整门禁、复审及用户验收。
+
+<a id="20261216-091246-p32-m2-fix6"></a>
+## 20261216-091246-p32-m2-fix6
+
+- 2026-12-16 09:12 PST，分支 baton/55bd1d/ms-m2，基线 580565b。按 M2 复审处理 12 项阻断和两项建议，范围为显式 v1 审核入口。未改 RFC、旧版运行入口或 M7 启用条件。
+- 复现见 %TEMP%/m2-580-red.log、m2-580-red2.log。首次测试中脚本字符串换行转义错误，修正后单跑 test_repair_review，确认计划缺命令、审核改树和问题分类用例失败。并发用例中两次 main 用完额度，另有无关批准恢复登录、模板误派和材料缺失等失败。
+- evidence.py、review_repair.py、engine.py 对照登记计划、封存轮次、修前修后树及当前条款绑定核验材料，保留粗体标签所在章节。子任务持续未解决记 persistent，已解决后重开记 regression。
+- cli_runner.py、engine.py、db.py 在计量前检查目标和模板，支持随包 DSH 两种补丁。排队后重选可用席位，冷却等待前查限额，事务核对本轮尝试数。认证恢复核对登录用途、审核请求、实际调用、席位、候选和人工决定 ID。审核不可用时展示尝试席位和故障类别。
+- 已知 CLI 沿用只读参数。自定义脚本缺少统一权限开关，审核前后检查 Git 提交、树、分支、索引及工作区，拒收改树结果并保留现场。tests/test_repair_review.py 在临时 Git 仓库实际运行本地脚本，覆盖初审改写、补正暂存和备用新增文件。另在 tests/test_repair_criteria.py 和 tests/test_repair_review_calls.py 验证材料及派发。
+- 指定第一组 9 模块 171 项通过，第二组 5 模块先后 84、88 项通过。一次复跑误传会话号，测试未启动，改用模块名重跑通过。补齐用例及排队重选后，复跑第二组全部模块和第一组中的 test_repair_review、test_reviewer_fallback、test_review_tiers、test_evidence，共 194 项通过，零波动。见 %TEMP%/m2-580-a.log、m2-580-b.log、m2-580-b3.log、m2-580-final.log。附加 CLI、DSH、强度及审核 4 模块共 153 项，跳过 5 项，无失败，见 m2-580-extra.log。各次用例有重叠。
+- git diff --check 通过。未提交，回退时按基线核对本轮差异。已自测，待引擎在集成提交上执行全量 Python、前端测试、类型检查和构建，待复审及用户验收。未调用真实模型。

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import sys
+import subprocess
 import unittest
 from unittest.mock import patch
 from dataclasses import asdict, replace
@@ -18,7 +19,9 @@ from vibebaton.cli_runner import CLIResult, parse_cli_output_and_usage
 from vibebaton.config import FallbackTarget, ProviderConfig, RoleConfig
 from vibebaton.evidence import ReviewSample, record_gate_receipts
 from vibebaton.gates import GateCommandResult
-from vibebaton.schemas import MilestoneSpec, PlanDAG, RunLimitPause, SchemaValidationError, TaskSpec, VerdictKind
+from vibebaton.schemas import (
+    CriterionBinding, MilestoneSpec, PlanDAG, RunLimitPause, SchemaValidationError, TaskSpec, VerdictKind,
+)
 
 TASK_TEMPLATE = Path(__file__).resolve().parents[1] / "prompts/repair_v1_task_review.md"
 CRITERIA = tuple(CriterionRef(f.criterion, "f" * 64, n, f.suggested_fix)
@@ -202,6 +205,13 @@ class RepairReviewTests(unittest.TestCase):
                        replace(proof, previous=replace(COVERAGE, criterion=CRITERIA[1]))):
             self.assertEqual(next_context(impact).request.required_issue_ids, ("B001", "B002"))
         ctx = next_context(proof)
+        binding = CriterionBinding(COVERAGE.criterion.id, 11, COVERAGE.criterion.text,
+                                   [COVERAGE.command], "human_confirmed", True)
+        for bindings in ((), (replace(binding, confirmed=False),), (replace(binding, gate_commands=["new"]),)):
+            selection = select_required_issues(ctx.state, ctx.evidence, ctx.impacts, bindings=bindings)
+            self.assertEqual(selection.required_issue_ids, ("B001", "B002"))
+        self.assertEqual(select_required_issues(ctx.state, ctx.evidence, ctx.impacts,
+                                                bindings=(binding,)).reused, (("B001", "G1"),))
         stale = replace(ctx.evidence, gate_suite=state.gate_suite)
         failed = replace(ctx.evidence, gate_suite=replace(ctx.state.gate_suite, passed=False))
         for evidence in (stale, failed, replace(ctx.evidence, refs=())):
@@ -230,6 +240,7 @@ class RepairReviewTests(unittest.TestCase):
         result = self.accept(dict(initial_pass(), target_id="M1", verdict="MAJOR_REWORK", issue_checks=checks), ctx)
         self.assertEqual(tuple(i.source_id for i in result.issues), ids)
         self.assertEqual(len(first.issues), 2)
+        self.assertEqual([i.history[-1].disposition for i in result.issues], ["persistent"] * 4)
 
     def test_scope_and_milestone_checks_are_independent(self):
         ctx = replace(scripted_context(blocks=0, suspicious=()), scope_review=True)
@@ -268,7 +279,7 @@ class RepairReviewTests(unittest.TestCase):
 
 
 class ReviewIntegrationTests(EngineHarness):
-    def prepare(self, kind="task", *, extra=None, no_gate=False):
+    def prepare(self, kind="task", *, extra=None, no_gate=False, real_tree=None):
         self.rfc_path.write_text("x" * 4000 + "\n## Verification & Acceptance Criteria\n11. Preserve A\n")
         digest = hashlib.sha256(self.rfc_path.read_bytes()).hexdigest()
         self.store.create_run(self.repo, self.rfc_path, run_id="v1")
@@ -286,6 +297,15 @@ class ReviewIntegrationTests(EngineHarness):
         self.node = NodeKey("v1", "milestone", "M1") if final else TASK
         state = awaiting_review(17, node=self.node)
         candidate = state.candidate
+        if not real_tree:
+            self.enterContext(patch.object(self.engine, "_review_workspace", return_value="## main"))
+        if real_tree:
+            from vibebaton.git_ops import resolve_ref_sha
+            candidate = replace(candidate, candidate_sha=resolve_ref_sha(real_tree, "HEAD"),
+                                tree_sha=subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"],
+                                                                 cwd=real_tree, text=True).strip())
+            state = replace(state, candidate=candidate, gate_suite=replace(state.gate_suite, candidate=candidate),
+                            pending=Pending("review", replace(state.pending.request, candidate=candidate)))
         self.git["resolve_ref_sha"].return_value = candidate.candidate_sha
         gate = GateCommandResult("python check.py", True, 0, "passed", "", 1)
         if no_gate:
@@ -678,6 +698,8 @@ class ReviewIntegrationTests(EngineHarness):
         with self.assertRaises(RunLimitPause):
             await self.call()
         self.assertFalse(self.events("review_invalid"))
+        self.assertIn("main:model (cli_error)", self.events("review_unavailable")[0]["error"])
+        self.assertIn("main:model (cli_error)", self.store.get_run("v1")["human_prompt"])
         self.assertEqual(self.store.get_repair_state(TASK).pending.kind, "review_wait")
 
     async def test_project_template_and_unicode_correction(self):
@@ -716,6 +738,80 @@ class ReviewIntegrationTests(EngineHarness):
         with self.assertRaises(SchemaValidationError):
             await self.call()
         self.cli.assert_not_awaited()
+
+    async def test_registered_task_command_cannot_disappear(self):
+        self.prepare(no_gate=True)
+        self.sample = replace(self.sample, spec=replace(self.sample.spec, verify_cmd=None))
+        self.cli.return_value = self.reply(initial_pass())
+        with self.assertRaisesRegex(SchemaValidationError, "commands"):
+            await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_registered_task_command_cannot_be_replaced(self):
+        self.prepare()
+        self.sample = replace(self.sample, spec=replace(self.sample.spec, verify_cmd="python other.py"))
+        with self.assertRaisesRegex(SchemaValidationError, "registered plan"):
+            await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_registered_milestone_commands_are_ordered(self):
+        self.prepare("milestone")
+        with self.store._connect() as conn:
+            conn.execute("UPDATE milestones SET gate_commands_json=?",
+                         (json.dumps(["python other.py", "python check.py"]),))
+        self.cli.return_value = self.reply(dict(initial_pass(), target_id="M1"))
+        for commands in ([], ["python check.py"], ["python other.py", "replacement"],
+                         ["python check.py", "python other.py"]):
+            self.sample = replace(self.sample, spec=replace(self.sample.spec, gate_commands=commands))
+            with self.assertRaisesRegex(SchemaValidationError, "registered plan"):
+                await self.call()
+        self.cli.assert_not_awaited()
+
+    async def test_script_reviewer_writing_tracked_file_cannot_pass(self):
+        await self.check_script_write("tracked.txt")
+
+    async def test_staged_write_during_correction_cannot_pass(self):
+        await self.check_script_write("tracked.txt", correction=True)
+
+    async def test_untracked_write_by_backup_cannot_pass(self):
+        await self.check_script_write("extra.txt", backup=True)
+
+    async def check_script_write(self, filename, *, correction=False, backup=False):
+        from vibebaton.cli_runner import run_provider_cli
+        from vibebaton.git_ops import resolve_ref_sha
+        tree = self.repo / "candidate"
+        tree.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=tree, text=True).strip()
+        git("init", "-q")
+        tracked = tree / "tracked.txt"
+        tracked.write_text("original")
+        git("add", ".")
+        git("-c", "user.name=Review", "-c", "user.email=test@example.org", "commit", "-qm", "test")
+        self.prepare(real_tree=tree)
+        self.args["workdir"] = tree
+        self.git["resolve_ref_sha"].side_effect = resolve_ref_sha
+        script = self.repo / "review.py"
+        prefix = ""
+        if correction:
+            prefix = ("import sys\nif '_x0_' in sys.argv[1]:\n    print('{}')\n    sys.exit(0)\n")
+        script.write_text(prefix + f"from pathlib import Path\nPath({filename!r}).write_text('changed')\n"
+                          + ("import subprocess\nsubprocess.check_call(['git', 'add', '.'])\n" if correction else "")
+                          + f"print({json.dumps(initial_pass())!r})\n")
+        cfg = self.engine.cfg
+        if backup:
+            cfg.providers["backup"] = replace(cfg.providers["main"], name="backup")
+            cfg.providers["main"].command = [sys.executable, "-c", "raise SystemExit(1)", "{model}"]
+            cfg.roles["milestone_reviewer"].fallback.append(FallbackTarget("backup", "second"))
+        cfg.providers["backup" if backup else "main"].command = [
+            sys.executable, str(script), "{prompt_file}", "{model}"]
+        with patch("vibebaton.engine.run_provider_cli", run_provider_cli):
+            with self.assertRaisesRegex(SchemaValidationError, "candidate changed"):
+                await self.call()
+        self.assertEqual((tree / filename).read_text(), "changed")
+        self.assertEqual(len(self.events("role_invoked")), 2 if correction or backup else 1)
+        self.assertEqual(len(self.events("review_workspace_changed")), 1)
+        self.assertFalse(self.events("review_issues_updated"))
 
     async def test_unconfigured_receipt(self):
         self.prepare("milestone")

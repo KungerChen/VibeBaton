@@ -706,6 +706,9 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
             acceptance_lines.append("")
             if kind is None and _BOUNDARY_HEADING.search(label):
                 kind = "constraints"
+            # A bold label inside a Markdown section has no heading rank of its own.
+            if not level and depth:
+                level = depth + 1
             if parent_depth and level <= depth:
                 section, depth, parent_depth = "constraints", parent_depth, 0
             nested = section == "constraints" and depth and level > depth and kind == "acceptance"
@@ -861,6 +864,7 @@ def build_repair_material(
         add(f"constraint/{index}", index, clause)
 
     confirmed = []
+    bindings = tuple(bindings)
     for binding in bindings:
         if not binding.confirmed:
             continue
@@ -875,7 +879,11 @@ def build_repair_material(
     if evidence.candidate != state.candidate or evidence.gate_suite != state.gate_suite:
         raise SchemaValidationError("Evidence belongs to another candidate or gate suite")
     changes = {r.id for r in evidence.refs if r.kind == "change"}
-    if not evidence.delta_complete or (evidence.delta_present and not changes):
+    repair = next((item for item in reversed(state.rounds)
+                   if item.billing_status == "charged" and item.output_candidate == state.candidate), None)
+    changed = repair and (repair.changed_paths or repair.input_candidate.tree_sha != state.candidate.tree_sha)
+    if (not evidence.delta_complete or (evidence.delta_present and not changes)
+            or (changed and not evidence.delta_present)):
         raise MaterialNeedsSplit("Incomplete repair delta, manual split required")
     ids = {r.id for r in evidence.refs}
     gates = {r.id for r in evidence.refs if r.kind == "gate"}
@@ -892,20 +900,23 @@ def build_repair_material(
                 or not coverage.command.strip()):
             raise SchemaValidationError(f"Invalid receipt criterion reference {receipt}")
 
+        if any(b.confirmed and b.criterion_id == coverage.criterion.id and coverage.command not in b.gate_commands
+               for b in bindings):
+            raise SchemaValidationError(f"Conflicting confirmed binding for {receipt}")
+
     issues = _issue_index(state, tasks)
     for key, issue in issues.items():
         if issue.finding.criterion not in refs or (issue.source_id and (
                 not key.startswith("milestone/") or not issue.source_id.startswith("task/")
                 or issue.source_id not in issues or issues[issue.source_id].finding != issue.finding)):
             raise SchemaValidationError(f"Invalid issue reference {key}")
-    selection = select_required_issues(state, evidence, impacts or {}, tasks)
+    selection = select_required_issues(state, evidence, impacts or {}, tasks, bindings)
     required = selection.required_issue_ids
     priority = {issues[key].finding.criterion for key in required}
     criteria = tuple(sorted(refs.values(), key=lambda ref: ref.id not in priority))
-    repair = next((item for item in reversed(state.rounds)
-                   if item.billing_status == "charged" and item.output_candidate == state.candidate), None)
     payload = {
         "cycle": state.cycle, "repair_round": repair.round if repair else 0,
+        "changed_paths": repair.changed_paths if repair else (),
         "input_candidate": asdict(repair.input_candidate) if repair else None,
         "purpose": purpose, "target_id": spec.id, "candidate_id": state.candidate.candidate_id,
         "document_hash": expected_hash, "goal": spec.title,
