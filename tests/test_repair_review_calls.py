@@ -469,10 +469,12 @@ class ReviewCalls(EngineHarness):
                 self.assertEqual((await self.call())[1], "backup:second")
             self.next_request()
 
-    async def http_result(self, body, *, responses=True, review=True, status=200):
+    async def http_result(self, body, *, responses=True, review=True, status=200, auth_pattern=None):
         from vibebaton.cli_runner import invoke_provider
         provider = ProviderConfig("stub", type="http", base_url="https://example.invalid/v1",
                                   model_pricing={"model": {"input_per_1m": 2, "output_per_1m": 2}})
+        if auth_pattern:
+            provider.auth_error_regex = auth_pattern
         with patch("vibebaton.http_provider.resolve_http_api_key", return_value="fixture-key"), patch(
                 "vibebaton.http_provider._post_chat_completions_with_headers",
                 return_value=(status, {}, body if isinstance(body, bytes) else json.dumps(body).encode())), patch(
@@ -861,6 +863,61 @@ class ReviewCalls(EngineHarness):
                 self.assertEqual((clear.text, clear.error), (answer, None))
                 invalid = self.review_stream(incomplete, driver)
                 self.assertFalse(invalid.text == answer and not invalid.error)
+
+    async def test_colored_provider_log_does_not_change_usage_or_diagnostics(self):
+        from vibebaton.cli_runner import parse_cli_output_and_usage
+        usage = dict(input_tokens=1000000, output_tokens=7)
+        for name, record in (
+            ("codex",dict(type="turn.completed", usage=usage)),
+            ("claude",dict(type="result", subtype="success", result="invalid", usage=usage)),
+            ("dsh",dict(token_usage=usage)),
+            ("agy",dict(event="result", result=dict(status="SUCCESS", response="invalid", usage=usage))),
+            ("gemini",dict(response="invalid",stats=dict(models=dict(x=dict(tokens=dict(prompt=1000000,candidates=7)))))),
+        ):
+            for log in ("[WARN] retry", "\x1b[33m[WARN] retry\x1b[0m", "\x1b[1;38;5;9mWARN\x1b[0m"):
+                with self.subTest(name=name, log=log):
+                    raw = log + "\n" + json.dumps(record)
+                    parsed = parse_cli_output_and_usage(raw,"",None,provider_type=name,command=[name],
+                                                        provider_name=name,review=True)
+                    self.assertEqual((parsed.prompt_tokens,parsed.completion_tokens),(1000000,7))
+                    self.assertEqual(parsed.text,raw)
+        auth = dict(type="result",is_error=True,errors=["401 unauthorized"],
+                    usage=dict(input_tokens=42,output_tokens=7))
+        raw = '{"type":"system","subtype":"init"}\n\x1b[33m[WARN] retry\x1b[0m\n' + json.dumps(auth)
+        result = await self.raw_reply(raw, 0, "--output-format", "stream-json")
+        self.assertEqual((result.status, result.prompt_tokens, result.completion_tokens), ("auth_failed", 42, 7))
+        fake = "warning: \x1b[32m[\n" + json.dumps(auth) + "\n]\x1b[0m"
+        result = await self.raw_reply(fake, 1, "--output-format", "stream-json")
+        self.assertEqual((result.status,result.prompt_tokens),("error",0))
+
+    async def test_plain_service_diagnostics_with_balanced_labels(self):
+        for text, status, quota in (
+            ("error: 401 unauthorized [request id: a1]", "auth_failed", ""),
+            ("error: insufficient balance [request id: a1]", "rate_limited", "billing_exhausted"),
+            ("error: 429 rate limit [retry after 10s]", "rate_limited", "window_cooldown"),
+        ):
+            with self.subTest(text=text):
+                result = await self.raw_reply(text, 1)
+                self.assertEqual((result.status,result.quota_kind),(status,quota))
+        for text in ('warning: ["401 unauthorized"]', 'warning: {"message":"401 unauthorized"}',
+                     'warning: ```json\n401 unauthorized\n```'):
+            with self.subTest(text=text):
+                self.assertEqual((await self.raw_reply(text, 1)).status, "error")
+
+    async def test_http_structured_and_verbatim_service_signals(self):
+        for status in (200, 429):
+            result = await self.http_result(dict(status="failed", detail={"message":"insufficient_quota"}),
+                                            responses=False, status=status)
+            self.assertEqual((result.status,result.quota_kind),("rate_limited","billing_exhausted"))
+        for text in ("401 unauthorized","登录过期"):
+            for field in ("message", "detail", "error"):
+                for value in (text, {"message": text}):
+                    with self.subTest(text=text,field=field,value=value):
+                        result = await self.http_result(dict(status="failed", **{field:value}),
+                                                        responses=False, auth_pattern="^"+text+"$")
+                        self.assertEqual(result.status, "auth_failed")
+        doc = dict(status="failed", message=dict(role="assistant",content="401 unauthorized"))
+        self.assertEqual((await self.http_result(doc,responses=False)).status, "error")
 
     def test_review_structured_parts_and_nested_events(self):
         verdict = json.dumps(dict(verdict="PASS", target_id="M2", summary="valid"))

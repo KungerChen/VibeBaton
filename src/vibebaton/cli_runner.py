@@ -463,6 +463,9 @@ def _parse_agy_output(events: list[_JSONEvent], file_text: str | None, stdout: s
     return ParsedCLIOutput(out_text, prompt, completion, cached, structured=True, error=error)
 
 
+_ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
 def _review_documents(raw: str) -> tuple[list[object], bool]:
     """Decode standalone JSON records, tracking nesting even on diagnostic lines."""
     decoder = json.JSONDecoder(object_pairs_hook=unique_transport_object)
@@ -504,6 +507,8 @@ def _review_documents(raw: str) -> tuple[list[object], bool]:
         # No value on a prefixed or broken line can itself provide evidence.
         # Count structural delimiters outside strings to find the next record.
         quoted = escaped = False
+        # A terminal color control is not an opening JSON array.
+        line = _ANSI_CSI.sub("", line)
         for i, char in enumerate(line):
             if escaped:
                 escaped = False
@@ -555,7 +560,11 @@ def parse_cli_output_and_usage(
         if not events:
             # Even a failed process must not classify a diagnostic embedded inside a
             # fenced block, array or unfinished object as an authentication error.
-            structured = bool(re.search(r"[\[{]|`{3,}|~{3,}", stdout))
+            # Plain service diagnostics often contain balanced, non-JSON request
+            # labels. Never expose quoted arrays or multiline structures as text.
+            plain = _ANSI_CSI.sub("", stdout)
+            plain = re.sub(r'\[[^"\[\]{}\r\n`~]*\]', "", plain)
+            structured = bool(re.search(r"[\[{]|`{3,}|~{3,}", plain))
             return ParsedCLIOutput(stdout, structured=structured)
         driver = _detect_cli_format(events, provider_type, command, provider_name)
         dsh_input = driver == "dsh"
@@ -1678,7 +1687,7 @@ async def run_provider_cli(
     elif exit_code != 0 or (review_startup and parsed.error):
         if review_startup:
             # Do not rescan tool logs, review text or model-authored usage fields.
-            plain = stdout_text if not parsed.structured else ""
+            plain = _ANSI_CSI.sub("", stdout_text) if not parsed.structured else ""
             haystack = "\n".join(filter(None, (stderr_text, parsed.error, plain)))
         else:
             haystack = _rate_limit_haystack(stdout_text, stderr_text)
@@ -1714,7 +1723,7 @@ async def run_provider_cli(
             stderr_text = f"{stderr_text}\n{parsed.error}" if stderr_text else parsed.error
     if status == "error" and provider.auth_error_regex and (exit_code != 0 or review_startup):
         auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error,
-                                              stdout_text[-4096:] if review_startup and not parsed.structured else "")))
+                                              _ANSI_CSI.sub("", stdout_text[-4096:]) if review_startup and not parsed.structured else "")))
         if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
             status = "auth_failed"
     cost_usd = None

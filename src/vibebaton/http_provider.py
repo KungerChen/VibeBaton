@@ -150,6 +150,32 @@ def _sanitize(message: str, provider: ProviderConfig, api_key: str | None) -> st
     return pattern.sub(_REDACTED, message)
 
 
+def _service_diagnostics(value: object) -> list[str]:
+    """Preserve transport metadata and verbatim strings for configured patterns."""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, list):
+        return [part for item in value for part in _service_diagnostics(item)]
+    if not isinstance(value, dict) or "role" in value or "content" in value:
+        return []
+    parts = []
+    metadata = {}
+    for key, item in value.items():
+        if key in ("message", "error", "errors", "detail", "details", "reason", "data"):
+            parts.extend(_service_diagnostics(item))
+        elif key in ("rate_limit_info", "rate_limits", "retryInfo", "retry_info"):
+            parts.extend(_service_diagnostics(item))
+        elif key in ("code", "type", "@type", "status", "statusCode", "retry_after_timestamp",
+                     "retry_after", "reset_at", "resetsAt", "retryDelay", "retry_delay", "rateLimitType"):
+            if isinstance(item, (str, int, float)):
+                metadata[key] = item
+                if isinstance(item, str):
+                    parts.append(item)
+    if metadata:
+        parts.append(json.dumps(metadata, ensure_ascii=False))
+    return parts
+
+
 def _is_rate_limited(provider: ProviderConfig, status: int, body_text: str) -> bool:
     if status in (402, 429) or quota_parser.has_billing_exhaustion_signal(body_text, http_status=status):
         return True
@@ -406,6 +432,7 @@ async def run_http_provider(
     completion = None
     message = f"HTTP {http_status}"
     error_detail = ""
+    diagnostics: list[str] = []
     if review:
         # Only a transport envelope can supply a service error or usage.
         # Keep partial model output out of quota/authentication matching.
@@ -414,10 +441,13 @@ async def run_http_provider(
             if not isinstance(doc, dict):
                 raise ValueError("Invalid review response")
             incomplete = doc.get("status") not in (None, "completed", "success", "ok")
-            service_errors = [doc.get("error")]
+            diagnostics.extend(_service_diagnostics(doc.get("error")))
             if http_status != 200 or incomplete or doc.get("error"):
-                service_errors.extend(doc.get(k) for k in ("message", "detail") if isinstance(doc.get(k), str))
-            error_detail = "\n".join(json.dumps(v, ensure_ascii=True) for v in service_errors if v)
+                diagnostics.extend(_service_diagnostics(doc.get("message")))
+                diagnostics.extend(_service_diagnostics(doc.get("detail")))
+            error_detail = "\n".join(diagnostics)
+            if doc.get("error") and not error_detail:
+                error_detail = "Provider error"
             if use_responses:
                 error_usage = openai_responses._parse_usage(doc.get("usage"))
             elif anthropic:
@@ -436,9 +466,9 @@ async def run_http_provider(
                     if isinstance(content, dict):
                         nested.append(content.get("error"))
                     for problem in nested:
-                        if problem:
-                            error_detail = (error_detail + "\n" + json.dumps(problem, ensure_ascii=True)).strip()
-                    if (choice.get("finish_reason", "stop") != "stop"
+                        diagnostics.extend(_service_diagnostics(problem))
+                    error_detail = "\n".join(diagnostics) or error_detail
+                    if (any(nested) or choice.get("finish_reason", "stop") != "stop"
                             or isinstance(content, dict) and (content.get("role", "assistant") != "assistant"
                                                              or content.get("refusal"))):
                         error_detail = error_detail or "Chat completion did not finish"
@@ -471,10 +501,11 @@ async def run_http_provider(
             body_text = body_text.encode("utf-8", "backslashreplace").decode("utf-8")
         if body_text:
             message = f"{message}: {body_text}"
-        if http_status == 401 or (review and provider.auth_error_regex and re.search(
-                provider.auth_error_regex, body_text, re.IGNORECASE)):
+        signals = (body_text, *diagnostics)
+        if http_status == 401 or (review and provider.auth_error_regex and any(
+                re.search(provider.auth_error_regex, signal, re.IGNORECASE) for signal in signals)):
             return failure("auth_failed", message, http_status)
-        if http_status != 403 and _is_rate_limited(provider, http_status, body_text):
+        if http_status != 403 and any(_is_rate_limited(provider, http_status, signal) for signal in signals):
             quota_info = quota_parser.parse_quota_signal(
                 provider.name,
                 provider_type="http",

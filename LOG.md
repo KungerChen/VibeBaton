@@ -6218,3 +6218,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - cli_runner.py 对五种审核正文统一校验参与拼接的文本分片来源和终态。顶层 JSON 解码与损坏行的容器、字符串和围栏边界分别处理，保留独立计量与诊断。http_provider.py 合并可信服务层错误，evidence.py 先保留已识别的验收标题。配套 test_repair_review_calls 与 test_repair_criteria。普通执行的正文解析继续走原路径。
 - vb-p32/evidence/owner-614-before.log 初测失败 127 处。首次修复后定位三处用例使用了不符合 Gemini 协议的计量字段，改为 prompt 与 candidates 并增加无警告对照。五组针对性回归通过，10 模块 380 项通过、1 跳过，53.128 秒。另用真实引擎和本地脚本模拟五类调用，均在消耗 2.000014 美元后触及 1 美元上限，不派补正。见 owner-614-corrected.log、owner-614-regression.log、owner-614-real-budgets.log。原 282 组合及留出样本复验无误。
 - 状态为宿主已自测，待独立核验及全部原门禁。原签收尝试和使用记录保留。回退参考 24b1c6b，禁止以重新计数或自身判通过代替独立核销。
+
+<a id="20261217-044759-m2-transport"></a>
+## 20261217-044759-m2-transport
+
+- 2026-12-17 PST，审核席在真实调用事件 621–623 中独立核销了 614 的所有七项，对 5444d8c 增量另给出三项具体回归。宿主继续直接修复。保留原流程封存及全部使用计数。
+- cli_runner.py 跳过完整 ANSI CSI 控制序列后分析诊断行的结构，平衡纯文本标签与疑似结构化正文分流。http_provider.py 对可信服务字段分别识别原始文本、结构化错误和重试元数据，保留中文和锚定正则含义，排除助手正文。tests/test_repair_review_calls.py 补入三组正反对照。
+- vb-p32/evidence/micro-source-host-623-before.log 记录 15 处失败，修后同组 3 项通过。11 模块 411 项通过、跳过 1，59.724 秒。五种提供方的实际引擎脚本彩色日志计量对照均通过，未多发补正。见 owner-623-regression.log 与 owner-623-colors.log。随后补齐原有配额解析器读取的多种重置和延迟字段。
+- 待针对上述明确回归的独立确认和原门禁。回退参考 5444d8c，原自动额度不变。
