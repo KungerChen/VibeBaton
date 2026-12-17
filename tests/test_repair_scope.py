@@ -707,6 +707,55 @@ class ScopedEngineTests(EngineHarness):
             index, _ = rr.repair_artifacts(state,manifest(file),receipt(ROW),None,())
             self.assertEqual(index.suspicious_ids, ("H1",) if other else ())
 
+    async def test_withdrawn_sibling_delivery_cannot_transfer_an_exact_grant(self):
+        self.start_run(paths=("docs/**",), milestone=True)
+        parent = self.store.get_repair_state(self.node)
+        plan = self.engine._repair_plan(self.node)
+        plan.tasks.append(TaskSpec("T2","without whitelist"))
+        # T1 changed the tracked file under its temporary grant. T2 starts at
+        # that tree, also edits it, then withdraws the edit before delivery.
+        def revision(value):
+            (self.root / FILE).write_text(value)
+            self.git_command("commit","-qam",value)
+            return self.git_command("rev-parse","HEAD"), self.git_command("write-tree")
+        first, tree = revision("T1 exact grant")
+        other = NodeKey("run","task","T2")
+        new, changed_tree = revision("T2 original")
+        origin = Candidate(other,0,"initial",first,new,changed_tree)
+        tip, tip_tree = revision("T1 exact grant")
+        child_tip = Candidate(other,0,"final",first,tip,tip_tree)
+        self.assertNotIn(FILE,git_ops.delivery_paths(self.root,child_tip))
+        prior = RepairRound(1,"R1",origin,(),(FILE,),"worker","charged",output_candidate=child_tip)
+        child = NodeState(other,0,2,child_tip,rounds=(prior,),repairs_used=1)
+        state = replace(parent,pending=None,candidate=replace(parent.candidate,candidate_id="M",
+                                                              candidate_sha=first,tree_sha=tree))
+        with patch.object(self.engine,"_repair_plan",return_value=plan), patch.object(
+                self.store,"get_repair_state",return_value=child):
+            for operation in ("modify","delete"):
+                with self.subTest(operation=operation):
+                    actual = self.engine.repair_scope(state,self.root,operations={FILE:operation})
+                    self.assertIsInstance(actual,rr.ScopeRequest)
+
+    def test_regex_braces_do_not_extend_typescript_method_ownership(self):
+        import difflib
+        for condition in (r"/\{/.test(s)", r"/\\{/.test(s)", r"/[{}]/.test(s)", r"/[}]/.test(s)", "s.length > 0",
+                          "s /* { */ .length > 0", r"/\/\{/.test(s)"):
+            original = ("class Component {\n  target(s: string) { return "+condition+
+                        " ? 1 : 0; }\n  other() { return 2; }\n}\n")
+            for location in (dict(line=2),dict(symbol="Component.target")):
+                finding = Finding(FILE,"logic","wrong","AC-1","fix","test",**location)
+                state = NodeState(NODE,0,2,BEFORE,issues=(Issue("B001",finding,IssueStatus.RESOLVED,()),
+                                                          Issue("B002",finding,IssueStatus.OPEN,())))
+                for cross in (False,True):
+                    revised = original.replace("? 1", "? 3")
+                    if cross:
+                        revised = revised.replace("return 2", "return 4")
+                    diff = "".join(difflib.unified_diff(original.splitlines(True),revised.splitlines(True)))
+                    file = FileDelta(FILE,"modify",(ChangeBlock("H1",diff),),original=original,revised=revised)
+                    index, _ = rr.repair_artifacts(state,manifest(file),receipt(ROW),None,())
+                    with self.subTest(condition=condition,location=location,cross=cross):
+                        self.assertEqual(index.suspicious_ids, ("H1",) if cross else ())
+
     async def test_no_command_no_synthetic_receipt(self):
         self.start_run()
         index = await self.engine.validate_candidate(self.before, self.root)

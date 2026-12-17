@@ -6346,3 +6346,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 事件 959 原在案 17 项已逐项核销，剩余四组明确反例。宿主在 cb399490 上直接处理，累计自动返工 2/2。
 - engine.py 与 db.py 在实际合入锁内捕获起点，按单父提交核对历史交付，同一提交的空合入不扩大权限。无白名单时按原始交付回退，临时授权不传播。review_repair.py 让自愈继续使用同一轮的实际写入者，完整验收章节随条款进入工人输入，TypeScript 类方法按类名和方法定位，未知成员分开处理。
 - test_repair_scope.py 复现四组反例。新增真实 Git 双方法和单方法多块的正反对照。初次集成因旧夹具模拟 resolve_ref_sha 返回零引用而失败，改为按实际 Git 历史验证当前对象及唯一父提交。10 模块 391 项零失败、重跑、跳过或漏跑，186.503 秒。见 vb-p32/evidence/m4-before-real.log、m4-empty-before.log、m4-owner12.log、m4-owner-fixed.log。待独立签收及原门禁，回退基线 cb399490。
+
+<a id="20261217-125742-m4-final-delta"></a>
+## 20261217-125742-m4-final-delta
+
+- 事件 982 已在 05b9f1e9 核销四项，另有两个实际变体。宿主按授权直接修复，无新增自动返修。
+- engine.py 对无白名单回退取原始交付、子任务最终交付和里程碑累计改动的交集，另有合入记录时再核验实际提交边界。review_repair.py 在定位脚本方法时先隔离字符串、注释与正则中的非结构花括号。tests/test_repair_scope.py 增加临时授权叠加兄弟任务撤回、仅本方法和跨方法、正则转义和字符类对照。
+- 初测 8 处断言失败；修后识别一条过度转义的正则夹具，修正后 TypeScript 编译器确认 14 份源码均合法且含两个方法。5 条定向通过，7 个相关模块 232 项全过，无跳过或重跑，191.343 秒。见 vb-p32/evidence/m4-final-red.log、m4-final-green2.log、m4-final-replay.log。待独立签收和完整门禁。回退参考 05b9f1e9。

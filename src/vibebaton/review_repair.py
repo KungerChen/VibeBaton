@@ -1794,6 +1794,47 @@ def check_repair_delta(scope: RepairScope, manifest: DeltaManifest, changes: Rep
     return DeltaCheck(tuple(sorted(matched)), tuple(errors))
 
 
+def _script_lines(source: str):
+    """Hide non-structural braces without moving JavaScript source lines."""
+    quote = ""
+    for text in source.splitlines():
+        code = []
+        in_class = False
+        i = 0
+        while i < len(text):
+            ch = text[i]
+            i += 1
+            if quote == "*/":
+                if text.startswith("*/", i - 1):
+                    i += 1
+                    quote = ""
+            elif quote:
+                if ch == "\\":
+                    i += 1
+                elif quote == "/" and ch in "[]":
+                    in_class = ch == "["
+                elif ch == quote and not in_class:
+                    quote = ""
+            elif ch in ("'", '"', "`"):
+                code.append(" ")
+                quote = ch
+            elif ch == "/" and text.startswith("/", i):
+                break
+            elif ch == "/" and text.startswith("*", i):
+                code.append(" ")
+                quote = "*/"
+                i += 1
+            elif ch == "/" and re.search(r"(?:^|[=(,:;!?&|{>\[]|\b(?:return|throw|yield|case|await))\s*$",
+                                         "".join(code)):
+                quote = "/"
+                code.append(" ")
+            else:
+                code.append(ch)
+        if quote in ("'", '"', "/"):
+            quote = ""
+        yield "".join(code)
+
+
 def _function_map(source: str) -> dict[int, tuple[str, int]]:
     """Innermost Python definition per line, or lexical anchors for other sources."""
     result = {}
@@ -1804,10 +1845,9 @@ def _function_map(source: str) -> dict[int, tuple[str, int]]:
         owner = ""
         depth = 0
         class_depth = None
-        for line, row in enumerate(source.splitlines(), 1):
-            # Keep the class name in method identities: different components
-            # routinely implement handlers with identical names.
-            clean = re.sub(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|//.*$)""", "", row)
+        for line, clean in enumerate(_script_lines(source), 1):
+            # Keep class names in method identities, including when different
+            # components implement handlers with the same name.
             match = re.match(r"\s*(?:(?:export|default|async|public|static|abstract)\s+)*"
                              r"(def|function|class|func|fn|const|let)\s+(\w+)", clean)
             if match and match[1] == "class":

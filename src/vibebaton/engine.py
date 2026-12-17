@@ -1888,17 +1888,24 @@ class OrchestrationEngine:
             patterns.extend(paths)
             if not paths:
                 child = self.store.get_repair_state(NodeKey(node.run_id, "task", task.id)) if milestone else state
+                eligible = delivered
                 if child:
-                    # Exact grants apply to one issue and operation. A correction
-                    # cannot permanently enlarge the original unscoped delivery.
+                    # No grant can expand a later scope. Intersect the initial
+                    # task contribution, its final delta, and the parent delta.
                     initial = child.rounds[0].input_candidate if child.rounds else child.candidate
-                    fallback.extend(p for p in git_ops.delivery_paths(workdir, initial) if p in delivered)
-                    continue
+                    eligible = eligible.intersection(git_ops.delivery_paths(workdir, initial))
+                    if initial != child.candidate:
+                        eligible.intersection_update(git_ops.delivery_paths(workdir, child.candidate))
+                    if not milestone or not eligible:
+                        fallback.extend(sorted(eligible))
+                        continue
                 deliveries = [e for e in events if e["kind"] == "task_passed" and e["milestone_id"] == spec.id]
                 record = next((e for e in reversed(deliveries) if e["task_id"] == task.id), None)
                 receipt = evidence._payload(record) if record else {}
                 sha = receipt.get("commit_sha")
-                if not sha and len(spec.tasks) == 1:
+                if not sha and child:
+                    fallback.extend(sorted(eligible))
+                elif not sha and len(spec.tasks) == 1:
                     initial = state.rounds[0].input_candidate if state.rounds else before
                     fallback.extend(p for p in git_ops.delivery_paths(workdir, initial) if p in delivered)
                 elif sha and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha) and sha != before.base_sha:
@@ -1919,7 +1926,7 @@ class OrchestrationEngine:
                         raise SchemaValidationError("Delivery parent differs from registered integration")
                     changed = git_ops._git_paths(workdir, ["diff", "--no-renames", "--name-only", "-z",
                                                            parent, sha, "--"])
-                    fallback.extend(p for p in changed if p in delivered)
+                    fallback.extend(p for p in changed if p in eligible)
         shared, copies = git_ops.effective_worktree_presets(self.cfg.worktree)
         outer = rr.OuterScope(tuple(patterns), tuple(dict.fromkeys(fallback)),
                               tuple(g for g in grants if g.node == node and g.cycle == state.cycle),
