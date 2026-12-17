@@ -23,6 +23,7 @@ from .approval_policy import (
 )
 from .config import BatonConfig
 from .review_repair import (
+    ApprovalBinding, ApprovalPurpose, MergeIntent, MergePath, ProgressFacts, prepare_merge,
     Contract, NodeKey, NodeState, Pending, RepairRound, Review, ReviewDispatch, ReviewFailure, ReviewRequest, apply_review,
     apply_round, compatibility_projection, decode_state, queue_review, require_contract,
 )
@@ -819,7 +820,11 @@ class StateStore:
                     valid = entry == ("takeover" if node.node_kind == "task" else "milestone_repair")
                 if not valid:
                     raise SchemaValidationError("Invalid repair entry")
+                if change.approval or change.merge_intent:
+                    raise SchemaValidationError("Cannot seed decisions or merge intents")
                 state = change
+                if entry == "takeover":
+                    state = replace(change, duty=change.duty.triggered(takeover=True))
                 kind = "repair_started"
                 event["entry"] = entry
                 # Pin the server-selected snapshot at the first v1 state transition.
@@ -896,8 +901,7 @@ class StateStore:
                                     + "批准仅对原候选重新审核，拒绝将保持暂停。"),
                             reason="review_only",
                         )
-                        state = replace(current, pending=Pending("review_wait", request, decision_id),
-                                        revision=current.revision + 1)
+                        state = self._repair_state(conn, node)
                         event.update(action="wait", decision_id=decision_id)
                 elif isinstance(change, Review):
                     state = apply_review(current, change)
@@ -912,12 +916,25 @@ class StateStore:
                     kind = "review_requested"
                 elif isinstance(change, RepairRound):
                     state = apply_round(current, change)
+                    if change.output_candidate and node.node_kind == "task":
+                        routes = conn.execute(
+                            "SELECT payload_json FROM events WHERE run_id=? AND task_id=? AND kind='repair_routing'",
+                            (node.run_id, node.target_id))
+                        for row in routes:
+                            route = json.loads(row[0])
+                            if (route.get("phase") == "result" and route.get("actual_target")
+                                    and route.get("cycle") == current.cycle and route.get("round") == change.round
+                                    and route.get("candidate_id") == current.candidate.candidate_id):
+                                state = replace(state, duty=state.duty.triggered(
+                                    takeover=route.get("role_takeover") is True,
+                                    upgraded=route.get("capability_upgrade") is True))
                     kind = ("repair_round_voided" if change.billing_status == "voided" else
                             "repair_round_finished" if change.output_candidate else "repair_round_registered")
                     event.update(round=change.round, void_reason=change.void_reason, receipt_key=change.receipt_key)
                 else:
                     raise SchemaValidationError("Cannot overwrite repair state")
-                if not reason:
+                # Opening a review wait has already committed this revision inside the transaction.
+                if not reason and event.get("action") != "wait":
                     updated = conn.execute(
                         "UPDATE review_repair_state SET revision=?,state_json=? "
                         "WHERE run_id=? AND node_kind=? AND target_id=? AND revision=?",
@@ -941,7 +958,8 @@ class StateStore:
                     raise SchemaValidationError("Missing repair target")
             conn.execute("INSERT INTO review_repair_operations VALUES (?,?,?,?,?,?)",
                          (*key, operation_id, fingerprint, applied))
-            event.update(cycle=state.cycle, revision=state.revision, candidate_id=state.candidate.candidate_id,
+            event.update(review_required=state.review_required, review_sources=state.duty.sources,
+                         cycle=state.cycle, revision=state.revision, candidate_id=state.candidate.candidate_id,
                          valid_rejects=state.valid_rejects, repairs_used=state.repairs_used,
                          pending_id=state.pending.request.review_id if state.pending else None,
                          unresolved=[i.id for i in state.unresolved])
@@ -2009,6 +2027,74 @@ class StateStore:
                 self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=resume_message)
         return RetriedTasks(all_task_ids, applied=applied)
 
+    def record_merge_intent(self, state: NodeState, facts: ProgressFacts, intent: MergeIntent) -> NodeState:
+        """Persist once before touching the target ref. A retry must reconcile the existing intent."""
+        node = state.node
+        task = node.node_kind == "task"
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_contract(conn, node.run_id) != Contract.V1 or self._repair_state(conn, node) != state:
+                raise SchemaValidationError("Stale merge state")
+            if task:
+                row = conn.execute("SELECT milestone_id, spec_json FROM tasks WHERE run_id=? AND id=?",
+                                   (node.run_id, node.target_id)).fetchone()
+                milestone_id = row["milestone_id"]
+                command = json.loads(row["spec_json"]).get("verify_cmd")
+                commands = (command,) if command else ()
+            else:
+                milestone_id = node.target_id
+                row = conn.execute("SELECT gate_commands_json FROM milestones WHERE run_id=? AND id=?",
+                                   (node.run_id, milestone_id)).fetchone()
+                commands = tuple(json.loads(row[0]))
+            if intent.path != MergePath.INTERNAL and commands != facts.commands:
+                raise SchemaValidationError("Gate commands changed")
+            if any((d["task_id"] == node.target_id if task else d["milestone_id"] == milestone_id)
+                   for d in self._list_open_decisions_in_conn(conn, node.run_id)):
+                raise SchemaValidationError("Pending decision prevents merge")
+            if not task and tuple(self._open_scope_deferrals_in_conn(conn, node.run_id, milestone_id)) != facts.open_deferrals:
+                raise SchemaValidationError("Scope deferrals changed")
+            updated = prepare_merge(state, facts, intent)
+            conn.execute("UPDATE review_repair_state SET revision=?, state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (updated.revision, json.dumps(asdict(updated)), node.run_id, node.node_kind, node.target_id))
+            self._log_event_in_conn(conn, node.run_id, "merge_intent", payload=asdict(intent),
+                                    task_id=node.target_id if task else None, milestone_id=milestone_id)
+            return updated
+
+    def read_approval(self, binding: ApprovalBinding) -> ApprovalBinding | None:
+        """Return only the current, purpose-bound authority. Retry is spent by the resume transaction."""
+        node = binding.candidate.node
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            if self._repair_contract(conn, node.run_id) != Contract.V1:
+                return None
+            current = self._repair_state(conn, node)
+            policy = self._latest_approval_policy_in_conn(conn, node.run_id)
+            if (not current or current.approval != binding or current.candidate != binding.candidate
+                    or current.revision != binding.revision
+                    or binding.policy_version != (policy.policy.version if policy else 0)):
+                return None
+            row = conn.execute(
+                "SELECT * FROM run_decisions WHERE decision_id=? AND run_id=? AND decision_kind=? "
+                "AND candidate_sha=? AND policy_version=? AND status IN ('consumed','auto_approved')",
+                (binding.decision_id, node.run_id, binding.decision_kind,
+                 binding.candidate.candidate_sha, binding.policy_version)).fetchone()
+            if not row or (row["task_id"] or row["milestone_id"]) != node.target_id or (
+                    bool(row["task_id"]) != (node.node_kind == "task")):
+                return None
+            for event in conn.execute(
+                "SELECT payload_json FROM events WHERE run_id=? AND kind IN ('human_decision','auto_approved') "
+                "ORDER BY id DESC", (node.run_id,)):
+                payload = json.loads(event[0])
+                if payload.get("decision_id") != binding.decision_id:
+                    continue
+                if (payload.get("decision") != "approve" or payload.get("purpose") != binding.purpose
+                        or payload.get("source") != "human" and binding.purpose != ApprovalPurpose.SCOPE
+                        or payload.get("repair_paths_digest", "") != binding.repair_paths_digest):
+                    return None
+                return binding
+            return None
+
     def open_decision(
         self, run_id: str, kind: DecisionKind, milestone_id: str | None, task_id: str | None,
         candidate_sha: str | None, *, prompt: str | None = None, duration_sec: float | None = None,
@@ -2068,6 +2154,39 @@ class StateStore:
             (RunStatus.WAITING_HUMAN.value, prompt, run_id, RunStatus.PAUSED.value),
         )
         payload = self._waiting_decision_payload(waiting)
+        if (task_id or milestone_id) and candidate_sha:
+            node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
+            current = self._repair_state(conn, node)
+            if current and current.candidate.candidate_sha == candidate_sha:
+                purpose = {
+                    "task_scope_amendment": ApprovalPurpose.SCOPE, "milestone_amendment": ApprovalPurpose.SCOPE,
+                    "merge_conflict": ApprovalPurpose.CONFLICT, "milestone_signoff": ApprovalPurpose.MILESTONE,
+                }.get(kind)
+                if kind == "general" and reason == "review_only":
+                    purpose = ApprovalPurpose.REVIEW_RETRY
+                if (kind == "general" and reason == "auth_expired" and details and current.pending
+                        and details.get("review_id") == current.pending.request.review_id):
+                    purpose = ApprovalPurpose.REVIEW_AUTH
+                if (current.pending and current.pending.kind == "review_wait"
+                        and purpose != ApprovalPurpose.REVIEW_RETRY):
+                    raise ValueError("Resolve pending review decision first")
+                if purpose:
+                    binding = ApprovalBinding(waiting["decision_id"], current.candidate, kind, purpose,
+                                              waiting["policy_version"], current.revision + 1)
+                    payload.update(purpose=purpose, cycle=current.cycle, candidate_id=current.candidate.candidate_id)
+                    if purpose == ApprovalPurpose.REVIEW_RETRY:
+                        # Publish the pending request together with its decision.
+                        if not current.pending:
+                            raise SchemaValidationError("Missing review request")
+                        current = replace(current, pending=Pending("review_wait", current.pending.request,
+                                                                   binding.decision_id))
+                    updated = replace(current, approval=binding, revision=binding.revision)
+                    cursor = conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                                          "WHERE run_id=? AND node_kind=? AND target_id=? AND revision=?",
+                                          (updated.revision, json.dumps(asdict(updated)), run_id, node.node_kind,
+                                           node.target_id, current.revision))
+                    if cursor.rowcount != 1:
+                        raise SchemaValidationError("Repair revision update failed")
         if reason:
             payload["reason"] = reason
             if details:
@@ -2324,11 +2443,25 @@ class StateStore:
         run_id, task_id, milestone_id = waiting["run_id"], waiting["task_id"], waiting["milestone_id"]
         next_status = TaskStatus.PENDING
         reconsider = None
-        if waiting["decision_kind"] == "general" and (task_id or milestone_id) and waiting["candidate_sha"]:
+        binding = None
+        if (task_id or milestone_id) and waiting["candidate_sha"]:
             node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
             current = self._repair_state(conn, node)
-            if current and current.pending and current.pending.kind == "review_wait":
-                if (current.pending.decision_id != waiting["decision_id"] or source != "human"
+            if current and current.approval and current.approval.decision_id == waiting["decision_id"]:
+                binding = current.approval
+                policy = self._latest_approval_policy_in_conn(conn, run_id)
+                if decision == "approve" and (
+                    binding.revision != current.revision or binding.candidate != current.candidate
+                    or binding.decision_kind != waiting["decision_kind"]
+                    or binding.candidate.candidate_sha != waiting["candidate_sha"]
+                    or binding.policy_version != (policy.policy.version if policy else 0)
+                    or binding.purpose == ApprovalPurpose.PATHS
+                ):
+                    raise ValueError("Stale or unconfirmed repair decision")
+            if (waiting["decision_kind"] == "general" and current and current.pending
+                    and current.pending.kind == "review_wait"):
+                if (not binding or binding.purpose != ApprovalPurpose.REVIEW_RETRY
+                        or current.pending.decision_id != waiting["decision_id"] or source != "human"
                         or decision not in ("approve", "reject")
                         or current.candidate.candidate_sha != waiting["candidate_sha"]):
                     raise ValueError("Only a human can approve re-review of this candidate or pause")
@@ -2352,6 +2485,9 @@ class StateStore:
             (status, now, waiting["decision_id"]),
         )
         payload = self._waiting_decision_payload(waiting)
+        if binding:
+            payload.update(purpose=binding.purpose, candidate_id=binding.candidate.candidate_id,
+                           cycle=binding.candidate.cycle)
         payload.update(decision=decision, note=note, at=now, source=source, status=status, consumed_at=now)
         if policy_event_id is not None:
             payload["policy_event_id"] = policy_event_id
@@ -2363,16 +2499,11 @@ class StateStore:
         if reconsider is not None:
             # A refusal pauses the run. Only a fresh decision for this exact
             # candidate can subsequently start a new review request.
-            fresh = self._open_decision_in_conn(
+            self._open_decision_in_conn(
                 conn, run_id, "general", milestone_id, task_id, reconsider.candidate.candidate_sha,
                 prompt="审核已暂停。批准后只重新审核原候选，拒绝将保持暂停。", reason="review_only",
             )
-            updated = replace(reconsider, pending=replace(reconsider.pending, decision_id=fresh),
-                              revision=reconsider.revision + 1)
-            conn.execute("UPDATE review_repair_state SET revision=?, state_json=? "
-                         "WHERE run_id=? AND node_kind=? AND target_id=?",
-                         (updated.revision, json.dumps(asdict(updated)), run_id,
-                          updated.node.node_kind, updated.node.target_id))
+
         if decision != "approve":
             return payload
 

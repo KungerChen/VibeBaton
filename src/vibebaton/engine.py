@@ -476,6 +476,38 @@ def _retained_repair_seat(cfg: BatonConfig, seat: rr.RepairSeat) -> bool:
 _REPAIR_NOT_STARTED = ("startup_error", "template_error")
 
 
+def task_review_duty(spec: TaskSpec, *, manual_model: str | None = None,
+                     scene_domain: str | None = None, scene_slot: Sequence[str] = (),
+                     takeover: rr.TakeoverReason | None = None, upgraded: bool = False) -> rr.ReviewDuty:
+    """Capture the original enabled review seat before replacing an executor."""
+    return rr.ReviewDuty(spec.reviewer_role, scene_domain, tuple(scene_slot), manual_model,
+                         takeover_reason=takeover).triggered(upgraded=upgraded)
+
+
+def prepare_candidate_merge(workdir: Path, state: rr.NodeState, facts: rr.ProgressFacts,
+                            path: rr.MergePath, source_branch: str, target_branch: str) -> rr.NodeState:
+    """Under _merge_lock, preview the exact result without advancing either ref."""
+    rr.require_progress(state, path, facts)
+    candidate = state.candidate
+    source = f"refs/heads/{source_branch}"
+    target = f"refs/heads/{target_branch}"
+    before = resolve_ref_sha(workdir, target)
+    if (git_ops.check_sealed_candidate(workdir, candidate) != source
+            or resolve_ref_sha(workdir, source) != candidate.candidate_sha):
+        raise GitError("Source branch changed after verification")
+    if before != candidate.base_sha:
+        git_ops._run_git(workdir, ["merge-base", "--is-ancestor", candidate.base_sha, before])
+        changed = git_ops._git_paths(workdir, ["diff", "--no-renames", "--name-only", "-z",
+                                                candidate.base_sha, before, "--"])
+        if set(changed).intersection(git_ops.delivery_paths(workdir, candidate)):
+            raise GitError("Overlapping target changes require a newly verified candidate")
+    tree = git_ops._run_git(workdir, ["merge-tree", "--write-tree", before, candidate.candidate_sha]).stdout.strip()
+    if resolve_ref_sha(workdir, target) != before or git_ops.check_sealed_candidate(workdir, candidate) != source:
+        raise GitError("Merge inputs changed during preview")
+    return rr.prepare_merge(state, facts, rr.MergeIntent(
+        path, candidate, source, candidate.candidate_sha, target, before, tree))
+
+
 class RepairStopped(RuntimeError):
     """A v1 repair has no safe automatic dispatch left."""
 
@@ -1074,6 +1106,17 @@ class OrchestrationEngine:
         task_id: str | None = None,
         milestone_id: str | None = None,
     ) -> dict[str, str] | None:
+        # This legacy projection is used only to build scope prompts. Never inject
+        # review, authentication or conflict decisions into a v1 worker prompt.
+        scope = None
+        if self.store.repair_contract(run_id) == Contract.V1:
+            if not (task_id or milestone_id):
+                return None
+            node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
+            current = self.store.get_repair_state(node)
+            scope = current.approval if current else None
+            if not scope or scope.purpose != rr.ApprovalPurpose.SCOPE or not self.store.read_approval(scope):
+                return None
         events = self.store.get_events(run_id, limit=-1)
         blocker_idx = -1
         decision_id = None
@@ -1104,6 +1147,8 @@ class OrchestrationEngine:
                 continue
             resolved_id = payload.get("decision_id")
             legacy = resolved_id is None and event["kind"] == "human_decision" and event["milestone_id"] is None
+            if scope and (resolved_id != scope.decision_id or decision_id != resolved_id):
+                continue
             if resolved_id != decision_id and not legacy:
                 continue
             if payload.get("decision") == "approve":
@@ -4270,7 +4315,7 @@ class OrchestrationEngine:
                 exec_specs: Sequence[str] = (
                     table[scene_id]["execute"] if table is not None and scene_id is not None else ()
                 )
-                reviewer_role = spec.reviewer_role if not escalated or review_after_escalation else None
+                reviewer_role = spec.reviewer_role if repair_v1 or not escalated or review_after_escalation else None
                 task_prompt = self._build_task_prompt(
                     spec, worktree_dir, feedback_context, human_approval=human_approval, overlay=overlay,
                 )
@@ -4832,6 +4877,8 @@ class OrchestrationEngine:
                         else:
                             unresolved_reason = "rejects_exhausted"
                     if unresolved_reason is not None:
+                        if repair_v1:
+                            raise RepairStopped(f"Unresolved scene review: {unresolved_reason}")
                         self.store.log_event(
                             run_id, "task_scene_review_unresolved", actor=verdict.reviewer if verdict else "engine",
                             task_id=spec.id, milestone_id=milestone_id,
@@ -5512,7 +5559,12 @@ class OrchestrationEngine:
                                     decision.get(k) == call[k] for k in ("call_id", "provider", "model")):
                                 logins[key] = call
                 elif key in logins and decision.get("decision") == "approve" and decision.get("source") == "human":
-                    logins[key]["login_approved"] = True
+                    current = self.store.get_repair_state(node)
+                    binding = current.approval if current else None
+                    if (binding and binding.decision_id == key and binding.candidate == candidate
+                            and binding.purpose == rr.ApprovalPurpose.REVIEW_AUTH
+                            and self.store.read_approval(binding)):
+                        logins[key]["login_approved"] = True
         return tuple(history)
 
     def _saved_review_template(self, run_id: str, call: dict[str, Any]) -> str:

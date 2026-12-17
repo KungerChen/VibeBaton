@@ -260,6 +260,121 @@ class ReviewFailure:
     diagnostic: str = ""
 
 
+class TakeoverReason(StrEnum):
+    SECOND_MINOR = "second_minor"
+    MAJOR = "major"
+    GATE = "gate"
+    EXECUTION = "execution"
+    PATH = "path"
+    MANUAL = "manual"
+
+
+class ReviewSource(StrEnum):
+    PLANNED = "planned"
+    SCENE = "scene_core"
+    REJECT = "valid_reject"
+    UPGRADE = "capability_upgrade"
+    TAKEOVER = "takeover"
+
+
+@dataclass(frozen=True)
+class ReviewDuty:
+    original_role: str | None = None
+    scene_domain: str | None = None
+    scene_slot: tuple[str, ...] = ()
+    manual_model: str | None = None
+    sources: tuple[ReviewSource, ...] = ()
+    takeover_reason: TakeoverReason | None = None
+
+    def __post_init__(self) -> None:
+        if bool(self.scene_domain) != bool(self.scene_slot):
+            raise SchemaValidationError("Incomplete scene review seat")
+        sources = list(self.sources)
+        if self.takeover_reason:
+            sources.append(ReviewSource.TAKEOVER)
+        if self.original_role:
+            sources.append(ReviewSource.PLANNED)
+        if self.scene_domain:
+            sources.append(ReviewSource.SCENE)
+        object.__setattr__(self, "sources", tuple(dict.fromkeys(map(ReviewSource, sources))))
+
+    def triggered(self, *, takeover: bool = False, upgraded: bool = False, rejected: bool = False) -> ReviewDuty:
+        # Only actual transitions count. Initial assignment to an expert is not a takeover.
+        added = tuple(source for flag, source in (
+            (takeover, ReviewSource.TAKEOVER), (upgraded, ReviewSource.UPGRADE),
+            (rejected, ReviewSource.REJECT),
+        ) if flag)
+        return replace(self, sources=self.sources + added)
+
+    def reviewer(self, configured: Mapping[str, object]) -> str | None:
+        if not self.sources:
+            return None
+        if self.original_role:
+            return self.original_role if self.original_role in configured else None
+        return next((r for r in ("micro_orchestrator", "milestone_reviewer") if r in configured), None)
+
+
+class ApprovalPurpose(StrEnum):
+    REVIEW_RETRY = "review_retry"
+    REVIEW_AUTH = "review_auth"
+    SCOPE = "scope_amendment"
+    PATHS = "repair_paths"
+    CONFLICT = "merge_conflict"
+    PLAN = "plan_signoff"
+    MILESTONE = "milestone_signoff"
+    FINAL = "final_merge"
+
+
+@dataclass(frozen=True)
+class ApprovalBinding:
+    decision_id: str
+    candidate: Candidate
+    decision_kind: str
+    purpose: ApprovalPurpose
+    policy_version: int
+    revision: int  # invalidated by any change of pending work
+    repair_paths_digest: str = ""
+
+    def __post_init__(self) -> None:
+        task = self.candidate.node.node_kind == "task"
+        if self.purpose in (ApprovalPurpose.REVIEW_AUTH, ApprovalPurpose.REVIEW_RETRY):
+            kind = "general"
+        elif self.purpose in (ApprovalPurpose.SCOPE, ApprovalPurpose.PATHS):
+            kind = "task_scope_amendment" if task else "milestone_amendment"
+        else:
+            kind = self.purpose.value
+            if task and self.purpose != ApprovalPurpose.CONFLICT:
+                raise SchemaValidationError("Signoff cannot target a task")
+        if (not self.decision_id.strip() or self.decision_kind != kind
+                or any(type(n) is not int or n < 0 for n in (self.policy_version, self.revision))
+                or (self.purpose == ApprovalPurpose.PATHS and not re.fullmatch("[a-f0-9]{64}", self.repair_paths_digest))
+                or (self.purpose != ApprovalPurpose.PATHS and self.repair_paths_digest)):
+            raise SchemaValidationError("Invalid decision binding")
+
+
+class MergePath(StrEnum):
+    TASK = "task_to_milestone"
+    INTERNAL = "milestone_fix"
+    DELIVERY = "milestone_to_run"
+
+
+@dataclass(frozen=True)
+class MergeIntent:
+    path: MergePath
+    candidate: Candidate
+    source_ref: str
+    source_sha: str
+    target_ref: str
+    target_before: str
+    expected_tree: str
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.path, MergePath) or (self.path == MergePath.TASK) != (self.candidate.node.node_kind == "task")
+                or self.source_sha != self.candidate.candidate_sha or self.source_ref == self.target_ref
+                or not all(v.strip() for v in (self.source_ref, self.target_ref, self.target_before, self.expected_tree))):
+            raise SchemaValidationError("Invalid merge intent")
+
+
 @dataclass(frozen=True)
 class NodeState:
     node: NodeKey
@@ -277,9 +392,23 @@ class NodeState:
     repair_contract: int = REPAIR_CONTRACT
     superseded_candidates: tuple[Candidate, ...] = ()
     correction_error: str = ""
+    duty: ReviewDuty = ReviewDuty()
+    approval: ApprovalBinding | None = None
+    merge_intent: MergeIntent | None = None
+    review_required: bool = field(init=False)
 
     def __post_init__(self) -> None:
         require_contract({"repair_contract": self.repair_contract})
+        if not self.duty.sources:
+            if self.node.node_kind == "milestone":
+                object.__setattr__(self, "duty", replace(self.duty, original_role="milestone_reviewer"))
+            elif self.pending and self.pending.kind == "review":
+                scene = self.pending.request.review_kind in ("scene_core", "scene_core_review")
+                source = ReviewSource.SCENE if scene else ReviewSource.PLANNED
+                object.__setattr__(self, "duty", replace(self.duty, sources=(source,)))
+        if self.valid_rejects and ReviewSource.REJECT not in self.duty.sources:
+            object.__setattr__(self, "duty", self.duty.triggered(rejected=True))
+        object.__setattr__(self, "review_required", bool(self.duty.sources))
         if any(type(n) is not int or n < 0 for n in (
             self.cycle, self.repair_limit, self.valid_rejects, self.repairs_used, self.revision
         )):
@@ -358,6 +487,20 @@ def decode_state(raw: str) -> NodeState:
 
     data = json.loads(raw)
     require_contract({"repair_contract": data["repair_contract"]})
+    flag = data.pop("review_required", None)
+    if duty := data.get("duty"):
+        data["duty"] = ReviewDuty(**{
+            **duty, "scene_slot": tuple(duty["scene_slot"]),
+            "takeover_reason": TakeoverReason(duty["takeover_reason"]) if duty.get("takeover_reason") else None,
+        })
+    if approval := data.get("approval"):
+        data["approval"] = ApprovalBinding(**{
+            **approval, "candidate": candidate(approval["candidate"]), "purpose": ApprovalPurpose(approval["purpose"]),
+        })
+    if intent := data.get("merge_intent"):
+        data["merge_intent"] = MergeIntent(**{
+            **intent, "candidate": candidate(intent["candidate"]), "path": MergePath(intent["path"]),
+        })
     data["node"] = NodeKey(**data["node"])
     data["candidate"] = candidate(data["candidate"])
     data["gate_suite"] = gate_suite(data["gate_suite"])
@@ -378,7 +521,10 @@ def decode_state(raw: str) -> NodeState:
         "issue_ids": tuple(r["issue_ids"]), "allowed_files": tuple(r["allowed_files"]),
         "changed_paths": tuple(r["changed_paths"]),
     }) for r in data["rounds"])
-    return NodeState(**data)
+    state = NodeState(**data)
+    if flag is not None and state.review_required is not flag:
+        raise SchemaValidationError("Inconsistent review obligation")
+    return state
 
 
 @dataclass(frozen=True)
@@ -1997,3 +2143,63 @@ def validate_gate_suite(validation: ValidationRound, receipts: tuple[CommandRece
         logs.add(r.log_key)
     return GateSuite(validation.gate_suite_id, observed, True,
                      tuple(f"G{n}" for n in range(1, len(commands) + 1)))
+
+
+@dataclass(frozen=True)
+class ProgressFacts:
+    """Fresh observations at both merge boundaries. Gate evidence comes from validate_gate_suite."""
+    candidate: Candidate
+    commands: tuple[str, ...]
+    gates: GateSuite | None
+    open_decisions: tuple[str, ...]
+    open_deferrals: tuple[str, ...]
+    # Set only after validating the receipt AND delta for this sealed output.
+    verified_repair: Candidate | None = None
+
+
+def require_progress(state: NodeState, path: MergePath, facts: ProgressFacts) -> None:
+    task = state.node.node_kind == "task"
+    if (not isinstance(path, MergePath) or (path == MergePath.TASK) != task
+            or facts.candidate != state.candidate or state.pending or facts.open_decisions):
+        raise SchemaValidationError("Wrong candidate, merge path or pending work")
+    last = next((r for r in reversed(state.rounds) if r.billing_status == "charged"), None)
+    if last:
+        if last.output_candidate is None:
+            raise SchemaValidationError("Repair still in progress")
+        if last.issue_ids and (not last.receipt_key or facts.verified_repair != last.output_candidate):
+            raise SchemaValidationError("Unverified repair output")
+    if path == MergePath.INTERNAL:
+        if last and last.output_candidate != state.candidate:
+            raise SchemaValidationError("Stale internal repair")
+        return  # integrated commit still needs milestone gates and review
+    confirmed = state.reviews[-1].review.resolved_deferral_ids if state.reviews and not task else ()
+    if state.unresolved or set(facts.open_deferrals) != set(confirmed):
+        raise SchemaValidationError("Outstanding issues or deferrals")
+    gates = facts.gates
+    if (state.gate_suite != gates or bool(facts.commands) != bool(gates)
+            or gates and (not gates.passed or len(gates.receipt_ids) != len(facts.commands))):
+        raise SchemaValidationError("Missing or changed gate evidence")
+    if state.review_required or state.reviews:
+        accepted = state.reviews[-1] if state.reviews else None
+        kinds = ("task", "task_review", "scene_core", "scene_core_review") if task else ("milestone", "milestone_review")
+        if (not accepted or accepted.effective_verdict != VerdictKind.PASS
+                or accepted.review.request.candidate != state.candidate or accepted.gate_suite != gates
+                or accepted.review.request.review_kind not in kinds
+                or accepted.review.request.no_commands != (not facts.commands)):
+            raise SchemaValidationError("Missing independent review for this candidate")
+
+
+def prepare_merge(state: NodeState, facts: ProgressFacts, intent: MergeIntent) -> NodeState:
+    require_progress(state, intent.path, facts)
+    if state.merge_intent or intent.candidate != state.candidate:
+        raise SchemaValidationError("Stale or duplicate merge intent")
+    return replace(state, merge_intent=intent, revision=state.revision + 1)
+
+
+def require_completion(state: NodeState, facts: ProgressFacts, *, intent: MergeIntent,
+                       result_sha: str, target_sha: str, target_tree: str) -> None:
+    """result_sha must come from the recorded merge, independently of the current target ref."""
+    require_progress(state, intent.path, facts)
+    if (state.merge_intent != intent or state.candidate != intent.candidate or not result_sha
+            or result_sha != target_sha or target_tree != intent.expected_tree):
+        raise SchemaValidationError("Merge result does not match intent")
