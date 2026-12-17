@@ -477,7 +477,10 @@ def _plain_diagnostics(raw: str) -> tuple[str, str]:
         content = tag[1].strip()
         return content if quota_parser._RELATIVE_DURATION_RE.fullmatch(content) else ""
 
-    return _PLAIN_TAG.sub("", plain).strip(), _PLAIN_TAG.sub(wait_only, plain).strip()
+    # A duration can itself contain a status code (e.g. "retry after 429s").
+    # Classify the diagnostic without durations, then resolve time from the full quota view.
+    diagnostic = quota_parser._RELATIVE_DURATION_RE.sub("", _PLAIN_TAG.sub(" ", plain))
+    return diagnostic.strip(), _PLAIN_TAG.sub(wait_only, plain).strip()
 
 
 def _review_documents(raw: str) -> tuple[list[object], bool]:

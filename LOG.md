@@ -6240,3 +6240,9 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 2026-12-17 PST，独立回执 629 核销累计 13 项，另发现方括号内时长不能维持可靠重置。宿主按该反例在 cli_runner.py 中分开分类文本和限流后的时间文本。仅完整匹配原 quota_parser 等待语法的标签可携带时长，原解析器统一计算可靠重置时间。
 - tests/test_repair_review_calls.py 以固定时间和真实子进程对照六组有无方括号输入，逐项核对 retry_after_sec、reset_at、reliable_reset、实际冷却时间及请求编号隔离。初测 6 组失败。修复后先发现夹具共用供应方导致先前更长冷却覆盖短时长，按样本分别使用独立冷却记录后，6 项相关测试通过，6.566 秒。证据 vb-p32/evidence/micro-source-host-629-before.log、micro-source-host-629-isolated.log。
 - 宿主接管，未给执行者补额度；原已核销证据保留。待独立确认及原门禁。回退基线 1ce5914。
+
+<a id="20261217-050804-duration-label"></a>
+## 20261217-050804-duration-label
+
+- 2026-12-17 PST，独立验证 632 确认已恢复真实等待的六组时长、重置与冷却，但无括号的普通错误可因时长包含 429 被误分类。宿主在 cli_runner.py 的纯文本分类视图中用原配额语法剥离时长，保留原时间视图给真实限流后的重置计算，不改动额度配置。
+- tests/test_repair_review_calls.py 补充 429 秒的有无标签对照和五个未带标签的负面对照。初测 5 个负面对照失败，修后六项相关测试全过，7.452 秒。见 vb-p32/evidence/micro-source-host-632-before.log 与 micro-source-host-632-after.log。状态为已自测，待独立核定和原完整门禁，回退参考 d25a0860。
