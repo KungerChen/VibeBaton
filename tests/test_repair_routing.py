@@ -1276,6 +1276,8 @@ class RepairDispatchTests(EngineHarness):
     async def test_causal_text_cannot_borrow_a_finding_or_require_a_conjunction(self):
         for cause, message, valid in (
             ("H1 Existing defect", "Existing defect causes Preset A to be overwritten", False),
+            ("H1 Preset A is now overwritten", "Preset A is overwritten", False),
+            ("H1 Existing defect", "H1 Existing defect in the parser causes Preset A to be overwritten", False),
             ("H1 removed the source check and now overwrites Preset A", "Preset A is overwritten", True),
             ("H1 removed the source check and now overwrites Preset A",
              "H1 removed the source check and now overwrites Preset A", True),
@@ -1335,3 +1337,93 @@ class RepairDispatchTests(EngineHarness):
                 self.assertEqual(len(self.events("task_escalated")),expected)
                 limits = compute_run_limit_state(self.store.get_events(self.rid,limit=-1))
                 self.assertEqual(limits["reached"] is not None, bool(expected))
+
+    async def run_mechanical(self, *, scene=None, pin=False, retry=False, self_heal=0):
+        from vibebaton.config import build_model_catalog
+        from vibebaton.gates import GateSuiteResult
+        self.task = replace(self.task, pinned=pin, assigned_model=WORKER.spec if pin else None,
+                            reviewer_role=None, verify_cmd="verify", max_self_heal=self_heal)
+        self.start()
+        if scene:
+            self.store.log_event(self.rid, "guided_launch_selection", payload={"scenes":{"table":scene}})
+        if retry:
+            self.store.log_event(self.rid,"failure_retried",payload={
+                "task_ids":[self.task.id],"retry_model":WORKER.provider+":"+WORKER.spec})
+        plan = PlanDAG("1","small",[MilestoneSpec("M1","test",tasks=[self.task])])
+        catalog = build_model_catalog(self.cfg, None)
+        self.engine._repair_snapshots(self.rid, catalog)
+        with patch("vibebaton.engine.run_gate_suite",return_value=GateSuiteResult(False,[])):
+            await self.engine._execute_task(run_id=self.rid,plan=plan,milestone_id="M1",spec=self.task,
+                                            milestone_branch="ms",overrides={},catalog=catalog)
+        return [x["model"] for x in self.events("role_completed") if x["status"]=="ok"]
+
+    async def test_mechanical_pin_matches_actual_scene_result(self):
+        table = {"backend_bulk":{"execute":["dsh:"+BACKUP.spec]},
+                 "backend_core":{"execute":[EXPERT.provider+":"+EXPERT.spec]}}
+        ok = CLIResult("ok",0,"ok","",0,[])
+        for fallback in (True,False):
+            with self.subTest(fallback=fallback):
+                self.cli.side_effect = [CLIResult("error",1,"","offline",0,[])]*int(fallback)+[ok]*8
+                models = await self.run_mechanical(scene=table,pin=True,self_heal=1)
+                if fallback:
+                    self.assertGreaterEqual(len(models),2)
+                    self.assertEqual(set(models),{WORKER.spec})
+                else:
+                    self.assertEqual(models,[BACKUP.spec,BACKUP.spec,EXPERT.spec,EXPERT.spec])
+                self.assertEqual(len(self.events("task_escalated")),1)
+
+    async def test_mechanical_retry_uses_confirmed_step_not_a_fake_transition(self):
+        for pin in (True,False):
+            with self.subTest(pin=pin):
+                models = await self.run_mechanical(retry=True,pin=pin)
+                if pin:
+                    self.assertEqual(set(models),{WORKER.spec})
+                    self.assertFalse(self.events("task_step_up"))
+                else:
+                    self.assertEqual(models[:2],[WORKER.spec,HIGH.spec])
+                    self.assertEqual(self.events("task_step_up")[0]["to"],HIGH.provider+":"+HIGH.spec)
+                self.assertFalse(self.events("task_exec_error"))
+
+    async def test_one_provider_uses_authorized_efforts_at_takeover(self):
+        self.cfg.providers.pop(BACKUP.provider)
+        for profile in ("balanced","max_quality"):
+            self.cfg.policies.budget_profile = profile
+            with self.subTest(profile=profile):
+                models = await self.run_mechanical()
+                self.assertIn(EXPERT.spec,models)
+                self.assertIn(HIGH.spec,models)
+                self.assertNotIn(MAX.spec,models)
+                self.assertFalse(self.events("task_exec_error"))
+                self.assertEqual(len(self.events("task_escalated")),1)
+
+    async def test_proven_failed_launch_releases_invocation_for_fallback(self):
+        from vibebaton.cli_runner import run_provider_cli
+        from vibebaton.report import compute_run_limit_state
+        for error in (FileNotFoundError,PermissionError):
+            for fallback in (True, False):
+                with self.subTest(failure=error.__name__,fallback=fallback):
+                    self.cfg.roles[EXPERT.role].fallback = (
+                        [FallbackTarget(BACKUP.provider, BACKUP.spec)] if fallback else [])
+                    self.start(major=True)
+                    self.store.log_event(self.rid,"limits_in_force",payload={"max_invocations":1})
+                    async def transport(provider, **kw):
+                        if provider.name == EXPERT.provider:
+                            return await run_provider_cli(provider, recover_startup_errors=True, **kw)
+                        return CLIResult("ok",0,"fixed","",1,[])
+                    self.cli.side_effect = transport
+                    with patch("vibebaton.cli_runner._start_cli_process",side_effect=error("entry")), patch(
+                            "vibebaton.panel_ranking.read_scene_ranking",return_value=None):
+                        if fallback:
+                            await self.invoke(unchanged=lambda:True)
+                        else:
+                            with self.assertRaises(RepairStopped):
+                                await self.invoke(unchanged=lambda:True)
+                    events=self.store.get_events(self.rid,limit=-1)
+                    self.assertFalse(self.events("limit_reached"))
+                    self.assertEqual(self.events("role_completed")[0]["failure_kind"],"startup_error")
+                    self.assertEqual(compute_run_limit_state(events)["usage"]["invocations"],int(fallback))
+                    self.assertEqual(self.store.get_repair_state(self.node).repairs_used,int(fallback))
+                    done=next(e for e in events if e["kind"]=="role_completed")
+                    self.assertEqual(compute_run_limit_state([*events,done])["usage"]["invocations"],int(fallback))
+                    invoked=next(e for e in events if e["kind"]=="role_invoked")
+                    self.assertEqual(compute_run_limit_state([invoked])["usage"]["invocations"],1)

@@ -432,6 +432,23 @@ class _ProviderQuotaExhausted(RuntimeError):
         super().__init__(prefix + (f": {detail}" if detail else ""))
 
 
+def _active_pin(seats: tuple[rr.RepairSeat, ...], events: list[dict[str, Any]],
+                task_id: str) -> rr.RepairSeat | None:
+    """Resolve the lock from the first successful task writer, not a tentative scene."""
+    pin = next((seat for seat in seats if seat.source == "pinned" or seat.shadowed_pin), None)
+    if not pin or not pin.shadowed_pin:
+        return pin
+    for event in events:
+        if event.get("task_id") != task_id or event["kind"] != "role_completed":
+            continue
+        data = json.loads(event["payload_json"])
+        if data.get("purpose") != "task_execute" or data.get("status") != "ok":
+            continue
+        writer = rr.RepairTarget.from_spec(data["role"], data["provider"], data["model"])
+        return pin if writer == pin.target else None
+    return None
+
+
 def _retained_repair_seat(cfg: BatonConfig, seat: rr.RepairSeat) -> bool:
     # Resolving an override alone would resurrect removed configuration seats.
     t = seat.target
@@ -1626,17 +1643,18 @@ class OrchestrationEngine:
         node = diagnosis.node_models(events, "task", task_id)
         retry = diagnosis.task_overlay(events, task_id, []).retry_model
         seats = rr._execution_seats(auth)
-        pin = next((s for s in seats if s.source == "pinned" or s.shadowed_pin), None)
-        primary = next((s for s in seats if s.purpose == "execute" and not s.fallback), None)
+        pin = _active_pin(seats, events, task_id)
         lock = node.execute_model
-        if retry and (lock or pin or (primary and target.role == primary.target.role)):
-            lock = retry
+        if retry:
+            p, _, spec = retry.partition(":")
+            if lock or pin or target == rr.RepairTarget.from_spec(role, p, spec):
+                lock = retry
         if lock:
             p, _, spec = lock.partition(":")
             if target != rr.RepairTarget.from_spec(role, p, spec):
                 return False
             active = (rr.RepairSeat(target, "node"),)
-        elif pin and (pin.source == "pinned" or role != pin.target.role):
+        elif pin:
             if replace(pin.target, role=role) != target:
                 return False
             active = (replace(pin, target=target),)
@@ -1766,6 +1784,28 @@ class OrchestrationEngine:
             provider_states=self._repair_provider_states(cfg, auth.seats),
             domain=domain, tier=task.tier if task else TaskTier.CRITICAL,
         )
+        # A static single-provider preference cannot manufacture an effort
+        # missing from the authoritative workspace catalog.
+        for i, seat in enumerate(seats):
+            if (seat.source == "default" and seat.allocated and seat.allocation_source != "plan"
+                    and route.unavailable_reasons.get(seat.target) == "unsupported_spec"):
+                role = cfg.roles[seat.target.role]
+                for channel, spec in allocation._role_targets(role):
+                    if channel != seat.target.provider:
+                        continue
+                    try:
+                        configured = rr.RepairTarget.from_spec(seat.target.role, channel, spec)
+                    except SchemaValidationError:
+                        continue
+                    if configured.model == seat.target.model:
+                        seats[i] = replace(seat, target=configured, allocated=False)
+                        break
+        if tuple(seats) != auth.seats:
+            auth = replace(auth, seats=tuple(seats))
+            route = allocation.build_repair_routing(
+                cfg, auth, credentials_path=self.credentials_path,
+                provider_states=self._repair_provider_states(cfg, auth.seats),
+                domain=domain, tier=task.tier if task else TaskTier.CRITICAL)
         if any(s.source == "pinned" for s in seats):
             # Only an executable scene can supersede a pin. Preserve the pin
             # as a lock if the actual first writer falls back to it.
@@ -1885,7 +1925,6 @@ class OrchestrationEngine:
                 return rr.RepairRouting(auth, (), {}, control="permission", confirmed=frozen)
 
         writer = None
-        first_writer = None
         tried = []
         completed = {(r.round, r.input_candidate.candidate_id) for r in state.rounds
                      if r.billing_status == "charged" and r.output_candidate}
@@ -1905,17 +1944,13 @@ class OrchestrationEngine:
             tried.append(target)
             if data["status"] == "ok":
                 writer = target
-                if first_writer is None:
-                    first_writer = target
 
-        if retry and any(seat.shadowed_pin for seat in auth.seats):
-            # A fallback can have made a pin effective even though a scene was
-            # available at launch. A successful scene, conversely, overrides it.
-            if first_writer is not None:
-                auth = replace(auth, seats=tuple(
-                    replace(seat, shadowed_pin=False) if seat.shadowed_pin and seat.target != first_writer else seat
-                    for seat in auth.seats))
-                frozen = replace(frozen, authorization=auth)
+        if retry and not milestone and any(seat.shadowed_pin for seat in auth.seats):
+            pin = _active_pin(auth.seats, events, node.target_id)
+            auth = replace(auth, seats=tuple(
+                replace(seat, shadowed_pin=False) if seat.shadowed_pin and seat != pin else seat
+                for seat in auth.seats))
+            frozen = replace(frozen, authorization=auth)
         cfg = self.cfg
         statuses = self._repair_provider_states(cfg, auth.seats)
 
@@ -3758,10 +3793,14 @@ class OrchestrationEngine:
         snapshot = (rr.decode_repair_snapshot(self._repair_snapshots(run_id, catalog)["task:" + spec.id])
                     if repair_v1 else None)
 
+        pending_step = None
+        pending_escalation = None
+
         def schedule_step_up(feedback: str) -> bool:
-            nonlocal step_up_target, feedback_context
+            nonlocal step_up_target, feedback_context, pending_step
             # A model the user chose for this task is never stepped up, as with a lineup override.
-            if scene_id is not None or pin_honored or current_role in overrides or manual_model:
+            if (scene_id is not None or pin_honored or current_role in overrides or manual_model
+                    or (snapshot and (effective_pin or overlay.retry_model and node.execute_model))):
                 return False
             if snapshot:
                 start = rr.RepairTarget.from_spec(current_role, *worker_target)
@@ -3792,6 +3831,9 @@ class OrchestrationEngine:
             step_up_target = target
             feedback_context = feedback
             from_model, to_model = ":".join(worker_target), ":".join(target)
+            if snapshot:
+                pending_step = (from_model, to_model)
+                return True
             self.store.log_event(
                 run_id, "task_step_up", task_id=spec.id, milestone_id=milestone_id,
                 message=f"Stepping up from {from_model} to {to_model}",
@@ -3834,6 +3876,12 @@ class OrchestrationEngine:
                 cfg = self.cfg
                 dispatch_overrides = overrides
                 retry_model = overlay.retry_model
+                effective_pin = (_active_pin(snapshot.authorization.seats,
+                                             self.store.get_events(run_id, limit=-1), spec.id)
+                                 if snapshot else None)
+                if snapshot and (effective_pin or node.execute_model):
+                    escalated_in_retry = False
+                    step_up_target = None
                 # The config is reread every attempt, so a removed provider drops the user's choice here.
                 manual_model = (
                     node.execute_model
@@ -3858,10 +3906,22 @@ class OrchestrationEngine:
                     dispatch_overrides = {**overrides, current_role: manual_model}
                     exec_specs = ()
                 else:
-                    provider, model, reason, pin_honored = self._resolve_task_worker_model(
-                        planned_task, cfg, catalog, current_role, overrides, step_up_target,
-                        repair_v1=repair_v1,
-                    )
+                    if snapshot:
+                        seat = effective_pin or next((s for s in rr._execution_seats(snapshot.authorization)
+                            if s.target.role == current_role and s.source != "scene" and not s.fallback), None)
+                        if not seat:
+                            self.store.update_task(run_id, spec.id, status=TaskStatus.FAILED,
+                                                   last_error="No confirmed task execution seat")
+                            return False
+                        provider, model = step_up_target or (seat.target.provider, seat.target.spec)
+                        reason = "Confirmed mechanical step" if step_up_target else "Confirmed task execution seat"
+                        pin_honored = bool(effective_pin)
+                        if pin_honored or step_up_target:
+                            exec_specs = ()
+                    else:
+                        provider, model, reason, pin_honored = self._resolve_task_worker_model(
+                            planned_task, cfg, catalog, current_role, overrides, step_up_target,
+                        )
                     role = cfg.roles[current_role]
                     if current_role not in overrides and (provider, model) != (role.provider, role.model):
                         dispatch_overrides = {**overrides, current_role: ":".join((provider, model))}
@@ -3915,6 +3975,18 @@ class OrchestrationEngine:
                     worker_target = actual_provider, actual_model
                     tried_targets.add(worker_target)
 
+                if snapshot and res.status == "ok":
+                    if pending_step and pending_step[1] == actor:
+                        self.store.log_event(
+                            run_id, "task_step_up", task_id=spec.id, milestone_id=milestone_id,
+                            message=f"Stepped up from {pending_step[0]} to {actor}",
+                            payload={"task_id":spec.id, "from":pending_step[0], "to":actor, "attempt":attempt})
+                    if pending_escalation:
+                        self.store.log_event(
+                            run_id, "task_escalated", task_id=spec.id, milestone_id=milestone_id,
+                            message=f"Escalated to {current_role}",
+                            payload={"reason":pending_escalation,"to":actor,"attempt":attempt})
+                    pending_step = pending_escalation = None
                 if res.status != "ok":
                     err_msg = f"CLI execution failed ({res.status}): {res.failure_excerpt(500)}"
                     self.store.update_task(run_id, spec.id, last_error=err_msg)
@@ -3931,9 +4003,13 @@ class OrchestrationEngine:
                         escalated_in_retry = True
                         step_up_target = None
                         feedback_context = f"Previous worker failed to run cleanly:\n{err_msg}"
-                        self.store.log_event(
-                            run_id, "task_escalated", task_id=spec.id, message=f"Escalated to {current_role}"
-                        )
+                        if snapshot:
+                            pending_escalation = "execution_failed"
+                            pending_step = None
+                        else:
+                            self.store.log_event(
+                                run_id, "task_escalated", task_id=spec.id, message=f"Escalated to {current_role}"
+                            )
                         continue
                     if res.status == "rate_limited":
                         raise _ProviderQuotaExhausted(actor, res)
@@ -3970,9 +4046,13 @@ class OrchestrationEngine:
                         escalated_in_retry = True
                         step_up_target = None
                         feedback_context = msg
-                        self.store.log_event(
-                            run_id, "task_escalated", task_id=spec.id, message=f"Escalated to {current_role} after whitelist violations"
-                        )
+                        if snapshot:
+                            pending_escalation = "whitelist_violation"
+                            pending_step = None
+                        else:
+                            self.store.log_event(
+                                run_id, "task_escalated", task_id=spec.id, message=f"Escalated to {current_role} after whitelist violations"
+                            )
                         continue
                     self.store.update_task(
                         run_id,
@@ -4050,14 +4130,18 @@ class OrchestrationEngine:
                             feedback_context = (
                                 f"Worker exhausted self-heal attempts. Escalating to {current_role}.\n\n{gate_text}"
                             )
-                            self.store.log_event(
-                                run_id,
-                                "task_escalated",
-                                task_id=spec.id,
-                                milestone_id=milestone_id,
-                                message=f"Circuit breaker escalated {spec.id} to {current_role} after gate failures",
-                                payload={"reason": "mechanical_gate_failure"},
-                            )
+                            if snapshot:
+                                pending_escalation = "mechanical_gate_failure"
+                                pending_step = None
+                            else:
+                                self.store.log_event(
+                                    run_id,
+                                    "task_escalated",
+                                    task_id=spec.id,
+                                    milestone_id=milestone_id,
+                                    message=f"Circuit breaker escalated {spec.id} to {current_role} after gate failures",
+                                    payload={"reason": "mechanical_gate_failure"},
+                                )
                             continue
                         gate_failure = scope_diagnosis + gate_text
                         if not reviewer_role:

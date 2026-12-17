@@ -1130,9 +1130,15 @@ class RegressionProof:
             if not relation:
                 continue
             cause, effect = statement[:relation.start()], statement[relation.end():]
-            if (all(re.search(r"[^\W\d_]{2,}", part) for part in (cause, effect))
-                    and not re.fullmatch(r"(?:an? )?(?:existing|prior|known|old|unrelated) (?:defect|issue|bug)",
-                                         cause.strip())):
+            # Require an action on the cited change, not merely a symptom
+            # containing a causal connector ("is now broken").
+            action = re.search(
+                r"\b(?:add|remov|delet|chang|replac|renam|drop|mov|introduc|rewrit|omit|skip|disabl|enabl|"
+                r"switch|reorder|invert|bypass|alter|set|clear|reset|revert|stop|start|overrid|modif|replac)\w*\b"
+                r"|新增|添加|移除|删除|删去|改为|更改|改动|修改|替换|引入|跳过|绕过|禁用|开启|调整|取消|移到|覆盖",
+                cause)
+            if (action and re.search(r"[^\W\d_]{2,}", cause[:action.start()] + cause[action.end():])
+                    and re.search(r"[^\W\d_]{2,}", effect)):
                 matches.append(issue.id)
         return matches[0] if len(matches) == 1 else ""
 
