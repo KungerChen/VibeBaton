@@ -1,6 +1,7 @@
 """Versioned, immutable review ledger and its JSON representation."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -1506,3 +1507,308 @@ def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
     if waiting:
         return waiting
     return RepairDecision("stop", "unavailable", planned=planned)
+
+
+RepairOperation = Literal["create", "modify", "delete", "rename"]
+_OPERATIONS = ("create", "modify", "delete", "rename")
+
+
+@dataclass(frozen=True)
+class RepairBaseline:
+    candidate: Candidate  # fixed input, including across self-heals
+    round: int
+
+    def __post_init__(self) -> None:
+        if type(self.round) is not int or self.round < 1:
+            raise SchemaValidationError("Invalid repair round")
+
+
+@dataclass(frozen=True)
+class ExactGrant:
+    node: NodeKey
+    cycle: int
+    path: str
+    operation: RepairOperation
+
+
+@dataclass(frozen=True)
+class OuterScope:
+    """Caller supplies effective plan patterns and only live, approved grants.
+
+    For a milestone union the effective task patterns and historical fallback
+    files of tasks without a whitelist. Never inherit task grants.
+    """
+    allowed_paths: tuple[str, ...] = ()
+    delivery_files: tuple[str, ...] = ()
+    grants: tuple[ExactGrant, ...] = ()
+    protected: tuple[str, ...] = ()  # preset files, shared roots, unsafe links
+
+    def permits(self, candidate: Candidate, path: str, operation: RepairOperation) -> bool:
+        from .git_ops import _is_ephemeral_artifact, _matches_any_glob
+
+        folded = _path(path, "scope").casefold()
+        if _is_ephemeral_artifact(folded) or any(
+            folded == p.casefold() or folded.startswith(p.casefold() + "/") for p in self.protected
+        ):
+            return False
+        fallback = not self.allowed_paths or candidate.node.node_kind == "milestone"
+        return (_matches_any_glob(path, list(self.allowed_paths))
+                or (fallback and path in self.delivery_files)
+                or ExactGrant(candidate.node, candidate.cycle, path, operation) in self.grants)
+
+
+@dataclass(frozen=True)
+class RepairPath:
+    issue_id: str
+    path: str
+    operation: RepairOperation
+    reason: str
+
+
+@dataclass(frozen=True)
+class RepairScope:
+    """All requested entries are necessary. Resolve missing authority before dispatch."""
+    baseline: RepairBaseline
+    outer: OuterScope
+    issue_ids: tuple[str, ...]
+    paths: tuple[RepairPath, ...]
+
+    def __post_init__(self) -> None:
+        ids = {_text(i, "issue_id") for i in self.issue_ids}
+        if not ids or len(ids) != len(self.issue_ids) or ids != {p.issue_id for p in self.paths}:
+            raise SchemaValidationError("Empty or incomplete repair scope")
+        names: dict[str, str] = {}
+        for p in self.paths:
+            _text(p.reason, "path reason")
+            if p.operation not in _OPERATIONS or not self.outer.permits(self.baseline.candidate, p.path, p.operation):
+                raise SchemaValidationError(f"Outside repair authority: {p.path}")
+            if names.setdefault(p.path.casefold(), p.path) != p.path:
+                raise SchemaValidationError(f"Ambiguous repair path: {p.path}")
+
+    @property
+    def allowed_files(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(p.path for p in self.paths))
+
+
+def repair_worker_input(state: NodeState, scope: RepairScope, criteria: tuple[CriterionRef, ...],
+                        *, goal: str, gate_result: str) -> dict[str, object]:
+    """Include all resolved blockers conservatively. Never forward free-form review summaries."""
+    blockers = [i for i in state.issues if i.finding.tier == "blocking"]
+    required = [i for i in blockers if i.status != IssueStatus.RESOLVED]
+    clauses = {c.id: c for c in criteria}
+    last = state.rounds[-1] if state.rounds else None
+    if last and last.billing_status == "charged" and last.output_candidate is None:
+        if (scope.baseline != RepairBaseline(last.input_candidate, last.round)
+                or scope.issue_ids != last.issue_ids or set(scope.allowed_files) != set(last.allowed_files)):
+            raise SchemaValidationError("Repair input differs from registered round")
+    elif scope.baseline.round != len(state.rounds) + 1:
+        raise SchemaValidationError("Unexpected repair round")
+    if (scope.baseline.candidate != state.candidate or len(clauses) != len(criteria)
+            or set(scope.issue_ids) != {i.id for i in required}):
+        raise SchemaValidationError("Stale or incomplete repair input")
+
+    def item(issue: Issue) -> dict[str, object]:
+        f = issue.finding
+        clause = clauses.get(f.criterion)
+        if not clause or not all(s.strip() for s in (
+            clause.document_hash, clause.text, f.file, f.suggested_fix, f.verification
+        )):
+            raise SchemaValidationError(f"Incomplete repair evidence: {issue.id}")
+        return {"id": issue.id, "finding": asdict(f), "clause": asdict(clause)}
+
+    return {"candidate_id": state.candidate.candidate_id, "baseline": asdict(scope.baseline),
+            "goal": goal, "gate_result": gate_result, "allowed_files": scope.allowed_files,
+            "approved_scope": [asdict(p) for p in scope.paths],
+            "must_fix": [item(i) for i in required],
+            "must_preserve": [item(i) for i in blockers if i.status == IssueStatus.RESOLVED]}
+
+
+@dataclass(frozen=True)
+class RepairItem:
+    id: str
+    action: Literal["as_suggested", "alternative", "blocked"]
+    reason: str
+    files: tuple[str, ...]
+    verification: str
+
+
+@dataclass(frozen=True)
+class RepairReceipt:
+    baseline: RepairBaseline
+    repairs: tuple[RepairItem, ...]
+
+
+def validate_repair_receipt(raw: str | dict[str, Any], scope: RepairScope) -> RepairReceipt:
+    """Bind worker JSON to the dispatch input. Even a valid receipt requires delta check and review."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw, object_pairs_hook=_review_object)
+        except (json.JSONDecodeError, RecursionError) as exc:
+            raise SchemaValidationError("Invalid repair JSON") from exc
+    if (not isinstance(raw, dict) or set(raw) != {"candidate_id", "repairs"}
+            or raw["candidate_id"] != scope.baseline.candidate.candidate_id):
+        raise SchemaValidationError("Missing or stale repair receipt")
+    repairs = []
+    for row in _objects(raw["repairs"], "repairs"):
+        if set(row) != {"id", "action", "reason", "files", "verification"}:
+            raise SchemaValidationError("Invalid repair fields")
+        repairs.append(RepairItem(row["id"], row["action"], row["reason"],
+                                  tuple(_array(row["files"], "files")), row["verification"]))
+    receipt = RepairReceipt(scope.baseline, tuple(repairs))
+    _check_declarations(receipt, scope)
+    return receipt
+
+
+def _check_declarations(receipt: RepairReceipt, scope: RepairScope) -> None:
+    remaining = set(scope.issue_ids)
+    for item in receipt.repairs:
+        key = _text(item.id, "id")
+        _text(item.reason, "reason")
+        _text(item.verification, "verification")
+        files = {_path(p, "files") for p in item.files}
+        if (key not in remaining or item.action not in ("as_suggested", "alternative", "blocked")
+                or len(files) != len(item.files) or (not files and item.action != "blocked")
+                or not files <= {p.path for p in scope.paths if p.issue_id == key}):
+            raise SchemaValidationError(f"Invalid repair declaration: {key}")
+        remaining.remove(key)
+    if remaining:
+        raise SchemaValidationError(f"Missing repairs: {sorted(remaining)}")
+
+
+@dataclass(frozen=True)
+class ChangeBlock:
+    id: str
+    content: str  # complete hunk or metadata record
+    suspicion: str = ""  # nonempty requires change_checks
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(self.content.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class FileDelta:
+    path: str
+    operation: RepairOperation
+    blocks: tuple[ChangeBlock, ...]
+    source: str | None = None
+    binary: bool = False
+    mode_changed: bool = False
+
+    @property
+    def paths(self) -> tuple[str, ...]:
+        return (self.source, self.path) if self.source is not None else (self.path,)
+
+
+@dataclass(frozen=True)
+class DeltaManifest:
+    """Trusted Git collector compares baseline.candidate.candidate_sha to candidate, never base_sha."""
+    baseline: RepairBaseline
+    candidate: Candidate
+    files: tuple[FileDelta, ...]
+    complete: bool  # includes physical safety, full diff and binary interpretability
+
+    @property
+    def suspicious_ids(self) -> tuple[str, ...]:
+        return tuple(b.id for f in self.files for b in f.blocks if b.suspicion or f.mode_changed)
+
+
+@dataclass(frozen=True)
+class DeltaCheck:
+    associations: tuple[tuple[str, str], ...]  # verified (issue_id, literal path)
+    violations: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        return not self.violations
+
+
+def check_repair_delta(scope: RepairScope, manifest: DeltaManifest, changes: RepairReceipt) -> DeltaCheck:
+    """Check both directions. No Git, state transitions, billing or issue closure."""
+    errors = []
+    before, after = scope.baseline.candidate, manifest.candidate
+    if (manifest.baseline != scope.baseline or changes.baseline != scope.baseline
+            or (after.node, after.cycle) != (before.node, before.cycle)
+            or after.candidate_id == before.candidate_id or after.candidate_sha == before.candidate_sha
+            or after.tree_sha == before.tree_sha):
+        errors.append("Stale candidate or baseline")
+    if manifest.complete is not True or not manifest.files:
+        errors.append("Incomplete or empty delta")
+    try:
+        _check_declarations(changes, scope)
+    except SchemaValidationError as exc:
+        return DeltaCheck((), (*errors, str(exc)))
+    declared = {(r.id, path) for r in changes.repairs for path in r.files}
+    errors.extend(f"Blocked: {r.id}" for r in changes.repairs if r.action == "blocked")
+    allowed = {(p.issue_id, p.path, p.operation) for p in scope.paths}
+    matched = set()
+    seen = set()
+    number = 0
+    for f in manifest.files:
+        if ((f.operation == "rename") != (f.source is not None) or not f.blocks
+                or f.operation not in _OPERATIONS):
+            errors.append(f"Invalid file record: {f.path}")
+        for b in f.blocks:
+            number += 1
+            if b.id != f"H{number}" or not b.content:
+                errors.append(f"Invalid block H{number}")
+        owners = set(scope.issue_ids)
+        for path in f.paths:
+            if path in seen:
+                errors.append(f"Duplicate path: {path}")
+            seen.add(path)
+            owners &= {i for i, p in declared if p == path and (i, p, f.operation) in allowed}
+        if not owners:
+            errors.append(f"Unauthorized or undeclared {f.operation}: {f.paths}")
+        matched.update((i, p) for i in owners for p in f.paths)
+    errors.extend(f"Unmatched declaration: {i} {p}" for i, p in sorted(declared - matched))
+    return DeltaCheck(tuple(sorted(matched)), tuple(errors))
+
+
+@dataclass(frozen=True)
+class ValidationRound:
+    """Same contract for sealed task, milestone, handoff and conflict-resolution commits."""
+    candidate: Candidate
+    gate_suite_id: str
+    commands: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _text(self.gate_suite_id, "gate_suite_id")
+        for command in self.commands:
+            _text(command, "command")
+
+    @property
+    def commands_digest(self) -> str:
+        return hashlib.sha256(json.dumps(self.commands, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class CommandReceipt:
+    validation: ValidationRound
+    ordinal: int  # one-based, also the G number
+    total: int
+    command: str
+    log_key: str
+    exit_code: int
+    environment_error: bool = False
+
+
+def validate_gate_suite(validation: ValidationRound, receipts: tuple[CommandReceipt, ...],
+                        *, observed: Candidate, clean: bool) -> GateSuite | None:
+    """Compare post-run observation with the sealed candidate. None means no mechanical verification."""
+    commands = validation.commands
+    if observed != validation.candidate or clean is not True or len(receipts) != len(commands):
+        raise SchemaValidationError("Changed checkout or incomplete gate suite")
+    if not commands:
+        return None
+    logs = set()
+    for n, (cmd, r) in enumerate(zip(commands, receipts), 1):
+        _text(r.log_key, "log_key")
+        if (r.validation != validation or type(r.ordinal) is not int or r.ordinal != n
+                or type(r.total) is not int or r.total != len(commands) or r.command != cmd
+                or r.log_key in logs
+                or type(r.exit_code) is not int or r.exit_code != 0 or r.environment_error is not False):
+            raise SchemaValidationError(f"Invalid or failed gate receipt G{n}")
+        logs.add(r.log_key)
+    return GateSuite(validation.gate_suite_id, observed, True,
+                     tuple(f"G{n}" for n in range(1, len(commands) + 1)))
