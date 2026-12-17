@@ -4,11 +4,15 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from enum import StrEnum
 from typing import Any, Literal, Mapping
 
-from .schemas import CriterionBinding, DeferredScopeItem, SchemaValidationError, VerdictKind, _issue_tier, is_reserved_filename
+from .allocation import _BUDGET_PREFERENCES, _EFFORT_ORDER
+from .model_catalog import CLAUDE_MODEL_ALIASES, ModelCatalogEntry, find_catalog_model, is_auto_adoptable
+from .model_speed import split_speed, with_speed
+from .panel_ranking import model_rank
+from .schemas import CriterionBinding, DeferredScopeItem, SchemaValidationError, TaskTier, VerdictKind, _issue_tier, is_reserved_filename
 
 REPAIR_CONTRACT = 1
 
@@ -978,3 +982,361 @@ def validate_review(raw: str | dict[str, Any], context: ReviewContext) -> Review
     except (ValueError, RecursionError) as exc:
         error = str(exc)[:256] if isinstance(exc, SchemaValidationError) else "Invalid review JSON or encoding"
         return ReviewInvalid(error, "wait" if request.correction else "correct")
+
+
+# Repair routing. The caller resolves roles and effective pins, supplies the
+# workspace catalog and validates executable templates. No discovery or I/O.
+@dataclass(frozen=True)
+class RepairTarget:
+    role: str
+    provider: str
+    model: str
+    effort: str = ""
+    speed: str = ""
+
+    def __post_init__(self) -> None:
+        if self.provider == "claude_sub":
+            object.__setattr__(self, "model", CLAUDE_MODEL_ALIASES.get(self.model, self.model))
+        if not all((self.role, self.provider, self.model)) or "@" in self.model or self.effort not in _EFFORT_ORDER:
+            raise SchemaValidationError("Invalid repair target")
+        if self.speed and not self.effort:
+            raise SchemaValidationError("Speed requires an effort")
+
+    @classmethod
+    def from_spec(cls, role: str, provider: str, spec: str) -> RepairTarget:
+        base, speed = split_speed(spec)
+        model, _, effort = base.partition("@")
+        return cls(role, provider, model, effort, speed)
+
+    @property
+    def spec(self) -> str:
+        return with_speed(self.model + ("@" + self.effort if self.effort else ""), self.speed)
+
+    @property
+    def level(self) -> tuple[str, str]:
+        return self.model, self.effort
+
+
+@dataclass(frozen=True)
+class RepairSeat:
+    target: RepairTarget
+    source: Literal["scene", "lineup", "default", "pinned", "node", "retry"]
+    purpose: Literal["execute", "core", "expert", "review"] = "execute"
+    fallback: bool = False
+
+
+@dataclass(frozen=True)
+class RepairAuthorization:
+    workspace: str
+    seats: tuple[RepairSeat, ...]  # confirmed order, including fallback seats
+    allow_repair_effort_step_up: bool = False
+    escalate_role: str = "critical_executor"
+    lineup_digest: str = ""
+    scenes_digest: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.workspace or type(self.allow_repair_effort_step_up) is not bool:
+            raise SchemaValidationError("Invalid repair authorization")
+
+
+@dataclass(frozen=True)
+class RepairCapability:
+    """Provider-specific facts from one Studio directory and one resolved board."""
+    tier: str = ""
+    rank: int | None = None
+    adoptable: bool = False
+    efforts: tuple[str, ...] = ()
+    speeds: tuple[str, ...] = ()
+
+    def supports(self, target: RepairTarget) -> bool:
+        return (self.adoptable and (not target.effort or target.effort in self.efforts)
+                and (not target.speed or target.speed in self.speeds))
+
+
+@dataclass(frozen=True)
+class RegressionProof:
+    """Engine-verified receipts or causal finding, bound to the accepted review."""
+    review_id: str
+    previous_pass: str = ""
+    current_failure: str = ""
+    changed_path: str = ""
+    violation: str = ""
+
+    def verified(self, state: NodeState) -> bool:
+        if self.review_id != state.reviews[-1].review.request.review_id:
+            return False
+        if self.previous_pass.strip() and self.previous_pass == self.current_failure:
+            return True
+        return bool(self.violation.strip() and state.rounds
+                    and state.rounds[-1].output_candidate == state.candidate
+                    and self.changed_path in state.rounds[-1].changed_paths)
+
+
+@dataclass(frozen=True)
+class RepairOption:
+    target: RepairTarget
+    role_takeover: bool = False
+    capability_upgrade: bool = False
+    availability_fallback: bool = False
+
+
+@dataclass(frozen=True)
+class RepairSlot:
+    start: RepairTarget
+    upgrades: tuple[RepairOption, ...]
+    takeovers: tuple[RepairOption, ...]
+    fallbacks: tuple[RepairTarget, ...]
+    highest_effort: str
+    restriction: str = ""
+
+
+@dataclass(frozen=True)
+class RepairSnapshot:
+    authorization: RepairAuthorization
+    slots: tuple[RepairSlot, ...]
+    version: int = 1
+    generated_at: str = field(default="", compare=False)
+
+
+def repair_snapshot_changed(previous: RepairSnapshot, current: RepairSnapshot) -> bool:
+    """Compare independently rebuilt, typed previews; timestamps carry no authority."""
+    return previous != current
+
+
+@dataclass(frozen=True)
+class RepairRouting:
+    authorization: RepairAuthorization
+    catalog: tuple[ModelCatalogEntry, ...]
+    # Only template-validated, writable CLI targets appear here. Missing = unavailable.
+    availability: Mapping[RepairTarget, Literal["ready", "cooldown", "busy", "unavailable"]]
+    writer: RepairTarget | None = None  # actual last writer, never reviewer or planned target
+    tried: tuple[RepairTarget, ...] = ()  # actual attempts in this cycle
+    domain: str = ""  # empty for mixed/unknown domains
+    ranking: Mapping[str, Any] | None = None
+    budget_profile: Literal["eco", "balanced", "max_quality"] = "balanced"
+    tier: TaskTier = TaskTier.ROUTINE
+    control: Literal["stop", "pause", "permission", "limit", "unknown_write"] | None = None
+    regression: RegressionProof | None = None
+    confirmed: RepairSnapshot | None = None
+    unverifiable: frozenset[RepairTarget] = frozenset()
+
+
+@dataclass(frozen=True)
+class RepairDecision:
+    action: Literal["dispatch", "wait", "stop"]
+    reason: str
+    option: RepairOption | None = None
+    planned: RepairTarget | None = None
+
+
+def repair_capability(target: RepairTarget, routing: RepairRouting) -> RepairCapability:
+    from .scene_mode import SCENE_BOARDS
+
+    provider = target.provider
+    entry = find_catalog_model(provider, target.model, routing.catalog)
+    if not entry:
+        return RepairCapability()
+    board = SCENE_BOARDS.get(routing.domain)
+    rank = model_rank(routing.ranking, board, entry) if board else None
+    source = entry.get("effort_sources", {}).get(provider)
+    efforts = entry.get("provider_efforts", {}).get(provider, []) if source in ("cli_models", "cli_declared") else []
+    return RepairCapability(entry["cost_tier"], rank, is_auto_adoptable(provider, entry),
+                            tuple(efforts), tuple(entry.get("provider_speeds", {}).get(provider, [])))
+
+
+_SOURCE_ORDER = ("retry", "node", "scene", "lineup", "pinned", "default")
+_COST_ORDER = ("eco", "standard", "flagship")
+
+
+def _execution_seats(auth: RepairAuthorization) -> tuple[RepairSeat, ...]:
+    return tuple(dict.fromkeys(sorted(
+        (s for s in auth.seats if s.purpose != "review" and s.target.provider != "host_native"
+         and s.target.role not in ("milestone_reviewer", "micro_orchestrator",
+                                   "tactical_planner", "brainstorm_and_final_gate")
+         and not s.target.provider.endswith("_http")),
+        key=lambda s: _SOURCE_ORDER.index(s.source),
+    )))
+
+
+def _locked(seat: RepairSeat, seats: tuple[RepairSeat, ...], milestone: bool) -> bool:
+    if seat.source == "retry":
+        return milestone or any(s.source in ("node", "pinned") for s in seats)
+    return seat.source in ("node", "pinned")
+
+
+def _primary_seat(auth: RepairAuthorization, milestone: bool) -> RepairSeat | None:
+    seats = _execution_seats(auth)
+    for seat in seats:
+        if seat.fallback:
+            continue
+        if seat.source in ("node", "retry", "pinned"):
+            return seat
+        if milestone and seat.target.role == auth.escalate_role:
+            return seat
+        if not milestone and seat.purpose == "execute":
+            return seat
+    if not milestone:
+        return next((s for s in seats if not s.fallback and s.purpose == "expert"), None)
+    return None
+
+
+def _repair_slot(seat: RepairSeat, seats: tuple[RepairSeat, ...], routing: RepairRouting,
+                 milestone: bool) -> RepairSlot:
+    start = seat.target
+    auth = routing.authorization
+    if _locked(seat, seats, milestone):
+        return RepairSlot(start, (), (), (), start.effort, "locked")
+    fixed = seat.source in ("scene", "lineup") or (
+        seat.source == "retry" and any(s.source in ("scene", "lineup") and s.target.role == start.role
+                                       for s in seats))
+    expert = milestone or start.role == auth.escalate_role
+    base = repair_capability(start, routing)
+    upgrades: list[RepairOption] = []
+    highest = start.effort
+    restriction = ""
+    if fixed and not auth.allow_repair_effort_step_up:
+        restriction = "fixed_effort"
+    elif not start.effort or start in routing.unverifiable:
+        restriction = "unknown_effort"
+    else:
+        for effort in _EFFORT_ORDER[_EFFORT_ORDER.index(start.effort) + 1:]:
+            target = replace(start, effort=effort)
+            if target in routing.availability and target not in routing.unverifiable and base.supports(target):
+                upgrades.append(RepairOption(target, capability_upgrade=True))
+                highest = effort
+
+    preferences, _ = _BUDGET_PREFERENCES[routing.budget_profile, routing.tier]
+    ranked: list[tuple[tuple[int, float, int, int, str], RepairOption]] = []
+    fallbacks: list[RepairTarget] = []
+    for index, other in enumerate(seats):
+        target = other.target
+        if target == start or target not in routing.availability or other.source in ("node", "retry", "pinned"):
+            continue
+        same = target.model == start.model
+        if same and target.effort != start.effort:
+            continue  # Provider-local ladder only, including after a fault.
+        cap = repair_capability(target, routing)
+        if (not same or target.provider != start.provider) and (
+                target in routing.unverifiable or not cap.supports(target)):
+            continue
+        if target.role == start.role and (other.fallback or (
+                seat.source == "scene" and other.source == "lineup")):
+            fallbacks.append(target)
+        takeover = not expert and target.role == auth.escalate_role
+        if not takeover and other.purpose != "core" and not (expert and other.fallback and target.role == start.role):
+            continue
+        if expert and (fixed or target.role != start.role):
+            continue
+        if base.tier and cap.tier and _COST_ORDER.index(cap.tier) < _COST_ORDER.index(base.tier):
+            continue
+        stronger = False
+        if not same and base.rank is not None and cap.rank is not None:
+            if cap.rank > base.rank:
+                continue
+            stronger = cap.rank < base.rank
+        if not stronger and (other.purpose == "core" or not takeover):
+            continue
+        option = RepairOption(target, takeover, stronger)
+        priority = 0 if other.purpose == "core" else 2 if other.fallback else 1
+        key = (priority, cap.rank if cap.rank is not None else math.inf,
+               preferences.index(cap.tier), index, target.spec)
+        ranked.append((key, option))
+    ordered = tuple(dict.fromkeys(option for _, option in sorted(ranked, key=lambda pair: pair[0])))
+    takeovers = tuple(o for o in ordered if o.role_takeover)
+    upgrades.extend(o for o in ordered if o.target.model != start.model)
+    return RepairSlot(start, tuple(upgrades), takeovers,
+                      tuple(dict.fromkeys(fallbacks)), highest, restriction)
+
+
+def preview_repair(routing: RepairRouting, *, milestone: bool = False) -> RepairSnapshot:
+    """Freeze each reachable starting level, including levels reached after a step."""
+    auth = routing.authorization
+    seats = _execution_seats(auth)
+    slots: dict[RepairTarget, RepairSlot] = {}
+    for seat in seats:
+        if seat.target in slots:
+            continue
+        slot = _repair_slot(seat, seats, routing, milestone)
+        slots[seat.target] = slot
+        for option in slot.upgrades:
+            if option.target.model == seat.target.model:
+                raised = replace(seat, target=option.target)
+                slots[raised.target] = _repair_slot(raised, seats, routing, milestone)
+    return RepairSnapshot(auth, tuple(slots.values()))
+
+
+def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
+    """Plan one dispatch. Re-run with fresh control and availability after any wait.
+
+    Only the caller may register a round or record an actual dispatch. A confirmed
+    launch constrains each live route to the original targets and their order.
+    """
+    if routing.control:
+        return RepairDecision("stop", routing.control)
+    if state.repairs_used >= state.repair_limit:
+        return RepairDecision("stop", "budget_exhausted")
+    if (not state.pending or state.pending.kind != "repair" or not state.valid_rejects or not state.reviews
+            or state.reviews[-1].review.request != state.pending.request
+            or state.reviews[-1].effective_verdict not in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK)
+            or (state.rounds and state.rounds[-1].billing_status == "charged"
+                and not state.rounds[-1].output_candidate)):
+        return RepairDecision("stop", "no_pending_rejection")
+
+    milestone = state.node.node_kind == "milestone"
+    auth = routing.authorization
+    seats = _execution_seats(auth)
+    primary = _primary_seat(auth, milestone)
+    start = routing.writer
+    if primary and (not start or _locked(primary, seats, milestone)
+                    or (primary.source == "retry" and not state.repairs_used)):
+        start = primary.target
+    if not start:
+        return RepairDecision("stop", "no_executor")
+    live = preview_repair(routing, milestone=milestone)
+    frozen = routing.confirmed or live
+    if frozen.version != live.version or frozen.authorization.workspace != auth.workspace:
+        return RepairDecision("stop", "authorization_changed")
+    original = _primary_seat(frozen.authorization, milestone)
+    if (original and original.target != start
+            and _locked(original, _execution_seats(frozen.authorization), milestone)):
+        return RepairDecision("stop", "locked")
+    slot = next((s for s in frozen.slots if s.start == start), None)
+    current = next((s for s in live.slots if s.start == start), None)
+    if not slot or not current:
+        return RepairDecision("stop", "unauthorized_writer")
+
+    major = state.reviews[-1].effective_verdict == VerdictKind.MAJOR_REWORK
+    regression = routing.regression and routing.regression.verified(state)
+    escalation = major or regression or state.valid_rejects >= 2
+    if escalation:
+        if "locked" in (slot.restriction, current.restriction):
+            return RepairDecision("stop", "locked")
+        reason = "major_rework" if major else "regression" if regression else "repeated_rejection"
+        takeover = major and not milestone and start.role != auth.escalate_role
+        allowed = slot.takeovers if takeover else slot.upgrades
+        valid = current.takeovers if takeover else current.upgrades
+        tried = {t.level for t in routing.tried}
+        options = [o for o in allowed if o in valid and (
+            o.target.level not in tried or (takeover and o.target.level == start.level))]
+        if not options:
+            return RepairDecision("stop", current.restriction or slot.restriction or
+                                  ("levels_exhausted" if allowed else "no_eligible_upgrade"))
+    else:
+        reason = "minor_fix"
+        options = [RepairOption(start)]
+        options.extend(RepairOption(t, availability_fallback=True) for t in slot.fallbacks if t in current.fallbacks)
+
+    planned = options[0].target
+    waiting = None
+    for option in options:
+        status = routing.availability.get(option.target, "unavailable")
+        if status == "ready":
+            return RepairDecision("dispatch", reason, option, planned)
+        if escalation and status in ("busy", "cooldown"):
+            # A temporary wait cannot authorize skipping a supported rung.
+            return RepairDecision("wait", status, planned=option.target)
+        if status in ("cooldown", "busy") and not waiting:
+            waiting = status
+    if waiting:
+        return RepairDecision("wait", waiting, planned=planned)
+    return RepairDecision("stop", "unavailable", planned=planned)
