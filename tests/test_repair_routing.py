@@ -1,13 +1,19 @@
-"""Golden routing examples. No live catalog, model, Git or persistence required."""
+"""Golden routing examples with offline dispatch and temporary SQLite ledgers."""
 import json
 import unittest
+from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
+from tests.test_engine_poll_and_cleanup import EngineHarness
 from vibebaton import review_repair as rr
+from vibebaton.cli_runner import CLIResult
+from vibebaton.config import FallbackTarget, ProviderConfig, RoleConfig
+from vibebaton.engine import RepairStopped, _NodeModelReassigned
 from vibebaton.model_catalog import ModelCatalogEntry
 from vibebaton.panel_ranking import normalize_model_name
-from vibebaton.schemas import VerdictKind
+from vibebaton.schemas import MilestoneSpec, PlanDAG, RunLimitPause, RunStatus, TaskSpec, VerdictKind
 
 
 WORKER = rr.RepairTarget.from_spec("bulk_worker", "codex_sub", "gpt-6-luna@medium+fast")
@@ -292,3 +298,274 @@ class RepairRoutingTests(unittest.TestCase):
                          WORKER)
         self.assertEqual(rr.choose_repair(state, replace(waiting, authorization=replace(
             route.authorization, workspace="another"))).reason, "authorization_changed")
+
+
+class RepairDispatchTests(EngineHarness):
+    """Script the transport only. Use real candidate selection, slots, metering and SQLite."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = self.engine.cfg
+        self.engine.credentials_path = self.repo / "credentials.json"
+        self.before = self.config_path.read_bytes()
+        self.cfg.providers.clear()
+        for t in (WORKER, BACKUP):
+            self.cfg.providers[t.provider] = ProviderConfig(
+                t.provider, command=["worker", "{model_name}", "{effort}", "{speed}"])
+        for t in (WORKER, EXPERT):
+            self.cfg.roles[t.role] = RoleConfig(t.role, t.provider, t.spec)
+        self.models = [entry(t, efforts=("medium", "high")) for t in (WORKER, EXPERT, BACKUP)]
+        self.enterContext(patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": self.models}))
+        self.enterContext(patch("vibebaton.panel_ranking.read_scene_ranking", return_value=routing().ranking))
+        self.task = TaskSpec(fx.TASK.target_id, "repair", domain="backend")
+        self.index = 0
+
+    def start(self, *, milestone=False, major=False, limit=2, overrides=None):
+        self.index += 1
+        self.rid = f"v{self.index}"
+        self.store.create_run(self.repo, self.rfc_path, run_id=self.rid, model_overrides=overrides)
+        self.store.register_plan(self.rid, PlanDAG("1", "small", [MilestoneSpec("M1", "test", tasks=[self.task])]))
+        with self.store._connect() as conn:
+            conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
+                         (json.dumps(dict(run_id=self.rid, repair_contract=1)), self.rid))
+        self.node = rr.NodeKey(self.rid, "milestone", "M1") if milestone else replace(fx.TASK, run_id=self.rid)
+        state = replace(fx.awaiting_review(node=self.node), repair_limit=limit)
+        self.store.commit_repair(self.node, state, expected_revision=None, operation_id="start", request_id=None)
+        review = fx.initial_review(state)
+        self.commit(replace(review, verdict=VerdictKind.MAJOR_REWORK) if major else review)
+
+    def commit(self, change):
+        state = self.store.get_repair_state(self.node)
+        return self.store.commit_repair(
+            self.node, change, expected_revision=state.revision, operation_id=str(state.revision),
+            request_id=state.pending.request.review_id if state.pending else None)
+
+    def events(self, kind):
+        return [json.loads(e["payload_json"]) for e in self.store.get_events(self.rid, limit=-1) if e["kind"] == kind]
+
+    async def invoke(self, **kw):
+        return await self.engine.invoke_repair(
+            self.node, prompt="repair", workdir=self.repo, artifact_key="fix", allowed_files=("src/presets.py",), **kw)
+
+    def seal_and_reject(self):
+        state = self.store.get_repair_state(self.node)
+        item = state.rounds[-1]
+        attempts = tuple(rr.RepairAttempt(p["attempt"], p["provider"] + ":" + p["model"], p["artifact_key"])
+                         for p in self.events("role_completed") if p["round"] == item.round)
+        state = self.commit(replace(item, attempts=attempts, output_candidate=fx.candidate(2, self.node),
+                                    changed_paths=("src/presets.py",)))
+        pending = fx.awaiting_review(2, state)
+        state = self.commit(rr.ReviewDispatch(pending.pending.request, pending.gate_suite))
+        self.commit(fx.followup_review(state))
+
+    async def test_preview_to_actual_then_budget_stop(self):
+        for milestone in (False, True):
+            for limit in range(3):
+                with self.subTest(milestone=milestone, limit=limit):
+                    self.start(milestone=milestone, limit=limit)
+                    base = EXPERT if milestone else WORKER
+                    preview = self.engine.preview_repair(task=None if milestone else self.task, overrides={})
+                    high = next(s for s in preview.slots if s.start == base).upgrades[0].target
+                    if limit:
+                        await self.invoke()
+                        self.seal_and_reject()
+                    if limit == 2:
+                        await self.invoke()
+                    else:
+                        with self.assertRaisesRegex(RepairStopped, "budget_exhausted"):
+                            await self.invoke()
+                    self.assertEqual([x["model"] for x in self.events("role_invoked")], [base.spec, high.spec][:limit])
+                    self.assertEqual(len(self.events("repair_round_registered")), limit)
+                    self.assertEqual(self.store.get_repair_state(self.node).repairs_used, limit)
+                    self.assertEqual(len(self.events("repair_authorization")), 1)
+                    self.assertEqual(self.config_path.read_bytes(), self.before)
+
+    async def test_major_regression_retry_and_locks(self):
+        for mode, expected in (("major", EXPERT), ("proof", HIGH), ("old", WORKER),
+                               ("retry", HIGH), ("milestone", None), ("locked", None), ("fixed", EXPERT)):
+            with self.subTest(mode=mode):
+                self.start(major=mode == "major", milestone=mode == "milestone",
+                           overrides={WORKER.role: WORKER.provider + ":" + WORKER.spec} if mode == "fixed" else {})
+                if mode in ("retry", "milestone", "locked"):
+                    self.store.log_event(self.rid, "failure_retried", payload={
+                        "task_ids": [] if mode == "milestone" else [self.task.id], "milestone_ids": ["M1"],
+                        "retry_model": WORKER.provider + ":" + WORKER.spec})
+                if mode == "locked":
+                    self.manual(BACKUP)
+                proof = rr.RegressionProof("R1", "check", "other" if mode == "old" else "check")
+                if expected:
+                    await self.invoke(regression=proof)
+                    result = self.events("repair_routing")[-1]
+                    self.assertEqual(result["actual_target"], asdict(expected))
+                    self.assertEqual(result["role_takeover"], mode in ("major", "fixed"))
+                    self.assertEqual(result["capability_upgrade"], mode != "old")
+                else:
+                    with self.assertRaises(RepairStopped):
+                        await self.invoke(regression=proof)
+                    self.assertFalse(self.events("role_invoked"))
+                    self.assertFalse(self.events("repair_round_registered"))
+
+    def manual(self, t):
+        self.store.log_event(self.rid, "node_model_updated", payload={
+            "node_kind": "task", "target_id": self.task.id, "execute_model": t.provider + ":" + t.spec})
+
+    async def test_fallback_requires_proof_and_meters_each_attempt(self):
+        self.cfg.roles[WORKER.role].fallback.append(FallbackTarget(BACKUP.provider, BACKUP.spec))
+        for proof, limit in ((False, ""), (True, ""), (True, "max_invocations"),
+                             (True, "max_model_minutes"), (True, "max_reported_cost_usd")):
+            with self.subTest(proof=proof, limit=limit):
+                self.start()
+                if limit:
+                    self.store.log_event(self.rid, "limits_in_force", payload={limit: 1})
+                self.cli.side_effect = [CLIResult("error", 1, "", "", 60, [], cost_usd=1),
+                                        CLIResult("ok", 0, "", "", 1, [])]
+                if limit or not proof:
+                    with self.assertRaises(RunLimitPause if limit else RepairStopped):
+                        await self.invoke(unchanged=lambda: proof)
+                else:
+                    res, actor = await self.invoke(unchanged=lambda: True)
+                    self.assertEqual(actor, BACKUP.provider + ":" + BACKUP.spec)
+                    self.assertEqual(res.call_id, self.events("role_completed")[-1]["call_id"])
+                    self.assertTrue(self.events("repair_routing")[-1]["availability_fallback"])
+                    self.seal_and_reject()
+                    self.cli.side_effect = None
+                    await self.invoke()
+                    self.assertEqual(self.events("role_completed")[-1]["provider"], BACKUP.provider)
+                attempts = [p for p in self.events("role_invoked") if p["round"] == 1]
+                self.assertEqual(len(attempts), 1 if limit or not proof else 2)
+                self.assertEqual(len({p["artifact_key"] for p in attempts}), len(attempts))
+                self.assertEqual([p["call_id"] for p in self.events("role_invoked")],
+                                 [p["call_id"] for p in self.events("role_completed")])
+                self.assertEqual(sum(e["revision"] == 2 for e in self.events("repair_round_registered")), 1)
+
+    async def test_slot_revalidates_authority_and_catalog(self):
+        original = self.engine._provider_slot
+        for mode in ("manual", "removed", "pause", "catalog"):
+            with self.subTest(mode=mode):
+                self.start()
+                provider = self.cfg.providers[WORKER.provider]
+                changed = False
+
+                @asynccontextmanager
+                async def slot(active):
+                    nonlocal changed
+                    async with original(active):
+                        if not changed:
+                            changed = True
+                            if mode == "manual":
+                                self.manual(BACKUP)
+                            elif mode == "removed":
+                                del self.cfg.providers[WORKER.provider]
+                            elif mode == "pause":
+                                self.store.update_run_status(self.rid, RunStatus.PAUSED)
+                            else:
+                                self.models[0] = entry(WORKER, efforts=("medium", "max"))
+                        yield
+
+                with patch.object(self.engine, "_provider_slot", slot):
+                    if mode in ("manual", "catalog"):
+                        await self.invoke(regression=rr.RegressionProof("R1", "test", "test") if mode == "catalog" else None)
+                        expected = EXPERT if mode == "catalog" else BACKUP
+                        self.assertEqual([e["model"] for e in self.events("role_completed")], [expected.spec])
+                    else:
+                        with self.assertRaises(RunLimitPause if mode == "pause" else RepairStopped):
+                            await self.invoke(regression=rr.RegressionProof("R1", "test", "test"))
+                        self.assertFalse(self.events("role_invoked"))
+                        self.assertFalse(self.events("repair_round_registered"))
+                self.cfg.providers[WORKER.provider] = provider
+                plans = self.events("repair_routing")
+                self.assertEqual([p["routing_id"] for p in plans[::2]], [p["routing_id"] for p in plans[1::2]])
+
+    async def test_cooldown_wake_ignores_unverified_reassignment(self):
+        self.start()
+        self.store.trigger_provider_cooldown(WORKER.provider, [30], "busy", explicit_wait_sec=30)
+
+        async def wake(*args, **kwargs):
+            self.manual(BACKUP)
+            raise _NodeModelReassigned(self.cfg.providers[WORKER.provider], MAX.spec)
+
+        with patch.object(self.engine, "_wait_provider_cooldown", wake):
+            await self.invoke()
+        self.assertEqual([p["model"] for p in self.events("role_invoked")], [BACKUP.spec])
+
+    async def test_scene_order_and_actual_initial_writer(self):
+        for mode in ("scene", "writer", "cooldown"):
+            with self.subTest(mode=mode):
+                self.start(overrides={WORKER.role: WORKER.provider + ":" + WORKER.spec})
+                self.store.log_event(self.rid, "guided_launch_selection", payload={
+                    "scenes": {"table": {"backend_bulk": {"execute": [BACKUP.provider + ":" + BACKUP.spec]}}}})
+                if mode == "writer":
+                    await self.engine._invoke_role(
+                        self.rid, WORKER.role, "initial", self.repo, self.task.id + "_exec_1", {},
+                        task_id=self.task.id, milestone_id="M1")
+                    self.store.log_event(self.rid, "role_completed", task_id=self.task.id,
+                                         payload={"purpose": "task_review", "model": MAX.spec, "status": "ok"})
+                if mode == "cooldown":
+                    self.store.trigger_provider_cooldown(BACKUP.provider, [30], "wait", explicit_wait_sec=30)
+                await self.invoke()
+                result = self.events("repair_routing")[-1]
+                expected = BACKUP if mode == "scene" else WORKER
+                self.assertEqual(result["actual_target"], asdict(expected))
+                self.assertEqual(result["availability_fallback"], mode == "cooldown")
+                self.assertFalse(self.events("task_step_up"))
+                self.assertEqual(self.events("role_completed")[-1]["purpose"], "task_repair")
+
+    async def test_same_model_expert_is_only_a_role_change(self):
+        self.cfg.roles[EXPERT.role] = RoleConfig(EXPERT.role, WORKER.provider, WORKER.spec)
+        self.start(major=True)
+        await self.invoke()
+        self.assertEqual(len(self.events("task_escalated")), 1)
+        self.assertFalse(self.events("task_step_up"))
+        self.assertEqual(self.events("role_completed")[0]["role"], EXPERT.role)
+
+    async def test_removed_rung_and_new_rung_cannot_expand_frozen_authorization(self):
+        del self.cfg.roles[EXPERT.role]
+        self.start()
+        await self.invoke()
+        self.seal_and_reject()
+        self.models[0] = entry(WORKER, efforts=("medium", "max"))
+        with self.assertRaises(RepairStopped):
+            await self.invoke()
+        self.assertEqual(self.cli.call_count, 1)
+        self.assertEqual(len(self.events("repair_round_registered")), 1)
+        self.assertIsNone(self.events("repair_routing")[-1]["actual_target"])
+        self.assertFalse(self.events("task_step_up"))
+
+    async def test_limit_race_at_reservation_rolls_back_registration(self):
+        self.start()
+        original = self.store.register_repair_call
+
+        def raced(*args, **kwargs):
+            self.store.log_event(self.rid, "limits_in_force", payload={"max_invocations": 1})
+            self.store.log_event(self.rid, "role_invoked", payload={"call_id": "parallel"})
+            return original(*args, **kwargs)
+
+        with patch.object(self.store, "register_repair_call", raced), self.assertRaises(RunLimitPause):
+            await self.invoke()
+        self.assertEqual(len(self.events("limit_reached")), 1)
+        self.assertFalse(self.events("repair_round_registered"))
+        self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 0)
+        self.cli.assert_not_called()
+
+    async def test_removed_lock_does_not_fall_through_to_worker(self):
+        for provider in ("gone", "host_native", "only_http"):
+            with self.subTest(provider=provider):
+                self.start()
+                self.manual(replace(BACKUP, provider=provider))
+                with self.assertRaises(RepairStopped):
+                    await self.invoke()
+                self.assertFalse(self.events("role_invoked"))
+                self.assertFalse(self.events("repair_round_registered"))
+        self.cli.assert_not_called()
+
+    async def test_changed_baseline_before_fallback_stops_in_same_round(self):
+        self.cfg.roles[WORKER.role].fallback.append(FallbackTarget(BACKUP.provider, BACKUP.spec))
+        self.start()
+        self.cli.return_value = CLIResult("error", 1, "", "", 1, [])
+        checks = iter((True, False))
+        with self.assertRaisesRegex(RepairStopped, "unknown_write"):
+            await self.invoke(unchanged=lambda: next(checks))
+        self.assertEqual(len(self.events("role_invoked")), 1)
+        self.assertEqual(len(self.events("repair_round_registered")), 1)
+        self.assertIsNone(self.events("repair_routing")[-1]["actual_target"])
+        self.assertEqual(self.cli.call_count, 1)

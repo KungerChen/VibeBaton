@@ -24,6 +24,7 @@ from typing import Any, Iterator, TypedDict, TypeVar
 
 from vibebaton import RESOURCE_ROOT
 from . import credentials, diagnosis, evidence, handoff, model_catalog, plan_lint, pricing, scene_mode, studio_settings
+from . import allocation, review_repair as rr
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider, review_template_error
@@ -429,6 +430,21 @@ class _ProviderQuotaExhausted(RuntimeError):
             else f"Provider quota exhausted for {actor}"
         )
         super().__init__(prefix + (f": {detail}" if detail else ""))
+
+
+class RepairStopped(RuntimeError):
+    """A v1 repair has no safe automatic dispatch left."""
+
+
+@dataclass(frozen=True)
+class _RepairCall:
+    state: rr.NodeState
+    snapshot: rr.RepairSnapshot
+    domain: str
+    tier: TaskTier
+    allowed_files: tuple[str, ...]
+    regression: rr.RegressionProof | None
+    unchanged: Callable[[], bool] | None
 
 
 class _NodeModelReassigned(Exception):
@@ -1173,6 +1189,7 @@ class OrchestrationEngine:
         skip_on_cooldown: bool = False, preserve_artifacts: bool = False,
         recover_cli_startup_errors: bool = False,
         review_call: _ReviewCall | None = None,
+        reserve_repair: Callable[[str], dict[str, Any] | None] | None = None,
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         metadata: dict[str, Any] = {}
@@ -1424,7 +1441,23 @@ class OrchestrationEngine:
                 live_file.unlink(missing_ok=True)
             except OSError:
                 pass
-            if record_role and not review_call:
+            if reserve_repair:
+                try:
+                    reservation = reserve_repair(artifact_key)
+                except Exception:
+                    prompt_file.unlink(missing_ok=True)
+                    raise
+                if reservation is None:
+                    prompt_file.unlink(missing_ok=True)
+                    return None
+                metadata = reservation
+            elif record_role and not review_call:
+                if (task_id and artifact_key.startswith(f"{task_id}_exec_")
+                        and self.store.repair_contract(run_id) == Contract.V1):
+                    state = self.store.get_repair_state(NodeKey(run_id, "task", task_id))
+                    metadata = dict(call_id=uuid.uuid4().hex, purpose="task_execute", artifact_key=artifact_key,
+                                    cycle=state.cycle if state else 0,
+                                    role=role_name, provider=active_provider.name, model=active_model)
                 self.store.log_event(
                     run_id,
                     "role_invoked",
@@ -1433,7 +1466,7 @@ class OrchestrationEngine:
                     milestone_id=milestone_id,
                     message=f"Invoking {role_name} ({active_provider.name}/{active_model})",
                     # Names this call's prompt and output files under the run directory.
-                    payload={"artifact_key": artifact_key},
+                    payload=metadata or {"artifact_key": artifact_key},
                 )
             res = await invoke_provider(
                 active_provider,
@@ -1475,7 +1508,10 @@ class OrchestrationEngine:
                     output_file.write_text(res.text, encoding="utf-8")
 
             if not review_call:
-                save_reply()
+                if metadata:
+                    res = replace(res, call_id=metadata["call_id"], artifact_key=artifact_key)
+                if not reserve_repair:
+                    save_reply()
             else:
                 kind = res.failure_kind or {
                     "error": "http_error" if active_provider.type == "http" else "cli_error",
@@ -1517,6 +1553,8 @@ class OrchestrationEngine:
                     ),
                     payload=payload,
                 )
+            if reserve_repair:
+                save_reply()
             if review_call:
                 save_reply()
                 try:
@@ -1535,6 +1573,349 @@ class OrchestrationEngine:
                     pass
             return res
 
+    def preview_repair(
+        self, *, task: TaskSpec | None, overrides: dict[str, str],
+        scenes: scene_mode.SceneTable | None = None, domain: str = "",
+        allow_repair_effort_step_up: bool = False, catalog: list[ModelCapability] | None = None,
+    ) -> rr.RepairSnapshot:
+        """Read-only launch preview. Legacy allocation only identifies the effective task seat."""
+        cfg = self.cfg
+        expert = task.escalate_role if task else "critical_executor"
+        primary = task.assignee_role if task else expert
+        domain = (task.domain or domain) if task else domain
+        seats: list[rr.RepairSeat] = []
+        for name in dict.fromkeys((primary, expert)):
+            if name not in cfg.roles:
+                continue
+            purpose = "execute" if name == primary else "expert"
+            scene = scene_mode.scene_for(domain or "backend", name) if task else None
+            preferred = scenes[scene]["execute"] if scenes and scene in scenes else ()
+            for index, spec in enumerate(preferred):
+                provider, _, model = spec.partition(":")
+                seats.append(rr.RepairSeat(rr.RepairTarget.from_spec(name, provider, model), "scene",
+                                           "core" if name != primary else purpose, bool(index)))
+            role = cfg.roles[name]
+            source = "lineup" if name in overrides else "default"
+            if name in overrides and ":" in overrides[name]:
+                provider, _, model = overrides[name].partition(":")
+            else:
+                provider, model = role.provider, overrides.get(name, role.model)
+            if task and task.pinned and name == primary and name not in overrides and not preferred:
+                pin_provider, pin_model, _, pinned = self._resolve_task_worker_model(
+                    task, cfg, catalog if catalog is not None else build_model_catalog(cfg, None), name, {}, None,
+                )
+                if pinned:
+                    source, provider, model = "pinned", pin_provider, pin_model
+            if model:
+                seats.append(rr.RepairSeat(rr.RepairTarget.from_spec(name, provider, model), source, purpose))
+            for fb in role.fallback:
+                if fb.model:
+                    seats.append(rr.RepairSeat(rr.RepairTarget.from_spec(name, fb.provider, fb.model),
+                                               "default" if source == "pinned" else source, purpose, True))
+        auth = rr.RepairAuthorization(str(self.repo_path), tuple(seats), allow_repair_effort_step_up, expert)
+        route = allocation.build_repair_routing(
+            cfg, auth, credentials_path=self.credentials_path, provider_states=dict.fromkeys(cfg.providers, "ready"),
+            domain=domain, tier=task.tier if task else TaskTier.CRITICAL,
+        )
+        return rr.preview_repair(route, milestone=task is None)
+
+    def _repair_snapshots(self, run_id: str, catalog: list[ModelCapability] | None = None) -> dict[str, Any]:
+        """Freeze before execution, including other nodes that might start after a reload."""
+        for event in self.store.get_events(run_id, limit=-1):
+            if event["kind"] == "repair_authorization":
+                return json.loads(event["payload_json"])
+        run = self.store.get_run(run_id)
+        overrides = json.loads(run["model_overrides_json"] or "{}")
+        table = self._run_scene_table(run_id)
+        plans = {}
+        for row in self.store.get_tasks(run_id):
+            task = TaskSpec.from_dict(json.loads(row["spec_json"]))
+            plans["task:" + task.id] = asdict(self.preview_repair(
+                task=task, overrides=overrides, scenes=table, catalog=catalog,
+            ))
+        for domain in ("", *scene_mode.DOMAINS):
+            plans["milestone:" + domain] = asdict(self.preview_repair(task=None, overrides=overrides, domain=domain))
+        return self.store.freeze_repair_authorization(run_id, plans)
+
+    async def invoke_repair(
+        self, node: NodeKey, *, prompt: str, workdir: Path, artifact_key: str, allowed_files: tuple[str, ...],
+        regression: rr.RegressionProof | None = None, unchanged: Callable[[], bool] | None = None,
+    ) -> tuple[CLIResult, str]:
+        """Dispatch a pending v1 rejection. The caller seals the round after checking the output.
+
+        unchanged must prove the original candidate and workspace still match before a second call.
+        """
+        if self.store.repair_contract(node.run_id) != Contract.V1:
+            raise SchemaValidationError("Repair dispatch requires repair_contract=1")
+        state = self.store.get_repair_state(node)
+        if not state or Path(self.store.get_run(node.run_id)["repo_path"]).resolve() != self.repo_path:
+            raise SchemaValidationError("Invalid repair node or workspace")
+        if not workdir.is_dir():
+            raise NotADirectoryError(workdir)
+        task_id = None
+        milestone_id = node.target_id
+        if node.node_kind == "task":
+            row = self.store.get_task(node.run_id, node.target_id)
+            spec = TaskSpec.from_dict(json.loads(row["spec_json"]))
+            domain, tier = spec.domain or "", spec.tier
+            task_id, milestone_id = node.target_id, row["milestone_id"]
+        else:
+            domains = {scene_mode.classify_path(i.finding.file) if i.finding.file else "" for i in state.unresolved}
+            domain, tier = (domains.pop() if len(domains) == 1 else ""), TaskTier.CRITICAL
+        artifact_key = re.sub(r"[^a-zA-Z0-9_-]", "_", artifact_key)[:48] or "repair"
+        plans = self._repair_snapshots(node.run_id)
+        snapshot = rr.decode_repair_snapshot(plans[node.node_kind + ":" + (task_id or domain)])
+        call = _RepairCall(state, snapshot, domain, tier, allowed_files, regression, unchanged)
+        return await self._invoke_role(
+            node.run_id, snapshot.authorization.escalate_role, prompt, workdir, artifact_key, {},
+            task_id=task_id, milestone_id=milestone_id, repair_call=call,
+        )
+
+    def _repair_route(
+        self, call: _RepairCall, events: list[dict[str, Any]], failed: set[rr.RepairTarget],
+    ) -> rr.RepairRouting:
+        state = call.state
+        node = state.node
+        milestone = node.node_kind == "milestone"
+        frozen = call.snapshot
+        auth = frozen.authorization
+        primary = rr._primary_seat(auth, milestone)
+        name = primary.target.role if primary else auth.escalate_role
+        models = diagnosis.node_models(events, node.node_kind, node.target_id)
+        manual = models.fix_model if milestone else models.execute_model
+        retry = (diagnosis.milestone_retry_model(events, node.target_id) if milestone else
+                 diagnosis.task_overlay(events, node.target_id, []).retry_model)
+        # An explicit choice authorizes that exact target only, never a new automatic ladder.
+        choices = []
+        for source, spec in (("retry", retry), ("node", manual)):
+            if spec:
+                provider, _, model = spec.partition(":")
+                choices.append(rr.RepairSeat(rr.RepairTarget.from_spec(name, provider, model), source))
+        if choices:
+            auth = replace(auth, seats=(*choices, *auth.seats))
+            slots = list(frozen.slots)
+            for seat in choices:
+                if not any(s.start == seat.target for s in slots):
+                    slots.append(rr.RepairSlot(seat.target, (), (), (), seat.target.effort))
+            frozen = replace(frozen, authorization=auth, slots=tuple(slots))
+            if choices[0] not in rr._execution_seats(auth):
+                # A non-executable override must not silently unlock the default.
+                return rr.RepairRouting(auth, (), {}, control="permission", confirmed=frozen)
+
+        writer = None
+        tried = []
+        completed = {(r.round, r.input_candidate.candidate_id) for r in state.rounds
+                     if r.billing_status == "charged" and r.output_candidate}
+        for event in events:
+            if event["kind"] != "role_completed" or event["task_id" if not milestone else "milestone_id"] != node.target_id:
+                continue
+            data = json.loads(event["payload_json"])
+            if data.get("purpose") == "task_execute" and not milestone:
+                if data.get("cycle", 0) != state.cycle:
+                    continue
+            elif (data.get("purpose") != node.node_kind + "_repair" or data.get("cycle") != state.cycle
+                  or (data.get("round"), data.get("candidate_id")) not in completed):
+                continue
+            target = rr.RepairTarget.from_spec(data["role"], data["provider"], data["model"])
+            tried.append(target)
+            if data["status"] == "ok":
+                writer = target
+
+        cfg = self.cfg
+        statuses: dict[str, allocation.RepairAvailability] = {}
+        for provider in {s.target.provider for s in auth.seats if s.target.provider in cfg.providers}:
+            required = credentials.PROVIDER_KEY_MAP.get(provider, ())
+            keys = credentials.list_present_provider_keys(required, self.credentials_path) if required else ()
+            refs = credentials.read_dsh_credential_refs() if provider in credentials.DSH_CREDENTIAL_PROVIDERS else ()
+            ready = credentials.provider_keys_ready(provider, keys, refs, cfg.providers[provider].env)
+            statuses[provider] = ("unavailable" if not ready or self._provider_is_billing_exhausted(provider) else
+                                  "cooldown" if self.store.get_provider_cooldown(provider) > 0 else "ready")
+        def retained(seat: rr.RepairSeat) -> bool:
+            # Resolving an override alone would resurrect removed configuration seats.
+            t = seat.target
+            role = cfg.roles.get(t.role)
+            if not role:
+                return False
+            if seat.source not in ("default", "lineup"):
+                return True
+            if seat.fallback:
+                return any(rr.RepairTarget.from_spec(t.role, f.provider, f.model) == t
+                           for f in role.fallback if f.model)
+            return seat.source == "lineup" or bool(
+                role.model and rr.RepairTarget.from_spec(t.role, role.provider, role.model) == t)
+
+        active = replace(auth, seats=tuple(s for s in auth.seats if retained(s)))
+        route = allocation.build_repair_routing(
+            cfg, active, credentials_path=self.credentials_path, provider_states=statuses,
+            domain=call.domain, tier=call.tier, writer=writer, tried=tuple(tried), confirmed=frozen,
+        )
+        available = {t: "unavailable" if t in failed else status for t, status in route.availability.items()}
+        return replace(route, authorization=auth, availability=available, regression=call.regression)
+
+    async def _invoke_repair_targets(
+        self, call: _RepairCall, prompt: str, workdir: Path, artifact_key: str, milestone_id: str | None,
+    ) -> tuple[CLIResult, str]:
+        state = call.state
+        node = state.node
+        rid = node.run_id
+        task_id = node.target_id if node.node_kind == "task" else None
+        failed: set[rr.RepairTarget] = set()
+        item: rr.RepairRound | None = None
+        wait_started = None
+        attempt = 1
+        while True:
+            self._check_dispatch_pause(rid)
+            events = self.store.get_events(rid, limit=-1)
+            limits = compute_run_limit_state(events)
+            if limits["reached"] is not None:
+                await self._pause_for_limit(rid, limits, role_name=call.snapshot.authorization.escalate_role,
+                                            task_id=task_id, milestone_id=milestone_id)
+                raise RunLimitPause()
+            route = self._repair_route(call, events, failed)
+            decision = rr.choose_repair(state, route)
+            option = decision.option
+            target = option.target if option else decision.planned
+            plan_id = uuid.uuid4().hex
+            start = rr.repair_start(state, route)
+            details = dict(
+                routing_id=plan_id, node_kind=node.node_kind, target_id=node.target_id,
+                candidate_id=state.candidate.candidate_id, cycle=state.cycle, round=len(state.rounds) + 1,
+                valid_rejects=state.valid_rejects, repairs_used=state.repairs_used, repair_limit=state.repair_limit,
+                reason=decision.reason, original_target=asdict(start) if start else None,
+                writer=asdict(route.writer) if route.writer else None,
+                planned_target=asdict(decision.planned) if decision.planned else None,
+                candidate_target=asdict(target) if target else None, attempt=attempt,
+            )
+            if decision.reason == "regression":
+                details["regression"] = asdict(call.regression)
+
+            def record(**fields: Any) -> None:
+                self.store.log_event(rid, "repair_routing", task_id=task_id, milestone_id=milestone_id,
+                                     payload={**details, **fields})
+
+            record(phase="plan", status=decision.action)
+            status = "cancelled"
+            reason = decision.reason
+            dispatched = False
+            cfg = self.cfg
+            try:
+                if not target or decision.action == "stop":
+                    status = "stopped"
+                    raise RepairStopped(reason)
+                if decision.action == "wait":
+                    remaining = self.store.get_provider_cooldown(target.provider)
+                    if wait_started is None:
+                        wait_started = time.monotonic()
+                    if remaining + time.monotonic() - wait_started > cfg.policies.max_quota_sleep_sec + 0.01:
+                        status, reason = "stopped", "cooldown_exceeded"
+                        raise RepairStopped(reason)
+
+                    def wake() -> bool:
+                        latest = self.store.get_events(rid, limit=-1)
+                        return (compute_run_limit_state(latest)["reached"] is not None
+                                or rr.choose_repair(state, self._repair_route(call, latest, failed)) != decision
+                                or time.monotonic() - wait_started >= cfg.policies.max_quota_sleep_sec)
+
+                    await self._wait_provider_cooldown(rid, target.provider, remaining, wake_check=wake)
+                    status = "waited"
+                    continue
+
+                if target.provider not in cfg.providers or target.role not in cfg.roles:
+                    reason = "route_changed"
+                    continue
+                provider = cfg.providers[target.provider]
+                prefix = self._load_prompt_template(cfg.roles[target.role]).strip()
+                full_prompt = f"{prefix}\n\n---\n\n{prompt}" if prefix else prompt
+
+                def reserve(key: str) -> dict[str, Any] | None:
+                    nonlocal dispatched, reason, item
+                    latest = self.store.get_events(rid, limit=-1)
+                    current = self._repair_route(call, latest, failed)
+                    if (rr.choose_repair(state, current) != decision or cfg is not self.cfg
+                            or current.authorization != route.authorization):
+                        reason = "route_changed"
+                        return None
+                    if attempt > 1 and (not call.unchanged or call.unchanged() is not True):
+                        reason = "unknown_write"
+                        raise RepairStopped(reason)
+                    if item is None:
+                        item = rr.RepairRound(
+                            len(state.rounds) + 1, state.pending.request.review_id, state.candidate,
+                            tuple(i.id for i in state.unresolved), call.allowed_files,
+                            f"{decision.planned.provider}:{decision.planned.spec}", "charged",
+                        )
+                    payload = dict(
+                        purpose=node.node_kind + "_repair", call_id=plan_id, artifact_key=key,
+                        role=target.role, provider=target.provider, model=target.spec, attempt=attempt,
+                        cycle=state.cycle, round=item.round, candidate_id=state.candidate.candidate_id,
+                        review_id=item.trigger_review_id, node_kind=node.node_kind, target_id=node.target_id,
+                    )
+                    expected = rr.apply_round(state, item) if attempt > 1 else state
+                    dispatched = self.store.register_repair_call(
+                        expected, item, last_event=latest[-1]["id"], payload=payload,
+                        task_id=task_id, milestone_id=milestone_id,
+                    )
+                    if not dispatched:
+                        reason = "route_changed"
+                        if attempt == 1:
+                            item = None
+                        return None
+                    return payload
+
+                res = await self._dispatch_provider(
+                    rid, cfg, target.role, provider, target.spec, full_prompt, workdir, artifact_key,
+                    record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=True,
+                    recover_cli_startup_errors=True, skip_on_cooldown=True, reserve_repair=reserve,
+                )
+                if res is None:
+                    reason = "route_changed"
+                    continue
+                status = res.status
+                if status == "ok":
+                    self.store.reset_provider_backoff(target.provider, only_if_expired=True)
+                    return res, f"{target.provider}:{target.spec}"
+                if status == "rate_limited":
+                    self.store.trigger_provider_cooldown(
+                        target.provider, backoff_schedule=provider.cooldown_backoff_sec,
+                        reason=res.failure_excerpt(240), explicit_wait_sec=res.retry_after_sec,
+                        reset_at=res.reset_at if res.reliable_reset else None,
+                        quota_kind=res.quota_kind or "window_cooldown", rate_limit_summary=res.quota_summary,
+                    )
+                if not call.unchanged or call.unchanged() is not True:
+                    reason = "unknown_write"
+                    raise RepairStopped(reason)
+                failed.add(target)
+                attempt += 1
+            except _NodeModelReassigned:
+                if dispatched:
+                    raise
+                reason = "node_model_updated"
+            except RunLimitPause:
+                reason = "pause_or_limit"
+                limits = compute_run_limit_state(self.store.get_events(rid, limit=-1))
+                if limits["reached"] is not None:
+                    await self._pause_for_limit(rid, limits, role_name=target.role,
+                                                task_id=task_id, milestone_id=milestone_id)
+                raise
+            finally:
+                if dispatched and status == "cancelled":
+                    status, reason = "interrupted", "unknown_write"
+                record(phase="result", status=status, reason=reason, call_id=plan_id if dispatched else None,
+                       repairs_used=state.repairs_used + int(dispatched or attempt > 1),
+                       actual_target=asdict(target) if dispatched else None,
+                       role_takeover=dispatched and option.role_takeover,
+                       capability_upgrade=dispatched and option.capability_upgrade,
+                       availability_fallback=dispatched and option.availability_fallback)
+                if task_id and dispatched:
+                    transition = {"call_id": plan_id, "task_id": task_id, "attempt": details["attempt"],
+                                  "from": f"{start.provider}:{start.spec}", "to": f"{target.provider}:{target.spec}"}
+                    if option.role_takeover:
+                        self.store.log_event(rid, "task_escalated", task_id=task_id, milestone_id=milestone_id,
+                                             payload=transition)
+                    if option.capability_upgrade:
+                        self.store.log_event(rid, "task_step_up", task_id=task_id, milestone_id=milestone_id,
+                                             payload=transition)
+
     async def _invoke_role(
         self,
         run_id: str,
@@ -1551,12 +1932,16 @@ class OrchestrationEngine:
         recover_lineup_cli_errors: bool = False,
         cfg: BatonConfig | None = None,
         review_call: _ReviewCall | None = None,
+        repair_call: _RepairCall | None = None,
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
         Authentication failures and exhausted quota waits always advance to the next fallback.
         ``fallback_on_error`` enables fallback for other errors on the normal dispatch path.
         """
+        if repair_call:
+            # Consume preferred, primary and fallback seats exclusively through the frozen plan.
+            return await self._invoke_repair_targets(repair_call, prompt, workdir, artifact_key, milestone_id)
         cfg = self.cfg if cfg is None else cfg
         if role_name not in cfg.roles:
             raise KeyError(f"Unknown role '{role_name}'. Available roles: {sorted(cfg.roles)}")
@@ -2372,6 +2757,9 @@ class OrchestrationEngine:
                         )
                     if outcome != "decided":
                         return RunStatus(self.store.get_run(run_id)["status"])
+
+                if self.store.repair_contract(run_id) == Contract.V1:
+                    self._repair_snapshots(run_id, catalog)
 
                 # Stage 2: Milestones
                 for index, milestone in enumerate(plan.milestones):

@@ -1098,6 +1098,20 @@ class RepairSnapshot:
     generated_at: str = field(default="", compare=False)
 
 
+def decode_repair_snapshot(raw: Mapping[str, Any]) -> RepairSnapshot:
+    """Restore a server-generated preview from the run ledger."""
+    def option(value: dict[str, Any]) -> RepairOption:
+        return RepairOption(**{**value, "target": RepairTarget(**value["target"])})
+
+    auth = raw["authorization"]
+    seats = tuple(RepairSeat(**{**s, "target": RepairTarget(**s["target"])}) for s in auth["seats"])
+    slots = tuple(RepairSlot(
+        RepairTarget(**s["start"]), tuple(map(option, s["upgrades"])), tuple(map(option, s["takeovers"])),
+        tuple(RepairTarget(**t) for t in s["fallbacks"]), s["highest_effort"], s["restriction"],
+    ) for s in raw["slots"])
+    return RepairSnapshot(RepairAuthorization(**{**auth, "seats": seats}), slots, raw["version"])
+
+
 def repair_snapshot_changed(previous: RepairSnapshot, current: RepairSnapshot) -> bool:
     """Compare independently rebuilt, typed previews; timestamps carry no authority."""
     return previous != current
@@ -1220,7 +1234,7 @@ def _repair_slot(seat: RepairSeat, seats: tuple[RepairSeat, ...], routing: Repai
                 target in routing.unverifiable or not cap.supports(target)):
             continue
         if target.role == start.role and (other.fallback or (
-                seat.source == "scene" and other.source == "lineup")):
+                seat.source == "scene" and other.source in ("lineup", "default"))):
             fallbacks.append(target)
         takeover = not expert and target.role == auth.escalate_role
         if not takeover and other.purpose != "core" and not (expert and other.fallback and target.role == start.role):
@@ -1265,6 +1279,16 @@ def preview_repair(routing: RepairRouting, *, milestone: bool = False) -> Repair
     return RepairSnapshot(auth, tuple(slots.values()))
 
 
+def repair_start(state: NodeState, routing: RepairRouting) -> RepairTarget | None:
+    """Identify the effective writer or overriding lock for both selection and evidence."""
+    milestone = state.node.node_kind == "milestone"
+    primary = _primary_seat(routing.authorization, milestone)
+    if primary and (not routing.writer or _locked(primary, _execution_seats(routing.authorization), milestone)
+                    or (primary.source == "retry" and not state.repairs_used)):
+        return primary.target
+    return routing.writer
+
+
 def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
     """Plan one dispatch. Re-run with fresh control and availability after any wait.
 
@@ -1284,12 +1308,7 @@ def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
 
     milestone = state.node.node_kind == "milestone"
     auth = routing.authorization
-    seats = _execution_seats(auth)
-    primary = _primary_seat(auth, milestone)
-    start = routing.writer
-    if primary and (not start or _locked(primary, seats, milestone)
-                    or (primary.source == "retry" and not state.repairs_used)):
-        start = primary.target
+    start = repair_start(state, routing)
     if not start:
         return RepairDecision("stop", "no_executor")
     live = preview_repair(routing, milestone=milestone)

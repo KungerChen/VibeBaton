@@ -13,7 +13,7 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, NamedTuple, TypedDict, cast, get_args
@@ -616,11 +616,69 @@ class StateStore:
             self._repair_contract(conn, node.run_id)
             return self._repair_state(conn, node)
 
+    def freeze_repair_authorization(self, run_id: str, plans: dict[str, Any]) -> dict[str, Any]:
+        """Concurrent first readers must all use the same server-computed authorization."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_contract(conn, run_id) != Contract.V1:
+                raise SchemaValidationError("Repair authorization requires repair_contract=1")
+            row = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='repair_authorization' "
+                               "ORDER BY id LIMIT 1", (run_id,)).fetchone()
+            if row:
+                return json.loads(row[0])
+            self._log_event_in_conn(conn, run_id, "repair_authorization", payload=plans)
+            return plans
+
+    def register_repair_call(
+        self, state: NodeState, item: RepairRound, *, last_event: int, payload: dict[str, Any],
+        task_id: str | None, milestone_id: str | None,
+    ) -> bool:
+        """Reserve one invocation and (only on attempt one) its round under the same writer lock."""
+        from .report import compute_run_limit_state
+
+        node = state.node
+        rid = node.run_id
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_contract(conn, rid) != Contract.V1 or self._repair_state(conn, node) != state:
+                raise SchemaValidationError("Stale repair dispatch")
+            if (conn.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()[0]
+                    not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
+                    or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
+                raise RunLimitPause()
+            events = [dict(row) for row in conn.execute(
+                "SELECT id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (rid,)
+            )]
+            if compute_run_limit_state(events)["reached"] is not None:
+                raise RunLimitPause()
+            if any(e["id"] > last_event and e["kind"] in ("failure_retried", "node_model_updated")
+                   for e in events):
+                return False
+            if payload["attempt"] == 1:
+                registered = self.commit_repair(
+                    node, item, operation_id=payload["call_id"], expected_revision=state.revision,
+                    request_id=item.trigger_review_id, _conn=conn,
+                )
+                if not registered or registered.rounds[-1] != item:
+                    raise SchemaValidationError("Stale repair registration")
+                if node.node_kind == "milestone":
+                    self._log_event_in_conn(conn, rid, "milestone_fix_round", milestone_id=milestone_id,
+                                            payload={"round": item.round, "call_id": payload["call_id"]})
+            elif not state.rounds or state.rounds[-1] != item:
+                raise SchemaValidationError("Missing active repair round")
+            self._log_event_in_conn(
+                conn, rid, "role_invoked", actor=f"{payload['role']}:{payload['model']}",
+                task_id=task_id, milestone_id=milestone_id, payload=payload,
+                message=f"Invoking {payload['role']} ({payload['provider']}/{payload['model']})",
+            )
+            return True
+
     def commit_repair(
         self, node: NodeKey, change: NodeState | ReviewDispatch | Review | ReviewFailure | RepairRound, *,
         operation_id: str, expected_revision: int | None, request_id: str | None,
         children: tuple[NodeState, ...] = (), deferral_ids: tuple[str, ...] | None = None,
         entry: Literal["review", "takeover", "milestone_repair"] = "review",
+        _conn: sqlite3.Connection | None = None,
     ) -> NodeState | None:
         """NodeState is insert-only. Pass the previous pending ID and revision for updates.
 
@@ -635,8 +693,9 @@ class StateStore:
         fingerprint = hashlib.sha256(json.dumps(
             [type(change).__name__, entry, request_id, asdict(change)], sort_keys=True,
         ).encode()).hexdigest()
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with (nullcontext(_conn) if _conn is not None else self._connect()) as conn:
+            if _conn is None:
+                conn.execute("BEGIN IMMEDIATE")
             if self._repair_contract(conn, node.run_id) != Contract.V1:
                 raise SchemaValidationError("Legacy run cannot acquire repair state")
             current = self._repair_state(conn, node)

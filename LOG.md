@@ -6241,6 +6241,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - tests/test_repair_review_calls.py 以固定时间和真实子进程对照六组有无方括号输入，逐项核对 retry_after_sec、reset_at、reliable_reset、实际冷却时间及请求编号隔离。初测 6 组失败。修复后先发现夹具共用供应方导致先前更长冷却覆盖短时长，按样本分别使用独立冷却记录后，6 项相关测试通过，6.566 秒。证据 vb-p32/evidence/micro-source-host-629-before.log、micro-source-host-629-isolated.log。
 - 宿主接管，未给执行者补额度；原已核销证据保留。待独立确认及原门禁。回退基线 1ce5914。
 
+<a id="20261217-064800-m3-routing"></a>
+## 20261217-064800-m3-routing
+
+- 2026-12-17 06:48 PST，分支 `baton/55bd1d/m3-t05`，基线 `aa1d66ac`。M3-T01 定义路由、授权快照和黄金样例，T02 与 T03 分别覆盖阈值、锁定和候选顺序，T04 接入工作区目录、场景榜及可写模板。T05 将这些规则接入显式 v1 返修派发。
+- `engine.py` 的 `preview_repair` 供发车预览使用。运行在节点执行前冻结授权，`invoke_repair` 按实际写入者和节点选择调用同一路由。取得并发槽、冷却唤醒及切换备用时复核目录和锁。无未写入证明时停止改派。`review_repair.py` 统一起点和快照还原。`db.py` 在同一写事务核对停止信号、限额、节点版本和改选事件，首个调用登记业务轮，后续调用独立计量。配对的 `repair_routing` 事件分别标记实际接管、升档和可用性回退。
+- `tests/test_repair_routing.py` 使用脚本化 CLI、真实并发槽和临时 SQLite。首测发现暂停夹具传入字符串，已改用 RunStatus。固定阵容或 High 消失时仍可转交已授权专家，原先预期一律停止的断言已修正，并补测无专家时新增 Max 仍不可用。
+- RFC M3 九模块定向回归运行 228 项，跳过 4 项，零失败，耗时 211.850 秒。随后补强失效锁定、备用前基线复核及执行周期标识，最终运行 `python scripts/run_tests_parallel.py test_repair_routing test_repair_capabilities test_repair_thresholds test_repair_choices`，57 项全部通过，耗时 7.437 秒。`git diff --check` 通过。
+- 已自测，待用户验收及引擎集成门禁。调用方负责提供修前基线核验和封存输出。完整 Git 集成复审、发车交互分别留给 M5、M7。未调用真实模型，未改项目配置。
+
 <a id="20261217-050804-duration-label"></a>
 ## 20261217-050804-duration-label
 
