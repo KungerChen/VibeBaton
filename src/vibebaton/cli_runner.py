@@ -125,6 +125,8 @@ class ParsedCLIOutput:
 _CLIFormat = Literal["claude", "codex", "dsh", "gemini", "agy"]
 _JSONEvent = dict[str, object]
 _DSH_USAGE_KEYS = ("usage", "token_usage", "metrics")
+_DSH_CONTENT_FIELDS = ("result", "message", "text", "content")
+_AGY_RESULT_TYPES = (None, "result", "response", "message", "assistant")
 _DSH_RESPONSE_TYPES = ("assistant", "assistant_message", "message", "result", "text", "final", "done")
 
 
@@ -326,7 +328,7 @@ def _dsh_response_text(event: _JSONEvent) -> str:
         return ""
     if role is None and event.get("type") not in (None, *_DSH_RESPONSE_TYPES):
         return ""
-    for key in ("result", "message", "text", "content"):
+    for key in _DSH_CONTENT_FIELDS:
         value = event.get(key)
         if isinstance(value, dict):
             value = value.get("content", value.get("text"))
@@ -461,6 +463,52 @@ def _parse_agy_output(events: list[_JSONEvent], file_text: str | None, stdout: s
     return ParsedCLIOutput(out_text, prompt, completion, cached, structured=True, error=error)
 
 
+def _review_documents(raw: str) -> tuple[list[object], bool]:
+    """Read complete top-level documents. Never restart inside a JSON value or a code fence."""
+    decoder = json.JSONDecoder(object_pairs_hook=unique_transport_object)
+    documents: list[object] = []
+    cursor = 0
+    damaged = False
+    fence = ""
+    while cursor < len(raw):
+        end = raw.find("\n", cursor)
+        if end < 0:
+            end = len(raw)
+        line = raw[cursor:end].strip(" \t\r")
+        start = cursor
+        cursor = end + 1
+        if not line:
+            continue
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = ""
+            continue
+        if match := re.match(r"`{3,}|~{3,}", line):
+            fence = match.group()
+            damaged = True
+            continue
+        if not line.startswith(("{", "[")) or re.match(r"\[(?:warn(?:ing)?|info|debug|error|trace)\]", line, re.I):
+            damaged = True
+            continue
+        while raw[start] in " \t\r":
+            start += 1
+        try:
+            value, stop = decoder.raw_decode(raw, start)
+        except (ValueError, RecursionError):
+            # With an unfinished object the next line may still belong to its body.
+            return documents, True
+        if stop > end:
+            end = raw.find("\n", stop)
+            if end < 0:
+                end = len(raw)
+            cursor = end + 1
+        if raw[stop:end].strip(" \t\r"):
+            damaged = True
+            continue
+        documents.append(value)
+    return documents, damaged
+
+
 def parse_cli_output_and_usage(
     stdout: str,
     stderr: str,
@@ -488,29 +536,23 @@ def parse_cli_output_and_usage(
     else:
         # A partial JSON document must never turn an embedded result into a verdict.
         # With a truncated capture only intact usage and failure records are useful.
-        damaged = False
-        try:
-            docs = [json.loads(stdout, object_pairs_hook=unique_transport_object)]
-        except (ValueError, RecursionError):
-            docs = []
-            for line in stdout.split("\n"):
-                if not line.strip():
-                    continue
-                try:
-                    docs.append(json.loads(line, object_pairs_hook=unique_transport_object))
-                except (ValueError, RecursionError):
-                    damaged = True
+        docs, damaged = _review_documents(stdout)
         events = [doc for doc in docs if isinstance(doc, dict)]
         damaged = damaged or len(events) != len(docs)
         if not events:
-            return ParsedCLIOutput(stdout, structured=stdout.lstrip().startswith(("{", "[", "```")))
+            # Even a failed process must not classify a diagnostic embedded inside a
+            # fenced block, array or unfinished object as an authentication error.
+            structured = bool(re.search(r"(?m)^[ \t\r]*(?:[\[{]|`{3,}|~{3,})", stdout))
+            return ParsedCLIOutput(stdout, structured=structured)
         if damaged and not truncated:
             # A warning line cannot erase an independently terminated turn or
             # error. Do not harvest a nested result from broken JSON/fences.
-            fragments = stdout.lstrip().startswith(("{", "[", "```")) and not _json_object(stdout.split("\n", 1)[0])
-            events = [e for e in events if e.get("type") in ("turn.failed", "error", "rate_limit_event") or (
-                not fragments and (e.get("type") == "turn.completed" or e.get("is_error") is True
-                                   or str(e.get("subtype", "")).startswith("error"))
+            driver = _detect_cli_format([], provider_type, command, provider_name)
+            events = [e for e in events if (
+                e.get("type") in ("turn.failed", "error", "rate_limit_event", "turn.completed")
+                or e.get("type") == "result" and (
+                    driver == "claude" or e.get("is_error") is True or str(e.get("subtype", "")).startswith("error")
+                )
             )]
             if not events:
                 return ParsedCLIOutput(stdout, structured=True)
@@ -581,7 +623,7 @@ def _review_source(record: _JSONEvent, driver: _CLIFormat | None) -> bool:
     if driver == "dsh":
         if kind not in (None, *_DSH_RESPONSE_TYPES):
             return False
-        for field in ("message", "result"):
+        for field in _DSH_CONTENT_FIELDS:
             nested = record.get(field)
             if isinstance(nested, dict):
                 if not _finished_answer(nested) or nested.get("type") not in (None, *_DSH_RESPONSE_TYPES):
@@ -593,11 +635,11 @@ def _review_source(record: _JSONEvent, driver: _CLIFormat | None) -> bool:
     elif driver == "claude" and kind == "result":
         return record.get("subtype", "success") == "success"
     elif driver in ("agy", "gemini"):
-        if kind not in (None, "result", "response", "message", "assistant"):
+        if kind not in _AGY_RESULT_TYPES:
             return False
         if record.get("event") == "result":
             body = record.get("result")
-            return isinstance(body, dict) and _finished_answer(body) and body.get("type") not in non_answer
+            return isinstance(body, dict) and _finished_answer(body) and body.get("type") in _AGY_RESULT_TYPES
     return True
 
 
@@ -606,6 +648,8 @@ def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> s
     turn_closed = False
     for record in events:
         kind = record.get("type")
+        if driver == "claude" and kind == "system" and record.get("subtype") == "task_summary":
+            continue
         if not _review_source(record, driver):
             # Standalone progress/usage must not erase an independently completed answer.
             if (kind not in ("progress", "usage", "metrics", "token_usage")
@@ -680,8 +724,12 @@ def _review_transport_failure(events: list[_JSONEvent], driver: _CLIFormat | Non
             role = inner.get("role", record.get("role", "assistant"))
             if role != record.get("role", role) or (field == "result" and role != "assistant"):
                 failures.append("Mismatched message role")
+            parts = inner.get("content")
+            tool_step = (driver == "claude" and kind == "assistant" and field == "message"
+                         and inner.get("stop_reason") == "tool_use" and isinstance(parts, list)
+                         and any(isinstance(part, dict) and part.get("type") == "tool_use" for part in parts))
             if (inner.get("error") or inner.get("is_error")
-                    or inner.get("stop_reason") not in (None, "end_turn", "stop_sequence", "stop")
+                    or (not tool_step and inner.get("stop_reason") not in (None, "end_turn", "stop_sequence", "stop"))
                     or str(inner.get("status", "completed")).casefold() not in ok):
                 failures.append(json.dumps({k: inner[k] for k in ("error", "status", "code") if k in inner}))
         item = record.get("item") if kind in ("item.started", "item.updated", "item.completed") else None

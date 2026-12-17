@@ -710,15 +710,17 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
             label, kind, inline = headings[pos]
             level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
             acceptance_lines.append("")
-            if (not level and parents and parents[-1][0] == "acceptance"
-                    and re.search(r"tests?\b|testing|测试", label, re.I)):
+            limitation = re.search(r"known\s+limitations?\b|已知限制", label, re.I)
+            test_group = not limitation and re.search(r"tests?\b|testing|测试", label, re.I)
+            if not level and parents and parents[-1][0] == "acceptance" and test_group:
                 section, depth, block = parents.pop()
-            if kind is None and _BOUNDARY_HEADING.search(label):
+            if limitation:
+                kind = "constraints"
+            elif kind is None and _BOUNDARY_HEADING.search(label):
                 # Keep test group labels in the acceptance section, but keep
                 # independently numbered limitations out of the criterion sequence.
                 group = not level and section == "acceptance" and (
-                    re.search(r"tests?\b|testing|测试", label, re.IGNORECASE)
-                    or not re.search(r"known limitation|boundar|已知限制|边界", label, re.IGNORECASE)
+                    test_group or not re.search(r"boundar|边界", label, re.IGNORECASE)
                 )
                 if not group:
                     kind = "constraints"

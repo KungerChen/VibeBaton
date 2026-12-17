@@ -418,8 +418,9 @@ async def run_http_provider(
                 error_detail = json.dumps(error, ensure_ascii=True)
             elif http_status != 200:
                 error_detail = str(doc.get("message") or doc.get("detail") or message)
-            elif doc.get("status") not in (None, "completed", "success", "ok"):
-                error_detail = str(doc.get("message") or doc.get("detail") or "Provider did not complete the review")
+            incomplete = doc.get("status") not in (None, "completed", "success", "ok")
+            if incomplete and not error_detail:
+                error_detail = str(doc.get("message") or doc.get("detail") or "")
             if use_responses:
                 error_usage = openai_responses._parse_usage(doc.get("usage"))
             elif anthropic:
@@ -434,12 +435,15 @@ async def run_http_provider(
                     content = choice.get("message")
                     nested_error = choice.get("error") or (content.get("error") if isinstance(content, dict) else None)
                     if nested_error:
-                        error_detail = error_detail or json.dumps(nested_error, ensure_ascii=True)
+                        if not error:
+                            error_detail = json.dumps(nested_error, ensure_ascii=True)
                     if (nested_error or choice.get("finish_reason", "stop") != "stop"
                             or isinstance(content, dict) and (content.get("role", "assistant") != "assistant"
                                                              or content.get("error") or content.get("refusal"))):
                         error_detail = error_detail or "Chat completion did not finish"
                 error_usage = _chat_usage(doc.get("usage"))
+            if incomplete and not error_detail:
+                error_detail = "Provider did not complete the review"
             if error_usage[2] > error_usage[0]:
                 error_usage = (0, 0, 0, False)
                 error_detail = error_detail or "Invalid cached token count"

@@ -823,6 +823,33 @@ class ReviewIntegrationTests(EngineHarness):
         self.assertEqual([e["action"] for e in self.events("review_invalid")], ["correct", "wait"])
         self.assertFalse(self.events("review_issues_updated"))
 
+    async def check_warning_cost_limit(self, *, claude):
+        from vibebaton.cli_runner import run_provider_cli
+
+        self.prepare()
+        self.store.log_event("v1", "limits_in_force", payload={"max_reported_cost_usd": 1})
+        usage = dict(input_tokens=1000000, output_tokens=7)
+        frame = (dict(type="result", subtype="success", result="invalid", usage=usage)
+                 if claude else dict(type="turn.completed", usage=usage))
+        script = self.repo / "reviewer.py"
+        script.write_text("print('[WARN] retry')\n" + f"print({json.dumps(frame)!r})\n", encoding="utf-8")
+        provider = self.engine.cfg.providers["main"]
+        provider.command = [sys.executable, str(script), "{model}"]
+        provider.command += ["--output-format", "stream-json"] if claude else ["exec", "--json"]
+        provider.model_pricing = {"model": {"input_per_1m": 2, "output_per_1m": 2}}
+        with patch("vibebaton.engine.run_provider_cli", run_provider_cli), self.assertRaises(RunLimitPause):
+            await self.call()
+        self.assertEqual(len(self.events("role_invoked")), 1)
+        self.assertAlmostEqual(self.events("role_completed")[0]["cost_usd"], 2.000014)
+        self.assertEqual(self.events("limit_reached")[0]["limit"], "max_reported_cost_usd")
+        self.assertFalse(self.events("review_issues_updated"))
+
+    async def test_noisy_codex_cost_blocks_correction(self):
+        await self.check_warning_cost_limit(claude=False)
+
+    async def test_noisy_claude_cost_blocks_correction(self):
+        await self.check_warning_cost_limit(claude=True)
+
     async def test_malformed_utf8_stdout(self):
         await self.check_bad_transport(False)
 

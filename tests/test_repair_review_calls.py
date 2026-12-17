@@ -862,6 +862,85 @@ class ReviewCalls(EngineHarness):
                 invalid = self.review_stream(incomplete, driver)
                 self.assertFalse(invalid.text == answer and not invalid.error)
 
+    def test_every_dsh_payload_field_checks_the_inner_source(self):
+        for field in ("content", "text", "result", "message"):
+            good = dict(role="assistant", type="message", text="answer")
+            for flags in (dict(role="user"), dict(type="tool_result"), dict(status="in_progress"),
+                          dict(stop_reason="max_tokens"), dict(finish_reason="length"), dict(is_error=True)):
+                with self.subTest(field=field, flags=flags):
+                    packet = dict(type="message", **{field: {**good, **flags}})
+                    parsed = self.review_stream([packet], "dsh")
+                    self.assertFalse(parsed.text == "answer" and not parsed.error)
+            self.assertEqual(self.review_stream([{field: good}], "dsh").text, "answer")
+
+    def test_nested_progress_never_supplies_the_verdict(self):
+        for driver in ("agy", "gemini"):
+            for kind in ("progress", "step_update", "tool_result"):
+                packet = dict(event="result", result=dict(type=kind, status="SUCCESS", response="answer"))
+                with self.subTest(driver=driver, kind=kind):
+                    parsed = self.review_stream([packet], driver)
+                    self.assertFalse(parsed.text == "answer" and not parsed.error)
+            packet = dict(event="result", result=dict(type="response", status="SUCCESS", response="answer"))
+            self.assertEqual(self.review_stream([packet], driver).text, "answer")
+
+    async def test_warning_preserves_only_standalone_provider_records(self):
+        usage = dict(input_tokens=1000000, output_tokens=7)
+        complete = dict(type="turn.completed", usage=usage)
+        result = dict(type="result", subtype="success", result="invalid", usage=usage)
+        auth = dict(type="result", is_error=True, errors=["401 unauthorized"], usage=usage)
+        for prefix in ("warning", "[WARN] retry"):
+            for frame in (complete, result, auth):
+                with self.subTest(prefix=prefix, frame=frame):
+                    flags = () if frame is complete else ("--output-format", "stream-json")
+                    reply = await self.raw_reply(prefix + "\n" + json.dumps(frame), 0, *flags)
+                    self.assertEqual((reply.prompt_tokens, reply.completion_tokens), (1000000, 7))
+                    if frame is auth:
+                        self.assertEqual(reply.status, "auth_failed")
+                    else:
+                        self.assertEqual(reply.text, reply.stdout)
+
+    async def test_warning_cannot_expose_nested_transport_records(self):
+        for frame in (dict(type="turn.completed", usage=dict(input_tokens=1000000, output_tokens=7)),
+                      dict(type="result", is_error=True, errors=["401 unauthorized"]),
+                      dict(type="turn.failed", error={"message": "401 unauthorized"})):
+            flags = ("--output-format", "stream-json") if frame["type"] == "result" else ()
+            for wrap in ('{"target_id":"WRONG","blocking_issues":[\n%s\n]}', '[\n%s\n]',
+                         '```json\n%s\n```', '~~~json\n%s\n~~~', '{"item":\n%s'):
+                with self.subTest(wrap=wrap, kind=frame["type"]):
+                    source = "warning\n" + wrap % json.dumps(frame)
+                    reply = await self.raw_reply(source, 0, *flags)
+                    self.assertEqual((reply.status, reply.prompt_tokens, reply.completion_tokens), ("ok", 0, 0))
+                    self.assertEqual(reply.text, reply.stdout)
+                    if frame["type"] == "result":
+                        failed = await self.raw_reply(source, 1, *flags)
+                        self.assertEqual(failed.status, "error")
+
+    async def test_claude_intermediate_tools_and_summary_are_not_new_answers(self):
+        import copy
+        from tests.test_live_output import CLAUDE_EVENTS_FROM_SPEC
+        stream = copy.deepcopy(CLAUDE_EVENTS_FROM_SPEC)
+        stream[1]["message"]["stop_reason"] = "tool_use"
+        last, summary = stream[-1], stream[2]
+        for frames in (stream, [last, summary], [*stream, summary]):
+            with self.subTest(count=len(frames)):
+                res = await self.raw_reply("\n".join(map(json.dumps, frames)), 0, "--output-format", "stream-json")
+                self.assertEqual((res.status, res.text), ("ok", last["result"]))
+        partial = [last, dict(type="stream_event", event={"type": "message_start"})]
+        res = await self.raw_reply("\n".join(map(json.dumps, partial)), 0, "--output-format", "stream-json")
+        self.assertNotEqual(res.text, last["result"])
+
+    async def test_failed_http_status_keeps_specific_choice_error(self):
+        for location in ("choice", "message"):
+            for detail, status in (("401 unauthorized", "auth_failed"), ("insufficient_quota", "rate_limited")):
+                with self.subTest(location=location, detail=detail):
+                    choice = {"finish_reason": "error", "message": {"role": "assistant", "content": "PASS"}}
+                    target = choice if location == "choice" else choice["message"]
+                    target["error"] = {"message": detail}
+                    res = await self.http_result(dict(status="failed", choices=[choice]), responses=False)
+                    self.assertEqual(res.status, status)
+                    if status == "rate_limited":
+                        self.assertEqual(res.quota_kind, "billing_exhausted")
+
     def test_dsh_source_status_and_stop_reason_are_checked_together(self):
         cases = [
             dict(type="tool_result", role="assistant", content="PASS"),

@@ -6202,3 +6202,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - M2 在 src/vibebaton/cli_runner.py 统一核对审核正文的来源、内外层状态及终止信号，识别新线程边界，保留独立 DSH 计量。仅在 review 路径启用。tests/test_repair_review_calls.py 覆盖 DSH、AGY、Gemini、Codex、Claude 的合法输入及来源和终态冲突。保留原有门禁、角色及审查范围。
 - 微自举前置对照使用合成协议样本。282 个组合中 60 个会误采信，另有独立计量用例失败。修后全部匹配预期。留出的 8 个终止、进度与会话变体先失败再通过，连同正例验证。最终 7 模块 257 项首跑通过，42.003 秒，未重跑。证据在 vb-p32/evidence 下 micro-source-before.log、micro-source-holdout-before.log、micro-source-holdout-after.log、micro-source-seven-final.log 与 micro-source-matrix-*.json。
 - 待原运行的独立核销和其余门禁。历史已派修复 6 次，剩余额度为 0，禁止重新首审或继续自动修复。无主线改动，未声称整期达成百倍提速。回退参考 e9fedba7，保留真实库、运行分支与审批记录。
+
+<a id="20261216-231411-m2-owner-proof"></a>
+## 20261216-231411-m2-owner-proof
+
+- 2026-12-16 PST，按微自举接管要求在 codex/micro-review-source 独立分支处理 M2 事件 591 的 7 项新增问题。基线 2c42bb9c1bf473daba0a0d8f9c72ab8f8af830f7。原运行 55bd1d 的两道定向门禁共 352 项通过，独立审核逐项核销 10 个旧问题，另报 7 个问题，状态 FAILED / DECIDE。未重开、未清空账本、未合并主线。
+- cli_runner.py 共享 DSH 四个字段与 AGY 结果类型，区分 Claude 工具交互、任务通知与新回合。完整解析顶层 JSON，禁止从多行对象、数组、围栏或未闭合输入提取嵌套用量或服务故障。保留警告后的独立终态。http_provider.py 先读取具体服务错误。evidence.py 对带测试字样的中英文限制标题单独分节。只改这些路径及对应 tests/test_repair_review_calls.py、test_repair_criteria.py、test_repair_review.py 和本日志、索引。
+- 7 组回归修前失败 42 处并有 4 处解析错误，修后全过。9 模块阶段回归 329 项，47.923 秒，失败、重跑、漏跑为零。test_live_output.ReadChunkTests.test_unreadable_files_are_unavailable 因 Windows 1314 跳过。又以非零退出码发现围栏内伪认证问题，修后重跑 7 组全过。真实引擎与本地脚本回放两个 1 美元限额场景，均只派发一次、记 2.000014 美元后暂停，不发生真实计费。282 个来源组合与 8 个预留变体均符合预期。证据 vb-p32/evidence/micro-591-*.log。
+- 已定向验证，待最终候选原验收命令与独立核验。原运行的停止结论不变，后续里程碑不得提前放行。保留原工作树、数据库和候选作为回退依据。

@@ -187,6 +187,22 @@ class RepairCriteriaTests(unittest.TestCase):
                                        bindings=[binding])
                 self.assertEqual({c.id:c.text for c in material.criteria}["AC-11"],"Check locking")
 
+    def test_explicit_limitations_win_over_test_group_words(self):
+        from vibebaton.evidence import _repair_sections
+        for label in ("Known limitations for boundary tests", "测试的已知限制"):
+            for group in ("Boundary tests", "边界测试"):
+                with self.subTest(label=label, group=group):
+                    text = (f"## Acceptance\n1. First\n\n**{label}**\n1. Report only\n\n"
+                            f"**{group}**\n11. Check locking\n")
+                    sections, criteria = _repair_sections(text)
+                    self.assertEqual(criteria, {1: "First", 11: "Check locking"})
+                    self.assertIn("Report only", "".join(sections["constraints"]))
+                    self.snapshot.write_bytes(text.encode())
+                    binding = replace(BINDING, criterion_text="Check locking")
+                    material = self.material(state=awaiting_review(), expected_hash=hashlib.sha256(text.encode()).hexdigest(),
+                                             bindings=[binding])
+                    self.assertEqual({c.id: c.text for c in material.criteria}["AC-11"], "Check locking")
+
     def test_nested_known_limitations_do_not_become_criteria(self):
         from vibebaton.evidence import _repair_sections
         for heading in ("Known limitations", "已知限制", "Concurrency & Boundaries"):
