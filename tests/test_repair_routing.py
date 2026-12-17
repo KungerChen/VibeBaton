@@ -1087,7 +1087,10 @@ class RepairDispatchTests(EngineHarness):
             self.start(major=True)
             if fallback:
                 self.cfg.roles[EXPERT.role].fallback.append(FallbackTarget(BACKUP.provider, BACKUP.spec))
-            with patch("vibebaton.cli_runner.sys.platform", "win32"), patch(
+            # Simulate the launcher changing after preflight. The late rejection
+            # still needs to void an already reserved round, unlike a known bad argv.
+            with patch("vibebaton.allocation.repair_command_ready", return_value=True), patch(
+                    "vibebaton.cli_runner.sys.platform", "win32"), patch(
                     "vibebaton.cli_runner.resolve_cli_binary", return_value=None), patch(
                     "vibebaton.cli_runner._start_cli_process", side_effect=AssertionError) as launch, patch(
                     "vibebaton.panel_ranking.read_scene_ranking", return_value=None):
@@ -1197,3 +1200,138 @@ class RepairDispatchTests(EngineHarness):
         with self.assertRaisesRegex(RepairStopped, "locked"):
             await self.invoke()
         self.assertEqual([e["model"] for e in self.events("role_completed")], [WORKER.spec])
+
+    async def test_mechanical_escalation_stays_on_authorized_rungs(self):
+        from vibebaton.config import build_model_catalog
+        from vibebaton.gates import GateSuiteResult
+        self.cfg.policies.budget_profile = "max_quality"
+        catalog = build_model_catalog(self.cfg, None)
+        for pin in (None, "gpt-6-luna@medium"):
+            with self.subTest(pin=pin):
+                self.task = replace(self.task, assigned_model=pin, pinned=bool(pin), reviewer_role=None,
+                                    verify_cmd="verify", max_self_heal=0)
+                self.start()
+                plan = PlanDAG("1", "small", [MilestoneSpec("M1", "test", tasks=[self.task])])
+                self.engine._repair_snapshots(self.rid, catalog)
+                with patch("vibebaton.engine.run_gate_suite", return_value=GateSuiteResult(False, [])):
+                    await self.engine._execute_task(run_id=self.rid, plan=plan, milestone_id="M1", spec=self.task,
+                                                    milestone_branch="ms", overrides={}, catalog=catalog)
+                calls = self.events("role_completed")
+                allowed = {WORKER.spec} if pin else {WORKER.spec, HIGH.spec, EXPERT.spec,
+                                                     replace(EXPERT, effort="high").spec}
+                self.assertTrue(calls)
+                self.assertTrue(all(x["model"] in allowed and x["provider"] == WORKER.provider for x in calls),
+                                [(x["role"], x["model"]) for x in calls])
+                if not pin:
+                    self.assertIn(HIGH.spec, [x["model"] for x in calls])
+
+    async def test_scene_waking_after_freeze_and_retry_lock(self):
+        self.task = replace(self.task, pinned=True, assigned_model=WORKER.spec)
+        table = {"backend_bulk":{"execute":["dsh:"+BACKUP.spec]}}
+        for cold in (True, False):
+            with self.subTest(cold=cold):
+                self.start()
+                self.store.log_event(self.rid, "guided_launch_selection", payload={"scenes":{"table":table}})
+                if cold:
+                    self.store.trigger_provider_cooldown(BACKUP.provider,[30],"wait",explicit_wait_sec=30)
+                self.engine._repair_snapshots(self.rid)
+                self.store.reset_provider_backoff(BACKUP.provider)
+                if not cold:
+                    self.cli.side_effect = [CLIResult("error",1,"","offline",0,[]),CLIResult("ok",0,"ok","",0,[])]
+                await self.engine._invoke_role(self.rid,WORKER.role,"initial",self.repo,self.task.id+"_exec_1",{},
+                    task_id=self.task.id,milestone_id="M1",preferred=table["backend_bulk"]["execute"])
+                self.cli.side_effect = None
+                self.assertEqual(self.events("role_completed")[-1]["model"], (BACKUP if cold else WORKER).spec)
+                if cold:
+                    await self.invoke()
+                    self.assertEqual(self.events("role_completed")[-1]["model"], BACKUP.spec)
+                else:
+                    self.store.log_event(self.rid,"failure_retried",payload={
+                        "task_ids":[self.task.id],"retry_model":"dsh:"+BACKUP.spec})
+                    await self.invoke()
+                    self.seal_and_reject()
+                    with self.assertRaisesRegex(RepairStopped,"locked"):
+                        await self.invoke()
+
+    async def test_actual_derived_writer_retained_for_comparison_only(self):
+        # Isolate a single ladder: an independently permitted stronger expert
+        # would still be eligible if the next local effort were withdrawn.
+        del self.cfg.roles[EXPERT.role]
+        for efforts in (("medium", "max"), ("max",), ("medium",), ()):
+            with self.subTest(efforts=efforts):
+                self.models[0] = entry(WORKER)
+                self.start(limit=3)
+                for n in (2,3):
+                    await self.invoke()
+                    self.seal_and_reject(n)
+                self.models[0] = entry(WORKER,efforts=efforts)
+                if "max" in efforts:
+                    await self.invoke()
+                else:
+                    with self.assertRaises(RepairStopped):
+                        await self.invoke()
+                self.assertEqual([x["model"] for x in self.events("role_completed")],
+                                 [WORKER.spec,HIGH.spec]+([MAX.spec] if "max" in efforts else []))
+
+    async def test_causal_text_cannot_borrow_a_finding_or_require_a_conjunction(self):
+        for cause, message, valid in (
+            ("H1 Existing defect", "Existing defect causes Preset A to be overwritten", False),
+            ("H1 removed the source check and now overwrites Preset A", "Preset A is overwritten", True),
+            ("H1 removed the source check and now overwrites Preset A",
+             "H1 removed the source check and now overwrites Preset A", True),
+            ("H1 removed another check and now overwrites Preset B", "Preset A is overwritten", False),
+        ):
+            with self.subTest(cause=cause,message=message):
+                state = self.start(mechanical=True)
+                req = state.pending.request
+                proof = rr.CandidateEvidence(state.candidate,req.evidence,state.gate_suite,{},True)
+                ctx = rr.ReviewContext(state,req,"reviewer","artifact",
+                                       (rr.CriterionRef("AC11","f"*64,11,"Preserve preset"),),proof,{})
+                finding = asdict(fx.A)
+                finding.pop("related_paths")
+                finding["message"] = message
+                review = rr.validate_review(dict(target_id=self.node.target_id,candidate_id="C2", verdict="MINOR_FIX",
+                    summary="failure", blocking_issues=[finding],issue_checks=[],change_checks=[],
+                    delta_result="related",escalate_reason=cause),ctx)
+                self.commit(review)
+                await self.invoke(regression=rr.RegressionProof("R2",changed_path=fx.A.file,violation=cause))
+                self.assertEqual(self.events("role_completed")[0]["model"],(HIGH if valid else WORKER).spec)
+
+    async def test_preflight_never_debits_a_blocked_transport(self):
+        from vibebaton.cli_runner import run_provider_cli
+        from vibebaton.report import compute_run_limit_state
+        for driver in ("dsh","batch","all-invalid"):
+            with self.subTest(driver=driver):
+                self.cfg.roles[EXPERT.role] = RoleConfig(EXPERT.role, BACKUP.provider, BACKUP.spec)
+                primary = self.cfg.providers[BACKUP.provider]
+                primary.command = (["dsh", "--patch", "{package_root}/presets/dsh-headless-opencode-go.patch.yml",
+                                    "--model", "{model}"] if driver=="dsh" else ["worker.cmd","{model}","{prompt}"])
+                if driver!="all-invalid":
+                    self.cfg.roles[EXPERT.role].fallback = [FallbackTarget(EXPERT.provider,EXPERT.spec)]
+                self.start(major=True)
+                self.store.log_event(self.rid,"limits_in_force",payload={"max_invocations":1})
+                async def transport(provider, **kw):
+                    if provider.name == BACKUP.provider:
+                        return await run_provider_cli(provider, **kw)
+                    return CLIResult("ok",0,"done","",0,[])
+                self.cli.side_effect = transport
+                with patch("vibebaton.cli_runner.sys.platform","win32"), patch(
+                        "vibebaton.cli_runner.resolve_cli_binary",return_value=None), patch(
+                        "vibebaton.cli_runner._start_cli_process",side_effect=AssertionError), patch(
+                        "vibebaton.panel_ranking.read_scene_ranking",return_value=None):
+                    async def dispatch():
+                        return await self.engine.invoke_repair(self.node,prompt="a & b",workdir=self.repo,
+                            artifact_key="batch",allowed_files=(fx.A.file,),unchanged=lambda:True)
+                    if driver=="all-invalid":
+                        with self.assertRaises(RepairStopped):
+                            await dispatch()
+                    else:
+                        await dispatch()
+                expected = int(driver!="all-invalid")
+                self.assertEqual([e["provider"] for e in self.events("role_invoked")],
+                                 [EXPERT.provider]*expected)
+                self.assertEqual(self.store.get_repair_state(self.node).repairs_used,expected)
+                self.assertFalse(self.events("limit_reached"))
+                self.assertEqual(len(self.events("task_escalated")),expected)
+                limits = compute_run_limit_state(self.store.get_events(self.rid,limit=-1))
+                self.assertEqual(limits["reached"] is not None, bool(expected))

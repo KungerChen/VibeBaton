@@ -13,6 +13,7 @@ from .config import (
     BatonConfig,
     CostTier,
     ModelCapability,
+    ProviderConfig,
     RoleConfig,
     _role_targets,
     _validate_budget_profile,
@@ -259,14 +260,33 @@ def _dsh_model_env(command: list[str], target: rr.RepairTarget) -> bool:
     return False
 
 
+def repair_command_ready(provider: ProviderConfig, model: str, workdir: Path, prompt_file: Path,
+                         output_file: Path, prompt: str) -> bool:
+    from .cli_runner import (dsh_effort_error, format_command_template, resolve_cli_binary,
+                             _windows_batch_arg_error)
+
+    if dsh_effort_error(provider, model):
+        return False
+    try:
+        cmd = format_command_template(provider.command, model=model, workdir=workdir,
+                                      prompt_file=prompt_file, output_file=output_file, prompt=prompt)
+    except ValueError:
+        return False
+    if not cmd or not cmd[0].strip():
+        return False
+    cmd[0] = resolve_cli_binary(cmd[0]) or cmd[0]
+    return _windows_batch_arg_error(cmd) is None
+
+
 def _writable_target(cfg: BatonConfig, target: rr.RepairTarget) -> bool:
-    from .cli_runner import format_command_template
+    from .cli_runner import dsh_effort_error, format_command_template
     from .diagnosis import validate_node_model
 
     try:
         spec = validate_node_model(f"{target.provider}:{target.spec}", cfg, needs_worktree_edits=True)
         role, provider = cfg.resolve_role(target.role, {target.role: spec})
-        if not provider or (role.provider, role.model) != (target.provider, target.spec):
+        if (not provider or (role.provider, role.model) != (target.provider, target.spec)
+                or dsh_effort_error(provider, role.model)):
             return False
         # Match review_template_error's placeholder grammar without its read-only CLI policy.
         fields = {"model", "model_name", "speed", "effort", "prompt", "prompt_file",

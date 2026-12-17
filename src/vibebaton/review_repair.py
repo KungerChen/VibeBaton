@@ -1107,21 +1107,32 @@ class RegressionProof:
                 continue
             checked = any(check.id == issue.id and check.evidence == self.violation
                           and changes.intersection(check.refs) for check in review.issue_checks)
-            if checked:
-                statement = explanation
-            elif cited and issue.finding in review.blocking_issues and review.escalate_reason == self.violation:
-                behavior = detail(issue.finding.message)
-                if not behavior or (behavior not in explanation and explanation not in behavior):
+            statement = explanation
+            if not checked:
+                if not (cited and issue.finding in review.blocking_issues and review.escalate_reason == self.violation):
                     continue
-                statement = max(behavior, explanation, key=len)
-            else:
-                continue
+                # An abbreviated reason may refer to a longer finding only if
+                # that finding itself cites this exact change and explanation.
+                message = issue.finding.message
+                behavior = detail(message)
+                if self.violation in message and explanation != behavior:
+                    statement = behavior
+                elif behavior not in statement:
+                    # Allow active/passive phrasing, but preserve the concrete
+                    # affected entity (including single-letter identifiers).
+                    words = set(re.findall(r"\w+", behavior)) - {"is", "was", "are", "the", "be", "to"}
+                    actual = set(re.findall(r"\w+", statement))
+                    if len(words) < 2 or not all(w in actual or (len(w) >= 7 and any(
+                            t.startswith(w[:6]) for t in actual)) for w in words):
+                        continue
             relation = re.search(r"\b(?:caus(?:es|ed|ing)|leads? to|led to|so|allowing|because|"
-                                     r"resulting in|therefore)\b|导致|造成|从而|因此|使得|以致|->|→", statement)
+                                 r"resulting in|therefore|and now|now)\b|导致|造成|从而|因此|使得|以致|->|→", statement)
             if not relation:
                 continue
             cause, effect = statement[:relation.start()], statement[relation.end():]
-            if all(re.search(r"[^\W\d_]{2,}", part) for part in (cause, effect)):
+            if (all(re.search(r"[^\W\d_]{2,}", part) for part in (cause, effect))
+                    and not re.fullmatch(r"(?:an? )?(?:existing|prior|known|old|unrelated) (?:defect|issue|bug)",
+                                         cause.strip())):
                 matches.append(issue.id)
         return matches[0] if len(matches) == 1 else ""
 
@@ -1271,7 +1282,7 @@ def _execution_seats(auth: RepairAuthorization) -> tuple[RepairSeat, ...]:
 
 def _locked(seat: RepairSeat, seats: tuple[RepairSeat, ...], milestone: bool) -> bool:
     if seat.source == "retry":
-        return milestone or any(s.source in ("node", "pinned") for s in seats)
+        return milestone or any(s.source in ("node", "pinned") or s.shadowed_pin for s in seats)
     return seat.source in ("node", "pinned") or seat.shadowed_pin
 
 
@@ -1430,6 +1441,18 @@ def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
         return RepairDecision("stop", "locked")
     slot = next((s for s in frozen.slots if s.start == start), None)
     current = next((s for s in live.slots if s.start == start), None)
+    if slot and not current and routing.writer == start and start in routing.tried:
+        # A revoked effort is still the historical writer. Reconstruct its
+        # comparison slot from the frozen origin, never its ability to execute.
+        seats = _execution_seats(auth)
+        for source in seats:
+            base = source.target
+            if (base != start and replace(base, effort=start.effort) == start
+                    and any(s.start == base and any(o.target == start for o in s.upgrades)
+                            for s in frozen.slots)
+                    and any(replace(t, effort=start.effort) == start for t in routing.availability)):
+                current = _repair_slot(replace(source, target=start), seats, routing, milestone)
+                break
     if not slot or not current:
         return RepairDecision("stop", "unauthorized_writer")
 

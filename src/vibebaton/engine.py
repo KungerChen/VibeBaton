@@ -432,6 +432,29 @@ class _ProviderQuotaExhausted(RuntimeError):
         super().__init__(prefix + (f": {detail}" if detail else ""))
 
 
+def _retained_repair_seat(cfg: BatonConfig, seat: rr.RepairSeat) -> bool:
+    # Resolving an override alone would resurrect removed configuration seats.
+    t = seat.target
+    role = cfg.roles.get(t.role)
+    if not role:
+        return False
+    if seat.source not in ("default", "lineup"):
+        return True
+
+    def matches(provider: str, model: str) -> bool:
+        try:
+            current = rr.RepairTarget.from_spec(t.role, provider, model)
+            if seat.allocated:
+                return (current.provider, current.model) == (t.provider, t.model)
+            return current == t
+        except SchemaValidationError:
+            return False
+
+    if seat.fallback or seat.allocation_source == "fallback":
+        return any(matches(f.provider, f.model) for f in role.fallback if f.model)
+    return seat.allocation_source == "plan" or seat.source == "lineup" or matches(role.provider, role.model)
+
+
 _REPAIR_NOT_STARTED = ("startup_error", "template_error")
 
 
@@ -1445,6 +1468,14 @@ class OrchestrationEngine:
             except OSError:
                 pass
             if reserve_repair:
+                # Validate the *actual* prompt, paths and resolved Windows shim
+                # before reserving a billable call or claiming a repair round.
+                if not allocation.repair_command_ready(
+                    active_provider, active_model, workdir, prompt_file, provider_output, full_prompt
+                ):
+                    prompt_file.unlink(missing_ok=True)
+                    return CLIResult("error", 2, "", "Repair command rejected before dispatch", 0, [],
+                                     failure_kind="template_error")
                 try:
                     reservation = reserve_repair(artifact_key)
                 except Exception:
@@ -1457,6 +1488,9 @@ class OrchestrationEngine:
             elif record_role and not review_call:
                 if (task_id and artifact_key.startswith(f"{task_id}_exec_")
                         and self.store.repair_contract(run_id) == Contract.V1):
+                    if not self._task_target_allowed(run_id, task_id, role_name, active_provider, active_model, cfg):
+                        return CLIResult("error", 2, "", "Worker outside current execution authority", 0, [],
+                                         failure_kind="template_error")
                     state = self.store.get_repair_state(NodeKey(run_id, "task", task_id))
                     metadata = dict(call_id=uuid.uuid4().hex, purpose="task_execute", artifact_key=artifact_key,
                                     cycle=state.cycle if state else 0,
@@ -1578,6 +1612,48 @@ class OrchestrationEngine:
                     pass
             return res
 
+    def _task_target_allowed(self, rid: str, task_id: str, role: str, provider: ProviderConfig,
+                             model: str, cfg: BatonConfig) -> bool:
+        """Guard the actual v1 worker inside its provider slot, including fallbacks."""
+        if cfg is not self.cfg:
+            return False
+        target = rr.RepairTarget.from_spec(role, provider.name, model)
+        snapshot = rr.decode_repair_snapshot(self._repair_snapshots(rid)["task:" + task_id])
+        auth = snapshot.authorization
+        if auth.workspace != str(self.repo_path):
+            return False
+        events = self.store.get_events(rid, limit=-1)
+        node = diagnosis.node_models(events, "task", task_id)
+        retry = diagnosis.task_overlay(events, task_id, []).retry_model
+        seats = rr._execution_seats(auth)
+        pin = next((s for s in seats if s.source == "pinned" or s.shadowed_pin), None)
+        primary = next((s for s in seats if s.purpose == "execute" and not s.fallback), None)
+        lock = node.execute_model
+        if retry and (lock or pin or (primary and target.role == primary.target.role)):
+            lock = retry
+        if lock:
+            p, _, spec = lock.partition(":")
+            if target != rr.RepairTarget.from_spec(role, p, spec):
+                return False
+            active = (rr.RepairSeat(target, "node"),)
+        elif pin and (pin.source == "pinned" or role != pin.target.role):
+            if replace(pin.target, role=role) != target:
+                return False
+            active = (replace(pin, target=target),)
+        else:
+            active = tuple(s for s in seats if _retained_repair_seat(cfg, s))
+            if not any(s.target == target for s in active):
+                # Only a confirmed step of the same execution role can be derived.
+                if not any(slot.start.role == role and any(o.target == target for o in slot.upgrades)
+                           and any(replace(s.target, effort=slot.start.effort) == slot.start for s in active)
+                           for slot in snapshot.slots):
+                    return False
+        route = allocation.build_repair_routing(
+            cfg, replace(auth, seats=active), credentials_path=self.credentials_path,
+            provider_states=self._repair_provider_states(cfg, active), confirmed=snapshot,
+        )
+        return route.availability.get(target) == "ready"
+
     def _repair_provider_states(
         self, cfg: BatonConfig, seats: tuple[rr.RepairSeat, ...],
     ) -> dict[str, allocation.RepairAvailability]:
@@ -1694,7 +1770,7 @@ class OrchestrationEngine:
             # Only an executable scene can supersede a pin. Preserve the pin
             # as a lock if the actual first writer falls back to it.
             usable = any(s.source == "scene" and s.purpose == "execute"
-                         and route.availability.get(s.target) == "ready" for s in seats)
+                         and s.target in route.availability for s in seats)
             if usable:
                 seats = [replace(s, source="default", shadowed_pin=True) if s.source == "pinned" else s
                          for s in seats]
@@ -1809,6 +1885,7 @@ class OrchestrationEngine:
                 return rr.RepairRouting(auth, (), {}, control="permission", confirmed=frozen)
 
         writer = None
+        first_writer = None
         tried = []
         completed = {(r.round, r.input_candidate.candidate_id) for r in state.rounds
                      if r.billing_status == "charged" and r.output_candidate}
@@ -1828,33 +1905,21 @@ class OrchestrationEngine:
             tried.append(target)
             if data["status"] == "ok":
                 writer = target
+                if first_writer is None:
+                    first_writer = target
 
+        if retry and any(seat.shadowed_pin for seat in auth.seats):
+            # A fallback can have made a pin effective even though a scene was
+            # available at launch. A successful scene, conversely, overrides it.
+            if first_writer is not None:
+                auth = replace(auth, seats=tuple(
+                    replace(seat, shadowed_pin=False) if seat.shadowed_pin and seat.target != first_writer else seat
+                    for seat in auth.seats))
+                frozen = replace(frozen, authorization=auth)
         cfg = self.cfg
         statuses = self._repair_provider_states(cfg, auth.seats)
 
-        def retained(seat: rr.RepairSeat) -> bool:
-            # Resolving an override alone would resurrect removed configuration seats.
-            t = seat.target
-            role = cfg.roles.get(t.role)
-            if not role:
-                return False
-            if seat.source not in ("default", "lineup"):
-                return True
-
-            def matches(provider: str, model: str) -> bool:
-                try:
-                    current = rr.RepairTarget.from_spec(t.role, provider, model)
-                    if seat.allocated:
-                        return (current.provider, current.model) == (t.provider, t.model)
-                    return current == t
-                except SchemaValidationError:
-                    return False
-
-            if seat.fallback or seat.allocation_source == "fallback":
-                return any(matches(f.provider, f.model) for f in role.fallback if f.model)
-            return seat.allocation_source == "plan" or seat.source == "lineup" or matches(role.provider, role.model)
-
-        active = replace(auth, seats=tuple(s for s in auth.seats if retained(s)))
+        active = replace(auth, seats=tuple(s for s in auth.seats if _retained_repair_seat(cfg, s)))
         route = allocation.build_repair_routing(
             cfg, active, credentials_path=self.credentials_path, provider_states=statuses,
             domain=call.domain, tier=call.tier, writer=writer, tried=tuple(tried), confirmed=frozen,
@@ -2055,6 +2120,10 @@ class OrchestrationEngine:
                     reason = "route_changed"
                     continue
                 status = res.failure_kind if res.failure_kind in _REPAIR_NOT_STARTED else res.status
+                if not dispatched and status in _REPAIR_NOT_STARTED:
+                    reason = status
+                    failed.add(target)
+                    continue
                 if status == "ok":
                     self.store.reset_provider_backoff(target.provider, only_if_expired=True)
                     return res, f"{target.provider}:{target.spec}"
@@ -3585,6 +3654,10 @@ class OrchestrationEngine:
                         pin = pin[0], model + suffix + effort
                         task = replace(task, assigned_model=":".join(pin))
                         break
+        if repair_v1 and pin:
+            # Resolve a pin's inherited speed in its original execution seat.
+            pin = pin[0], allocation._with_role_speed(cfg.roles[task.assignee_role], *pin)
+            task = replace(task, assigned_model=":".join(pin))
         if role_name != task.assignee_role:
             # Reallocate for the specialist role while retaining the original provider of a pin.
             task = replace(
@@ -3681,18 +3754,40 @@ class OrchestrationEngine:
         feedback_context = ""
         planned_task = replace(spec)
         tried_targets: set[tuple[str, str]] = set()
+        repair_v1 = self.store.repair_contract(run_id) == Contract.V1
+        snapshot = (rr.decode_repair_snapshot(self._repair_snapshots(run_id, catalog)["task:" + spec.id])
+                    if repair_v1 else None)
 
         def schedule_step_up(feedback: str) -> bool:
             nonlocal step_up_target, feedback_context
             # A model the user chose for this task is never stepped up, as with a lineup override.
             if scene_id is not None or pin_honored or current_role in overrides or manual_model:
                 return False
-            for rung in count(1):
-                target = compute_step_up_target(*worker_target, cfg, catalog, attempt=rung)
+            if snapshot:
+                start = rr.RepairTarget.from_spec(current_role, *worker_target)
+                frozen = next((slot for slot in snapshot.slots if slot.start == start), None)
+                if not frozen or frozen.restriction == "locked":
+                    return False
+                auth = snapshot.authorization
+                live = allocation.build_repair_routing(
+                    cfg, auth, credentials_path=self.credentials_path,
+                    provider_states=self._repair_provider_states(cfg, auth.seats),
+                    domain=self._repair_domain(spec), tier=spec.tier, confirmed=snapshot)
+                # Keep the mechanical self-heal budget. Only confirmed rungs of
+                # this execution seat may precede an explicit role takeover.
+                target = next(((t.provider, t.spec) for option in frozen.upgrades
+                               if (t := option.target).role == current_role
+                               and live.availability.get(t) == "ready"
+                               and (t.provider, t.spec) not in tried_targets), None)
                 if target is None:
                     return False
-                if target not in tried_targets:
-                    break
+            else:
+                for rung in count(1):
+                    target = compute_step_up_target(*worker_target, cfg, catalog, attempt=rung)
+                    if target is None:
+                        return False
+                    if target not in tried_targets:
+                        break
 
             step_up_target = target
             feedback_context = feedback
@@ -3765,7 +3860,7 @@ class OrchestrationEngine:
                 else:
                     provider, model, reason, pin_honored = self._resolve_task_worker_model(
                         planned_task, cfg, catalog, current_role, overrides, step_up_target,
-                        repair_v1=self.store.repair_contract(run_id) == Contract.V1,
+                        repair_v1=repair_v1,
                     )
                     role = cfg.roles[current_role]
                     if current_role not in overrides and (provider, model) != (role.provider, role.model):

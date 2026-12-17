@@ -6275,3 +6275,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 回归证据须绑定相反检查回执，或关联实际路径、变更引用、对应问题与因果说明。对新增问题采用保守文本核对，说明与问题描述无法匹配或因果关系不明确时按普通打回处理。路由事件仅保留证明类型、审核及问题或检查引用。启动前模板拒绝按未启动核销，实际能力升档和专家接管分别按调用去重。
 - 离线验证使用临时 SQLite、固定目录与脚本化提供方。真实 CLI 批处理参数检查拒绝含 `&` 的提示，进程启动次数为 0。单跑 `test_repair_routing` 62 项、`test_repair_capabilities` 10 项、`test_repair_thresholds` 13 项、`test_repair_choices` 11 项均通过。未调用真实模型，未改门禁或正式发车入口。
 - 指定组合命令 `python scripts/run_tests_parallel.py test_repair_routing test_repair_capabilities test_repair_thresholds test_repair_choices` 通过 96 项，28.871 秒。零跳过、零重试、零不稳定、零未派发。`git diff --check` 通过。已自测，待引擎执行集成提交的全量门禁和用户验收。
+
+<a id="20261217-080155-m3-owner"></a>
+## 20261217-080155-m3-owner
+
+- 2026-12-17 PST，原运行 55bd1d 事件 744，里程碑 M3 自动返工 2/2。首审 19 项和随后 12 项均已经核销，剩余五组反例由宿主直接接管。基线 b5a01d65。未新增自动返工或提升任何限制。
+- engine.py 在 v1 机械升档时限定冻结的同席位候选，实际派发再核对工作区、配置、权限与实时可用性。钉选速度由原角色继承，冷却不移除获准场景，成功写入结果决定实际锁。review_repair.py 限制回归证明取证来源，保留已撤档写入者的比较起点，仍须同时满足已确认与实时可用的候选。allocation.py 与 engine.py 预检真实提示和批处理参数、DSH 模板能力。可靠未启动不新增计量，预检后启动失败仍核销已登记轮次。旧版保持原分派路径。
+- tests/test_repair_routing.py 五组先失败 7 处、异常 5 处，随后回归通过。独立梯级撤销用例隔离专家角色，原模板晚失败用例模拟预检后模板变化，另外验证预检即拒绝。初次七模块回归发现旧测试假定必有派发事件，补充前后对照后 244 项通过、跳过 4。最后加配置与工作区复核后 8 项定向通过。证据 vb-p32/evidence/m3-five-before.log、m3-review-group-2.log、m3-scope-final.log。使用脚本模型与实际 SQLite，未用真实付费模型试选。待独立核验与原门禁。
