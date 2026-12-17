@@ -295,7 +295,9 @@ class ScopedEngineTests(EngineHarness):
         self.node = NodeKey("run", "milestone", "M1") if milestone else NODE
         self.before = Candidate(self.node, 0, "C17", self.start, self.start, self.git_command("rev-parse", "HEAD^{tree}"))
         self.rfc_path.write_text("## Constraints\nKeep API stable.\n## Verification & Acceptance Criteria\n"
-                                 "1. Preserve lookup.\n2. " + "x" * 3100 + "Retain aliases.\n")
+                                 "PREAMBLE_FOR_LOOKUP\n1. Preserve lookup.\n"
+                                 '```json\n{"value":"REQUIRED_JSON_VALUE"}\n```\n'
+                                 "2. " + "x" * 3100 + "Retain aliases.\n")
         self.store.create_run(self.repo, self.rfc_path, run_id="run")
         task = TaskSpec("T1", "lookup", description="Resolve prior names", domain="backend", allowed_paths=list(paths),
                         verify_cmd=command, max_self_heal=1)
@@ -611,6 +613,99 @@ class ScopedEngineTests(EngineHarness):
         self.assertEqual(self.git_command("diff", "--cached", "--name-only"), "ui/catalog.py")
         self.assertEqual(self.events("repair_scope_checked")[-1]["result"], "rejected")
         self.assertEqual(self.store.get_repair_state(NODE).issues[0].status, IssueStatus.OPEN)
+
+    async def test_exact_grant_never_becomes_unrestricted_delivery(self):
+        self.start_run(paths=())
+        before = self.store.get_repair_state(NODE)
+        grant = ExactGrant(NODE, 0, FILE, "modify", "B001")
+        self.assertIsInstance(self.engine.repair_scope(before, self.root), rr.ScopeRequest)
+        def worker(*args, **kw):
+            (self.root / FILE).write_text("fixed")
+            return self.reply()
+        self.cli.side_effect = worker
+        await self.run_repair(grants=(grant,))
+        child = self.store.get_repair_state(NODE)
+        other = replace(child, issues=(replace(child.issues[0],status=IssueStatus.RESOLVED),
+                                       replace(child.issues[0],id="B002",status=IssueStatus.OPEN)))
+        for op in ("modify", "delete"):
+            with self.subTest(op=op):
+                result = self.engine.repair_scope(other, self.root, operations={FILE:op}, grants=(grant,))
+                self.assertIsInstance(result, rr.ScopeRequest)
+        parent = NodeKey("run","milestone","M1")
+        request = NodeState(parent,0,2,replace(child.candidate,node=parent),issues=other.issues)
+        self.assertIsInstance(self.engine.repair_scope(request,self.root), rr.ScopeRequest)
+
+    async def test_empty_squash_has_no_ownership(self):
+        self.start_run(paths=("docs/**",), milestone=True)
+        (self.root / FILE).write_text("first task")
+        self.git_command("commit","-qam","T1")
+        sha = self.git_command("rev-parse","HEAD")
+        for task in ("T1","T2"):
+            self.store.log_event("run","task_passed",task_id=task,milestone_id="M1",
+                                 payload={"commit_sha":sha})
+        current = self.store.get_repair_state(self.node)
+        state = replace(current,pending=None,candidate=replace(current.candidate,candidate_id="C18",candidate_sha=sha,
+                                                   tree_sha=self.git_command("write-tree")))
+        plan = self.engine._repair_plan(self.node)
+        plan.tasks.append(TaskSpec("T2","empty"))
+        with patch.object(self.engine,"_repair_plan",return_value=plan):
+            self.assertIsInstance(self.engine.repair_scope(state,self.root),rr.ScopeRequest)
+
+    async def test_heal_follows_actual_expert_after_retry_and_preserves_acceptance(self):
+        self.start_run('python -c "assert open(\'ui/[id].tsx\').read() == \'fixed\'"', major=True)
+        self.store.log_event("run","failure_retried",payload={"task_ids":["T1"],
+                             "retry_model":BACKUP.provider+":"+BACKUP.spec})
+        def worker(*args, **kw):
+            (self.root / FILE).write_text("bad" if self.cli.call_count == 1 else "fixed")
+            return self.reply()
+        self.cli.side_effect = worker
+        await self.run_repair()
+        self.assertEqual([x["model"] for x in self.events("role_invoked")],[EXPERT.spec,EXPERT.spec])
+        self.assertEqual(len(self.events("task_escalated")),1)
+        self.assertEqual(self.store.get_repair_state(self.node).rounds[0].input_candidate,self.before)
+        for call in self.events("role_invoked"):
+            prompt = (self.engine._runtime_dir("run")/"prompts"/(call["artifact_key"]+".md")).read_text("utf8")
+            self.assertIn("PREAMBLE_FOR_LOOKUP",prompt)
+            self.assertIn("REQUIRED_JSON_VALUE",prompt)
+
+    def test_ts_class_methods_have_separate_responsibility(self):
+        import difflib
+        original = "class Component {\n  other() { return 1; }\n  target() { return 2; }\n}\n"
+        for location in (dict(line=3),dict(symbol="target"),dict(symbol="Component.target")):
+            finding = Finding(FILE,"logic","wrong","AC-1","fix lookup","test",**location)
+            state = NodeState(NODE,0,2,BEFORE,issues=(Issue("B001",finding,IssueStatus.RESOLVED,()),
+                                                      Issue("B002",finding,IssueStatus.OPEN,())))
+            for unrelated in (False, True):
+                revised = original.replace("return 2","return 3")
+                if unrelated:
+                    revised = revised.replace("return 1","return 4")
+                diff = "".join(difflib.unified_diff(original.splitlines(True),revised.splitlines(True)))
+                file = FileDelta(FILE, "modify", (ChangeBlock("H1",diff),), original=original, revised=revised)
+                index, _ = rr.repair_artifacts(state, manifest(file), receipt(ROW), None, ())
+                with self.subTest(location=location,unrelated=unrelated):
+                    self.assertEqual(index.suspicious_ids, ("H1",) if unrelated else ())
+
+    def test_real_diff_keeps_both_hunks_in_one_method(self):
+        original = ("export class Component {\n  other() { return 1; }\n"
+                    "  public async target(): Promise<number> {\n    let count = 1;\n"
+                    + "    count++;\n" * 10 + "    return count;\n  }\n}\n")
+        (self.root / FILE).write_text(original, encoding="utf8",newline="\n")
+        self.git_command("commit","-qam","base component")
+        before = self.git_command("rev-parse","HEAD")
+        for other in (False, True):
+            revised = original.replace("count = 1","count = 2").replace("return count;", "return count + 1;")
+            if other:
+                revised = revised.replace("return 1;","return 3;")
+            (self.root / FILE).write_text(revised,encoding="utf8",newline="\n")
+            diff = self.git_command("diff","--unified=0",before,"--")
+            blocks = tuple(ChangeBlock(f"H{i}", "@@ "+piece) for i,piece in enumerate(diff.split("\n@@ ")[1:],1))
+            self.assertEqual(len(blocks), 2 + int(other))
+            finding = Finding(FILE,"logic","wrong","AC-1","fix","test",symbol="Component.target")
+            state = NodeState(NODE,0,2,BEFORE,issues=(Issue("B001",finding,IssueStatus.RESOLVED,()),
+                                                       Issue("B002",finding,IssueStatus.OPEN,())))
+            file = FileDelta(FILE,"modify",blocks,original=original,revised=revised)
+            index, _ = rr.repair_artifacts(state,manifest(file),receipt(ROW),None,())
+            self.assertEqual(index.suspicious_ids, ("H1",) if other else ())
 
     async def test_no_command_no_synthetic_receipt(self):
         self.start_run()

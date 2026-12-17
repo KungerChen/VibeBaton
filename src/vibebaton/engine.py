@@ -1889,22 +1889,37 @@ class OrchestrationEngine:
             if not paths:
                 child = self.store.get_repair_state(NodeKey(node.run_id, "task", task.id)) if milestone else state
                 if child:
-                    fallback.extend(p for p in git_ops.delivery_paths(workdir, child.candidate) if p in delivered)
-                else:
-                    # Squash deliveries have exactly one parent. Use the registered integration commit,
-                    # never the current task branch or the entire mixed milestone diff.
-                    sha = next((evidence._payload(e).get("commit_sha") for e in reversed(events)
-                                if e["kind"] == "task_passed" and e["task_id"] == task.id
-                                and e["milestone_id"] == spec.id), None)
-                    if not sha and len(spec.tasks) == 1:
-                        initial = state.rounds[0].input_candidate if state.rounds else before
-                        fallback.extend(p for p in git_ops.delivery_paths(workdir, initial) if p in delivered)
-                    elif sha and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha) and sha != before.base_sha:
-                        _run_git(workdir, ["merge-base", "--is-ancestor", before.base_sha, sha])
-                        _run_git(workdir, ["merge-base", "--is-ancestor", sha, before.candidate_sha])
-                        changed = git_ops._git_paths(workdir, ["diff", "--no-renames", "--name-only", "-z",
-                                                               sha + "^", sha, "--"])
-                        fallback.extend(p for p in changed if p in delivered)
+                    # Exact grants apply to one issue and operation. A correction
+                    # cannot permanently enlarge the original unscoped delivery.
+                    initial = child.rounds[0].input_candidate if child.rounds else child.candidate
+                    fallback.extend(p for p in git_ops.delivery_paths(workdir, initial) if p in delivered)
+                    continue
+                deliveries = [e for e in events if e["kind"] == "task_passed" and e["milestone_id"] == spec.id]
+                record = next((e for e in reversed(deliveries) if e["task_id"] == task.id), None)
+                receipt = evidence._payload(record) if record else {}
+                sha = receipt.get("commit_sha")
+                if not sha and len(spec.tasks) == 1:
+                    initial = state.rounds[0].input_candidate if state.rounds else before
+                    fallback.extend(p for p in git_ops.delivery_paths(workdir, initial) if p in delivered)
+                elif sha and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha) and sha != before.base_sha:
+                    # Old receipts have only a tip. An earlier task at the same
+                    # tip already owns that squash, so this delivery was empty.
+                    if (receipt.get("merge_base_sha") == sha or any(
+                            e["id"] < record["id"] and evidence._payload(e).get("commit_sha") == sha
+                            for e in deliveries)):
+                        continue
+                    _run_git(workdir, ["merge-base", "--is-ancestor", before.base_sha, sha])
+                    _run_git(workdir, ["merge-base", "--is-ancestor", sha, before.candidate_sha])
+                    history = git_ops._run_git(workdir, ["rev-list", "--parents", "-n", "1", sha, "--"])
+                    commits = history.stdout.split()
+                    if len(commits) != 2 or commits[0] != sha:
+                        raise SchemaValidationError("Expected a single-parent squash delivery")
+                    parent = commits[1]
+                    if receipt.get("merge_base_sha", parent) != parent:
+                        raise SchemaValidationError("Delivery parent differs from registered integration")
+                    changed = git_ops._git_paths(workdir, ["diff", "--no-renames", "--name-only", "-z",
+                                                           parent, sha, "--"])
+                    fallback.extend(p for p in changed if p in delivered)
         shared, copies = git_ops.effective_worktree_presets(self.cfg.worktree)
         outer = rr.OuterScope(tuple(patterns), tuple(dict.fromkeys(fallback)),
                               tuple(g for g in grants if g.node == node and g.cycle == state.cycle),
@@ -2072,7 +2087,8 @@ class OrchestrationEngine:
                 state = self.store.get_repair_state(node)
                 data = rr.repair_worker_input(state, scope, tuple(criteria.values()), goal=goal,
                                               gate_result=gate_result, children=children, bindings=bindings,
-                                              approvals=approvals, known_limitations=limitations, commands=commands)
+                                              approvals=approvals, known_limitations=limitations, commands=commands,
+                                              acceptance_sections=tuple(sections["acceptance"]))
                 prompt = json.dumps(data, ensure_ascii=False)
                 if len(template) + len(prompt) + 7 > max_chars:
                     raise evidence.MaterialTooLarge("Repair prompt requires manual split")
@@ -2410,7 +2426,7 @@ class OrchestrationEngine:
             option = decision.option
             target = option.target if option else decision.wait_target or decision.planned
             plan_id = uuid.uuid4().hex
-            start = rr.repair_start(state, route)
+            start = rr.repair_start(state, route, self_heal=bool(call.active))
             details = dict(
                 routing_id=plan_id, node_kind=node.node_kind, target_id=node.target_id,
                 candidate_id=state.candidate.candidate_id, cycle=state.cycle, round=len(state.rounds) + 1,
@@ -3063,9 +3079,12 @@ class OrchestrationEngine:
         scope_id: str,
         on_merged: Callable[[], None] | None = None,
         source_sha: str | None = None,
+        on_merge_base: Callable[[str], None] | None = None,
     ) -> MergeResult:
         """Serialize integration merges and dispatch callbacks on the engine event loop."""
         async with self._merge_lock:
+            if on_merge_base is not None:
+                on_merge_base(resolve_ref_sha(self.repo_path, f"refs/heads/{target_branch}"))
             policies = self.cfg.policies
             worktree_root = self._worktree_root()
             squash_merge = partial(merge_branch_into, source_sha=source_sha) if source_sha else merge_branch_into
@@ -4818,6 +4837,7 @@ class OrchestrationEngine:
 
                 # 4. Merge verified branch into milestone branch
                 marked_passed = False
+                merge_bases: list[str] = []
 
                 def _mark_task_passed() -> None:
                     nonlocal marked_passed
@@ -4841,6 +4861,7 @@ class OrchestrationEngine:
                         scope_deferral=scope_deferral,
                         commit_sha=(resolve_ref_sha(self.repo_path, f"refs/heads/{milestone_branch}")
                                     if self.store.repair_contract(run_id) == Contract.V1 else None),
+                        **({"merge_base_sha": merge_bases[0]} if merge_bases else {}),
                     )
                     marked_passed = True
 
@@ -4858,6 +4879,7 @@ class OrchestrationEngine:
                     scope_id=f"task_{spec.id}",
                     on_merged=_mark_task_passed,
                     source_sha=scene_candidate_sha,
+                    **({"on_merge_base": merge_bases.append} if repair_v1 else {}),
                 )
                 _mark_task_passed()
                 return True

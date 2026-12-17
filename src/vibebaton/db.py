@@ -2741,11 +2741,14 @@ class StateStore:
         self, run_id: str, milestone_id: str, task_id: str, *, actor: str, message: str,
         duration_sec: float, self_heals: int, rejects: int, escalated: bool, summary: str,
         scope_deferral: dict[str, Any] | None = None, commit_sha: str | None = None,
+        merge_base_sha: str | None = None,
     ) -> None:
         """Record a merged task and any scope deferral in the same transaction."""
         payload: dict[str, Any] = {"escalated": escalated, "self_heals": self_heals, "rejects": rejects}
         if commit_sha:
             payload["commit_sha"] = commit_sha
+            if merge_base_sha:
+                payload["merge_base_sha"] = merge_base_sha
         if summary:
             payload["summary"] = summary
         with self._connect() as conn:

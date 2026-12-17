@@ -6339,3 +6339,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 2026-12-17 PST，自举 55bd1d，M4 自动返修已 2/2。6b623f69 的第二道定向门禁仍有 65 个错误。通过 M3 时预登记的同接口测试清单找到 test_repair_routing 也有 7 组失败，单独复现。宿主仅为这两份旧调用方登记测试修复范围。
 - test_repair_review.py 与 test_repair_routing.py 使用本轮真实的验证计划、开始与结束事件、按序 G 编号及索引。非 Git 单元夹具只隔离物理位置，真实 Git 三个改树用例保留真实检查，原零基线改用该仓库真实 SHA。没有验证命令时显式登记该事实，不发合成门禁。engine.py 对审核过程中发现复制预设漂移的 GitError 转为审核契约错误，保留拒绝和原始异常。
 - 先复现 930 门禁和 m4-routing-red.log。首次迁移后 3 个真实工作树用例因全零基线被拒，修正后 10 模块 255 项、零失败或跳过，51.617 秒。见 vb-p32/evidence/m4-first.log、m4-scope-migration.log。未向已封存运行注入替身、未削弱候选核验。待 M4 独立复核和原门禁。
+
+<a id="20261217-124108-m4-host"></a>
+## 20261217-124108-m4-host
+
+- 事件 959 原在案 17 项已逐项核销，剩余四组明确反例。宿主在 cb399490 上直接处理，累计自动返工 2/2。
+- engine.py 与 db.py 在实际合入锁内捕获起点，按单父提交核对历史交付，同一提交的空合入不扩大权限。无白名单时按原始交付回退，临时授权不传播。review_repair.py 让自愈继续使用同一轮的实际写入者，完整验收章节随条款进入工人输入，TypeScript 类方法按类名和方法定位，未知成员分开处理。
+- test_repair_scope.py 复现四组反例。新增真实 Git 双方法和单方法多块的正反对照。初次集成因旧夹具模拟 resolve_ref_sha 返回零引用而失败，改为按实际 Git 历史验证当前对象及唯一父提交。10 模块 391 项零失败、重跑、跳过或漏跑，186.503 秒。见 vb-p32/evidence/m4-before-real.log、m4-empty-before.log、m4-owner12.log、m4-owner-fixed.log。待独立签收及原门禁，回退基线 cb399490。

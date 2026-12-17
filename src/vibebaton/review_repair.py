@@ -1416,12 +1416,12 @@ def preview_repair(routing: RepairRouting, *, milestone: bool = False) -> Repair
     return RepairSnapshot(auth, tuple(slots.values()))
 
 
-def repair_start(state: NodeState, routing: RepairRouting) -> RepairTarget | None:
+def repair_start(state: NodeState, routing: RepairRouting, *, self_heal: bool = False) -> RepairTarget | None:
     """Identify the effective writer or overriding lock for both selection and evidence."""
     milestone = state.node.node_kind == "milestone"
     primary = _primary_seat(routing.authorization, milestone)
     if primary and (not routing.writer or _locked(primary, _execution_seats(routing.authorization), milestone)
-                    or (primary.source == "retry" and not state.repairs_used)):
+                    or (primary.source == "retry" and not self_heal and not state.repairs_used)):
         return primary.target
     return routing.writer
 
@@ -1445,7 +1445,7 @@ def choose_repair(state: NodeState, routing: RepairRouting, *, self_heal: bool =
 
     milestone = state.node.node_kind == "milestone"
     auth = routing.authorization
-    start = repair_start(state, routing)
+    start = repair_start(state, routing, self_heal=self_heal)
     if not start:
         return RepairDecision("stop", "no_executor")
     live = preview_repair(routing, milestone=milestone)
@@ -1606,7 +1606,8 @@ class RepairScope:
 def repair_worker_input(state: NodeState, scope: RepairScope, criteria: tuple[CriterionRef, ...],
                         *, goal: str, gate_result: str, children: tuple[NodeState, ...] = (),
                         bindings: tuple[CriterionBinding, ...] = (), approvals: tuple[str, ...] = (),
-                        known_limitations: tuple[str, ...] = (), commands: tuple[str, ...] = ()) -> dict[str, object]:
+                        known_limitations: tuple[str, ...] = (), commands: tuple[str, ...] = (),
+                        acceptance_sections: tuple[str, ...] = ()) -> dict[str, object]:
     """Include all resolved blockers conservatively. Never forward free-form review summaries."""
     blockers = [i for i in state.issues if i.finding.tier == "blocking"]
     required = [i for i in blockers if i.status != IssueStatus.RESOLVED]
@@ -1635,6 +1636,7 @@ def repair_worker_input(state: NodeState, scope: RepairScope, criteria: tuple[Cr
             "goal": goal, "gate_result": gate_result, "allowed_files": scope.allowed_files,
             "approved_scope": [asdict(p) for p in scope.paths],
             "read_only": dict(criteria=[asdict(c) for c in criteria], approvals=approvals,
+                              acceptance_sections=acceptance_sections,
                               bindings=[asdict(b) for b in bindings if b.confirmed],
                               known_limitations=known_limitations, commands=commands),
             "must_fix": [item(i) for i in required],
@@ -1799,12 +1801,36 @@ def _function_map(source: str) -> dict[int, tuple[str, int]]:
         module = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError):
         anchor = None
+        owner = ""
+        depth = 0
+        class_depth = None
         for line, row in enumerate(source.splitlines(), 1):
-            match = re.match(r"\s*(?:(?:export|default|async|public|static)\s+)*(?:def|function|class|func|fn|const|let)\s+(\w+)", row)
-            if match:
-                anchor = (match[1], line)
+            # Keep the class name in method identities: different components
+            # routinely implement handlers with identical names.
+            clean = re.sub(r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`|//.*$)""", "", row)
+            match = re.match(r"\s*(?:(?:export|default|async|public|static|abstract)\s+)*"
+                             r"(def|function|class|func|fn|const|let)\s+(\w+)", clean)
+            if match and match[1] == "class":
+                owner, class_depth = match[2], depth + 1
+                anchor = (owner, line)
+            elif class_depth is not None and depth == class_depth:
+                method = re.match(
+                    r"\s*(?:(?:public|private|protected|static|async|override|abstract|get|set|readonly)\s+)*"
+                    r"\*?([#$\w]+)\s*(?:<[^>]+>)?\s*(?:\(|=\s*(?:async\s+)?\()", clean)
+                # Unknown class members get a separate anchor rather than
+                # silently inheriting responsibility from the previous method.
+                if method:
+                    anchor = (owner + "." + method[1], line)
+                elif clean.strip() and not clean.lstrip().startswith(("}", "@")):
+                    anchor = (owner + ".<member>", line)
+            elif match and class_depth is None:
+                anchor = (match[2], line)
             if anchor:
                 result[line] = anchor
+            depth += clean.count("{") - clean.count("}")
+            if class_depth is not None and depth < class_depth and "}" in clean:
+                class_depth = anchor = None
+                owner = ""
         return result
     pending = [(module, "")]
     while pending:
