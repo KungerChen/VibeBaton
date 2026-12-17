@@ -6332,3 +6332,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - AC15 用 Python 限定名和责任行区分不同类的同名方法，真实 Git 测试覆盖新增行误归属。AC16 补 TAP 空计划和 Tests: 0 total。初测发现 strip 会消除嵌套计划缩进，保留行首后单项通过。AC16、AC17 新增真实隔离门禁、无效审核和补正贯通测试，单项通过，核对一次门禁和一次返修。
 - 定向模块验证进行中。未改门禁、未运行全量，待引擎集成和用户验收。
 - 最终结果：指定五模块单跑均通过，scope 初跑 21 项，新增贯通测试另跑 1 项。第一次合跑 70 项，gate_suite 在修正缩进前首跑和重试失败，修正后独跑通过，脚本标记 FLAKY。修改完成后重新执行 python scripts/run_tests_parallel.py test_repair_scope test_repair_git test_repair_gate_suite test_repair_paths test_repair_delta，22、13、8、14、14 共 71 项通过，307.497 秒，0 失败、0 不稳定、0 未运行。git diff --check 通过。gate-1 的旧夹具仍受白名单限制，未修改。全量门禁待引擎执行。
+
+<a id="20261217-121429-m4-receipts"></a>
+## 20261217-121429-m4-receipts
+
+- 2026-12-17 PST，自举 55bd1d，M4 自动返修已 2/2。6b623f69 的第二道定向门禁仍有 65 个错误。通过 M3 时预登记的同接口测试清单找到 test_repair_routing 也有 7 组失败，单独复现。宿主仅为这两份旧调用方登记测试修复范围。
+- test_repair_review.py 与 test_repair_routing.py 使用本轮真实的验证计划、开始与结束事件、按序 G 编号及索引。非 Git 单元夹具只隔离物理位置，真实 Git 三个改树用例保留真实检查，原零基线改用该仓库真实 SHA。没有验证命令时显式登记该事实，不发合成门禁。engine.py 对审核过程中发现复制预设漂移的 GitError 转为审核契约错误，保留拒绝和原始异常。
+- 先复现 930 门禁和 m4-routing-red.log。首次迁移后 3 个真实工作树用例因全零基线被拒，修正后 10 模块 255 项、零失败或跳过，51.617 秒。见 vb-p32/evidence/m4-first.log、m4-scope-migration.log。未向已封存运行注入替身、未削弱候选核验。待 M4 独立复核和原门禁。

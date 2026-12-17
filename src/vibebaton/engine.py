@@ -5431,9 +5431,12 @@ class OrchestrationEngine:
     @staticmethod
     def _review_workspace(workdir: Path, tree_sha: str) -> str:
         tree = _run_git(workdir, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
-        git_ops.repair_checkout(workdir)
-        if (tree != tree_sha or git_ops._repair_dirty(workdir)
-                or _run_git(workdir, ["write-tree"]).stdout.strip() != tree_sha):
+        try:
+            git_ops.repair_checkout(workdir)
+            dirty = git_ops._repair_dirty(workdir)
+        except GitError as exc:
+            raise SchemaValidationError("Review candidate changed in index or working tree") from exc
+        if tree != tree_sha or dirty or _run_git(workdir, ["write-tree"]).stdout.strip() != tree_sha:
             raise SchemaValidationError("Review candidate changed in index or working tree")
         return _run_git(workdir, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
 

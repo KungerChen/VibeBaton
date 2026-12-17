@@ -17,7 +17,8 @@ from vibebaton.review_repair import (
 from tests.test_engine_poll_and_cleanup import EngineHarness
 from vibebaton.cli_runner import CLIResult, parse_cli_output_and_usage
 from vibebaton.config import FallbackTarget, ProviderConfig, RoleConfig
-from vibebaton.evidence import ReviewSample, record_gate_receipts
+from vibebaton.evidence import ReviewSample, index_gate_suite, record_gate_started, record_gate_receipts
+from vibebaton.review_repair import ValidationRound
 from vibebaton.gates import GateCommandResult
 from vibebaton.schemas import (
     CriterionBinding, MilestoneSpec, PlanDAG, RunLimitPause, SchemaValidationError, TaskSpec, VerdictKind,
@@ -336,32 +337,42 @@ class ReviewIntegrationTests(EngineHarness):
         candidate = state.candidate
         if not real_tree:
             self.enterContext(patch.object(self.engine, "_review_workspace", return_value="## main"))
+            # The in-memory transport harness has no Git checkout. Only stand in
+            # for the physical identity, preserving all manifest and log checks.
+            self.enterContext(patch("vibebaton.evidence.check_gate_candidate",
+                                    side_effect=lambda c, root: c.tree_sha + ":" + str(root)))
         if real_tree:
             from vibebaton.git_ops import resolve_ref_sha
-            candidate = replace(candidate, candidate_sha=resolve_ref_sha(real_tree, "HEAD"),
+            head = resolve_ref_sha(real_tree, "HEAD")
+            candidate = replace(candidate, base_sha=head, candidate_sha=head,
                                 tree_sha=subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"],
                                                                  cwd=real_tree, text=True).strip())
             state = replace(state, candidate=candidate, gate_suite=replace(state.gate_suite, candidate=candidate),
                             pending=Pending("review", replace(state.pending.request, candidate=candidate)))
         self.git["resolve_ref_sha"].return_value = candidate.candidate_sha
-        gate = GateCommandResult("python check.py", True, 0, "passed", "", 1)
+        workdir = real_tree or self.repo
         if no_gate:
-            state = replace(state, gate_suite=replace(state.gate_suite, receipt_ids=()))
+            state = replace(state, gate_suite=None)
         else:
+            gate = GateCommandResult("python check.py", True, 0, "passed", "", 1)
+            validation = ValidationRound(candidate, state.gate_suite.gate_suite_id, (gate.command,))
+            record_gate_started(self.store, validation, 1, 1, gate.command, workdir=workdir, timeout_sec=30)
             record_gate_receipts(self.store, "v1", self.node.node_kind, self.node.target_id, [gate],
-                                 suite=state.gate_suite)
-            event = self.store.get_events("v1")[-1]
+                                 validation=validation, workdir=workdir)
+            index = index_gate_suite(validation, self.store.get_events("v1", limit=-1), workdir=workdir)
+            state = replace(state, gate_suite=index.suite)
         artifacts = {"F1": "src/a.py\npreserve()", "H1": "+preserve()"}
         refs = tuple(EvidenceRef(key, category, f"{candidate.tree_sha}/{category}/"
                                  + hashlib.sha256(artifacts[key].encode()).hexdigest())
                      for key, category in (("F1", "file"), ("H1", "change")))
         if not no_gate:
-            refs += (EvidenceRef("G17", "gate", f"event/{event['id']}"),)
+            refs += index.refs
         evidence = CandidateEvidence(candidate, refs, state.gate_suite, {})
-        request = replace(state.pending.request, review_kind=kind, evidence=refs)
+        request = replace(state.pending.request, review_kind=kind, evidence=refs, no_commands=no_gate)
         state = replace(state, pending=Pending("review", request))
         self.store.commit_repair(self.node, state, expected_revision=None, operation_id="start", request_id=None)
-        self.sample = ReviewSample(request, milestone if final else task, digest, evidence, artifacts, 50000)
+        self.sample = ReviewSample(request, milestone if final else task, digest, evidence, artifacts, 50000,
+                                   workdir=workdir)
         cfg = self.engine.cfg
         (self.repo / "prompts").mkdir()
         (self.repo / "legacy.md").write_text("conflicting template")
@@ -725,7 +736,7 @@ class ReviewIntegrationTests(EngineHarness):
     async def test_service_failure_and_bad_evidence(self):
         self.prepare()
         sample = self.sample
-        for key in ("F1", "G17"):
+        for key in ("F1", "G1"):
             self.sample = replace(sample, artifacts={**sample.artifacts, key: "forged"})
             with self.assertRaises(SchemaValidationError):
                 await self.call()

@@ -864,7 +864,9 @@ class RepairDispatchTests(EngineHarness):
             self.assertFalse(self.events("role_invoked"))
 
     async def test_regression_requires_bound_opposite_receipts(self):
-        from vibebaton.evidence import record_gate_receipts
+        from vibebaton.evidence import record_gate_receipts, record_gate_started
+        self.enterContext(patch("vibebaton.evidence.check_gate_candidate",
+                                side_effect=lambda c, root: c.tree_sha + ":" + str(root)))
 
         for mode in ("verified", "wrong_candidate", "other_check", "wrong_suite", "no_failure", "environment", "late"):
             with self.subTest(mode=mode):
@@ -881,8 +883,17 @@ class RepairDispatchTests(EngineHarness):
                     result = dict(command="other" if code and mode == "other_check" else "test guard",
                                   exit_code=0 if mode == "no_failure" else code, passed=not code,
                                   duration_sec=1, stdout="", stderr="", environment_error=mode == "environment")
-                    record_gate_receipts(self.store, self.rid, "task", self.task.id, [result],
-                                         task_id=self.task.id, suite=suite)
+                    # G1 of the first validation and G2 of the next one refer
+                    # to the same command, executed for different candidates.
+                    checks = ([dict(result, command="setup", passed=True, exit_code=0,
+                                    environment_error=False)] if code else []) + [result]
+                    manifest = rr.ValidationRound(suite.candidate, suite.gate_suite_id,
+                                                  tuple(r["command"] for r in checks))
+                    for i, check in enumerate(checks, 1):
+                        record_gate_started(self.store, manifest, i, len(checks), check["command"],
+                                            workdir=self.repo, milestone_id="M1", timeout_sec=30)
+                    record_gate_receipts(self.store, self.rid, "task", self.task.id, checks, task_id=self.task.id,
+                                         validation=manifest, workdir=self.repo, milestone_id="M1")
                 if mode != "late":
                     self.commit(fx.initial_review(state))
                 await self.invoke(regression=rr.RegressionProof("R2", "G1", "G2"))
