@@ -432,6 +432,9 @@ class _ProviderQuotaExhausted(RuntimeError):
         super().__init__(prefix + (f": {detail}" if detail else ""))
 
 
+_REPAIR_NOT_STARTED = ("startup_error", "template_error")
+
+
 class RepairStopped(RuntimeError):
     """A v1 repair has no safe automatic dispatch left."""
 
@@ -1590,8 +1593,7 @@ class OrchestrationEngine:
 
     @staticmethod
     def _repair_domain(task: TaskSpec) -> str:
-        domain, source = scene_mode.infer_domain(task)
-        return domain if source != "default" else ""
+        return scene_mode.infer_domain(task)[0]
 
     def preview_repair(
         self, *, task: TaskSpec | None, overrides: dict[str, str],
@@ -1607,13 +1609,13 @@ class OrchestrationEngine:
         exclusions = []
 
         def add(name: str, provider: str, model: str, source: rr.SeatSource, purpose: rr.SeatPurpose,
-                fallback: bool = False, allocated: bool = False) -> None:
+                fallback: bool = False, allocated: bool = False, allocation_source: rr.AllocationSource = "primary") -> None:
             try:
                 target = rr.RepairTarget.from_spec(name, provider, model)
             except SchemaValidationError:
                 exclusions.append(f"{name}:{source}:invalid_target")
                 return
-            seats.append(rr.RepairSeat(target, source, purpose, fallback, allocated))
+            seats.append(rr.RepairSeat(target, source, purpose, fallback, allocated, allocation_source))
 
         for name in dict.fromkeys((primary, expert)):
             if name not in cfg.roles:
@@ -1621,13 +1623,15 @@ class OrchestrationEngine:
             purpose = "execute" if name == primary else "expert"
             scene = scene_mode.scene_for(domain or "backend", name) if task else None
             preferred = scenes[scene]["execute"] if scenes and scene in scenes else ()
-            for index, spec in enumerate(preferred):
+            scene_start = len(seats)
+            for spec in preferred:
                 provider, _, model = spec.partition(":")
-                add(name, provider, model, "scene", "core" if name != primary else purpose, bool(index))
+                add(name, provider, model, "scene", "core" if name != primary else purpose, len(seats) > scene_start)
             role = cfg.roles[name]
             source = "lineup" if name in overrides else "default"
             provider, model = role.provider, role.model
             allocated = False
+            origin = "primary"
             if name in overrides:
                 spec = overrides[name].strip()
                 if ":" in spec and spec.partition(":")[0] not in cfg.providers:
@@ -1641,14 +1645,23 @@ class OrchestrationEngine:
                 try:
                     provider, model, _, pinned = self._resolve_task_worker_model(
                         task, cfg, catalog if catalog is not None else build_model_catalog(cfg, None), name, {}, None,
+                        repair_v1=True,
                     )
                 except (ValueError, KeyError):
                     exclusions.append(f"{name}:allocation:unavailable")
                 else:
-                    if pinned and not preferred:
+                    if pinned:
                         source = "pinned"
                     allocated = (provider, model) != (role.provider, role.model)
-            add(name, provider, model, source, purpose, allocated=allocated)
+                    if allocated:
+                        identity = (provider, rr.canonical_repair_model(provider, model.partition("@")[0]))
+                        for index, (channel, spec) in enumerate(allocation._role_targets(role)):
+                            if identity == (channel, rr.canonical_repair_model(channel, spec.partition("@")[0])):
+                                origin = "fallback" if index else "primary"
+                                break
+                        else:
+                            origin = "plan"
+            add(name, provider, model, source, purpose, allocated=allocated, allocation_source=origin)
             for fb in role.fallback:
                 if fb.model:
                     add(name, fb.provider, fb.model, "default" if source == "pinned" else source, purpose, True)
@@ -1677,6 +1690,17 @@ class OrchestrationEngine:
             provider_states=self._repair_provider_states(cfg, auth.seats),
             domain=domain, tier=task.tier if task else TaskTier.CRITICAL,
         )
+        if any(s.source == "pinned" for s in seats):
+            # Only an executable scene can supersede a pin. Preserve the pin
+            # as a lock if the actual first writer falls back to it.
+            usable = any(s.source == "scene" and s.purpose == "execute"
+                         and route.availability.get(s.target) == "ready" for s in seats)
+            if usable:
+                seats = [replace(s, source="default", shadowed_pin=True) if s.source == "pinned" else s
+                         for s in seats]
+            else:
+                seats = [s for s in seats if s.source != "scene" or s.purpose != "execute"]
+            route = replace(route, authorization=replace(auth, seats=tuple(seats)))
         return rr.preview_repair(route, milestone=task is None)
 
     def _repair_snapshots(self, run_id: str, catalog: list[ModelCapability] | None = None) -> dict[str, Any]:
@@ -1798,7 +1822,7 @@ class OrchestrationEngine:
             elif (data.get("purpose") != node.node_kind + "_repair" or data.get("cycle") != state.cycle
                   or (data.get("round"), data.get("candidate_id")) not in completed):
                 continue
-            if data.get("failure_kind") == "startup_error" or data["status"] in ("auth_failed", "rate_limited"):
+            if data.get("failure_kind") in _REPAIR_NOT_STARTED or data["status"] in ("auth_failed", "rate_limited"):
                 continue
             target = rr.RepairTarget.from_spec(data["role"], data["provider"], data["model"])
             tried.append(target)
@@ -1819,13 +1843,16 @@ class OrchestrationEngine:
 
             def matches(provider: str, model: str) -> bool:
                 try:
-                    return rr.RepairTarget.from_spec(t.role, provider, model) == t
+                    current = rr.RepairTarget.from_spec(t.role, provider, model)
+                    if seat.allocated:
+                        return (current.provider, current.model) == (t.provider, t.model)
+                    return current == t
                 except SchemaValidationError:
                     return False
 
-            if seat.fallback:
+            if seat.fallback or seat.allocation_source == "fallback":
                 return any(matches(f.provider, f.model) for f in role.fallback if f.model)
-            return seat.allocated or seat.source == "lineup" or matches(role.provider, role.model)
+            return seat.allocation_source == "plan" or seat.source == "lineup" or matches(role.provider, role.model)
 
         active = replace(auth, seats=tuple(s for s in auth.seats if retained(s)))
         route = allocation.build_repair_routing(
@@ -1875,7 +1902,7 @@ class OrchestrationEngine:
         attempt = 1
         refundable = True
         void_reason = ""
-        transitioned = False
+        stepped_up = took_over = False
 
         def choose(route: rr.RepairRouting) -> rr.RepairDecision:
             decision = rr.choose_repair(state, route)
@@ -1933,7 +1960,12 @@ class OrchestrationEngine:
                 candidate_target=asdict(target) if target else None, attempt=attempt,
             )
             if decision.reason == "regression":
-                details["regression"] = asdict(call.regression)
+                proof = call.regression
+                details["regression"] = dict(review_id=proof.review_id, kind="change" if proof.changed_path else "check")
+                if proof.changed_path:
+                    details["regression"]["issue_id"] = proof.causal_issue(state)
+                else:
+                    details["regression"].update(previous_pass=proof.previous_pass, current_failure=proof.current_failure)
 
             def record(**fields: Any) -> None:
                 self.store.log_event(rid, "repair_routing", task_id=task_id, milestone_id=milestone_id,
@@ -2022,7 +2054,7 @@ class OrchestrationEngine:
                 if res is None:
                     reason = "route_changed"
                     continue
-                status = res.failure_kind if res.failure_kind == "startup_error" else res.status
+                status = res.failure_kind if res.failure_kind in _REPAIR_NOT_STARTED else res.status
                 if status == "ok":
                     self.store.reset_provider_backoff(target.provider, only_if_expired=True)
                     return res, f"{target.provider}:{target.spec}"
@@ -2033,15 +2065,13 @@ class OrchestrationEngine:
                         reset_at=res.reset_at if res.reliable_reset else None,
                         quota_kind=res.quota_kind or "window_cooldown", rate_limit_summary=res.quota_summary,
                     )
-                if status == "startup_error" and call.unchanged is None:
-                    void_reason = status
-                    refund()
-                    reason = "startup_error"
-                    raise RepairStopped(reason)
                 if not call.unchanged or call.unchanged() is not True:
-                    reason = "unknown_write"
+                    if status in _REPAIR_NOT_STARTED:
+                        void_reason = status
+                        refund()
+                    reason = status if status in _REPAIR_NOT_STARTED and not call.unchanged else "unknown_write"
                     raise RepairStopped(reason)
-                refundable = refundable and status in ("startup_error", "auth_failed")
+                refundable = refundable and status in (*_REPAIR_NOT_STARTED, "auth_failed")
                 void_reason = status
                 if (status != "rate_limited" or res.quota_kind == "billing_exhausted"
                         or self.store.get_provider_cooldown(target.provider) <= 0):
@@ -2063,22 +2093,25 @@ class OrchestrationEngine:
             finally:
                 if dispatched and status == "cancelled":
                     status, reason = "interrupted", "unknown_write"
-                executed = dispatched and status not in ("startup_error", "auth_failed", "interrupted", "rate_limited")
-                transition_due = executed and not transitioned
-                transitioned |= executed
+                executed = dispatched and status not in (
+                    *_REPAIR_NOT_STARTED, "auth_failed", "interrupted", "rate_limited")
+                step = executed and option.capability_upgrade and not stepped_up
+                takeover = executed and option.role_takeover and not took_over
+                stepped_up |= step
+                took_over |= takeover
                 record(phase="result", status=status, reason=reason, call_id=plan_id if dispatched else None,
                        repairs_used=state.repairs_used + int(item is not None),
                        actual_target=asdict(target) if executed else None,
-                       role_takeover=transition_due and option.role_takeover,
-                       capability_upgrade=transition_due and option.capability_upgrade,
+                       role_takeover=takeover,
+                       capability_upgrade=step,
                        availability_fallback=dispatched and (option.availability_fallback or target != decision.planned))
-                if task_id and transition_due:
+                if task_id and (step or takeover):
                     transition = {"call_id": plan_id, "task_id": task_id, "attempt": details["attempt"],
                                   "from": f"{start.provider}:{start.spec}", "to": f"{target.provider}:{target.spec}"}
-                    if option.role_takeover:
+                    if takeover:
                         self.store.log_event(rid, "task_escalated", task_id=task_id, milestone_id=milestone_id,
                                              payload=transition)
-                    if option.capability_upgrade:
+                    if step:
                         self.store.log_event(rid, "task_step_up", task_id=task_id, milestone_id=milestone_id,
                                              payload=transition)
 
@@ -3530,6 +3563,7 @@ class OrchestrationEngine:
         role_name: str,
         overrides: dict[str, str],
         step_up_target: tuple[str, str] | None,
+        *, repair_v1: bool = False,
     ) -> tuple[str, str, str, bool]:
         """Resolve a worker target and indicate whether it honors the planner's pin."""
         if role_name in overrides:
@@ -3542,7 +3576,7 @@ class OrchestrationEngine:
         pin = None
         if task.pinned and task.assigned_model:
             pin = parse_model_spec(task.assigned_model, cfg.roles[task.assignee_role].provider, cfg.providers)
-            if pin[0] == "claude_sub":
+            if repair_v1 and pin[0] == "claude_sub":
                 base, suffix, effort = pin[1].partition("@")
                 canonical = rr.canonical_repair_model(pin[0], base)
                 for cap in catalog:
@@ -3566,8 +3600,10 @@ class OrchestrationEngine:
             # A model added by hot reload can become the role default before the next catalog is built.
             return role.provider, role.model, "Using the hot-reloaded role default.", False
 
-        provider, model, reason = resolve_task_allocation(task, cfg, catalog, cfg.policies.budget_profile)
-        if pin:
+        provider, model, reason = resolve_task_allocation(
+            task, cfg, catalog, cfg.policies.budget_profile, execution_only=repair_v1,
+        )
+        if repair_v1 and pin:
             capability = allocation._find_capability(catalog, *pin)
             pin = (pin[0], allocation._with_role_speed(role, *pin)) if capability and capability.ready else None
         return provider, model, reason, (provider, model) == pin
@@ -3729,6 +3765,7 @@ class OrchestrationEngine:
                 else:
                     provider, model, reason, pin_honored = self._resolve_task_worker_model(
                         planned_task, cfg, catalog, current_role, overrides, step_up_target,
+                        repair_v1=self.store.repair_contract(run_id) == Contract.V1,
                     )
                     role = cfg.roles[current_role]
                     if current_role not in overrides and (provider, model) != (role.provider, role.model):

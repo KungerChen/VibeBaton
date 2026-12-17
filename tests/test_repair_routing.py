@@ -49,7 +49,7 @@ def initial(kind="task", limit=2):
     return rr.NodeState(node, 0, limit, rr.Candidate(node, 0, "c0", "base", "head", "tree"))
 
 
-def reviewed(state, verdict=VerdictKind.MINOR_FIX, new=1, persistent=False, *, cause="", failed_check=""):
+def reviewed(state, verdict=VerdictKind.MINOR_FIX, new=1, persistent=False, *, cause="", failed_check="", message=""):
     request = rr.ReviewRequest(f"r{len(state.reviews)}", state.candidate, "full",
                                tuple(i.id for i in state.issues), (rr.EvidenceRef("diff", "change", "receipt"),))
     suite = rr.GateSuite("suite-" + request.review_id, state.candidate, not failed_check,
@@ -57,7 +57,7 @@ def reviewed(state, verdict=VerdictKind.MINOR_FIX, new=1, persistent=False, *, c
     state = rr.queue_review(state, rr.ReviewDispatch(request, suite))
     checks = tuple(rr.IssueCheck(i.id, "open" if persistent else "resolved", ("diff",), "checked")
                    for i in state.issues)
-    findings = tuple(rr.Finding("a.py", "bug", f"{request.review_id}-{n}", "AC", "fix", "test", line=1)
+    findings = tuple(rr.Finding("a.py", "bug", message or f"{request.review_id}-{n}", "AC", "fix", "test", line=1)
                      for n in range(new))
     return rr.apply_review(state, rr.Review(request, "reviewer@ultra", verdict, "checked", findings, checks,
                                             escalate_reason=cause))
@@ -144,7 +144,7 @@ class RepairRoutingTests(unittest.TestCase):
     def test_regression_requires_same_check_or_actual_change_and_cause(self):
         state = reviewed(repaired(initial("milestone"),
                                   rr.RepairDecision("dispatch", "gate", rr.RepairOption(EXPERT), EXPERT)),
-                         cause="diff removed guard")
+                         cause="diff removed guard", message="diff removed guard allowing invalid presets through")
         for passed, failed, path, cause, expected in (
             ("A", "A", "", "", False), ("A", "B", "", "", False),
             ("", "", "a.py", "diff removed guard", True), ("", "", "a.py", "unreported", False), ("", "", "old.py", "old defect", False),
@@ -363,16 +363,21 @@ class RepairDispatchTests(EngineHarness):
         return await self.engine.invoke_repair(
             self.node, prompt="repair", workdir=self.repo, artifact_key="fix", allowed_files=("src/presets.py",), **kw)
 
-    def seal_and_reject(self):
+    def seal_and_reject(self, number=2):
         state = self.store.get_repair_state(self.node)
         item = state.rounds[-1]
         attempts = tuple(rr.RepairAttempt(p["attempt"], p["provider"] + ":" + p["model"], p["artifact_key"])
                          for p in self.events("role_completed") if p.get("round") == item.round)
-        state = self.commit(replace(item, attempts=attempts, output_candidate=fx.candidate(2, self.node),
+        state = self.commit(replace(item, attempts=attempts, output_candidate=fx.candidate(number, self.node),
                                     changed_paths=("src/presets.py",)))
-        pending = fx.awaiting_review(2, state)
+        pending = fx.awaiting_review(number, state)
         state = self.commit(rr.ReviewDispatch(pending.pending.request, pending.gate_suite))
-        self.commit(fx.followup_review(state))
+        if number == 2:
+            self.commit(fx.followup_review(state))
+        else:
+            checks = tuple(rr.IssueCheck(i.id, "resolved" if i.status == rr.IssueStatus.RESOLVED else "open",
+                                         ("H1",), "checked") for i in state.issues)
+            self.commit(replace(fx.followup_review(state, ()), issue_checks=checks))
 
     async def test_preview_to_actual_then_budget_stop(self):
         for milestone in (False, True):
@@ -745,12 +750,12 @@ class RepairDispatchTests(EngineHarness):
         model["provider_listed"].append(alternate.provider)
         model["provider_efforts"][alternate.provider] = ["medium"]
         model["effort_sources"][alternate.provider] = "cli_models"
-        for mode in ("startup", "long_wait"):
+        for mode in ("startup", "template", "long_wait"):
             with self.subTest(mode=mode):
                 self.start(major=True)
                 self.cfg.policies.max_quota_sleep_sec = 5
-                if mode == "startup":
-                    self.cli.side_effect = [CLIResult("error", 1, "", "", 0, [], failure_kind="startup_error"),
+                if mode != "long_wait":
+                    self.cli.side_effect = [CLIResult("error", 1, "", "", 0, [], failure_kind=mode + "_error"),
                                             CLIResult("ok", 0, "", "", 1, [])]
                 else:
                     self.cli.side_effect = None
@@ -760,7 +765,7 @@ class RepairDispatchTests(EngineHarness):
                 result = self.events("repair_routing")[-1]
                 self.assertEqual(result["actual_target"], asdict(alternate))
                 self.assertTrue(result["availability_fallback"])
-                self.assertEqual(len(self.events("role_completed")), 2 if mode == "startup" else 1)
+                self.assertEqual(len(self.events("role_completed")), 2 if mode != "long_wait" else 1)
                 for kind in ("task_step_up", "task_escalated", "repair_round_registered"):
                     self.assertEqual(len(self.events(kind)), 1)
                 self.assertFalse(self.events("repair_round_voided"))
@@ -977,3 +982,218 @@ class RepairDispatchTests(EngineHarness):
         self.assertEqual(self.events("role_completed")[0]["model"], WORKER.spec)
         self.assertTrue(self.events("repair_routing")[-1]["availability_fallback"])
         self.assertFalse(self.events("task_step_up"))
+
+    async def test_budget_never_grants_reviewer_execution(self):
+        for profile in ("max_quality", "eco"):
+            self.cfg.policies.budget_profile = profile
+            for reverse in (False, True):
+                with self.subTest(profile=profile, reverse=reverse):
+                    self.cfg.roles = dict(reversed(self.cfg.roles.items()))
+                    self.start()
+                    preview = self.engine.preview_repair(task=self.task, overrides={})
+                    self.assertEqual(preview.slots[0].start, WORKER)
+                    await self.invoke()
+                    self.seal_and_reject()
+                    await self.invoke()
+                    self.assertEqual([p["model"] for p in self.events("role_completed")], [WORKER.spec, HIGH.spec])
+
+    async def test_removed_allocated_model_revokes_all_levels(self):
+        self.cfg.providers.pop(BACKUP.provider)
+        self.models[0] = entry(WORKER)
+        self.start()
+        self.engine._repair_snapshots(self.rid)
+        self.cfg.roles[WORKER.role].model = "gpt-new@medium"
+        with self.assertRaises(RepairStopped):
+            await self.invoke()
+        self.assertFalse(self.events("role_invoked"))
+        self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 0)
+
+    async def test_missing_scenes_preserve_effective_pin(self):
+        self.task = replace(self.task, pinned=True, assigned_model=WORKER.spec)
+        for targets in (["absent:other@medium"], ["absent:other@medium", "dsh:deepseek-v4-pro@max"]):
+            with self.subTest(targets=targets):
+                table = {"backend_bulk": {"execute": targets}}
+                self.start()
+                self.store.log_event(self.rid, "guided_launch_selection", payload={"scenes": {"table": table}})
+                preview = self.engine.preview_repair(task=self.task, overrides={}, scenes=table)
+                self.assertEqual(rr._primary_seat(preview.authorization, False).source, "pinned")
+                await self.invoke()
+                self.seal_and_reject()
+                with self.assertRaisesRegex(RepairStopped, "locked"):
+                    await self.invoke()
+                self.assertEqual([e["model"] for e in self.events("role_completed")], [WORKER.spec])
+
+    async def test_invalid_lineup_cannot_select_expert(self):
+        self.cfg.roles[WORKER.role].fallback.append(FallbackTarget("dsh", "bad@bogus"))
+        for suffix in ("high+", "bogus"):
+            self.start(overrides={WORKER.role: "codex_sub:gpt-6-luna@" + suffix})
+            with self.assertRaises(RepairStopped):
+                await self.invoke()
+            self.assertFalse(self.events("role_invoked"))
+            self.assertFalse(self.events("repair_round_registered"))
+
+    async def test_default_backend_ranking(self):
+        ranking = {"boards": {"Agentic Code": {"ranks": {
+            normalize_model_name(WORKER.model): 1, normalize_model_name(EXPERT.model): 2}}}}
+        with patch("vibebaton.panel_ranking.read_scene_ranking", return_value=ranking):
+            for domain in (None, "backend"):
+                self.task = replace(self.task, domain=domain)
+                self.start(major=True)
+                self.engine._repair_snapshots(self.rid)
+                with self.assertRaisesRegex(RepairStopped, "no_eligible_upgrade"):
+                    await self.invoke()
+                self.assertFalse(self.events("role_invoked"))
+
+    async def test_empty_authoritative_efforts_revoke_target(self):
+        for source in ("cli_declared", "cli_models"):
+            self.models[2] = entry(BACKUP)
+            self.start()
+            if source == "cli_declared":
+                self.manual(BACKUP)
+            else:
+                self.store.log_event(self.rid, "guided_launch_selection", payload={
+                    "scenes": {"table": {"backend_bulk": {"execute": ["dsh:" + BACKUP.spec]}}}})
+            self.engine._repair_snapshots(self.rid)
+            self.models[2] = entry(BACKUP, source, ())
+            if source == "cli_declared":
+                with self.assertRaises(RepairStopped):
+                    await self.invoke()
+                self.assertFalse(self.events("role_invoked"))
+            else:
+                await self.invoke()
+                self.assertEqual(self.events("role_completed")[0]["model"], WORKER.spec)
+
+    async def test_lower_effort_revocation_preserves_frozen_ladder(self):
+        for after in (1, 2):
+            with self.subTest(after=after):
+                self.models[0] = entry(WORKER)
+                self.start(limit=3)
+                for number in (1, 2, 3):
+                    await self.invoke()
+                    if number == after:
+                        self.models[0] = entry(WORKER, efforts=("high", "max"))
+                    if number < 3:
+                        self.seal_and_reject(number + 1)
+                self.assertEqual([p["model"] for p in self.events("role_completed")],
+                                 [WORKER.spec, HIGH.spec, MAX.spec])
+                self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 3)
+
+    async def test_template_error_voids_unstarted_calls(self):
+        from vibebaton.cli_runner import run_provider_cli
+        self.cli.side_effect = run_provider_cli
+        for provider in self.cfg.providers.values():
+            provider.command = ["worker.cmd", "{model}", "{prompt}"]
+        for fallback in (False, True):
+            self.start(major=True)
+            if fallback:
+                self.cfg.roles[EXPERT.role].fallback.append(FallbackTarget(BACKUP.provider, BACKUP.spec))
+            with patch("vibebaton.cli_runner.sys.platform", "win32"), patch(
+                    "vibebaton.cli_runner.resolve_cli_binary", return_value=None), patch(
+                    "vibebaton.cli_runner._start_cli_process", side_effect=AssertionError) as launch, patch(
+                    "vibebaton.panel_ranking.read_scene_ranking", return_value=None):
+                with self.assertRaises(RepairStopped):
+                    await self.engine.invoke_repair(self.node, prompt="a & b", workdir=self.repo,
+                        artifact_key="batch", allowed_files=(fx.A.file,), unchanged=(lambda: True) if fallback else None)
+                launch.assert_not_called()
+            self.assertEqual([e["failure_kind"] for e in self.events("role_completed")],
+                             ["template_error"] * (2 if fallback else 1))
+            self.assertFalse(self.events("task_step_up"))
+            self.assertFalse(self.events("task_escalated"))
+            self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 0)
+            self.assertEqual(len(self.events("repair_round_voided")), 1)
+
+    async def test_takeover_after_started_step(self):
+        self.start()
+        await self.invoke()
+        self.seal_and_reject()
+        self.cli.side_effect = [CLIResult("error", 1, "", "", 1, []), CLIResult("ok", 0, "", "", 1, [])]
+        await self.invoke(unchanged=lambda: True)
+        calls = self.events("role_completed")
+        self.assertEqual([p["model"] for p in calls], [WORKER.spec, HIGH.spec, EXPERT.spec])
+        for kind, call in (("task_step_up", calls[1]), ("task_escalated", calls[2])):
+            self.assertEqual([p["call_id"] for p in self.events(kind)], [call["call_id"]])
+        self.assertTrue(self.events("repair_routing")[-1]["role_takeover"])
+
+    async def test_legacy_pin_resolution_is_unchanged(self):
+        from vibebaton.config import build_model_catalog
+        task = replace(self.task, pinned=True, assigned_model="gpt-6-luna@medium")
+        catalog = build_model_catalog(self.cfg, None)
+        legacy = self.engine._resolve_task_worker_model(task, self.cfg, catalog, WORKER.role, {}, None)
+        self.assertEqual((legacy[1], legacy[3]), (WORKER.spec, False))
+        self.assertEqual(self.engine.preview_repair(task=task, overrides={}).authorization.seats[0].source, "pinned")
+
+    async def test_review_cause_requires_behavior_and_stays_private(self):
+        for cause, valid in (("H1", False), ("H1 H1", False), ("H1 existing independent defect", False),
+                             ("H1 removed guard causing unrelated damage", False),
+                             ("H1 removed guard PRIVATE_TOKEN causing Preset A is overwritten", True),
+                             ("H1 删除来源校验，导致 Preset A is overwritten", True)):
+            with self.subTest(cause=cause):
+                state = self.start(mechanical=True)
+                request = state.pending.request
+                evidence = rr.CandidateEvidence(state.candidate, request.evidence, state.gate_suite, {}, True)
+                ctx = rr.ReviewContext(state, request, "reviewer", "artifact",
+                                       (rr.CriterionRef("AC11", "f" * 64, 11, "Preserve preset"),), evidence, {})
+                finding = asdict(fx.A)
+                finding.pop("related_paths")
+                if not valid:
+                    finding["message"] = "Existing independent defect"
+                review = rr.validate_review(dict(target_id=self.node.target_id, candidate_id="C2",
+                    verdict="MINOR_FIX", summary="failure", blocking_issues=[finding], issue_checks=[],
+                    change_checks=[], delta_result="related", escalate_reason=cause), ctx)
+                self.assertIsInstance(review, rr.Review)
+                self.commit(review)
+                await self.invoke(regression=rr.RegressionProof("R2", changed_path=fx.A.file, violation=cause))
+                self.assertEqual(self.events("role_completed")[0]["model"], (HIGH if valid else WORKER).spec)
+                events = self.events("repair_routing")
+                self.assertEqual(len(events), 2)
+                if valid:
+                    for event in events:
+                        self.assertEqual(event["regression"], dict(kind="change", issue_id="B001", review_id="R2"))
+                self.assertNotIn("PRIVATE_TOKEN", json.dumps(events))
+                self.assertNotIn(fx.A.file, json.dumps(events))
+
+    async def test_legacy_and_v1_mechanical_pin_behavior(self):
+        from vibebaton.config import build_model_catalog
+        from vibebaton.gates import GateSuiteResult
+
+        provider = "claude_sub"
+        canonical = "claude-opus-5-5@high"
+        self.cfg.providers[provider] = ProviderConfig(provider, command=["worker", "{model}"],
+                                                      env={"CLAUDE_CODE_OAUTH_TOKEN": "fixture"})
+        self.cfg.roles[EXPERT.role] = RoleConfig(EXPERT.role, provider, canonical)
+        catalog = build_model_catalog(self.cfg, None)
+        for pin in ("claude_sub:opus@high", "gpt-6-luna@medium"):
+            for v1 in (False, True):
+                with self.subTest(pin=pin, v1=v1):
+                    self.index += 1
+                    self.rid = f"mechanical{self.index}"
+                    self.store.create_run(self.repo, self.rfc_path, run_id=self.rid)
+                    task = replace(self.task, pinned=True, assigned_model=pin, reviewer_role=None,
+                                   verify_cmd="verify", max_self_heal=0, escalate_role=WORKER.role)
+                    plan = PlanDAG("1", "small", [MilestoneSpec("M1", "test", tasks=[task])])
+                    self.store.register_plan(self.rid, plan)
+                    if v1:
+                        with self.store._connect() as conn:
+                            conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
+                                         (json.dumps(dict(run_id=self.rid, repair_contract=1)), self.rid))
+                    with patch("vibebaton.engine.run_gate_suite", return_value=GateSuiteResult(False, [])), patch(
+                            "vibebaton.engine.compute_step_up_target", side_effect=[(HIGH.provider, HIGH.spec), None]):
+                        await self.engine._execute_task(run_id=self.rid, plan=plan, milestone_id="M1", spec=task,
+                                                        milestone_branch="ms", overrides={}, catalog=catalog)
+                    first = canonical if v1 and pin.startswith("claude") else WORKER.spec
+                    self.assertEqual([e["model"] for e in self.events("role_completed")],
+                                     [first] if v1 else [first, HIGH.spec])
+                    self.assertEqual(len(self.events("task_step_up")), int(not v1))
+
+    async def test_scene_fallback_writer_keeps_pin(self):
+        self.task = replace(self.task, pinned=True, assigned_model=WORKER.spec)
+        self.start()
+        self.store.log_event(self.rid, "guided_launch_selection", payload={
+            "scenes": {"table": {"backend_bulk": {"execute": ["dsh:" + BACKUP.spec]}}}})
+        self.engine._repair_snapshots(self.rid)
+        self.models[2] = entry(BACKUP, efforts=())
+        await self.invoke()
+        self.seal_and_reject()
+        with self.assertRaisesRegex(RepairStopped, "locked"):
+            await self.invoke()
+        self.assertEqual([e["model"] for e in self.events("role_completed")], [WORKER.spec])

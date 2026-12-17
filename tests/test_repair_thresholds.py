@@ -232,7 +232,8 @@ class RepairThresholdTests(unittest.TestCase):
             self.assertEqual(rr.choose_repair(first_only, replace(routing(), regression=uncaused)).reason,
                              "minor_fix")
             state = seal_mechanical(initial(kind, limit=2), base)
-            state = reviewed(state, new=1, cause="diff removed guard", failed_check="passed-check")
+            state = reviewed(state, new=1, cause="diff removed guard", failed_check="passed-check",
+                             message="diff removed guard allowing invalid presets through")
             self.assertEqual((state.valid_rejects, state.repairs_used, len(state.rounds)),
                              (1, int(kind == "milestone"), 1))
             review_id = state.reviews[-1].review.request.review_id

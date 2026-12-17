@@ -6265,3 +6265,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 派发先查控制、限额和节点轮数。按实际提供方等待并重新选模，区分限流、余额耗尽与未启动。逐次计量，独立记录升档、接管与回退。`db.py` 在核销事务内同步里程碑事件。`config.py` 为新版保留配置原始类型是否被转换的标记，旧运行沿用原整数值。任务独立机械自愈不扣审核轮，里程碑继续共用上限。
 - 定向测试使用脚本化 CLI、临时 SQLite 和固定目录。调试中分别修正单提供方实际分配 High 的样本、描述内路径引用、失败门禁不能作为已过证据的夹具。单模块 `test_repair_routing` 49 项、`test_repair_thresholds` 13 项、`test_repair_choices` 11 项、`test_repair_capabilities` 9 项通过。新增晚到回执对照后复查派发和组合结果如下。
 - 最终重跑派发 49 项通过，21.454 秒。`python scripts/run_tests_parallel.py test_repair_routing test_repair_capabilities test_repair_thresholds test_repair_choices` 共 82 项通过，20.641 秒，零跳过、零重试、零未派发。`git diff --check` 通过。已自测，待引擎运行集成提交的全量门禁及用户验收。未调用真实模型，M5 业务合入及 M7 发车交互不在本轮验证范围。
+
+<a id="20261217-073841-m3-dispatch"></a>
+## 20261217-073841-m3-dispatch
+
+- 2026-12-17 PST，分支 `baton/55bd1d/ms-m3`。按 M3 第二次复审处理 12 项阻断，无延期项。回退参考为施工前提交 `c5585836cdd47431d9ef1841b5638f7783161bbe`。
+- 在该提交上添加派发回归后运行 45 项，16 个断言失败、1 个错误。重现了审核席位被预算选中、撤销型号后继续调用、缺失场景解锁钉选、非法主选借用专家、默认领域忽略排名、空强度仍执行、撤销低档丢失后续档、旧版钉选变化、回归证据不足与原文泄露、模板拒绝扣轮、升档后漏记接管。第一次四模块排错剩 3 个因果证据断言失败。
+- `allocation.py`、`engine.py`、`review_repair.py` 将 v1 预算候选限制到执行角色，区分计划指定、主选和备用，派发前复核规范型号。沿用推断的默认领域。区分场景覆盖和回落到钉选。目录明确撤销的强度失效，其余档位独立核对冻结授权。旧版沿用原别名和速度判定。
+- 回归证据须绑定相反检查回执，或关联实际路径、变更引用、对应问题与因果说明。对新增问题采用保守文本核对，说明与问题描述无法匹配或因果关系不明确时按普通打回处理。路由事件仅保留证明类型、审核及问题或检查引用。启动前模板拒绝按未启动核销，实际能力升档和专家接管分别按调用去重。
+- 离线验证使用临时 SQLite、固定目录与脚本化提供方。真实 CLI 批处理参数检查拒绝含 `&` 的提示，进程启动次数为 0。单跑 `test_repair_routing` 62 项、`test_repair_capabilities` 10 项、`test_repair_thresholds` 13 项、`test_repair_choices` 11 项均通过。未调用真实模型，未改门禁或正式发车入口。
+- 指定组合命令 `python scripts/run_tests_parallel.py test_repair_routing test_repair_capabilities test_repair_thresholds test_repair_choices` 通过 96 项，28.871 秒。零跳过、零重试、零不稳定、零未派发。`git diff --check` 通过。已自测，待引擎执行集成提交的全量门禁和用户验收。

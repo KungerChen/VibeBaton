@@ -1029,6 +1029,7 @@ class RepairTarget:
 
 
 SeatSource = Literal["scene", "lineup", "default", "pinned", "node", "retry"]
+AllocationSource = Literal["primary", "fallback", "plan"]
 SeatPurpose = Literal["execute", "core", "expert", "review"]
 
 
@@ -1039,6 +1040,8 @@ class RepairSeat:
     purpose: SeatPurpose = "execute"
     fallback: bool = False
     allocated: bool = False
+    allocation_source: AllocationSource = "primary"
+    shadowed_pin: bool = False
 
 
 @dataclass(frozen=True)
@@ -1079,6 +1082,49 @@ class RegressionProof:
     changed_path: str = ""
     violation: str = ""
 
+    def causal_issue(self, state: NodeState) -> str:
+        """Resolve an accepted change explanation to one unresolved issue."""
+        review = state.reviews[-1].review
+        changes = {ref.id for ref in review.request.evidence if ref.kind == "change"}
+        if self.changed_path not in state.rounds[-1].changed_paths or not changes:
+            return ""
+        # Bind the reviewer’s explanation to the finding, not just its file.
+        # The change and the observed consequence must both be described.
+        references = {ref.id for ref in review.request.evidence}
+        token = r"[A-Za-z0-9_-]+"
+        cited = changes.intersection(re.findall(token, self.violation))
+
+        def detail(text: str) -> str:
+            text = re.sub(token, lambda m: " " if m[0] in references else m[0], text)
+            return " ".join(text.casefold().split()).strip(" .:,-，。：")
+
+        explanation = detail(self.violation)
+        if not re.search(r"[^\W\d_]{2,}", explanation):
+            return ""
+        matches = []
+        for issue in state.unresolved:
+            if issue.finding.file != self.changed_path:
+                continue
+            checked = any(check.id == issue.id and check.evidence == self.violation
+                          and changes.intersection(check.refs) for check in review.issue_checks)
+            if checked:
+                statement = explanation
+            elif cited and issue.finding in review.blocking_issues and review.escalate_reason == self.violation:
+                behavior = detail(issue.finding.message)
+                if not behavior or (behavior not in explanation and explanation not in behavior):
+                    continue
+                statement = max(behavior, explanation, key=len)
+            else:
+                continue
+            relation = re.search(r"\b(?:caus(?:es|ed|ing)|leads? to|led to|so|allowing|because|"
+                                     r"resulting in|therefore)\b|导致|造成|从而|因此|使得|以致|->|→", statement)
+            if not relation:
+                continue
+            cause, effect = statement[:relation.start()], statement[relation.end():]
+            if all(re.search(r"[^\W\d_]{2,}", part) for part in (cause, effect)):
+                matches.append(issue.id)
+        return matches[0] if len(matches) == 1 else ""
+
     def verified(self, state: NodeState, receipts: tuple[Mapping[str, Any], ...] = ()) -> bool:
         if not state.rounds or not state.reviews:
             return False
@@ -1089,19 +1135,8 @@ class RegressionProof:
                 or item.input_candidate.cycle != state.cycle
                 or item.input_candidate.candidate_sha == state.candidate.candidate_sha):
             return False
-        if self.changed_path in item.changed_paths and self.violation.strip():
-            # The accepted reviewer must link a real change reference to the violation.
-            changes = {ref.id for ref in review.request.evidence if ref.kind == "change"}
-            for issue in state.unresolved:
-                if issue.finding.file != self.changed_path:
-                    continue
-                if any(check.id == issue.id and check.evidence == self.violation
-                       and changes.intersection(check.refs) for check in review.issue_checks):
-                    return True
-                if (issue.finding in review.blocking_issues and review.escalate_reason == self.violation
-                        and changes.intersection(re.findall(r"[A-Za-z0-9_-]+", self.violation))):
-                    return True
-            return False
+        if self.changed_path or self.violation:
+            return bool(self.causal_issue(state))
         if not self.previous_pass.strip() or not self.current_failure.strip():
             return False
 
@@ -1237,7 +1272,7 @@ def _execution_seats(auth: RepairAuthorization) -> tuple[RepairSeat, ...]:
 def _locked(seat: RepairSeat, seats: tuple[RepairSeat, ...], milestone: bool) -> bool:
     if seat.source == "retry":
         return milestone or any(s.source in ("node", "pinned") for s in seats)
-    return seat.source in ("node", "pinned")
+    return seat.source in ("node", "pinned") or seat.shadowed_pin
 
 
 def _primary_seat(auth: RepairAuthorization, milestone: bool) -> RepairSeat | None:
@@ -1251,8 +1286,6 @@ def _primary_seat(auth: RepairAuthorization, milestone: bool) -> RepairSeat | No
             return seat
         if not milestone and seat.purpose == "execute":
             return seat
-    if not milestone:
-        return next((s for s in seats if not s.fallback and s.purpose == "expert"), None)
     return None
 
 

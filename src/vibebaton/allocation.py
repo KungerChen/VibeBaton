@@ -79,6 +79,7 @@ def resolve_task_allocation(
     cfg: BatonConfig,
     catalog: list[ModelCapability],
     budget_profile: str | None = None,
+    *, execution_only: bool = False,
 ) -> tuple[str, str, str]:
     """Resolve a task to a ready provider, model spec, and decision reason.
 
@@ -133,7 +134,17 @@ def resolve_task_allocation(
                 break
 
     cost_order, effort = _BUDGET_PREFERENCES[profile, task.tier]
-    best = min(ready, key=lambda cap: cost_order.index(cap.cost_tier))
+    # Keep provider-count semantics and explicit planner choices, but a budget
+    # preference cannot grant another role's model permission to edit files.
+    candidates = ready
+    if execution_only:
+        targets = set(_role_targets(role)) if role else set()
+        candidates = [cap for cap in ready if (cap.provider, cap.model) in targets]
+        if not candidates:
+            if preferred is None:
+                raise ValueError("No authorized execution model")
+            candidates = [preferred[2]]
+    best = min(candidates, key=lambda cap: cost_order.index(cap.cost_tier))
     prioritize_cost = profile == "max_quality" or (profile == "eco" and not single_provider)
     if preferred is not None and (not prioritize_cost or preferred[2].cost_tier == best.cost_tier):
         provider, model, _ = preferred
@@ -334,14 +345,20 @@ def build_repair_routing(
         capability = rr.repair_capability(start, routing)
         entry = model_catalog.find_catalog_model(start.provider, start.model, routing.catalog)
         speeds = (entry or {}).get("provider_speeds", {})
-        if (start.effort and capability.efforts and start.effort not in capability.efforts
-                or start.speed and start.provider in speeds and start.speed not in capability.speeds):
+        declared = ((entry or {}).get("effort_sources", {}).get(start.provider) in ("cli_models", "cli_declared")
+                    and start.provider in (entry or {}).get("provider_efforts", {}))
+        if start.speed and start.provider in speeds and start.speed not in capability.speeds:
             reasons[start] = "unsupported_spec"
             continue
-        availability[start] = status
-        if not capability.supports(start):
-            unverifiable.add(start)
-            continue
+        # A revoked rung is still a comparison origin. Validate each higher
+        # target independently, then intersect with the frozen ladder.
+        if start.effort and declared and start.effort not in capability.efforts:
+            reasons[start] = "unsupported_spec"
+        else:
+            availability[start] = status
+            if not capability.supports(start):
+                unverifiable.add(start)
+                continue
         for effort in _higher_efforts(start.effort):
             target = replace(start, effort=effort)
             if capability.supports(target) and _writable_target(cfg, target):

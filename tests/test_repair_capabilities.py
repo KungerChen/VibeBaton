@@ -128,12 +128,33 @@ class RepairCapabilitiesTests(unittest.TestCase):
                     self.assertEqual(normalized["reason"], "ok")
                 route = self.route()
                 preview = rr.preview_repair(route)
-                self.assertEqual(rr.choose_repair(self.first, route).option.target, WORKER)
+                if value == {"codex_sub": []}:
+                    self.assertEqual(rr.choose_repair(self.first, route).reason, "unavailable")
+                    self.assertNotIn(WORKER, route.availability)
+                else:
+                    self.assertEqual(rr.choose_repair(self.first, route).option.target, WORKER)
                 self.assertEqual([o.target for o in preview.slots[0].upgrades], [HIGH] if valid else [])
                 decision = rr.choose_repair(self.second, replace(route, confirmed=preview))
                 self.assertEqual(decision.action, "dispatch" if valid else "stop")
                 if valid:
                     self.assertEqual(decision.option.target, HIGH)
+
+    def test_catalog_declares_no_effort_for_gemini_cli(self):
+        target = replace(CORE, role=WORKER.role, provider="gemini_sub")
+        self.cfg.providers[target.provider] = ProviderConfig(target.provider, command=["worker", "{model}"])
+        self.status[target.provider] = "ready"
+        self.auth = replace(self.auth, seats=(rr.RepairSeat(target, "node"),))
+        models = model_catalog.resolve_catalog_efforts([entry(target)], dsh_efforts={})
+        self.assertEqual(models[0]["effort_sources"][target.provider], "cli_declared")
+        self.assertEqual(models[0]["provider_efforts"][target.provider], [])
+        normalized = model_catalog.normalize_spec_string(target.provider + ":" + target.spec, models)
+        self.assertEqual(normalized["reason"], "effort_removed")
+        with patch.object(model_catalog, "get_model_catalog", return_value={"models": models}):
+            route = self.route()
+            self.assertEqual(route.unavailable_reasons[target], "unsupported_spec")
+            self.assertEqual(rr.choose_repair(self.first, route).reason, "unavailable")
+            self.auth = replace(self.auth, seats=(rr.RepairSeat(replace(target, effort=""), "node"),))
+            self.assertEqual(rr.choose_repair(self.first, self.route()).action, "dispatch")
 
     def test_writable_templates_and_authorized_seats_only(self):
         provider = self.cfg.providers[WORKER.provider]
