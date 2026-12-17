@@ -488,24 +488,8 @@ def prepare_candidate_merge(workdir: Path, state: rr.NodeState, facts: rr.Progre
                             path: rr.MergePath, source_branch: str, target_branch: str) -> rr.NodeState:
     """Under _merge_lock, preview the exact result without advancing either ref."""
     rr.require_progress(state, path, facts)
-    candidate = state.candidate
-    source = f"refs/heads/{source_branch}"
-    target = f"refs/heads/{target_branch}"
-    before = resolve_ref_sha(workdir, target)
-    if (git_ops.check_sealed_candidate(workdir, candidate) != source
-            or resolve_ref_sha(workdir, source) != candidate.candidate_sha):
-        raise GitError("Source branch changed after verification")
-    if before != candidate.base_sha:
-        git_ops._run_git(workdir, ["merge-base", "--is-ancestor", candidate.base_sha, before])
-        changed = git_ops._git_paths(workdir, ["diff", "--no-renames", "--name-only", "-z",
-                                                candidate.base_sha, before, "--"])
-        if set(changed).intersection(git_ops.delivery_paths(workdir, candidate)):
-            raise GitError("Overlapping target changes require a newly verified candidate")
-    tree = git_ops._run_git(workdir, ["merge-tree", "--write-tree", before, candidate.candidate_sha]).stdout.strip()
-    if resolve_ref_sha(workdir, target) != before or git_ops.check_sealed_candidate(workdir, candidate) != source:
-        raise GitError("Merge inputs changed during preview")
-    return rr.prepare_merge(state, facts, rr.MergeIntent(
-        path, candidate, source, candidate.candidate_sha, target, before, tree))
+    intent = git_ops.prepare_merge_intent(workdir, state.candidate, path, source_branch, target_branch)
+    return rr.prepare_merge(state, facts, intent)
 
 
 class RepairStopped(RuntimeError):
@@ -2236,6 +2220,15 @@ class OrchestrationEngine:
                 log("rejected", violation=type(exc).__name__, reason=str(exc))
             raise
 
+    def _stop_repair_budget(self, state: rr.NodeState, task_id: str | None, milestone_id: str) -> None:
+        node = state.node
+        self.store.log_event(node.run_id, "repair_stopped", task_id=task_id, milestone_id=milestone_id,
+                             payload=dict(reason="budget_exhausted", cycle=state.cycle, target_id=node.target_id,
+                                          node_kind=node.node_kind, repairs_used=state.repairs_used,
+                                          repair_limit=state.repair_limit, valid_rejects=state.valid_rejects,
+                                          unresolved=[i.id for i in state.unresolved]))
+        raise RepairStopped("budget_exhausted")
+
     async def invoke_repair(
         self, node: NodeKey, *, prompt: str, workdir: Path, artifact_key: str, allowed_files: tuple[str, ...],
         regression: rr.RegressionProof | None = None, unchanged: Callable[[], bool] | None = None,
@@ -2279,12 +2272,7 @@ class OrchestrationEngine:
         if _origin and not _offset and state != _origin:
             raise RepairStopped("stale_repair")
         if state.repairs_used >= state.repair_limit and not (_offset and task_id):
-            self.store.log_event(node.run_id, "repair_stopped", task_id=task_id, milestone_id=milestone_id,
-                                 payload=dict(reason="budget_exhausted", cycle=state.cycle, target_id=node.target_id,
-                                              node_kind=node.node_kind, repairs_used=state.repairs_used,
-                                              repair_limit=state.repair_limit, valid_rejects=state.valid_rejects,
-                                              unresolved=[i.id for i in state.unresolved]))
-            raise RepairStopped("budget_exhausted")
+            self._stop_repair_budget(state, task_id, milestone_id)
         plans = self._repair_snapshots(node.run_id)
         snapshot = rr.decode_repair_snapshot(plans[node.node_kind + ":" + (task_id or domain)])
         call = _RepairCall(_origin or state, snapshot, domain, tier, allowed_files, regression, unchanged,
@@ -4162,6 +4150,147 @@ class OrchestrationEngine:
             pin = (pin[0], allocation._with_role_speed(role, *pin)) if capability and capability.ready else None
         return provider, model, reason, (provider, model) == pin
 
+    @staticmethod
+    def _task_regression(state: rr.NodeState) -> rr.RegressionProof | None:
+        if not state.rounds:
+            return None
+        review = state.reviews[-1].review
+        explanations = {check.id: check.evidence for check in review.issue_checks}
+        for issue in state.unresolved:
+            proof = rr.RegressionProof(review.request.review_id, changed_path=issue.finding.file,
+                                       violation=explanations.get(issue.id, review.escalate_reason))
+            if proof.verified(state) and proof.causal_issue(state) == issue.id:
+                return proof
+        return None
+
+    def _initial_task_review(
+        self, state: rr.NodeState, spec: TaskSpec, gates: evidence.GateEvidence, workdir: Path, max_chars: int,
+    ) -> evidence.ReviewSample:
+        candidate = state.candidate
+        # The initial diff is delivery context, not a claimed repair delta.
+        diff = _run_git(workdir, ["diff", "--no-ext-diff", "--no-textconv", "--binary",
+                                  candidate.base_sha, candidate.candidate_sha, "--"]).stdout
+        artifacts = {"H1": diff or "No changes relative to " + candidate.base_sha}
+        tracked = set(git_ops._git_paths(workdir, ["ls-tree", "-r", "--name-only", "-z", candidate.tree_sha]))
+        paths = set(git_ops.delivery_paths(workdir, candidate)) or set(spec.allowed_paths)
+        for index, path in enumerate(sorted(paths & tracked), 1):
+            artifacts[f"F{index}"] = json.dumps(dict(path=path, first_line=1, tree=candidate.tree_sha,
+                code=git_ops.repair_source(workdir, candidate.tree_sha, path)), ensure_ascii=False)
+        refs = []
+        for key, content in artifacts.items():
+            kind = "change" if key == "H1" else "file"
+            digest = hashlib.sha256(content.encode()).hexdigest()
+            refs.append(rr.EvidenceRef(key, kind, f"{candidate.tree_sha}/{kind}/{digest}"))
+        material = rr.CandidateEvidence(candidate, (*refs, *gates.refs), gates.suite, {})
+        kind = "scene_core_review" if state.duty.scene_slot and not state.duty.original_role else "task"
+        request = ReviewRequest(uuid.uuid4().hex, candidate, kind, (), material.refs, no_commands=not spec.verify_cmd)
+        started = replace(state, pending=Pending("review", request))
+        self.store.commit_repair(state.node, started, operation_id="start/" + request.review_id,
+                                 expected_revision=None, request_id=None)
+        events = self.store.get_events(state.node.run_id, limit=-1)
+        digest = next((evidence._payload(e).get("rfc_sha256") for e in events
+                       if e["kind"] == "repair_started" and e["task_id"] == spec.id), None)
+        if not digest:
+            raise SchemaValidationError("Missing task RFC snapshot")
+        return evidence.ReviewSample(request, spec, digest, material, artifacts, max_chars, workdir=workdir)
+
+    async def _finish_v1_task(
+        self, state: rr.NodeState, gates: evidence.GateEvidence, spec: TaskSpec, workdir: Path,
+        branch: str, milestone_id: str, target: str, overrides: dict[str, str],
+        actor: str, summary: str, start_time: float,
+    ) -> bool:
+        node = state.node
+        rid = node.run_id
+        max_chars = 256_000
+        sample = None
+        if state.review_required:
+            sample = self._initial_task_review(state, spec, gates, workdir, max_chars)
+        while sample:
+            self._check_repair_control(rid)
+            state = self.store.get_repair_state(node)
+            duty = state.duty
+            cfg = self.cfg
+            role = duty.reviewer(cfg.roles)
+            if role is None:
+                self.store.commit_repair(node, ReviewFailure(sample.request, "reviewer_unavailable", "",
+                                                             unavailable=True),
+                                         expected_revision=state.revision, request_id=sample.request.review_id,
+                                         operation_id="missing-seat/" + sample.request.review_id)
+                return False
+            self.store.update_task(rid, spec.id, status=TaskStatus.REVIEWING)
+            manual = diagnosis.node_models(self.store.get_events(rid, limit=-1), "task", spec.id).review_model
+            verdict = await self._run_review(
+                run_id=rid, reviewer_role=role, target_id=spec.id, context_title=spec.title,
+                acceptance_criteria=spec.acceptance_criteria, diff_text="", workdir=workdir,
+                artifact_key="review_" + sample.request.review_id, task_id=spec.id, milestone_id=milestone_id,
+                overrides={**overrides, role: manual} if manual else overrides,
+                preferred=() if manual else duty.scene_slot, cfg=cfg, review_sample=sample,
+            )
+            state = self.store.get_repair_state(node)
+            if not state.reviews or state.reviews[-1].review.request.review_id != sample.request.review_id:
+                raise RepairStopped("missing_review_result")
+            if verdict.verdict == VerdictKind.PLAN_AMENDMENT:
+                self.store.open_decision(rid, "task_scope_amendment", milestone_id, spec.id,
+                                         state.candidate.candidate_sha, prompt=verdict.escalate_reason or verdict.summary)
+                return False
+            if verdict.verdict == VerdictKind.PASS:
+                break
+            self._check_repair_control(rid)
+            if state.repairs_used >= state.repair_limit:
+                self._stop_repair_budget(state, spec.id, milestone_id)
+            self.store.update_task(rid, spec.id, status=TaskStatus.RUNNING)
+            repaired = await self.run_scoped_repair(node, workdir, max_chars=max_chars,
+                                                    regression=self._task_regression(state))
+            if isinstance(repaired, rr.ScopeRequest):
+                self.store.open_decision(rid, "task_scope_amendment", milestone_id, spec.id,
+                                         state.candidate.candidate_sha, prompt="Repair requires additional paths: "
+                                         + ", ".join(p.path for p in repaired.missing))
+                return False
+            sample = repaired
+            sealed = self.store.get_repair_state(node)
+            if not self.store.commit_repair(
+                node, rr.ReviewDispatch(sample.request, sample.evidence.gate_suite),
+                operation_id="queue/" + sample.request.review_id, expected_revision=sealed.revision, request_id=None,
+            ):
+                raise RepairStopped("stale_review_dispatch")
+
+        async with self._merge_lock:
+            self._check_repair_control(rid)
+            candidate = state.candidate
+            commands = (spec.verify_cmd,) if spec.verify_cmd else ()
+            events = self.store.get_events(rid, limit=-1)
+            if any(d["task_id"] == spec.id for d in self.store.list_open_decisions(rid)):
+                raise RepairStopped("pending_task_decision")
+            if sample:
+                sample.indexed_artifacts(events, workdir=workdir)
+            elif self.store.get_repair_state(node):
+                raise RepairStopped("unexpected_task_state")
+            if state.gate_suite:
+                validation = rr.ValidationRound(candidate, state.gate_suite.gate_suite_id, commands)
+                gates = evidence.index_gate_suite(validation, events, workdir=workdir)
+            facts = rr.ProgressFacts(candidate, commands, gates.suite, (), (),
+                                     candidate if sample and sample.evidence.delta_present else None)
+            ready = prepare_candidate_merge(workdir, state, facts, rr.MergePath.TASK, branch, target)
+            intent = ready.merge_intent
+            if sample:
+                ready = self.store.record_merge_intent(state, facts, intent)
+            proof = git_ops.merge_branch_into(workdir, branch, target, f"feat({spec.id}): {spec.title}",
+                                              self._worktree_root(), source_sha=intent.source_sha, intent=intent)
+            if not proof or git_ops.read_merge_facts(workdir, intent) != proof:
+                raise GitError("Missing task merge receipt")
+            rr.require_completion(ready, facts, intent=intent, result_sha=proof.result_sha,
+                                  target_sha=proof.target_sha, target_tree=proof.target_tree)
+            task = self.store.get_task(rid, spec.id)
+            self.store.complete_task(
+                rid, milestone_id, spec.id, actor=task["current_role"] or actor,
+                message=f"Task {spec.id} merged into {target}", duration_sec=time.monotonic() - start_time,
+                self_heals=task["self_heal_count"], rejects=state.valid_rejects,
+                escalated=rr.ReviewSource.TAKEOVER in state.duty.sources,
+                summary=summary if not state.rounds else state.reviews[-1].review.summary,
+                commit_sha=proof.result_sha, merge_base_sha=intent.target_before, verified_state=ready,
+            )
+            return True
+
     async def _execute_task(
         self,
         *,
@@ -4241,6 +4370,21 @@ class OrchestrationEngine:
 
         pending_step = None
         pending_escalation = None
+        task_key = NodeKey(run_id, "task", spec.id)
+        if repair_v1:
+            if (previous.get("branch_name") or previous.get("status") == TaskStatus.RUNNING
+                    or worktree_dir.exists()) and self.store.get_repair_state(task_key):
+                # Never let create_worktree reset a candidate owned by the recovery path.
+                self.store.log_event(run_id, "repair_stopped", task_id=spec.id, milestone_id=milestone_id,
+                                     payload={"reason": "existing_candidate"})
+                return False
+            original_scene = scene_mode.scene_for(domain, spec.assignee_role) if table is not None else None
+            slot = (table[original_scene]["review"] if original_scene and (
+                spec.reviewer_role or original_scene.endswith("_core") and self._guided_project_size(run_id) != "small"
+            ) else ())
+            duty = task_review_duty(spec, manual_model=node.review_model,
+                                    scene_domain=domain if slot else None, scene_slot=slot,
+                                    takeover=rr.TakeoverReason.MANUAL if escalated else None)
 
         def schedule_step_up(feedback: str) -> bool:
             nonlocal step_up_target, feedback_context, pending_step
@@ -4293,6 +4437,7 @@ class OrchestrationEngine:
                 self.repo_path, worktree_dir, branch_name, start_point=milestone_branch,
                 worktree_settings=self.cfg.worktree,
             )
+            task_base = resolve_ref_sha(worktree_dir, "HEAD") if repair_v1 else milestone_branch
 
         self.store.update_task(
             run_id,
@@ -4315,7 +4460,7 @@ class OrchestrationEngine:
                 exec_specs: Sequence[str] = (
                     table[scene_id]["execute"] if table is not None and scene_id is not None else ()
                 )
-                reviewer_role = spec.reviewer_role if repair_v1 or not escalated or review_after_escalation else None
+                reviewer_role = spec.reviewer_role if not escalated or review_after_escalation else None
                 task_prompt = self._build_task_prompt(
                     spec, worktree_dir, feedback_context, human_approval=human_approval, overlay=overlay,
                 )
@@ -4424,11 +4569,17 @@ class OrchestrationEngine:
 
                 if snapshot and res.status == "ok":
                     if pending_step and pending_step[1] == actor:
+                        duty = duty.triggered(upgraded=True)
                         self.store.log_event(
                             run_id, "task_step_up", task_id=spec.id, milestone_id=milestone_id,
                             message=f"Stepped up from {pending_step[0]} to {actor}",
                             payload={"task_id":spec.id, "from":pending_step[0], "to":actor, "attempt":attempt})
                     if pending_escalation:
+                        duty = replace(duty, takeover_reason={
+                            "execution_failed": rr.TakeoverReason.EXECUTION,
+                            "whitelist_violation": rr.TakeoverReason.PATH,
+                            "mechanical_gate_failure": rr.TakeoverReason.GATE,
+                        }[pending_escalation])
                         self.store.log_event(
                             run_id, "task_escalated", task_id=spec.id, milestone_id=milestone_id,
                             message=f"Escalated to {current_role}",
@@ -4466,7 +4617,7 @@ class OrchestrationEngine:
                     return False
 
                 # 1. Path Whitelist Physical Guard
-                wl = check_path_whitelist(worktree_dir, allowed_paths, base_ref=milestone_branch)
+                wl = check_path_whitelist(worktree_dir, allowed_paths, base_ref=task_base)
                 if not wl.ok:
                     restored_presets = restore_modified_preset_files(worktree_dir)
                     if restored_presets:
@@ -4475,7 +4626,7 @@ class OrchestrationEngine:
                             message=f"Restored modified preset file(s): {restored_presets}",
                             payload={"files": restored_presets},
                         )
-                    revert_disallowed_files(worktree_dir, wl.violations, base_ref=milestone_branch)
+                    revert_disallowed_files(worktree_dir, wl.violations, base_ref=task_base)
                     msg = (
                         f"Path whitelist violation! Modified forbidden file(s): {wl.violations}. "
                         f"Allowed patterns: {allowed_paths}. Forbidden files were reverted."
@@ -4521,12 +4672,41 @@ class OrchestrationEngine:
                 # 2. Deterministic Mechanical Gate (Machine-First, LLM-Second)
                 gate_res: GateSuiteResult | None = None
                 gate_failure: str | None = None
-                if spec.verify_cmd and (self.cfg.policies.machine_gate_before_ai_review or approval is not None):
+                if repair_v1:
+                    self._check_repair_control(run_id)
+                    self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
+                    # An empty attempt may still need mechanical feedback before a candidate exists.
+                    if not wl.changed_files and spec.verify_cmd and cfg.policies.machine_gate_before_ai_review:
+                        gate_res = await self._run_gates(
+                            run_id, "task", spec.id, [spec.verify_cmd], worktree_dir,
+                            task_id=spec.id, milestone_id=milestone_id, defer_pass_receipts=True)
+                    if gate_res is None or gate_res.passed:
+                        try:
+                            commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
+                                                    base_ref=task_base, allowed_paths=allowed_paths)
+                        except GitError as exc:
+                            raise _TaskCommitError(str(exc)) from exc
+                        candidate_sha = resolve_ref_sha(worktree_dir, "HEAD")
+                        candidate = rr.Candidate(task_key, 0, uuid.uuid4().hex, task_base, candidate_sha,
+                                                 _run_git(worktree_dir, ["rev-parse", "HEAD^{tree}"]).stdout.strip())
+                        if git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch_name:
+                            raise GitError("Task branch changed before validation")
+                        try:
+                            gates = await self.validate_candidate(candidate, worktree_dir)
+                        except RepairGateFailed as exc:
+                            gate_res = exc.suite
+                        else:
+                            state = rr.NodeState(task_key, 0, max_rejects, candidate, gates.suite, duty=duty)
+                            return await self._finish_v1_task(
+                                state, gates, spec, worktree_dir, branch_name, milestone_id, milestone_branch,
+                                overrides, current_role, summarize_output_text(res.text), start_time)
+                elif spec.verify_cmd and (self.cfg.policies.machine_gate_before_ai_review or approval is not None):
                     self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
                     gate_res = await self._run_gates(
                         run_id, "task", spec.id, [spec.verify_cmd], worktree_dir,
                         task_id=spec.id, milestone_id=milestone_id, defer_pass_receipts=True,
                     )
+                if gate_res is not None:
                     if environment_error := gate_res.environment_error:
                         raise _GateEnvironmentError(gate_res.results[-1].command, environment_error)
                     if not gate_res.passed:
@@ -4591,7 +4771,7 @@ class OrchestrationEngine:
                                 )
                             continue
                         gate_failure = scope_diagnosis + gate_text
-                        if not reviewer_role:
+                        if repair_v1 or not reviewer_role:
                             self.store.update_task(
                                 run_id, spec.id, status=TaskStatus.FAILED, last_error=gate_failure[:1000],
                                 duration_sec=time.monotonic() - start_time,
@@ -4877,8 +5057,6 @@ class OrchestrationEngine:
                         else:
                             unresolved_reason = "rejects_exhausted"
                     if unresolved_reason is not None:
-                        if repair_v1:
-                            raise RepairStopped(f"Unresolved scene review: {unresolved_reason}")
                         self.store.log_event(
                             run_id, "task_scene_review_unresolved", actor=verdict.reviewer if verdict else "engine",
                             task_id=spec.id, milestone_id=milestone_id,
@@ -4891,7 +5069,6 @@ class OrchestrationEngine:
 
                 # 4. Merge verified branch into milestone branch
                 marked_passed = False
-                merge_bases: list[str] = []
 
                 def _mark_task_passed() -> None:
                     nonlocal marked_passed
@@ -4913,9 +5090,6 @@ class OrchestrationEngine:
                         duration_sec=time.monotonic() - start_time, self_heals=self_heal_count,
                         rejects=review_reject_count, escalated=escalated, summary=summarize_output_text(res.text),
                         scope_deferral=scope_deferral,
-                        commit_sha=(resolve_ref_sha(self.repo_path, f"refs/heads/{milestone_branch}")
-                                    if self.store.repair_contract(run_id) == Contract.V1 else None),
-                        **({"merge_base_sha": merge_bases[0]} if merge_bases else {}),
                     )
                     marked_passed = True
 
@@ -4933,11 +5107,21 @@ class OrchestrationEngine:
                     scope_id=f"task_{spec.id}",
                     on_merged=_mark_task_passed,
                     source_sha=scene_candidate_sha,
-                    **({"on_merge_base": merge_bases.append} if repair_v1 else {}),
                 )
                 _mark_task_passed()
                 return True
 
+        except (RepairStopped, SchemaValidationError) as exc:
+            if not repair_v1:
+                raise
+            if isinstance(exc, RepairGateFailed) and exc.suite.environment_error:
+                await self._request_gate_environment_decision(
+                    run_id, _GateEnvironmentError(exc.suite.results[-1].command, exc.suite.environment_error),
+                    milestone_id=milestone_id, task_id=spec.id, duration_sec=time.monotonic() - start_time)
+                return False
+            self.store.update_task(run_id, spec.id, status=TaskStatus.FAILED, last_error=str(exc)[:1000],
+                                   duration_sec=time.monotonic() - start_time)
+            return False
         except RunLimitPause:
             current_run = self.store.get_run(run_id)
             if current_run and current_run["status"] not in (
@@ -4949,8 +5133,11 @@ class OrchestrationEngine:
                 self.store.pause_run(run_id, summary="Run limit reached")
             return False
         except _ProviderAuthExpired as exc:
-            # Resume builds the whole interrupted attempt again in a fresh worktree.
-            self.store.update_task(run_id, spec.id, attempts=attempt - 1)
+            active = self.store.get_repair_state(task_key) if repair_v1 else None
+            if active:
+                candidate_sha = active.candidate.candidate_sha
+            else:
+                self.store.update_task(run_id, spec.id, attempts=attempt - 1)
             await self._request_auth_decision(
                 run_id, exc, task_id=spec.id, milestone_id=milestone_id,
                 candidate_sha=candidate_sha, duration_sec=time.monotonic() - start_time,
@@ -5030,10 +5217,12 @@ class OrchestrationEngine:
             return False
         finally:
             try:
-                remove_worktree(
-                    self.repo_path, worktree_dir, branch_name=branch_name,
-                    worktree_settings=self.cfg.worktree,
-                )
+                if (not repair_v1 or self.store.get_task(run_id, spec.id)["status"] == TaskStatus.PASSED
+                        or not self.store.get_repair_state(task_key)):
+                    remove_worktree(
+                        self.repo_path, worktree_dir, branch_name=branch_name,
+                        worktree_settings=self.cfg.worktree,
+                    )
             except (GitError, OSError) as exc:
                 # A leftover process can hold the directory on Windows; the task outcome stands.
                 self.store.log_event(
@@ -5689,7 +5878,7 @@ class OrchestrationEngine:
         else:
             task = self.store.get_task(run_id, node.target_id)
             matches = (task and isinstance(sample.spec, TaskSpec)
-                       and json.loads(task["spec_json"]).get("verify_cmd") == sample.spec.verify_cmd)
+                       and (json.loads(task["spec_json"]).get("verify_cmd") or None) == (sample.spec.verify_cmd or None))
         if not matches:
             raise SchemaValidationError("Review commands differ from registered plan")
         # A reviewer cannot add or omit criteria by supplying a modified sample.

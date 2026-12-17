@@ -25,7 +25,7 @@ from .config import BatonConfig
 from .review_repair import (
     ApprovalBinding, ApprovalPurpose, MergeIntent, MergePath, ProgressFacts, prepare_merge,
     Contract, NodeKey, NodeState, Pending, RepairRound, Review, ReviewDispatch, ReviewFailure, ReviewRequest, apply_review,
-    apply_round, compatibility_projection, decode_state, queue_review, require_contract,
+    TakeoverReason, apply_round, compatibility_projection, decode_state, queue_review, require_contract,
 )
 from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
 
@@ -918,16 +918,27 @@ class StateStore:
                     state = apply_round(current, change)
                     if change.output_candidate and node.node_kind == "task":
                         routes = conn.execute(
-                            "SELECT payload_json FROM events WHERE run_id=? AND task_id=? AND kind='repair_routing'",
+                            "SELECT payload_json FROM events WHERE run_id=? AND task_id=? AND kind='repair_routing' ORDER BY id",
                             (node.run_id, node.target_id))
                         for row in routes:
                             route = json.loads(row[0])
                             if (route.get("phase") == "result" and route.get("actual_target")
                                     and route.get("cycle") == current.cycle and route.get("round") == change.round
                                     and route.get("candidate_id") == current.candidate.candidate_id):
-                                state = replace(state, duty=state.duty.triggered(
-                                    takeover=route.get("role_takeover") is True,
-                                    upgraded=route.get("capability_upgrade") is True))
+                                takeover = route.get("role_takeover") is True
+                                duty = state.duty.triggered(takeover=takeover,
+                                                            upgraded=route.get("capability_upgrade") is True)
+                                if takeover and route.get("reason") in ("major_rework", "repeated_rejection"):
+                                    cause = (TakeoverReason.MAJOR if route["reason"] == "major_rework"
+                                             else TakeoverReason.SECOND_MINOR)
+                                    duty = replace(duty, takeover_reason=cause)
+                                state = replace(state, duty=duty)
+                                if route.get("status") == "ok":
+                                    conn.execute(
+                                        "UPDATE tasks SET current_role=?, escalated=MAX(escalated, ?) "
+                                        "WHERE run_id=? AND id=?",
+                                        (route["actual_target"]["role"], int(takeover), node.run_id, node.target_id),
+                                    )
                     kind = ("repair_round_voided" if change.billing_status == "voided" else
                             "repair_round_finished" if change.output_candidate else "repair_round_registered")
                     event.update(round=change.round, void_reason=change.void_reason, receipt_key=change.receipt_key)
@@ -966,6 +977,13 @@ class StateStore:
             self._log_event_in_conn(conn, node.run_id, kind, payload=event,
                                     task_id=node.target_id if node.node_kind == "task" else None,
                                     milestone_id=node.target_id if node.node_kind == "milestone" else None)
+            if applied and isinstance(change, Review) and node.node_kind == "task" and (
+                    not state.pending or state.pending.kind == "repair"):
+                self._log_event_in_conn(
+                    conn, node.run_id, "task_review_rejected" if state.pending else "task_review_passed",
+                    task_id=node.target_id, actor=change.reviewer, payload=event,
+                    message=state.reviews[-1].effective_verdict.value,
+                )
             if kind == "repair_round_voided" and node.node_kind == "milestone":
                 self._log_event_in_conn(conn, node.run_id, "milestone_fix_round_voided",
                                         milestone_id=node.target_id, payload=event)
@@ -1286,7 +1304,7 @@ class StateStore:
                 return False
             # Approval to re-review never grants a fresh worker invocation.
             repair = self._repair_state(conn, NodeKey(run_id, "task", task_id))
-            if repair and repair.pending and repair.pending.kind in ("review", "review_wait"):
+            if repair and (repair.pending or repair.merge_intent):
                 return False
             updated = conn.execute("UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ?",
                                    (TaskStatus.RUNNING.value, time.time(), run_id, task_id))
@@ -2872,7 +2890,7 @@ class StateStore:
         self, run_id: str, milestone_id: str, task_id: str, *, actor: str, message: str,
         duration_sec: float, self_heals: int, rejects: int, escalated: bool, summary: str,
         scope_deferral: dict[str, Any] | None = None, commit_sha: str | None = None,
-        merge_base_sha: str | None = None,
+        merge_base_sha: str | None = None, verified_state: NodeState | None = None,
     ) -> None:
         """Record a merged task and any scope deferral in the same transaction."""
         payload: dict[str, Any] = {"escalated": escalated, "self_heals": self_heals, "rejects": rejects}
@@ -2883,6 +2901,19 @@ class StateStore:
         if summary:
             payload["summary"] = summary
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            node = NodeKey(run_id, "task", task_id)
+            current = self._repair_state(conn, node)
+            if current or verified_state:
+                intent = verified_state.merge_intent if verified_state else None
+                if (not intent or verified_state.node != node or intent.path != MergePath.TASK
+                        or not commit_sha or merge_base_sha != intent.target_before
+                        or current != (verified_state if verified_state.review_required else None)
+                        or any(d["task_id"] == task_id for d in self._list_open_decisions_in_conn(conn, run_id))):
+                    raise SchemaValidationError("Unverified or stale task completion")
+                row = conn.execute("SELECT status FROM tasks WHERE run_id=? AND id=?", (run_id, task_id)).fetchone()
+                if not row or row["status"] == TaskStatus.PASSED:
+                    raise SchemaValidationError("Task already completed")
             self._update_task_in_conn(
                 conn, run_id, task_id, status=TaskStatus.PASSED, self_heal_count=self_heals,
                 review_reject_count=rejects, escalated=int(escalated), duration_sec=duration_sec,

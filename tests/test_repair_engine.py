@@ -208,6 +208,25 @@ class DutyTests(unittest.TestCase):
         self.assertIn(rr.ReviewSource.REJECT, rejected.duty.sources)
         self.assertEqual(rejected.valid_rejects, 1)
 
+    def test_regression_requires_a_causal_change_in_the_repair(self):
+        from tests import test_repair_routing as routing
+        from vibebaton.engine import OrchestrationEngine
+
+        rejected = routing.reviewed(routing.initial())
+        repaired = routing.repaired(rejected, rr.choose_repair(rejected, routing.routing()))
+        for path, reason, expected in (("a.py", "diff removed guard", True),
+                                       ("old.py", "diff removed guard", False),
+                                       ("a.py", "old defect", False)):
+            with self.subTest(path=path, reason=reason):
+                item = replace(repaired.rounds[0], changed_paths=(path,))
+                state = routing.reviewed(replace(repaired, rounds=(item,)), cause=reason,
+                                         message="diff removed guard allowing invalid presets through")
+                proof = OrchestrationEngine._task_regression(state)
+                self.assertEqual(bool(proof), expected)
+                route = replace(routing.routing(), regression=proof)
+                self.assertEqual(rr.choose_repair(state, route).reason,
+                                 "regression" if expected else "repeated_rejection")
+
     def test_internal_is_not_delivery(self):
         node = replace(fx.TASK, node_kind="milestone")
         candidate = fx.candidate(2, node)
@@ -318,3 +337,242 @@ class ApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(case.engine._latest_approval("v1", task_id=fx.TASK.target_id))
         self.assertEqual(state.pending.request, request)
         self.assertEqual(case.cli.await_count, 0)
+
+
+class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise the scheduler's task entry with real Git, SQLite, gates and scripted transport."""
+
+    def prepare(self, *, limit=1, reviewer="milestone_reviewer", command=True):
+        from unittest.mock import patch
+        from tests import test_repair_scope as scope
+        from vibebaton.schemas import MilestoneSpec, PlanDAG
+        from vibebaton.config import build_model_catalog
+
+        case = scope.ScopedEngineTests()
+        case.enterContext = self.enterContext
+        case.setUp()
+        self.case = case
+        self.node = scope.NODE
+        self.path = "web/index.html"
+        case.root = case.repo
+        for name in (*case.git, "check_path_whitelist"):
+            if hasattr(git_ops, name):
+                self.enterContext(patch("vibebaton.engine." + name, getattr(git_ops, name)))
+        self.git = case.git_command
+        self.git("branch", "ms", case.start)
+        case.rfc_path.write_text("## Verification & Acceptance Criteria\n1. Restore correct h1.\n")
+        case.store.create_run(case.repo, case.rfc_path, run_id="run")
+        gate = """python -c "from pathlib import Path; assert '<main>' in Path('web/index.html').read_text()" """
+        self.task = TaskSpec("T1", "Heading", domain="backend", reviewer_role=reviewer,
+                             verify_cmd=gate.strip() if command else "", max_review_rejects=limit,
+                             max_self_heal=1, allowed_paths=[self.path])
+        child = TaskSpec("child", "Dependent", depends_on=["T1"])
+        plan = PlanDAG("1", "small", [MilestoneSpec("M1", "Title", tasks=[self.task, child])])
+        case.store.register_plan("run", plan)
+        with case.store._connect() as conn:
+            conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
+        self.args = dict(run_id="run", plan=plan, milestone_id="M1", spec=self.task,
+                         milestone_branch="ms", overrides={}, catalog=build_model_catalog(case.engine.cfg, None))
+        case.cli.side_effect = self.respond
+        self.calls = []
+        self.replies = []
+
+    def respond(self, *args, **kw):
+        from vibebaton.cli_runner import CLIResult
+        call = self.case.events("role_invoked")[-1]
+        self.calls.append(call["purpose"])
+        state = self.case.store.get_repair_state(self.node)
+        file = Path(kw["workdir"]) / self.path
+        reply = self.replies.pop(0)
+        if callable(reply):
+            return reply(file, state)
+        if call["purpose"] == "task_execute":
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(reply)
+            return CLIResult("ok", 0, "done", "", 0, [])
+        if call["purpose"] == "task_repair":
+            file.write_text(reply)
+            raw = dict(candidate_id=state.candidate.candidate_id, repairs=[
+                dict(id=i.id, action="as_suggested", files=[self.path], reason="Fix title",
+                     verification="Inspect h1") for i in state.unresolved])
+        else:
+            self.assertEqual(self.git("rev-parse", "ms"), self.case.start)
+            self.assertEqual(self.case.store.get_task("run", "child")["status"], "PENDING")
+            raw = dict(reviews.initial_pass(), target_id="T1", candidate_id=state.candidate.candidate_id,
+                       summary="Inspect title", verdict=reply)
+            if reply == "invalid":
+                raw = {}
+            elif state.issues:
+                related = "footer" not in file.read_text()
+                result = "related" if related else "unrelated"
+                raw.update(delta_result=result, issue_checks=[
+                    dict(id=i.id, result="resolved" if reply == "PASS" else "open", refs=["F1"],
+                         evidence="Correct h1" if reply == "PASS" else "Wrong h1") for i in state.unresolved],
+                    change_checks=[dict(id=r.id, issue_ids=["B001"], result=result,
+                                        evidence="Changes h1" if related else "Unrelated footer")
+                                   for r in state.pending.request.evidence if r.kind == "change"])
+            elif reply != "PASS":
+                raw.update(blocking_issues=[dict(file=self.path, tier="blocking", category="content",
+                    line=1, criterion="AC-1", message="Wrong title", suggested_fix="Restore h1",
+                    verification="Inspect h1")])
+        return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+    wrong = "<main><h1>Wrong</h1></main>"
+    right = "<main><h1>Right</h1></main>"
+
+    async def execute(self, replies, success):
+        self.replies = list(replies)
+        actual = await self.case.engine._execute_task(**self.args)
+        self.assertEqual(actual, success, self.case.store.get_task("run", "T1")["last_error"])
+        self.assertFalse(self.replies)
+        self.assertEqual(len(self.case.events("task_passed")), int(success))
+        if success:
+            self.assertEqual(self.git("rev-list", "--count", self.case.start + "..ms"), "1")
+            self.assertEqual(self.git("show", "ms:" + self.path), self.right)
+        else:
+            self.assertEqual(self.git("rev-parse", "ms"), self.case.start)
+            self.assertEqual(self.case.store.get_task("run", "child")["status"], "PENDING")
+        return self.case.store.get_repair_state(self.node)
+
+    async def test_expert_title(self):
+        for correct in (False, True):
+            with self.subTest(correct=correct):
+                self.prepare()
+                state = await self.execute([self.wrong, "MAJOR_REWORK",
+                    self.right if correct else self.wrong + "<footer>Extra</footer>",
+                    "PASS" if correct else "MINOR_FIX"], correct)
+                self.assertEqual(self.calls, ["task_execute", "task_review", "task_repair", "task_review"])
+                self.assertEqual(state.repairs_used, 1)
+                self.assertIn(rr.ReviewSource.TAKEOVER, state.duty.sources)
+                self.assertEqual(state.duty.takeover_reason, rr.TakeoverReason.MAJOR)
+                self.assertEqual(self.case.store.get_task("run", "T1")["current_role"], "critical_executor")
+                self.assertEqual(len(self.case.events("merge_intent")), int(correct))
+                self.assertEqual([g["passed"] for g in self.case.events("gate_receipt")], [True, True])
+                if not correct:
+                    self.assertEqual(state.valid_rejects, 2)
+                    self.assertEqual(state.unresolved[0].id, "B001")
+                    self.assertEqual(state.reviews[-1].review.delta_result, "unrelated")
+
+    async def test_minor_budget_and_correction(self):
+        for limit in (0, 2):
+            with self.subTest(limit=limit):
+                self.prepare(limit=limit, command=False)
+                replies = [self.wrong, "MINOR_FIX"]
+                if limit:
+                    replies += [self.wrong + "partial", "invalid", "MINOR_FIX", self.right, "PASS"]
+                state = await self.execute(replies, bool(limit))
+                self.assertEqual(state.repairs_used, limit)
+                self.assertEqual(self.calls.count("task_repair"), limit)
+                self.assertEqual(self.calls.count("task_review"), 4 if limit else 1)
+                self.assertEqual(len(self.case.events("task_step_up")), int(bool(limit)))
+                self.assertEqual(len(self.case.events("task_review_rejected")), 2 if limit else 1)
+                self.assertFalse(self.case.events("gate_receipt"))
+                if not limit:
+                    self.assertEqual(self.case.events("repair_stopped")[-1]["reason"], "budget_exhausted")
+
+    async def test_manual_same_model_or_lean(self):
+        from tests.test_repair_routing import EXPERT
+        for manual in (False, True):
+            with self.subTest(manual=manual):
+                self.prepare(reviewer=None, command=False)
+                if manual:
+                    self.case.store.escalate_task("run", "T1")
+                    self.case.store.log_event("run", "node_model_updated", task_id="T1", payload=dict(
+                        node_kind="task", target_id="T1", review_model=EXPERT.provider + ":" + EXPERT.spec))
+                state = await self.execute([self.right] + ["PASS"] * manual, True)
+                if not manual:
+                    self.assertIsNone(state)
+                    self.assertEqual(self.calls, ["task_execute"])
+                    continue
+                self.assertEqual(state.duty.takeover_reason, rr.TakeoverReason.MANUAL)
+                self.assertEqual(self.calls, ["task_execute", "task_review"])
+                worker, reviewer = self.case.events("role_invoked")
+                self.assertNotEqual(worker["call_id"], reviewer["call_id"])
+                self.assertEqual(worker["model"], reviewer["model"])
+                self.assertEqual(reviewer["role"], "milestone_reviewer")
+                self.assertFalse(self.case.events("task_step_up"))
+
+    async def test_missing_reviewer_or_changed_candidate(self):
+        from vibebaton.cli_runner import CLIResult
+
+        def dirty(file, state):
+            file.write_text("not reviewed")
+            raw = dict(reviews.initial_pass(), target_id="T1", candidate_id=state.candidate.candidate_id)
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                self.prepare(reviewer=None, command=False)
+                self.case.store.escalate_task("run", "T1")
+                if missing:
+                    del self.case.engine.cfg.roles["milestone_reviewer"]
+                state = await self.execute([self.right] if missing else [self.right, dirty], False)
+                self.assertFalse(state.reviews)
+                self.assertIsNone(state.merge_intent)
+                if missing:
+                    self.assertEqual(state.pending.kind, "review_wait")
+                    self.assertEqual(self.calls, ["task_execute"])
+
+    async def test_scoped_gate_heal_keeps_baseline(self):
+        self.prepare()
+        state = await self.execute([self.wrong, "MAJOR_REWORK", "missing main", self.right, "PASS"], True)
+        self.assertEqual(self.calls, ["task_execute", "task_review", "task_repair", "task_repair", "task_review"])
+        self.assertEqual(self.case.store.get_task("run", "T1")["self_heal_count"], 1)
+        self.assertEqual(state.repairs_used, 1)
+        self.assertEqual(len(state.rounds[0].attempts), 2)
+        self.assertEqual([g["passed"] for g in self.case.events("gate_receipt")], [True, False, True])
+        failed, fixed = self.case.events("repair_scope_checked")
+        self.assertEqual(failed["baseline"], fixed["baseline"])
+        for call in self.case.events("role_invoked"):
+            if call["purpose"] == "task_repair":
+                path = self.case.engine._runtime_dir("run") / "prompts" / (call["artifact_key"] + ".md")
+                prompt = path.read_text("utf8")
+                for phrase in ("B001", "Restore correct h1.", self.path, state.rounds[0].input_candidate.candidate_id):
+                    self.assertIn(phrase, prompt)
+
+    async def test_unplanned_takeovers(self):
+        from tests.test_repair_routing import WORKER
+        from vibebaton.cli_runner import CLIResult
+
+        def forbidden(file, state):
+            (file.parent.parent / "outside.txt").write_text("forbidden")
+            return CLIResult("ok", 0, "done", "", 0, [])
+
+        def failed(file, state):
+            return CLIResult("error", 1, "", "failed", 0, [])
+
+        for cause, first in ((rr.TakeoverReason.PATH, forbidden), (rr.TakeoverReason.EXECUTION, failed),
+                             (rr.TakeoverReason.GATE, "missing main")):
+            with self.subTest(cause=cause):
+                self.prepare(reviewer=None)
+                self.task.max_self_heal = 0
+                self.args["overrides"] = {WORKER.role: WORKER.provider + ":" + WORKER.spec}
+                state = await self.execute([first, self.right, "PASS"], True)
+                self.assertEqual(self.calls, ["task_execute", "task_execute", "task_review"])
+                self.assertEqual(state.duty.takeover_reason, cause)
+                self.assertEqual((state.valid_rejects, state.repairs_used), (0, 0))
+                self.assertEqual(self.git("diff", "--name-only", self.case.start, "ms"), self.path)
+                self.assertEqual(state.gate_suite.candidate, state.reviews[-1].review.request.candidate)
+                self.assertEqual([g["passed"] for g in self.case.events("gate_receipt")],
+                                 [False, True] if cause == rr.TakeoverReason.GATE else [True])
+
+    async def test_scene_rejection_blocks_scheduler(self):
+        from tests.test_repair_routing import EXPERT, BACKUP
+        self.prepare(reviewer=None, command=False, limit=0)
+        self.task.assignee_role = EXPERT.role
+        self.task.tier = TaskTier.CRITICAL
+        self.case.store.update_task("run", "T1", spec_json=json.dumps(self.task.to_dict()))
+        slot = BACKUP.provider + ":" + BACKUP.spec
+        self.case.store.log_event("run", "guided_launch_selection",
+                                  payload={"scenes": {"table": {"backend_core": {"review": [slot]}}}})
+        self.replies = [self.wrong, "MINOR_FIX"]
+        args = {k: v for k, v in self.args.items() if k not in ("spec", "milestone_id")}
+        self.assertFalse(await self.case.engine._execute_milestone(
+            **args, milestone=args["plan"].milestones[0], dev_branch="dev", rfc_text=""))
+        state = self.case.store.get_repair_state(self.node)
+        self.assertEqual((state.valid_rejects, state.repairs_used), (1, 0))
+        self.assertEqual((state.duty.scene_domain, state.duty.scene_slot), ("backend", (slot,)))
+        self.assertEqual(self.calls, ["task_execute", "task_review"])
+        self.assertFalse(self.case.events("task_scene_review_unresolved"))
+        self.assertEqual(self.case.store.get_task("run", "child")["attempts"], 0)
+        self.assertEqual(self.git("rev-parse", "ms"), self.case.start)
