@@ -6194,3 +6194,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 2026-12-16 18:22 PST，55bd1d 截至事件 567。原候选 cddf979 通过 6 项门禁和独立 209 项复验，追加隔离检查仍报 10 项。按用户此前授权在 M2 接管工作树处理真实反例，修复最终回合、消息来源、状态判断、独立计量、嵌套 HTTP 错误以及验收分组。5 组新增样本先失败后通过，17 模块 448 项通过、0 波动、0 未跑。git diff --check 通过。证据在 vb-p32/evidence/m2-i-{red,green,suite}.log。
 - 用户本轮要求给出能根治反复打回并追求百倍效率的方案。分析存放在 C:/Users/A/.codex/worktrees/vb-p32/evidence/P32-review-cycle-proposal.md。事件 190–567 首次里程碑门禁至第 16 次拒绝耗时 79618.658 秒，17 次全量合计 51017.83 秒。13 个固定测试在 b1fefdf 与 cddf979 各验三次，旧版每次全失败、修复版每次全过，中位 12.556 秒。只证明已有反例能快速核验，未达成百倍端到端验收。
 - 提速涉及调度、正式验收顺序和接管后的权限，尚未改变这些架构。当前分支 milestone/55bd1d-m2，原候选和运行库保留。已完成定向自测，尚未对本次变更运行全量或独立复审。M3–M7 未启动。待审阅提速方案，随后按批准的方式验证实际候选，不能将分支提交当作里程碑通过。
+
+<a id="20261216-225920-micro-source"></a>
+## 20261216-225920-micro-source
+
+- 2026-12-16 PST，宿主依照微自举授权在 milestone/55bd1d-m2 接管树核对事件 567 的同类输入，基线 e9fedba7。C1 原运行 7fc66a 的事件 99 确认 9 项旧问题已核销，但发现限额暂停误计。该运行已封存，未重置或再次交还。宿主在独立分支 codex/micro-review-pause 提交 a107193，按原命令复跑七模块 145 项，222.259 秒，全部首跑通过。脚本化调用上限、时长与费用三种场景各连续暂停并恢复三次，原候选均可核销。证据见 vb-converge/evidence 下 micro-pause-seven.log、micro-limit-replay-a107193.json。宿主验证的本地种子尚未合并发布。
+- M2 在 src/vibebaton/cli_runner.py 统一核对审核正文的来源、内外层状态及终止信号，识别新线程边界，保留独立 DSH 计量。仅在 review 路径启用。tests/test_repair_review_calls.py 覆盖 DSH、AGY、Gemini、Codex、Claude 的合法输入及来源和终态冲突。保留原有门禁、角色及审查范围。
+- 微自举前置对照使用合成协议样本。282 个组合中 60 个会误采信，另有独立计量用例失败。修后全部匹配预期。留出的 8 个终止、进度与会话变体先失败再通过，连同正例验证。最终 7 模块 257 项首跑通过，42.003 秒，未重跑。证据在 vb-p32/evidence 下 micro-source-before.log、micro-source-holdout-before.log、micro-source-holdout-after.log、micro-source-seven-final.log 与 micro-source-matrix-*.json。
+- 待原运行的独立核销和其余门禁。历史已派修复 6 次，剩余额度为 0，禁止重新首审或继续自动修复。无主线改动，未声称整期达成百倍提速。回退参考 e9fedba7，保留真实库、运行分支与审批记录。

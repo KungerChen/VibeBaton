@@ -528,6 +528,7 @@ def parse_cli_output_and_usage(
             or e.get("type") in ("progress", "stream_event") or _dsh_message_role(e) == "assistant"
             or "error" in e or "errors" in e or "token_usage" in e or "metrics" in e
             or (e.keys() == {"usage"} and (len(events) > 1 or truncated))
+            or (dsh_input and e.get("type") in _DSH_USAGE_KEYS and "usage" in e)
         )]
         bare = len(envelopes) != len(events)
         if not envelopes:
@@ -546,7 +547,7 @@ def parse_cli_output_and_usage(
     if not review:
         return parsed
 
-    error = _review_transport_failure(events)
+    error = _review_transport_failure(events, output_format)
     if error:
         return replace(parsed, text="", structured=True, error=error)
     if bare or damaged or truncated:
@@ -558,17 +559,62 @@ def parse_cli_output_and_usage(
     return replace(parsed, text=answer, structured=True) if answer is not None else parsed
 
 
+_REVIEW_COMPLETE = ("completed", "complete", "success", "succeeded", "ok", "done")
+
+
+def _finished_answer(data: _JSONEvent) -> bool:
+    return (data.get("role", "assistant") == "assistant"
+            and str(data.get("status", "completed")).casefold() in _REVIEW_COMPLETE
+            and data.get("stop_reason") in (None, "end_turn", "stop_sequence", "stop")
+            and data.get("finish_reason") in (None, "end_turn", "stop_sequence", "stop", "STOP")
+            and not (data.get("error") or data.get("errors") or data.get("is_error")))
+
+
+def _review_source(record: _JSONEvent, driver: _CLIFormat | None) -> bool:
+    """A role label does not turn a tool or progress event into an answer."""
+    kind = record.get("type")
+    non_answer = ("tool_call", "tool_result", "tool", "tool_output", "system", "user")
+    if kind in non_answer or record.get("event") in non_answer:
+        return False
+    if not _finished_answer(record):
+        return False
+    if driver == "dsh":
+        if kind not in (None, *_DSH_RESPONSE_TYPES):
+            return False
+        for field in ("message", "result"):
+            nested = record.get(field)
+            if isinstance(nested, dict):
+                if not _finished_answer(nested) or nested.get("type") not in (None, *_DSH_RESPONSE_TYPES):
+                    return False
+    elif driver == "codex":
+        item = record.get("item")
+        if isinstance(item, dict) and item.get("type") == "agent_message":
+            return kind == "item.completed" and _finished_answer(item)
+    elif driver == "claude" and kind == "result":
+        return record.get("subtype", "success") == "success"
+    elif driver in ("agy", "gemini"):
+        if kind not in (None, "result", "response", "message", "assistant"):
+            return False
+        if record.get("event") == "result":
+            body = record.get("result")
+            return isinstance(body, dict) and _finished_answer(body) and body.get("type") not in non_answer
+    return True
+
+
 def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> str | None:
     answer = None
     turn_closed = False
     for record in events:
         kind = record.get("type")
-        if kind in ("tool_call", "tool_result"):
-            answer = ""
+        if not _review_source(record, driver):
+            # Standalone progress/usage must not erase an independently completed answer.
+            if (kind not in ("progress", "usage", "metrics", "token_usage")
+                    or any(k in record for k in ("content", "text", "message", "result", "response"))):
+                answer = ""
             continue
         if driver == "codex":
             item = record.get("item")
-            if kind == "turn.started":
+            if kind in ("thread.started", "turn.started"):
                 answer = ""
                 turn_closed = False
             elif kind == "turn.completed":
@@ -604,23 +650,27 @@ def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> s
     return answer
 
 
-def _review_transport_failure(events: list[_JSONEvent]) -> str:
+def _review_transport_failure(events: list[_JSONEvent], driver: _CLIFormat | None) -> str:
     """Classify terminal states before reading a verdict. Keep only provider diagnostics."""
     failures = []
     pending_turn = False
     pending_message = False
     item_error = ""
-    ok = ("completed", "complete", "success", "succeeded", "ok", "done")
+    ok = _REVIEW_COMPLETE
     errors = ("error", "failed", "cancelled", "incomplete", "aborted", "rejected")
     for record in events:
         kind = record.get("type")
         if kind in ("tool_call", "tool_result"):
             continue
         outer_state = str(record.get("status", "")).casefold()
-        if (kind in ("turn.completed", "item.completed", "assistant", "result", "message", "final", "done")
+        wrapped = record.get("event") == "result"
+        if (wrapped or kind in ("turn.completed", "item.completed", *_DSH_RESPONSE_TYPES)
                 or (kind is None and (_dsh_message_role(record) == "assistant"
-                    or any(k in record for k in ("content", "text", "response"))))):
-            if (outer_state and outer_state not in ok) or record.get("error"):
+                    or any(k in record for k in ("content", "text", "response"))
+                    or (driver == "dsh" and any(k in record for k in ("message", "result")))))):
+            if (("status" in record and outer_state not in ok) or record.get("error")
+                    or (wrapped and (record.get("errors") or record.get("is_error") or record.get("denied_actions")
+                                    or record.get("stop_reason") not in (None, "end_turn", "stop_sequence", "stop")))):
                 failures.append(json.dumps({k: record[k] for k in ("type", "status", "error", "code")
                                             if k in record}, ensure_ascii=True))
         for field in ("message", "result"):

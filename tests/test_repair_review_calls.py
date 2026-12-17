@@ -778,6 +778,90 @@ class ReviewCalls(EngineHarness):
                 self.assertEqual(reply.status,expected)
                 self.assertFalse(reply.reliable_reset)
 
+    def test_review_source_and_status_matrix(self):
+        answer = json.dumps(dict(target_id="M2", reviewer="stub", verdict="PASS", summary="checked"))
+
+        def check(driver, packet, valid=False):
+            with self.subTest(driver=driver, packet=packet):
+                parsed = self.review_stream([packet], driver)
+                self.assertEqual(parsed.text == answer and not parsed.error, valid)
+
+        for kind in ("assistant", "assistant_message", "message", "result", "text", "final", "done", None):
+            for field in ("content", "text", "message", "result"):
+                source = {field: answer}
+                if kind:
+                    source["type"] = kind
+                check("dsh", source, True)
+                for status in ("in_progress", "cancelled", "pending"):
+                    check("dsh", dict(source, status=status))
+                for role in ("tool", "user", "system"):
+                    check("dsh", dict(source, role=role))
+        for kind in ("tool", "tool_output", "tool_result", "tool_call", "system", "user", "progress"):
+            check("dsh", dict(type=kind, role="assistant", content=answer))
+        for driver in ("agy", "gemini"):
+            wrapped = dict(event="result", result=dict(status="SUCCESS", response=answer))
+            check(driver, wrapped, True)
+            for flags in (dict(status="FAILED"), dict(status="IN_PROGRESS"), dict(error="failed"),
+                          dict(is_error=True), dict(stop_reason="max_tokens"), dict(denied_actions=["write"]),
+                          dict(role="user")):
+                check(driver, {**wrapped, **flags})
+            for role in ("user", "tool", "system"):
+                check(driver, dict(event="result", result=dict(wrapped["result"], role=role)))
+        for driver, source in [
+            ("codex", dict(type="item.completed", item=dict(type="agent_message", text=answer))),
+            ("claude", dict(type="result", subtype="success", result=answer)),
+            ("gemini", dict(response=answer)), ("agy", dict(status="SUCCESS", response=answer)),
+        ]:
+            check(driver, source, True)
+            for role in ("user", "tool", "system"):
+                check(driver, dict(source, role=role))
+                if driver == "codex":
+                    check(driver, dict(source, item=dict(source["item"], role=role)))
+            if driver in ("agy", "gemini"):
+                for kind in ("tool", "tool_result", "tool_call", "user", "system"):
+                    check(driver, dict(source, type=kind))
+
+    def test_review_mixed_turns_keep_metering_separate(self):
+        assistant = dict(type="assistant_message", role="assistant", content="answer")
+        for kind in ("usage", "progress"):
+            metering = dict(type=kind, usage=dict(input_tokens=42, output_tokens=7))
+            result = self.review_stream([assistant, metering], "dsh")
+            self.assertEqual((result.text, result.prompt_tokens, result.completion_tokens), ("answer", 42, 7))
+        for driver in ("agy", "gemini"):
+            for bad in ("tool_result", "user", "system"):
+                body = dict(type=bad, status="SUCCESS", response="answer")
+                reply = self.review_stream([dict(event="result", result=body)], driver)
+                self.assertNotEqual(reply.text, "answer")
+        for role in ("user", "tool"):
+            mixed = dict(type="message", message=dict(role=role, content="old"))
+            for tail in (dict(type="tool_output", role="assistant", content="new"), mixed):
+                self.assertFalse(self.review_stream([assistant, tail], "dsh").text.strip())
+                self.assertEqual(self.review_stream([tail, assistant], "dsh").text, "answer")
+
+    def test_nonterminal_answers_and_new_threads_invalidate_prior_verdicts(self):
+        answer = "review"
+        item = dict(type="agent_message", text=answer)
+        good = dict(type="item.completed", item=item)
+        done = dict(type="turn.completed")
+        for driver, terminal, incomplete in [
+            ("codex", [good, done], [dict(good, item=dict(item, stop_reason="max_tokens")), done]),
+            ("codex", [good, done], [good, done, dict(type="thread.started")]),
+            ("claude", [dict(type="result", subtype="success", result=answer)],
+             [dict(type="result", subtype="in_progress", result=answer)]),
+            ("gemini", [dict(status="completed", result=answer)], [dict(status="in_progress", result=answer)]),
+            ("gemini", [dict(response=answer)], [dict(type="progress", response=answer)]),
+            ("agy", [dict(response=answer, status="SUCCESS")], [dict(type="progress", response=answer)]),
+            ("dsh", [dict(type="assistant_message", content=answer, finish_reason="stop")],
+             [dict(type="assistant_message", content=answer, finish_reason="length")]),
+            ("dsh", [dict(type="message", message=dict(role="assistant", content=answer))],
+             [dict(type="message", message=dict(role="assistant", content=answer, finish_reason="length"))]),
+        ]:
+            with self.subTest(driver=driver, incomplete=incomplete):
+                clear = self.review_stream(terminal, driver)
+                self.assertEqual((clear.text, clear.error), (answer, None))
+                invalid = self.review_stream(incomplete, driver)
+                self.assertFalse(invalid.text == answer and not invalid.error)
+
     def test_dsh_source_status_and_stop_reason_are_checked_together(self):
         cases = [
             dict(type="tool_result", role="assistant", content="PASS"),
