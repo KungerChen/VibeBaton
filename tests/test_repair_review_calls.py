@@ -864,6 +864,43 @@ class ReviewCalls(EngineHarness):
                 invalid = self.review_stream(incomplete, driver)
                 self.assertFalse(invalid.text == answer and not invalid.error)
 
+    async def test_service_labels_and_json_arrays_never_choose_recovery(self):
+        for raw in ("error: connection failed [request id: 401]", "error: invalid response [trace=429]",
+                    "[1,401,3]", "[1,429,3]", "warning: [1,429,3]", "[request id: insufficient_quota]"):
+            with self.subTest(raw=raw):
+                self.assertEqual((await self.raw_reply(raw,1)).status, "error")
+        self.assertEqual((await self.raw_reply("error: 401 unauthorized [request id: 429]",1)).status,"auth_failed")
+        limit = await self.raw_reply("error: 429 rate limit [retry after 10s]",1)
+        self.assertEqual((limit.status,limit.quota_kind,limit.retry_after_sec),("rate_limited","window_cooldown",10))
+
+    async def test_provider_limits_keep_boolean_and_nested_reset_semantics(self):
+        import time
+        deadline = int(time.time()) + 3459
+        spend = {"spend_control_reached": True}
+        free = {"spend_control_reached": False}
+        reset = {"message":"Rate limit reached", "rate_limits":{"primary":{"resets_at":deadline}}}
+        for loc in ("top", "responses", "choice", "message"):
+            for http in (200,429):
+                for signal in (spend, free, {"code": "spend_control_reached"}, reset):
+                    with self.subTest(loc=loc, http=http, signal=signal):
+                        choice = {"message":{"role":"assistant","content":"answer"}}
+                        doc = {"choices":[choice]}
+                        target = choice if loc=="choice" else choice["message"] if loc=="message" else doc
+                        target["error"] = signal
+                        out = await self.http_result(doc, status=http, responses=loc=="responses")
+                        if signal is free:
+                            self.assertNotEqual(out.quota_kind, "billing_exhausted")
+                            self.assertNotEqual(out.status, "ok")
+                        elif signal is reset:
+                            self.assertEqual((out.status,out.quota_kind,out.reliable_reset,out.reset_at),
+                                             ("rate_limited","window_cooldown",True,deadline))
+                        else:
+                            self.assertEqual((out.status,out.quota_kind), ("rate_limited","billing_exhausted"))
+        for signal in (spend, reset):
+            out = await self.http_result({"choices":[{"finish_reason":"stop",
+                "message":{"role":"assistant","content":json.dumps(signal)}}]}, responses=False)
+            self.assertEqual(out.status, "ok")
+
     async def test_colored_provider_log_does_not_change_usage_or_diagnostics(self):
         from vibebaton.cli_runner import parse_cli_output_and_usage
         usage = dict(input_tokens=1000000, output_tokens=7)

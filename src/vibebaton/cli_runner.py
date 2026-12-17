@@ -466,6 +466,20 @@ def _parse_agy_output(events: list[_JSONEvent], file_text: str | None, stdout: s
 _ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
+_PLAIN_TAG = re.compile(r'\[([^"\[\]{}\r\n`~]*)\]')
+
+
+def _plain_diagnostics(raw: str) -> tuple[str, float | None]:
+    """Keep non-JSON tags out of status matching, including numeric request IDs."""
+    plain = _ANSI_CSI.sub("", raw)
+    duration = None
+    for tag in _PLAIN_TAG.finditer(plain):
+        if re.fullmatch(r"\s*retry[ _-]+after[ :=]+[0-9]+(?:\.[0-9]+)?\s*(?:s|sec|seconds?)?\s*",
+                        tag[1], re.IGNORECASE):
+            duration = parse_retry_after_seconds(tag[1])
+    return _PLAIN_TAG.sub("", plain).strip(), duration
+
+
 def _review_documents(raw: str) -> tuple[list[object], bool]:
     """Decode standalone JSON records, tracking nesting even on diagnostic lines."""
     decoder = json.JSONDecoder(object_pairs_hook=unique_transport_object)
@@ -558,13 +572,9 @@ def parse_cli_output_and_usage(
         events = [doc for doc in docs if isinstance(doc, dict)]
         damaged = damaged or len(events) != len(docs)
         if not events:
-            # Even a failed process must not classify a diagnostic embedded inside a
-            # fenced block, array or unfinished object as an authentication error.
-            # Plain service diagnostics often contain balanced, non-JSON request
-            # labels. Never expose quoted arrays or multiline structures as text.
-            plain = _ANSI_CSI.sub("", stdout)
-            plain = re.sub(r'\[[^"\[\]{}\r\n`~]*\]', "", plain)
-            structured = bool(re.search(r"[\[{]|`{3,}|~{3,}", plain))
+            # Arrays are structured even when they contain only numbers.
+            plain, _ = _plain_diagnostics(stdout)
+            structured = bool(docs or re.search(r"[\[{]|`{3,}|~{3,}", plain))
             return ParsedCLIOutput(stdout, structured=structured)
         driver = _detect_cli_format(events, provider_type, command, provider_name)
         dsh_input = driver == "dsh"
@@ -1680,6 +1690,8 @@ async def run_provider_cli(
     reset_at: float | None = None
     quota_summary = ""
     reliable_reset = False
+    plain = ""
+    tagged_delay = None
     if timed_out:
         status = "timeout"
     elif stalled:
@@ -1687,7 +1699,7 @@ async def run_provider_cli(
     elif exit_code != 0 or (review_startup and parsed.error):
         if review_startup:
             # Do not rescan tool logs, review text or model-authored usage fields.
-            plain = _ANSI_CSI.sub("", stdout_text) if not parsed.structured else ""
+            plain, tagged_delay = _plain_diagnostics(stdout_text) if not parsed.structured else ("", None)
             haystack = "\n".join(filter(None, (stderr_text, parsed.error, plain)))
         else:
             haystack = _rate_limit_haystack(stdout_text, stderr_text)
@@ -1716,14 +1728,15 @@ async def run_provider_cli(
                 if quota_info.retry_after_sec is not None
                 else parse_retry_after_seconds(haystack)
             )
+            if review_startup and retry_after_sec is None and quota_kind == "window_cooldown":
+                retry_after_sec = tagged_delay
 
     if status == "ok" and parsed.error:
         status = "error"
         if parsed.error not in stderr_text:
             stderr_text = f"{stderr_text}\n{parsed.error}" if stderr_text else parsed.error
     if status == "error" and provider.auth_error_regex and (exit_code != 0 or review_startup):
-        auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error,
-                                              _ANSI_CSI.sub("", stdout_text[-4096:]) if review_startup and not parsed.structured else "")))
+        auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error, plain[-4096:] if review_startup else "")))
         if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
             status = "auth_failed"
     cost_usd = None

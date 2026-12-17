@@ -151,28 +151,28 @@ def _sanitize(message: str, provider: ProviderConfig, api_key: str | None) -> st
 
 
 def _service_diagnostics(value: object) -> list[str]:
-    """Preserve transport metadata and verbatim strings for configured patterns."""
-    if isinstance(value, str):
-        return [value] if value else []
-    if isinstance(value, list):
-        return [part for item in value for part in _service_diagnostics(item)]
-    if not isinstance(value, dict) or "role" in value or "content" in value:
-        return []
-    parts = []
-    metadata = {}
-    for key, item in value.items():
-        if key in ("message", "error", "errors", "detail", "details", "reason", "data"):
-            parts.extend(_service_diagnostics(item))
-        elif key in ("rate_limit_info", "rate_limits", "retryInfo", "retry_info"):
-            parts.extend(_service_diagnostics(item))
-        elif key in ("code", "type", "@type", "status", "statusCode", "retry_after_timestamp",
-                     "retry_after", "reset_at", "resetsAt", "retryDelay", "retry_delay", "rateLimitType"):
-            if isinstance(item, (str, int, float)):
-                metadata[key] = item
-                if isinstance(item, str):
-                    parts.append(item)
-    if metadata:
-        parts.append(json.dumps(metadata, ensure_ascii=False))
+    """Keep provider error structure for quota_parser, with raw strings for configured patterns."""
+    parts: list[str] = []
+
+    def transport(item: object) -> object:
+        if isinstance(item, dict):
+            if "role" in item or "content" in item:
+                return None
+            # Keep the exact hierarchy, including nested reset timestamps. A false
+            # boolean must not become a billing signal via its serialized key.
+            return {k: transport(v) for k, v in item.items()
+                    if k not in ("choices", "output", "output_text", "response", "usage", "prompt", "messages",
+                                 "request_id", "requestId", "trace_id", "traceId", "id")
+                    and (k != "spend_control_reached" or v is True)}
+        if isinstance(item, list):
+            return [transport(v) for v in item]
+        if isinstance(item, str) and item:
+            parts.append(item)
+        return item
+
+    data = transport(value)
+    if isinstance(data, (list, dict)) and data:
+        parts.append(json.dumps(data, ensure_ascii=False))
     return parts
 
 

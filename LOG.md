@@ -6226,3 +6226,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - cli_runner.py 跳过完整 ANSI CSI 控制序列后分析诊断行的结构，平衡纯文本标签与疑似结构化正文分流。http_provider.py 对可信服务字段分别识别原始文本、结构化错误和重试元数据，保留中文和锚定正则含义，排除助手正文。tests/test_repair_review_calls.py 补入三组正反对照。
 - vb-p32/evidence/micro-source-host-623-before.log 记录 15 处失败，修后同组 3 项通过。11 模块 411 项通过、跳过 1，59.724 秒。五种提供方的实际引擎脚本彩色日志计量对照均通过，未多发补正。见 owner-623-regression.log 与 owner-623-colors.log。随后补齐原有配额解析器读取的多种重置和延迟字段。
 - 待针对上述明确回归的独立确认和原门禁。回退参考 5444d8c，原自动额度不变。
+
+<a id="20261217-045610-m2-quota-proof"></a>
+## 20261217-045610-m2-quota-proof
+
+- 2026-12-17 PST，事件 626 对 3af0fd6 的十项反例已逐项核销，另给出三处 AC04 回归。宿主冻结三项独立验收对照，在 cli_runner.py 对已解析数组和带标签的服务诊断分别处理，剥离请求编号并单独提取有效的重试时长。http_provider.py 对可信服务错误保留原始嵌套结构，保留确认为真的支出限制布尔值、配额重置层级及原始字符串，隔离助手文本。
+- tests/test_repair_review_calls.py 增加数组、请求编号、真假标志、字符串错误码、HTTP 200/429 及多层嵌套的对照。先有 21 项失败，修后同类 5 项通过。另用默认 ProviderConfig 和真实子进程复核 20 种组合，脚本验证重置时间与耗尽信号。12 模块 428 项，0 失败、0 不稳定、0 漏跑、跳过 1 项，63.531 秒，证据 vb-p32/evidence/owner-626-live.log、owner-626-regression.log 及 micro-source-host-626-*.log。
+- 本次只对该候选新增问题核验，不回到初审。待独立结论和原始完整门禁。原封存状态与预算全程保留。回退参考 3af0fd6。
