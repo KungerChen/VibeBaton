@@ -14,13 +14,14 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TypedDict
 
 if TYPE_CHECKING:
     from .config import BatonConfig, WorktreeSettings
-    from .review_repair import Candidate, DeltaManifest, FileDelta, RepairBaseline, RepairReceipt, RepairScope
+    from .review_repair import (Candidate, DeltaManifest, FileDelta, MergeIntent, MergePath,
+                                RepairBaseline, RepairReceipt, RepairScope)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -1615,6 +1616,114 @@ def get_diff_against(worktree_or_repo: Path, base_ref: str, head_ref: str | None
     return out
 
 
+@dataclass(frozen=True)
+class MergeFacts:
+    intent: MergeIntent
+    result_sha: str
+    target_sha: str
+    target_tree: str
+
+
+class MergeRecheckRequired(GitError):
+    """A detached result must enter a fresh validation and review cycle."""
+
+    def __init__(self, repo: Path, candidate_sha: str) -> None:
+        self.candidate_sha = candidate_sha
+        self.branch = f"baton/recheck/{candidate_sha}"
+        ref = f"refs/heads/{self.branch}"
+        if not _branch_exists(repo, self.branch):
+            _run_git(repo, ["update-ref", "--no-deref", ref, candidate_sha, ""])
+        if resolve_ref_sha(repo, ref) != candidate_sha:
+            raise GitError("Recheck branch moved")
+        super().__init__(f"Revalidate isolated candidate {self.branch} before merging")
+
+
+def _merge_delta(repo: Path, before: str, after: str) -> bytes:
+    # Include both modes and full pre/post object IDs, even for binary files and renames.
+    return _run_git_bytes(repo, ["diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff",
+                                 "-z", before, after, "--"]).stdout
+
+
+def _check_merge_source(repo: Path, candidate: Candidate, source: str) -> None:
+    if (check_sealed_candidate(repo, candidate) != source
+            or resolve_ref_sha(repo, source) != candidate.candidate_sha):
+        raise GitError("Source branch changed after verification")
+
+
+def _check_merge_refs(repo: Path, source: str, target: str) -> None:
+    for ref in (source, target):
+        if not ref.startswith("refs/heads/") or source == target:
+            raise GitError("Expected distinct local merge branches")
+        _run_git(repo, ["check-ref-format", ref])
+        if _run_git(repo, ["symbolic-ref", "-q", ref], check=False).returncode == 0:
+            raise GitError("Indirect merge branch")
+
+
+def prepare_merge_intent(repo: Path, candidate: Candidate, path: MergePath,
+                         source_branch: str, target_branch: str) -> MergeIntent:
+    """Call in the source checkout under the merge lock. Persist before applying."""
+    from .review_repair import MergeIntent
+
+    source, target = f"refs/heads/{source_branch}", f"refs/heads/{target_branch}"
+    _check_merge_refs(repo, source, target)
+    _check_merge_source(repo, candidate, source)
+    before = resolve_ref_sha(repo, target)
+    _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, before])
+    sha = candidate.candidate_sha
+    preview = _run_git(repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages",
+                              "-z", before, sha], check=False)
+    tree, *paths = preview.stdout.rstrip("\0").split("\0")
+    if preview.returncode == 1:
+        raise MergeConflictError(source_branch, target_branch, paths, reason="requires isolated resolution")
+    if preview.returncode:
+        raise GitError(f"Cannot preview merge: {preview.stderr.strip()}")
+    _check_merge_source(repo, candidate, source)
+    if resolve_ref_sha(repo, target) != before:
+        raise GitError("Target moved during preview")
+    if _merge_delta(repo, candidate.base_sha, sha) != _merge_delta(repo, before, tree):
+        isolated = _run_git(repo, ["commit-tree", tree, "-p", before, "-m", "Candidate for recheck"])
+        raise MergeRecheckRequired(repo, isolated.stdout.strip())
+    return MergeIntent(path, candidate, source, sha, target, before, tree)
+
+
+def _merge_receipt(intent: MergeIntent) -> str:
+    encoded = json.dumps(asdict(intent), sort_keys=True, separators=(",", ":")).encode()
+    return "refs/vibebaton/merges/" + hashlib.sha256(encoded).hexdigest()
+
+
+def read_merge_facts(repo: Path, intent: MergeIntent) -> MergeFacts | None:
+    """None means still at the original target without a receipt. Ambiguity stops recovery."""
+    _check_merge_refs(repo, intent.source_ref, intent.target_ref)
+    receipt = _merge_receipt(intent)
+    target = resolve_ref_sha(repo, intent.target_ref)
+    recorded = _run_git(repo, ["show-ref", "--verify", "--quiet", receipt], check=False)
+    if recorded.returncode == 1 and target == intent.target_before:
+        return None
+    result = resolve_ref_sha(repo, receipt)
+    tree = _run_git(repo, ["rev-parse", result + "^{tree}"]).stdout.strip()
+    if (target != result or tree != intent.expected_tree
+            or (result != intent.target_before and
+                _run_git(repo, ["show", "-s", "--format=%P", result]).stdout.strip() != intent.target_before)
+            or resolve_ref_sha(repo, intent.target_ref) != result):
+        raise GitError("Merge receipt and current target disagree")
+    return MergeFacts(intent, result, target, tree)
+
+
+def _pinned_checkout(repo: Path, source: str, sha: str) -> Path | None:
+    """Older callers pass the main repo, with the source in a separate checkout."""
+    records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
+    for record in records:
+        root, *fields = record.split("\0")
+        if f"branch {source}" in fields:
+            checkout = Path(root.removeprefix("worktree "))
+            if (f"HEAD {sha}" not in fields or _repair_dirty(checkout)
+                    or _run_git(checkout, ["write-tree"]).stdout.strip()
+                    != _run_git(repo, ["rev-parse", sha + "^{tree}"]).stdout.strip()):
+                raise GitError("Pinned checkout changed")
+            return checkout
+    return None
+
+
 def merge_branch_into(
     repo: Path,
     source_branch: str,
@@ -1624,16 +1733,29 @@ def merge_branch_into(
     *,
     on_merge_failure: Callable[[Path, subprocess.CompletedProcess[str]], None] | None = None,
     source_sha: str | None = None,
-) -> None:
+    intent: MergeIntent | None = None,
+) -> MergeFacts | None:
     """Squash-merge source_branch into target_branch using a temporary detached integration worktree.
 
-    Pass a verified source SHA to keep the squash bound to that commit if the
-    named branch advances. The branch name remains available for diagnostics.
+    Supply source_sha and a persisted intent from the source checkout for
+    recoverable integration. A stale intent must never be silently rebased.
     The optional failure handler can repair a failed squash in the same worktree.
     The handler stages the repaired resolution before returning; target_branch only
     advances via compare-and-swap after validation and commit succeed. Without a
     handler, a conflicted merge raises MergeConflictError after aborting the squash.
     """
+    source, target = f"refs/heads/{source_branch}", f"refs/heads/{target_branch}"
+    if intent is not None:
+        if (source, source_sha, target) != (intent.source_ref, intent.source_sha, intent.target_ref):
+            raise GitError("Merge arguments do not match intent")
+        if facts := read_merge_facts(repo, intent):
+            return facts
+        _check_merge_source(repo, intent.candidate, source)
+    elif source_sha is not None:
+        _check_merge_refs(repo, source, target)
+        if source_sha != resolve_ref_sha(repo, source):
+            raise GitError("Source branch moved")
+        checkout = _pinned_checkout(repo, source, source_sha)
     worktree_root = worktree_root.resolve()
     merge_wt = worktree_root / f"_merge_{target_branch.replace('/', '_')}"
     if merge_wt.parent != worktree_root or _is_link_or_reparse(merge_wt) or merge_wt.resolve() != merge_wt:
@@ -1646,10 +1768,12 @@ def merge_branch_into(
         remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
 
     base_head = resolve_ref_sha(repo, f"refs/heads/{target_branch}")
+    if intent is not None and base_head != intent.target_before:
+        raise GitError("Target changed after preview")
     _run_git(repo, ["worktree", "add", "--detach", "--", str(merge_wt), base_head])
     try:
         merge_args = ["merge", "--squash"]
-        if on_merge_failure is None:
+        if on_merge_failure is None or source_sha is not None:
             # Keep conflicted paths visible when rerere would stage its recorded resolution.
             merge_args.append("--no-rerere-autoupdate")
         merge_args += ["--", source_sha if source_sha is not None else f"refs/heads/{source_branch}"]
@@ -1678,10 +1802,37 @@ def merge_branch_into(
         for path in staged:
             if _has_symlink_or_reparse_escape(merge_wt, path):
                 raise GitError(f"Refusing to commit unsafe symlink or reparse path '{path}'")
+        new_head = base_head
         if staged:
             _run_git(merge_wt, ["commit", "-m", commit_message])
             new_head = resolve_ref_sha(merge_wt, "HEAD")
-            _run_git(repo, ["update-ref", "--no-deref", f"refs/heads/{target_branch}", new_head, base_head])
+        if source_sha is None:
+            if staged:
+                _run_git(repo, ["update-ref", "--no-deref", target, new_head, base_head])
+            return None
+
+        tree = _run_git(merge_wt, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
+        if (_repair_dirty(merge_wt) or _run_git(merge_wt, ["write-tree"]).stdout.strip() != tree
+                or (staged and _run_git(merge_wt, ["show", "-s", "--format=%P", "HEAD"]).stdout.strip() != base_head)):
+            raise GitError("Integration checkout changed during commit")
+        if intent is not None:
+            baseline = intent.candidate.base_sha
+            _run_git(repo, ["merge-base", "--is-ancestor", baseline, base_head])
+            _check_merge_source(repo, intent.candidate, source)
+        else:
+            if _pinned_checkout(repo, source, source_sha) != checkout:
+                raise GitError("Pinned checkout moved")
+            baseline = _run_git(repo, ["merge-base", base_head, source_sha]).stdout.strip()
+        if (merge_res.returncode or _merge_delta(repo, baseline, source_sha) != _merge_delta(repo, base_head, tree)):
+            raise MergeRecheckRequired(repo, new_head)
+        commands = [f"verify {source} {source_sha}", f"update {target} {new_head} {base_head}"]
+        if intent is not None:
+            if tree != intent.expected_tree:
+                raise GitError("Squash result differs from merge intent")
+            commands.append(f"create {_merge_receipt(intent)} {new_head}")
+        _run_git_bytes(repo, ["update-ref", "--stdin", "--no-deref"],
+                       input_bytes=("\n".join(commands) + "\n").encode())
+        return read_merge_facts(repo, intent) if intent is not None else None
     finally:
         # Best effort: the target may already have advanced, and the next merge retries this cleanup.
         try:
