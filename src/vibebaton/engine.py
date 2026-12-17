@@ -444,6 +444,8 @@ def _active_pin(seats: tuple[rr.RepairSeat, ...], events: list[dict[str, Any]],
         data = json.loads(event["payload_json"])
         if data.get("purpose") != "task_execute" or data.get("status") != "ok":
             continue
+        if data.get("selection_source") == "scene":
+            return None
         writer = rr.RepairTarget.from_spec(data["role"], data["provider"], data["model"])
         return pin if writer == pin.target else None
     return None
@@ -1233,6 +1235,7 @@ class OrchestrationEngine:
         recover_cli_startup_errors: bool = False,
         review_call: _ReviewCall | None = None,
         reserve_repair: Callable[[str], dict[str, Any] | None] | None = None,
+        scene_writer: bool = False,
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         metadata: dict[str, Any] = {}
@@ -1510,6 +1513,7 @@ class OrchestrationEngine:
                                          failure_kind="template_error")
                     state = self.store.get_repair_state(NodeKey(run_id, "task", task_id))
                     metadata = dict(call_id=uuid.uuid4().hex, purpose="task_execute", artifact_key=artifact_key,
+                                    target_id=task_id, selection_source="scene" if scene_writer else "lineup",
                                     cycle=state.cycle if state else 0,
                                     role=role_name, provider=active_provider.name, model=active_model)
                 self.store.log_event(
@@ -1564,7 +1568,7 @@ class OrchestrationEngine:
             if not review_call:
                 if metadata:
                     res = replace(res, call_id=metadata["call_id"], artifact_key=artifact_key)
-                    if reserve_repair and res.failure_kind:
+                    if (reserve_repair or metadata.get("purpose") == "task_execute") and res.failure_kind:
                         metadata["failure_kind"] = res.failure_kind
                 if not reserve_repair:
                     save_reply()
@@ -2320,6 +2324,7 @@ class OrchestrationEngine:
                 payload={"role": role_name, "target": target, "reason": reason},
             )
 
+        direct_scene = None
         for spec in preferred:
             if spec.partition(":")[0] not in cfg.providers:
                 scene_fallback(spec, "provider_missing")
@@ -2329,6 +2334,8 @@ class OrchestrationEngine:
                 scene_fallback(spec, "provider_missing")
                 continue
             if provider is not None and (target_provider.name, target_role.model) == (provider.name, role.model):
+                # The coalesced primary is still a scene selection.
+                direct_scene = (target_provider.name, target_role.model)
                 break
             target = f"{target_provider.name}:{target_role.model}"
             if self._provider_is_billing_exhausted(target_provider.name):
@@ -2342,6 +2349,7 @@ class OrchestrationEngine:
                     run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
                     record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
                     preserve_artifacts=True, recover_cli_startup_errors=True, review_call=review_call,
+                    scene_writer=True,
                 )
             except _NodeModelReassigned as reassigned:
                 target_provider = reassigned.provider
@@ -2485,6 +2493,7 @@ class OrchestrationEngine:
                     record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred),
                     recover_cli_startup_errors=recover_lineup_cli_errors, review_call=review_call,
                     skip_on_cooldown=recheck_after_slot,
+                    scene_writer=direct_scene == (active_provider.name, active_model),
                 )
             except _ProviderQuotaExhausted:
                 if not review_call:
@@ -3968,6 +3977,7 @@ class OrchestrationEngine:
                     task_id=spec.id,
                     milestone_id=milestone_id,
                     preferred=exec_specs,
+                    **({"recover_lineup_cli_errors": True} if snapshot else {}),
                 )
                 # A quota fallback may have actually executed this attempt on another model.
                 actual_provider, _, actual_model = actor.partition(":")

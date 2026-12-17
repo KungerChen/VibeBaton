@@ -1277,6 +1277,8 @@ class RepairDispatchTests(EngineHarness):
         for cause, message, valid in (
             ("H1 Existing defect", "Existing defect causes Preset A to be overwritten", False),
             ("H1 Preset A is now overwritten", "Preset A is overwritten", False),
+            ("H1 Preset A is overwritten because the patch removed the source check", "Preset A is overwritten", True),
+            ("H1 Existing defect in settings causes Preset A to be overwritten", "Preset A is overwritten", False),
             ("H1 Existing defect", "H1 Existing defect in the parser causes Preset A to be overwritten", False),
             ("H1 removed the source check and now overwrites Preset A", "Preset A is overwritten", True),
             ("H1 removed the source check and now overwrites Preset A",
@@ -1427,3 +1429,52 @@ class RepairDispatchTests(EngineHarness):
                     self.assertEqual(compute_run_limit_state([*events,done])["usage"]["invocations"],int(fallback))
                     invoked=next(e for e in events if e["kind"]=="role_invoked")
                     self.assertEqual(compute_run_limit_state([invoked])["usage"]["invocations"],1)
+
+    async def test_scene_matches_pin_without_falling_back(self):
+        self.cli.return_value = CLIResult("ok",0,"done","",0,[])
+        table = {"backend_bulk":{"execute":[WORKER.provider+":"+WORKER.spec]},
+                 "backend_core":{"execute":[EXPERT.provider+":"+EXPERT.spec]}}
+        models = await self.run_mechanical(scene=table, pin=True)
+        self.assertEqual(models, [WORKER.spec,EXPERT.spec])
+        self.assertEqual(self.events("role_completed")[0]["selection_source"], "scene")
+        self.assertEqual(self.events("task_escalated")[0]["to"], EXPERT.provider+":"+EXPERT.spec)
+
+    async def test_failed_scene_launch_releases_only_its_own_invocation(self):
+        from vibebaton.cli_runner import run_provider_cli
+        from vibebaton.config import build_model_catalog
+        from vibebaton.gates import GateSuiteResult
+        from vibebaton.report import compute_run_limit_state
+        for which in ("backend_bulk", "backend_core"):
+            for error in (FileNotFoundError,PermissionError):
+                with self.subTest(which=which, error=error.__name__):
+                    limit = 1 if which=="backend_bulk" else 2
+                    self.task=replace(self.task, assigned_model=None, reviewer_role=None,verify_cmd="verify",max_self_heal=0)
+                    self.cfg.policies.budget_profile = "balanced"
+                    self.models[0] = entry(WORKER,efforts=("medium",))
+                    self.start()
+                    self.engine._limited_runs.add(self.rid)
+                    self.store.log_event(self.rid,"limits_in_force",payload={"max_invocations":limit})
+                    self.store.log_event(self.rid,"guided_launch_selection",payload={"scenes":{
+                        "table":{which:{"execute":[BACKUP.provider+":"+BACKUP.spec]}}}})
+                    plan=PlanDAG("1","small",[MilestoneSpec("M1","test",tasks=[self.task])])
+                    async def transport(provider, **kw):
+                        if provider.name == BACKUP.provider:
+                            kw["workdir"].mkdir(parents=True, exist_ok=True)
+                            return await run_provider_cli(provider, recover_startup_errors=True, **kw)
+                        return CLIResult("ok",0,"done","",1,[])
+                    self.cli.side_effect=transport
+                    with patch("vibebaton.cli_runner._start_cli_process",side_effect=error("entry")), patch(
+                            "vibebaton.engine.run_gate_suite", return_value=GateSuiteResult(which=="backend_bulk",[])):
+                        await self.engine._execute_task(run_id=self.rid,plan=plan,milestone_id="M1",spec=self.task,
+                            milestone_branch="ms",overrides={},catalog=build_model_catalog(self.cfg,None))
+                    ok = [x for x in self.events("role_completed") if x.get("purpose")=="task_execute"]
+                    self.assertEqual([x["model"] for x in ok if x["status"]=="ok"],
+                                     [WORKER.spec] + ([EXPERT.spec] if limit==2 else []))
+                    failed = [x for x in ok if x["status"]=="error"]
+                    self.assertEqual([x.get("failure_kind") for x in failed], ["startup_error"])
+                    self.assertFalse(self.events("limit_reached"))
+                    events=self.store.get_events(self.rid,limit=-1)
+                    self.assertEqual(compute_run_limit_state(events)["usage"]["invocations"],limit)
+                    done = next(e for e in events if e["kind"]=="role_completed" and
+                                json.loads(e["payload_json"]).get("failure_kind")=="startup_error")
+                    self.assertEqual(compute_run_limit_state([*events,done])["usage"]["invocations"],limit)

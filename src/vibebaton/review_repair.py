@@ -1130,11 +1130,15 @@ class RegressionProof:
             if not relation:
                 continue
             cause, effect = statement[:relation.start()], statement[relation.end():]
+            if relation[0] == "because":
+                cause, effect = effect, cause
             # Require an action on the cited change, not merely a symptom
             # containing a causal connector ("is now broken").
             action = re.search(
-                r"\b(?:add|remov|delet|chang|replac|renam|drop|mov|introduc|rewrit|omit|skip|disabl|enabl|"
-                r"switch|reorder|invert|bypass|alter|set|clear|reset|revert|stop|start|overrid|modif|replac)\w*\b"
+                r"\b(?:(?:add|switch|reorder|invert|bypass|alter|clear|revert|start)(?:s|es|ed|ing)?|"
+                r"(?:remov|delet|chang|replac|renam|mov|introduc|disabl|enabl|overrid)(?:e|es|ed|ing)|"
+                r"(?:re)?set(?:s|ting)?|(?:drop|skip|stop)(?:s|ped|ping)?|omit(?:s|ted|ting)?|"
+                r"modif(?:y|ies|ied|ying)|rewrit(?:e|es|ing|ten)|rewrote|overrode)\b"
                 r"|新增|添加|移除|删除|删去|改为|更改|改动|修改|替换|引入|跳过|绕过|禁用|开启|调整|取消|移到|覆盖",
                 cause)
             if (action and re.search(r"[^\W\d_]{2,}", cause[:action.start()] + cause[action.end():])

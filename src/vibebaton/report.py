@@ -353,7 +353,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
     )
 
     invocations = 0
-    pending_repairs: dict[str, dict[str, Any]] = {}
+    pending_writes: dict[str, dict[str, Any]] = {}
     raw_duration_sec = 0.0
     raw_cost_usd = Decimal(0)
     unreported_cost_invocations = 0
@@ -364,20 +364,21 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
         payload = _parse_json_payload(event.get("payload_json"))
         if kind == "role_invoked":
             invocations += 1
-            if (payload.get("purpose") in ("task_repair", "milestone_repair")
+            if (payload.get("purpose") in ("task_execute", "task_repair", "milestone_repair")
                     and isinstance(payload.get("call_id"), str) and payload["call_id"]):
-                pending_repairs[payload["call_id"]] = payload
+                pending_writes[payload["call_id"]] = payload
         elif kind == "role_completed":
             # A reservation counts immediately, including while the call is in
             # flight. Release it once only on a matching, proven non-start.
             call_id = payload.get("call_id")
-            start = pending_repairs.pop(call_id, None) if isinstance(call_id, str) else None
+            start = pending_writes.pop(call_id, None) if isinstance(call_id, str) else None
+            identity = ("purpose", "role", "provider", "model", "target_id", "artifact_key", "cycle")
+            if start and start["purpose"] != "task_execute":
+                identity += ("candidate_id", "round", "attempt")
             if (start and payload.get("failure_kind") in ("startup_error", "template_error")
                     and payload.get("status") == "error"
                     and not any(payload.get(k) for k in ("prompt_tokens", "completion_tokens", "cost_usd"))
-                    and all(k in start and start[k] == payload.get(k) for k in (
-                        "purpose", "role", "provider", "model", "target_id", "artifact_key", "cycle",
-                        "candidate_id", "round", "attempt"))):
+                    and all(k in start and start[k] == payload.get(k) for k in identity)):
                 invocations -= 1
                 continue
             duration = payload.get("duration_sec")
