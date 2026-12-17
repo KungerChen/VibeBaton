@@ -1,0 +1,242 @@
+"""Offline Phase 31 M1 replay with real milestone integration refs and duplicate commands."""
+import json
+import unittest
+from dataclasses import asdict, replace
+from pathlib import Path
+from unittest.mock import patch
+
+from tests import test_repair_scope as scope, test_repair_review as reviews
+from vibebaton import git_ops, review_repair as rr
+from vibebaton.cli_runner import CLIResult
+from vibebaton.schemas import MilestoneSpec, PlanDAG, SchemaValidationError, TaskSpec, TaskStatus
+
+
+class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
+    def prepare(self, initial="broken"):
+        case = self.case = scope.ScopedEngineTests()
+        case.enterContext = self.enterContext
+        case.setUp()
+        case.root = case.repo
+        for name in case.git:
+            if hasattr(git_ops, name):
+                self.enterContext(patch("vibebaton.engine." + name, getattr(git_ops, name)))
+        self.git = case.git_command
+        self.git("branch", "dev", case.start)
+        path = case.repo / scope.FILE
+        path.write_text(initial + " preset\n")
+        self.git("commit", "-qam", "delivery")
+        self.git("branch", "ms")
+        case.rfc_path.write_text("## Verification & Acceptance Criteria\n1. Check cross review.\n2. Keep preset.\n")
+        self.store = case.store
+        self.store.create_run(case.repo, case.rfc_path, run_id="run")
+        command = f"""python -c "assert 'bad' not in open('{scope.FILE}').read()" """
+        task = TaskSpec("T1", "Review", reviewer_role=None, allowed_paths=["ui/**"])
+        self.spec = MilestoneSpec("M1", "Cross review", tasks=[task], gate_commands=[command.strip()] * 2)
+        self.store.register_plan("run", PlanDAG("1", "small", [self.spec]))
+        self.store.update_task("run", "T1", status=TaskStatus.PASSED)
+        with self.store._connect() as conn:
+            conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
+        self.node = rr.NodeKey("run", "milestone", "M1")
+        case.cli.side_effect = self.respond
+        self.calls = []
+        self.violation = False
+        self.writes = ["fixed preset", "fixed default"]
+
+    def respond(self, *args, **kw):
+        state = self.store.get_repair_state(self.node)
+        call = self.case.events("role_invoked")[-1]
+        self.assertEqual(self.git("rev-parse", "dev"), self.case.start)
+        path = Path(kw["workdir"]) / scope.FILE
+        if call["role"] == "critical_executor":
+            self.calls.append(call["model"].split("@")[-1])
+            path.write_text(self.writes.pop(0) + "\n")
+            if self.violation:
+                (path.parent / "outside.py").write_text("extra")
+            raw = dict(candidate_id=state.candidate.candidate_id, repairs=[
+                dict(id=i.id, action="as_suggested", files=[scope.FILE], reason="Restore setting",
+                     verification="Check setting") for i in state.unresolved])
+        else:
+            self.calls.append("review")
+            self.assertEqual(self.git("rev-parse", "ms"), state.candidate.candidate_sha)
+            request = state.pending.request
+            n = len(state.issues)
+            raw = dict(reviews.initial_pass(), target_id="M1", candidate_id=state.candidate.candidate_id)
+            if not n and state.rounds:
+                raw.update(delta_result="related")
+            if n:
+                raw.update(delta_result="related", issue_checks=[
+                    dict(id=i, result="resolved", refs=["F1"], evidence="Restored setting")
+                    for i in request.required_issue_ids], change_checks=[
+                    dict(id=r.id, issue_ids=[request.required_issue_ids[-1]], result="related", evidence="Setting")
+                    for r in request.evidence if r.kind == "change"])
+            if n < 2:
+                raw.update(verdict="MINOR_FIX", blocking_issues=[dict(
+                    file=scope.FILE, tier="blocking", category="bug", line=1, criterion=f"AC-{n+1}",
+                    message=("Missing cross review", "Wrong preset")[n], suggested_fix="Restore setting",
+                    verification="Check setting")])
+        return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+    async def execute(self):
+        return await self.case.engine._run_milestone_gate_and_review(
+            run_id="run", milestone=self.spec, milestone_branch="ms", dev_branch="dev",
+            rfc_text=self.case.rfc_path.read_text(), overrides={})
+
+    async def test_two_distinct_defects(self):
+        self.prepare()
+        passed = await self.execute()
+        self.assertTrue(passed, (self.calls, [e["message"] for e in self.store.get_events("run")
+                                             if e["kind"] == "milestone_blocked"]))
+        self.assertEqual(self.calls, ["review", "medium", "review", "high", "review"])
+        state = self.store.get_repair_state(self.node)
+        self.assertEqual(state.repairs_used, 2)
+        self.assertFalse(state.unresolved)
+        self.assertEqual(self.git("show", "dev:" + scope.FILE).strip(), "fixed default")
+        receipts = self.case.events("gate_receipt")
+        self.assertEqual([g["candidate"]["candidate_sha"] for g in receipts],
+                         [a.review.request.candidate.candidate_sha for a in state.reviews for _ in range(2)])
+        self.assertEqual(len({g["gate_suite_id"] for g in receipts}), 3)
+        self.assertEqual([item["commit_sha"] for item in self.case.events("milestone_fix_applied")],
+                         [r.output_candidate.candidate_sha for r in state.rounds])
+        self.assertEqual(self.git("rev-parse", "dev^{tree}"), self.git("rev-parse", "ms^{tree}"))
+        self.assertEqual(len(self.case.events("milestone_fix_applied")), 2)
+        self.assertEqual(len(self.case.events("milestone_passed")), 1)
+
+    async def test_shared_budget_and_scoped_heal(self):
+        for ordinary in (True, False):
+            with self.subTest(ordinary=ordinary):
+                self.prepare("bad" if ordinary else "broken")
+                self.writes = ["broken preset" if ordinary else "bad preset", "fixed preset"]
+                self.assertFalse(await self.execute())
+                state = self.store.get_repair_state(self.node)
+                self.assertEqual((state.repairs_used, state.valid_rejects), (2, 2))
+                self.assertEqual(len(self.case.events("milestone_fix_round")), 2)
+                self.assertEqual(len(self.case.events("milestone_fix_applied")), 2)
+                self.assertEqual(self.git("rev-parse", "dev"), self.case.start)
+                self.assertFalse(self.case.events("milestone_passed"))
+                self.assertEqual(state.rounds[-1].allowed_files, (scope.FILE,))
+                if ordinary:
+                    self.assertEqual(self.calls, ["medium", "review", "medium", "review"])
+                    self.assertEqual(state.rounds[0].issue_ids, ())
+                else:
+                    self.assertEqual(self.calls, ["review", "medium", "medium", "review"])
+                    self.assertEqual(len(state.rounds), 1)
+                    self.assertEqual(len(state.rounds[0].attempts), 2)
+
+    async def test_scope_violation_blocks_integration(self):
+        self.prepare()
+        before = self.git("rev-parse", "ms")
+        self.violation = True
+        self.assertFalse(await self.execute())
+        self.assertEqual(self.calls, ["review", "medium"])
+        self.assertEqual(self.git("rev-parse", "ms"), before)
+        self.assertEqual(self.git("rev-parse", "dev"), self.case.start)
+        self.assertFalse(self.case.events("merge_intent"))
+        self.assertEqual(self.case.events("repair_scope_checked")[-1]["result"], "rejected")
+
+    def test_void_requires_evidence_for_this_call_and_refunds_once(self):
+        self.prepare()
+        candidate = rr.Candidate(self.node, 0, "C1", self.case.start, self.git("rev-parse", "ms"),
+                                 self.git("rev-parse", "ms^{tree}"))
+        state = rr.NodeState(self.node, 0, 1, candidate)
+        self.store.commit_repair(self.node, state, expected_revision=None, request_id=None,
+                                 operation_id="start", entry="milestone_repair")
+        item = rr.RepairRound(1, None, candidate, (), (), "worker", "charged")
+        call = dict(purpose="milestone_repair", cycle=0, round=1, candidate_id="C1", attempt=1,
+                    role="critical_executor", model="worker", provider="fixture", call_id="call")
+        self.store.register_repair_call(state, item, last_event=self.store.get_events("run")[-1]["id"],
+                                        payload=call, milestone_id="M1", task_id=None)
+        charged = self.store.get_repair_state(self.node)
+        void = replace(item, billing_status="voided", void_reason="auth_failed")
+
+        def refund():
+            return self.store.commit_repair(self.node, void, operation_id="refund",
+                                            expected_revision=charged.revision, request_id=None)
+
+        for key in ("other", "call"):
+            with self.subTest(key=key):
+                self.store.log_event("run", "role_completed", milestone_id="M1",
+                                     payload=dict(call, call_id=key, status="auth_failed"))
+                if key == "other":
+                    with self.assertRaises(SchemaValidationError):
+                        refund()
+                    self.assertEqual(self.store.get_repair_state(self.node), charged)
+                else:
+                    self.assertEqual(refund().repairs_used, 0)
+                    self.assertEqual(refund().repairs_used, 0)
+        self.assertEqual(len(self.case.events("milestone_fix_round_voided")), 1)
+
+    async def test_round_zero_preserves_deferral_when_reviewed_ref_moves(self):
+        self.prepare()
+        self.store.log_event("run", "scope_deferred", milestone_id="M1", payload={
+            "deferral_id": "D1", "criterion_ref": "AC-2", "suggested_paths": [scope.FILE]})
+
+        def reply(*args, **kwargs):
+            state = self.store.get_repair_state(self.node)
+            if not state.pending:
+                (Path(kwargs["workdir"]) / scope.FILE).write_text("fixed default")
+                return CLIResult("ok", 0, "done", "", 0, [])
+            self.git("update-ref", "refs/heads/ms", self.case.start, state.candidate.candidate_sha)
+            raw = dict(reviews.initial_pass(), target_id="M1", candidate_id=state.candidate.candidate_id,
+                       resolved_deferral_ids=["D1"])
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+        self.case.cli.side_effect = reply
+        self.assertFalse(await self.execute())
+        self.assertEqual(self.case.cli.call_count, 2)
+        self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 0)
+        self.assertFalse(self.case.events("milestone_fix_round"))
+        self.assertEqual(self.case.events("scope_deferred_fix_finished")[0]["status"], "applied")
+        self.assertTrue(self.store.open_scope_deferrals("run", "M1"))
+        self.assertFalse(self.case.events("milestone_passed"))
+        self.assertEqual(self.git("rev-parse", "dev"), self.case.start)
+
+    def test_amendment_needs_bound_approval_and_gate_refund_needs_matching_output(self):
+        self.prepare()
+        candidate = rr.Candidate(self.node, 0, "C1", self.case.start, self.git("rev-parse", "ms"),
+                                 self.git("rev-parse", "ms^{tree}"))
+        request = rr.ReviewRequest("R1", candidate, "milestone", (), ())
+        initial = rr.NodeState(self.node, 0, 1, candidate, pending=rr.Pending("review", request))
+        self.store.commit_repair(self.node, initial, expected_revision=None, request_id=None, operation_id="start")
+        review = rr.Review(request, "reviewer", rr.VerdictKind.PLAN_AMENDMENT, "Amend preset")
+        self.store.commit_repair(self.node, review, expected_revision=0, request_id="R1", operation_id="review")
+        item = rr.RepairRound(1, None, candidate, (), (), "worker", "charged")
+        call = dict(purpose="milestone_repair", cycle=0, round=1, candidate_id="C1", attempt=1,
+                    role="critical_executor", model="worker", provider="fixture", call_id="call",
+                    decision_kind="milestone_amendment")
+
+        def dispatch():
+            state = self.store.get_repair_state(self.node)
+            return self.store.register_repair_call(state, item, last_event=self.store.get_events("run")[-1]["id"],
+                                                   payload=call, milestone_id="M1", task_id=None)
+
+        for kind in ("general", "milestone_amendment"):
+            decision = self.store.open_decision("run", kind, "M1", None, candidate.candidate_sha)
+            self.store.resolve_decision("run", "approve", decision_id=decision)
+            if kind == "general":
+                with self.assertRaises(SchemaValidationError):
+                    dispatch()
+                self.assertFalse(self.case.events("role_invoked"))
+        self.assertTrue(dispatch())
+        state = self.store.get_repair_state(self.node)
+        self.assertEqual((state.valid_rejects, state.repairs_used), (0, 1))
+        output = replace(candidate, candidate_id="C2")
+        done = replace(item, output_candidate=output)
+        state = self.store.commit_repair(self.node, done, expected_revision=state.revision,
+                                         request_id=None, operation_id="finish")
+        void = replace(done, billing_status="voided", void_reason="gate_environment")
+
+        def refund():
+            return self.store.commit_repair(self.node, void, expected_revision=state.revision,
+                                            request_id=None, operation_id="refund")
+
+        started = dict(candidate=asdict(output), gate_suite_id="latest", index=1,
+                       commands=self.spec.gate_commands, command=self.spec.gate_commands[0], checkout="detached")
+        self.store.log_event("run", "gate_started", milestone_id="M1", payload=started)
+        for observed, suite in ((candidate, "latest"), (output, "old"), (output, "latest")):
+            self.store.log_event("run", "gate_receipt", milestone_id="M1", payload=dict(
+                started, candidate=asdict(observed), gate_suite_id=suite, environment_error="cannot start"))
+            if observed == candidate or suite != "latest":
+                with self.assertRaises(SchemaValidationError):
+                    refund()
+            else:
+                self.assertEqual(refund().repairs_used, 0)

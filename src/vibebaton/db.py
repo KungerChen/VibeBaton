@@ -23,7 +23,7 @@ from .approval_policy import (
 )
 from .config import BatonConfig
 from .review_repair import (
-    ApprovalBinding, ApprovalPurpose, MergeIntent, MergePath, ProgressFacts, prepare_merge,
+    ApprovalBinding, ApprovalPurpose, Candidate, MergeIntent, MergePath, ProgressFacts, prepare_merge,
     Contract, NodeKey, NodeState, Pending, RepairRound, Review, ReviewDispatch, ReviewFailure, ReviewRequest, apply_review,
     TakeoverReason, apply_round, compatibility_projection, decode_state, queue_review, require_contract,
 )
@@ -656,6 +656,17 @@ class StateStore:
                    for e in events):
                 return False
             if payload["attempt"] == 1:
+                amendment = bool(state.pending and state.pending.kind == "amendment")
+                if node.node_kind == "milestone" and amendment != (payload.get("decision_kind") == "milestone_amendment"):
+                    raise SchemaValidationError("Wrong milestone repair purpose")
+                if node.node_kind == "milestone" and amendment:
+                    if (state.unresolved
+                            or not state.approval or state.approval.purpose != ApprovalPurpose.SCOPE
+                            or not self.read_approval(state.approval)):
+                        raise SchemaValidationError("Missing milestone amendment approval")
+                    state = replace(state, pending=None, approval=None)
+                    conn.execute("UPDATE review_repair_state SET state_json=? WHERE run_id=? AND node_kind=? AND target_id=?",
+                                 (json.dumps(asdict(state)), rid, node.node_kind, node.target_id))
                 registered = self.commit_repair(
                     node, item, operation_id=payload["call_id"], expected_revision=state.revision,
                     request_id=item.trigger_review_id, _conn=conn,
@@ -664,7 +675,8 @@ class StateStore:
                     raise SchemaValidationError("Stale repair registration")
                 if node.node_kind == "milestone":
                     self._log_event_in_conn(conn, rid, "milestone_fix_round", milestone_id=milestone_id,
-                                            payload={"round": item.round, "call_id": payload["call_id"]})
+                                            payload={"round": registered.repairs_used, "call_id": payload["call_id"],
+                                                     "decision_kind": payload.get("decision_kind", "review")})
             elif not state.rounds or state.rounds[-1] != item:
                 raise SchemaValidationError("Missing active repair round")
             elif payload.get("self_heal"):
@@ -692,6 +704,52 @@ class StateStore:
                 message=f"Invoking {payload['role']} ({payload['provider']}/{payload['model']})",
             )
             return True
+
+    @staticmethod
+    def _milestone_void_evidence(conn: sqlite3.Connection, state: NodeState, reason: str) -> str:
+        """Bind a refund to this registration and its actual provider or gate failure."""
+        node = state.node
+        item = state.rounds[-1]
+        calls = {}
+        started = failed = None
+        environment = False
+        for row in conn.execute(
+            "SELECT kind,payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id IS NULL "
+            "AND kind IN ('role_invoked','role_completed','repair_scope_checked','gate_started','gate_receipt') "
+            "ORDER BY id", (node.run_id, node.target_id),
+        ):
+            data = json.loads(row["payload_json"])
+            if row["kind"] == "gate_started":
+                started, failed, environment = data, None, False
+                continue
+            if row["kind"] == "gate_receipt":
+                if (started and started.get("gate_suite_id") and data.get("environment_error")
+                        and all(started.get(k) == data.get(k) for k in
+                                ("gate_suite_id", "candidate", "index", "commands", "command", "checkout"))):
+                    failed = data.get("candidate")
+                    environment = bool(item.output_candidate and failed == asdict(item.output_candidate))
+                continue
+            if row["kind"] == "repair_scope_checked":
+                if (failed and data.get("candidate") == failed and data.get("charge_id") in calls
+                        and data.get("environment_error") is True):
+                    environment = True
+                continue
+            if (data.get("purpose") != "milestone_repair" or data.get("cycle") != state.cycle
+                    or data.get("round") != item.round or data.get("candidate_id") != item.input_candidate.candidate_id):
+                continue
+            key = data["call_id"]
+            if row["kind"] == "role_invoked":
+                if data.get("self_heal"):
+                    raise SchemaValidationError("Heal has a separate charge")
+                calls[key] = None
+            elif key in calls:
+                failure = data.get("failure_kind")
+                calls[key] = failure if failure in ("startup_error", "template_error") else data["status"]
+        refundable = ("startup_error", "template_error", "auth_failed")
+        if not calls or not (reason == "gate_environment" and environment
+                             or reason in (*refundable, "auth_expired") and all(v in refundable for v in calls.values())):
+            raise SchemaValidationError("Missing milestone void evidence")
+        return next(iter(calls))
 
     def void_repair_heal(self, state: NodeState, call_id: str, reason: str) -> bool:
         """Refund only the latest independently charged mechanical attempt, once."""
@@ -915,7 +973,22 @@ class StateStore:
                     state = queue_review(current, change)
                     kind = "review_requested"
                 elif isinstance(change, RepairRound):
-                    state = apply_round(current, change)
+                    refund = node.node_kind == "milestone" and change.billing_status == "voided"
+                    if refund:
+                        if not current.rounds:
+                            raise SchemaValidationError("Missing milestone charge")
+                        event["call_id"] = self._milestone_void_evidence(conn, current, change.void_reason)
+                    if refund and change.output_candidate:
+                        # Ordinary fixes are already integrated when their first gate fails to start.
+                        last = current.rounds[-1]
+                        if (last.billing_status != "charged" or last.issue_ids or current.pending
+                                or current.gate_suite or current.candidate != last.output_candidate
+                                or change != replace(last, billing_status="voided", void_reason="gate_environment")):
+                            raise SchemaValidationError("Cannot refund a closed milestone round")
+                        state = replace(current, rounds=(*current.rounds[:-1], change),
+                                        repairs_used=current.repairs_used - 1, revision=current.revision + 1)
+                    else:
+                        state = apply_round(current, change)
                     if change.output_candidate and node.node_kind == "task":
                         routes = conn.execute(
                             "SELECT payload_json FROM events WHERE run_id=? AND task_id=? AND kind='repair_routing' ORDER BY id",
@@ -986,7 +1059,7 @@ class StateStore:
                 )
             if kind == "repair_round_voided" and node.node_kind == "milestone":
                 self._log_event_in_conn(conn, node.run_id, "milestone_fix_round_voided",
-                                        milestone_id=node.target_id, payload=event)
+                                        milestone_id=node.target_id, payload={**event, "round": current.repairs_used})
             return state if applied else None
 
     # ------------------------------------------------------------------
@@ -2045,14 +2118,46 @@ class StateStore:
                 self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=resume_message)
         return RetriedTasks(all_task_ids, applied=applied)
 
-    def record_merge_intent(self, state: NodeState, facts: ProgressFacts, intent: MergeIntent) -> NodeState:
+    def finish_internal_merge(self, active: NodeState, integrated: Candidate, *, scoped: bool) -> NodeState:
+        """A scoped round stays open across integrated gate failures and its bounded heals."""
+        node = active.node
+        intent = active.merge_intent
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if (not intent or intent.path != MergePath.INTERNAL or integrated.tree_sha != intent.expected_tree
+                    or self._repair_state(conn, node) != active):
+                raise SchemaValidationError("Stale internal merge")
+            state = replace(active, merge_intent=None, revision=active.revision + 1)
+            if not scoped:
+                if state.rounds:
+                    item = replace(state.rounds[-1], output_candidate=integrated)
+                    state = apply_round(state, item)
+                else:
+                    state = replace(state, candidate=integrated, gate_suite=None)
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (state.revision, json.dumps(asdict(state)), node.run_id, node.node_kind, node.target_id))
+            self._log_event_in_conn(conn, node.run_id, "milestone_fix_applied", milestone_id=node.target_id,
+                                    payload=dict(round=state.repairs_used, commit_sha=integrated.candidate_sha,
+                                                 candidate_id=integrated.candidate_id, scoped=scoped))
+            return state
+
+    def record_merge_intent(self, state: NodeState, facts: ProgressFacts, intent: MergeIntent,
+                            *, active: NodeState | None = None) -> NodeState:
         """Persist once before touching the target ref. A retry must reconcile the existing intent."""
         node = state.node
         task = node.node_kind == "task"
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            if self._repair_contract(conn, node.run_id) != Contract.V1 or self._repair_state(conn, node) != state:
+            if self._repair_contract(conn, node.run_id) != Contract.V1 or self._repair_state(conn, node) != (active or state):
                 raise SchemaValidationError("Stale merge state")
+            if active:
+                if intent.path != MergePath.INTERNAL or active.merge_intent or active.node != node:
+                    raise SchemaValidationError("Invalid active integration")
+                expected = (apply_round(active, state.rounds[-1]) if active.rounds else
+                            replace(active, candidate=intent.candidate, gate_suite=None))
+                if expected != state:
+                    raise SchemaValidationError("Integration does not match active round")
             if task:
                 row = conn.execute("SELECT milestone_id, spec_json FROM tasks WHERE run_id=? AND id=?",
                                    (node.run_id, node.target_id)).fetchone()
@@ -2072,6 +2177,8 @@ class StateStore:
             if not task and tuple(self._open_scope_deferrals_in_conn(conn, node.run_id, milestone_id)) != facts.open_deferrals:
                 raise SchemaValidationError("Scope deferrals changed")
             updated = prepare_merge(state, facts, intent)
+            if active:
+                updated = replace(active, merge_intent=intent, revision=active.revision + 1)
             conn.execute("UPDATE review_repair_state SET revision=?, state_json=? "
                          "WHERE run_id=? AND node_kind=? AND target_id=?",
                          (updated.revision, json.dumps(asdict(updated)), node.run_id, node.node_kind, node.target_id))
@@ -2822,11 +2929,19 @@ class StateStore:
     def complete_milestone(
         self, run_id: str, milestone_id: str, *, review: dict[str, Any], reviewer: str, message: str,
         deferral_ids: Sequence[str], milestone_commit_sha: str | None,
+        verified_state: NodeState | None = None,
     ) -> None:
         """Finish a merged milestone and close its confirmed deferrals atomically."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             open_deferrals = self._open_scope_deferrals_in_conn(conn, run_id, milestone_id)
+            if self._repair_contract(conn, run_id) == Contract.V1:
+                node = NodeKey(run_id, "milestone", milestone_id)
+                if (not verified_state or self._repair_state(conn, node) != verified_state
+                        or not verified_state.merge_intent or verified_state.merge_intent.path != MergePath.DELIVERY
+                        or verified_state.candidate.candidate_sha != milestone_commit_sha
+                        or any(d["milestone_id"] == milestone_id for d in self._list_open_decisions_in_conn(conn, run_id))):
+                    raise SchemaValidationError("Missing verified milestone delivery")
             if set(open_deferrals) != set(deferral_ids) or (deferral_ids and not milestone_commit_sha):
                 raise ValueError(f"Milestone {milestone_id} has unconfirmed scope deferrals")
             if deferral_ids:

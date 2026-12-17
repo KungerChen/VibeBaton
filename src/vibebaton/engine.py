@@ -2038,6 +2038,7 @@ class OrchestrationEngine:
         self, node: NodeKey, workdir: Path, *, max_chars: int,
         grants: tuple[rr.ExactGrant, ...] = (), operations: Mapping[str, rr.RepairOperation] | None = None,
         regression: rr.RegressionProof | None = None,
+        integration: tuple[str, str] | None = None,
     ) -> evidence.ReviewSample | rr.ScopeRequest:
         """Execute one v1 rejection through mechanical validation. M5 owns review dispatch and merge."""
         rid = node.run_id
@@ -2157,6 +2158,15 @@ class OrchestrationEngine:
                                                       candidate_id=uuid.uuid4().hex)
                 if delta.candidate.tree_sha == current.tree_sha:
                     raise RepairStopped("no_effective_increment")
+                if integration:
+                    staged = replace(item, attempts=attempts, output_candidate=delta.candidate,
+                                     receipt_key="repair/" + delta.candidate.candidate_id,
+                                     changed_paths=tuple(p for f in delta.files for p in f.paths))
+                    state, integrated = await self._integrate_milestone(
+                        state, workdir, *integration, current.candidate_sha, delta.candidate, staged)
+                    delta = replace(delta, candidate=integrated)
+                    if git_ops.collect_repair_delta(workdir, scope.baseline, integrated) != delta:
+                        raise RepairStopped("changed_integration")
                 current = delta.candidate
                 try:
                     gates = await self.validate_candidate(current, workdir, require_receipts=bool(
@@ -2662,6 +2672,7 @@ class OrchestrationEngine:
         cfg: BatonConfig | None = None,
         review_call: _ReviewCall | None = None,
         repair_call: _RepairCall | None = None,
+        reserve_milestone: Callable[[str, str, str], dict[str, Any]] | None = None,
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
@@ -2915,6 +2926,8 @@ class OrchestrationEngine:
                     record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred),
                     recover_cli_startup_errors=recover_lineup_cli_errors, review_call=review_call,
                     skip_on_cooldown=recheck_after_slot,
+                    reserve_repair=(lambda key: reserve_milestone(key, active_provider.name, active_model))
+                    if reserve_milestone else None,
                     scene_writer=direct_scene == (active_provider.name, active_model),
                 )
             except _ProviderQuotaExhausted:
@@ -4163,35 +4176,54 @@ class OrchestrationEngine:
                 return proof
         return None
 
-    def _initial_task_review(
-        self, state: rr.NodeState, spec: TaskSpec, gates: evidence.GateEvidence, workdir: Path, max_chars: int,
+    def _initial_candidate_review(
+        self, state: rr.NodeState, spec: TaskSpec | MilestoneSpec, gates: evidence.GateEvidence,
+        workdir: Path, max_chars: int,
     ) -> evidence.ReviewSample:
         candidate = state.candidate
         # The initial diff is delivery context, not a claimed repair delta.
         diff = _run_git(workdir, ["diff", "--no-ext-diff", "--no-textconv", "--binary",
                                   candidate.base_sha, candidate.candidate_sha, "--"]).stdout
         artifacts = {"H1": diff or "No changes relative to " + candidate.base_sha}
+        if state.rounds and state.rounds[-1].output_candidate == candidate:
+            before = state.rounds[-1].input_candidate
+            if before.tree_sha != candidate.tree_sha:
+                artifacts["H2"] = _run_git(workdir, ["diff", "--no-ext-diff", "--no-textconv", "--binary",
+                                                     before.candidate_sha, candidate.candidate_sha, "--"]).stdout
         tracked = set(git_ops._git_paths(workdir, ["ls-tree", "-r", "--name-only", "-z", candidate.tree_sha]))
-        paths = set(git_ops.delivery_paths(workdir, candidate)) or set(spec.allowed_paths)
+        milestone = isinstance(spec, MilestoneSpec)
+        children = tuple(child for task in spec.tasks if
+                         (child := self.store.get_repair_state(NodeKey(state.node.run_id, "task", task.id)))) if milestone else ()
+        paths = set(git_ops.delivery_paths(workdir, candidate))
+        if milestone:
+            paths.update(i.finding.file for i in rr._issue_index(state, children).values())
+        elif not paths:
+            paths.update(spec.allowed_paths)
         for index, path in enumerate(sorted(paths & tracked), 1):
             artifacts[f"F{index}"] = json.dumps(dict(path=path, first_line=1, tree=candidate.tree_sha,
                 code=git_ops.repair_source(workdir, candidate.tree_sha, path)), ensure_ascii=False)
         refs = []
         for key, content in artifacts.items():
-            kind = "change" if key == "H1" else "file"
+            kind = "change" if key.startswith("H") else "file"
             digest = hashlib.sha256(content.encode()).hexdigest()
             refs.append(rr.EvidenceRef(key, kind, f"{candidate.tree_sha}/{kind}/{digest}"))
-        material = rr.CandidateEvidence(candidate, (*refs, *gates.refs), gates.suite, {})
+        material = rr.CandidateEvidence(candidate, (*refs, *gates.refs), gates.suite, {}, delta_present="H2" in artifacts)
         kind = "scene_core_review" if state.duty.scene_slot and not state.duty.original_role else "task"
-        request = ReviewRequest(uuid.uuid4().hex, candidate, kind, (), material.refs, no_commands=not spec.verify_cmd)
-        started = replace(state, pending=Pending("review", request))
-        self.store.commit_repair(state.node, started, operation_id="start/" + request.review_id,
-                                 expected_revision=None, request_id=None)
+        if milestone:
+            selected = select_required_issues(state, material, {}, children)
+            request = ReviewRequest(uuid.uuid4().hex, candidate, "milestone", selected.required_issue_ids,
+                                    material.refs, no_commands=not spec.gate_commands)
+        else:
+            request = ReviewRequest(uuid.uuid4().hex, candidate, kind, (), material.refs, no_commands=not spec.verify_cmd)
+            started = replace(state, pending=Pending("review", request))
+            self.store.commit_repair(state.node, started, operation_id="start/" + request.review_id,
+                                     expected_revision=None, request_id=None)
         events = self.store.get_events(state.node.run_id, limit=-1)
         digest = next((evidence._payload(e).get("rfc_sha256") for e in events
-                       if e["kind"] == "repair_started" and e["task_id"] == spec.id), None)
+                       if e["kind"] == "repair_started" and e["task_id"] == (None if milestone else spec.id)
+                       and (not milestone or e["milestone_id"] == spec.id)), None)
         if not digest:
-            raise SchemaValidationError("Missing task RFC snapshot")
+            raise SchemaValidationError("Missing review RFC snapshot")
         return evidence.ReviewSample(request, spec, digest, material, artifacts, max_chars, workdir=workdir)
 
     async def _finish_v1_task(
@@ -4204,7 +4236,7 @@ class OrchestrationEngine:
         max_chars = 256_000
         sample = None
         if state.review_required:
-            sample = self._initial_task_review(state, spec, gates, workdir, max_chars)
+            sample = self._initial_candidate_review(state, spec, gates, workdir, max_chars)
         while sample:
             self._check_repair_control(rid)
             state = self.store.get_repair_state(node)
@@ -5275,12 +5307,57 @@ class OrchestrationEngine:
             )
             return None, base_sha, files, str(save_exc)
 
+    async def _integrate_milestone(
+        self, active: rr.NodeState, workdir: Path, source: str, target: str, before: str,
+        output: rr.Candidate, staged: rr.RepairRound | None = None,
+    ) -> tuple[rr.NodeState, rr.Candidate]:
+        """Preview just the current increment. Preserve the delivery base for full re-review."""
+        node = active.node
+        async with self._merge_lock:
+            self._check_repair_control(node.run_id)
+            local = replace(output, base_sha=before)
+            if active.rounds:
+                item = replace(staged or active.rounds[-1], output_candidate=local)
+                preview = rr.apply_round(active, item)
+            else:
+                preview = replace(active, candidate=local, gate_suite=None)
+            ids = tuple(d["deferral_id"] for d in self.store.open_scope_deferrals(node.run_id, node.target_id))
+            facts = rr.ProgressFacts(local, (), None, (), ids, local if staged else None)
+            ready = prepare_candidate_merge(workdir, preview, facts, rr.MergePath.INTERNAL, source, target)
+            intent = ready.merge_intent
+            if intent.target_before != before or intent.expected_tree != output.tree_sha:
+                raise RepairStopped("milestone_moved")
+            recorded = self.store.record_merge_intent(preview, facts, intent, active=active)
+            proof = git_ops.merge_branch_into(workdir, source, target, f"fix({node.target_id}): integrate repair",
+                                              self._worktree_root(), source_sha=intent.source_sha, intent=intent)
+            if not proof or git_ops.read_merge_facts(workdir, intent) != proof:
+                raise GitError("Missing integration receipt")
+            rr.require_completion(ready, facts, intent=intent,
+                                  result_sha=proof.result_sha, target_sha=proof.target_sha, target_tree=proof.target_tree)
+            # Squash integration changes the commit identity, never the checked tree.
+            _run_git(workdir, ["update-ref", intent.source_ref, proof.result_sha, intent.source_sha])
+            integrated = replace(output, candidate_sha=proof.result_sha)
+            git_ops.check_sealed_candidate(workdir, integrated)
+            return self.store.finish_internal_merge(recorded, integrated, scoped=bool(staged)), integrated
+
     async def _apply_milestone_fix(
         self, *, run_id: str, milestone: MilestoneSpec, milestone_branch: str, fix_branch: str,
         workdir: Path, fix_round: int, feedback: str, deferrals: list[dict[str, Any]], overrides: dict[str, str],
-        amendment_remediation: bool,
-    ) -> bool:
+        amendment_remediation: bool, active: rr.NodeState | None = None,
+    ) -> bool | evidence.ReviewSample | rr.ScopeRequest:
+        if self.store.repair_contract(run_id) == Contract.V1 and (
+                not active or active.node != NodeKey(run_id, "milestone", milestone.id)
+                or self.store.get_repair_state(active.node) != active or active.merge_intent):
+            raise RepairStopped("stale_milestone_state")
+        if active and active.pending and active.pending.kind == "repair":
+            return await self.run_scoped_repair(active.node, workdir, max_chars=256_000,
+                                                regression=self._task_regression(active),
+                                                integration=(fix_branch, milestone_branch))
         round_zero = fix_round == 0
+        if active and (active.unresolved or (active.pending and active.pending.kind != "amendment")
+                       or amendment_remediation != bool(active.pending)
+                       or round_zero and (active.pending or active.reviews or active.rounds or not deferrals)):
+            raise RepairStopped("invalid_milestone_fix")
         deferral_ids = [item["deferral_id"] for item in deferrals]
         label = "Scope Deferral Integration" if round_zero else "Remediation"
         deferral_section = (
@@ -5322,17 +5399,41 @@ class OrchestrationEngine:
             payload["deferral_ids"] = deferral_ids
         elif amendment_remediation:
             payload["decision_kind"] = "milestone_amendment"
-        self.store.log_event(
-            run_id, "scope_deferred_fix_started" if round_zero else "milestone_fix_round",
-            milestone_id=milestone.id, message=f"Started milestone {label.lower()} round {fix_round}", payload=payload,
-        )
+        if not active or round_zero:
+            self.store.log_event(
+                run_id, "scope_deferred_fix_started" if round_zero else "milestone_fix_round",
+                milestone_id=milestone.id, message=f"Started milestone {label.lower()} round {fix_round}", payload=payload,
+            )
+        item = None
+        attempt = 0
+
+        def reserve(key: str, provider: str, model: str) -> dict[str, Any]:
+            nonlocal active, item, attempt
+            git_ops.check_sealed_candidate(workdir, active.candidate)
+            if resolve_ref_sha(workdir, "refs/heads/" + milestone_branch) != active.candidate.candidate_sha:
+                raise RepairStopped("milestone_moved")
+            attempt += 1
+            if item is None:
+                item = rr.RepairRound(len(active.rounds) + 1, None, active.candidate, (), (),
+                                      provider + ":" + model, "charged")
+            call = dict(purpose="milestone_repair", call_id=uuid.uuid4().hex, artifact_key=key,
+                        role="critical_executor", provider=provider, model=model, attempt=attempt,
+                        cycle=active.cycle, round=item.round, candidate_id=active.candidate.candidate_id,
+                        node_kind="milestone", target_id=milestone.id,
+                        decision_kind="milestone_amendment" if amendment_remediation else "gate")
+            if not self.store.register_repair_call(active, item, last_event=events[-1]["id"], payload=call,
+                                                   task_id=None, milestone_id=milestone.id):
+                raise RepairStopped("route_changed")
+            active = self.store.get_repair_state(active.node)
+            return call
+
         outcome = "interrupted"
         fix_actor = "engine"
         try:
             fix_res, fix_actor = await self._invoke_role(
                 run_id=run_id, role_name="critical_executor", prompt=prompt, workdir=workdir,
                 artifact_key=f"milestone_{milestone.id}_fix_r{fix_round}", model_overrides=overrides,
-                milestone_id=milestone.id,
+                milestone_id=milestone.id, reserve_milestone=reserve if active and not round_zero else None,
             )
             if fix_res.status != "ok":
                 outcome = fix_res.status
@@ -5354,6 +5455,15 @@ class OrchestrationEngine:
                 )
             message = f"fix({milestone.id}): {label.lower()} (round {fix_round})"
             commit_worktree_changes(workdir, message, base_ref=milestone_branch)
+
+            if active:
+                output = replace(active.candidate, candidate_id=uuid.uuid4().hex,
+                                 candidate_sha=resolve_ref_sha(workdir, "HEAD"),
+                                 tree_sha=_run_git(workdir, ["rev-parse", "HEAD^{tree}"]).stdout.strip())
+                await self._integrate_milestone(active, workdir, fix_branch, milestone_branch,
+                                                active.candidate.candidate_sha, output)
+                outcome = "applied"
+                return True
 
             def mark_applied() -> None:
                 nonlocal outcome
@@ -5381,7 +5491,11 @@ class OrchestrationEngine:
                     message=f"Milestone {milestone.id} scope deferral integration {outcome}",
                     payload={"round": 0, "deferral_ids": deferral_ids, "status": outcome},
                 )
-            if outcome in ("auth_expired", "gate_environment_error"):
+            if active and attempt and item and outcome in ("auth_expired", "gate_environment_error"):
+                self.store.commit_repair(active.node, replace(item, billing_status="voided", void_reason=outcome),
+                                         expected_revision=active.revision, request_id=None,
+                                         operation_id="void/" + uuid.uuid4().hex)
+            elif (not active or round_zero) and outcome in ("auth_expired", "gate_environment_error"):
                 reason = "authentication expired" if outcome == "auth_expired" else "a gate command could not start"
                 self.store.log_event(
                     run_id, "milestone_fix_round_voided", milestone_id=milestone.id,
@@ -5414,6 +5528,145 @@ class OrchestrationEngine:
                 "Review and resolve the blocker in Studio.", milestone_id=milestone_id,
                 extra={"decision_kind": "milestone_amendment"},
             )
+
+    async def _review_milestone_candidate(
+        self, run_id: str, spec: MilestoneSpec, branch: str, dev: str, overrides: dict[str, str],
+        workdir: Path, source: str, zero: bool,
+    ) -> bool:
+        node = NodeKey(run_id, "milestone", spec.id)
+        if spec.gate_commands != self._repair_plan(node).gate_commands:
+            raise RepairStopped("milestone_commands_changed")
+        state = self.store.get_repair_state(node)
+        base = resolve_ref_sha(workdir, "refs/heads/" + dev)
+        if not state:
+            candidate = rr.Candidate(node, 0, uuid.uuid4().hex, base, resolve_ref_sha(workdir, "HEAD"),
+                                     _run_git(workdir, ["rev-parse", "HEAD^{tree}"]).stdout.strip())
+            state = rr.NodeState(node, 0, self.cfg.policies.max_review_rejects, candidate)
+            state = self.store.commit_repair(node, state, entry="milestone_repair", expected_revision=None,
+                                             request_id=None, operation_id="start/" + candidate.candidate_id)
+        if state.merge_intent or state.candidate.base_sha != base:
+            raise RepairStopped("stale_milestone_base")
+        deferrals = self.store.open_scope_deferrals(run_id, spec.id)
+        ids = tuple(d["deferral_id"] for d in deferrals)
+        zero = zero and bool(ids) and not state.rounds and not state.reviews
+        while True:
+            self._check_repair_control(run_id)
+            state = self.store.get_repair_state(node)
+            git_ops.check_sealed_candidate(workdir, state.candidate)
+            if resolve_ref_sha(workdir, "refs/heads/" + branch) != state.candidate.candidate_sha:
+                raise RepairStopped("milestone_moved")
+            pending = state.pending
+            amendment = bool(pending and pending.kind == "amendment")
+            feedback = ""
+            if zero:
+                feedback = "Integrate only the listed scope deferrals."
+            elif amendment:
+                approval = self._latest_approval(run_id, milestone_id=spec.id)
+                if not approval or state.unresolved:
+                    return False
+                digest = next(evidence._payload(e)["rfc_sha256"] for e in self.store.get_events(run_id, limit=-1)
+                              if e["kind"] == "repair_started" and e["milestone_id"] == spec.id and not e["task_id"])
+                text = evidence.read_repair_rfc(self._runtime_dir(run_id), digest,
+                                                self.store.get_run(run_id).get("rfc_snapshot_path"))
+                feedback = self._milestone_review_feedback(dict(
+                    verdict=VerdictKind.PLAN_AMENDMENT, summary=state.reviews[-1].review.summary, approval=approval), text)
+            elif pending and pending.kind == "repair":
+                if state.repairs_used >= state.repair_limit:
+                    self._stop_repair_budget(state, None, spec.id)
+                sample = await self._apply_milestone_fix(
+                    run_id=run_id, milestone=spec, milestone_branch=branch, fix_branch=source,
+                    workdir=workdir, fix_round=state.repairs_used + 1, feedback="", deferrals=deferrals,
+                    overrides=overrides, amendment_remediation=False, active=state)
+                if isinstance(sample, rr.ScopeRequest):
+                    self.store.open_decision(run_id, "milestone_amendment", spec.id, None,
+                                             state.candidate.candidate_sha, prompt="Additional paths required: "
+                                             + ", ".join(p.path for p in sample.missing))
+                    return False
+                state = self.store.get_repair_state(node)
+            elif pending or state.unresolved:
+                raise RepairStopped("pending_milestone_review")
+            else:
+                try:
+                    gates = await self.validate_candidate(state.candidate, workdir, require_receipts=bool(ids))
+                except RepairGateFailed as exc:
+                    if exc.suite.environment_error:
+                        last = state.rounds[-1] if state.rounds else None
+                        if (last and last.billing_status == "charged" and not last.issue_ids
+                                and last.output_candidate == state.candidate and not state.gate_suite):
+                            self.store.commit_repair(
+                                node, replace(last, billing_status="voided", void_reason="gate_environment"),
+                                expected_revision=state.revision, request_id=None,
+                                operation_id="void-gate/" + state.candidate.candidate_id)
+                        raise
+                    self.store.log_event(run_id, "milestone_gate_failed", milestone_id=spec.id, message=str(exc)[:500])
+                    feedback = "Milestone mechanical gate FAILED:\n" + str(exc)
+                else:
+                    sample = self._initial_candidate_review(state, spec, gates, workdir, 256_000)
+            if feedback:
+                if not zero and state.repairs_used >= state.repair_limit:
+                    self._stop_repair_budget(state, None, spec.id)
+                if not await self._apply_milestone_fix(
+                    run_id=run_id, milestone=spec, milestone_branch=branch, fix_branch=source,
+                    workdir=workdir, fix_round=0 if zero else state.repairs_used + 1,
+                    feedback=feedback, deferrals=deferrals if zero else [], overrides=overrides,
+                    amendment_remediation=amendment, active=state,
+                ):
+                    raise RepairStopped("milestone_fix_failed")
+                zero = False
+                continue
+            candidate = state.candidate
+            if resolve_ref_sha(workdir, "refs/heads/" + branch) != candidate.candidate_sha:
+                raise RepairStopped("milestone_moved")
+            if not self.store.commit_repair(
+                node, rr.ReviewDispatch(sample.request, sample.evidence.gate_suite),
+                operation_id="queue/" + sample.request.review_id, expected_revision=state.revision, request_id=None,
+            ):
+                raise RepairStopped("stale_review_dispatch")
+            manual = diagnosis.node_models(self.store.get_events(run_id, limit=-1), "milestone", spec.id).review_model
+            role = "milestone_reviewer"
+            verdict = await self._run_review(
+                run_id=run_id, reviewer_role=role, target_id=spec.id, context_title=spec.title,
+                acceptance_criteria=[], diff_text="", workdir=workdir, artifact_key="review_" + sample.request.review_id,
+                milestone_id=spec.id, overrides={**overrides, role: manual} if manual else overrides,
+                review_sample=sample, pending_scope_deferrals=deferrals)
+            state = self.store.get_repair_state(node)
+            if not state.reviews or state.reviews[-1].review.request.review_id != sample.request.review_id:
+                raise RepairStopped("missing_review_result")
+            if verdict.verdict == VerdictKind.PLAN_AMENDMENT:
+                self.store.open_decision(run_id, "milestone_amendment", spec.id, None, candidate.candidate_sha,
+                                         prompt=verdict.escalate_reason or verdict.summary)
+                return False
+            if verdict.verdict == VerdictKind.PASS:
+                break
+
+        async with self._merge_lock:
+            self._check_repair_control(run_id)
+            sample.indexed_artifacts(self.store.get_events(run_id, limit=-1), workdir=workdir)
+            if (resolve_ref_sha(workdir, "refs/heads/" + source) != candidate.candidate_sha
+                    or resolve_ref_sha(workdir, "refs/heads/" + branch) != candidate.candidate_sha):
+                raise RepairStopped("changed_checkout")
+            facts = rr.ProgressFacts(candidate, tuple(spec.gate_commands), sample.evidence.gate_suite, (), ids,
+                                     candidate if sample.evidence.delta_present else None)
+            # The integration branch owns the reviewed commit. Use a checkout attached to that exact ref.
+            _run_git(workdir, ["switch", "--no-guess", branch])
+            try:
+                intent = prepare_candidate_merge(workdir, state, facts, rr.MergePath.DELIVERY, branch, dev).merge_intent
+                if intent.target_before != base or intent.expected_tree != candidate.tree_sha:
+                    raise RepairStopped("delivery_target_moved")
+                ready = self.store.record_merge_intent(state, facts, intent)
+                message = f"milestone({spec.id}): {spec.title}"
+                proof = git_ops.merge_branch_into(workdir, branch, dev, message, self._worktree_root(),
+                                                  source_sha=intent.source_sha, intent=intent)
+                if not proof or git_ops.read_merge_facts(workdir, intent) != proof:
+                    raise GitError("Missing delivery receipt")
+                rr.require_completion(ready, facts, intent=intent, result_sha=proof.result_sha,
+                                      target_sha=proof.target_sha, target_tree=proof.target_tree)
+                self.store.complete_milestone(run_id, spec.id, review=verdict.to_dict(), reviewer=verdict.reviewer,
+                                              message=message, deferral_ids=ids, milestone_commit_sha=candidate.candidate_sha,
+                                              verified_state=ready)
+            finally:
+                _run_git(workdir, ["switch", "--no-guess", source])
+            return True
 
     async def _run_milestone_gate_and_review(
         self,
@@ -5509,6 +5762,19 @@ class OrchestrationEngine:
                 worktree_settings=self.cfg.worktree,
             )
             try:
+                if self.store.repair_contract(run_id) == Contract.V1:
+                    try:
+                        return await self._review_milestone_candidate(
+                            run_id, milestone, milestone_branch, dev_branch, overrides, review_wt, fix_branch, round_zero)
+                    except (RepairStopped, SchemaValidationError, GitError) as exc:
+                        if isinstance(exc, MergeConflictError):
+                            raise
+                        if isinstance(exc, RepairGateFailed) and exc.suite.environment_error:
+                            raise _GateEnvironmentError(exc.suite.results[-1].command, exc.suite.environment_error) from exc
+                        self.store.log_event(run_id, "milestone_blocked", milestone_id=milestone.id, message=str(exc)[:500])
+                        if not self.store.list_open_decisions(run_id):
+                            self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
+                        return False
                 if round_zero or pending_fix_feedback:
                     if not round_zero:
                         fix_round += 1
