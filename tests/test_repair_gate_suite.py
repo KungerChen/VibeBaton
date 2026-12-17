@@ -149,9 +149,11 @@ class GateSuiteTests(unittest.TestCase):
 
     def test_zero_tests(self):
         for line in ("ℹ tests 0\nℹ pass 0", "# tests 0", "No test files found, exiting with code 0",
-                     "\033[32mℹ tests 0\033[0m"):
+                     "\033[32mℹ tests 0\033[0m", "TAP version 13\n1..0", "1..0 # SKIP",
+                     "Tests:       0 total"):
             self.assertFalse(receipt_payload("task", "T", replace(OK, stdout=line))["passed"])
-        for line in ("# tests 10", "ℹ tests 2\nℹ pass 0", "build complete", ""):
+        for line in ("# tests 10", "ℹ tests 2\nℹ pass 0", "build complete", "", "1..10",
+                     "    1..0 # SKIP\n1..1", "Tests: 0 failed, 4 total"):
             self.assertTrue(receipt_payload("task", "T", replace(OK, stdout=line))["passed"])
 
     def test_failure_and_no_splicing(self):

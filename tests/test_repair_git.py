@@ -176,6 +176,25 @@ class RepairGitTests(unittest.TestCase):
                 explanation = dict(id="H1", issue_ids=["B001"], result="related", evidence="same lookup")
                 self.assertIsInstance(rr.validate_review(dict(raw, change_checks=[explanation]), mixed_ctx), rr.Review)
 
+    def test_insert_in_same_named_method_on_other_class(self):
+        source = ("class A:\n    def run(self):\n        return 1\n"
+                  "class B:\n    def run(self):\n        return 2\n")
+        self.write(FILE, source)
+        self.git("commit", "-qam", "input")
+        before = replace(self.before, candidate_sha=self.git("rev-parse", "HEAD"), tree_sha=self.git("write-tree"))
+        self.baseline = RepairBaseline(before, 1)
+        self.write(FILE, source.replace("return 2", "self.changed = True\n        return 2"))
+        delta = self.commit((FILE, "modify"))
+        _, receipt = self.inputs((FILE, "modify"))
+        for line, symbol, expected in ((3, "", ("H1",)), (3, "run", ("H1",)), (None, "A.run", ("H1",)),
+                                       (6, "", ()), (None, "B.run", ())):
+            with self.subTest(line=line, symbol=symbol):
+                finding = rr.Finding(FILE, "bug", "lookup", "AC-1", "fix", "check", line, symbol)
+                issue = rr.Issue("B001", finding, rr.IssueStatus.PENDING_REVIEW, ())
+                state = rr.NodeState(before.node, 0, 2, delta.candidate, issues=(issue,))
+                material, _ = rr.repair_artifacts(state, delta, receipt, None, ())
+                self.assertEqual(material.suspicious_ids, expected)
+
     def test_complete_hunks_and_binding(self):
         original = "".join(f"line{i}\n" for i in range(520))
         self.write(FILE, original)

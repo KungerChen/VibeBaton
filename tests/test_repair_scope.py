@@ -504,6 +504,36 @@ class ScopedEngineTests(EngineHarness):
             self.assertNotIn("provider_listed", prompt)
         self.assertEqual((self.repo / FILE).read_text(), "broken\n")
 
+    async def test_sealed_gate_reused_for_review_correction(self):
+        self.start_run('python -c "print(123)"')
+
+        def worker(*args, **kw):
+            (self.root / FILE).write_text("fixed\n")
+            return self.reply()
+
+        self.cli.side_effect = worker
+        sample = await self.run_repair()
+        state = self.store.get_repair_state(NODE)
+        self.store.commit_repair(NODE, rr.ReviewDispatch(sample.request, sample.evidence.gate_suite),
+                                 operation_id="queue", expected_revision=state.revision, request_id=None)
+        self.git["resolve_ref_sha"].side_effect = git_ops.resolve_ref_sha
+        raw = dict(target_id="T1", candidate_id=state.candidate.candidate_id, verdict="PASS", summary="fixed",
+                   blocking_issues=[], issue_checks=[dict(id="B001", result="resolved", refs=["H1", "G1"],
+                                                        evidence="H1 restores lookup")],
+                   delta_result="related", change_checks=[])
+        self.cli.side_effect = [CLIResult("ok", 0, json.dumps(reply), "", 0, []) for reply in ({}, raw)]
+        result = await self.engine._run_review(
+            run_id="run", target_id="T1", task_id="T1", milestone_id="M1", context_title="lookup",
+            acceptance_criteria=[], diff_text="", workdir=self.root, artifact_key="review", overrides={},
+            reviewer_role="milestone_reviewer", review_sample=sample)
+        self.assertEqual(result.verdict, VerdictKind.PASS)
+        self.assertEqual([len(self.events(k)) for k in ("gate_started", "gate_receipt", "review_invalid")],
+                         [1, 1, 1])
+        self.assertEqual(self.cli.call_count, 3)
+        final = self.store.get_repair_state(NODE)
+        self.assertEqual((final.repairs_used, final.unresolved), (1, ()))
+        self.assertEqual(self.git_command("rev-parse", "HEAD"), state.candidate.candidate_sha)
+
     async def test_isolated_mutating_gate(self):
         self.start_run('python -c "open(\'unexpected\', \'w\').close()"')
         with self.assertRaises(git_ops.GitError):

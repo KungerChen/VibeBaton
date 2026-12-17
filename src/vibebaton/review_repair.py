@@ -1806,10 +1806,15 @@ def _function_map(source: str) -> dict[int, tuple[str, int]]:
             if anchor:
                 result[line] = anchor
         return result
-    for node in ast.walk(module):
+    pending = [(module, "")]
+    while pending:
+        node, parent = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            for line in range(node.lineno, node.end_lineno + 1):
-                result[line] = (node.name, node.lineno)
+            parent = f"{parent}.{node.name}" if parent else node.name
+            first = min((d.lineno for d in node.decorator_list), default=node.lineno)
+            for line in range(first, node.end_lineno + 1):
+                result[line] = (parent, node.lineno)
+        pending.extend((child, parent) for child in ast.iter_child_nodes(node))
     return result
 
 
@@ -1819,12 +1824,13 @@ def _outside_location(block: ChangeBlock, locations: list[Finding], old: dict, n
         return True
     left, right = int(header[1]), int(header[2])
     targets = {old[f.line] for f in locations if f.line in old}
-    symbols = {f.symbol.split(".")[-1] for f in locations if f.symbol}
+    symbols = {f.symbol for f in locations if f.symbol and f.line not in old}
     for row in block.content[header.end():].splitlines()[1:]:
         if row.startswith(("-", "+")) and row[1:].strip():
             definition = old.get(left) if row.startswith("-") else new.get(right)
             if definition:
-                if (definition[0] not in symbols and definition not in targets
+                if (not any(definition[0] == s or definition[0].endswith("." + s) for s in symbols)
+                        and definition not in targets
                         and not (row.startswith("+") and any(name == definition[0] for name, _ in targets))):
                     return True
             elif not any(f.line in (left, right) for f in locations):

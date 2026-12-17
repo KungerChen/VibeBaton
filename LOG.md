@@ -6323,3 +6323,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 定向首轮各模块单跑通过，scope 19 项、git 11 项、gate_suite 7 项、paths 14 项、delta 14 项。补充真实 Node 空目录与 50 块函数定位后，git 和 gate_suite 合跑 20 项通过。五模块集成进行中。
 - 旧夹具 tests/test_repair_review.py 与 tests/test_repair_routing.py 使用 suite 参数自行指定回执，需另行改用真实验证轮。这两份文件在本轮白名单外。全量门禁由引擎执行，待用户验收。
 - 定向集成完成。执行 `python scripts/run_tests_parallel.py test_repair_scope test_repair_git test_repair_gate_suite test_repair_paths test_repair_delta`，5 模块 69 项通过（21、12、8、14、14），0 失败、0 不稳定、0 未运行，295.515 秒。真实 Git、SQLite 和本地脚本化提供方，Node 24.21.0。已自测，待引擎全量门禁和用户验收。
+
+<a id="20261217-115201-m4-gate-recheck"></a>
+## 20261217-115201-m4-gate-recheck
+
+- 2026-12-17 PST，分支 `baton/55bd1d/ms-m4`，起点 `5b84a9b4`，限 M4 指定路径。起点已含上一轮 15 项修复。
+- 复现 gate-1，git、gate_suite、paths、delta、review 合跑 129 项，review 首跑、复跑和独跑均有 65 个错误。旧夹具直接用 suite 参数生成 G17，缺少验证轮和候选工作树。同样用法还在 test_repair_routing.py。两个测试文件不在白名单内，已请求授权。保留 v1 拒绝自报回执的校验。
+- AC15 用 Python 限定名和责任行区分不同类的同名方法，真实 Git 测试覆盖新增行误归属。AC16 补 TAP 空计划和 Tests: 0 total。初测发现 strip 会消除嵌套计划缩进，保留行首后单项通过。AC16、AC17 新增真实隔离门禁、无效审核和补正贯通测试，单项通过，核对一次门禁和一次返修。
+- 定向模块验证进行中。未改门禁、未运行全量，待引擎集成和用户验收。
+- 最终结果：指定五模块单跑均通过，scope 初跑 21 项，新增贯通测试另跑 1 项。第一次合跑 70 项，gate_suite 在修正缩进前首跑和重试失败，修正后独跑通过，脚本标记 FLAKY。修改完成后重新执行 python scripts/run_tests_parallel.py test_repair_scope test_repair_git test_repair_gate_suite test_repair_paths test_repair_delta，22、13、8、14、14 共 71 项通过，307.497 秒，0 失败、0 不稳定、0 未运行。git diff --check 通过。gate-1 的旧夹具仍受白名单限制，未修改。全量门禁待引擎执行。

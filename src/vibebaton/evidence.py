@@ -115,7 +115,8 @@ def _payload(event: dict[str, Any]) -> dict[str, Any]:
 
 _ZERO_TESTS = re.compile(
     r"(?im)^\s*(?:=+\s*)?(?:ran 0 tests?|no tests ran|collected 0 items|"
-    r"(?:[#ℹ]\s*)?tests\s+0(?=\s|$)|no test files found|no tests found)\b"
+    r"(?:[#ℹ]\s*)?tests\s+0(?=\s|$)|tests:\s*0\s+total|no test files found|no tests found)\b"
+    r"|^1\.\.0(?:[ \t]+#.*)?[ \t]*\r?$"
 )
 
 
@@ -174,7 +175,8 @@ def record_gate_started(store: Any, validation: ValidationRound, index: int, tot
 def receipt_payload(scope: str, target_id: str, result: Any) -> dict[str, Any]:
     """The ``gate_receipt`` payload for one gate command result (a ``GateCommandResult`` or its dict)."""
     field = result.get if isinstance(result, dict) else lambda name: getattr(result, name)
-    output = "\n".join(part.strip() for part in (field("stdout"), field("stderr")) if part.strip())
+    # Leading indentation distinguishes nested TAP plans from the suite plan.
+    output = "\n".join(part.rstrip() for part in (field("stdout"), field("stderr")) if part.strip())
     payload = {
         "scope": scope,
         "target_id": target_id,
