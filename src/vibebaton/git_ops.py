@@ -1950,6 +1950,15 @@ def _guard_repair_paths(repo: Path, paths: Iterable[str], tree: str) -> None:
             raise GitError(f"Case collision with {tracked}")
 
 
+def check_sealed_candidate(repo: Path, candidate: Candidate) -> str:
+    """Return HEAD attachment so callers can catch branch switches at equal SHAs."""
+    tree = _repair_tree(repo, candidate)
+    if (_repair_dirty(repo) or _run_git(repo, ["write-tree"]).stdout.strip() != tree
+            or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
+        raise GitError("Candidate changed in HEAD, index or worktree")
+    return _run_git(repo, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
+
+
 def validate_repair_paths(repo: Path, scope: RepairScope) -> None:
     """Pre-dispatch physical checks supplement the pure RepairScope contract."""
     before = scope.baseline.candidate

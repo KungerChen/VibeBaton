@@ -1566,6 +1566,12 @@ class RepairPath:
 
 
 @dataclass(frozen=True)
+class ScopeRequest:
+    baseline: RepairBaseline
+    missing: tuple[RepairPath, ...]
+
+
+@dataclass(frozen=True)
 class RepairScope:
     """All requested entries are necessary. Resolve missing authority before dispatch."""
     baseline: RepairBaseline
@@ -1763,6 +1769,54 @@ def check_repair_delta(scope: RepairScope, manifest: DeltaManifest, changes: Rep
         matched.update((i, p) for i in owners for p in f.paths)
     errors.extend(f"Unmatched declaration: {i} {p}" for i, p in sorted(declared - matched))
     return DeltaCheck(tuple(sorted(matched)), tuple(errors))
+
+
+def repair_artifacts(state: NodeState, delta: DeltaManifest, receipt: RepairReceipt,
+                     gates: GateSuite | None, gate_refs: tuple[EvidenceRef, ...]
+                     ) -> tuple[CandidateEvidence, dict[str, str]]:
+    """Keep raw hunks intact. Suspicion requests explanation, never an automatic verdict."""
+    artifacts = {}
+    refs = []
+    suspicious = set(delta.suspicious_ids)
+
+    def add(key: str, kind: Literal["file", "change"], content: str) -> None:
+        digest = hashlib.sha256(content.encode()).hexdigest()
+        refs.append(EvidenceRef(key, kind, f"{delta.candidate.tree_sha}/{kind}/{digest}"))
+        artifacts[key] = content
+
+    records = []
+    for file in delta.files:
+        owners = [r.id for r in receipt.repairs if file.path in r.files]
+        locations = [i.finding for i in state.issues if i.id in owners and i.finding.file in file.paths]
+        records.append(dict(path=file.path, source=file.source, operation=file.operation, owners=owners,
+                            mode_changed=file.mode_changed, blocks=[b.id for b in file.blocks]))
+        for block in file.blocks:
+            add(block.id, "change", block.content)
+            header = re.search(r"(?m)^@@ -(\d+)(?:,(\d+))? .*?@@(.*)$", block.content)
+            removed = [line[1:] for line in block.content.splitlines() if line.startswith("-")
+                       and not line.startswith("--- ")]
+            if (file.operation == "delete"
+                    or any(re.search(r"\b(?:assert\w*|expect|verify|check|test_\w*)\b", line, re.I)
+                           for line in removed)
+                    or (removed and re.search(r"(^|[/_.-])tests?([/_.-]|$)", file.path, re.I))):
+                suspicious.add(block.id)
+            if header and locations:
+                start, length = int(header[1]), int(header[2] or 1)
+                if not any((f.line and start <= f.line < start + length)
+                           or (f.symbol and f.symbol in header[3]) for f in locations):
+                    suspicious.add(block.id)
+                # Nearby functions may share a single hunk. Context alone does not authorize them.
+                line = start
+                for row in block.content[header.end():].splitlines()[1:]:
+                    if re.match(r"^[ +\-]\s*(?:async\s+)?(?:def|function|class|func|fn)\s+", row):
+                        if all((f.line and line > f.line) or (f.symbol and f.symbol not in row)
+                               for f in locations):
+                            suspicious.add(block.id)
+                    if row.startswith((" ", "-")):
+                        line += 1
+    add("F1", "file", json.dumps(dict(receipt=asdict(receipt), files=records), ensure_ascii=False))
+    return CandidateEvidence(delta.candidate, (*refs, *gate_refs), gates, {}, True,
+                             tuple(r.id for r in refs if r.id in suspicious), delta.complete), artifacts
 
 
 @dataclass(frozen=True)

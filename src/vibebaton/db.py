@@ -666,6 +666,25 @@ class StateStore:
                                             payload={"round": item.round, "call_id": payload["call_id"]})
             elif not state.rounds or state.rounds[-1] != item:
                 raise SchemaValidationError("Missing active repair round")
+            elif payload.get("self_heal"):
+                if item.output_candidate or item.billing_status != "charged":
+                    raise SchemaValidationError("Closed repair round")
+                if node.node_kind == "task":
+                    updated = conn.execute(
+                        "UPDATE tasks SET self_heal_count=self_heal_count+1 "
+                        "WHERE run_id=? AND id=? AND self_heal_count<?", (rid, node.target_id, payload["heal_limit"]))
+                    if updated.rowcount != 1:
+                        raise SchemaValidationError("Task self-heal budget exhausted")
+                else:
+                    if state.repairs_used >= state.repair_limit:
+                        raise SchemaValidationError("Milestone repair budget exhausted")
+                    billed = replace(state, repairs_used=state.repairs_used + 1, revision=state.revision + 1)
+                    conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                                 "WHERE run_id=? AND node_kind=? AND target_id=?",
+                                 (billed.revision, json.dumps(asdict(billed), ensure_ascii=False),
+                                  rid, node.node_kind, node.target_id))
+                    self._log_event_in_conn(conn, rid, "milestone_fix_round", milestone_id=milestone_id,
+                                            payload={"round": billed.repairs_used, "call_id": payload["call_id"]})
             self._log_event_in_conn(
                 conn, rid, "role_invoked", actor=f"{payload['role']}:{payload['model']}",
                 task_id=task_id, milestone_id=milestone_id, payload=payload,

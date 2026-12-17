@@ -6303,3 +6303,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 2026-12-17 PST，事件 799 已对 c322371 独立签收，事件 809 的全量中 test_repair_contract 第 432 行按旧口径把任务与里程碑的未审核机械轮都计为审核返工 1。全量复核及独跑均稳定失败，132 模块未运行。随后独立用例复现 0 != 1。
 - RFC 第 2 节及 AC07 规定任务只对审核重做计轮，机械自愈独立。里程碑机械和审核共用上限。按实际门禁依赖登记 tests/test_repair_contract.py。仅校正并扩展持久化用例，不改产品计量。两边都检查机械轮实际登记且不能跳过审核，验证重启后记录；任务审核返修计数 0 再到 1，里程碑 1 再到 2。
 - 原失败单测通过，6 模块 208 项、0 失败和跳过，63.001 秒。见 vb-p32/evidence/m3-contract-before.log、m3-contract-accounting.log。待本次差异的独立确认及全部原六门禁，禁止使用先前的通过回执放行。回退依据 c322371。
+
+<a id="20261217-105705-m4-scope"></a>
+## 20261217-105705-m4-scope
+
+- 2026-12-17 PST，Phase 32 M4-T06，分支 `baton/55bd1d/m4-t06`，本轮改动前为 `0e1e2ca6`。范围见 RFC 第 5 节及 AC13–17、AC32、AC38。
+- M4-T01 至 T05 分别交付范围和回执契约、真实 Git 增量采集、验证轮索引、字面路径与操作测试、完整增量和伪造证据测试。T06 在 `engine.py` 增加 `run_scoped_repair`，按阻断项及相关文件构造范围。缺权限返回 `ScopeRequest`。里程碑合并原任务范围，单独核对本节点、本周期的精确授权。首做、纯机械修复和第 0 轮挂账沿用原入口。
+- `git_ops.py` 核对封存提交、索引和工作区。`validate_candidate` 供 M5 正常与冲突候选共用，在分离工作树运行登记命令。`review_repair.py` 和 `evidence.py` 复用冻结条款，提交完整变更块、疑点和回执给复审。`db.py` 在实际派发时计任务自愈或里程碑共享轮次。通过门禁后，候选及 `repair_scope_checked` 同事务落库，阻断项进入待核。
+- `tests/test_repair_scope.py` 使用脚本化提供方、真实 SQLite 和临时 Git 工作树。初测发现测试夹具复用 Git 方法时与模拟对象重名、重复冻结已有快照，修正夹具后暴露源码模板查找缺口。现按项目、资源目录、源码包顺序加载新版修复模板。13 项中间验证通过，其后增加无命令检查和原子落库。安装包模板、实际复审及合入分别留给 M7、M5。
+- 定向验证 `python scripts/run_tests_parallel.py test_repair_scope test_repair_git test_repair_gate_suite test_repair_paths test_repair_delta` 共 5 模块 57 项通过，0 失败、0 不稳定、0 未运行，140.357 秒。已自测，待引擎集成门禁和用户验收。

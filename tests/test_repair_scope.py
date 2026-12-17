@@ -3,6 +3,15 @@ import json
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from tests.test_engine_poll_and_cleanup import EngineHarness
+from tests.test_repair_routing import BACKUP, EXPERT, WORKER, entry, routing
+from vibebaton import evidence, gates, git_ops, review_repair as rr
+from vibebaton.cli_runner import CLIResult
+from vibebaton.config import ProviderConfig, RoleConfig
+from vibebaton.engine import RepairStopped
+from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -240,3 +249,171 @@ class GitRepairExample(unittest.TestCase):
         self.assertEqual(self.candidate("C18"), after)
         self.assertEqual(self.git("status", "--porcelain"), head)
         self.assertEqual((self.root / "prior").read_text(), "already accepted")
+
+
+class ScopedEngineTests(EngineHarness):
+    """Real linked worktrees, store, dispatch and gates. Only the provider is scripted."""
+    git_command = GitRepairExample.git
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.repo
+        self.git_command("init", "-q")
+        self.git_command("config", "user.name", "test")
+        self.git_command("config", "user.email", "test@example.invalid")
+        (self.root / "ui").mkdir()
+        (self.root / FILE).write_text("broken\n")
+        self.git_command("add", "ui")
+        self.git_command("commit", "-qm", "base")
+        self.start = self.git_command("rev-parse", "HEAD")
+        self.root = self.repo / ".baton" / "candidate"
+        git_ops.create_worktree(self.repo, self.root, "source", self.start)
+        self.enterContext(patch("vibebaton.engine.run_gate_suite", gates.run_gate_suite))
+        cfg = self.engine.cfg
+        cfg.providers.clear()
+        for t in (WORKER, BACKUP):
+            cfg.providers[t.provider] = ProviderConfig(t.provider, command=["worker", "{model_name}", "{effort}", "{speed}"])
+        for t in (WORKER, EXPERT):
+            cfg.roles[t.role] = RoleConfig(t.role, t.provider, t.spec)
+        cfg.roles["milestone_reviewer"] = RoleConfig("milestone_reviewer", BACKUP.provider, BACKUP.spec)
+        models = [entry(t, efforts=("medium", "high")) for t in (WORKER, EXPERT, BACKUP)]
+        self.enterContext(patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": models}))
+        self.enterContext(patch("vibebaton.panel_ranking.read_scene_ranking", return_value=routing().ranking))
+
+    def start_run(self, command="", *, paths=("ui/**",), milestone=False):
+        self.node = NodeKey("run", "milestone", "M1") if milestone else NODE
+        self.before = Candidate(self.node, 0, "C17", self.start, self.start, self.git_command("rev-parse", "HEAD^{tree}"))
+        self.rfc_path.write_text("## Verification & Acceptance Criteria\n1. Preserve lookup.\n")
+        self.store.create_run(self.repo, self.rfc_path, run_id="run")
+        task = TaskSpec("T1", "lookup", domain="backend", allowed_paths=list(paths),
+                        verify_cmd=command, max_self_heal=1)
+        plan = MilestoneSpec("M1", "delivery", tasks=[task], gate_commands=[command]*2 if command else [])
+        self.store.register_plan("run", PlanDAG("1", "small", [plan]))
+        with self.store._connect() as conn:
+            conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'",
+                         (json.dumps(dict(run_id="run", repair_contract=1)),))
+        request = ReviewRequest("R1", self.before, self.node.node_kind, (), ())
+        state = NodeState(self.node, 0, 2, self.before, pending=rr.Pending("review", request))
+        self.store.commit_repair(self.node, state, expected_revision=None, operation_id="start", request_id=None)
+        finding = Finding(FILE, "bug", "wrong preset", "AC-1", "fix lookup", "run test", 1)
+        review = Review(request, "reviewer", VerdictKind.MINOR_FIX, "provider_listed", (finding,))
+        self.store.commit_repair(self.node, review, expected_revision=0, operation_id="review", request_id="R1")
+
+    def events(self, kind):
+        return [evidence._payload(e) for e in self.store.get_events("run", limit=-1) if e["kind"] == kind]
+
+    def run_repair(self, **kwargs):
+        return self.engine.run_scoped_repair(self.node, self.root, max_chars=100000, **kwargs)
+
+    def reply(self, **changes):
+        row = dict(ROW, id="B001")
+        row.update(changes)
+        return CLIResult("ok", 0, json.dumps(dict(candidate_id="C17", repairs=[row])), "", 0, [])
+
+    async def test_request_no_dispatch_then_blocked(self):
+        self.start_run(paths=())
+        for grant in ((), (ExactGrant(NODE, 1, FILE, "modify"),), (ExactGrant(NODE, 0, FILE, "create"),)):
+            with self.subTest(grant=grant):
+                request = await self.run_repair(grants=grant)
+                self.assertEqual(request.missing[0].path, FILE)
+                self.assertEqual(self.store.get_repair_state(NODE).repairs_used, 0)
+                self.cli.assert_not_called()
+        self.cli.return_value = self.reply(action="blocked", files=[])
+        with self.assertRaisesRegex(RepairStopped, "blocked"):
+            await self.run_repair(grants=(ExactGrant(NODE, 0, FILE, "modify"),))
+        self.assertEqual(self.store.get_repair_state(NODE).repairs_used, 1)
+        self.assertEqual(self.events("repair_scope_checked")[-1]["result"], "blocked")
+        self.assertEqual(self.git_command("rev-parse", "HEAD"), self.start)
+
+    async def test_real_self_heal_and_review_sample(self):
+        self.start_run('python -c "from pathlib import Path; assert Path(\'ui/[id].tsx\').read_text().startswith(\'fixed\')"')
+
+        def worker(*args, **kw):
+            value = "bad" if self.cli.call_count == 1 else "fixed\n\ndef unrelated(): pass"
+            (self.root / FILE).write_text(value + "\n")
+            return self.reply()
+
+        self.cli.side_effect = worker
+        sample = await self.run_repair()
+        self.assertEqual(self.cli.call_count, 2)
+        self.assertEqual(self.store.get_task("run", "T1")["self_heal_count"], 1)
+        state = self.store.get_repair_state(NODE)
+        self.assertEqual((state.repairs_used, state.valid_rejects), (1, 1))
+        self.assertEqual(state.issues[0].status, IssueStatus.PENDING_REVIEW)
+        self.assertEqual(state.rounds[0].input_candidate, self.before)
+        self.assertEqual(len(state.rounds[0].attempts), 2)
+        self.assertEqual(sample.evidence.suspicious_ids, ("H1",))
+        with self.assertRaises(SchemaValidationError):
+            altered = replace(sample, evidence=replace(sample.evidence, suspicious_ids=()))
+            altered.indexed_artifacts(self.store.get_events("run", limit=-1))
+        self.assertIn("-broken", sample.artifacts["H1"])
+        self.assertNotIn("-bad", sample.artifacts["H1"])
+        self.assertEqual(self.events("repair_scope_checked")[-1]["result"], "pending_review")
+        self.assertEqual([p["passed"] for p in self.events("gate_receipt")], [False, True])
+        for call in self.events("role_invoked"):
+            prompt = (self.engine._runtime_dir("run") / "prompts" / (call["artifact_key"] + ".md")).read_text("utf8")
+            self.assertIn("Preserve lookup.", prompt)
+            self.assertIn("B001", prompt)
+            self.assertNotIn("provider_listed", prompt)
+        self.assertEqual((self.repo / FILE).read_text(), "broken\n")
+
+    async def test_isolated_mutating_gate(self):
+        self.start_run('python -c "open(\'unexpected\', \'w\').close()"')
+        with self.assertRaises(git_ops.GitError):
+            await self.engine.validate_candidate(self.before, self.root)
+        self.assertFalse((self.root / "unexpected").exists())
+        self.assertEqual(len(self.events("gate_started")), 1)
+        self.assertFalse(self.events("gate_receipt"))
+
+    async def test_milestone_does_not_inherit_task_grant(self):
+        self.start_run("git status", paths=("tests/**",), milestone=True)
+        request = await self.run_repair(grants=(ExactGrant(NODE, 0, FILE, "modify"),))
+        self.assertEqual(request.missing[0].path, FILE)
+        self.cli.assert_not_called()
+        gates_index = await self.engine.validate_candidate(self.before, self.root)
+        self.assertEqual(gates_index.suite.receipt_ids, ("G1", "G2"))
+        self.assertEqual(len(self.events("gate_receipt")), 2)
+
+    async def test_milestone_heal_charged_to_shared_budget(self):
+        self.start_run('python -c "from pathlib import Path; assert Path(\'ui/[id].tsx\').read_text() == \'fixed\'"',
+                       milestone=True)
+
+        def worker(*args, **kw):
+            (self.root / FILE).write_text("first" if self.cli.call_count == 1 else "fixed")
+            return self.reply()
+
+        self.cli.side_effect = worker
+        sample = await self.run_repair()
+        state = self.store.get_repair_state(self.node)
+        self.assertEqual((state.repairs_used, state.valid_rejects), (2, 1))
+        self.assertEqual(len(self.events("milestone_fix_round")), 2)
+        self.assertEqual(state.rounds[-1].input_candidate, self.before)
+        self.assertEqual(sample.evidence.gate_suite.receipt_ids, ("G1", "G2"))
+        self.assertEqual([p["passed"] for p in self.events("gate_receipt")], [False, True, True])
+
+    async def test_unrelated_staged_change_stops_before_commit(self):
+        self.start_run("git status")
+
+        def worker(*args, **kw):
+            (self.root / FILE).write_text("fixed")
+            (self.root / "ui/catalog.py").write_text("extra")
+            self.git_command("add", "ui/catalog.py")
+            return self.reply()
+
+        self.cli.side_effect = worker
+        with self.assertRaises(git_ops.GitError):
+            await self.run_repair()
+        self.assertFalse(self.events("gate_started"))
+        self.assertEqual(self.git_command("rev-parse", "HEAD"), self.start)
+        self.assertEqual(self.git_command("diff", "--cached", "--name-only"), "ui/catalog.py")
+        self.assertEqual(self.events("repair_scope_checked")[-1]["result"], "rejected")
+        self.assertEqual(self.store.get_repair_state(NODE).issues[0].status, IssueStatus.OPEN)
+
+    async def test_no_command_no_synthetic_receipt(self):
+        self.start_run()
+        index = await self.engine.validate_candidate(self.before, self.root)
+        self.assertIsNone(index.suite)
+        with self.assertRaises(SchemaValidationError):
+            await self.engine.validate_candidate(self.before, self.root, require_receipts=True)
+        self.assertFalse(self.events("gate_started"))
+        self.assertFalse(self.events("gate_receipt"))

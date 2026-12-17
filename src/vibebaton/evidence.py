@@ -949,6 +949,11 @@ class ReviewSample:
             raise SchemaValidationError("Missing candidate files or changes")
         if self.evidence.suspicious_ids and not self.evidence.delta_present:
             raise SchemaValidationError("Flagged change without repair delta")
+        sealed = [_payload(e) for e in events if e.get("kind") == "repair_scope_checked"
+                  and _payload(e).get("candidate") == asdict(candidate)
+                  and _payload(e).get("result") == "pending_review"]
+        if sealed and (len(sealed) != 1 or sealed[0].get("evidence") != json.loads(json.dumps(asdict(self.evidence)))):
+            raise SchemaValidationError("Changed repair evidence or validation round")
         artifacts = dict(self.artifacts)
         gates = tuple(ref for ref in self.evidence.refs if ref.kind == "gate")
         if suite:
@@ -975,6 +980,29 @@ class ReviewSample:
             if coverage and coverage.command != command:
                 raise SchemaValidationError(f"Invalid candidate gate receipt {ref.id}")
         return artifacts
+
+
+def repair_criteria(expected_hash: str, sections: dict[str, list[str]], clauses: dict[int, str],
+                    specs: Iterable[TaskSpec], constraints: Iterable[str] = ()) -> dict[str, CriterionRef]:
+    refs: dict[str, CriterionRef] = {}
+
+    def add(key: str, index: int, clause: str) -> None:
+        if key in refs or index < 1 or not clause.strip():
+            raise SchemaValidationError(f"Invalid or ambiguous criterion {key}")
+        refs[key] = CriterionRef(key, expected_hash, index, clause)
+
+    for index, clause in clauses.items():
+        add(f"AC-{index}", index, clause)
+    for index, section in enumerate(sections["acceptance"], 1):
+        if not clauses or not acceptance_criteria(section):
+            add(f"acceptance/{index}", index, section)
+    for task in specs:
+        for index, clause in enumerate(task.acceptance_criteria, 1):
+            add(f"task/{task.id}/{index}", index, clause)
+    for index, clause in enumerate((*sections["constraints"], *constraints), 1):
+        add(f"constraint/{index}", index, clause)
+
+    return refs
 
 
 def build_repair_material(
@@ -1011,25 +1039,8 @@ def build_repair_material(
             len(child_ids) != len(tasks) or not reviewed <= child_ids <= task_ids)):
         raise SchemaValidationError("Incomplete or duplicate milestone children")
 
-    refs: dict[str, CriterionRef] = {}
-
-    def add(key: str, index: int, clause: str) -> None:
-        if key in refs or index < 1 or not clause.strip():
-            raise SchemaValidationError(f"Invalid or ambiguous criterion {key}")
-        refs[key] = CriterionRef(key, expected_hash, index, clause)
-
+    refs = repair_criteria(expected_hash, sections, clauses, specs, constraints)
     normalized = {i: " ".join(line.strip() for line in clause.splitlines()) for i, clause in clauses.items()}
-    for index, clause in clauses.items():
-        add(f"AC-{index}", index, clause)
-    for index, section in enumerate(sections["acceptance"], 1):
-        if not clauses or not acceptance_criteria(section):
-            add(f"acceptance/{index}", index, section)
-    for task in specs:
-        for index, clause in enumerate(task.acceptance_criteria, 1):
-            add(f"task/{task.id}/{index}", index, clause)
-    for index, clause in enumerate((*sections["constraints"], *constraints), 1):
-        add(f"constraint/{index}", index, clause)
-
     confirmed = []
     bindings = tuple(bindings)
     for binding in bindings:
