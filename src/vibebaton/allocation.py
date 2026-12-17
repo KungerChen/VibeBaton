@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import replace
+from pathlib import Path, PureWindowsPath
+from typing import TYPE_CHECKING, Literal
 
 from .config import (
     ALLOWED_BUDGET_PROFILES as ALLOWED_BUDGET_PROFILES,
@@ -14,7 +17,10 @@ from .config import (
     _validate_budget_profile,
 )
 from .model_speed import split_speed, with_speed
-from .schemas import TaskSpec, TaskTier
+from .schemas import SchemaValidationError, TaskSpec, TaskTier
+
+if TYPE_CHECKING:
+    from . import review_repair as rr
 
 
 _BUDGET_PREFERENCES: dict[tuple[str, TaskTier], tuple[tuple[CostTier, ...], str]] = {
@@ -165,14 +171,12 @@ def compute_step_up_target(
     current_base = current_provider, base_model
     # A spec without an effort runs at the CLI's own default, so the ladder starts above medium.
     floor = effort or "medium"
-    higher_efforts = _EFFORT_ORDER[_EFFORT_ORDER.index(floor) + 1:] if floor in _EFFORT_ORDER else ()
     rungs: list[tuple[str, str]] = []
-    for higher_effort in higher_efforts:
-        if higher_effort:
-            model = with_speed(f"{base_model}@{higher_effort}", speed)
-            capability = _find_capability(configured, current_provider, model)
-            if capability is not None and capability.ready:
-                rungs.append((current_provider, model))
+    for higher_effort in _higher_efforts(floor):
+        model = with_speed(f"{base_model}@{higher_effort}", speed)
+        capability = _find_capability(configured, current_provider, model)
+        if capability is not None and capability.ready:
+            rungs.append((current_provider, model))
 
     critical_role = cfg.roles.get("critical_executor")
     critical_base = None
@@ -193,3 +197,131 @@ def compute_step_up_target(
                 rungs.append((critical_role.provider, critical_role.model))
 
     return rungs[attempt - 1] if attempt <= len(rungs) else None
+
+
+def _higher_efforts(floor: str) -> tuple[str, ...]:
+    if not floor or floor not in _EFFORT_ORDER:
+        return ()
+    return _EFFORT_ORDER[_EFFORT_ORDER.index(floor) + 1:]
+
+
+def repair_limit(cfg: BatonConfig, task: TaskSpec | None = None) -> int:
+    """Validate the project even when the task has its own override."""
+    limit = cfg.policies.max_review_rejects
+    if type(limit) is not int or limit < 0:
+        raise SchemaValidationError("Project max_review_rejects must be a non-negative integer")
+    return task.max_review_rejects if task and task.max_review_rejects is not None else limit
+
+
+def initial_repair_state(
+    cfg: BatonConfig, candidate: rr.Candidate, task: TaskSpec | None = None,
+) -> rr.NodeState:
+    """Freeze the budget once per cycle. Resume from NodeState, never from live policy."""
+    from . import review_repair as rr
+
+    if task and (candidate.node.node_kind != "task" or task.id != candidate.node.target_id):
+        raise SchemaValidationError("Repair budget belongs to another node")
+    return rr.NodeState(candidate.node, candidate.cycle, repair_limit(cfg, task), candidate)
+
+
+RepairAvailability = Literal["ready", "busy", "cooldown", "unavailable"]
+
+
+def _dsh_model_env(command: list[str], target: rr.RepairTarget) -> bool:
+    """Only the shipped DSH overlays consume VIBEBATON_MODEL in place of argv."""
+    from . import model_catalog
+
+    if not command or PureWindowsPath(command[0]).stem.lower() != "dsh" or target.speed:
+        return False
+    for flag, path in zip(command, command[1:]):
+        if flag != "--patch":
+            continue
+        path = path.replace("\\", "/")
+        if path == "{package_root}/presets/dsh-headless-deepseek.patch.yml":
+            efforts = model_catalog._DSH_DEEPSEEK_EFFORTS.get(target.model)
+        elif path == "{package_root}/presets/" + model_catalog.DSH_PATCH_FILE:
+            efforts = model_catalog._dsh_patch_efforts().get(target.model)
+        else:
+            continue
+        return efforts is not None and (not target.effort or target.effort in efforts)
+    return False
+
+
+def _writable_target(cfg: BatonConfig, target: rr.RepairTarget) -> bool:
+    from .cli_runner import format_command_template
+    from .diagnosis import validate_node_model
+
+    try:
+        spec = validate_node_model(f"{target.provider}:{target.spec}", cfg, needs_worktree_edits=True)
+        role, provider = cfg.resolve_role(target.role, {target.role: spec})
+        if not provider or (role.provider, role.model) != (target.provider, target.spec):
+            return False
+        command = format_command_template(
+            provider.command, model=role.model, workdir=Path(), prompt_file=Path(), output_file=Path(),
+            require_review_target=not _dsh_model_env(provider.command, target),
+        )
+    except (KeyError, ValueError):
+        return False
+    if not command or not command[0].strip():
+        return False
+    for index, token in enumerate(command):
+        option, eq, value = token.partition("=")
+        if token.startswith(("-s", "-c")) and len(token) > 2:
+            option, eq, value = token[:2], "=", token[2:].lstrip("=")
+        if not eq and index + 1 < len(command):
+            value = command[index + 1]
+        if option in ("--sandbox", "-s", "--permission-mode", "--approval-mode", "--mode"):
+            if value.casefold() in ("read-only", "plan"):
+                return False
+        if option in ("-c", "--config"):
+            key, _, mode = value.partition("=")
+            if key.strip() == "sandbox_mode" and mode.strip(" \"'") == "read-only":
+                return False
+    return True
+
+
+def build_repair_routing(
+    cfg: BatonConfig,
+    authorization: rr.RepairAuthorization,
+    *,
+    credentials_path: Path | None,
+    provider_states: Mapping[str, RepairAvailability],
+    domain: str = "",
+    tier: TaskTier = TaskTier.ROUTINE,
+    writer: rr.RepairTarget | None = None,
+    tried: tuple[rr.RepairTarget, ...] = (),
+    confirmed: rr.RepairSnapshot | None = None,
+) -> rr.RepairRouting:
+    """Rebuild before dispatch and after waits from the run's confirmed seats only.
+
+    The caller supplies effective node/retry/pin choices and live provider state.
+    Keep removed targets in the authorization to preserve locks and fallback order,
+    but never give them an executable entry. No sync, probes or config writes.
+    """
+    from . import credentials, model_catalog, panel_ranking, review_repair as rr
+
+    repair_limit(cfg)
+    cache = credentials.default_credentials_path(credentials_path).with_name("model_catalog_cache.json")
+    routing = rr.RepairRouting(
+        authorization, tuple(model_catalog.get_model_catalog(cache_path=cache)["models"]), {},
+        domain=domain, ranking=panel_ranking.read_scene_ranking(cache),
+        tier=tier, budget_profile=_validate_budget_profile(cfg.policies.budget_profile),
+        writer=writer, tried=tried, confirmed=confirmed,
+    )
+    availability: dict[rr.RepairTarget, RepairAvailability] = {}
+    unverifiable: set[rr.RepairTarget] = set()
+    for seat in rr._execution_seats(authorization):
+        start = seat.target
+        status = provider_states.get(start.provider)
+        if status is None or not _writable_target(cfg, start):
+            continue
+        availability[start] = status
+        capability = rr.repair_capability(start, routing)
+        if not capability.supports(start):
+            unverifiable.add(start)
+            continue
+        for effort in _higher_efforts(start.effort):
+            target = replace(start, effort=effort)
+            if capability.supports(target) and _writable_target(cfg, target):
+                availability[target] = status
+    return replace(routing, availability=availability, unverifiable=frozenset(unverifiable))
