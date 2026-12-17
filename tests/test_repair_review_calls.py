@@ -864,6 +864,34 @@ class ReviewCalls(EngineHarness):
                 invalid = self.review_stream(incomplete, driver)
                 self.assertFalse(invalid.text == answer and not invalid.error)
 
+    async def test_bracketed_wait_keeps_provider_reset_and_cooldown(self):
+        now = 1797650000.0
+
+        async def reply(provider, message):
+            command = [sys.executable, "-c", f"print({message!r});raise SystemExit(1)", "exec", "--json", "{model}"]
+            return await run_provider_cli(ProviderConfig(provider, command=command), model="model",
+                                          prompt="review", workdir=self.repo, prompt_file=self.repo / "request",
+                                          output_file=self.repo / "response", review_startup=True)
+
+        with patch("vibebaton.quota_parser.time.time", return_value=now):
+            for tag, delay in (("retry after 10m", 600), ("retry after 6.514s", 6.514),
+                               ("retry after 10s", 10), ("try again in 1m 12s", 72),
+                               ("wait 500ms", .5), ("reset in 1h 20m 1.5s", 4801.5)):
+                with self.subTest(tag=tag):
+                    original = await reply("codex_sub", "error: 429 rate limit " + tag)
+                    bracketed = await reply("codex_sub", f"error: 429 rate limit [{tag}] [request id: 401]")
+                    for r in (original, bracketed):
+                        self.assertEqual((r.status, r.quota_kind), ("rate_limited", "window_cooldown"))
+                        self.assertEqual((r.retry_after_sec, r.reset_at, r.reliable_reset), (delay, now + delay, True))
+                        wait = self.store.trigger_provider_cooldown(
+                            "codex_sub_" + tag, [60, 300, 900], "test", r.retry_after_sec,
+                            reset_at=r.reset_at, quota_kind=r.quota_kind)
+                        self.assertAlmostEqual(wait, delay + 15, places=4)
+            for msg in ("error [request id: 429]", "error [retry after 429s]", "[1,429,3]"):
+                self.assertEqual((await reply("codex_sub", msg)).status, "error")
+            for msg in ("error: 429 rate limit [request id: wait 1m]", "error: 429 rate limit [retry after 1m extra]"):
+                self.assertIsNone((await reply("codex_sub", msg)).retry_after_sec)
+
     async def test_service_labels_and_json_arrays_never_choose_recovery(self):
         for raw in ("error: connection failed [request id: 401]", "error: invalid response [trace=429]",
                     "[1,401,3]", "[1,429,3]", "warning: [1,429,3]", "[request id: insufficient_quota]"):

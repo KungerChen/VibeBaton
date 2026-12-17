@@ -6233,3 +6233,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 2026-12-17 PST，事件 626 对 3af0fd6 的十项反例已逐项核销，另给出三处 AC04 回归。宿主冻结三项独立验收对照，在 cli_runner.py 对已解析数组和带标签的服务诊断分别处理，剥离请求编号并单独提取有效的重试时长。http_provider.py 对可信服务错误保留原始嵌套结构，保留确认为真的支出限制布尔值、配额重置层级及原始字符串，隔离助手文本。
 - tests/test_repair_review_calls.py 增加数组、请求编号、真假标志、字符串错误码、HTTP 200/429 及多层嵌套的对照。先有 21 项失败，修后同类 5 项通过。另用默认 ProviderConfig 和真实子进程复核 20 种组合，脚本验证重置时间与耗尽信号。12 模块 428 项，0 失败、0 不稳定、0 漏跑、跳过 1 项，63.531 秒，证据 vb-p32/evidence/owner-626-live.log、owner-626-regression.log 及 micro-source-host-626-*.log。
 - 本次只对该候选新增问题核验，不回到初审。待独立结论和原始完整门禁。原封存状态与预算全程保留。回退参考 3af0fd6。
+
+<a id="20261217-050255-m2-wait"></a>
+## 20261217-050255-m2-wait
+
+- 2026-12-17 PST，独立回执 629 核销累计 13 项，另发现方括号内时长不能维持可靠重置。宿主按该反例在 cli_runner.py 中分开分类文本和限流后的时间文本。仅完整匹配原 quota_parser 等待语法的标签可携带时长，原解析器统一计算可靠重置时间。
+- tests/test_repair_review_calls.py 以固定时间和真实子进程对照六组有无方括号输入，逐项核对 retry_after_sec、reset_at、reliable_reset、实际冷却时间及请求编号隔离。初测 6 组失败。修复后先发现夹具共用供应方导致先前更长冷却覆盖短时长，按样本分别使用独立冷却记录后，6 项相关测试通过，6.566 秒。证据 vb-p32/evidence/micro-source-host-629-before.log、micro-source-host-629-isolated.log。
+- 宿主接管，未给执行者补额度；原已核销证据保留。待独立确认及原门禁。回退基线 1ce5914。

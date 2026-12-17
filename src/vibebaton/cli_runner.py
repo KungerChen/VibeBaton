@@ -469,15 +469,15 @@ _ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _PLAIN_TAG = re.compile(r'\[([^"\[\]{}\r\n`~]*)\]')
 
 
-def _plain_diagnostics(raw: str) -> tuple[str, float | None]:
-    """Keep non-JSON tags out of status matching, including numeric request IDs."""
+def _plain_diagnostics(raw: str) -> tuple[str, str]:
+    """Return classification text and a separate, quota-only view with exact wait tags."""
     plain = _ANSI_CSI.sub("", raw)
-    duration = None
-    for tag in _PLAIN_TAG.finditer(plain):
-        if re.fullmatch(r"\s*retry[ _-]+after[ :=]+[0-9]+(?:\.[0-9]+)?\s*(?:s|sec|seconds?)?\s*",
-                        tag[1], re.IGNORECASE):
-            duration = parse_retry_after_seconds(tag[1])
-    return _PLAIN_TAG.sub("", plain).strip(), duration
+
+    def wait_only(tag: re.Match[str]) -> str:
+        content = tag[1].strip()
+        return content if quota_parser._RELATIVE_DURATION_RE.fullmatch(content) else ""
+
+    return _PLAIN_TAG.sub("", plain).strip(), _PLAIN_TAG.sub(wait_only, plain).strip()
 
 
 def _review_documents(raw: str) -> tuple[list[object], bool]:
@@ -1691,7 +1691,7 @@ async def run_provider_cli(
     quota_summary = ""
     reliable_reset = False
     plain = ""
-    tagged_delay = None
+    quota_text = ""
     if timed_out:
         status = "timeout"
     elif stalled:
@@ -1699,7 +1699,7 @@ async def run_provider_cli(
     elif exit_code != 0 or (review_startup and parsed.error):
         if review_startup:
             # Do not rescan tool logs, review text or model-authored usage fields.
-            plain, tagged_delay = _plain_diagnostics(stdout_text) if not parsed.structured else ("", None)
+            plain, quota_text = _plain_diagnostics(stdout_text) if not parsed.structured else ("", "")
             haystack = "\n".join(filter(None, (stderr_text, parsed.error, plain)))
         else:
             haystack = _rate_limit_haystack(stdout_text, stderr_text)
@@ -1715,7 +1715,8 @@ async def run_provider_cli(
                 provider.name,
                 provider_type=provider.type,
                 base_url=provider.base_url,
-                stdout=haystack if review_startup else stdout_text,
+                stdout=("\n".join(filter(None, (stderr_text, parsed.error, quota_text)))
+                        if review_startup else stdout_text),
                 stderr="" if review_startup else stderr_text,
             )
             quota_kind = ("billing_exhausted" if review_startup and billing_signal
@@ -1728,8 +1729,6 @@ async def run_provider_cli(
                 if quota_info.retry_after_sec is not None
                 else parse_retry_after_seconds(haystack)
             )
-            if review_startup and retry_after_sec is None and quota_kind == "window_cooldown":
-                retry_after_sec = tagged_delay
 
     if status == "ok" and parsed.error:
         status = "error"
