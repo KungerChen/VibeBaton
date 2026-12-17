@@ -778,6 +778,56 @@ class ReviewCalls(EngineHarness):
                 self.assertEqual(reply.status,expected)
                 self.assertFalse(reply.reliable_reset)
 
+    def test_dsh_source_status_and_stop_reason_are_checked_together(self):
+        cases = [
+            dict(type="tool_result", role="assistant", content="PASS"),
+            dict(type="message", result={"role":"user","content":"PASS"}),
+            dict(role="assistant",status="in_progress",content="PASS"),
+            dict(type="message", message={"role":"assistant","content":"PASS","stop_reason":"max_tokens"}),
+            dict(type="message",role="assistant",result={"role":"tool","content":"PASS"}),
+        ]
+        for bad in cases:
+            with self.subTest(bad=bad):
+                r=self.review_stream([bad],"dsh")
+                self.assertFalse(r.text=="PASS" and not r.error)
+
+    def test_turn_boundaries_invalidate_earlier_answers(self):
+        agy=dict(event="result", result=dict(status="SUCCESS",response="PASS"))
+        done=dict(type="turn.completed",usage={"input_tokens":42,"output_tokens":7})
+        for driver,events in [
+            ("agy",[agy,dict(event="result",result=dict(status="SUCCESS",usage={}))]),
+            ("agy",[agy,dict(event="init"),dict(event="step_update",status="ACTIVE")]),
+            ("agy",[dict(event="result",result=dict(status="IN_PROGRESS",response="PASS"))]),
+            ("codex",[dict(type="item.completed",item=dict(type="agent_message",text="PASS")),done,done]),
+            ("claude",[dict(type="result",result="PASS"),dict(type="stream_event",event={"type":"message_start"})]),
+        ]:
+            with self.subTest(driver=driver,events=events):
+                r=self.review_stream(events,driver)
+                self.assertFalse(r.text=="PASS" and not r.error)
+                if driver=="codex":
+                    self.assertEqual((r.prompt_tokens,r.completion_tokens),(84,14))
+
+    async def test_noisy_stream_preserves_separate_billing_and_failed_result(self):
+        docs=[dict(type="turn.completed",usage=dict(input_tokens=42,output_tokens=7)),
+              dict(type="result",is_error=True,subtype="error_during_execution",
+                   errors=["401 unauthorized"],usage=dict(input_tokens=42,output_tokens=7))]
+        for i,d in enumerate(docs):
+            with self.subTest(i=i):
+                r=await self.raw_reply("warning\n"+json.dumps(d),0,*(() if not i else ("--output-format","json")))
+                self.assertEqual((r.prompt_tokens,r.completion_tokens),(42,7))
+                if i:
+                    self.assertEqual(r.status,"auth_failed")
+
+    async def test_nested_http_diagnostics_reach_recovery(self):
+        for location in ("choice","message"):
+            for message,status in (("401 unauthorized","auth_failed"),("insufficient_quota","rate_limited")):
+                with self.subTest(location=location,message=message):
+                    choice={"finish_reason":"error","message":{"role":"assistant","content":"PASS"}}
+                    target=choice if location=="choice" else choice["message"]
+                    target["error"]={"message":message}
+                    r=await self.http_result({"choices":[choice]},responses=False)
+                    self.assertEqual(r.status,status)
+
     async def test_write_only_templates_are_not_review_seats(self):
         for binary, flag in (("qwen", "--yolo"), ("aider", "--yes"),
                              ("copilot", "--allow-all-tools"), ("custom", "--yolo")):

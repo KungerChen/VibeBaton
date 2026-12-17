@@ -505,7 +505,13 @@ def parse_cli_output_and_usage(
         if not events:
             return ParsedCLIOutput(stdout, structured=stdout.lstrip().startswith(("{", "[", "```")))
         if damaged and not truncated:
-            events = [e for e in events if e.get("type") in ("turn.failed", "error", "rate_limit_event")]
+            # A warning line cannot erase an independently terminated turn or
+            # error. Do not harvest a nested result from broken JSON/fences.
+            fragments = stdout.lstrip().startswith(("{", "[", "```")) and not _json_object(stdout.split("\n", 1)[0])
+            events = [e for e in events if e.get("type") in ("turn.failed", "error", "rate_limit_event") or (
+                not fragments and (e.get("type") == "turn.completed" or e.get("is_error") is True
+                                   or str(e.get("subtype", "")).startswith("error"))
+            )]
             if not events:
                 return ParsedCLIOutput(stdout, structured=True)
         dsh_input = _detect_cli_format(events, provider_type, command, provider_name) == "dsh"
@@ -554,33 +560,47 @@ def parse_cli_output_and_usage(
 
 def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> str | None:
     answer = None
+    turn_closed = False
     for record in events:
         kind = record.get("type")
+        if kind in ("tool_call", "tool_result"):
+            answer = ""
+            continue
         if driver == "codex":
             item = record.get("item")
             if kind == "turn.started":
                 answer = ""
+                turn_closed = False
+            elif kind == "turn.completed":
+                if turn_closed:
+                    answer = ""
+                turn_closed = True
             elif (kind == "item.completed" and isinstance(item, dict)
                   and item.get("type") == "agent_message"):
                 answer = _text_from_parts(item.get("text"))
+                turn_closed = False
         elif driver == "dsh":
             role = _dsh_message_role(record)
-            if role in ("user", "system"):
+            if role not in (None, "assistant"):
                 answer = ""
             elif role == "assistant" or kind in _DSH_RESPONSE_TYPES or (
                     kind is None and any(k in record for k in ("result", "message", "text", "content"))):
                 answer = _dsh_response_text(record)
         elif driver in ("agy", "gemini"):
-            body = record["result"] if record.get("event") == "result" else record
-            if isinstance(body, dict) and "response" in body:
-                answer = _text_from_parts(body["response"])
+            event = record.get("event")
+            body = record.get("result") if event == "result" else record
+            if event in ("init", "step_update"):
+                answer = ""
+            elif isinstance(body, dict) and ("response" in body or event == "result"
+                                            or (driver == "agy" and "status" in body)):
+                answer = _text_from_parts(body.get("response"))
             elif driver == "gemini" and "result" in record:
                 answer = _text_from_parts(record["result"])
         elif driver == "claude":
             if kind == "result":
                 answer = _text_from_parts(record.get("result"))
-            elif kind in ("user", "assistant"):
-                answer = ""  # The terminal result, not a streaming draft, is authoritative.
+            elif kind in ("user", "assistant", "stream_event"):
+                answer = ""  # A new stream invalidates the previous completed turn.
     return answer
 
 
@@ -597,7 +617,9 @@ def _review_transport_failure(events: list[_JSONEvent]) -> str:
         if kind in ("tool_call", "tool_result"):
             continue
         outer_state = str(record.get("status", "")).casefold()
-        if kind in ("turn.completed", "item.completed", "assistant", "result", "message", "final", "done"):
+        if (kind in ("turn.completed", "item.completed", "assistant", "result", "message", "final", "done")
+                or (kind is None and (_dsh_message_role(record) == "assistant"
+                    or any(k in record for k in ("content", "text", "response"))))):
             if (outer_state and outer_state not in ok) or record.get("error"):
                 failures.append(json.dumps({k: record[k] for k in ("type", "status", "error", "code")
                                             if k in record}, ensure_ascii=True))
@@ -606,9 +628,11 @@ def _review_transport_failure(events: list[_JSONEvent]) -> str:
             if not isinstance(inner, dict) or not ("content" in inner or "role" in inner or "text" in inner):
                 continue
             role = inner.get("role", record.get("role", "assistant"))
-            if role != record.get("role", role) or (kind == "result" and role != "assistant"):
+            if role != record.get("role", role) or (field == "result" and role != "assistant"):
                 failures.append("Mismatched message role")
-            if inner.get("error") or str(inner.get("status", "completed")).casefold() not in ok:
+            if (inner.get("error") or inner.get("is_error")
+                    or inner.get("stop_reason") not in (None, "end_turn", "stop_sequence", "stop")
+                    or str(inner.get("status", "completed")).casefold() not in ok):
                 failures.append(json.dumps({k: inner[k] for k in ("error", "status", "code") if k in inner}))
         item = record.get("item") if kind in ("item.started", "item.updated", "item.completed") else None
         if isinstance(item, dict):
@@ -639,6 +663,7 @@ def _review_transport_failure(events: list[_JSONEvent]) -> str:
         status = str(body.get("status", "")).lower()
         detail = body.get("error") or body.get("errors")
         failed = (bool(detail) or body.get("is_error") is True or kind in ("turn.failed", "error")
+                  or (record.get("event") == "result" and status != "success")
                   or status in errors or str(body.get("subtype", "")).startswith("error")
                   or body.get("stop_reason") not in (None, "end_turn", "stop_sequence", "stop")
                   or bool(body.get("denied_actions")) or body.get("isApiErrorMessage"))

@@ -176,6 +176,17 @@ class RepairCriteriaTests(unittest.TestCase):
                                  state=awaiting_review(), bindings=[bound])
         self.assertEqual({c.id:c.text for c in material.criteria}["AC-12"],"Test lock")
 
+    def test_group_names_do_not_erase_launch_bindings(self):
+        for name in ("Boundary tests", "Boundary testing", "边界测试", "Concurrency tests"):
+            text=f"## Acceptance\n1. First\n\n**{name}**\n11. Check locking\n"
+            with self.subTest(name=name):
+                self.snapshot.write_bytes(text.encode())
+                clause=acceptance_criteria(text)[1]
+                binding=replace(BINDING, criterion_text=clause["text"])
+                material=self.material(state=awaiting_review(),expected_hash=hashlib.sha256(text.encode()).hexdigest(),
+                                       bindings=[binding])
+                self.assertEqual({c.id:c.text for c in material.criteria}["AC-11"],"Check locking")
+
     def test_nested_known_limitations_do_not_become_criteria(self):
         from vibebaton.evidence import _repair_sections
         for heading in ("Known limitations", "已知限制", "Concurrency & Boundaries"):

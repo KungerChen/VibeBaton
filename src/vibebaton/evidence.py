@@ -716,8 +716,10 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
             if kind is None and _BOUNDARY_HEADING.search(label):
                 # Keep test group labels in the acceptance section, but keep
                 # independently numbered limitations out of the criterion sequence.
-                group = not level and section == "acceptance" and not re.search(
-                    r"known limitation|boundar|已知限制|边界", label, re.IGNORECASE)
+                group = not level and section == "acceptance" and (
+                    re.search(r"tests?\b|testing|测试", label, re.IGNORECASE)
+                    or not re.search(r"known limitation|boundar|已知限制|边界", label, re.IGNORECASE)
+                )
                 if not group:
                     kind = "constraints"
             # A bold root must retain ordinary Markdown subheadings. Within

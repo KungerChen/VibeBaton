@@ -432,7 +432,10 @@ async def run_http_provider(
                 if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     choice = choices[0]
                     content = choice.get("message")
-                    if (choice.get("error") or choice.get("finish_reason", "stop") != "stop"
+                    nested_error = choice.get("error") or (content.get("error") if isinstance(content, dict) else None)
+                    if nested_error:
+                        error_detail = error_detail or json.dumps(nested_error, ensure_ascii=True)
+                    if (nested_error or choice.get("finish_reason", "stop") != "stop"
                             or isinstance(content, dict) and (content.get("role", "assistant") != "assistant"
                                                              or content.get("error") or content.get("refusal"))):
                         error_detail = error_detail or "Chat completion did not finish"
