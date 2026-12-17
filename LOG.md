@@ -6210,3 +6210,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - cli_runner.py 共享 DSH 四个字段与 AGY 结果类型，区分 Claude 工具交互、任务通知与新回合。完整解析顶层 JSON，禁止从多行对象、数组、围栏或未闭合输入提取嵌套用量或服务故障。保留警告后的独立终态。http_provider.py 先读取具体服务错误。evidence.py 对带测试字样的中英文限制标题单独分节。只改这些路径及对应 tests/test_repair_review_calls.py、test_repair_criteria.py、test_repair_review.py 和本日志、索引。
 - 7 组回归修前失败 42 处并有 4 处解析错误，修后全过。9 模块阶段回归 329 项，47.923 秒，失败、重跑、漏跑为零。test_live_output.ReadChunkTests.test_unreadable_files_are_unavailable 因 Windows 1314 跳过。又以非零退出码发现围栏内伪认证问题，修后重跑 7 组全过。真实引擎与本地脚本回放两个 1 美元限额场景，均只派发一次、记 2.000014 美元后暂停，不发生真实计费。282 个来源组合与 8 个预留变体均符合预期。证据 vb-p32/evidence/micro-591-*.log。
 - 已定向验证，待最终候选原验收命令与独立核验。原运行的停止结论不变，后续里程碑不得提前放行。保留原工作树、数据库和候选作为回退依据。
+
+<a id="20261217-043825-m2-host-closure"></a>
+## 20261217-043825-m2-host-closure
+
+- 2026-12-17 PST，用户明确要求完成 C1 和 M2 独立签收，使用新种子继续，超过两次直接由宿主解决。C1 已独立通过并签收到隔离基线。M2 事件 614 核销了事件 591 的全部七项，另报七个新反例，原累计六次自动返工未增加。保留打回记录，由宿主直接接管。
+- cli_runner.py 对五种审核正文统一校验参与拼接的文本分片来源和终态。顶层 JSON 解码与损坏行的容器、字符串和围栏边界分别处理，保留独立计量与诊断。http_provider.py 合并可信服务层错误，evidence.py 先保留已识别的验收标题。配套 test_repair_review_calls 与 test_repair_criteria。普通执行的正文解析继续走原路径。
+- vb-p32/evidence/owner-614-before.log 初测失败 127 处。首次修复后定位三处用例使用了不符合 Gemini 协议的计量字段，改为 prompt 与 candidates 并增加无警告对照。五组针对性回归通过，10 模块 380 项通过、1 跳过，53.128 秒。另用真实引擎和本地脚本模拟五类调用，均在消耗 2.000014 美元后触及 1 美元上限，不派补正。见 owner-614-corrected.log、owner-614-regression.log、owner-614-real-budgets.log。原 282 组合及留出样本复验无误。
+- 状态为宿主已自测，待独立核验及全部原门禁。原签收尝试和使用记录保留。回退参考 24b1c6b，禁止以重新计数或自身判通过代替独立核销。

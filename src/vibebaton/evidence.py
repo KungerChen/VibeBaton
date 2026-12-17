@@ -710,7 +710,8 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
             label, kind, inline = headings[pos]
             level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
             acceptance_lines.append("")
-            limitation = re.search(r"known\s+limitations?\b|已知限制", label, re.I)
+            # A declared section owns its subject, even when it discusses a boundary.
+            limitation = kind is None and re.search(r"known\s+limitations?\b|已知限制", label, re.I)
             test_group = not limitation and re.search(r"tests?\b|testing|测试", label, re.I)
             if not level and parents and parents[-1][0] == "acceptance" and test_group:
                 section, depth, block = parents.pop()

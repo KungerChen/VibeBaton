@@ -413,14 +413,11 @@ async def run_http_provider(
             doc = json.loads(raw, object_pairs_hook=unique_transport_object)
             if not isinstance(doc, dict):
                 raise ValueError("Invalid review response")
-            error = doc.get("error")
-            if error:
-                error_detail = json.dumps(error, ensure_ascii=True)
-            elif http_status != 200:
-                error_detail = str(doc.get("message") or doc.get("detail") or message)
             incomplete = doc.get("status") not in (None, "completed", "success", "ok")
-            if incomplete and not error_detail:
-                error_detail = str(doc.get("message") or doc.get("detail") or "")
+            service_errors = [doc.get("error")]
+            if http_status != 200 or incomplete or doc.get("error"):
+                service_errors.extend(doc.get(k) for k in ("message", "detail") if isinstance(doc.get(k), str))
+            error_detail = "\n".join(json.dumps(v, ensure_ascii=True) for v in service_errors if v)
             if use_responses:
                 error_usage = openai_responses._parse_usage(doc.get("usage"))
             elif anthropic:
@@ -433,13 +430,17 @@ async def run_http_provider(
                 if isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     choice = choices[0]
                     content = choice.get("message")
-                    nested_error = choice.get("error") or (content.get("error") if isinstance(content, dict) else None)
-                    if nested_error:
-                        if not error:
-                            error_detail = json.dumps(nested_error, ensure_ascii=True)
-                    if (nested_error or choice.get("finish_reason", "stop") != "stop"
+                    # Keep all explicit service diagnostics. Neither a generic outer
+                    # status nor a generic inner error may hide a more specific signal.
+                    nested = [choice.get("error")]
+                    if isinstance(content, dict):
+                        nested.append(content.get("error"))
+                    for problem in nested:
+                        if problem:
+                            error_detail = (error_detail + "\n" + json.dumps(problem, ensure_ascii=True)).strip()
+                    if (choice.get("finish_reason", "stop") != "stop"
                             or isinstance(content, dict) and (content.get("role", "assistant") != "assistant"
-                                                             or content.get("error") or content.get("refusal"))):
+                                                             or content.get("refusal"))):
                         error_detail = error_detail or "Chat completion did not finish"
                 error_usage = _chat_usage(doc.get("usage"))
             if incomplete and not error_detail:

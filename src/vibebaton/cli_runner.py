@@ -322,7 +322,7 @@ def _text_from_parts(value: object) -> str:
     return "".join(parts)
 
 
-def _dsh_response_text(event: _JSONEvent) -> str:
+def _dsh_response_text(event: _JSONEvent, *, review: bool = False) -> str:
     role = _dsh_message_role(event)
     if role is not None and role != "assistant":
         return ""
@@ -332,7 +332,7 @@ def _dsh_response_text(event: _JSONEvent) -> str:
         value = event.get(key)
         if isinstance(value, dict):
             value = value.get("content", value.get("text"))
-        text = _text_from_parts(value)
+        text = _review_text(value) if review else _text_from_parts(value)
         if text.strip():
             return text
     return ""
@@ -464,48 +464,61 @@ def _parse_agy_output(events: list[_JSONEvent], file_text: str | None, stdout: s
 
 
 def _review_documents(raw: str) -> tuple[list[object], bool]:
-    """Read complete top-level documents. Never restart inside a JSON value or a code fence."""
+    """Decode standalone JSON records, tracking nesting even on diagnostic lines."""
     decoder = json.JSONDecoder(object_pairs_hook=unique_transport_object)
     documents: list[object] = []
-    cursor = 0
     damaged = False
+    cursor = depth = 0
     fence = ""
     while cursor < len(raw):
         end = raw.find("\n", cursor)
         if end < 0:
             end = len(raw)
         line = raw[cursor:end].strip(" \t\r")
-        start = cursor
-        cursor = end + 1
+        start, cursor = cursor, end + 1
         if not line:
             continue
         if fence:
             if line.startswith(fence) and not line.strip(fence[0]):
                 fence = ""
             continue
-        if match := re.match(r"`{3,}|~{3,}", line):
-            fence = match.group()
-            damaged = True
-            continue
-        if not line.startswith(("{", "[")) or re.match(r"\[(?:warn(?:ing)?|info|debug|error|trace)\]", line, re.I):
-            damaged = True
-            continue
-        while raw[start] in " \t\r":
-            start += 1
-        try:
-            value, stop = decoder.raw_decode(raw, start)
-        except (ValueError, RecursionError):
-            # With an unfinished object the next line may still belong to its body.
-            return documents, True
-        if stop > end:
-            end = raw.find("\n", stop)
-            if end < 0:
-                end = len(raw)
-            cursor = end + 1
-        if raw[stop:end].strip(" \t\r"):
-            damaged = True
-            continue
-        documents.append(value)
+        if not depth and line.startswith(("{", "[")):
+            while raw[start] in " \t\r":
+                start += 1
+            try:
+                value, stop = decoder.raw_decode(raw, start)
+            except (ValueError, RecursionError):
+                # A balanced log tag is noise. An open container owns subsequent lines.
+                pass
+            else:
+                if stop > end:
+                    end = raw.find("\n", stop)
+                    if end < 0:
+                        end = len(raw)
+                    cursor = end + 1
+                line = raw[stop:end].strip(" \t\r")
+                if not line:
+                    documents.append(value)
+                    continue
+        damaged = True
+        # No value on a prefixed or broken line can itself provide evidence.
+        # Count structural delimiters outside strings to find the next record.
+        quoted = escaped = False
+        for i, char in enumerate(line):
+            if escaped:
+                escaped = False
+            elif quoted and char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = not quoted
+            elif not quoted:
+                if char in "{[":
+                    depth += 1
+                elif char in "]}":
+                    depth = max(0, depth - 1)
+                elif char in "`~" and line.startswith(char * 3, i):
+                    fence = char * (len(line[i:]) - len(line[i:].lstrip(char)))
+                    break
     return documents, damaged
 
 
@@ -542,21 +555,17 @@ def parse_cli_output_and_usage(
         if not events:
             # Even a failed process must not classify a diagnostic embedded inside a
             # fenced block, array or unfinished object as an authentication error.
-            structured = bool(re.search(r"(?m)^[ \t\r]*(?:[\[{]|`{3,}|~{3,})", stdout))
+            structured = bool(re.search(r"[\[{]|`{3,}|~{3,}", stdout))
             return ParsedCLIOutput(stdout, structured=structured)
-        if damaged and not truncated:
-            # A warning line cannot erase an independently terminated turn or
-            # error. Do not harvest a nested result from broken JSON/fences.
-            driver = _detect_cli_format([], provider_type, command, provider_name)
-            events = [e for e in events if (
-                e.get("type") in ("turn.failed", "error", "rate_limit_event", "turn.completed")
-                or e.get("type") == "result" and (
-                    driver == "claude" or e.get("is_error") is True or str(e.get("subtype", "")).startswith("error")
-                )
-            )]
-            if not events:
-                return ParsedCLIOutput(stdout, structured=True)
-        dsh_input = _detect_cli_format(events, provider_type, command, provider_name) == "dsh"
+        driver = _detect_cli_format(events, provider_type, command, provider_name)
+        dsh_input = driver == "dsh"
+        # Noise disables the verdict, not metering. Require a provider-specific
+        # marker before trusting a generic result embedded between unrelated logs.
+        if (damaged and not truncated and driver == "claude" and len(events) == 1
+                and events[0].get("type") == "result" and "is_error" not in events[0]
+                and "subtype" not in events[0] and not events[0].get("error")
+                and _detect_cli_format([], provider_type, command, provider_name) is None):
+            return ParsedCLIOutput(stdout, structured=True)
         # A verdict is user-controlled data, never a source of billing or provider errors.
         verdict_fields = {"repair_contract", "target_id", "candidate_id", "review_id", "reviewer", "verdict", "summary",
                           "confidence", "blocking_issues", "issue_checks", "change_checks", "delta_result",
@@ -571,6 +580,7 @@ def parse_cli_output_and_usage(
             or "error" in e or "errors" in e or "token_usage" in e or "metrics" in e
             or (e.keys() == {"usage"} and (len(events) > 1 or truncated))
             or (dsh_input and e.get("type") in _DSH_USAGE_KEYS and "usage" in e)
+            or (driver == "gemini" and isinstance(e.get("stats"), dict))
         )]
         bare = len(envelopes) != len(events)
         if not envelopes:
@@ -606,10 +616,23 @@ _REVIEW_COMPLETE = ("completed", "complete", "success", "succeeded", "ok", "done
 
 def _finished_answer(data: _JSONEvent) -> bool:
     return (data.get("role", "assistant") == "assistant"
+            and data.get("event") in (None, "response", "agent_message", "item.completed", *_DSH_RESPONSE_TYPES)
             and str(data.get("status", "completed")).casefold() in _REVIEW_COMPLETE
             and data.get("stop_reason") in (None, "end_turn", "stop_sequence", "stop")
             and data.get("finish_reason") in (None, "end_turn", "stop_sequence", "stop", "STOP")
             and not (data.get("error") or data.get("errors") or data.get("is_error")))
+
+
+def _review_text(value: object) -> str:
+    """All pieces of a composite verdict must have the same trusted provenance."""
+    if isinstance(value, list):
+        for part in value:
+            if isinstance(part, str):
+                continue
+            if (not isinstance(part, dict) or part.get("type", "text") != "text"
+                    or not isinstance(part.get("text"), str) or not _finished_answer(part)):
+                return ""
+    return _text_from_parts(value)
 
 
 def _review_source(record: _JSONEvent, driver: _CLIFormat | None) -> bool:
@@ -667,7 +690,7 @@ def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> s
                 turn_closed = True
             elif (kind == "item.completed" and isinstance(item, dict)
                   and item.get("type") == "agent_message"):
-                answer = _text_from_parts(item.get("text"))
+                answer = _review_text(item.get("text"))
                 turn_closed = False
         elif driver == "dsh":
             role = _dsh_message_role(record)
@@ -675,7 +698,7 @@ def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> s
                 answer = ""
             elif role == "assistant" or kind in _DSH_RESPONSE_TYPES or (
                     kind is None and any(k in record for k in ("result", "message", "text", "content"))):
-                answer = _dsh_response_text(record)
+                answer = _dsh_response_text(record, review=True)
         elif driver in ("agy", "gemini"):
             event = record.get("event")
             body = record.get("result") if event == "result" else record
@@ -683,12 +706,12 @@ def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> s
                 answer = ""
             elif isinstance(body, dict) and ("response" in body or event == "result"
                                             or (driver == "agy" and "status" in body)):
-                answer = _text_from_parts(body.get("response"))
+                answer = _review_text(body.get("response"))
             elif driver == "gemini" and "result" in record:
-                answer = _text_from_parts(record["result"])
+                answer = _review_text(record["result"])
         elif driver == "claude":
             if kind == "result":
-                answer = _text_from_parts(record.get("result"))
+                answer = _review_text(record.get("result"))
             elif kind in ("user", "assistant", "stream_event"):
                 answer = ""  # A new stream invalidates the previous completed turn.
     return answer

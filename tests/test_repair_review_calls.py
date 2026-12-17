@@ -862,6 +862,106 @@ class ReviewCalls(EngineHarness):
                 invalid = self.review_stream(incomplete, driver)
                 self.assertFalse(invalid.text == answer and not invalid.error)
 
+    def test_review_structured_parts_and_nested_events(self):
+        verdict = json.dumps(dict(verdict="PASS", target_id="M2", summary="valid"))
+        fixtures = {
+            "codex": lambda text: dict(type="item.completed", item=dict(type="agent_message", text=text)),
+            "claude": lambda text: dict(type="result", subtype="success", result=text),
+            "dsh": lambda text: dict(type="message", content=text),
+            "agy": lambda text: dict(event="result", result=dict(status="SUCCESS", response=text)),
+            "gemini": lambda text: dict(response=text),
+        }
+        for name, wrap in fixtures.items():
+            for text in (verdict, [verdict], [{"type":"text","text":verdict}],
+                         [{"role":"assistant","text":verdict[:3]}, {"text":verdict[3:]}]):
+                with self.subTest(name=name, valid=text):
+                    self.assertEqual(self.review_stream([wrap(text)], name).text, verdict)
+            for flags in (dict(role="user"), dict(status="in_progress"), dict(stop_reason="max_tokens"),
+                          dict(is_error=True), dict(finish_reason="length"), dict(event="tool_result"),
+                          dict(event="step_update"), dict(type="tool_result"), dict(event="progress")):
+                with self.subTest(name=name, flags=flags):
+                    partial = [{"text":verdict[:5]}, dict(flags, text=verdict[5:])]
+                    for value in ([dict(flags, text=verdict)], partial, [dict(flags, text=""), verdict]):
+                        reply = self.review_stream([wrap(value)], name)
+                        self.assertFalse(reply.text == verdict and not reply.error, value)
+        for event in ("step_update", "tool_result", "progress", "init"):
+            for driver in ("agy", "gemini"):
+                record = dict(event="result", result=dict(event=event, status="SUCCESS", response=verdict))
+                with self.subTest(event=event, driver=driver):
+                    self.assertNotEqual(self.review_stream([record], driver).text, verdict)
+            for field in ("content", "text", "result", "message"):
+                record = {"type": "message", field: {"event": event, "text": verdict}}
+                with self.subTest(event=event, field=field):
+                    self.assertNotEqual(self.review_stream([record], "dsh").text, verdict)
+
+    async def test_log_boundaries_preserve_independent_provider_evidence(self):
+        from vibebaton.cli_runner import parse_cli_output_and_usage
+        usage = dict(input_tokens=1000000, output_tokens=7)
+        terminal = dict(type="turn.completed", usage=usage)
+        result = dict(type="result", subtype="success", result="invalid", usage=usage)
+        for provider, flags, frame in (
+            ("codex", ["codex", "exec", "--json"], terminal),
+            ("dsh", ["dsh", "--json"], dict(token_usage=usage)),
+            ("agy", ["agy"], dict(event="result", result=dict(status="SUCCESS", response="invalid", usage=usage))),
+            ("gemini", ["gemini"], dict(response="invalid", stats=dict(models=dict(
+                x=dict(tokens={"prompt": 1000000, "candidates": 7}))))),
+            ("raw", ["cli"], result),
+        ):
+            good = parse_cli_output_and_usage(json.dumps(frame), "", None, provider_type="cli", command=flags,
+                                              provider_name=provider, review=True)
+            self.assertEqual((good.prompt_tokens, good.completion_tokens), (1000000, 7))
+            for prefix in ("warning", "[2026-12-17 11:20:00] [WARN] retry", "[module 4/8] warning"):
+                with self.subTest(provider=provider, prefix=prefix):
+                    raw = prefix + "\n" + json.dumps(frame)
+                    out = parse_cli_output_and_usage(raw, "", None, provider_type="cli", command=flags,
+                                                      provider_name=provider, review=True)
+                    self.assertEqual((out.prompt_tokens, out.completion_tokens), (1000000, 7))
+                    self.assertEqual(out.text, raw)
+        warning = "[2026-12-17 11:20:00] [WARN] retry"
+        auth = dict(type="result",is_error=True,errors=["401 unauthorized"],usage=usage)
+        for preamble, end, args in [(dict(type="thread.started"),terminal,("exec","--json")),
+                                    (dict(type="system",subtype="init"),auth,("--output-format","stream-json"))]:
+            with self.subTest(preamble=preamble):
+                doc = "\n".join([json.dumps(preamble),warning,json.dumps(end)])
+                out = await self.raw_reply(doc, 0, *args)
+                self.assertEqual((out.prompt_tokens, out.completion_tokens), (1000000, 7))
+                if end is auth:
+                    self.assertEqual(out.status, "auth_failed")
+
+    async def test_log_prefix_never_exposes_nested_usage_or_errors(self):
+        usage = dict(input_tokens=1000000, output_tokens=7)
+        frames = [dict(type="turn.completed", usage=usage),
+                  dict(type="result", subtype="success", result="PASS", usage=usage),
+                  dict(type="result", is_error=True, errors=["401 unauthorized"], usage=usage)]
+        for prefix in ("warning: ", "\ufeff", "[2026-12-17] warning: "):
+            for envelope in ('{"target_id":"WRONG","blocking_issues":[\n%s\n]}', '[\n%s\n]',
+                             '```json\n%s\n```', '~~~json\n%s\n~~~'):
+                for frame in frames:
+                    with self.subTest(prefix=prefix, frame=frame, envelope=envelope):
+                        raw = prefix + envelope % json.dumps(frame)
+                        out = await self.raw_reply(raw, 0, "--output-format", "stream-json")
+                        self.assertEqual((out.status, out.prompt_tokens, out.completion_tokens), ("ok", 0, 0))
+                        self.assertEqual(out.text, out.stdout)
+
+    async def test_http_specific_error_survives_other_service_layers(self):
+        for outer, kind in (("401 unauthorized", "auth_failed"), ("insufficient_quota", "rate_limited")):
+            for field in ("error", "message", "detail"):
+                for location in ("choice", "message"):
+                    for flip in (False, True):
+                        with self.subTest(outer=outer, field=field, location=location, flip=flip):
+                            generic = "Generation failed"
+                            message = {"content": "PASS", "role": "assistant"}
+                            item = {"message": message, "finish_reason": "error"}
+                            target = item if location == "choice" else message
+                            target["error"] = {"message": outer if flip else generic}
+                            doc = {"status": "failed", field: generic if flip else outer, "choices": [item]}
+                            res = await self.http_result(doc, responses=False)
+                            self.assertEqual(res.status, kind)
+                            if kind == "rate_limited":
+                                self.assertEqual(res.quota_kind, "billing_exhausted")
+        bad = {"message":{"content":"401 unauthorized insufficient_quota","role":"assistant","error":"invalid"}}
+        self.assertEqual((await self.http_result({"status":"failed", "choices":[bad]},responses=False)).status,"error")
+
     def test_every_dsh_payload_field_checks_the_inner_source(self):
         for field in ("content", "text", "result", "message"):
             good = dict(role="assistant", type="message", text="answer")
