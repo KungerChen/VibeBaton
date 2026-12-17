@@ -55,7 +55,6 @@ from .git_ops import (
     _run_git,
     _run_git_bytes,
     check_path_whitelist,
-    list_uncommitted_files,
     commit_worktree_changes,
     create_backup_tag,
     create_fresh_branch,
@@ -1891,6 +1890,21 @@ class OrchestrationEngine:
                 child = self.store.get_repair_state(NodeKey(node.run_id, "task", task.id)) if milestone else state
                 if child:
                     fallback.extend(p for p in git_ops.delivery_paths(workdir, child.candidate) if p in delivered)
+                else:
+                    # Squash deliveries have exactly one parent. Use the registered integration commit,
+                    # never the current task branch or the entire mixed milestone diff.
+                    sha = next((evidence._payload(e).get("commit_sha") for e in reversed(events)
+                                if e["kind"] == "task_passed" and e["task_id"] == task.id
+                                and e["milestone_id"] == spec.id), None)
+                    if not sha and len(spec.tasks) == 1:
+                        initial = state.rounds[0].input_candidate if state.rounds else before
+                        fallback.extend(p for p in git_ops.delivery_paths(workdir, initial) if p in delivered)
+                    elif sha and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha) and sha != before.base_sha:
+                        _run_git(workdir, ["merge-base", "--is-ancestor", before.base_sha, sha])
+                        _run_git(workdir, ["merge-base", "--is-ancestor", sha, before.candidate_sha])
+                        changed = git_ops._git_paths(workdir, ["diff", "--no-renames", "--name-only", "-z",
+                                                               sha + "^", sha, "--"])
+                        fallback.extend(p for p in changed if p in delivered)
         shared, copies = git_ops.effective_worktree_presets(self.cfg.worktree)
         outer = rr.OuterScope(tuple(patterns), tuple(dict.fromkeys(fallback)),
                               tuple(g for g in grants if g.node == node and g.cycle == state.cycle),
@@ -1906,10 +1920,10 @@ class OrchestrationEngine:
                 op = (operations or {}).get(path.path, "modify" if path.path in tracked else "create")
                 entries.append(rr.RepairPath(issue.id, path.path, op, path.reason))
         git_ops._guard_repair_paths(workdir, (p.path for p in entries), before.tree_sha)
-        missing = tuple(p for p in entries if not outer.permits(before, p.path, p.operation))
+        missing = tuple(p for p in entries if not outer.permits(before, p.path, p.operation, p.issue_id))
         if missing:
             # A grant cannot make a protected path or malformed operation safe.
-            proposed = tuple(rr.ExactGrant(node, state.cycle, p.path, p.operation) for p in missing)
+            proposed = tuple(rr.ExactGrant(node, state.cycle, p.path, p.operation, p.issue_id) for p in missing)
             rr.RepairScope(baseline, replace(outer, grants=outer.grants + proposed),
                            tuple(i.id for i in state.unresolved), tuple(entries))
             return rr.ScopeRequest(baseline, missing)
@@ -1927,6 +1941,8 @@ class OrchestrationEngine:
         commands = spec.gate_commands if milestone else [spec.verify_cmd] if spec.verify_cmd else []
         mid = node.target_id if milestone else self.store.get_task(node.run_id, node.target_id)["milestone_id"]
         validation = rr.ValidationRound(candidate, uuid.uuid4().hex, tuple(commands))
+        if git_ops.repair_checkout(workdir)[0] != git_ops.repair_checkout(self.repo_path)[0]:
+            raise GitError("Wrong candidate repository")
         attachment = git_ops.check_sealed_candidate(workdir, candidate)
         if commands:
             timeout = max(self.cfg.policies.gate_timeout_sec,
@@ -1942,9 +1958,12 @@ class OrchestrationEngine:
                         raise GitError("Gate checkout or source branch changed")
 
                 def start(index: int, total: int, command: str) -> Path:
-                    check()
+                    # record_gate_started checks both sealed trees before writing the start event.
+                    if (_run_git(isolated, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip() != "HEAD"
+                            or _run_git(workdir, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip() != attachment):
+                        raise GitError("Gate checkout or source branch changed")
                     key = evidence.record_gate_started(self.store, validation, index, total, command,
-                                                       workdir=isolated, timeout_sec=timeout, milestone_id=mid)
+                                                       workdir=isolated, timeout_sec=timeout, milestone_id=mid, source=workdir)
                     return self._runtime_dir(node.run_id) / "gates" / (key + ".log")
 
                 suite = await run_gate_suite(commands, workdir=isolated, timeout_sec=timeout,
@@ -1952,8 +1971,10 @@ class OrchestrationEngine:
                 check()
                 record_gate_receipts(self.store, node.run_id, node.node_kind, node.target_id, suite.results,
                                      milestone_id=mid, validation=validation, workdir=isolated)
-                if not suite.passed:
-                    raise RepairGateFailed(suite)
+                results = [replace(r, passed=False) if not evidence.receipt_payload(
+                    node.node_kind, node.target_id, r)["passed"] else r for r in suite.results]
+                if not suite.passed or any(not r.passed for r in results):
+                    raise RepairGateFailed(GateSuiteResult(False, results))
             finally:
                 git_ops.remove_worktree(self.repo_path, isolated, allow_detached=True, force=True,
                                         worktree_settings=self.cfg.worktree)
@@ -1977,14 +1998,34 @@ class OrchestrationEngine:
         task_id = None if milestone else node.target_id
         mid = node.target_id if milestone else self.store.get_task(rid, task_id)["milestone_id"]
         current = origin.candidate
-        if workdir.resolve() == self.repo_path:
-            raise RepairStopped("repair_requires_isolated_checkout")
+        try:
+            git_ops.require_repair_worktree(self.repo_path, workdir)
+        except (GitError, OSError, ValueError) as exc:
+            raise RepairStopped("repair_requires_isolated_checkout") from exc
         attachment = git_ops.check_sealed_candidate(workdir, current)
+        if task_id:
+            registered = self.store.get_task(rid, task_id)
+            if ((registered["worktree_path"] and Path(registered["worktree_path"]).resolve() != workdir.resolve())
+                    or (registered["branch_name"] and attachment != "refs/heads/" + registered["branch_name"])):
+                raise RepairStopped("wrong_repair_worktree")
         scope = self.repair_scope(origin, workdir, grants=grants, operations=operations)
 
         def report(result: str, **fields: Any) -> dict[str, Any]:
+            operation = uuid.uuid4().hex
+            details = {k: fields.pop(k) for k in ("receipt", "missing", "reason") if k in fields}
+            if details:
+                directory = self._runtime_dir(rid) / "repair"
+                directory.mkdir(exist_ok=True)
+                if directory.resolve().parent != self._runtime_dir(rid).resolve():
+                    raise SchemaValidationError("Unsafe repair evidence directory")
+                key = fields.setdefault("evidence_key", "repair/" + operation)
+                data = json.dumps(details, ensure_ascii=False).encode()
+                with (directory / (key.split("/")[1] + ".json")).open("xb") as stream:
+                    stream.write(data)
+                fields["details_digest"] = hashlib.sha256(data).hexdigest()
             return dict(node_kind=node.node_kind, target_id=node.target_id, baseline=asdict(scope.baseline),
-                        candidate=asdict(current), issue_ids=[i.id for i in origin.unresolved],
+                        candidate=asdict(current), cycle=origin.cycle, operation_id=operation,
+                        issue_ids=[i.id for i in origin.unresolved],
                         repairs_used=self.store.get_repair_state(node).repairs_used, result=result, **fields)
 
         def log(result: str, **fields: Any) -> None:
@@ -1992,7 +2033,7 @@ class OrchestrationEngine:
                                  payload=report(result, **fields))
 
         if isinstance(scope, rr.ScopeRequest):
-            log("authorization_required", missing=[asdict(p) for p in scope.missing])
+            log("authorization_required", file_count=len(scope.missing), missing=[asdict(p) for p in scope.missing])
             return scope
         events = self.store.get_events(rid, limit=-1)
         hashes = {evidence._payload(e).get("rfc_sha256") for e in events if e["kind"] == "repair_started"}
@@ -2002,7 +2043,21 @@ class OrchestrationEngine:
         recorded = self.store.get_run(rid).get("rfc_snapshot_path")
         text = evidence.read_repair_rfc(self._runtime_dir(rid), digest, recorded)
         sections, clauses = evidence._repair_sections(text)
-        criteria = evidence.repair_criteria(digest, sections, clauses, spec.tasks if milestone else [spec])
+        specs = spec.tasks if milestone else [spec]
+        criteria = evidence.repair_criteria(digest, sections, clauses, specs)
+        children = tuple(child for t in spec.tasks if
+                         (child := self.store.get_repair_state(NodeKey(rid, "task", t.id)))) if milestone else ()
+        goal = "\n".join([spec.title, *(f"{t.id} {t.title}\n{t.description}" for t in specs)])
+        bindings = tuple(CriterionBinding(f"AC-{i}", i, text, item["gate_commands"], item["source"], True)
+                         for (i, text), item in evidence._confirmed_bindings(events).items())
+        limitations = tuple(dict.fromkeys(f.message for s in (origin, *children) for a in s.reviews
+                                          for f in a.review.blocking_issues if f.tier == "known_limitation"))
+        approvals = tuple(p["note"] for e in events if e["kind"] == "human_decision"
+                          and e["task_id"] == task_id and e["milestone_id"] == mid
+                          and (p := evidence._payload(e)).get("decision") == "approve"
+                          and p.get("decision_kind") == ("milestone_amendment" if milestone else "task_scope_amendment")
+                          and p.get("candidate_sha") == current.candidate_sha and p.get("note"))
+        commands = tuple(spec.gate_commands if milestone else [spec.verify_cmd] if spec.verify_cmd else [])
         template = self._load_prompt_template(RoleConfig("repair", "", "", "prompts/repair_v1_worker.md")).strip()
         if not template:
             raise RepairStopped("missing_repair_template")
@@ -2015,8 +2070,9 @@ class OrchestrationEngine:
         try:
             while True:
                 state = self.store.get_repair_state(node)
-                data = rr.repair_worker_input(state, scope, tuple(criteria.values()), goal=spec.title,
-                                              gate_result=gate_result)
+                data = rr.repair_worker_input(state, scope, tuple(criteria.values()), goal=goal,
+                                              gate_result=gate_result, children=children, bindings=bindings,
+                                              approvals=approvals, known_limitations=limitations, commands=commands)
                 prompt = json.dumps(data, ensure_ascii=False)
                 if len(template) + len(prompt) + 7 > max_chars:
                     raise evidence.MaterialTooLarge("Repair prompt requires manual split")
@@ -2054,7 +2110,19 @@ class OrchestrationEngine:
                     gates = await self.validate_candidate(current, workdir, require_receipts=bool(
                         milestone and self.store.open_scope_deferrals(rid, mid)))
                 except RepairGateFailed as exc:
-                    log("gate_failed", receipt=asdict(receipt))
+                    charge = next(p for p in reversed(calls) if p.get("artifact_key") in
+                                  {a.artifact_key for a in attempts} and (p["attempt"] == 1 or p.get("self_heal")))
+                    log("gate_failed", receipt=asdict(receipt), charge_id=charge["call_id"],
+                        environment_error=bool(exc.suite.environment_error))
+                    if milestone and exc.suite.environment_error:
+                        if charge.get("self_heal"):
+                            if not self.store.void_repair_heal(state, charge["call_id"], "gate_environment"):
+                                raise RepairStopped("stale_heal_charge") from exc
+                        else:
+                            self.store.commit_repair(
+                                node, replace(item, billing_status="voided", void_reason="gate_environment"),
+                                expected_revision=state.revision, request_id=item.trigger_review_id,
+                                operation_id="void-" + charge["call_id"])
                     used = state.repairs_used if milestone else self.store.get_task(rid, task_id)["self_heal_count"]
                     if exc.suite.environment_error or used >= limit:
                         raise
@@ -2062,19 +2130,28 @@ class OrchestrationEngine:
                     continue
                 if (not unchanged() or git_ops.collect_repair_delta(workdir, scope.baseline, current) != delta):
                     raise RepairStopped("changed_candidate")
-                material, artifacts = rr.repair_artifacts(state, delta, receipt, gates.suite, gates.refs)
-                children = tuple(child for t in spec.tasks if
-                                 (child := self.store.get_repair_state(NodeKey(rid, "task", t.id)))) if milestone else ()
+                delivery = git_ops.delivery_paths(workdir, current)
+                paths = set(delivery)
+                for issue in rr._issue_index(state, children).values():
+                    paths.add(issue.finding.file)
+                    paths.update(p.path for p in issue.finding.related_paths)
+                tracked = set(git_ops._git_paths(workdir, ["ls-tree", "-r", "--name-only", "-z", current.tree_sha]))
+                sources = {p: git_ops.repair_source(workdir, current.tree_sha, p)
+                           for p in paths & tracked if p not in {f.path for f in delta.files}}
+                material, artifacts = rr.repair_artifacts(state, delta, receipt, gates.suite, gates.refs,
+                                                         candidate_files=sources, delivery=delivery)
                 selection = select_required_issues(state, material, {}, children)
                 request = ReviewRequest(uuid.uuid4().hex, current, node.node_kind, selection.required_issue_ids,
-                                        material.refs, selection.reused)
-                sample = evidence.ReviewSample(request, spec, digest, material, artifacts, max_chars, recorded=recorded)
+                                        material.refs, selection.reused, no_commands=not commands)
+                sample = evidence.ReviewSample(request, spec, digest, material, artifacts, max_chars, recorded=recorded,
+                                               workdir=workdir, bindings=bindings, approvals=approvals,
+                                               known_limitations=limitations)
                 sample.indexed_artifacts(self.store.get_events(rid, limit=-1))
                 key = "repair/" + current.candidate_id
                 completed = replace(item, attempts=attempts, output_candidate=current, receipt_key=key,
                                     changed_paths=tuple(p for f in delta.files for p in f.paths))
                 checked = report("pending_review", receipt=asdict(receipt), evidence_key=key,
-                                 evidence=asdict(material), file_count=len(delta.files),
+                                 evidence_digest=evidence.evidence_digest(material), file_count=len(delta.files),
                                  block_count=sum(len(f.blocks) for f in delta.files))
                 with self.store._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
@@ -2194,6 +2271,13 @@ class OrchestrationEngine:
             if data.get("purpose") == "task_execute" and not milestone:
                 if data.get("cycle", 0) != state.cycle:
                     continue
+            elif (call.active and data.get("purpose") == node.node_kind + "_repair"
+                  and data.get("cycle") == state.cycle and data.get("round") == call.active.rounds[-1].round
+                  and data.get("candidate_id") == state.candidate.candidate_id
+                  and data.get("attempt", 0) <= call.offset):
+                if data["status"] != "ok":
+                    failed.add(rr.RepairTarget.from_spec(data["role"], data["provider"], data["model"]))
+                    continue
             elif (data.get("purpose") != node.node_kind + "_repair" or data.get("cycle") != state.cycle
                   or (data.get("round"), data.get("candidate_id")) not in completed):
                 continue
@@ -2260,12 +2344,25 @@ class OrchestrationEngine:
         wait_started = None
         waits = 0
         attempt = 1 + call.offset
-        refundable = not active
+        refundable = True
+        heal_charge = None
         void_reason = ""
         stepped_up = took_over = False
+        if active:
+            for event in self.store.get_events(rid, limit=-1):
+                if event["kind"] != "repair_routing":
+                    continue
+                data = evidence._payload(event)
+                if (data.get("phase") == "result"
+                        and data.get("node_kind") == node.node_kind and data.get("target_id") == node.target_id
+                        and data.get("cycle") == state.cycle and data.get("round") == item.round):
+                    stepped_up |= bool(data.get("capability_upgrade"))
+                    took_over |= bool(data.get("role_takeover"))
+                    if data.get("status") in _REPAIR_NOT_STARTED and data.get("candidate_target"):
+                        failed.add(rr.RepairTarget(**data["candidate_target"]))
 
         def choose(route: rr.RepairRouting) -> rr.RepairDecision:
-            decision = rr.choose_repair(state, route)
+            decision = rr.choose_repair(state, route, self_heal=bool(call.active))
             planned = decision.planned
             while decision.action == "wait":
                 waiting = decision.wait_target or decision.planned
@@ -2276,7 +2373,7 @@ class OrchestrationEngine:
                 available = {t: "unavailable" if t.provider == waiting.provider else value
                              for t, value in route.availability.items()}
                 route = replace(route, availability=available)
-                decision = rr.choose_repair(state, route)
+                decision = rr.choose_repair(state, route, self_heal=bool(call.active))
                 if decision.action == "stop":
                     return replace(decision, reason="cooldown_exceeded", planned=planned)
             return decision
@@ -2284,6 +2381,10 @@ class OrchestrationEngine:
         def refund() -> None:
             nonlocal item
             if item and refundable and void_reason:
+                if active:
+                    if heal_charge and not self.store.void_repair_heal(active, heal_charge, void_reason):
+                        raise RepairStopped("stale_heal_charge")
+                    return
                 self.store.commit_repair(
                     node, replace(item, billing_status="voided", void_reason=void_reason),
                     expected_revision=state.revision + 1, request_id=item.trigger_review_id,
@@ -2369,7 +2470,7 @@ class OrchestrationEngine:
                 full_prompt = f"{prefix}\n\n---\n\n{prompt}" if prefix else prompt
 
                 def reserve(key: str) -> dict[str, Any] | None:
-                    nonlocal dispatched, reason, item, active
+                    nonlocal dispatched, reason, item, active, heal_charge
                     self._check_repair_control(rid)
                     latest = self.store.get_events(rid, limit=-1)
                     if compute_run_limit_state(latest)["reached"] is not None:
@@ -2409,6 +2510,8 @@ class OrchestrationEngine:
                         if attempt == 1:
                             item = None
                         return None
+                    if payload.get("self_heal"):
+                        heal_charge = plan_id
                     if active and payload.get("self_heal") and not task_id:
                         active = replace(active, revision=active.revision + 1, repairs_used=active.repairs_used + 1)
                     return payload
@@ -4736,6 +4839,8 @@ class OrchestrationEngine:
                         duration_sec=time.monotonic() - start_time, self_heals=self_heal_count,
                         rejects=review_reject_count, escalated=escalated, summary=summarize_output_text(res.text),
                         scope_deferral=scope_deferral,
+                        commit_sha=(resolve_ref_sha(self.repo_path, f"refs/heads/{milestone_branch}")
+                                    if self.store.repair_contract(run_id) == Contract.V1 else None),
                     )
                     marked_passed = True
 
@@ -5326,7 +5431,9 @@ class OrchestrationEngine:
     @staticmethod
     def _review_workspace(workdir: Path, tree_sha: str) -> str:
         tree = _run_git(workdir, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
-        if tree != tree_sha or list_uncommitted_files(workdir):
+        git_ops.repair_checkout(workdir)
+        if (tree != tree_sha or git_ops._repair_dirty(workdir)
+                or _run_git(workdir, ["write-tree"]).stdout.strip() != tree_sha):
             raise SchemaValidationError("Review candidate changed in index or working tree")
         return _run_git(workdir, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
 
@@ -5545,7 +5652,8 @@ class OrchestrationEngine:
                        and evidence._payload(e).get("candidate") == asdict(candidate) for e in events):
                 raise SchemaValidationError("Missing sealed repair evidence")
             git_ops.check_sealed_candidate(workdir, candidate)
-        artifacts = sample.indexed_artifacts(events)
+        approvals = tuple(dict.fromkeys((*sample.approvals, *approvals)))
+        artifacts = sample.indexed_artifacts(events, workdir=workdir)
         instructions = None
         history = self._review_history(request)
         purpose = "milestone" if milestone else "rereview" if state.issues else "initial"
@@ -5630,6 +5738,8 @@ class OrchestrationEngine:
             self._review_workspace(workdir, candidate.tree_sha)
             evidence.read_repair_rfc(run_dir, sample.expected_hash, sample.recorded)
             current_events = self.store.get_events(run_id, limit=-1)
+            if sample.indexed_artifacts(current_events, workdir=workdir) != artifacts:
+                raise SchemaValidationError("Changed review artifacts")
             if evidence._confirmed_bindings(current_events) != evidence._confirmed_bindings(events):
                 raise SchemaValidationError("Confirmed bindings changed during review")
             updated = self.store.commit_repair(

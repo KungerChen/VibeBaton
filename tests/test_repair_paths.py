@@ -139,16 +139,20 @@ class RepairPathsTests(unittest.TestCase):
         for path in (FILE, OTHER, CASE, "ui/nested/new.tsx", "tests/new.py"):
             with self.subTest(path=path):
                 self.assertTrue(wildcard.permits(self.before, path, "create"))
-        grant = ExactGrant(self.before.node, self.before.cycle, "tests/new.py", "create")
+        grant = ExactGrant(self.before.node, self.before.cycle, "tests/new.py", "create", "B001")
         granted = OuterScope(("ui/**",), grants=(grant,))
-        self.assertTrue(granted.permits(self.before, "tests/new.py", "create"))
+        self.assertTrue(granted.permits(self.before, "tests/new.py", "create", "B001"))
+        for issue in ("", "B002"):
+            self.assertFalse(granted.permits(self.before, "tests/new.py", "create", issue))
+            with self.assertRaises(SchemaValidationError):
+                RepairScope(self.baseline, granted, (issue,), (RepairPath(issue, "tests/new.py", "create", "new"),))
         for path, operation in (("tests/new.py", "modify"), ("tests/other.py", "create")):
             with self.subTest(path=path, operation=operation):
-                self.assertFalse(granted.permits(self.before, path, operation))
+                self.assertFalse(granted.permits(self.before, path, operation, "B001"))
         sibling = replace(self.before, node=replace(self.before.node, target_id="T2"))
         later = replace(self.before, cycle=self.before.cycle + 1)
-        self.assertFalse(granted.permits(sibling, "tests/new.py", "create"))
-        self.assertFalse(granted.permits(later, "tests/new.py", "create"))
+        self.assertFalse(granted.permits(sibling, "tests/new.py", "create", "B001"))
+        self.assertFalse(granted.permits(later, "tests/new.py", "create", "B001"))
         scope = RepairScope(self.baseline, granted, ("B001",), (
             RepairPath("B001", FILE, "modify", "required"),
             RepairPath("B001", "tests/new.py", "create", "approved regression"),

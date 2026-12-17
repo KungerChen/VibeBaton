@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from vibebaton import git_ops as git
+from vibebaton import git_ops as git, review_repair as rr
 from vibebaton.review_repair import (
     Candidate, NodeKey, OuterScope, RepairBaseline, RepairPath, RepairScope,
     check_repair_delta, validate_repair_receipt,
@@ -57,6 +57,34 @@ class RepairGitTests(unittest.TestCase):
     def commit(self, *entries):
         return git.commit_repair_changes(self.repo, "repair", *self.inputs(*entries), candidate_id="C2")
 
+    def test_ignored_and_restored_files(self):
+        (self.repo / ".git/info/exclude").write_text(".baton/\nui/hidden.py\n")
+        (self.repo / ".baton").mkdir()
+        self.write(FILE, "valid")
+        for name in (".baton/state.sqlite", "ui/hidden.py"):
+            self.write(name, "unexpected")
+            with self.assertRaises(git.GitError):
+                self.commit((FILE, "modify"))
+            self.assertEqual(self.git("write-tree"), self.before.tree_sha)
+            (self.repo / name).unlink()
+        self.write(NEW, "temporary")
+        self.write("ui/i.tsx", "temporary")
+        entries = ((FILE, "modify"), (NEW, "create"), ("ui/i.tsx", "modify"))
+        self.commit(*entries)
+        self.write(FILE, "fixed")
+        (self.repo / NEW).unlink()
+        self.git("restore", "--source", self.before.candidate_sha, "ui/i.tsx")
+        scope, _ = self.inputs(*entries)
+        _, receipt = self.inputs(entries[0])
+        result = git.commit_repair_changes(self.repo, "heal", scope, receipt, candidate_id="C3")
+        self.assertEqual([f.path for f in result.files], [FILE])
+        self.write("earlier", "unauthorized")
+        self.git("commit", "-qam", "extra")
+        self.git("restore", "--source", self.before.candidate_sha, "earlier")
+        self.git("commit", "-qam", "restore")
+        with self.assertRaises(git.GitError):
+            git.commit_repair_changes(self.repo, "heal", scope, receipt, candidate_id="C4")
+
     def test_round_trip(self):
         self.git("mv", "ui/i.tsx", NEW)
         self.git("commit", "-qm", "worker")
@@ -102,6 +130,51 @@ class RepairGitTests(unittest.TestCase):
             with self.subTest(layer=layer), self.assertRaises(git.GitError):
                 self.commit((FILE, "modify"))
             self.assertEqual(self.git("show", ":earlier" if layer == "index" else "HEAD:earlier"), "hidden")
+
+    def test_real_hunks_use_changed_functions_and_historical_source(self):
+        source = "def other():\n    return 7\n\ndef target():\n" + "".join(
+            f"    x{i} = {i}\n" for i in range(500))
+        self.write(FILE, source)
+        self.git("commit", "-qam", "input")
+        before = replace(self.before, candidate_sha=self.git("rev-parse", "HEAD"), tree_sha=self.git("write-tree"))
+        self.baseline = RepairBaseline(before, 1)
+        after = source
+        for i in range(0, 500, 10):
+            after = after.replace(f"    x{i} = {i}\n", f"    x{i} = -1\n")
+        self.write(FILE, after)
+        delta = self.commit((FILE, "modify"))
+        _, receipt = self.inputs((FILE, "modify"))
+        for line, symbol in ((5, ""), (None, "target")):
+            finding = rr.Finding(FILE, "bug", "lookup", "AC-1", "fix", "check", line, symbol)
+            issue = rr.Issue("B001", finding, rr.IssueStatus.PENDING_REVIEW, ())
+            state = rr.NodeState(before.node, 0, 2, delta.candidate, issues=(issue,))
+            material, artifacts = rr.repair_artifacts(state, delta, receipt, None, (),
+                                                       candidate_files={"earlier": "keep"})
+            self.assertEqual(len(delta.files[0].blocks), 50)
+            self.assertEqual(material.suspicious_ids, ())
+            self.assertIn("keep", artifacts["F1"])
+            request = rr.ReviewRequest("R", delta.candidate, "task", ("B001",), material.refs, no_commands=True)
+            ctx = rr.ReviewContext(replace(state, pending=rr.Pending("review", request)), request, "reviewer",
+                                   "review", (rr.CriterionRef("AC-1", "hash", 1, "lookup"),), material, {})
+            raw = dict(target_id="T", candidate_id="C2", summary="lookup fixed", verdict="PASS",
+                       delta_result="related", blocking_issues=[], change_checks=[],
+                       issue_checks=[dict(id="B001", result="resolved", evidence="lookup restored", refs=["H1"])])
+            self.assertIsInstance(rr.validate_review(raw, ctx), rr.Review)
+        self.write(FILE, after.replace("return 7", "return 9"))
+        mixed = self.commit((FILE, "modify"))
+        for line, symbol in ((5, ""), (None, "target"), (2, ""), (None, "other")):
+            current = replace(issue, finding=replace(finding, line=line, symbol=symbol))
+            evidence, _ = rr.repair_artifacts(replace(state, issues=(current,)), mixed, receipt, None, ())
+            self.assertIn("H1", evidence.suspicious_ids)
+            if line == 5 or symbol == "target":
+                self.assertEqual(evidence.suspicious_ids, ("H1",))
+                request = replace(ctx.request, candidate=mixed.candidate, evidence=evidence.refs)
+                checked = replace(ctx.state, issues=(current,), candidate=mixed.candidate,
+                                  pending=rr.Pending("review", request))
+                mixed_ctx = replace(ctx, request=request, evidence=evidence, state=checked)
+                self.assertEqual(rr.validate_review(raw, mixed_ctx).action, "correct")
+                explanation = dict(id="H1", issue_ids=["B001"], result="related", evidence="same lookup")
+                self.assertIsInstance(rr.validate_review(dict(raw, change_checks=[explanation]), mixed_ctx), rr.Review)
 
     def test_complete_hunks_and_binding(self):
         original = "".join(f"line{i}\n" for i in range(520))

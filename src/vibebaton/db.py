@@ -692,6 +692,70 @@ class StateStore:
             )
             return True
 
+    def void_repair_heal(self, state: NodeState, call_id: str, reason: str) -> bool:
+        """Refund only the latest independently charged mechanical attempt, once."""
+        node = state.node
+        task = node.node_kind == "task"
+        item = state.rounds[-1]
+        key = (node.run_id, node.node_kind, node.target_id)
+        if item.output_candidate or item.billing_status != "charged":
+            return False
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_state(conn, node) != state:
+                return False
+            calls = {}
+            environment = False
+            for row in conn.execute(
+                "SELECT kind,payload_json FROM events WHERE run_id=? AND kind IN "
+                "('role_invoked','role_completed','repair_scope_checked','repair_heal_voided') ORDER BY id",
+                (node.run_id,),
+            ):
+                data = json.loads(row["payload_json"])
+                if (data.get("node_kind"), data.get("target_id"), data.get("cycle")) != (*key[1:], state.cycle):
+                    continue
+                if row["kind"] == "repair_heal_voided" and data["call_id"] == call_id:
+                    return False
+                if row["kind"] == "repair_scope_checked":
+                    environment |= data.get("charge_id") == call_id and data.get("environment_error") is True
+                    continue
+                if data.get("round") != item.round or data.get("purpose") != node.node_kind + "_repair":
+                    continue
+                if row["kind"] == "role_invoked":
+                    if data.get("self_heal"):
+                        calls.clear()
+                        if data["call_id"] != call_id:
+                            continue
+                    if calls or data["call_id"] == call_id and data.get("self_heal"):
+                        calls[data["call_id"]] = None
+                elif data["call_id"] in calls:
+                    failure = data.get("failure_kind")
+                    calls[data["call_id"]] = failure if failure in ("startup_error", "template_error") else data["status"]
+            if not calls or (reason == "gate_environment" and (task or not environment)):
+                return False
+            if reason != "gate_environment" and (reason not in ("startup_error", "auth_failed", "template_error")
+                    or any(status not in ("startup_error", "auth_failed", "template_error") for status in calls.values())):
+                return False
+            if task:
+                updated = conn.execute("UPDATE tasks SET self_heal_count=self_heal_count-1 "
+                                       "WHERE run_id=? AND id=? AND self_heal_count>0", (node.run_id, node.target_id))
+                if not updated.rowcount:
+                    raise SchemaValidationError("Missing mechanical charge")
+            refunded = replace(state, revision=state.revision + 1, repairs_used=state.repairs_used - int(not task))
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (refunded.revision, json.dumps(asdict(refunded), ensure_ascii=False), *key))
+            payload = dict(operation_id="void-" + call_id, call_id=call_id, cycle=state.cycle,
+                           node_kind=node.node_kind, target_id=node.target_id, void_reason=reason,
+                           round=item.round if task else state.repairs_used, repairs_used=refunded.repairs_used)
+            self._log_event_in_conn(conn, node.run_id, "repair_heal_voided", payload=payload,
+                                    task_id=node.target_id if task else None,
+                                    milestone_id=None if task else node.target_id)
+            if not task:
+                self._log_event_in_conn(conn, node.run_id, "milestone_fix_round_voided",
+                                        milestone_id=node.target_id, payload=payload)
+            return True
+
     def commit_repair(
         self, node: NodeKey, change: NodeState | ReviewDispatch | Review | ReviewFailure | RepairRound, *,
         operation_id: str, expected_revision: int | None, request_id: str | None,
@@ -718,6 +782,19 @@ class StateStore:
             if self._repair_contract(conn, node.run_id) != Contract.V1:
                 raise SchemaValidationError("Legacy run cannot acquire repair state")
             current = self._repair_state(conn, node)
+            if isinstance(change, (ReviewDispatch, Review)) and change.request.no_commands:
+                if node.node_kind == "task":
+                    row = conn.execute("SELECT spec_json FROM tasks WHERE run_id=? AND id=?",
+                                       (node.run_id, node.target_id)).fetchone()
+                    required = json.loads(row[0]).get("verify_cmd") if row else True
+                else:
+                    row = conn.execute("SELECT gate_commands_json FROM milestones WHERE run_id=? AND id=?",
+                                       (node.run_id, node.target_id)).fetchone()
+                    required = json.loads(row[0]) if row else True
+                    if self._open_scope_deferrals_in_conn(conn, node.run_id, node.target_id):
+                        required = True
+                if required:
+                    raise SchemaValidationError("Registered plan requires real gate receipts")
             prior = conn.execute(
                 "SELECT fingerprint,applied FROM review_repair_operations "
                 "WHERE run_id=? AND node_kind=? AND target_id=? AND operation_id=?", (*key, operation_id),
@@ -2663,10 +2740,12 @@ class StateStore:
     def complete_task(
         self, run_id: str, milestone_id: str, task_id: str, *, actor: str, message: str,
         duration_sec: float, self_heals: int, rejects: int, escalated: bool, summary: str,
-        scope_deferral: dict[str, Any] | None = None,
+        scope_deferral: dict[str, Any] | None = None, commit_sha: str | None = None,
     ) -> None:
         """Record a merged task and any scope deferral in the same transaction."""
         payload: dict[str, Any] = {"escalated": escalated, "self_heals": self_heals, "rejects": rejects}
+        if commit_sha:
+            payload["commit_sha"] = commit_sha
         if summary:
             payload["summary"] = summary
         with self._connect() as conn:

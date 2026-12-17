@@ -1950,8 +1950,28 @@ def _guard_repair_paths(repo: Path, paths: Iterable[str], tree: str) -> None:
             raise GitError(f"Case collision with {tracked}")
 
 
+def repair_checkout(repo: Path) -> tuple[Path, Path]:
+    top, common, git_dir = _run_git(repo, [
+        "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir",
+    ]).stdout.splitlines()
+    if Path(top).resolve() != repo.resolve():
+        raise GitError("Expected repair worktree root")
+    return Path(common).resolve(), Path(git_dir).resolve()
+
+
+def require_repair_worktree(repo: Path, workdir: Path) -> None:
+    common, primary = repair_checkout(repo)
+    other, linked = repair_checkout(workdir)
+    if (common != other or linked in (primary, common) or linked.parent != common / "worktrees"
+            or not (workdir / ".git").is_file()
+            or _is_link_or_reparse(workdir / ".git")
+            or Path((linked / "gitdir").read_text("utf8").strip()).resolve() != (workdir / ".git").resolve()):
+        raise GitError("Expected independent linked repair worktree")
+
+
 def check_sealed_candidate(repo: Path, candidate: Candidate) -> str:
     """Return HEAD attachment so callers can catch branch switches at equal SHAs."""
+    repair_checkout(repo)
     tree = _repair_tree(repo, candidate)
     if (_repair_dirty(repo) or _run_git(repo, ["write-tree"]).stdout.strip() != tree
             or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
@@ -1970,7 +1990,15 @@ def validate_repair_paths(repo: Path, scope: RepairScope) -> None:
             raise GitError("Unverified delivery fallback")
 
 
-def _repair_files(repo: Path, before: str, after: str) -> tuple[FileDelta, ...]:
+def repair_source(repo: Path, tree: str, path: str) -> str:
+    raw = _run_git_bytes(repo, ["cat-file", "blob", f"{tree}:{path}"]).stdout
+    try:
+        return raw.decode("utf8")
+    except UnicodeDecodeError as exc:
+        raise GitError("Candidate source requires manual review") from exc
+
+
+def _repair_files(repo: Path, before: str, after: str, *, sources: bool = False) -> tuple[FileDelta, ...]:
     """Read raw names and their patches from one diff. Never parse quoted patch names."""
     from .review_repair import ChangeBlock, FileDelta
 
@@ -2012,7 +2040,13 @@ def _repair_files(repo: Path, before: str, after: str) -> tuple[FileDelta, ...]:
             number += 1
             reason = "binary requires manual review" if binary else "mode change" if mode else ""
             blocks.append(ChangeBlock(f"H{number}", part, reason))
-        files.append(FileDelta(path, op, tuple(blocks), source, binary, mode))
+        original = revised = ""
+        if sources and not binary:
+            if op != "create":
+                original = repair_source(repo, before, source or path)
+            if op != "delete":
+                revised = repair_source(repo, after, path)
+        files.append(FileDelta(path, op, tuple(blocks), source, binary, mode, original, revised))
     if not files or next(fields, None) is not None:
         raise GitError("Incomplete repair diff records")
     return tuple(files)
@@ -2029,6 +2063,11 @@ def _repair_dirty(repo: Path) -> list[str]:
     dirty = set(_git_paths(repo, ["diff", "--no-renames", "--name-only", "-z", "--"]))
     dirty.update(p for p in _git_paths(repo, ["ls-files", "--others", "--exclude-standard", "-z"])
                  if p not in copies and not _is_preset_shared_path(p.rstrip("/"), mounted))
+    for path in _git_paths(repo, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]):
+        if path in copies or _is_preset_shared_path(path.rstrip("/"), mounted):
+            continue
+        if path.casefold().split("/")[0] == ".baton" or not _is_ephemeral_artifact(path):
+            dirty.add(path)
     return sorted(dirty)
 
 
@@ -2050,7 +2089,7 @@ def collect_repair_delta(repo: Path, baseline: RepairBaseline, candidate: Candid
         raise GitError("Stale repair candidate")
     start, end = _repair_tree(repo, before), _repair_tree(repo, candidate)
     _run_git(repo, ["merge-base", "--is-ancestor", before.candidate_sha, candidate.candidate_sha])
-    files = _repair_files(repo, start, end)
+    files = _repair_files(repo, start, end, sources=True)
     _guard_repair_paths(repo, (p for f in files for p in f.paths), start)
     _repair_whitelist(repo, before)
     if (_repair_dirty(repo) or _run_git(repo, ["write-tree"]).stdout.strip() != end
@@ -2065,7 +2104,7 @@ def _preview_repair_tree(repo: Path, index: str, dirty: list[str]) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         scratch = Path(tmp) / "index"
         _run_git_bytes(repo, ["read-tree", index], index_file=scratch)
-        _run_git_bytes(repo, ["--literal-pathspecs", "add", "-A", "--pathspec-from-file=-",
+        _run_git_bytes(repo, ["--literal-pathspecs", "add", "-A", "-f", "--pathspec-from-file=-",
                               "--pathspec-file-nul"], index_file=scratch,
                        input_bytes=("\0".join(dirty) + "\0").encode())
         return _run_git_bytes(repo, ["write-tree"], index_file=scratch).stdout.decode().strip()
@@ -2084,22 +2123,23 @@ def commit_repair_changes(repo: Path, message: str, scope: RepairScope, receipt:
     index = _run_git(repo, ["write-tree"]).stdout.strip()
     dirty = _repair_dirty(repo)
     _guard_repair_paths(repo, dirty, before.tree_sha)
-    declared = {p for item in receipt.repairs for p in item.files}
-    if set(dirty) - (set(scope.allowed_files) & declared):
+    if set(dirty) - set(scope.allowed_files):
         raise GitError(f"Unauthorized repair working paths: {dirty}")
     tree = _preview_repair_tree(repo, index, dirty)
     # A staged reversal or a restored worktree must not conceal a worker commit.
     commits = _run_git(repo, ["rev-list", f"{before.candidate_sha}..{head}"]).stdout.splitlines()
-    allowed = {(p.path, p.operation) for p in scope.paths if p.path in declared}
     for layer in dict.fromkeys([*commits, index]):
         if layer == tree:
             continue
         for f in _repair_files(repo, before.tree_sha, layer):
-            if any((p, f.operation) not in allowed for p in f.paths):
+            owners = set(scope.issue_ids)
+            for path in f.paths:
+                owners &= {p.issue_id for p in scope.paths if p.path == path and p.operation == f.operation}
+            if not owners:
                 raise GitError(f"Unauthorized intermediate repair {f.operation}: {f.paths}")
             if f.binary:
                 raise GitError("Repair binary requires manual review")
-    files = _repair_files(repo, before.tree_sha, tree)
+    files = _repair_files(repo, before.tree_sha, tree, sources=True)
     if any(f.binary for f in files):
         raise GitError("Repair binary requires manual review")
     preview = replace(before, candidate_id=candidate_id, candidate_sha=tree, tree_sha=tree)
@@ -2109,7 +2149,7 @@ def commit_repair_changes(repo: Path, message: str, scope: RepairScope, receipt:
     if resolve_ref_sha(repo, "HEAD") != head or _run_git(repo, ["write-tree"]).stdout.strip() != index:
         raise GitError("Repair HEAD or index changed before staging")
     if dirty:
-        _run_git(repo, ["add", "-A"], paths=dirty)
+        _run_git(repo, ["add", "-A", "-f"], paths=dirty)
     if (_run_git(repo, ["write-tree"]).stdout.strip() != tree or _repair_dirty(repo)
             or resolve_ref_sha(repo, "HEAD") != head):
         raise GitError("Repair tree changed before commit")

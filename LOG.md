@@ -6312,3 +6312,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - `git_ops.py` 核对封存提交、索引和工作区。`validate_candidate` 供 M5 正常与冲突候选共用，在分离工作树运行登记命令。`review_repair.py` 和 `evidence.py` 复用冻结条款，提交完整变更块、疑点和回执给复审。`db.py` 在实际派发时计任务自愈或里程碑共享轮次。通过门禁后，候选及 `repair_scope_checked` 同事务落库，阻断项进入待核。
 - `tests/test_repair_scope.py` 使用脚本化提供方、真实 SQLite 和临时 Git 工作树。初测发现测试夹具复用 Git 方法时与模拟对象重名、重复冻结已有快照，修正夹具后暴露源码模板查找缺口。现按项目、资源目录、源码包顺序加载新版修复模板。13 项中间验证通过，其后增加无命令检查和原子落库。安装包模板、实际复审及合入分别留给 M7、M5。
 - 定向验证 `python scripts/run_tests_parallel.py test_repair_scope test_repair_git test_repair_gate_suite test_repair_paths test_repair_delta` 共 5 模块 57 项通过，0 失败、0 不稳定、0 未运行，140.357 秒。已自测，待引擎集成门禁和用户验收。
+
+<a id="20261217-113006-m4-remediation"></a>
+## 20261217-113006-m4-remediation
+
+- 2026-12-17 PST，分支 `baton/55bd1d/ms-m4`，起点 `8a452973`。本轮按 M4 复审列出的 15 项阻断处理 AC13–17、AC32 和 AC38，未更改门禁、运行版本或合入流程。
+- 复核旧实现时，Node、TAP、Vitest 三种零测试输出均未命中。旧审核入口可从自报结果反推命令并跳过启动事件。现由冻结命令、启动事件、日志键、候选工作树和源分支共同校验。无命令由登记计划核对，挂账仍要求真实门禁。
+- 范围和增量核对覆盖独立工作树、问题级授权、普通任务交付提交、忽略文件和撤销中间改动。按实际修改行和函数定位疑点，复审材料分开提供候选代码、累计路径、变更和回执。工作者收到完整条款与只读约束。拒绝不可编码回执，通用范围事件仅存元数据，详情按证据键保存在本次运行目录。
+- 自愈沿用修前基线，使用实际写入者和本轮失败记录。登记的自愈调用单独核销，里程碑环境错误退回当次共享计费。
+- 定向首轮各模块单跑通过，scope 19 项、git 11 项、gate_suite 7 项、paths 14 项、delta 14 项。补充真实 Node 空目录与 50 块函数定位后，git 和 gate_suite 合跑 20 项通过。五模块集成进行中。
+- 旧夹具 tests/test_repair_review.py 与 tests/test_repair_routing.py 使用 suite 参数自行指定回执，需另行改用真实验证轮。这两份文件在本轮白名单外。全量门禁由引擎执行，待用户验收。
+- 定向集成完成。执行 `python scripts/run_tests_parallel.py test_repair_scope test_repair_git test_repair_gate_suite test_repair_paths test_repair_delta`，5 模块 69 项通过（21、12、8、14、14），0 失败、0 不稳定、0 未运行，295.515 秒。真实 Git、SQLite 和本地脚本化提供方，Node 24.21.0。已自测，待引擎全量门禁和用户验收。

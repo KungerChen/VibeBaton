@@ -1,6 +1,7 @@
 """Versioned, immutable review ledger and its JSON representation."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
@@ -101,9 +102,11 @@ class ReviewRequest:
     # Engine-confirmed (resolved issue, current receipt) pairs after impact/binding checks.
     reused: tuple[tuple[str, str], ...] = ()
     correction: int = 0
+    no_commands: bool = False  # confirmed against the registered plan at dispatch
 
     def __post_init__(self) -> None:
-        if not self.review_id.strip() or not self.review_kind.strip() or self.correction not in (0, 1):
+        if (not self.review_id.strip() or not self.review_kind.strip() or self.correction not in (0, 1)
+                or type(self.no_commands) is not bool):
             raise SchemaValidationError("Invalid review request")
 
 
@@ -567,7 +570,9 @@ def apply_review(state: NodeState, review: Review) -> NodeState:
             rejects += 1
             pending = Pending("repair", request)
         else:
-            if (not state.gate_suite or not state.gate_suite.passed or not review.deferrals_verified
+            gate_ok = (state.gate_suite.passed and not request.no_commands if state.gate_suite else
+                       request.no_commands is True and not review.resolved_deferral_ids)
+            if (not gate_ok or not review.deferrals_verified
                     or review.delta_result not in ("related", "not_applicable")):
                 raise SchemaValidationError("Incomplete pass evidence")
             if effective != VerdictKind.PASS:
@@ -637,6 +642,7 @@ class CandidateEvidence:
     delta_present: bool = False
     suspicious_ids: tuple[str, ...] = ()
     delta_complete: bool = True
+    repair_details: Mapping[str, Any] | None = None
 
     @property
     def receipts(self) -> set[str]:
@@ -1420,7 +1426,7 @@ def repair_start(state: NodeState, routing: RepairRouting) -> RepairTarget | Non
     return routing.writer
 
 
-def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
+def choose_repair(state: NodeState, routing: RepairRouting, *, self_heal: bool = False) -> RepairDecision:
     """Plan one dispatch. Re-run with fresh control and availability after any wait.
 
     Only the caller may register a round or record an actual dispatch. A confirmed
@@ -1469,7 +1475,7 @@ def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
 
     major = state.reviews[-1].effective_verdict == VerdictKind.MAJOR_REWORK
     regression = routing.regression and routing.regression.verified(state, routing.receipts)
-    escalation = major or regression or state.valid_rejects >= 2
+    escalation = not self_heal and (major or regression or state.valid_rejects >= 2)
     locked = bool(original and _locked(original, _execution_seats(frozen.authorization), milestone))
     if escalation:
         if locked or "locked" in (slot.restriction, current.restriction):
@@ -1485,7 +1491,7 @@ def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
             return RepairDecision("stop", current.restriction or slot.restriction or
                                   ("levels_exhausted" if allowed else "no_eligible_upgrade"))
     else:
-        reason = "minor_fix"
+        reason = "self_heal" if self_heal else "minor_fix"
         options = [RepairOption(start)]
         if not locked:
             options.extend(RepairOption(t, availability_fallback=True)
@@ -1529,6 +1535,7 @@ class ExactGrant:
     cycle: int
     path: str
     operation: RepairOperation
+    issue_id: str
 
 
 @dataclass(frozen=True)
@@ -1543,7 +1550,7 @@ class OuterScope:
     grants: tuple[ExactGrant, ...] = ()
     protected: tuple[str, ...] = ()  # preset files, shared roots, unsafe links
 
-    def permits(self, candidate: Candidate, path: str, operation: RepairOperation) -> bool:
+    def permits(self, candidate: Candidate, path: str, operation: RepairOperation, issue_id: str = "") -> bool:
         from .git_ops import _is_ephemeral_artifact, _matches_any_glob
 
         folded = _path(path, "scope").casefold()
@@ -1554,7 +1561,7 @@ class OuterScope:
         fallback = not self.allowed_paths or candidate.node.node_kind == "milestone"
         return (_matches_any_glob(path, list(self.allowed_paths))
                 or (fallback and path in self.delivery_files)
-                or ExactGrant(candidate.node, candidate.cycle, path, operation) in self.grants)
+                or (bool(issue_id) and ExactGrant(candidate.node, candidate.cycle, path, operation, issue_id) in self.grants))
 
 
 @dataclass(frozen=True)
@@ -1586,7 +1593,7 @@ class RepairScope:
         names: dict[str, str] = {}
         for p in self.paths:
             _text(p.reason, "path reason")
-            if p.operation not in _OPERATIONS or not self.outer.permits(self.baseline.candidate, p.path, p.operation):
+            if p.operation not in _OPERATIONS or not self.outer.permits(self.baseline.candidate, p.path, p.operation, p.issue_id):
                 raise SchemaValidationError(f"Outside repair authority: {p.path}")
             if names.setdefault(p.path.casefold(), p.path) != p.path:
                 raise SchemaValidationError(f"Ambiguous repair path: {p.path}")
@@ -1597,7 +1604,9 @@ class RepairScope:
 
 
 def repair_worker_input(state: NodeState, scope: RepairScope, criteria: tuple[CriterionRef, ...],
-                        *, goal: str, gate_result: str) -> dict[str, object]:
+                        *, goal: str, gate_result: str, children: tuple[NodeState, ...] = (),
+                        bindings: tuple[CriterionBinding, ...] = (), approvals: tuple[str, ...] = (),
+                        known_limitations: tuple[str, ...] = (), commands: tuple[str, ...] = ()) -> dict[str, object]:
     """Include all resolved blockers conservatively. Never forward free-form review summaries."""
     blockers = [i for i in state.issues if i.finding.tier == "blocking"]
     required = [i for i in blockers if i.status != IssueStatus.RESOLVED]
@@ -1625,8 +1634,13 @@ def repair_worker_input(state: NodeState, scope: RepairScope, criteria: tuple[Cr
     return {"candidate_id": state.candidate.candidate_id, "baseline": asdict(scope.baseline),
             "goal": goal, "gate_result": gate_result, "allowed_files": scope.allowed_files,
             "approved_scope": [asdict(p) for p in scope.paths],
+            "read_only": dict(criteria=[asdict(c) for c in criteria], approvals=approvals,
+                              bindings=[asdict(b) for b in bindings if b.confirmed],
+                              known_limitations=known_limitations, commands=commands),
             "must_fix": [item(i) for i in required],
-            "must_preserve": [item(i) for i in blockers if i.status == IssueStatus.RESOLVED]}
+            "must_preserve": [item(i) for i in blockers if i.status == IssueStatus.RESOLVED]
+            + [dict(item(i), id=key) for key, i in _issue_index(state, children).items()
+               if key.startswith("task/") and i.status == IssueStatus.RESOLVED]}
 
 
 @dataclass(frozen=True)
@@ -1648,9 +1662,14 @@ def validate_repair_receipt(raw: str | dict[str, Any], scope: RepairScope) -> Re
     """Bind worker JSON to the dispatch input. Even a valid receipt requires delta check and review."""
     if isinstance(raw, str):
         try:
+            raw.encode("utf-8")
             raw = json.loads(raw, object_pairs_hook=_review_object)
-        except (json.JSONDecodeError, RecursionError) as exc:
+        except (ValueError, RecursionError) as exc:
             raise SchemaValidationError("Invalid repair JSON") from exc
+    try:
+        json.dumps(raw, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise SchemaValidationError("Invalid repair JSON encoding") from exc
     if (not isinstance(raw, dict) or set(raw) != {"candidate_id", "repairs"}
             or raw["candidate_id"] != scope.baseline.candidate.candidate_id):
         raise SchemaValidationError("Missing or stale repair receipt")
@@ -1700,6 +1719,8 @@ class FileDelta:
     source: str | None = None
     binary: bool = False
     mode_changed: bool = False
+    original: str = ""
+    revised: str = ""
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -1771,8 +1792,51 @@ def check_repair_delta(scope: RepairScope, manifest: DeltaManifest, changes: Rep
     return DeltaCheck(tuple(sorted(matched)), tuple(errors))
 
 
+def _function_map(source: str) -> dict[int, tuple[str, int]]:
+    """Innermost Python definition per line, or lexical anchors for other sources."""
+    result = {}
+    try:
+        module = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError):
+        anchor = None
+        for line, row in enumerate(source.splitlines(), 1):
+            match = re.match(r"\s*(?:(?:export|default|async|public|static)\s+)*(?:def|function|class|func|fn|const|let)\s+(\w+)", row)
+            if match:
+                anchor = (match[1], line)
+            if anchor:
+                result[line] = anchor
+        return result
+    for node in ast.walk(module):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for line in range(node.lineno, node.end_lineno + 1):
+                result[line] = (node.name, node.lineno)
+    return result
+
+
+def _outside_location(block: ChangeBlock, locations: list[Finding], old: dict, new: dict) -> bool:
+    header = re.search(r"(?m)^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@.*$", block.content)
+    if not header:
+        return True
+    left, right = int(header[1]), int(header[2])
+    targets = {old[f.line] for f in locations if f.line in old}
+    symbols = {f.symbol.split(".")[-1] for f in locations if f.symbol}
+    for row in block.content[header.end():].splitlines()[1:]:
+        if row.startswith(("-", "+")) and row[1:].strip():
+            definition = old.get(left) if row.startswith("-") else new.get(right)
+            if definition:
+                if (definition[0] not in symbols and definition not in targets
+                        and not (row.startswith("+") and any(name == definition[0] for name, _ in targets))):
+                    return True
+            elif not any(f.line in (left, right) for f in locations):
+                return True
+        left += row.startswith((" ", "-"))
+        right += row.startswith((" ", "+"))
+    return False
+
+
 def repair_artifacts(state: NodeState, delta: DeltaManifest, receipt: RepairReceipt,
-                     gates: GateSuite | None, gate_refs: tuple[EvidenceRef, ...]
+                     gates: GateSuite | None, gate_refs: tuple[EvidenceRef, ...], *,
+                     candidate_files: Mapping[str, str] | None = None, delivery: tuple[str, ...] = (),
                      ) -> tuple[CandidateEvidence, dict[str, str]]:
     """Keep raw hunks intact. Suspicion requests explanation, never an automatic verdict."""
     artifacts = {}
@@ -1790,9 +1854,9 @@ def repair_artifacts(state: NodeState, delta: DeltaManifest, receipt: RepairRece
         locations = [i.finding for i in state.issues if i.id in owners and i.finding.file in file.paths]
         records.append(dict(path=file.path, source=file.source, operation=file.operation, owners=owners,
                             mode_changed=file.mode_changed, blocks=[b.id for b in file.blocks]))
+        old, new = _function_map(file.original), _function_map(file.revised)
         for block in file.blocks:
             add(block.id, "change", block.content)
-            header = re.search(r"(?m)^@@ -(\d+)(?:,(\d+))? .*?@@(.*)$", block.content)
             removed = [line[1:] for line in block.content.splitlines() if line.startswith("-")
                        and not line.startswith("--- ")]
             if (file.operation == "delete"
@@ -1800,23 +1864,18 @@ def repair_artifacts(state: NodeState, delta: DeltaManifest, receipt: RepairRece
                            for line in removed)
                     or (removed and re.search(r"(^|[/_.-])tests?([/_.-]|$)", file.path, re.I))):
                 suspicious.add(block.id)
-            if header and locations:
-                start, length = int(header[1]), int(header[2] or 1)
-                if not any((f.line and start <= f.line < start + length)
-                           or (f.symbol and f.symbol in header[3]) for f in locations):
-                    suspicious.add(block.id)
-                # Nearby functions may share a single hunk. Context alone does not authorize them.
-                line = start
-                for row in block.content[header.end():].splitlines()[1:]:
-                    if re.match(r"^[ +\-]\s*(?:async\s+)?(?:def|function|class|func|fn)\s+", row):
-                        if all((f.line and line > f.line) or (f.symbol and f.symbol not in row)
-                               for f in locations):
-                            suspicious.add(block.id)
-                    if row.startswith((" ", "-")):
-                        line += 1
-    add("F1", "file", json.dumps(dict(receipt=asdict(receipt), files=records), ensure_ascii=False))
+            if locations and _outside_location(block, locations, old, new):
+                suspicious.add(block.id)
+    sources = dict(candidate_files or {})
+    for file in delta.files:
+        if file.revised:
+            sources[file.path] = file.revised
+    for index, (path, source) in enumerate(sorted(sources.items()), 1):
+        add(f"F{index}", "file", json.dumps(dict(path=path, first_line=1, code=source,
+                                                tree=delta.candidate.tree_sha), ensure_ascii=False))
+    details = dict(receipt=asdict(receipt), files=records, delivery=delivery)
     return CandidateEvidence(delta.candidate, (*refs, *gate_refs), gates, {}, True,
-                             tuple(r.id for r in refs if r.id in suspicious), delta.complete), artifacts
+                             tuple(r.id for r in refs if r.id in suspicious), delta.complete, details), artifacts
 
 
 @dataclass(frozen=True)

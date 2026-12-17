@@ -1,6 +1,7 @@
 """Offline golden path: sealed checkout -> starts -> receipts -> review and recovery."""
 import hashlib
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -76,9 +77,18 @@ class GateSuiteTests(unittest.TestCase):
         request = ReviewRequest("R", self.candidate, "milestone", (), refs)
         evidence = CandidateEvidence(self.candidate, refs, index.suite, {})
         spec = MilestoneSpec("M1", "review", gate_commands=list(self.round.commands))
-        sample = ReviewSample(request, spec, "hash", evidence, {"F1": "original"}, 50000)
+        sample = ReviewSample(request, spec, "hash", evidence, {"F1": "original"}, 50000, workdir=self.repo)
+        forged = []
+        for event in events[2:]:
+            payload = dict(json.loads(event["payload_json"]), preindexed=True)
+            payload.pop("log_key")
+            forged.append(dict(event, payload_json=json.dumps(payload)))
         for correction in (0, 1):
             review = replace(sample, request=replace(request, correction=correction))
+            with self.assertRaises(SchemaValidationError):
+                review.indexed_artifacts(forged)
+            with self.assertRaises(SchemaValidationError):
+                replace(review, workdir=None).indexed_artifacts(events)
             self.assertEqual(review.indexed_artifacts(events), {"F1": "original", **index.artifacts})
         self.assertEqual(index, index_gate_suite(self.round, self.events(), workdir=self.repo))
         self.assertEqual(events, self.events())
@@ -102,6 +112,47 @@ class GateSuiteTests(unittest.TestCase):
         for commands in (("test",), ("test", "other"), ("other", "test")):
             with self.assertRaises(SchemaValidationError):
                 index_gate_suite(replace(self.round, commands=commands), events, workdir=self.repo)
+
+    def test_no_shortcut_or_wrong_checkout(self):
+        from vibebaton.review_repair import GateSuite
+
+        with self.assertRaises(SchemaValidationError):
+            record_gate_receipts(self.store, "run", "milestone", "M1", [OK],
+                                 suite=GateSuite("fake", self.candidate, True, ("G17",)))
+        self.assertFalse(self.events())
+        self.start(1)
+        self.start(2)
+        self.finish(OK, OK)
+        events = self.events()
+        sub = self.repo / "sub"
+        sub.mkdir()
+        with self.assertRaises(SchemaValidationError):
+            index_gate_suite(self.round, events, workdir=sub)
+        for flag in ("assume-unchanged", "skip-worktree"):
+            self.git("update-index", "--" + flag, self.file.name)
+            self.file.write_text("hidden")
+            with self.assertRaises(SchemaValidationError):
+                index_gate_suite(self.round, events, workdir=self.repo)
+            self.file.write_text("original")
+            self.git("update-index", "--no-" + flag, self.file.name)
+        self.git("switch", "-qc", "same-tree")
+        with self.assertRaises(SchemaValidationError):
+            index_gate_suite(self.round, events, workdir=self.repo)
+
+    def test_real_empty_node_directory(self):
+        if shutil.which("node"):
+            result = subprocess.run(["node", "--test"], cwd=self.repo, capture_output=True,
+                                    encoding="utf8", check=True)
+            receipt = receipt_payload("task", "T", replace(OK, command="node --test", stdout=result.stdout,
+                                                           stderr=result.stderr))
+            self.assertFalse(receipt["passed"], result.stdout)
+
+    def test_zero_tests(self):
+        for line in ("ℹ tests 0\nℹ pass 0", "# tests 0", "No test files found, exiting with code 0",
+                     "\033[32mℹ tests 0\033[0m"):
+            self.assertFalse(receipt_payload("task", "T", replace(OK, stdout=line))["passed"])
+        for line in ("# tests 10", "ℹ tests 2\nℹ pass 0", "build complete", ""):
+            self.assertTrue(receipt_payload("task", "T", replace(OK, stdout=line))["passed"])
 
     def test_failure_and_no_splicing(self):
         for i, change in enumerate((dict(exit_code=False), dict(exit_code=0.0), dict(exit_code=1),
