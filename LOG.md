@@ -6296,3 +6296,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 2026-12-17 PST，事件 790 对 47de806 已核销 5 项，剩余三条明确反例由宿主直接修复。保留原 2/2 自动额度。
 - engine.py 在 v1 执行完成回执保留场景来源、任务身份和启动失败原因。选择器区分同目标的场景命中和实际回落到钉选。review_repair.py 识别 because 的因果方向并收紧变更动作匹配，区分 set 与 settings。report.py 对完整匹配的 v1 任务执行保留预占，只在明确未启动时核销一次。
 - tests/test_repair_routing.py 先复现相同目标、正反因果、主选和接管未启动问题，修正临时目录与跨样本任务状态共享。11 条定向通过。12 模块 350 项，跳过 4，0 失败、0 重跑或漏跑，68.194 秒。见 vb-p32/evidence/m3-last-red-fixture.log、m3-last-check.log、m3-seal.log。仅脚本型提供方，待独立签收与正式门禁。
+
+<a id="20261217-091350-m3-contract"></a>
+## 20261217-091350-m3-contract
+
+- 2026-12-17 PST，事件 799 已对 c322371 独立签收，事件 809 的全量中 test_repair_contract 第 432 行按旧口径把任务与里程碑的未审核机械轮都计为审核返工 1。全量复核及独跑均稳定失败，132 模块未运行。随后独立用例复现 0 != 1。
+- RFC 第 2 节及 AC07 规定任务只对审核重做计轮，机械自愈独立。里程碑机械和审核共用上限。按实际门禁依赖登记 tests/test_repair_contract.py。仅校正并扩展持久化用例，不改产品计量。两边都检查机械轮实际登记且不能跳过审核，验证重启后记录；任务审核返修计数 0 再到 1，里程碑 1 再到 2。
+- 原失败单测通过，6 模块 208 项、0 失败和跳过，63.001 秒。见 vb-p32/evidence/m3-contract-before.log、m3-contract-accounting.log。待本次差异的独立确认及全部原六门禁，禁止使用先前的通过回执放行。回退依据 c322371。

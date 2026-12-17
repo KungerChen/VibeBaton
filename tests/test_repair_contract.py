@@ -429,10 +429,27 @@ class RepairStoreTests(unittest.TestCase):
             with self.assertRaises(SchemaValidationError):
                 self.commit(charged, replace(item, round=2), "duplicate")
             sealed = self.commit(charged, replace(item, output_candidate=candidate(2, node)), "seal")
-            self.assertEqual(sealed.repairs_used, 1)
+            # RFC §2 / AC07: both entries charge the work record. Only a
+            # milestone spends review budget before its first valid rejection.
+            self.assertEqual(len(sealed.rounds), 1)
+            self.assertEqual(sealed.rounds[0].billing_status, "charged")
+            self.assertEqual(sealed.valid_rejects, 0)
+            self.assertEqual(StateStore(self.path).get_repair_state(node), sealed)
             if node == TASK:
+                self.assertEqual(sealed.repairs_used, 0)
                 with self.assertRaises(SchemaValidationError):
                     self.commit(sealed, replace(item, round=2, input_candidate=sealed.candidate), "skip-review")
+            else:
+                self.assertEqual(sealed.repairs_used, 1)
+            ready = awaiting_review(2, sealed)
+            reviewed = self.commit(sealed, ReviewDispatch(ready.pending.request, ready.gate_suite), "review-next")
+            rejected = self.commit(reviewed, initial_review(reviewed), "reject-next")
+            second = RepairRound(2, "R2", rejected.candidate, tuple(i.id for i in rejected.unresolved),
+                                 (A.file,), "expert", "charged")
+            again = self.commit(rejected, second, "repair-next")
+            self.assertEqual(again.valid_rejects, 1)
+            self.assertEqual(again.repairs_used, 1 if node == TASK else 2)
+            self.assertEqual(StateStore(self.path).get_repair_state(node), again)
 
     def test_same_ids_isolated_and_suggestions_preserve_open_issue(self):
         self.create()
