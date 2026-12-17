@@ -168,6 +168,14 @@ class RepairCriteriaTests(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(acceptance_criteria(text, repair=True), acceptance_criteria(text))
 
+    def test_group_after_limitations_restores_acceptance(self):
+        text = "## Acceptance\n11. Preserve A\n\n**Known limitations**\n- offline\n\n**Concurrency tests**\n12. Test lock\n"
+        self.snapshot.write_bytes(text.encode())
+        bound = replace(BINDING,criterion_id="AC-12",criterion_index=12,criterion_text="Test lock")
+        material = self.material(expected_hash=hashlib.sha256(text.encode()).hexdigest(),
+                                 state=awaiting_review(), bindings=[bound])
+        self.assertEqual({c.id:c.text for c in material.criteria}["AC-12"],"Test lock")
+
     def test_nested_known_limitations_do_not_become_criteria(self):
         from vibebaton.evidence import _repair_sections
         for heading in ("Known limitations", "已知限制", "Concurrency & Boundaries"):

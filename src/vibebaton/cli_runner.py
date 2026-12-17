@@ -470,6 +470,7 @@ def parse_cli_output_and_usage(
     command: list[str],
     provider_name: str,
     review: bool = False,
+    truncated: bool = False,
 ) -> ParsedCLIOutput:
     """Extract response text and usage from CLI JSON or JSONL stdout.
 
@@ -485,30 +486,42 @@ def parse_cli_output_and_usage(
         if not events:
             return ParsedCLIOutput(stdout)
     else:
-        # Parse the whole document first. JSONL uses LF, not Unicode line separators.
+        # A partial JSON document must never turn an embedded result into a verdict.
+        # With a truncated capture only intact usage and failure records are useful.
+        damaged = False
         try:
-            try:
-                docs = [json.loads(stdout, object_pairs_hook=unique_transport_object)]
-            except json.JSONDecodeError:
-                docs = [json.loads(line, object_pairs_hook=unique_transport_object)
-                        for line in stdout.split("\n") if line.strip()]
+            docs = [json.loads(stdout, object_pairs_hook=unique_transport_object)]
         except (ValueError, RecursionError):
+            docs = []
+            for line in stdout.split("\n"):
+                if not line.strip():
+                    continue
+                try:
+                    docs.append(json.loads(line, object_pairs_hook=unique_transport_object))
+                except (ValueError, RecursionError):
+                    damaged = True
+        events = [doc for doc in docs if isinstance(doc, dict)]
+        damaged = damaged or len(events) != len(docs)
+        if not events:
             return ParsedCLIOutput(stdout, structured=stdout.lstrip().startswith(("{", "[", "```")))
-        if not docs or any(not isinstance(doc, dict) for doc in docs):
-            return ParsedCLIOutput(stdout)
-        events = docs
+        if damaged and not truncated:
+            events = [e for e in events if e.get("type") in ("turn.failed", "error", "rate_limit_event")]
+            if not events:
+                return ParsedCLIOutput(stdout, structured=True)
         dsh_input = _detect_cli_format(events, provider_type, command, provider_name) == "dsh"
         # A verdict is user-controlled data, never a source of billing or provider errors.
-        verdict_fields = {"target_id", "candidate_id", "review_id", "reviewer", "verdict", "summary",
+        verdict_fields = {"repair_contract", "target_id", "candidate_id", "review_id", "reviewer", "verdict", "summary",
                           "confidence", "blocking_issues", "issue_checks", "change_checks", "delta_result",
                           "deferred_items", "resolved_deferral_ids", "nitpicks", "escalate_reason", "known_limitations"}
-        envelopes = [e for e in events if verdict_fields.isdisjoint(e) and (
+        envelopes = [e for e in events if (verdict_fields.isdisjoint(e)
+                     or e.get("type") in ("turn.failed", "error", "rate_limit_event")
+                     and (verdict_fields - {"summary"}).isdisjoint(e)) and (
             e.get("type") in _KNOWN_STREAM_BENIGN_TYPES or e.get("event") in _KNOWN_AGY_EVENTS
             or e.get("role") == "assistant" or "response" in e or "result" in e
             or (dsh_input and any(k in e for k in ("content", "message", "text")))
             or e.get("type") in ("progress", "stream_event") or _dsh_message_role(e) == "assistant"
             or "error" in e or "errors" in e or "token_usage" in e or "metrics" in e
-            or (e.keys() == {"usage"} and len(events) > 1)
+            or (e.keys() == {"usage"} and (len(events) > 1 or truncated))
         )]
         bare = len(envelopes) != len(events)
         if not envelopes:
@@ -530,27 +543,45 @@ def parse_cli_output_and_usage(
     error = _review_transport_failure(events)
     if error:
         return replace(parsed, text="", structured=True, error=error)
-    if bare:
+    if bare or damaged or truncated:
         return replace(parsed, text=stdout, structured=True, error=None)
 
-    # Accounting includes all turns. Only the last answer of the final turn is eligible.
-    if output_format == "codex" and file_text is None:
-        answer = ""
-        for record in completed_events:
+    # Usage covers the whole invocation. Choose the last answer *including*
+    # an empty turn, which must never inherit an earlier message or output file.
+    answer = _final_review_text(events, output_format)
+    return replace(parsed, text=answer, structured=True) if answer is not None else parsed
+
+
+def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> str | None:
+    answer = None
+    for record in events:
+        kind = record.get("type")
+        if driver == "codex":
             item = record.get("item")
-            if record.get("type") == "turn.started":
+            if kind == "turn.started":
                 answer = ""
-            elif (record.get("type") == "item.completed" and isinstance(item, dict)
+            elif (kind == "item.completed" and isinstance(item, dict)
                   and item.get("type") == "agent_message"):
-                answer = item.get("text") if isinstance(item.get("text"), str) else ""
-        return replace(parsed, text=answer)
-    if output_format == "dsh":
-        for record in reversed(events):
+                answer = _text_from_parts(item.get("text"))
+        elif driver == "dsh":
             role = _dsh_message_role(record)
-            if role == "assistant" or (role is None and record.get("type") in (None, *_DSH_RESPONSE_TYPES)
-                    and any(k in record for k in ("result", "message", "text", "content"))):
-                return replace(parsed, text=_dsh_response_text(record))
-    return parsed
+            if role in ("user", "system"):
+                answer = ""
+            elif role == "assistant" or kind in _DSH_RESPONSE_TYPES or (
+                    kind is None and any(k in record for k in ("result", "message", "text", "content"))):
+                answer = _dsh_response_text(record)
+        elif driver in ("agy", "gemini"):
+            body = record["result"] if record.get("event") == "result" else record
+            if isinstance(body, dict) and "response" in body:
+                answer = _text_from_parts(body["response"])
+            elif driver == "gemini" and "result" in record:
+                answer = _text_from_parts(record["result"])
+        elif driver == "claude":
+            if kind == "result":
+                answer = _text_from_parts(record.get("result"))
+            elif kind in ("user", "assistant"):
+                answer = ""  # The terminal result, not a streaming draft, is authoritative.
+    return answer
 
 
 def _review_transport_failure(events: list[_JSONEvent]) -> str:
@@ -565,10 +596,24 @@ def _review_transport_failure(events: list[_JSONEvent]) -> str:
         kind = record.get("type")
         if kind in ("tool_call", "tool_result"):
             continue
-        item = record.get("item")
+        outer_state = str(record.get("status", "")).casefold()
+        if kind in ("turn.completed", "item.completed", "assistant", "result", "message", "final", "done"):
+            if (outer_state and outer_state not in ok) or record.get("error"):
+                failures.append(json.dumps({k: record[k] for k in ("type", "status", "error", "code")
+                                            if k in record}, ensure_ascii=True))
+        for field in ("message", "result"):
+            inner = record.get(field)
+            if not isinstance(inner, dict) or not ("content" in inner or "role" in inner or "text" in inner):
+                continue
+            role = inner.get("role", record.get("role", "assistant"))
+            if role != record.get("role", role) or (kind == "result" and role != "assistant"):
+                failures.append("Mismatched message role")
+            if inner.get("error") or str(inner.get("status", "completed")).casefold() not in ok:
+                failures.append(json.dumps({k: inner[k] for k in ("error", "status", "code") if k in inner}))
+        item = record.get("item") if kind in ("item.started", "item.updated", "item.completed") else None
         if isinstance(item, dict):
             if item.get("type") == "error":
-                item_error = _event_error_excerpt(record) or "CLI item failed"
+                item_error = json.dumps({k: item[k] for k in ("error", "code", "message") if k in item}) or "CLI item failed"
                 continue
             if item.get("type") != "agent_message":
                 continue
@@ -602,7 +647,7 @@ def _review_transport_failure(events: list[_JSONEvent]) -> str:
             # tool output or usage block into the set of quota signals.
             signal = {k: body[k] for k in ("type", "error", "errors", "code", "status", "rate_limits",
                                           "retry_after_timestamp", "retry_after", "details") if k in body}
-            if kind in ("status", "error", "turn.failed") and isinstance(body.get("message"), str):
+            if kind in ("status", "error", "turn.failed", "result") and isinstance(body.get("message"), str):
                 signal["message"] = body["message"]
             result = body.get("result")
             if (not detail and kind == "result" and isinstance(result, str)
@@ -1470,13 +1515,8 @@ async def run_provider_cli(
     stderr_text = stderr_chunks.decode()
     exit_code = proc.returncode if proc.returncode is not None else -1
 
-    # The truncated answer remains ineligible. Intact trailing records can still
-    # report real usage, so discard only the first partial line for metering.
-    parse_text = stdout_text
-    if review_startup and stdout_chunks.truncated:
-        parse_text = stdout_text.partition("\n")[2]
     parsed = parse_cli_output_and_usage(
-        parse_text, stderr_text, out_file_text,
+        stdout_text, stderr_text, out_file_text, truncated=review_startup and stdout_chunks.truncated,
         provider_type=provider.type, command=cmd, provider_name=provider.name, review=review_startup,
     )
     status: CLIStatus = "ok" if exit_code == 0 else "error"

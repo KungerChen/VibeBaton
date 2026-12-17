@@ -155,6 +155,18 @@ def parse_responses_completion_for_http(body: bytes, *, review: bool = False) ->
             for item in items
         ):
             raise ValueError("Incomplete Responses API output item.")
+        if items:
+            messages = [item for item in items if item.get("type") == "message"]
+            if not messages:
+                raise ValueError("Responses API returned no final review message.")
+            final = messages[-1]
+            content = final.get("content")
+            if final.get("refusal") or (isinstance(content, list) and any(
+                not isinstance(part, dict) or part.get("type") not in ("text", "output_text")
+                or part.get("refusal") or part.get("status", "completed") != "completed" for part in content
+            )):
+                raise ValueError("Responses API refused or did not finish the review.")
+            data = dict(data, output=[final], output_text=None)
     text, _, _ = _extract_output(data)
     if not text and data.get("status") not in ("completed", "incomplete"):
         raise ValueError("Responses API response is missing output text.")

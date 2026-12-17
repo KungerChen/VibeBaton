@@ -707,6 +707,77 @@ class ReviewCalls(EngineHarness):
             self.store.trigger_provider_cooldown(name,[1],reply.failure_excerpt(),quota_kind=reply.quota_kind,
                                                  rate_limit_summary=reply.quota_summary)
 
+    def test_final_answer_precedes_file_and_older_messages(self):
+        from vibebaton.cli_runner import parse_cli_output_and_usage
+        message = dict(type="item.completed",item=dict(type="agent_message",text="PASS"))
+        samples = [
+            ("codex", [dict(type="turn.started"),message,dict(type="turn.completed"),
+                       dict(type="turn.started"),dict(type="turn.completed")]),
+            ("gemini", [dict(response="PASS"),dict(response="")]),
+            ("agy", [dict(status="SUCCESS",response="PASS"),dict(status="SUCCESS",response="")]),
+            ("claude", [dict(type="result",result="PASS"),dict(type="assistant",message={"content":""})]),
+            ("dsh", [dict(role="assistant",content="PASS"),dict(role="user",content="new request")]),
+            ("dsh", [dict(role="assistant",content="PASS"),dict(role="assistant")]),
+        ]
+        for driver, records in samples:
+            with self.subTest(driver=driver):
+                reply=parse_cli_output_and_usage("\n".join(map(json.dumps,records)),"","PASS",provider_type=driver,
+                                                  command=[driver],provider_name=driver,review=True)
+                self.assertNotEqual(reply.text,"PASS")
+
+    def test_only_completed_assistant_payload_is_eligible(self):
+        for bad in (
+            dict(type="message",message=dict(role="assistant",status="failed",error="401 unauthorized",content="PASS")),
+            dict(type="result",result=dict(role="user",content="PASS")),
+            dict(role="assistant",message=dict(role="user",content="PASS")),
+            dict(type="assistant",status="in_progress",content="PASS"),
+            dict(type="item.completed",status="failed",item=dict(type="agent_message",text="PASS")),
+            dict(type="turn.failed",item=dict(type="command_execution")),
+            dict(type="turn.completed",status="in_progress"),
+        ):
+            driver="codex" if "item" in bad or bad.get("type","").startswith("turn.") else "dsh"
+            with self.subTest(bad=bad):
+                self.assertTrue(self.review_stream([bad],driver).error)
+
+    async def test_noisy_stream_cannot_erase_failed_turn(self):
+        failure = dict(type="turn.failed",summary="provider",error={"message":"401 unauthorized"},
+                       usage=dict(input_tokens=42,output_tokens=7))
+        for prefix in ("","warning\n","[]\n"):
+            with self.subTest(prefix=prefix):
+                reply=await self.raw_reply(prefix+json.dumps(failure))
+                self.assertEqual((reply.status,reply.prompt_tokens,reply.completion_tokens),("auth_failed",42,7))
+
+    async def test_contract_marker_stays_in_verdict(self):
+        for extra in (dict(type="result",result="PASS"),dict(error="insufficient balance")):
+            raw=json.dumps(dict(extra,repair_contract=99,usage={"input_tokens":1000000}))
+            reply=await self.raw_reply(raw)
+            self.assertEqual((reply.status,reply.prompt_tokens,reply.text.strip()),("ok",0,raw))
+
+    async def test_complete_tail_recovers_usage_and_denies_truncated_text(self):
+        line=json.dumps(dict(type="turn.completed",usage={"input_tokens":42,"output_tokens":7}))
+        for extra in ("","bad\n"):
+            limit=len((extra+line).encode()) + (2 if sys.platform=="win32" else 1) + extra.count("\n")*(sys.platform=="win32")
+            with self.subTest(extra=extra),patch("vibebaton.cli_runner.MAX_CAPTURE_BYTES",limit):
+                reply=await self.raw_reply("x"*800+"\n"+extra+line)
+                self.assertTrue(reply.output_truncated)
+                self.assertEqual((reply.prompt_tokens,reply.completion_tokens),(42,7))
+
+    async def test_final_refusal_outranks_response_summary(self):
+        refusal=dict(type="message",role="assistant",content=[{"type":"refusal","refusal":"declined"}])
+        for earlier in ([],[dict(type="message",content="PASS")]):
+            reply=await self.http_result(dict(status="completed",output=earlier+[refusal],output_text="PASS"))
+            self.assertEqual(reply.status,"error")
+
+    async def test_bounded_quota_parsing_and_error_classification(self):
+        for msg,expected in ((dict(type="result",is_error=True,message="401 unauthorized"),"auth_failed"),
+                             (dict(type="result",status="error",message="insufficient balance"),"rate_limited"),
+                             (dict(type="item.completed",item=dict(type="error",code="insufficient_quota")),"rate_limited"),
+                             (dict(type="turn.failed",error={"code":"usage_limit_exceeded","retry_after_timestamp":10**350}),"rate_limited")):
+            with self.subTest(msg=msg):
+                reply=await self.raw_reply(json.dumps(msg))
+                self.assertEqual(reply.status,expected)
+                self.assertFalse(reply.reliable_reset)
+
     async def test_write_only_templates_are_not_review_seats(self):
         for binary, flag in (("qwen", "--yolo"), ("aider", "--yes"),
                              ("copilot", "--allow-all-tools"), ("custom", "--yolo")):

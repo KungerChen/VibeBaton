@@ -110,6 +110,8 @@ def parse_iso_or_epoch_timestamp(raw: object) -> float | None:
     if isinstance(raw, bool) or raw is None:
         return None
     if isinstance(raw, (int, float)):
+        if abs(raw) > 253402300799999:  # Beyond year 9999 even for millisecond timestamps.
+            return None
         value = float(raw)
         if not math.isfinite(value) or value < 1_000_000_000:
             return None

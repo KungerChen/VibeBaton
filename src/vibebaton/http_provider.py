@@ -419,7 +419,7 @@ async def run_http_provider(
             elif http_status != 200:
                 error_detail = str(doc.get("message") or doc.get("detail") or message)
             elif doc.get("status") not in (None, "completed", "success", "ok"):
-                error_detail = "Provider did not complete the review"
+                error_detail = str(doc.get("message") or doc.get("detail") or "Provider did not complete the review")
             if use_responses:
                 error_usage = openai_responses._parse_usage(doc.get("usage"))
             elif anthropic:
