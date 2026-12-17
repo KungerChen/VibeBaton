@@ -17,9 +17,11 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping
 
+from .git_ops import _run_git, list_uncommitted_files, resolve_ref_sha
 from .review_repair import (
-    CandidateEvidence, CriterionRef, GateSuite, IssueImpact, IssueStatus, NodeState, ReviewRequest,
-    _issue_index, select_required_issues,
+    Candidate, CandidateEvidence, CommandReceipt, CriterionRef, EvidenceRef, GateSuite, IssueImpact,
+    IssueStatus, NodeKey, NodeState, ReviewRequest, ValidationRound, _issue_index, select_required_issues,
+    validate_gate_suite,
 )
 from .rfc_checker import _BOUNDARY_HEADING, _closes_fence, _opening_fence, _parse_document, _parse_heading
 from .schemas import (
@@ -111,6 +113,54 @@ def _payload(event: dict[str, Any]) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+_ZERO_TESTS = re.compile(r"(?im)^\s*(?:=+\s*)?(?:ran 0 tests?|no tests ran|collected 0 items)\b")
+
+
+def _successful(payload: Mapping[str, Any]) -> bool:
+    code = payload.get("exit_code")
+    return (type(code) is int and code == 0 and payload.get("passed") is True
+            and payload.get("environment_error") is None and not payload.get("zero_tests")
+            and not _ZERO_TESTS.search(str(payload.get("output_tail", ""))))
+
+
+def check_gate_candidate(candidate: Candidate, workdir: Path) -> None:
+    """Call before dispatch and again before accepting or reusing receipts."""
+    if (resolve_ref_sha(workdir, "HEAD") != candidate.candidate_sha
+            or _run_git(workdir, ["rev-parse", "--verify", "HEAD^{tree}"]).stdout.strip() != candidate.tree_sha
+            or list_uncommitted_files(workdir)):
+        raise SchemaValidationError("Changed gate candidate or dirty checkout")
+
+
+def _gate_metadata(validation: ValidationRound, index: int) -> dict[str, Any]:
+    candidate = validation.candidate
+    node = candidate.node
+    if type(index) is not int or not 1 <= index <= len(validation.commands):
+        raise SchemaValidationError("Invalid gate command index")
+    key = hashlib.sha256(validation.gate_suite_id.encode()).hexdigest()
+    return dict(scope=node.node_kind, target_id=node.target_id, candidate=asdict(candidate),
+                gate_suite_id=validation.gate_suite_id, commands=list(validation.commands),
+                commands_digest=validation.commands_digest, index=index, total=len(validation.commands),
+                command=validation.commands[index - 1], log_key=f"gate-{key}-{index}")
+
+
+def record_gate_started(store: Any, validation: ValidationRound, index: int, total: int,
+                        command: str, *, workdir: Path, timeout_sec: float,
+                        milestone_id: str | None = None) -> str:
+    """Use from run_gate_suite's one-based start callback. Return the live log key."""
+    payload = _gate_metadata(validation, index)
+    node = validation.candidate.node
+    if (type(total) is not int or total != payload["total"] or command != payload["command"]
+            or node.node_kind == "milestone" and milestone_id not in (None, node.target_id)):
+        raise SchemaValidationError("Gate dispatch does not match validation round")
+    check_gate_candidate(validation.candidate, workdir)
+    store.log_event(node.run_id, "gate_started",
+                    task_id=node.target_id if node.node_kind == "task" else None,
+                    milestone_id=node.target_id if node.node_kind == "milestone" else milestone_id,
+                    message=f"Gate {index}/{total} started: `{command[:200]}`",
+                    payload=dict(payload, timeout_sec=timeout_sec))
+    return payload["log_key"]
+
+
 def receipt_payload(scope: str, target_id: str, result: Any) -> dict[str, Any]:
     """The ``gate_receipt`` payload for one gate command result (a ``GateCommandResult`` or its dict)."""
     field = result.get if isinstance(result, dict) else lambda name: getattr(result, name)
@@ -120,42 +170,134 @@ def receipt_payload(scope: str, target_id: str, result: Any) -> dict[str, Any]:
         "target_id": target_id,
         "command": field("command"),
         "exit_code": field("exit_code"),
-        "passed": field("exit_code") == 0,
+        "passed": result.get("passed", True) if isinstance(result, dict) else result.passed,
         "duration_sec": round(float(field("duration_sec")), 3),
         "output_tail": output[-OUTPUT_TAIL_CHARS:],
     }
     environment_error = result.get("environment_error") if isinstance(result, dict) else getattr(
         result, "environment_error", None,
     )
-    if environment_error is not None:
+    if environment_error is not None and environment_error is not False:
         payload["environment_error"] = environment_error
+    if _ZERO_TESTS.search(output):
+        payload["zero_tests"] = True
+    payload["passed"] = _successful(payload)
     return payload
 
 
 def record_gate_receipts(
     store: Any, run_id: str, scope: str, target_id: str, results: Iterable[Any],
     *, task_id: str | None = None, milestone_id: str | None = None, conn: sqlite3.Connection | None = None,
-    suite: GateSuite | None = None,
+    suite: GateSuite | None = None, validation: ValidationRound | None = None, workdir: Path | None = None,
 ) -> None:
     """Write one ``gate_receipt`` per command, using the caller's transaction when supplied."""
     log_event = store.log_event if conn is None else partial(store._log_event_in_conn, conn)
-    if suite is not None:
+    if validation is not None or suite is not None:
         results = tuple(results)
-        node = suite.candidate.node
-        if ((node.run_id, node.node_kind, node.target_id) != (run_id, scope, target_id)
-                or len(results) != len(suite.receipt_ids)):
-            raise SchemaValidationError("Incorrect gate suite target or receipt count")
-    for index, result in enumerate(results):
-        payload = receipt_payload(scope, target_id, result)
         if suite is not None:
-            passed = result.get("passed") if isinstance(result, dict) else result.passed
-            payload.update(candidate=asdict(suite.candidate), gate_suite_id=suite.gate_suite_id,
-                           receipt_id=suite.receipt_ids[index], passed=passed is True and payload["passed"])
+            if validation is not None or len(results) != len(suite.receipt_ids):
+                raise SchemaValidationError("Incorrect gate suite or receipt count")
+            # Existing pre-indexed review calls supply their own receipt IDs.
+            validation = ValidationRound(suite.candidate, suite.gate_suite_id, tuple(
+                r["command"] if isinstance(r, dict) else r.command for r in results))
+        node = validation.candidate.node
+        if ((node.run_id, node.node_kind, node.target_id) != (run_id, scope, target_id)
+                or task_id not in (None, target_id if scope == "task" else None)
+                or scope == "milestone" and milestone_id not in (None, target_id)):
+            raise SchemaValidationError("Incorrect gate suite target")
+        if scope == "task":
+            task_id = target_id
+        else:
+            milestone_id = target_id
+    payloads = [receipt_payload(scope, target_id, r) for r in results]
+    if validation is not None:
+        if tuple(p["command"] for p in payloads) != validation.commands[:len(payloads)]:
+            raise SchemaValidationError("Gate results do not match validation round")
+        if suite is None:
+            if workdir is None:
+                raise SchemaValidationError("Missing gate checkout")
+            check_gate_candidate(validation.candidate, workdir)
+        for index, payload in enumerate(payloads, 1):
+            payload.update(_gate_metadata(validation, index))
+            payload["receipt_id"] = suite.receipt_ids[index - 1] if suite else f"G{index}"
+            if suite:
+                payload["preindexed"] = True
+                del payload["log_key"]
+    for payload in payloads:
         verdict = "PASS" if payload["passed"] else f"FAIL (exit={payload['exit_code']})"
         log_event(
             run_id, "gate_receipt", task_id=task_id, milestone_id=milestone_id,
             message=f"Gate `{payload['command'][:200]}` -> {verdict}", payload=payload,
         )
+
+
+@dataclass(frozen=True)
+class GateEvidence:
+    suite: GateSuite | None
+    refs: tuple[EvidenceRef, ...]
+    artifacts: Mapping[str, str]
+
+    @property
+    def summary(self) -> str:
+        return "机械验证通过" if self.suite else "无机械验证"
+
+
+def _index_gate_events(validation: ValidationRound, events: Iterable[dict[str, Any]],
+                       *, preindexed: tuple[str, ...] = ()) -> GateEvidence:
+    """Replay one run's ordered events against the caller's frozen manifest."""
+    node = validation.candidate.node
+    receipts = []
+    refs = []
+    artifacts = {}
+    started = 0
+    last_id = 0
+    for event in events:
+        kind = event.get("kind")
+        if kind not in ("gate_started", "gate_receipt"):
+            continue
+        payload = _payload(event)
+        if payload.get("gate_suite_id") != validation.gate_suite_id:
+            continue
+        event_id = event.get("id")
+        if (type(event_id) is not int or event_id <= last_id or event.get("run_id") != node.run_id
+                or event.get(f"{node.node_kind}_id") != node.target_id):
+            raise SchemaValidationError("Wrong gate event owner or order")
+        last_id = event_id
+        index = (started if kind == "gate_started" else len(receipts)) + 1
+        expected = _gate_metadata(validation, index)
+        if preindexed:
+            if kind != "gate_receipt" or index > len(preindexed):
+                raise SchemaValidationError("Conflicting pre-indexed gate events")
+            expected.pop("log_key")
+            expected["preindexed"] = True
+        # JSON type identity matters even for nested epoch and contract numbers (False == 0).
+        actual = {key: payload.get(key) for key in expected}
+        if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
+            raise SchemaValidationError("Invalid gate event binding")
+        if kind == "gate_started":
+            started += 1
+            continue
+        key = preindexed[index - 1] if preindexed else f"G{index}"
+        if (payload.get("receipt_id") != key or not _successful(payload)
+                or not preindexed and (index > started or "preindexed" in payload)):
+            raise SchemaValidationError(f"Failed or unpaired gate receipt {key}")
+        receipts.append(CommandReceipt(validation, index, payload["total"], payload["command"],
+                                       payload.get("log_key", f"event/{event_id}"), payload["exit_code"]))
+        refs.append(EvidenceRef(key, "gate", f"event/{event_id}"))
+        artifacts[key] = json.dumps(payload, ensure_ascii=False)
+    suite = validate_gate_suite(validation, tuple(receipts), observed=validation.candidate, clean=True)
+    if preindexed and suite:
+        suite = GateSuite(validation.gate_suite_id, validation.candidate, True, preindexed)
+    return GateEvidence(suite, tuple(refs), artifacts)
+
+
+def index_gate_suite(validation: ValidationRound, events: Iterable[dict[str, Any]], *,
+                     workdir: Path, require_receipts: bool = False) -> GateEvidence:
+    """Index or reuse a completed round against the current candidate and plan, never a partial batch."""
+    check_gate_candidate(validation.candidate, workdir)
+    if require_receipts and not validation.commands:
+        raise SchemaValidationError("Real gate receipts required")
+    return _index_gate_events(validation, events)
 
 
 def gate_receipts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -173,14 +315,17 @@ def gate_receipts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "target_id": str(payload.get("target_id") or ""),
             "command": payload["command"],
             "exit_code": payload["exit_code"],
-            # A pass is an exit code of 0 and nothing else.
-            "passed": payload["exit_code"] == 0,
+            "passed": _successful(payload) if "gate_suite_id" in payload else payload["exit_code"] == 0,
             "duration_sec": float(payload.get("duration_sec") or 0.0),
             "output_tail": str(payload.get("output_tail") or ""),
             "created_at": event["created_at"],
         }
         if isinstance(environment_error := payload.get("environment_error"), str):
             receipt["environment_error"] = environment_error
+        for key in ("candidate", "gate_suite_id", "receipt_id", "commands", "commands_digest",
+                    "index", "total", "log_key", "zero_tests"):
+            if key in payload:
+                receipt[key] = payload[key]
         receipts.append(receipt)
     return receipts
 
@@ -792,42 +937,43 @@ class ReviewSample:
     def indexed_artifacts(self, events: list[dict[str, Any]]) -> dict[str, str]:
         candidate = self.evidence.candidate
         suite = self.evidence.gate_suite
-        if not suite or not suite.passed or suite.candidate != candidate:
+        if (self.request.candidate != candidate or self.request.evidence != self.evidence.refs
+                or candidate.node.target_id != self.spec.id
+                or (candidate.node.node_kind == "milestone") != isinstance(self.spec, MilestoneSpec)):
+            raise SchemaValidationError("Mismatched review evidence or target")
+        required = tuple(self.spec.gate_commands if isinstance(self.spec, MilestoneSpec)
+                         else [self.spec.verify_cmd] if self.spec.verify_cmd else [])
+        if (suite and (not suite.passed or suite.candidate != candidate)) or (required and not suite):
             raise SchemaValidationError("Missing successful candidate gate suite")
         if not any(ref.kind in ("file", "change") for ref in self.evidence.refs):
             raise SchemaValidationError("Missing candidate files or changes")
         if self.evidence.suspicious_ids and not self.evidence.delta_present:
             raise SchemaValidationError("Flagged change without repair delta")
         artifacts = dict(self.artifacts)
-        receipts = {f"event/{e['id']}": _payload(e) for e in events if e["kind"] == "gate_receipt"}
-        bound = asdict(candidate)
-        recorded = [receipt.get("receipt_id") for receipt in receipts.values()
-                    if receipt.get("candidate") == bound and receipt.get("gate_suite_id") == suite.gate_suite_id]
-        if tuple(recorded) != suite.receipt_ids:
-            raise SchemaValidationError("Incomplete or conflicting candidate gate receipts")
-        commands = {}
+        gates = tuple(ref for ref in self.evidence.refs if ref.kind == "gate")
+        if suite:
+            validation = ValidationRound(candidate, suite.gate_suite_id, required)
+            # Earlier review producers own their IDs (e.g. G17). Only freshly
+            # manifest-bound batches can serve those requests, never recovery.
+            batch = any(e.get("kind") == "gate_receipt" and
+                        (p := _payload(e)).get("gate_suite_id") == suite.gate_suite_id
+                        and p.get("preindexed") is True for e in events)
+            index = _index_gate_events(validation, events, preindexed=suite.receipt_ids if batch else ())
+            if (gates != index.refs or (required and index.suite != suite)
+                    or (not required and suite.receipt_ids) or artifacts.keys() & index.artifacts.keys()):
+                raise SchemaValidationError("Conflicting gate receipts")
+            artifacts.update(index.artifacts)
+        elif gates:
+            raise SchemaValidationError("Unexpected gate receipts")
         for ref in self.evidence.refs:
             if ref.kind != "gate":
                 digest = hashlib.sha256(artifacts.get(ref.id, "").encode()).hexdigest()
                 if ref.artifact_key != f"{candidate.tree_sha}/{ref.kind}/{digest}":
                     raise SchemaValidationError(f"Changed candidate artifact {ref.id}")
-                continue
-            receipt = receipts.get(ref.artifact_key, {})
+        for ref, command in zip(gates, required):
             coverage = self.evidence.bindings.get(ref.id)
-            if (ref.id in artifacts or receipt.get("candidate") != asdict(candidate)
-                    or receipt.get("gate_suite_id") != suite.gate_suite_id or receipt.get("receipt_id") != ref.id
-                    or receipt.get("target_id") != candidate.node.target_id or receipt.get("passed") is not True
-                    or type(receipt.get("exit_code")) is not int or receipt["exit_code"] != 0
-                    or receipt.get("scope") != candidate.node.node_kind or receipt.get("environment_error")
-                    or not isinstance(receipt.get("command"), str) or not receipt["command"].strip()
-                    or coverage and coverage.command != receipt["command"]):
+            if coverage and coverage.command != command:
                 raise SchemaValidationError(f"Invalid candidate gate receipt {ref.id}")
-            artifacts[ref.id] = json.dumps(receipt, ensure_ascii=False)
-            commands[ref.id] = receipt["command"]
-        required = (self.spec.gate_commands if isinstance(self.spec, MilestoneSpec)
-                    else [self.spec.verify_cmd] if self.spec.verify_cmd else [])
-        if [commands.get(key) for key in suite.receipt_ids] != required:
-            raise SchemaValidationError("Gate receipts do not match the required commands")
         return artifacts
 
 
@@ -908,6 +1054,8 @@ def build_repair_material(
         raise MaterialNeedsSplit("Incomplete repair delta, manual split required")
     ids = {r.id for r in evidence.refs}
     gates = {r.id for r in evidence.refs if r.kind == "gate"}
+    if deferrals and not evidence.receipts:
+        raise SchemaValidationError("Scope deferrals require real gate receipts")
     suite = evidence.gate_suite
     if (not ids or len(ids) != len(evidence.refs) or ids != set(artifacts)
             or any(r.kind not in ("file", "gate", "change") or not r.id.strip()
@@ -948,6 +1096,8 @@ def build_repair_material(
         "issues": {key: asdict(issue) for key, issue in issues.items()},
         **asdict(selection), "evidence": asdict(evidence), "artifacts": dict(artifacts),
     }
+    if not gates:
+        payload["mechanical_verification"] = "无机械验证"
     if purpose == "repair":
         payload["must_fix"] = [key for key in required if issues[key].status != IssueStatus.RESOLVED
                                and not key.startswith("task/")]
@@ -1054,13 +1204,49 @@ def _confirmed_bindings(events: list[dict[str, Any]]) -> dict[tuple[int, str], d
     return launched | confirmed
 
 
+def _latest_gate_results(events: list[dict[str, Any]], receipts: list[dict[str, Any]]) -> dict[str, str]:
+    """Historical display only. A newer incomplete round supersedes earlier green commands."""
+    latest = {r["command"]: "environment_error" if "environment_error" in r else
+              "passed" if r["passed"] else "failed" for r in receipts}
+    rounds: dict[str, list[dict[str, Any]]] = {}
+    for event in events:
+        if event.get("kind") not in ("gate_started", "gate_receipt"):
+            continue
+        payload = _payload(event)
+        key = payload.get("gate_suite_id")
+        if isinstance(key, str) and key:
+            rounds.setdefault(key, []).append(event)
+    for key, rows in rounds.items():
+        first = _payload(rows[0])
+        commands = first.get("commands")
+        if not isinstance(commands, list) or not all(isinstance(c, str) for c in commands):
+            commands = []
+        recorded = [_payload(row) for row in rows if row["kind"] == "gate_receipt"]
+        try:
+            raw = dict(first["candidate"])
+            candidate = Candidate(node=NodeKey(**raw.pop("node")), **raw)
+            validation = ValidationRound(candidate, key, tuple(commands))
+            _index_gate_events(validation, rows)
+            result = "passed"
+        except (KeyError, TypeError, AttributeError, SchemaValidationError):
+            result = "incomplete"
+            if any(r.get("environment_error") for r in recorded):
+                result = "environment_error"
+            elif any(not _successful(r) for r in recorded):
+                result = "failed"
+        for command in [*commands, *(r.get("command") for r in recorded)]:
+            if isinstance(command, str):
+                latest[command] = result
+    return latest
+
+
 def derive_evidence(
     rfc_text: str | None, events: list[dict[str, Any]], *, run_dir: Path | None = None,
     plan_bindings: Iterable[CriterionBinding] | None = None,
 ) -> dict[str, Any]:
     """Project criteria against recorded commands and files, with human bindings taking precedence."""
     receipts = gate_receipts(events)
-    latest = {receipt["command"]: receipt for receipt in receipts}
+    latest = _latest_gate_results(events, receipts)
     bindings = _confirmed_bindings(events)
     proposals = {(binding.criterion_index, binding.criterion_text): binding for binding in plan_bindings or ()
                  if binding.gate_commands}
@@ -1088,17 +1274,18 @@ def derive_evidence(
         cited_commands = {command for command in latest if _cites_command(text, command)}
         commands = set(binding["gate_commands"]) if binding else cited_commands
         attributed_commands.update(commands)
-        missing = [command for command in binding["gate_commands"] if command not in latest] if binding else []
+        missing = [command for command in binding["gate_commands"]
+                   if latest.get(command, "incomplete") == "incomplete"] if binding else []
         linked = [receipt for receipt in receipts if receipt["command"] in commands]
         files = [path for path in file_tasks if _cites_path(text, path)]
         cited_files.update(files)
-        latest_receipts = [latest[command] for command in commands if command in latest]
+        results = {latest[command] for command in commands if command in latest}
         result = None
-        if any(receipt["exit_code"] != 0 and "environment_error" not in receipt for receipt in latest_receipts):
+        if "failed" in results:
             state, result = "receipt", "failed"
-        elif any("environment_error" in receipt for receipt in latest_receipts):
+        elif "environment_error" in results:
             state, result = "receipt", "environment_error"
-        elif missing:
+        elif missing or "incomplete" in results:
             state = "bound_not_run"
         elif linked:
             state, result = "receipt", "passed"
