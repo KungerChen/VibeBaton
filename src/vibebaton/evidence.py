@@ -711,7 +711,12 @@ def _repair_sections(text: str) -> tuple[dict[str, list[str]], dict[int, str]]:
             level = len(line.lstrip()) - len(line.lstrip().lstrip("#"))
             acceptance_lines.append("")
             if kind is None and _BOUNDARY_HEADING.search(label):
-                kind = "constraints"
+                # Keep test group labels in the acceptance section, but keep
+                # independently numbered limitations out of the criterion sequence.
+                group = not level and section == "acceptance" and not re.search(
+                    r"known limitation|boundar|已知限制|边界", label, re.IGNORECASE)
+                if not group:
+                    kind = "constraints"
             # A bold root must retain ordinary Markdown subheadings. Within
             # a section a bold label is subordinate, never a new document root.
             level = level or depth + 1

@@ -661,6 +661,52 @@ class ReviewCalls(EngineHarness):
         result.stderr.encode("utf-8")
         result.quota_summary.encode("utf-8")
 
+    def review_stream(self, events, driver="codex"):
+        from vibebaton.cli_runner import parse_cli_output_and_usage
+        return parse_cli_output_and_usage("\r\n".join(json.dumps(e, ensure_ascii=False) for e in events),
+                                          "", None, provider_type="cli",
+                                          command=[driver, "--json"], provider_name=driver, review=True)
+
+    def test_empty_final_answer_never_uses_an_earlier_turn(self):
+        def agent(text):
+            return dict(type="item.completed", item=dict(type="agent_message", text=text))
+        for tail in ([agent("")], [{"type":"turn.completed"},{"type":"turn.started"}],
+                     [{"type":"turn.completed"},{"type":"turn.started"},agent(" ")]):
+            with self.subTest(tail=tail):
+                reply = self.review_stream([{"type":"turn.started"},agent("PASS"),*tail,{"type":"turn.completed"}])
+                self.assertFalse(reply.text.strip())
+        for key in ("content", "message", "text"):
+            with self.subTest(key=key):
+                reply = self.review_stream([{"role":"assistant",key:"PASS"},{"role":"assistant",key:""}],"dsh")
+                self.assertFalse(reply.text.strip())
+
+    def test_jsonl_uses_only_lf_and_supports_untyped_dsh(self):
+        for separator in ("\u2028", "\u2029", "\u0085"):
+            doc = json.dumps({"summary":"a"+separator+"b"}, ensure_ascii=False)
+            reply = self.review_stream([dict(type="item.completed",item=dict(type="agent_message",text=doc)),
+                                        dict(type="turn.completed",usage={"input_tokens":42})])
+            self.assertEqual((reply.text,reply.prompt_tokens),(doc,42))
+            for key in ("content","message","text"):
+                with self.subTest(key=key):
+                    result = self.review_stream([{key:doc,"usage":{"prompt_tokens":42}}],"dsh")
+                    self.assertEqual((result.text,result.prompt_tokens),(doc,42))
+
+    async def test_truncated_capture_preserves_terminal_usage_but_not_pass(self):
+        line = json.dumps(dict(type="result",result="PASS",usage={"input_tokens":42,"output_tokens":7}))
+        with patch("vibebaton.cli_runner.MAX_CAPTURE_BYTES", 150):
+            reply = await self.raw_reply("x"*800+"\n"+line,0,"--output-format","stream-json")
+        self.assertTrue(reply.output_truncated)
+        self.assertEqual((reply.prompt_tokens,reply.completion_tokens),(42,7))
+
+    async def test_unpaired_surrogate_in_structured_quota_is_persistable(self):
+        for name in ("insufficient_quota", "usage_limit_exceeded"):
+            raw = json.dumps({"type":"turn.failed","error":{"code":name,"message":"bad\ud800"}})
+            reply = await self.raw_reply(raw)
+            self.assertEqual(reply.status, "rate_limited")
+            reply.quota_summary.encode("utf-8")
+            self.store.trigger_provider_cooldown(name,[1],reply.failure_excerpt(),quota_kind=reply.quota_kind,
+                                                 rate_limit_summary=reply.quota_summary)
+
     async def test_write_only_templates_are_not_review_seats(self):
         for binary, flag in (("qwen", "--yolo"), ("aider", "--yes"),
                              ("copilot", "--allow-all-tools"), ("custom", "--yolo")):

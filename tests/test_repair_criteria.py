@@ -162,6 +162,12 @@ class RepairCriteriaTests(unittest.TestCase):
         self.assertIn("Audit every import", refs["acceptance/2"])
         self.assertIn("offline", refs["constraint/1"])
 
+    def test_registered_criteria_under_test_group_labels(self):
+        for label in ("Concurrency tests", "Guarantee", "并发测试"):
+            text = f"## Acceptance\n1. Smoke\n\n**{label}**\n2. Race\n"
+            with self.subTest(label=label):
+                self.assertEqual(acceptance_criteria(text, repair=True), acceptance_criteria(text))
+
     def test_nested_known_limitations_do_not_become_criteria(self):
         from vibebaton.evidence import _repair_sections
         for heading in ("Known limitations", "已知限制", "Concurrency & Boundaries"):

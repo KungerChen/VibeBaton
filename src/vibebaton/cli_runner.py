@@ -477,25 +477,27 @@ def parse_cli_output_and_usage(
     file. DSH prefers its final assistant message. Plain stdout is returned
     verbatim with zero usage. The caller retains stderr for diagnostics.
     """
-    event = _json_object(stdout)
-    events = [event] if event is not None else [
-        event for line in stdout.split("\n") if (event := _json_object(line)) is not None
-    ]
-    if not events:
-        return ParsedCLIOutput(stdout)
-    if review and len(events) != len([line for line in stdout.split("\n") if line.strip()]) and _json_object(stdout) is None:
-        # Never salvage a JSONL record from within an array, fence or broken JSON document.
-        return ParsedCLIOutput(stdout, structured=True)
-
-    bare = False
-    if review:
-        # Validate every transport object without discarding duplicate fields.
+    if not review:
+        event = _json_object(stdout)
+        events = [event] if event is not None else [
+            event for line in stdout.split("\n") if (event := _json_object(line)) is not None
+        ]
+        if not events:
+            return ParsedCLIOutput(stdout)
+    else:
+        # Parse the whole document first. JSONL uses LF, not Unicode line separators.
         try:
-            for record in ([stdout] if _json_object(stdout) is not None else stdout.splitlines()):
-                if record.strip():
-                    json.loads(record, object_pairs_hook=unique_transport_object)
+            try:
+                docs = [json.loads(stdout, object_pairs_hook=unique_transport_object)]
+            except json.JSONDecodeError:
+                docs = [json.loads(line, object_pairs_hook=unique_transport_object)
+                        for line in stdout.split("\n") if line.strip()]
         except (ValueError, RecursionError):
-            return ParsedCLIOutput(stdout, structured=True)
+            return ParsedCLIOutput(stdout, structured=stdout.lstrip().startswith(("{", "[", "```")))
+        if not docs or any(not isinstance(doc, dict) for doc in docs):
+            return ParsedCLIOutput(stdout)
+        events = docs
+        dsh_input = _detect_cli_format(events, provider_type, command, provider_name) == "dsh"
         # A verdict is user-controlled data, never a source of billing or provider errors.
         verdict_fields = {"target_id", "candidate_id", "review_id", "reviewer", "verdict", "summary",
                           "confidence", "blocking_issues", "issue_checks", "change_checks", "delta_result",
@@ -503,6 +505,7 @@ def parse_cli_output_and_usage(
         envelopes = [e for e in events if verdict_fields.isdisjoint(e) and (
             e.get("type") in _KNOWN_STREAM_BENIGN_TYPES or e.get("event") in _KNOWN_AGY_EVENTS
             or e.get("role") == "assistant" or "response" in e or "result" in e
+            or (dsh_input and any(k in e for k in ("content", "message", "text")))
             or e.get("type") in ("progress", "stream_event") or _dsh_message_role(e) == "assistant"
             or "error" in e or "errors" in e or "token_usage" in e or "metrics" in e
             or (e.keys() == {"usage"} and len(events) > 1)
@@ -529,6 +532,24 @@ def parse_cli_output_and_usage(
         return replace(parsed, text="", structured=True, error=error)
     if bare:
         return replace(parsed, text=stdout, structured=True, error=None)
+
+    # Accounting includes all turns. Only the last answer of the final turn is eligible.
+    if output_format == "codex" and file_text is None:
+        answer = ""
+        for record in completed_events:
+            item = record.get("item")
+            if record.get("type") == "turn.started":
+                answer = ""
+            elif (record.get("type") == "item.completed" and isinstance(item, dict)
+                  and item.get("type") == "agent_message"):
+                answer = item.get("text") if isinstance(item.get("text"), str) else ""
+        return replace(parsed, text=answer)
+    if output_format == "dsh":
+        for record in reversed(events):
+            role = _dsh_message_role(record)
+            if role == "assistant" or (role is None and record.get("type") in (None, *_DSH_RESPONSE_TYPES)
+                    and any(k in record for k in ("result", "message", "text", "content"))):
+                return replace(parsed, text=_dsh_response_text(record))
     return parsed
 
 
@@ -1449,8 +1470,13 @@ async def run_provider_cli(
     stderr_text = stderr_chunks.decode()
     exit_code = proc.returncode if proc.returncode is not None else -1
 
+    # The truncated answer remains ineligible. Intact trailing records can still
+    # report real usage, so discard only the first partial line for metering.
+    parse_text = stdout_text
+    if review_startup and stdout_chunks.truncated:
+        parse_text = stdout_text.partition("\n")[2]
     parsed = parse_cli_output_and_usage(
-        stdout_text, stderr_text, out_file_text,
+        parse_text, stderr_text, out_file_text,
         provider_type=provider.type, command=cmd, provider_name=provider.name, review=review_startup,
     )
     status: CLIStatus = "ok" if exit_code == 0 else "error"
@@ -1488,7 +1514,7 @@ async def run_provider_cli(
             quota_kind = ("billing_exhausted" if review_startup and billing_signal
                           else quota_info.quota_kind or "window_cooldown")
             reset_at = quota_info.reset_at
-            quota_summary = quota_info.summary
+            quota_summary = quota_info.summary.encode("utf-8", "backslashreplace").decode("utf-8")
             reliable_reset = quota_info.reliable_reset
             retry_after_sec = (
                 quota_info.retry_after_sec
