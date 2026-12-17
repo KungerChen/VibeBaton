@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import Any, Literal, Mapping
 
 from .allocation import _BUDGET_PREFERENCES, _EFFORT_ORDER
+from .config import _LEGACY_CLAUDE_MODEL_IDS
 from .model_catalog import CLAUDE_MODEL_ALIASES, ModelCatalogEntry, find_catalog_model, is_auto_adoptable
 from .model_speed import split_speed, with_speed
 from .panel_ranking import model_rank
@@ -407,6 +408,7 @@ def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
 
 def apply_round(state: NodeState, item: RepairRound) -> NodeState:
     """Register before dispatch, then seal or void the same round once."""
+    charge = int(state.node.node_kind == "milestone" or item.trigger_review_id is not None)
     last = state.rounds[-1] if state.rounds else None
     active = last and last.billing_status == "charged" and last.output_candidate is None
     if not active:
@@ -418,15 +420,16 @@ def apply_round(state: NodeState, item: RepairRound) -> NodeState:
                 or item.trigger_review_id != trigger or (state.pending and state.pending.kind != "repair")
                 or item.issue_ids != tuple(i.id for i in state.unresolved)
                 or item.billing_status != "charged" or item.output_candidate or item.void_reason
-                or item.attempts or item.receipt_key or item.changed_paths or state.repairs_used >= state.repair_limit):
+                or item.attempts or item.receipt_key or item.changed_paths
+                or (charge and state.repairs_used >= state.repair_limit)):
             raise SchemaValidationError("Invalid repair registration or exhausted limit")
-        return replace(state, rounds=(*state.rounds, item), repairs_used=state.repairs_used + 1,
+        return replace(state, rounds=(*state.rounds, item), repairs_used=state.repairs_used + charge,
                        revision=state.revision + 1)
     if replace(item, attempts=(), changed_paths=(), receipt_key=None, output_candidate=None,
                billing_status="charged", void_reason=None) != last:
         raise SchemaValidationError("Repair does not match registered round")
     if item.billing_status == "voided" and (item.void_reason or "").strip() and not item.output_candidate:
-        return replace(state, rounds=(*state.rounds[:-1], item), repairs_used=state.repairs_used - 1,
+        return replace(state, rounds=(*state.rounds[:-1], item), repairs_used=state.repairs_used - charge,
                        revision=state.revision + 1)
     if item.billing_status != "charged" or not item.output_candidate or item.void_reason:
         raise SchemaValidationError("Missing repair output or void reason")
@@ -986,6 +989,12 @@ def validate_review(raw: str | dict[str, Any], context: ReviewContext) -> Review
 
 # Repair routing. The caller resolves roles and effective pins, supplies the
 # workspace catalog and validates executable templates. No discovery or I/O.
+def canonical_repair_model(provider: str, model: str) -> str:
+    if provider == "claude_sub":
+        return CLAUDE_MODEL_ALIASES.get(model, _LEGACY_CLAUDE_MODEL_IDS.get(model, model))
+    return model
+
+
 @dataclass(frozen=True)
 class RepairTarget:
     role: str
@@ -995,15 +1004,17 @@ class RepairTarget:
     speed: str = ""
 
     def __post_init__(self) -> None:
-        if self.provider == "claude_sub":
-            object.__setattr__(self, "model", CLAUDE_MODEL_ALIASES.get(self.model, self.model))
+        object.__setattr__(self, "model", canonical_repair_model(self.provider, self.model))
         if not all((self.role, self.provider, self.model)) or "@" in self.model or self.effort not in _EFFORT_ORDER:
             raise SchemaValidationError("Invalid repair target")
-        if self.speed and not self.effort:
+        if self.speed and (not self.effort or not re.fullmatch(r"[a-zA-Z0-9_-]+", self.speed)):
             raise SchemaValidationError("Speed requires an effort")
 
     @classmethod
     def from_spec(cls, role: str, provider: str, spec: str) -> RepairTarget:
+        if not isinstance(spec, str) or not re.fullmatch(
+                r"[A-Za-z0-9._:/+][A-Za-z0-9._:/+-]*(?:@[a-z]+(?:[+][A-Za-z0-9_-]+)?)?", spec):
+            raise SchemaValidationError("Invalid repair target")
         base, speed = split_speed(spec)
         model, _, effort = base.partition("@")
         return cls(role, provider, model, effort, speed)
@@ -1017,12 +1028,17 @@ class RepairTarget:
         return self.model, self.effort
 
 
+SeatSource = Literal["scene", "lineup", "default", "pinned", "node", "retry"]
+SeatPurpose = Literal["execute", "core", "expert", "review"]
+
+
 @dataclass(frozen=True)
 class RepairSeat:
     target: RepairTarget
-    source: Literal["scene", "lineup", "default", "pinned", "node", "retry"]
-    purpose: Literal["execute", "core", "expert", "review"] = "execute"
+    source: SeatSource
+    purpose: SeatPurpose = "execute"
     fallback: bool = False
+    allocated: bool = False
 
 
 @dataclass(frozen=True)
@@ -1033,6 +1049,7 @@ class RepairAuthorization:
     escalate_role: str = "critical_executor"
     lineup_digest: str = ""
     scenes_digest: str = ""
+    exclusions: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.workspace or type(self.allow_repair_effort_step_up) is not bool:
@@ -1062,14 +1079,53 @@ class RegressionProof:
     changed_path: str = ""
     violation: str = ""
 
-    def verified(self, state: NodeState) -> bool:
-        if self.review_id != state.reviews[-1].review.request.review_id:
+    def verified(self, state: NodeState, receipts: tuple[Mapping[str, Any], ...] = ()) -> bool:
+        if not state.rounds or not state.reviews:
             return False
-        if self.previous_pass.strip() and self.previous_pass == self.current_failure:
-            return True
-        return bool(self.violation.strip() and state.rounds
-                    and state.rounds[-1].output_candidate == state.candidate
-                    and self.changed_path in state.rounds[-1].changed_paths)
+        review = state.reviews[-1].review
+        item = state.rounds[-1]
+        if (review.request.review_id != self.review_id or review.request.candidate != state.candidate
+                or item.billing_status != "charged" or item.output_candidate != state.candidate
+                or item.input_candidate.cycle != state.cycle
+                or item.input_candidate.candidate_sha == state.candidate.candidate_sha):
+            return False
+        if self.changed_path in item.changed_paths and self.violation.strip():
+            # The accepted reviewer must link a real change reference to the violation.
+            changes = {ref.id for ref in review.request.evidence if ref.kind == "change"}
+            for issue in state.unresolved:
+                if issue.finding.file != self.changed_path:
+                    continue
+                if any(check.id == issue.id and check.evidence == self.violation
+                       and changes.intersection(check.refs) for check in review.issue_checks):
+                    return True
+                if (issue.finding in review.blocking_issues and review.escalate_reason == self.violation
+                        and changes.intersection(re.findall(r"[A-Za-z0-9_-]+", self.violation))):
+                    return True
+            return False
+        if not self.previous_pass.strip() or not self.current_failure.strip():
+            return False
+
+        def command(candidate: Candidate, key: str, passed: bool) -> str:
+            matches = [r for r in receipts if r.get("candidate") == asdict(candidate)
+                       and r.get("scope") == state.node.node_kind and r.get("target_id") == state.node.target_id
+                       and r.get("receipt_id") == key and r.get("gate_suite_id")]
+            if len(matches) != 1:
+                return ""
+            result = matches[0]
+            if not passed:
+                suite = state.reviews[-1].gate_suite
+                if (not suite or suite.passed or suite.gate_suite_id != result["gate_suite_id"]
+                        or key not in suite.receipt_ids):
+                    return ""
+            code = result.get("exit_code")
+            if (type(code) is not int or (code == 0) != passed or result.get("passed") is not passed
+                    or result.get("environment_error")):
+                return ""
+            return result.get("command", "")
+
+        previous = command(item.input_candidate, self.previous_pass, True)
+        return bool(isinstance(previous, str) and previous.strip()
+                    and previous == command(state.candidate, self.current_failure, False))
 
 
 @dataclass(frozen=True)
@@ -1088,6 +1144,8 @@ class RepairSlot:
     fallbacks: tuple[RepairTarget, ...]
     highest_effort: str
     restriction: str = ""
+    unavailable_reason: str = ""
+    verified_capability: bool = False
 
 
 @dataclass(frozen=True)
@@ -1107,9 +1165,10 @@ def decode_repair_snapshot(raw: Mapping[str, Any]) -> RepairSnapshot:
     seats = tuple(RepairSeat(**{**s, "target": RepairTarget(**s["target"])}) for s in auth["seats"])
     slots = tuple(RepairSlot(
         RepairTarget(**s["start"]), tuple(map(option, s["upgrades"])), tuple(map(option, s["takeovers"])),
-        tuple(RepairTarget(**t) for t in s["fallbacks"]), s["highest_effort"], s["restriction"],
+        tuple(RepairTarget(**t) for t in s["fallbacks"]), s["highest_effort"], s["restriction"], s.get("unavailable_reason", ""),
+        s.get("verified_capability", False),
     ) for s in raw["slots"])
-    return RepairSnapshot(RepairAuthorization(**{**auth, "seats": seats}), slots, raw["version"])
+    return RepairSnapshot(RepairAuthorization(**{**auth, "seats": seats, "exclusions": tuple(auth.get("exclusions", ()))}), slots, raw["version"])
 
 
 def repair_snapshot_changed(previous: RepairSnapshot, current: RepairSnapshot) -> bool:
@@ -1133,6 +1192,8 @@ class RepairRouting:
     regression: RegressionProof | None = None
     confirmed: RepairSnapshot | None = None
     unverifiable: frozenset[RepairTarget] = frozenset()
+    unavailable_reasons: Mapping[RepairTarget, str] = field(default_factory=dict)
+    receipts: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1141,6 +1202,7 @@ class RepairDecision:
     reason: str
     option: RepairOption | None = None
     planned: RepairTarget | None = None
+    wait_target: RepairTarget | None = None
 
 
 def repair_capability(target: RepairTarget, routing: RepairRouting) -> RepairCapability:
@@ -1227,37 +1289,45 @@ def _repair_slot(seat: RepairSeat, seats: tuple[RepairSeat, ...], routing: Repai
         if target == start or target not in routing.availability or other.source in ("node", "retry", "pinned"):
             continue
         same = target.model == start.model
-        if same and target.effort != start.effort:
-            continue  # Provider-local ladder only, including after a fault.
+        takeover = not expert and target.role == auth.escalate_role
         cap = repair_capability(target, routing)
+        higher = same and target.effort != start.effort
+        if (higher and seat.source == "scene" and other.source in ("lineup", "default")
+                and target.role == start.role and cap.supports(target) and target not in routing.unverifiable):
+            # A confirmed lineup can replace a revoked scene at its own configured effort.
+            fallbacks.append(target)
+            continue
+        if higher and (not takeover or not start.effort or not cap.supports(target)
+                       or target in routing.unverifiable or _EFFORT_ORDER.index(target.effort)
+                       <= _EFFORT_ORDER.index(start.effort) or (start.speed and target.speed != start.speed)):
+            continue
         if (not same or target.provider != start.provider) and (
                 target in routing.unverifiable or not cap.supports(target)):
             continue
         if target.role == start.role and (other.fallback or (
                 seat.source == "scene" and other.source in ("lineup", "default"))):
             fallbacks.append(target)
-        takeover = not expert and target.role == auth.escalate_role
         if not takeover and other.purpose != "core" and not (expert and other.fallback and target.role == start.role):
             continue
         if expert and (fixed or target.role != start.role):
             continue
         if base.tier and cap.tier and _COST_ORDER.index(cap.tier) < _COST_ORDER.index(base.tier):
             continue
-        stronger = False
+        stronger = higher
         if not same and base.rank is not None and cap.rank is not None:
             if cap.rank > base.rank:
                 continue
             stronger = cap.rank < base.rank
-        if not stronger and (other.purpose == "core" or not takeover):
+        if not stronger and (not takeover or (other.purpose == "core" and not same)):
             continue
         option = RepairOption(target, takeover, stronger)
         priority = 0 if other.purpose == "core" else 2 if other.fallback else 1
         key = (priority, cap.rank if cap.rank is not None else math.inf,
-               preferences.index(cap.tier), index, target.spec)
+               preferences.index(cap.tier) if cap.tier else len(preferences), index, target.spec)
         ranked.append((key, option))
     ordered = tuple(dict.fromkeys(option for _, option in sorted(ranked, key=lambda pair: pair[0])))
     takeovers = tuple(o for o in ordered if o.role_takeover)
-    upgrades.extend(o for o in ordered if o.target.model != start.model)
+    upgrades.extend(o for o in ordered if o.target.model != start.model or o.capability_upgrade)
     return RepairSlot(start, tuple(upgrades), takeovers,
                       tuple(dict.fromkeys(fallbacks)), highest, restriction)
 
@@ -1267,13 +1337,19 @@ def preview_repair(routing: RepairRouting, *, milestone: bool = False) -> Repair
     auth = routing.authorization
     seats = _execution_seats(auth)
     slots: dict[RepairTarget, RepairSlot] = {}
+    explicit = {s.target for s in seats}
     for seat in seats:
         if seat.target in slots:
             continue
         slot = _repair_slot(seat, seats, routing, milestone)
-        slots[seat.target] = slot
+        slots[seat.target] = replace(
+            slot, unavailable_reason=routing.unavailable_reasons.get(seat.target, ""),
+            verified_capability=(seat.target not in routing.unverifiable
+                                 and repair_capability(seat.target, routing).supports(seat.target)),
+        )
         for option in slot.upgrades:
-            if option.target.model == seat.target.model:
+            if (option.target not in explicit and option.target not in slots
+                    and option.target.role == seat.target.role and option.target.model == seat.target.model):
                 raised = replace(seat, target=option.target)
                 slots[raised.target] = _repair_slot(raised, seats, routing, milestone)
     return RepairSnapshot(auth, tuple(slots.values()))
@@ -1325,10 +1401,11 @@ def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
         return RepairDecision("stop", "unauthorized_writer")
 
     major = state.reviews[-1].effective_verdict == VerdictKind.MAJOR_REWORK
-    regression = routing.regression and routing.regression.verified(state)
+    regression = routing.regression and routing.regression.verified(state, routing.receipts)
     escalation = major or regression or state.valid_rejects >= 2
+    locked = bool(original and _locked(original, _execution_seats(frozen.authorization), milestone))
     if escalation:
-        if "locked" in (slot.restriction, current.restriction):
+        if locked or "locked" in (slot.restriction, current.restriction):
             return RepairDecision("stop", "locked")
         reason = "major_rework" if major else "regression" if regression else "repeated_rejection"
         takeover = major and not milestone and start.role != auth.escalate_role
@@ -1343,7 +1420,9 @@ def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
     else:
         reason = "minor_fix"
         options = [RepairOption(start)]
-        options.extend(RepairOption(t, availability_fallback=True) for t in slot.fallbacks if t in current.fallbacks)
+        if not locked:
+            options.extend(RepairOption(t, availability_fallback=True)
+                           for t in slot.fallbacks if t in current.fallbacks)
 
     planned = options[0].target
     waiting = None
@@ -1353,9 +1432,11 @@ def choose_repair(state: NodeState, routing: RepairRouting) -> RepairDecision:
             return RepairDecision("dispatch", reason, option, planned)
         if escalation and status in ("busy", "cooldown"):
             # A temporary wait cannot authorize skipping a supported rung.
-            return RepairDecision("wait", status, planned=option.target)
+            return RepairDecision("wait", status, planned=planned,
+                                  wait_target=option.target if option.target != planned else None)
         if status in ("cooldown", "busy") and not waiting:
-            waiting = status
+            waiting = RepairDecision("wait", status, planned=planned,
+                                     wait_target=option.target if option.target != planned else None)
     if waiting:
-        return RepairDecision("wait", waiting, planned=planned)
+        return waiting
     return RepairDecision("stop", "unavailable", planned=planned)

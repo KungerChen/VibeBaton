@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path, PureWindowsPath
@@ -208,7 +209,7 @@ def _higher_efforts(floor: str) -> tuple[str, ...]:
 def repair_limit(cfg: BatonConfig, task: TaskSpec | None = None) -> int:
     """Validate the project even when the task has its own override."""
     limit = cfg.policies.max_review_rejects
-    if type(limit) is not int or limit < 0:
+    if cfg.policies.review_limit_coerced or type(limit) is not int or limit < 0:
         raise SchemaValidationError("Project max_review_rejects must be a non-negative integer")
     return task.max_review_rejects if task and task.max_review_rejects is not None else limit
 
@@ -256,6 +257,16 @@ def _writable_target(cfg: BatonConfig, target: rr.RepairTarget) -> bool:
         role, provider = cfg.resolve_role(target.role, {target.role: spec})
         if not provider or (role.provider, role.model) != (target.provider, target.spec):
             return False
+        # Match review_template_error's placeholder grammar without its read-only CLI policy.
+        fields = {"model", "model_name", "speed", "effort", "prompt", "prompt_file",
+                  "output_file", "package_root", "workdir"}
+        for token in provider.command:
+            if token == "{}":
+                continue
+            if (token.count("{") != token.count("}") or re.search(r"\{\s*[{}]|\{[a-zA-Z_]+\}\}", token)
+                    or any(not m[2] or m[1] not in fields
+                           for m in re.finditer(r"""\{(?=\s*[^{}\s"'])([^{}]*)(\}?)""", token))):
+                return False
         command = format_command_template(
             provider.command, model=role.model, workdir=Path(), prompt_file=Path(), output_file=Path(),
             require_review_target=not _dsh_model_env(provider.command, target),
@@ -310,13 +321,24 @@ def build_repair_routing(
     )
     availability: dict[rr.RepairTarget, RepairAvailability] = {}
     unverifiable: set[rr.RepairTarget] = set()
+    reasons: dict[rr.RepairTarget, str] = {}
     for seat in rr._execution_seats(authorization):
         start = seat.target
         status = provider_states.get(start.provider)
-        if status is None or not _writable_target(cfg, start):
+        if status is None or status == "unavailable":
+            reasons[start] = "provider_removed" if start.provider not in cfg.providers else "provider_unavailable"
+            continue
+        if not _writable_target(cfg, start):
+            reasons[start] = "invalid_command"
+            continue
+        capability = rr.repair_capability(start, routing)
+        entry = model_catalog.find_catalog_model(start.provider, start.model, routing.catalog)
+        speeds = (entry or {}).get("provider_speeds", {})
+        if (start.effort and capability.efforts and start.effort not in capability.efforts
+                or start.speed and start.provider in speeds and start.speed not in capability.speeds):
+            reasons[start] = "unsupported_spec"
             continue
         availability[start] = status
-        capability = rr.repair_capability(start, routing)
         if not capability.supports(start):
             unverifiable.add(start)
             continue
@@ -324,4 +346,5 @@ def build_repair_routing(
             target = replace(start, effort=effort)
             if capability.supports(target) and _writable_target(cfg, target):
                 availability[target] = status
-    return replace(routing, availability=availability, unverifiable=frozenset(unverifiable))
+    return replace(routing, availability=availability, unverifiable=frozenset(unverifiable),
+                   unavailable_reasons=reasons)

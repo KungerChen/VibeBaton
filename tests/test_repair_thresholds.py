@@ -232,18 +232,23 @@ class RepairThresholdTests(unittest.TestCase):
             self.assertEqual(rr.choose_repair(first_only, replace(routing(), regression=uncaused)).reason,
                              "minor_fix")
             state = seal_mechanical(initial(kind, limit=2), base)
-            state = reviewed(state, new=1)
-            self.assertEqual((state.valid_rejects, state.repairs_used, len(state.rounds)), (1, 1, 1))
+            state = reviewed(state, new=1, cause="diff removed guard", failed_check="passed-check")
+            self.assertEqual((state.valid_rejects, state.repairs_used, len(state.rounds)),
+                             (1, int(kind == "milestone"), 1))
             review_id = state.reviews[-1].review.request.review_id
+            receipts = tuple(dict(candidate=asdict(candidate), scope=kind, target_id=state.node.target_id,
+                                  receipt_id="passed-check", gate_suite_id="suite-" + review_id if code else "previous",
+                                  passed=not code, exit_code=code, command="run guard")
+                             for candidate, code in ((state.rounds[-1].input_candidate, 0), (state.candidate, 1)))
             for label, proof in (
                 ("same_check", rr.RegressionProof(review_id, "passed-check", "passed-check")),
-                ("cause_and_change", rr.RegressionProof(review_id, violation="removed guard",
+                ("cause_and_change", rr.RegressionProof(review_id, violation="diff removed guard",
                                                         changed_path="a.py")),
             ):
                 with self.subTest(kind=kind, proof=label):
-                    self.assertTrue(proof.verified(state))
+                    self.assertTrue(proof.verified(state, receipts))
                     decision = rr.choose_repair(state, replace(routing(), writer=base, tried=(base,),
-                                                              regression=proof))
+                                                              regression=proof, receipts=receipts))
                     self.assertEqual(decision.action, "dispatch")
                     self.assertEqual(decision.reason, "regression")
                     self.assertEqual(decision.option,
@@ -257,9 +262,9 @@ class RepairThresholdTests(unittest.TestCase):
                 ("missing_cause", rr.RegressionProof(review_id, changed_path="a.py")),
             ):
                 with self.subTest(kind=kind, rejected=label):
-                    self.assertFalse(proof.verified(state))
+                    self.assertFalse(proof.verified(state, receipts))
                     decision = rr.choose_repair(state, replace(routing(), writer=base, tried=(base,),
-                                                              regression=proof))
+                                                              regression=proof, receipts=receipts))
                     self.assertEqual(decision.action, "dispatch")
                     self.assertEqual(decision.reason, "minor_fix")
                     self.assertEqual(decision.option, rr.RepairOption(base))
@@ -273,9 +278,13 @@ class RepairThresholdTests(unittest.TestCase):
                 with self.subTest(kind=kind, limit=limit):
                     state = initial(kind, limit=limit)
                     if limit == 0:
+                        if kind == "task":
+                            self.assertEqual(seal_mechanical(state, base).repairs_used, 0)
+                        rejected = reviewed(state)
                         with self.assertRaises(SchemaValidationError):
-                            rr.apply_round(state, rr.RepairRound(1, None, state.candidate, (),
-                                                                 ("a.py",), base.spec, "charged"))
+                            rr.apply_round(rejected, rr.RepairRound(
+                                1, rejected.pending.request.review_id, rejected.candidate,
+                                ("B001",), ("a.py",), base.spec, "charged"))
                     route = routing()
                     decisions = []
                     expected_targets = expected_by_number[:limit]
@@ -372,12 +381,13 @@ class RepairThresholdTests(unittest.TestCase):
         with self.assertRaises(SchemaValidationError):
             initial("task", limit=-1)
 
-    def test_mechanical_gate_round_preempts_a_repair_slot(self):
+    def test_only_milestone_mechanical_gate_uses_review_budget(self):
         for kind in ("task", "milestone"):
             base = base_for(kind)
             with self.subTest(kind=kind):
+                used = int(kind == "milestone")
                 state = seal_mechanical(initial(kind, limit=2), base)
-                self.assertEqual((state.valid_rejects, state.repairs_used, len(state.rounds)), (0, 1, 1))
+                self.assertEqual((state.valid_rejects, state.repairs_used, len(state.rounds)), (0, used, 1))
                 first_round = state.rounds[0]
                 self.assertIsNone(first_round.trigger_review_id)
                 self.assertEqual(first_round.planned_target, base.spec)
@@ -386,17 +396,24 @@ class RepairThresholdTests(unittest.TestCase):
                 self.assertIsNone(state.pending)
                 self.assertIsNone(state.gate_suite)
                 state = reviewed(state, new=1)
-                self.assertEqual((state.valid_rejects, state.repairs_used), (1, 1))
+                self.assertEqual((state.valid_rejects, state.repairs_used), (1, used))
                 route = replace(routing(), writer=base, tried=(base,))
                 only_left = rr.choose_repair(state, route)
                 self.assertEqual(only_left.action, "dispatch")
                 self.assertEqual(only_left.reason, "minor_fix")
                 self.assertEqual(only_left.option, rr.RepairOption(base))
                 state = repaired(state, only_left)
-                self.assertEqual((state.valid_rejects, state.repairs_used, len(state.rounds)), (1, 2, 2))
+                self.assertEqual((state.valid_rejects, state.repairs_used, len(state.rounds)), (1, used + 1, 2))
                 self.assertEqual([item.round for item in state.rounds], [1, 2])
                 again = reviewed(state, new=0, persistent=True)
-                self.assertEqual((again.valid_rejects, again.repairs_used), (2, 2))
+                self.assertEqual((again.valid_rejects, again.repairs_used), (2, used + 1))
+                if kind == "task":
+                    second = rr.choose_repair(again, route)
+                    self.assertTrue(second.option.capability_upgrade)
+                    self.assertEqual(repaired(again, second).repairs_used, 2)
+                    self.assertEqual(again.rounds[1].input_candidate, first_round.output_candidate)
+                    self.assertEqual(again.rounds[1].issue_ids, ("B001",))
+                    continue
                 before = asdict(again)
                 with patch.object(rr, "preview_repair", side_effect=AssertionError):
                     stopped = rr.choose_repair(again, route)

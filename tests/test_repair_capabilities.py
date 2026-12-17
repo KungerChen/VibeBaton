@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from vibebaton import allocation, model_catalog, review_repair as rr
-from vibebaton.config import BatonConfig, DaemonSettings, PolicySettings, ProviderConfig, RoleConfig
+from vibebaton.config import parse_config_dict, BatonConfig, DaemonSettings, PolicySettings, ProviderConfig, RoleConfig
 from vibebaton.panel_ranking import normalize_model_name
 from vibebaton.schemas import SchemaValidationError, TaskSpec
 from tests.test_repair_routing import EXPERT, HIGH, WORKER, entry, initial, repaired, reviewed
@@ -204,3 +204,26 @@ class RepairCapabilitiesTests(unittest.TestCase):
                 allocation.initial_repair_state(self.cfg, candidate, task)
             with self.assertRaises(SchemaValidationError):
                 self.route()
+
+    def test_project_limit_validated_before_lossy_legacy_conversion(self):
+        for limit in (-1, -0.5, True, False, 1.5, 0, 1, 2, 3):
+            with self.subTest(limit=limit):
+                cfg = parse_config_dict({"policies": {"max_review_rejects": limit}})
+                self.assertEqual(cfg.policies.max_review_rejects, int(limit))
+                if type(limit) is int and limit >= 0:
+                    self.assertEqual(allocation.repair_limit(cfg), limit)
+                else:
+                    with self.assertRaises(SchemaValidationError):
+                        allocation.repair_limit(cfg, TaskSpec("T1", "test", max_review_rejects=3))
+
+    def test_invalid_placeholder_is_never_a_writable_target(self):
+        provider = self.cfg.providers[WORKER.provider]
+        for token in ("{{effort}}", "{bad_flag}", "{effort", "{effort}}", "{bad{effort}}", "--sandbox={}"):
+            with self.subTest(token=token):
+                provider.command = ["worker", "{model_name}", "{effort}", "{speed}", token]
+                route = self.route()
+                self.assertFalse(route.availability)
+                self.assertEqual(rr.preview_repair(route).slots[0].unavailable_reason, "invalid_command")
+                self.assertEqual(rr.choose_repair(self.first, route).action, "stop")
+        provider.command = ["worker", "{model_name}", "{effort}", "{speed}", "--sandbox", "workspace-write"]
+        self.assertEqual(set(self.route().availability), {WORKER, HIGH})

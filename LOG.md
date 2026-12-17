@@ -6255,3 +6255,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 
 - 2026-12-17 PST，独立验证 632 确认已恢复真实等待的六组时长、重置与冷却，但无括号的普通错误可因时长包含 429 被误分类。宿主在 cli_runner.py 的纯文本分类视图中用原配额语法剥离时长，保留原时间视图给真实限流后的重置计算，不改动额度配置。
 - tests/test_repair_review_calls.py 补充 429 秒的有无标签对照和五个未带标签的负面对照。初测 5 个负面对照失败，修后六项相关测试全过，7.452 秒。见 vb-p32/evidence/micro-source-host-632-before.log 与 micro-source-host-632-after.log。状态为已自测，待独立核定和原完整门禁，回退参考 d25a0860。
+
+<a id="20261217-071620-m3-remediation"></a>
+## 20261217-071620-m3-remediation
+
+- 2026-12-17 PST，分支 `baton/55bd1d/ms-m3`，回退参考 `ab0b0ff09fd604e7e01191388a79025abbc5da00`。按 M3 复审处理 19 项阻断，无延期项。只改指定路径，未改门禁或正式发车入口。
+- 初次新增派发回归在原实现上运行 32 项，7 个断言失败、2 个错误。复现任务及里程碑锁被派生档覆盖、钉选丢失、零预算仍选模、重试和同型号专家无法接管、失败未核销。
+- `engine.py`、`review_repair.py`、`allocation.py` 统一实际分配、速度和别名、领域榜及席位优先级。预览保存阵容和场景摘要、起点可用性和证明状态。非法备用单独排除，失效模板及撤销的档位不得派发。新增重试起点只复用冻结时已核实的专家权限。回归须核对修复前后候选的同一检查及相反结果，或有效审核对实际改动的违约说明。
+- 派发先查控制、限额和节点轮数。按实际提供方等待并重新选模，区分限流、余额耗尽与未启动。逐次计量，独立记录升档、接管与回退。`db.py` 在核销事务内同步里程碑事件。`config.py` 为新版保留配置原始类型是否被转换的标记，旧运行沿用原整数值。任务独立机械自愈不扣审核轮，里程碑继续共用上限。
+- 定向测试使用脚本化 CLI、临时 SQLite 和固定目录。调试中分别修正单提供方实际分配 High 的样本、描述内路径引用、失败门禁不能作为已过证据的夹具。单模块 `test_repair_routing` 49 项、`test_repair_thresholds` 13 项、`test_repair_choices` 11 项、`test_repair_capabilities` 9 项通过。新增晚到回执对照后复查派发和组合结果如下。
+- 最终重跑派发 49 项通过，21.454 秒。`python scripts/run_tests_parallel.py test_repair_routing test_repair_capabilities test_repair_thresholds test_repair_choices` 共 82 项通过，20.641 秒，零跳过、零重试、零未派发。`git diff --check` 通过。已自测，待引擎运行集成提交的全量门禁及用户验收。未调用真实模型，M5 业务合入及 M7 发车交互不在本轮验证范围。

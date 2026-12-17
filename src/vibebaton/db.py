@@ -852,6 +852,9 @@ class StateStore:
             self._log_event_in_conn(conn, node.run_id, kind, payload=event,
                                     task_id=node.target_id if node.node_kind == "task" else None,
                                     milestone_id=node.target_id if node.node_kind == "milestone" else None)
+            if kind == "repair_round_voided" and node.node_kind == "milestone":
+                self._log_event_in_conn(conn, node.run_id, "milestone_fix_round_voided",
+                                        milestone_id=node.target_id, payload=event)
             return state if applied else None
 
     # ------------------------------------------------------------------
