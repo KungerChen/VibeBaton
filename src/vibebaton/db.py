@@ -656,6 +656,14 @@ class StateStore:
             if any(e["id"] > last_event and e["kind"] in ("failure_retried", "node_model_updated")
                    for e in events):
                 return False
+            # A quota change need not emit a run event. Check it under the same
+            # writer lock as the call, the attempt and the optional round charge.
+            if node.node_kind == "milestone" and conn.execute(
+                "SELECT 1 FROM provider_quotas WHERE provider=? AND "
+                "(quota_kind='billing_exhausted' OR cooldown_until>?)",
+                (payload["provider"], time.time()),
+            ).fetchone():
+                return False
             if item is None:
                 # Round zero integrates existing deferrals. The call is metered, the repair budget is not.
                 if (node.node_kind != "milestone" or state.rounds or state.pending or state.reviews

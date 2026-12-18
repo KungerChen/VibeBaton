@@ -317,6 +317,116 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
                          [(expected.provider, expected.spec)])
         self.assertEqual(store.get_repair_state(self.node).repairs_used, 1)
 
+    async def test_no_superseded_target_or_quota_race_at_milestone_admission(self):
+        # Script the Git and time boundaries; the selection, provider slot and SQLite writer are real.
+        for boundary in ("wake", "candidate", "transaction"):
+            for change in ("effort", "model", "provider", "billing", "over_limit", "short"):
+                with self.subTest(boundary=boundary, change=change):
+                    await self._race(boundary, change)
+
+    async def _race(self, boundary, change):
+        from tests.test_engine_poll_and_cleanup import EngineHarness
+        from vibebaton.engine import RepairStopped
+
+        case = EngineHarness()
+        case.enterContext = self.enterContext
+        case.setUp()
+        primary, backup = scope.EXPERT, scope.BACKUP
+        cfg = case.engine.cfg
+        cfg.policies.max_quota_sleep_sec = 60
+        cfg.providers = {t.provider: scope.ProviderConfig(t.provider, command=[
+            "worker", "{model_name}", "{effort}", "{speed}"]) for t in (primary, backup)}
+        cfg.roles[primary.role] = scope.RoleConfig(primary.role, primary.provider, primary.spec,
+                                                 fallback=[scope.FallbackTarget(backup.provider, backup.spec)])
+        cfg.roles[scope.WORKER.role] = scope.RoleConfig(scope.WORKER.role, scope.WORKER.provider, scope.WORKER.spec)
+        catalog = [scope.entry(t, efforts=("medium", "high")) for t in (primary, backup, scope.WORKER)]
+        store = case.store
+        rid = store.create_run(case.repo, case.rfc_path, run_id="admission")
+        spec = MilestoneSpec("M1", "test", tasks=[TaskSpec("T1", "Writer")])
+        store.register_plan(rid, PlanDAG("1", "small", [spec]))
+        with store._connect() as conn:
+            conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
+        node = rr.NodeKey(rid, "milestone", spec.id)
+        active = rr.NodeState(node, 0, 2, rr.Candidate(node, 0, "C1", "a"*40, "0"*40, "b"*40))
+        store.commit_repair(node, active, expected_revision=None, request_id=None,
+                            operation_id="start", entry="milestone_repair")
+
+        def choose(target):
+            store.log_event(rid, "node_model_updated", milestone_id=spec.id,
+                            payload=dict(node_kind="milestone", target_id=spec.id,
+                                         fix_model=target.provider + ":" + target.spec))
+
+        choose(primary)
+        expected = {"effort": replace(primary, effort="high"),
+                    "model": replace(primary, model=scope.WORKER.model), "provider": backup}.get(change, primary)
+        injected = False
+
+        def cool(seconds, kind="window_cooldown"):
+            store.trigger_provider_cooldown(primary.provider, [seconds], "test", explicit_wait_sec=seconds,
+                                            quota_kind=kind)
+
+        def inject(at):
+            nonlocal injected
+            if injected or at != boundary:
+                return
+            injected = True
+            if change in ("billing", "over_limit", "short"):
+                cool(10 if change != "over_limit" else 90,
+                     "billing_exhausted" if change == "billing" else "window_cooldown")
+            else:
+                choose(expected)
+                if boundary == "wake" and change == "provider":
+                    cool(90)
+
+        if boundary == "wake":
+            cool(10)
+
+        async def wake(run_id, provider, remaining, *, wake_check):
+            self.assertEqual(store.get_repair_state(node).repairs_used, 0)
+            inject("wake")
+            if change in ("over_limit", "billing", "provider") and boundary == "wake":
+                wake_check()
+            store.reset_provider_backoff(provider)
+            return wake_check()
+
+        def seal(*args):
+            inject("candidate")
+
+        register = store.register_repair_call
+
+        def enter(*args, **kw):
+            inject("transaction")
+            return register(*args, **kw)
+
+        async def launch():
+            return await case.engine._apply_milestone_fix(
+                run_id=rid, milestone=spec, milestone_branch="ms", fix_branch="fix", workdir=case.repo,
+                fix_round=1, feedback="gate failed", deferrals=[], overrides={}, amendment_remediation=False,
+                active=active)
+
+        def execute(provider, **kwargs):
+            self.assertEqual(store.get_provider_cooldown(provider.name), 0)
+            self.assertFalse(case.engine._provider_is_billing_exhausted(provider.name))
+            return CLIResult("error", 1, "", "scripted execution", 0, [])
+
+        case.cli.side_effect = execute
+        blocked = change in ("over_limit", "billing")
+        with patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": catalog}), patch.object(
+                case.engine, "_wait_provider_cooldown", side_effect=wake), patch.object(
+                git_ops, "check_sealed_candidate", side_effect=seal), patch.object(
+                store, "register_repair_call", side_effect=enter):
+            if blocked:
+                with self.assertRaises(RepairStopped):
+                    await launch()
+            else:
+                self.assertFalse(await launch())
+        self.assertTrue(injected)
+        calls = [json.loads(e["payload_json"]) for e in store.get_events(rid, limit=-1) if e["kind"] == "role_invoked"]
+        self.assertEqual([(c["provider"], c["model"], c["attempt"]) for c in calls],
+                         [] if blocked else [(expected.provider, expected.spec, 1)])
+        self.assertEqual(store.get_repair_state(node).repairs_used, int(not blocked))
+        self.assertEqual(case.cli.call_count, int(not blocked))
+
     async def test_locked_unavailable_milestone_never_falls_through(self):
         self.prepare("bad")
         self.case.engine.cfg.roles["critical_executor"].fallback = [

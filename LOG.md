@@ -6419,3 +6419,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - engine.py 的里程碑冷却回调与最终派发登记共用 reselect 和 _milestone_targets。按当前事件重查锁与可用性，合法目标变化则取消旧派发，沿用总等待时限重新选席。保持暂停检查、授权、候选验证和最终事务约束。
 - tests/test_repair_milestones.py 同一测试加入五组场景，真实 Git 和 SQLite，脚本化等待与 CLI。m5-cool-red.log 复现 3 个失败，m5-cool-green.log 同模型恢复、跨渠道、同提供方改强度与改型号、优先重试，以及锁失效、启动失败和原冷却样本均通过，共 4 个入口。git diff --check 通过。
 - 待原签收链核对本次两文件差异及原 17 项，仍需完整门禁。回退参考 1ce4c79。
+
+<a id="20261217-232829-m5-admission-races"></a>
+## 20261217-232829-m5-admission-races
+
+- 2026-12-17 23:28 PST。事件 1155 确认 9f55b41 修复前轮三个反例，保留 issue-b8f04f4866439aa5 的并发时序问题。该 ID 虽被列进核销映射，原文明确写未核销并给出实证，按未解决处理。
+- 在 engine.py 先验证源工作树、引用和当前选择，额度发生变化或选模变化时取消过时派发，重查有效目标；在 db.py 锁内核对最新额度和授权事件，再登记轮次。旧模型超时前先核对用户是否已合法改选。仅登记成功才更新本地轮次及尝试数。
+- tests/test_repair_milestones.py 脚本化触发唤醒、候选检查和事务登记三个时点，分别改变强度、型号、渠道、余额、超限冷却和短时冷却，保留真实路由、并发槽与 SQLite。m5-race-red.log 的 18 种组合复现 12 个异常。m5-race-green.log 18 种均通过，用时 4.688 秒。m5-race-confirm.log 15 个测试入口通过，含真实 Git 的五种冷却场景及审批回归。git diff --check 通过。
+- 仍按原范围交独立核验和正式门禁，历史额度不变。回退参考 9f55b41。

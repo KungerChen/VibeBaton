@@ -1328,6 +1328,9 @@ class OrchestrationEngine:
                 skipped_quota("billing_exhausted")
                 return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
                                  quota_kind="billing_exhausted", failure_kind="billing_skipped")
+            if milestone_wake and (self.store.get_provider_cooldown(active_provider.name) > 0
+                                   or self._provider_is_billing_exhausted(active_provider.name)):
+                milestone_wake(active_provider.name, active_model)
             # Another in-flight request may set or extend the cooldown while this call waits.
             if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
                 return None
@@ -1407,6 +1410,10 @@ class OrchestrationEngine:
 
                 def wake_on_reassigned() -> bool:
                     nonlocal reassigned
+                    if milestone_wake:
+                        # The effective lock may have changed before the old provider's timeout.
+                        milestone_wake(active_provider.name, active_model)
+                        return False
                     if review_call or reserve_repair:
                         left = self.store.get_provider_cooldown(active_provider.name)
                         if left and time.monotonic() - wait_start + left > max_sleep + 0.01:
@@ -1417,10 +1424,6 @@ class OrchestrationEngine:
                             )
                     if review_call:
                         return False  # A seat override applies to the next review request.
-                    if milestone_wake:
-                        # A milestone retry lock can shadow a node choice, even on the same provider.
-                        milestone_wake(active_provider.name, active_model)
-                        return False
                     reassigned = self._reassigned_ready_node_model(
                         run_id,
                         cfg,
@@ -5661,24 +5664,33 @@ class OrchestrationEngine:
             reselect(provider, model, waiting=True)
 
         def reserve(key: str, provider: str, model: str) -> dict[str, Any]:
-            nonlocal active, item, attempt
-            fresh = reselect(provider, model, waiting=False)
+            nonlocal active, item, attempt, wait_deadline
             git_ops.check_sealed_candidate(workdir, active.candidate)
             if resolve_ref_sha(workdir, "refs/heads/" + milestone_branch) != active.candidate.candidate_sha:
                 raise RepairStopped("milestone_moved")
-            attempt += 1
-            if item is None and not round_zero:
-                item = rr.RepairRound(len(active.rounds) + 1, None, active.candidate, (), (),
-                                      provider + ":" + model, "charged")
+            fresh = reselect(provider, model, waiting=False)
+            proposed = item
+            if proposed is None and not round_zero:
+                proposed = rr.RepairRound(len(active.rounds) + 1, None, active.candidate, (), (),
+                                          provider + ":" + model, "charged")
             call = dict(purpose="milestone_repair", call_id=uuid.uuid4().hex, artifact_key=key,
-                        role="critical_executor", provider=provider, model=model, attempt=attempt,
-                        cycle=active.cycle, round=item.round if item else 0, candidate_id=active.candidate.candidate_id,
-                        node_kind="milestone", target_id=milestone.id,
-                        decision_kind="deferral" if round_zero else
+                        role="critical_executor", provider=provider, model=model, attempt=attempt + 1,
+                        cycle=active.cycle, round=proposed.round if proposed else 0,
+                        candidate_id=active.candidate.candidate_id, node_kind="milestone",
+                        target_id=milestone.id, decision_kind="deferral" if round_zero else
                         "milestone_amendment" if amendment_remediation else "gate")
-            if not self.store.register_repair_call(active, item, last_event=fresh[-1]["id"], payload=call,
+            if not self.store.register_repair_call(active, proposed, last_event=fresh[-1]["id"], payload=call,
                                                    task_id=None, milestone_id=milestone.id):
-                raise RepairStopped("route_changed")
+                # The transaction made no changes. Replan without carrying a phantom attempt or charge.
+                now = time.monotonic()
+                if wait_deadline is None:
+                    wait_deadline = now + dispatch_config.policies.max_quota_sleep_sec
+                if now > wait_deadline:
+                    raise RepairStopped("milestone_selection_timeout")
+                reselect(provider, model, waiting=False)
+                raise _NodeModelReassigned(dispatch_config.providers[provider], model)
+            item = proposed
+            attempt += 1
             active = self.store.get_repair_state(active.node)
             return call
 
