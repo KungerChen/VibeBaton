@@ -2410,7 +2410,7 @@ class OrchestrationEngine:
 
         writer = None
         tried = []
-        completed = {(r.round, r.input_candidate.candidate_id) for r in state.rounds
+        completed = {(r.round, r.input_candidate.candidate_id) for r in state.current_rounds
                      if r.billing_status == "charged" and r.output_candidate}
         for event in events:
             if event["kind"] != "role_completed" or event["task_id" if not milestone else "milestone_id"] != node.target_id:
@@ -4099,6 +4099,7 @@ class OrchestrationEngine:
         tasks_by_id: dict[str, TaskSpec] = {t.id: t for t in milestone.tasks}
         in_flight: dict[str, asyncio.Task[bool]] = {}
         halted_ids: set[str] = set()
+        resumed_reviews: set[tuple[str, str]] = set()
         cancel_on_unwind = False
         # A targeted retry persists its selection. Pause, restart and approvals read the same set.
         selected = diagnosis.targeted_retry(self.store.get_events(run_id, limit=-1), milestone.id)
@@ -4113,9 +4114,17 @@ class OrchestrationEngine:
                 done_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.PASSED.value}
                 failed_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.FAILED.value}
                 waiting_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.WAITING_HUMAN.value}
-                # A person can approve a halted task's decision while other tasks still run. The task is
-                # PENDING again: schedule it in this pass instead of exiting once the others finish.
+                # Approval can arrive while the old coroutine unwinds. Only take a newly
+                # queued review once, even if the same held coroutine returns False again.
                 reopened = {tid for tid in halted_ids if db_tasks.get(tid, {}).get("status") == TaskStatus.PENDING.value}
+                for tid in halted_ids:
+                    if db_tasks.get(tid, {}).get("status") == TaskStatus.REVIEWING:
+                        state = self.store.get_repair_state(NodeKey(run_id, "task", tid))
+                        if state and state.pending and state.pending.kind == "review":
+                            key = (tid, state.pending.request.review_id)
+                            if key not in resumed_reviews:
+                                resumed_reviews.add(key)
+                                reopened.add(tid)
                 if reopened:
                     halted_ids -= reopened
                     current_run = self.store.get_run(run_id)
@@ -4317,9 +4326,9 @@ class OrchestrationEngine:
 
     @staticmethod
     def _task_regression(state: rr.NodeState) -> rr.RegressionProof | None:
-        if not state.rounds:
+        if not state.current_rounds or not state.current_reviews:
             return None
-        review = state.reviews[-1].review
+        review = state.current_reviews[-1].review
         explanations = {check.id: check.evidence for check in review.issue_checks}
         for issue in state.unresolved:
             proof = rr.RegressionProof(review.request.review_id, changed_path=issue.finding.file,
@@ -4471,8 +4480,8 @@ class OrchestrationEngine:
         try:
             if rewrite:
                 # A scoped worker receipt is tied to its exact output. Never rebind it to resolver edits.
-                if (active or any(r.billing_status == "charged" for r in state.rounds)
-                        or state.reviews and state.reviews[-1].review.deferred_items):
+                if (active or any(r.billing_status == "charged" for r in state.current_rounds)
+                        or state.current_reviews and state.current_reviews[-1].review.deferred_items):
                     raise MergeConflictError(source, target, [], reason=str(rewrite))
                 sha = rewrite.candidate_sha
                 if sha == before:
@@ -4676,8 +4685,7 @@ class OrchestrationEngine:
                 if proof is None:
                     return stop("merge_not_applied")
                 # The same observations record_merge_intent accepted for this unchanged ledger.
-                last = next((r for r in reversed(state.rounds) if r.billing_status == "charged"
-                             and r.input_candidate.cycle == state.cycle), None)
+                last = next((r for r in reversed(state.current_rounds) if r.billing_status == "charged"), None)
                 progress = rr.ProgressFacts(state.candidate, (spec.verify_cmd,) if spec.verify_cmd else (),
                                             state.gate_suite, (), (),
                                             last.output_candidate if last and last.issue_ids else None)
@@ -4840,6 +4848,7 @@ class OrchestrationEngine:
                 overrides={**overrides, role: manual} if manual else overrides,
                 preferred=() if manual else duty.scene_slot, cfg=cfg, review_sample=sample,
                 policy_scope_note=build_policy_scope_note(scope_policy) if scope_policy else None,
+                human_approval=self._latest_approval(rid, task_id=spec.id) if state.approval else None,
                 allowed_paths=allowed_paths,
             )
             state = self.store.get_repair_state(node)
@@ -5979,8 +5988,8 @@ class OrchestrationEngine:
             self._check_repair_control(node.run_id)
             local = (output if output.base_sha == before else
                      replace(output, candidate_id=uuid.uuid4().hex, base_sha=before))
-            if active.rounds:
-                item = replace(staged or active.rounds[-1], output_candidate=local)
+            if active.current_rounds:
+                item = replace(staged or active.current_rounds[-1], output_candidate=local)
                 preview = rr.apply_round(active, item)
             else:
                 preview = replace(active, candidate=local, gate_suite=None)
@@ -6387,7 +6396,10 @@ class OrchestrationEngine:
             raise RepairStopped("milestone_commands_changed")
         state = self.store.get_repair_state(node)
         base = resolve_ref_sha(self.repo_path, "refs/heads/" + dev)
-        cycle = rr.node_cycle(self.store.get_events(run_id, limit=-1), node)
+        events = self.store.get_events(run_id, limit=-1)
+        cycle = rr.node_cycle(events, node)
+        retry_id, retry = diagnosis.node_retry(events, "milestone", spec.id)
+        handback = retry if retry_id == cycle and retry.get("mode") == "handoff" else None
         if state:
             git_ops.check_candidate_ref(self.repo_path, state.candidate)
             if state.merge_intent or rr.registered_dispatch(state):
@@ -6407,12 +6419,22 @@ class OrchestrationEngine:
                                              request_id=None, operation_id="start/" + candidate.candidate_id)
         if state.merge_intent or state.candidate.base_sha != base:
             raise RepairStopped("stale_milestone_base")
-        git_ops.restore_candidate_checkout(self.repo_path, workdir, source, state.candidate, self.cfg.worktree)
         if cycle != state.cycle:
-            state = self._open_retry_cycle(state, cycle)
+            replacement = None
+            if handback:
+                sha = handback["handoff_sha"]
+                if (handback["baseline_sha"] != state.candidate.candidate_sha
+                        or resolve_ref_sha(self.repo_path, "refs/heads/" + branch) != sha
+                        or not any(e["kind"] == "manual_handoff_returned" and e["milestone_id"] == spec.id
+                                   and evidence._payload(e).get("handoff_sha") == sha for e in events)):
+                    raise RepairStopped("stale_milestone_handoff")
+                replacement = rr.Candidate(node, cycle, uuid.uuid4().hex, base, sha,
+                                           _run_git(self.repo_path, ["rev-parse", sha + "^{tree}"]).stdout.strip())
+            state = self._open_retry_cycle(state, cycle, handback=replacement)
+        git_ops.restore_candidate_checkout(self.repo_path, workdir, source, state.candidate, self.cfg.worktree)
         deferrals = self.store.open_scope_deferrals(run_id, spec.id)
         ids = tuple(d["deferral_id"] for d in deferrals)
-        zero = zero and bool(ids) and not state.rounds and not state.reviews
+        zero = zero and bool(ids) and not state.current_rounds and not state.current_reviews
         while True:
             self._check_repair_control(run_id)
             state = self.store.get_repair_state(node)
@@ -6459,7 +6481,9 @@ class OrchestrationEngine:
                 if not recovered:
                     raise RepairStopped("milestone_review_unconfirmed")
                 sample, gates = recovered
-            elif pending or state.unresolved:
+            elif pending or (state.unresolved and not (
+                    handback and handback["handoff_sha"] == state.candidate.candidate_sha
+                    and not state.current_reviews)):
                 raise RepairStopped("pending_milestone_review")
             else:
                 try:
@@ -6553,6 +6577,7 @@ class OrchestrationEngine:
         deferral_ids = [item["deferral_id"] for item in deferrals]
         charged_fixes: list[dict[str, Any]] = []
         latest_retry: dict[str, Any] = {}
+        latest_retry_id = 0
         scope_fix_started = scope_fix_finished = False
         for event in self.store.get_events(run_id, limit=-1):
             kind = event["kind"]
@@ -6561,6 +6586,7 @@ class OrchestrationEngine:
                 # tasks can run, or retrying another node, keeps the rounds already used.
                 charged_fixes.clear()
                 latest_retry = json.loads(event["payload_json"])
+                latest_retry_id = event["id"]
             if event["milestone_id"] != milestone.id:
                 continue
             if kind == "milestone_fix_round":
@@ -6633,9 +6659,11 @@ class OrchestrationEngine:
                     pending_fix_feedback = self._milestone_review_feedback(existing_rev, rfc_text)
                     amendment_remediation |= kind == VerdictKind.PLAN_AMENDMENT
 
-        # Reuse this dedicated checkout path so create_worktree can clean up after a crash.
-        fix_branch = f"baton/{run_id[-6:]}/ms-{milestone.id.lower()}"
-        review_wt = self._worktree_root() / run_id[-6:] / f"_ms_{milestone.id.lower()}"
+        # A milestone-only handoff must leave earlier checkouts completely untouched.
+        suffix = ("-h" + str(latest_retry_id) if returned_by_owner
+                  and latest_retry.get("repair_contract") == 1 else "")
+        fix_branch = f"baton/{run_id[-6:]}/ms-{milestone.id.lower()}" + suffix
+        review_wt = self._worktree_root() / run_id[-6:] / (f"_ms_{milestone.id.lower()}" + suffix)
         while True:
             if await self._stop_if_paused(self.store.get_run(run_id)):
                 return False

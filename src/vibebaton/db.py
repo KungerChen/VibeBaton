@@ -58,6 +58,11 @@ DECISION_DETAIL_KEYS = ("provider", "login_cmd", "api_key_env", "command", "envi
 _POLICY_DECISION_KINDS = frozenset(ALLOWED_APPROVAL_GATES) - {"final_merge"}
 
 
+def _validate_policy_version(version: int | None) -> None:
+    if version is not None and (type(version) is not int or version < 0):
+        raise ValueError("expected_policy_version must be a nonnegative integer")
+
+
 def _repair_paths_digest(data: Mapping[str, Any]) -> str:
     """Canonical digest of the engine-generated (issue_id, operation, path, reason) request."""
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -881,7 +886,7 @@ class StateStore:
                 return False
             if item is None:
                 # Round zero integrates existing deferrals. The call is metered, the repair budget is not.
-                if (node.node_kind != "milestone" or state.rounds or state.pending or state.reviews
+                if (node.node_kind != "milestone" or state.current_rounds or state.pending or state.current_reviews
                         or node.target_id != milestone_id or task_id or payload.get("round") != 0
                         or payload.get("purpose") != "milestone_repair"
                         or payload.get("decision_kind") != "deferral"
@@ -1720,15 +1725,16 @@ class StateStore:
                 or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()):
                 return False
             # Approval to re-review never grants a fresh worker invocation.
-            repair = self._repair_state(conn, NodeKey(run_id, "task", task_id))
             if self._repair_contract(conn, run_id) == Contract.V1:
-                if self._task_waiting(conn, run_id, task_id):
+                task = conn.execute("SELECT status FROM tasks WHERE run_id=? AND id=?", (run_id, task_id)).fetchone()
+                if (not task or task["status"] in (TaskStatus.PASSED, TaskStatus.FAILED, TaskStatus.WAITING_HUMAN)
+                        or self._task_waiting(conn, run_id, task_id)):
                     return False
-                if repair and (repair.pending or repair.merge_intent):
-                    # Only the scheduler can route a sealed candidate back to _restart_v1_task.
-                    # A regular worker dispatch, or a decision still awaiting a person, stays blocked.
-                    if (not resume_existing or (repair.pending and repair.pending.kind not in ("repair", "review"))):
-                        return False
+                repair = self._repair_state(conn, NodeKey(run_id, "task", task_id))
+                if not resume_existing and (task["status"] != TaskStatus.PENDING or repair):
+                    return False
+                if repair and repair.pending and repair.pending.kind not in ("repair", "review"):
+                    return False
             updated = conn.execute("UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ?",
                                    (TaskStatus.RUNNING.value, time.time(), run_id, task_id))
             return updated.rowcount == 1
@@ -2699,6 +2705,8 @@ class StateStore:
         """
         from . import diagnosis  # diagnosis imports this module
 
+        if rerun_failed_tasks is not None and type(rerun_failed_tasks) is not bool:
+            raise diagnosis.DiagnosisError("invalid_handoff_option", "rerun_failed_tasks must be a boolean.")
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if idempotency_key is not None:
@@ -3061,8 +3069,8 @@ class StateStore:
             self._verify_merge_result(conn, preview, facts, node.target_id, integrated.candidate_sha)
             state = replace(active, merge_intent=None, revision=active.revision + 1)
             if not scoped:
-                if state.rounds:
-                    item = replace(state.rounds[-1], output_candidate=integrated)
+                if state.current_rounds:
+                    item = replace(state.current_rounds[-1], output_candidate=integrated)
                     state = apply_round(state, item)
                 else:
                     state = replace(state, candidate=integrated, gate_suite=None)
@@ -3092,7 +3100,7 @@ class StateStore:
             if active:
                 if intent.path != MergePath.INTERNAL or active.merge_intent or active.node != node:
                     raise SchemaValidationError("Invalid active integration")
-                expected = (apply_round(active, state.rounds[-1]) if active.rounds else
+                expected = (apply_round(active, state.current_rounds[-1]) if active.current_rounds else
                             replace(active, candidate=intent.candidate, gate_suite=None))
                 if expected != state:
                     raise SchemaValidationError("Integration does not match active round")
@@ -3557,9 +3565,7 @@ class StateStore:
         An exact path request is approved only by a human who names the decision, the policy
         version, an idempotency key and the digest of the stored request.
         """
-        if expected_policy_version is not None and (
-                type(expected_policy_version) is not int or expected_policy_version < 0):
-            raise ValueError("expected_policy_version must be a nonnegative integer")
+        _validate_policy_version(expected_policy_version)
         named = decision_id is not None
         if idempotency_key is not None:
             validate_idempotency_key(idempotency_key)
@@ -3728,7 +3734,8 @@ class StateStore:
                 binding = current.approval
                 policy = self._latest_approval_policy_in_conn(conn, run_id)
                 if decision == "approve" and (
-                    binding.revision != current.revision or binding.candidate != current.candidate
+                    self._cycle_superseded(conn, current.candidate)
+                    or binding.revision != current.revision or binding.candidate != current.candidate
                     or binding.decision_kind != waiting["decision_kind"]
                     or binding.candidate.candidate_sha != waiting["candidate_sha"]
                     or binding.policy_version != (policy.policy.version if policy else 0)
@@ -3742,17 +3749,27 @@ class StateStore:
                     confirmed = self._paths_request_in_conn(conn, run_id, waiting["decision_id"], binding)
                     if confirmed is None:
                         raise ValueError("Stored repair path request does not match this decision")
-            if (waiting["decision_kind"] == "general" and current and current.pending
-                    and current.pending.kind == "review_wait"):
+            scope_review = (task_id and current and current.pending and current.pending.kind == "amendment"
+                            and binding and binding.purpose == ApprovalPurpose.SCOPE and decision == "approve")
+            review_wait = (waiting["decision_kind"] == "general" and current and current.pending
+                           and current.pending.kind == "review_wait")
+            if review_wait:
                 if (not binding or binding.purpose != ApprovalPurpose.REVIEW_RETRY
                         or current.pending.decision_id != waiting["decision_id"] or source != "human"
                         or decision not in ("approve", "reject")
                         or current.candidate.candidate_sha != waiting["candidate_sha"]):
                     raise ValueError("Only a human can approve re-review of this candidate or pause")
+            if review_wait or scope_review:
                 if decision == "approve":
                     next_status = TaskStatus.REVIEWING
-                    request = replace(current.pending.request, review_id=uuid.uuid4().hex, correction=0)
+                    kind = current.pending.request.review_kind
+                    if scope_review:
+                        # The same candidate is checked against the approved scope. A scope
+                        # decision authorizes neither a new worker nor additional paths.
+                        kind = "scene_core_review" if current.duty.scene_slot and not current.duty.original_role else "task"
+                    request = replace(current.pending.request, review_id=uuid.uuid4().hex, correction=0, review_kind=kind)
                     resumed = replace(current, pending=Pending("review", request), correction_error="",
+                                      approval=replace(binding, revision=current.revision + 1) if scope_review else binding,
                                       revision=current.revision + 1)
                     conn.execute("UPDATE review_repair_state SET revision=?, state_json=? "
                                  "WHERE run_id=? AND node_kind=? AND target_id=?",
@@ -3820,6 +3837,7 @@ class StateStore:
         idempotency_key: str | None, *, include_decisions: bool = False,
     ) -> dict[str, object]:
         """Append a baseline and optionally return its snapshot of decisions and new exemptions."""
+        _validate_policy_version(expected_policy_version)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             current = self._require_decision_run(conn, run_id)

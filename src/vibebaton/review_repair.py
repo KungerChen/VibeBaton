@@ -443,6 +443,15 @@ class NodeState:
             raise SchemaValidationError("Issue ledger must retain every assigned ID in order")
 
     @property
+    def current_rounds(self) -> tuple[RepairRound, ...]:
+        """Only this cycle's work controls dispatch and integration. IDs remain historical."""
+        return tuple(r for r in self.rounds if r.input_candidate.cycle == self.cycle)
+
+    @property
+    def current_reviews(self) -> tuple[AcceptedReview, ...]:
+        return tuple(r for r in self.reviews if r.review.request.candidate.cycle == self.cycle)
+
+    @property
     def unresolved(self) -> tuple[Issue, ...]:
         return tuple(issue for issue in self.issues if issue.status != IssueStatus.RESOLVED)
 
@@ -547,10 +556,9 @@ def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
         if (not pending or pending.kind != "review" or pending.request.correction
                 or request != replace(pending.request, correction=1) or dispatch.gate_suite != state.gate_suite):
             raise SchemaValidationError("Correction must preserve the original request and gate suite")
-    if state.rounds:
-        last = state.rounds[-1]
-        if (last.input_candidate.cycle == state.cycle and last.billing_status == "charged"
-                and last.output_candidate != request.candidate):
+    if state.current_rounds:
+        last = state.current_rounds[-1]
+        if last.billing_status == "charged" and last.output_candidate != request.candidate:
             raise SchemaValidationError("Review does not match repair output")
     history = state.superseded_candidates
     if request.candidate != state.candidate and state.candidate not in history:
@@ -591,7 +599,7 @@ def apply_round(state: NodeState, item: RepairRound) -> NodeState:
         if (type(item.round) is not int or item.round != len(state.rounds) + 1
                 or item.input_candidate != state.candidate
                 or (state.node.node_kind == "task" and request is None and
-                    (state.reviews or any(r.billing_status == "charged" for r in state.rounds)))
+                    (state.unresolved or state.current_reviews or any(r.billing_status == "charged" for r in state.current_rounds)))
                 or item.trigger_review_id != trigger or (state.pending and state.pending.kind != "repair")
                 or item.issue_ids != tuple(i.id for i in state.unresolved)
                 or item.billing_status != "charged" or item.output_candidate or item.void_reason
@@ -2201,8 +2209,7 @@ def require_progress(state: NodeState, path: MergePath, facts: ProgressFacts) ->
     if (not isinstance(path, MergePath) or (path == MergePath.TASK) != task
             or facts.candidate != state.candidate or state.pending or facts.open_decisions):
         raise SchemaValidationError("Wrong candidate, merge path or pending work")
-    last = next((r for r in reversed(state.rounds) if r.billing_status == "charged"
-                 and r.input_candidate.cycle == state.cycle), None)
+    last = next((r for r in reversed(state.current_rounds) if r.billing_status == "charged"), None)
     if last:
         if last.output_candidate is None:
             raise SchemaValidationError("Repair still in progress")
@@ -2212,7 +2219,8 @@ def require_progress(state: NodeState, path: MergePath, facts: ProgressFacts) ->
         if last and last.output_candidate != state.candidate:
             raise SchemaValidationError("Stale internal repair")
         return  # integrated commit still needs milestone gates and review
-    confirmed = state.reviews[-1].review.resolved_deferral_ids if state.reviews and not task else ()
+    reviews = state.current_reviews
+    confirmed = reviews[-1].review.resolved_deferral_ids if reviews and not task else ()
     if state.unresolved or set(facts.open_deferrals) != set(confirmed):
         raise SchemaValidationError("Outstanding issues or deferrals")
     gates = facts.gates
@@ -2220,11 +2228,11 @@ def require_progress(state: NodeState, path: MergePath, facts: ProgressFacts) ->
             or gates and (not gates.passed or len(gates.receipt_ids) != len(facts.commands))):
         raise SchemaValidationError("Missing or changed gate evidence")
     if state.review_required or state.reviews:
-        accepted = state.reviews[-1] if state.reviews else None
+        accepted = reviews[-1] if reviews else None
         kinds = (("task", "task_review", "scene_core", "scene_core_review", "task_scope_review")
                  if task else ("milestone", "milestone_review"))
         if accepted and accepted.review.request.review_kind == "task_scope_review":
-            previous = state.reviews[-2] if len(state.reviews) >= 2 else None
+            previous = reviews[-2] if len(reviews) >= 2 else None
             if (not task or not previous or previous.effective_verdict != VerdictKind.PLAN_AMENDMENT
                     or previous.review.request.candidate != state.candidate or previous.gate_suite != gates
                     or not accepted.review.deferred_items):

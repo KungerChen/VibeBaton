@@ -353,7 +353,7 @@ class RepairDispatchTests(EngineHarness):
         self.writer_repo()
         return await self.engine._execute_task(**kwargs)
 
-    def start(self, *, milestone=False, major=False, limit=2, overrides=None, mechanical=False):
+    def start(self, *, milestone=False, major=False, limit=2, overrides=None, mechanical=False, fresh=False):
         self.index += 1
         self.rid = f"v{self.index}"
         self.store.create_run(self.repo, self.rfc_path, run_id=self.rid, model_overrides=overrides)
@@ -362,6 +362,10 @@ class RepairDispatchTests(EngineHarness):
             conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
                          (json.dumps(dict(run_id=self.rid, repair_contract=1)), self.rid))
         self.node = rr.NodeKey(self.rid, "milestone", "M1") if milestone else replace(fx.TASK, run_id=self.rid)
+        if fresh:
+            # Initial workers have no retained review or rejected candidate to recover.
+            self.assertIsNone(self.store.get_repair_state(self.node))
+            return
         state = replace(fx.awaiting_review(node=self.node), repair_limit=limit)
         if mechanical:
             state = replace(state, pending=None)
@@ -1268,7 +1272,7 @@ class RepairDispatchTests(EngineHarness):
             with self.subTest(pin=pin):
                 self.task = replace(self.task, assigned_model=pin, pinned=bool(pin), reviewer_role=None,
                                     verify_cmd="verify", max_self_heal=0)
-                self.start()
+                self.start(fresh=True)
                 plan = PlanDAG("1", "small", [MilestoneSpec("M1", "test", tasks=[self.task])])
                 self.engine._repair_snapshots(self.rid, catalog)
                 with patch("vibebaton.engine.run_gate_suite", return_value=GateSuiteResult(False, [])):
@@ -1404,7 +1408,7 @@ class RepairDispatchTests(EngineHarness):
         from vibebaton.gates import GateSuiteResult
         self.task = replace(self.task, pinned=pin, assigned_model=WORKER.spec if pin else None,
                             reviewer_role=None, verify_cmd="verify", max_self_heal=self_heal)
-        self.start()
+        self.start(fresh=True)
         if scene:
             self.store.log_event(self.rid, "guided_launch_selection", payload={"scenes":{"table":scene}})
         if retry:
@@ -1510,7 +1514,7 @@ class RepairDispatchTests(EngineHarness):
                     self.task=replace(self.task, assigned_model=None, reviewer_role=None,verify_cmd="verify",max_self_heal=0)
                     self.cfg.policies.budget_profile = "balanced"
                     self.models[0] = entry(WORKER,efforts=("medium",))
-                    self.start()
+                    self.start(fresh=True)
                     self.engine._limited_runs.add(self.rid)
                     self.store.log_event(self.rid,"limits_in_force",payload={"max_invocations":limit})
                     self.store.log_event(self.rid,"guided_launch_selection",payload={"scenes":{

@@ -541,6 +541,8 @@ class ExactPathRouteMatrixTests(DecisionMatrixFixture):
         key, scope, digest = self.open_path_request(state)
         for version in (False, 0.0):
             with self.assertRaises(ValueError):
+                self.store.append_policy_baseline(run, ["final_merge"], version, "invalid-version")
+            with self.assertRaises(ValueError):
                 self.store.resolve_decision(run, "approve", decision_id=key, expected_policy_version=version,
                                             idempotency_key="approve", repair_paths_digest=digest)
         self.assert_unconsumed_path(node, key, scope, digest)

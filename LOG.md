@@ -6474,3 +6474,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 外层证据目录 evidence/20261217-signoff。m6-boundary-real-red 中缺失目录报错、无审核任务重复调度、未封存草稿丢失和里程碑中断均已复现。m6-scheduler-real-g1 通过 9 项，m6-merge-boundaries-g1 通过 3 项。m6-handback-real-red 与 m6-handoff-criteria-red 复现无凭据签收、错误起点、门禁改树、缺少交还材料等问题。对应 m6-handback-real-g1 的 20 项和 m6-handoff-criteria-g1 的 1 项均通过。
 - 每组定向通过时点不同，整体候选还需统一回归。待补已有里程碑账本交还、审核登录及备用调用、检出占用和端到端检查。回退参考前一批本地提交 a03eac9e。
 - 状态为宿主处理中，尚未交还。
+
+<a id="20261218-071856-m6-host-integration-boundaries"></a>
+## 20261218-071856-m6-host-integration-boundaries  M6 补齐旧周期交还、审批并发与检出缺失的集成路径
+
+- 2026-12-18 07:18 PST。接续 c74b9bc0，独立审核 1297 的 25 项全部已有针对性改动，待统一门禁及独立核销。此前重试恢复会读取上轮调度条件，审批先于旧协程退出时可能漏掉待复审。对仅交还里程碑、任务已有未结项、登录恢复、无命令待审及剩余工作树登记分别补充真实调度案例。
+- 只使用本周期审核和修复进行调度，保留历史编号和未结问题。普通范围批准后复核原候选。已通过或未选的失败任务禁止重新领取。旧里程碑交还按对应事件建立专用目录和新候选，核对旧问题与手工增量。检出丢失时只移除匹配本分支、已封存提交、未锁定且标为可清理的缺失登记。策略版本及交还选项在共享入口严格校验类型。
+- 外层 evidence/20261217-signoff。m6-extended-1 共 5 项通过，覆盖审核备用上限、登录、补正耗尽后的批准、占用检出与未结问题交还。m6-reopen-review-red、m6-msonly-red、m6-stale-wt-red、m6-approval-types-red 和 m6-parked-admission-red 已分别复现。修复后 m6-reopen-review-g1 4 项、m6-stale-wt-g1 1 项、m6-approval-types-g1 和 m6-parked-admission-g1 各 2 项通过。
+- 旧快照 c74b9bc0 的 30 模块预检中，test_repair_routing 的 6 个初次执行用例错误预置了已有打回状态。改用真正的首次任务作为输入，保留原全部路由、模型及限额断言。m6-bounds-routing-2 共 8 项通过，包含上述 6 项、旧里程碑交还和范围批准实际复审。预检其余模块未全部结束。专用检出后缀随后改用已存事件 ID，完整 SHA 继续参与提交绑定。须在最终候选复核。
+- M7-T08 实施前需核对版本切换对历史样例的影响。临时进程内仅为新运行加标记，五个样本从原有全通过到三个失败，涉及 test_engine_poll_and_cleanup、test_repair_contract、test_repair_task_sequences。历史恢复用例仍需真实旧格式，新版使用正式创建入口与独立证据。未改正式默认版本。实测见 m7-activation-isolated.json，静态清单见 m7-fixture-preflight.json。
+- 状态为已分组自测，待完整门禁及独立核销。

@@ -150,6 +150,13 @@ class HandoffPlanTests(HandoffStoreFixture):
                                  scope.event_id if rerun else 0)
                 self.assertEqual(self.store.read_recovery(NodeKey(self.run, "milestone", M1)).cycle, 0)
 
+    def test_non_boolean_handoff_cannot_select_a_group(self):
+        before = self.events()
+        for value in (0, 1, "true", []):
+            with self.assertRaises(DiagnosisError):
+                self.hand_back(["src/a.py"], value)
+        self.assertEqual((self.events(), self.released), (before, []))
+
     def test_archived_handoff_keeps_the_takeover_and_events(self):
         from vibebaton.db import RunTerminalError
 
@@ -438,6 +445,49 @@ class VerifyOnlyEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.execute(), self.store.get_task(self.run, "A")["last_error"])
         self.assertEqual([e["purpose"] for e in self.case.events("role_invoked")], ["task_review"])
         self.assertEqual(self.git("rev-parse", "baton/ms"), self.head)
+
+    async def test_occupied_handoff_directory_is_never_removed(self):
+        self.prepare()
+        occupied = self.engine._worktree_root() / self.run[-6:] / "handoff-a"
+        occupied.mkdir(parents=True)
+        file = occupied / "draft.txt"
+        file.write_text("keep this")
+        self.assertFalse(await self.execute())
+        self.assertEqual(file.read_text(), "keep this")
+        self.assertFalse(self.case.events("task_passed"))
+        self.cli.assert_not_called()
+
+    async def test_existing_open_issue_survives_handoff_until_the_reviewer_checks_it(self):
+        from tests.test_repair_restart import SchedulerRecoveryTests
+
+        setup = SchedulerRecoveryTests()
+        setup.enterContext = self.enterContext
+        fx = setup.task(command=True)
+        fx.loop.task.max_review_rejects = 0
+        before = await fx.enter([fx.loop.wrong, "MINOR_FIX"], False)
+        self.assertEqual([i.id for i in before.unresolved], ["B001"])
+        fx.store.update_milestone("run", M1, TaskStatus.FAILED)
+        fx.store.update_run_status("run", RunStatus.FAILED)
+        base = fx.loop.git("rev-parse", "ms")
+        fx.loop.git("switch", "-q", "ms")
+        path = fx.case.repo / fx.loop.path
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(fx.loop.right, encoding="utf8")
+        fx.loop.git("add", "--", fx.loop.path)
+        fx.loop.git("commit", "-qm", "manual heading")
+        head = fx.loop.git("rev-parse", "HEAD")
+        fx.loop.git("switch", "-q", "-")
+        fx.store.return_handoff_run("run", milestone_id=M1, branch_name="ms", baseline_sha=base,
+                                    handoff_sha=head, rerun_failed_tasks=False, changed_files=[fx.loop.path],
+                                    resume_message="go")
+        fx.case.start = head  # the scripted reviewer checks that the target has not moved
+        done = await fx.scheduled(["PASS"])
+        self.assertEqual(fx.purposes(), ["task_execute", "task_review", "task_review"])
+        self.assertEqual(done.reviews[-1].review.request.required_issue_ids, ("B001",))
+        self.assertEqual(done.reviews[:-1], before.reviews)
+        self.assertFalse(done.unresolved)
+        self.assertEqual(fx.loop.git("rev-parse", "ms"), head)
+        self.assertEqual(len(fx.case.events("task_passed")), 1)
 
     async def test_rerun_workers_start_at_the_same_frozen_commit(self):
         from vibebaton.cli_runner import CLIResult

@@ -135,6 +135,23 @@ class LimitResumeTests(UsageFixture):
                          compute_run_limit_state(without_limits)["usage"])
 
 
+class ReviewerAdmissionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_limit_one_still_allows_a_review_after_failed_launch(self):
+        from tests.test_repair_review_calls import ReviewCalls, result
+
+        case = ReviewCalls()
+        case.enterContext = self.enterContext
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.store.log_event("v1", "limits_in_force", payload={"max_invocations": 1})
+        case.cli.side_effect = [result("error", failure_kind="startup_error"), result()]
+        await case.call()
+        self.assertEqual([e["provider"] for e in case.events()], ["main", "backup"])
+        usage = compute_repair_usage(case.store.get_events("v1", limit=-1))
+        self.assertEqual(usage["period"]["invocations"], 1)
+        self.assertEqual(usage["calls"]["review_fallbacks"], 1)
+
+
 class CallKindTests(UsageFixture):
     """AC18: actual calls count once each, non-starts never, and missing cost stays unknown."""
 

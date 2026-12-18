@@ -209,6 +209,16 @@ class TargetedRetryStoreTests(RetryStoreFixture):
         self.assertEqual(raised.exception.code, "retry_task_ids_unsupported")
         self.assertEqual(list(self.store.retry_failed_run(planner)), [])
 
+    def test_scheduler_admission_cannot_reopen_parked_or_passed_tasks(self):
+        fail(self.store, self.run)
+        self.store.retry_failed_run(self.run, retry_task_ids=["A"], resume_message="go")
+        before = self.status(self.run)
+        for tid in ("B", "C"):
+            self.assertFalse(self.store.try_dispatch_task(self.run, tid, resume_existing=True))
+        self.assertEqual(self.status(self.run), before)
+        self.assertTrue(self.store.try_dispatch_task(self.run, "A"))
+        self.assertFalse(self.store.try_dispatch_task(self.run, "A"))
+
     def test_v1_batch_replay_cannot_change_the_model(self):
         fail(self.store, self.run)
         args = {"idempotency_key": "batch", "retry_model": MODEL}
@@ -371,6 +381,37 @@ class TargetedSchedulingTests(poll.EngineHarness):
         self.assertEqual((self.status()["B"], self.status()[M1], self.status()["run"]), ("FAILED", "FAILED", "FAILED"))
         self.assertEqual(len([e for e in self.store.get_events(self.run, limit=-1)
                               if e["kind"] == "failure_retried"]), 1)
+        self.review.assert_not_awaited()
+
+    async def test_review_approved_before_task_unwinds_is_rescheduled_once(self):
+        from vibebaton import review_repair as rr
+
+        self.store.retry_failed_run(self.run, retry_task_ids=["A"], resume_message="go")
+        node = NodeKey(self.run, "task", "A")
+        cycle = self.store.read_recovery(node).cycle
+
+        async def approved_during_exit(engine, *, run_id, spec, **kwargs):
+            self.calls.append(spec.id)
+            self.assertEqual(spec.id, "A")
+            if len(self.calls) == 1:
+                candidate = rr.Candidate(node, cycle, "C", "a" * 40, "b" * 40, "c" * 40)
+                review = rr.ReviewRequest("old", candidate, "task", (), ())
+                self.store.commit_repair(node, rr.NodeState(node, cycle, 1, candidate,
+                    pending=rr.Pending("review", review)), expected_revision=None, request_id=None, operation_id="open")
+                decision = self.store.open_decision(run_id, "general", M1, "A", candidate.candidate_sha, reason="review_only")
+                self.store.resolve_decision(run_id, "approve", decision_id=decision)
+                self.assertEqual(self.status()["A"], "REVIEWING")
+                return False
+            self.assertEqual(len(self.calls), 2)
+            state = self.store.get_repair_state(node)
+            self.assertNotEqual(state.pending.request.review_id, "old")
+            self.store.update_task(run_id, "A", status=TaskStatus.PASSED)
+            return True
+
+        self.executor.side_effect = approved_during_exit
+        self.assertFalse(await self.milestone())
+        self.assertEqual(self.calls, ["A", "A"])
+        self.assertEqual(self.status()["B"], "FAILED")
         self.review.assert_not_awaited()
 
     async def test_selected_task_failing_again_fails_the_milestone_as_before(self):

@@ -105,6 +105,52 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(SchemaValidationError):
                 self.store._require_completed_tasks(conn, "run", "M1")
 
+    async def test_milestone_only_handoff_verifies_old_issues_on_the_manual_sha(self):
+        from vibebaton.schemas import RunStatus
+
+        self.prepare()
+        self.case.engine.cfg.policies.max_review_rejects = 0
+        self.assertFalse(await self.execute())
+        old = self.store.get_repair_state(self.node)
+        self.assertEqual([i.id for i in old.unresolved], ["B001"])
+        self.store.update_run_status("run", RunStatus.FAILED)
+        self.git("switch", "-q", "ms")
+        (self.case.repo / scope.FILE).write_text("fixed by owner\\n")
+        self.git("commit", "-qam", "manual")
+        head = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "-")
+        self.store.return_handoff_run("run", milestone_id="M1", branch_name="ms",
+                                     baseline_sha=old.candidate.candidate_sha, handoff_sha=head,
+                                     changed_files=[scope.FILE], resume_message="go")
+        ev = self.store.get_events("run", limit=-1)
+        returned = next(e for e in ev if e["kind"] == "manual_handoff_returned")
+        cycle = next(e["id"] for e in ev if e["kind"] == "failure_retried")
+
+        def review(*args, **kw):
+            state = self.store.get_repair_state(self.node)
+            self.assertEqual((state.candidate.candidate_sha, state.cycle), (head, cycle))
+            self.calls.append("manual review")
+            req = state.pending.request
+            self.assertEqual(req.required_issue_ids, ("milestone/M1/B001",))
+            raw = dict(reviews.initial_pass(), target_id="M1", candidate_id=state.candidate.candidate_id,
+                       delta_result="related",
+                       issue_checks=[dict(id="milestone/M1/B001", result="resolved", refs=["F1"], evidence="Manual fix present")],
+                       change_checks=[dict(id=r.id, issue_ids=["milestone/M1/B001"], result="related", evidence="Manual change")
+                                      for r in req.evidence if r.kind == "change"],
+                       handoff_checks=[dict(id=f"handoff/{returned['id']}/T1", result="resolved",
+                                            refs=["F1", "G1"], evidence="Rechecked child delivery")])
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+        self.case.cli.side_effect = review
+        self.assertTrue(await self.execute(), [e["message"] for e in self.store.get_events("run")
+                                               if e["kind"] == "milestone_blocked"])
+        self.assertEqual(self.calls, ["review", "manual review"])
+        done = self.store.get_repair_state(self.node)
+        self.assertFalse(done.unresolved)
+        self.assertEqual(done.reviews[:-1], old.reviews)
+        self.assertEqual(self.git("rev-parse", "ms"), head)
+        self.assertEqual(self.git("rev-parse", "ms^{tree}"), self.git("rev-parse", "dev^{tree}"))
+
     async def test_handoff_checked_for_both_failed_and_previously_passed_task(self):
         from vibebaton.config import build_model_catalog
         from vibebaton.schemas import RunStatus

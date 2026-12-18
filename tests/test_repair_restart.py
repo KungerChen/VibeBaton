@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -51,6 +52,26 @@ class LedgerRefs(RecoveryFixture):
 
 
 class CandidateRefTests(LedgerRefs):
+    def test_a_missing_directory_with_its_registration_restores_only_its_own_ref(self):
+        import shutil
+
+        candidate = self.checkout_candidate(NodeKey(self.create("missing"), "task", "A"), "sealed")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        workdir = root / "owned"
+        sibling = root / "sibling"
+        git_ops.seal_candidate_ref(self.repo.path, candidate)
+        for p, branch in ((workdir, "recovered"), (sibling, "neighbor")):
+            git_ops.create_worktree(self.repo.path, p, branch, candidate.candidate_sha)
+        self.assertEqual(workdir.resolve(), root / "owned")
+        self.assertTrue((workdir / ".git").is_file())
+        shutil.rmtree(workdir)
+        git_ops.restore_candidate_checkout(self.repo.path, workdir, "recovered", candidate)
+        self.assertEqual((workdir / "file.txt").read_text(), "sealed")
+        self.assertEqual(git_ops.check_sealed_candidate(sibling, candidate), "refs/heads/neighbor")
+        git_ops.remove_worktree(self.repo.path, workdir, branch_name="recovered")
+        git_ops.remove_worktree(self.repo.path, sibling, branch_name="neighbor")
+
+
     def test_seal_is_create_only_and_outlives_branch_reset_and_cleanup(self):
         cand = self.candidate(NodeKey(self.create("run-abc"), "task", "A"))
         ref = git_ops.seal_candidate_ref(self.repo.path, cand)
@@ -318,6 +339,62 @@ class SchedulerRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await fx.scheduled([])
         fx.assert_merged_once()
         self.assertEqual(fx.purposes(), ["task_execute", "task_review"])
+
+    async def test_login_approval_resumes_review_without_repeating_the_worker(self):
+        from vibebaton.cli_runner import CLIResult
+
+        fx = self.task(command=False)
+
+        def auth_failed(*args):
+            return CLIResult("auth_failed", 1, "", "login required", 0, [])
+
+        state = await fx.enter([fx.loop.right, auth_failed], False)
+        waiting, = fx.store.list_open_decisions("run")
+        self.assertEqual(state.pending.kind, "review")
+        fx.store.resolve_decision("run", "approve", decision_id=waiting["decision_id"])
+        if fx.store.get_run("run")["status"] != RunStatus.RUNNING:
+            fx.store.resume_run("run")
+        final = await fx.scheduled(["PASS"])
+        self.assertEqual(final.reviews[-1].review.request, state.pending.request)
+        self.assertEqual(fx.purposes(), ["task_execute", "task_review", "task_review"])
+        fx.assert_merged_once()
+
+    async def test_scope_approval_rechecks_the_candidate_without_granting_worker_access(self):
+        from vibebaton.cli_runner import CLIResult
+
+        fx = self.task(command=False)
+
+        def amend(file, state):
+            reply = dict(target_id="T1", candidate_id=state.candidate.candidate_id,
+                         verdict="PLAN_AMENDMENT", summary="clarify", escalate_reason="clarify heading")
+            return CLIResult("ok", 0, json.dumps(reply), "", 0, [])
+
+        before = await fx.enter([fx.loop.right, amend], False)
+        decision, = fx.store.list_open_decisions("run")
+        self.assertEqual(decision["decision_kind"], "task_scope_amendment")
+        fx.store.resolve_decision("run", "approve", "Keep the heading", decision_id=decision["decision_id"])
+        if fx.store.get_run("run")["status"] != RunStatus.RUNNING:
+            fx.store.resume_run("run")
+        done = await fx.scheduled(["PASS"])
+        self.assertIn("Keep the heading", fx.case.cli.await_args.kwargs["prompt"])
+        self.assertEqual(done.candidate, before.candidate)
+        self.assertFalse(fx.store.repair_grants(fx.node))
+        self.assertEqual(fx.purposes(), ["task_execute", "task_review", "task_review"])
+        fx.assert_merged_once()
+
+    async def test_approved_rereview_goes_through_the_scheduler_once(self):
+        fx = self.task(command=False)
+        before = await fx.enter([fx.loop.right, "invalid", "invalid"], False)
+        self.assertEqual(before.pending.kind, "review_wait")
+        decision, = fx.store.list_open_decisions("run")
+        fx.store.resolve_decision("run", "approve", decision_id=decision["decision_id"])
+        if fx.store.get_run("run")["status"] != RunStatus.RUNNING:
+            fx.store.resume_run("run")
+        final = await fx.scheduled(["PASS"])
+        self.assertNotEqual(final.reviews[-1].review.request.review_id, before.pending.request.review_id)
+        self.assertEqual(final.candidate, before.candidate)
+        self.assertEqual(fx.purposes(), ["task_execute", "task_review", "task_review", "task_review"])
+        fx.assert_merged_once()
 
     async def test_restart_releases_a_proven_nonstart_and_not_an_unknown_call(self):
         from vibebaton.cli_runner import CLIResult

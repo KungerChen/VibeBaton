@@ -2266,6 +2266,18 @@ def restore_candidate_checkout(repo: Path, workdir: Path, branch: str, candidate
             or not candidate_checkout_owned(repo, workdir, branch, (candidate,))):
         raise GitError("Unowned or changed recovery checkout")
     if not workdir.exists():
+        # Git keeps a registration after a directory disappears. Remove only this
+        # missing, unlocked checkout, preserving the branch and every other worktree.
+        records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
+        for record in records[1:]:
+            path, *fields = record.split("\0")
+            if path.startswith("worktree ") and Path(path[9:]) == workdir.absolute():
+                if ("branch refs/heads/" + branch not in fields or "HEAD " + candidate.candidate_sha not in fields
+                        or any(s == "locked" or s.startswith("locked ") for s in fields)
+                        or not any(s.startswith("prunable ") for s in fields) or os.path.lexists(workdir)):
+                    raise GitError("Cannot verify the missing checkout registration")
+                _run_git(repo, ["worktree", "remove", "--", str(workdir)])
+                break
         if not _branch_exists(repo, branch):
             _run_git(repo, ["update-ref", "--no-deref", "refs/heads/" + branch, candidate.candidate_sha, ""])
         create_takeover_worktree(repo, workdir, branch, worktree_settings=settings)
