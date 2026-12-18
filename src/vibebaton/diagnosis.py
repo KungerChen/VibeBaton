@@ -23,13 +23,13 @@ from .approval_policy import ApprovalPolicy, validate_idempotency_key
 from .cli_runner import CLIResult, format_command_template, invoke_provider
 from .config import BatonConfig, ProviderConfig
 from .db import StateStore, run_directory
-from .evidence import _payload, _read_bounded, gate_receipts, read_rfc_snapshot
+from .evidence import ReviewEvidence, _payload, _read_bounded, gate_receipts, read_rfc_snapshot
 from .git_ops import GitError, _git_paths, _matches_any_glob, resolve_ref_sha
 from .guided_session import load_session
 from .model_speed import split_speed, with_speed
 from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
 from .report import compute_run_limit_state
-from .review_repair import Contract, NodeKey
+from .review_repair import Contract, NodeKey, compatibility_projection, node_cycle
 from .schemas import RunStatus, TaskStatus, is_worktree_id
 
 _LOGGER = logging.getLogger(__name__)
@@ -286,17 +286,19 @@ def effective_gate_timeout(events: Iterable[dict[str, Any]]) -> int:
 
 def _model_calls(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Pair each ``role_invoked`` with the ``role_completed`` its call wrote."""
-    pending: dict[tuple[Any, Any, str], str] = {}
+    pending: dict[tuple[Any, ...], str] = {}
     calls: list[dict[str, Any]] = []
     for event in events:
         kind = event.get("kind")
-        slot = (event.get("task_id"), event.get("milestone_id"), str(event.get("actor") or ""))
+        payload = _payload(event)
+        slot = (event.get("task_id"), event.get("milestone_id"), str(event.get("actor") or ""),
+                str(payload.get("call_id") or ""))
         if kind == "role_invoked":
             # A resumed call supersedes an interrupted invocation in the same timeline slot.
-            pending[slot] = str(_payload(event).get("artifact_key") or "")
+            pending[slot] = str(payload.get("artifact_key") or "")
         elif kind == "role_completed":
-            payload = _payload(event)
             calls.append({
+                **{k: payload[k] for k in ("purpose", "call_id") if k in payload},
                 "event_id": int(event["id"]),
                 "task_id": event.get("task_id"),
                 "artifact_key": pending.pop(slot, ""),
@@ -410,8 +412,10 @@ def _milestone_failure_facts(milestone: Mapping[str, Any], current: Iterable[dic
             rejections.append({"event_id": int(event["id"]), "actor": event["actor"], "message": event["message"][:2000]})
         elif kind == "role_invoked" and not event["task_id"]:
             # The reviewer is invoked after each repair, so keep the last repair key rather than the last key.
-            key = _payload(event).get("artifact_key")
-            if isinstance(key, str) and key.startswith(artifact_prefix):
+            payload = _payload(event)
+            key = payload.get("artifact_key")
+            purpose = payload.get("purpose")
+            if isinstance(key, str) and (purpose == "milestone_repair" or not purpose and key.startswith(artifact_prefix)):
                 artifact_key = key
         elif kind == "milestone_fix_round":
             fix_rounds.append({"round": _payload(event).get("round"), "outcome": "unknown", "actor": None, "message": None})
@@ -440,6 +444,27 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
         raise ValueError(f"Run '{run_id}' not found")
     events = store.get_events(run_id, limit=-1)
     tasks = store.get_tasks(run_id)
+
+    index = (ReviewEvidence(Path(run["repo_path"]), run_id, events)
+             if store.repair_contract(run_id) == Contract.V1 else None)
+
+    def add_review(entry: dict[str, Any], node: NodeKey, mid: str) -> None:
+        if index is None:
+            return
+        state = store.get_repair_state(node)
+        entry["latest_review"] = None
+        if not state or not state.reviews:
+            return
+        # The ledger already merges repeated checks and excludes suggestions and resolved IDs.
+        projection = compatibility_projection(state)
+        assert projection is not None
+        last = state.reviews[-1].review.request
+        entry["latest_review"] = {
+            "verdict": projection["verdict"], "summary": projection["summary"][:1000],
+            "blocking_issues": projection["blocking_issues"], "fix_round": state.repairs_used,
+            "current_epoch": last.candidate.cycle == state.cycle == node_cycle(events, node),
+            "evidence": [index.lookup(a, node, mid) for a in state.reviews],
+        }
 
     failed_tasks = []
     for task in tasks:
@@ -476,6 +501,7 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
         commit_failure = _commit_failure_summary(run.get("repo_path"), current, task_id)
         if commit_failure is not None:
             task_entry["commit_failure"] = commit_failure
+        add_review(task_entry, NodeKey(run_id, "task", task_id), task["milestone_id"])
         failed_tasks.append(task_entry)
 
     milestones = []
@@ -494,6 +520,7 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
                 _receipt(r) for r in receipts if r["scope"] == "milestone" and r["target_id"] == milestone_id
             ]
             entry.update(_milestone_failure_facts(milestone, current))
+            add_review(entry, NodeKey(run_id, "milestone", milestone_id), milestone_id)
         milestones.append(entry)
 
     limit_state = compute_run_limit_state(events)
@@ -560,10 +587,16 @@ def failure_signals(facts: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _execution_call(call: Mapping[str, Any]) -> bool:
+    if call.get("purpose"):
+        return call["purpose"] in ("task_execute", "task_repair")
+    return "_exec_" in call["artifact_key"]
+
+
 def failed_models(facts: Mapping[str, Any]) -> set[str]:
     return {
         call["model"] for task in facts["failed_tasks"] for call in task["executions"]
-        if "_exec_" in call["artifact_key"]
+        if _execution_call(call)
     }
 
 
@@ -1733,7 +1766,7 @@ def _last_outputs(
     )
     outputs = {}
     for task in facts["failed_tasks"]:
-        keys = [call["artifact_key"] for call in task["executions"] if "_exec_" in call["artifact_key"]]
+        keys = [call["artifact_key"] for call in task["executions"] if _execution_call(call)]
         if keys and is_worktree_id(keys[-1]):
             blob = _read_bounded(run_dir / "out" / f"{keys[-1]}.json")
             if blob and blob["text"].strip():

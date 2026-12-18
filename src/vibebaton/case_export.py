@@ -20,7 +20,10 @@ from .diagnosis import read_chat, read_report
 from .graph_engine import GraphTraceEvent, TraceKind
 from .graph_schema import EdgeSpec, NodeSpec, NodeType, WorkflowGraph, validate_graph
 from .panel import PANEL_CROSS_REVIEW_COMPLETED, PANEL_CROSS_REVIEW_FAILED
-from .report import _BillingTelemetry, _parse_json_payload, _parse_role_event_meta, _record_billing, panel_billing_usage
+from .report import (
+    _BillingTelemetry, _parse_json_payload, _parse_role_event_meta, _record_billing, panel_billing_usage,
+    repair_event_summary,
+)
 from .schemas import is_worktree_id
 
 if TYPE_CHECKING:
@@ -134,6 +137,7 @@ class _RedactionContext:
     repo_path: str | Path | None = None
     literal_secrets: tuple[re.Pattern[str], ...] = field(default=(), repr=False)
     include_review_summaries: bool = True
+    repair_metadata_only: bool = False
     source_run_id: str | None = None
     rfc_path: str | None = None
     report: RedactionReport = field(default_factory=RedactionReport)
@@ -729,6 +733,11 @@ def build_case_trace(
                 scope_task = _parse_json_payload(event.get("payload_json")).get("task_id")
                 node_id = worker_ids.get(scope_task, node_id) if isinstance(scope_task, str) else node_id
         message = event.get("message") or _APPROVAL_POLICY_MESSAGES.get(event_kind, event_kind)
+        metadata = repair_event_summary(event_kind, _parse_json_payload(event.get("payload_json")))
+        if metadata is not None:
+            message = metadata
+        elif ctx.repair_metadata_only:
+            message = _REVIEW_MESSAGES.get(event_kind, _APPROVAL_POLICY_MESSAGES.get(event_kind, event_kind))
         if event_kind.startswith("rfc_"):
             message = f"RFC: {rfc_name}" if rfc_name else "RFC referenced"
         review_label = None if ctx.include_review_summaries else _review_message(event_kind, message)
@@ -970,17 +979,22 @@ def export_sanitized_case(
             effective_config = HotReloadConfig(find_config_path(Path(run["repo_path"]))).current
         except (OSError, ValueError, KeyError, RuntimeError):
             effective_config = None
+    metadata_only = any(
+        event["kind"] == "run_created" and _parse_json_payload(event.get("payload_json")).get("repair_contract") == 1
+        for event in events
+    )
     ctx = _RedactionContext(
+        repair_metadata_only=metadata_only,
         repo_path=run["repo_path"],
         literal_secrets=_literal_secret_patterns(extra_secrets, credentials_path, effective_config),
-        include_review_summaries=include_review_summaries,
+        include_review_summaries=include_review_summaries and not metadata_only,
         source_run_id=run_id if anonymize_run_id else None,
         rfc_path=run.get("rfc_path"),
     )
     case_id = _case_id(run_id, anonymized=anonymize_run_id)
     display_id = case_id if anonymize_run_id else run_id
     case_title = sanitize_text(title if title is not None else f"Run {display_id}", ctx)
-    summary = sanitize_text(run["summary"], ctx)
+    summary = str(run["status"]) if metadata_only else sanitize_text(run["summary"], ctx)
     node_ids = _node_ids(milestones, tasks, ctx)
     graph = build_case_graph(run, milestones, tasks, ctx, node_ids=node_ids)
     trace = build_case_trace(run, events, milestones, tasks, ctx, graph=graph, node_ids=node_ids)

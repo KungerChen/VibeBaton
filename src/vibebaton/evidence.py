@@ -19,9 +19,9 @@ from typing import Any, Iterable, Literal, Mapping
 
 from .git_ops import GitError, check_sealed_candidate, repair_checkout
 from .review_repair import (
-    Candidate, CandidateEvidence, CommandReceipt, CriterionRef, EvidenceRef, GateSuite, IssueImpact,
-    IssueStatus, NodeKey, NodeState, ReviewRequest, ValidationRound, _issue_index, select_required_issues,
-    validate_gate_suite,
+    AcceptedReview, Candidate, CandidateEvidence, CommandReceipt, CriterionRef, EvidenceRef, GateSuite, IssueImpact,
+    IssueStatus, NodeKey, NodeState, Review, ReviewRequest, ValidationRound, _finding, _issue_index, _review_object,
+    select_required_issues, validate_gate_suite,
 )
 from .rfc_checker import _BOUNDARY_HEADING, _closes_fence, _opening_fence, _parse_document, _parse_heading
 from .schemas import (
@@ -91,7 +91,9 @@ def task_deliverable_summaries(run_dir: Path | None, events: list[dict[str, Any]
                 continue
             if not isinstance(artifact_key, str) or not is_worktree_id(artifact_key):
                 continue
-            if role in _REVIEWER_ROLES:
+            purpose = call.get("purpose")
+            if ((purpose and purpose not in ("task_execute", "task_repair"))
+                    or (not purpose and role in _REVIEWER_ROLES)):
                 continue
             latest_key[task_id] = artifact_key
             if call.get("status") == "ok":
@@ -380,7 +382,9 @@ def recorded_artifact_keys(events: list[dict[str, Any]]) -> set[str]:
     }
 
 
-def _read_bounded(path: Path, *, tail: bool = False) -> dict[str, Any] | None:
+def _read_bounded(
+    path: Path, *, tail: bool = False, limit: int = ARTIFACT_MAX_BYTES, strict: bool = False,
+) -> dict[str, Any] | None:
     """Read a bounded prefix or suffix of a UTF-8 artifact."""
     try:
         if path.resolve() != path.absolute() or not path.is_file():
@@ -389,15 +393,19 @@ def _read_bounded(path: Path, *, tail: bool = False) -> dict[str, Any] | None:
             offset = 0
             if tail:
                 end = handle.seek(0, os.SEEK_END)
-                offset = max(0, end - ARTIFACT_MAX_BYTES)
+                offset = max(0, end - limit)
                 handle.seek(offset)
-            data = handle.read(ARTIFACT_MAX_BYTES + 1)
+            data = handle.read(limit + 1)
             size = os.fstat(handle.fileno()).st_size
     except (OSError, RuntimeError, ValueError):
         return None
+    try:
+        text = data[:limit].decode("utf-8", errors="strict" if strict else "replace")
+    except UnicodeError:
+        return None
     return {
-        "text": data[:ARTIFACT_MAX_BYTES].decode("utf-8", errors="replace"),
-        "truncated": offset > 0 or len(data) > ARTIFACT_MAX_BYTES,
+        "text": text,
+        "truncated": offset > 0 or len(data) > limit,
         "bytes": size,
     }
 
@@ -433,13 +441,112 @@ def read_artifact(run_dir: Path, events: list[dict[str, Any]], artifact_key: str
 
     The key is looked up among the run's ``role_invoked`` events, so a client can never name a path.
     """
-    if artifact_key not in recorded_artifact_keys(events) or not is_worktree_id(artifact_key):
+    if not isinstance(artifact_key, str) or not is_worktree_id(artifact_key) or not any(
+        e.get("kind") == "role_invoked" and e.get("run_id", run_dir.name) == run_dir.name
+        and _payload(e).get("artifact_key") == artifact_key for e in events
+    ):
         return None
     return {
         "artifact_key": artifact_key,
         "prompt": _read_bounded(run_dir / "prompts" / f"{artifact_key}.md"),
         "output": _read_bounded(run_dir / "out" / f"{artifact_key}.json"),
     }
+
+
+class ReviewEvidence:
+    """Index accepted calls once. Never derive findings from mutable output files."""
+
+    def __init__(self, repo: Path, run_id: str, events: list[dict[str, Any]]) -> None:
+        self.run_id = run_id
+        self.directory = repo.resolve() / ".baton" / "runs" / run_id
+        self.records: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+        self.calls: dict[str, list[str | None]] = {}
+        for event in events:
+            if event.get("run_id") != run_id or event["kind"] not in (
+                "role_invoked", "role_completed", "review_issues_updated", "review_invalid", "repair_result_discarded",
+            ):
+                continue
+            data = _payload(event)
+            key = data.get("artifact_key")
+            if isinstance(key, str) and key:
+                self.records.setdefault(key.casefold(), []).append((event, data))
+            if event["kind"] in ("role_invoked", "role_completed") and isinstance(data.get("call_id"), str):
+                self.calls.setdefault(data["call_id"], []).append(key)
+
+    def lookup(self, accepted: AcceptedReview, node: NodeKey, mid: str) -> dict[str, Any]:
+        review = accepted.review
+        req = review.request
+        candidate = req.candidate
+        key = review.artifact_key
+        result: dict[str, Any] = dict(review_id=req.review_id, candidate_id=candidate.candidate_id,
+                      cycle=candidate.cycle, correction=req.correction, status="unregistered")
+        records = self.records.get(key.casefold(), [])
+        if (node.run_id != self.run_id or candidate.node != node or not is_worktree_id(self.run_id)
+                or not is_worktree_id(key) or [e["kind"] for e, _ in records] != [
+                    "role_invoked", "role_completed", "review_issues_updated"]):
+            return result
+        (invoked, start), (completed, end), (updated, receipt) = records
+        task = node.node_kind == "task"
+        tid = node.target_id if task else None
+        purpose = ("milestone_review" if not task else "task_scope_review"
+                   if req.review_kind in ("scope", "scope_review", "task_scope_review") else "task_review")
+        binding = dict(node_kind=node.node_kind, target_id=node.target_id, cycle=candidate.cycle,
+                       candidate_id=candidate.candidate_id, review_id=req.review_id,
+                       review_kind=req.review_kind, correction=req.correction, artifact_key=key)
+        call_id = start.get("call_id")
+        if (not isinstance(call_id, str) or not call_id or self.calls.get(call_id) != [key, key]
+                or any(e.get("task_id") != tid for e, _ in records)
+                or any(e.get("milestone_id") != mid for e in (invoked, completed))
+                or updated.get("milestone_id") != (None if task else mid)
+                or any(type(d.get(k)) is not type(v) or d[k] != v for _, d in records for k, v in binding.items())
+                or any(end.get(k) != v for k, v in start.items())
+                or start.get("purpose") != purpose or not start.get("role")
+                or any(e.get("actor") != f"{start['role']}:{start.get('model')}" for e in (invoked, completed))
+                or f"{start.get('provider')}:{start.get('model')}" != review.reviewer
+                or any(start.get(k) != getattr(candidate, k) for k in ("base_sha", "candidate_sha", "tree_sha"))
+                or end.get("status") != "ok" or type(end.get("exit_code")) is not int or end["exit_code"] != 0
+                or receipt.get("operation_id") != "review-result/" + call_id
+                or receipt.get("call_id", call_id) != call_id or receipt.get("request_id") != req.review_id
+                or receipt.get("reviewed_candidate_id") != candidate.candidate_id
+                or receipt.get("verdict") != accepted.effective_verdict.value):
+            return result
+        result.update(call_id=call_id, artifact_key=key, purpose=purpose, role=start["role"], reviewer=review.reviewer)
+        result["status"] = self._output_status(review, call_id)
+        return result
+
+    def _output_status(self, review: Review, call_id: str) -> str:
+        req = review.request
+        candidate = req.candidate
+        node = candidate.node
+        blob = _read_bounded(self.directory / "out" / f"{review.artifact_key}.json", strict=True)
+        if not blob or blob["truncated"]:
+            return "truncated" if blob else "missing"
+        try:
+            text = blob["text"].strip()
+            if text.startswith("```"):
+                header, _, body = text.partition("\n")
+                if header.strip().lower() not in ("```", "```json") or not body.endswith("```"):
+                    raise ValueError
+                text = body[:-3]
+            raw = json.loads(text, object_pairs_hook=_review_object)
+            criteria = {finding.criterion for finding in review.blocking_issues}
+            checks = [dict(asdict(check), refs=list(check.refs)) for check in review.issue_checks]
+            optional = dict(run_id=node.run_id, node_kind=node.node_kind, cycle=candidate.cycle,
+                            correction=req.correction, call_id=call_id, artifact_key=review.artifact_key)
+            if (isinstance(raw, dict) and raw.get("target_id") == node.target_id
+                    and all(raw.get(k, v) == v for k, v in optional.items())
+                    and raw.get("issue_checks", []) == checks
+                    and isinstance(raw.get("blocking_issues", []), list)
+                    and raw.get("candidate_id") == candidate.candidate_id
+                    and raw.get("review_id", req.review_id) == req.review_id
+                    and raw.get("verdict") == review.verdict.value
+                    and raw.get("summary", raw.get("escalate_reason")) == review.summary
+                    and tuple(_finding(item, criteria) for item in raw.get("blocking_issues", []))
+                    == review.blocking_issues):
+                return "available"
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            pass
+        return "mismatch"
 
 
 def read_panel_trace(run_dir: Path, events: list[dict[str, Any]]) -> dict[str, Any]:
@@ -531,20 +638,31 @@ def _float(value: Any) -> float | None:
     return float(value) if isinstance(value, (int, float)) else None
 
 
+_CALL_FIELDS = ("purpose", "call_id", "provider", "cycle", "round", "attempt", "correction", "review_id")
+
+
 def _invocations(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Each ``role_invoked`` event with the outcome of the ``role_completed`` event that follows it."""
     calls: list[dict[str, Any]] = []
-    open_calls: dict[tuple[str, str, str], dict[str, Any]] = {}
+    open_calls: dict[tuple[str, ...], dict[str, Any]] = {}
     for event in events:
         kind = event.get("kind")
         if kind not in ("role_invoked", "role_completed"):
             continue
         actor = str(event.get("actor") or "")
-        key = (actor, str(event.get("task_id") or ""), str(event.get("milestone_id") or ""))
+        payload = _payload(event)
+        key = (actor, str(event.get("task_id") or ""), str(event.get("milestone_id") or ""),
+               str(payload.get("call_id") or ""))
         if kind == "role_invoked":
             role, _, model = actor.partition(":")
-            artifact_key = _payload(event).get("artifact_key")
+            if payload.get("purpose"):
+                if isinstance(payload.get("role"), str):
+                    role = payload["role"]
+                if isinstance(payload.get("model"), str):
+                    model = payload["model"]
+            artifact_key = payload.get("artifact_key")
             call = {
+                **{k: payload[k] for k in _CALL_FIELDS if k in payload and payload.get("purpose")},
                 "event_id": event["id"],
                 "artifact_key": artifact_key if isinstance(artifact_key, str) and artifact_key else None,
                 "role": role,
@@ -559,7 +677,6 @@ def _invocations(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             calls.append(call)
             open_calls[key] = call
         elif key in open_calls:
-            payload = _payload(event)
             call = open_calls.pop(key)
             call["completed_at"] = _float(event.get("created_at"))
             call["status"] = payload.get("status") if isinstance(payload.get("status"), str) else None
@@ -581,7 +698,7 @@ def _task_dependencies(task: dict[str, Any]) -> list[str]:
 def _side(calls: list[dict[str, Any]], side: str) -> list[dict[str, Any]]:
     return [
         {key: call[key] for key in ("event_id", "artifact_key", "role", "model", "created_at", "status",
-                                    "duration_sec")} | {"side": side}
+                                    "duration_sec", *_CALL_FIELDS) if key in call} | {"side": side}
         for call in calls
     ]
 
@@ -597,6 +714,7 @@ def derive_relay_timeline(events: list[dict[str, Any]], *, run_id: str | None = 
             key: call[key]
             for key in ("event_id", "artifact_key", "role", "model", "task_id", "milestone_id", "duration_sec", "status")
         }
+        bar.update({k: call[k] for k in _CALL_FIELDS if k in call})
         bar.update(start=start, end=end, open=end is None)
         by_model.setdefault(call["model"], []).append(bar)
 
