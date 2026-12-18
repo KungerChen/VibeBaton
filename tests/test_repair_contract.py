@@ -291,9 +291,25 @@ class RepairStoreTests(unittest.TestCase):
         deliveries = []
         for number in (1, 2, 3):
             item = RepairRound(number, None, state.candidate, (), (A.file,), "expert", "charged")
-            charged = self.commit(state, item, f"charge-{number}")
-            result = (replace(item, billing_status="voided", void_reason="not dispatched") if number == 1
-                      else replace(item, output_candidate=candidate(number, node), receipt_key=f"gate-{number}"))
+            if number == 1:
+                call = dict(purpose="milestone_repair", cycle=state.cycle, round=number,
+                            candidate_id=item.input_candidate.candidate_id, call_id="test-startup-failed",
+                            role="critical_executor", model="expert", provider="fixture", attempt=1,
+                            artifact_key="fix1", target_id=node.target_id)
+                self.assertTrue(self.store.register_repair_call(
+                    state, item, last_event=self.store.get_events("v1")[-1]["id"],
+                    payload=call, task_id=None, milestone_id=node.target_id))
+                charged = self.store.get_repair_state(node)
+                result = replace(item, billing_status="voided", void_reason="startup_error")
+                with self.assertRaisesRegex(SchemaValidationError, "void evidence"):
+                    self.commit(charged, result, "no-proof")
+                self.assertEqual(self.store.get_repair_state(node), charged)
+                self.store.log_event("v1", "role_completed", actor="critical_executor:expert",
+                                     milestone_id=node.target_id,
+                                     payload=dict(call, status="error", failure_kind="startup_error", exit_code=127))
+            else:
+                charged = self.commit(state, item, f"charge-{number}")
+                result = replace(item, output_candidate=candidate(number, node), receipt_key=f"gate-{number}")
             state = self.commit(charged, result, f"finish-{number}")
             deliveries.append((charged, result))
             with self.subTest(round=number):

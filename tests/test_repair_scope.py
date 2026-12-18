@@ -291,7 +291,7 @@ class ScopedEngineTests(EngineHarness):
         self.enterContext(patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": models}))
         self.enterContext(patch("vibebaton.panel_ranking.read_scene_ranking", return_value=routing().ranking))
 
-    def start_run(self, command="", *, paths=("ui/**",), milestone=False, major=False):
+    def start_run(self, command="", *, paths=("ui/**",), milestone=False, major=False, lean=False):
         self.node = NodeKey("run", "milestone", "M1") if milestone else NODE
         self.before = Candidate(self.node, 0, "C17", self.start, self.start, self.git_command("rev-parse", "HEAD^{tree}"))
         self.rfc_path.write_text("## Constraints\nKeep API stable.\n## Verification & Acceptance Criteria\n"
@@ -301,6 +301,8 @@ class ScopedEngineTests(EngineHarness):
         self.store.create_run(self.repo, self.rfc_path, run_id="run")
         task = TaskSpec("T1", "lookup", description="Resolve prior names", domain="backend", allowed_paths=list(paths),
                         verify_cmd=command, max_self_heal=1)
+        if lean:
+            task = replace(task, reviewer_role=None)
         plan = MilestoneSpec("M1", "delivery", tasks=[task], gate_commands=[command]*2 if command else [])
         self.store.register_plan("run", PlanDAG("1", "small", [plan]))
         with self.store._connect() as conn:
@@ -545,12 +547,36 @@ class ScopedEngineTests(EngineHarness):
         self.assertFalse(self.events("gate_receipt"))
 
     async def test_history_without_child_ledger(self):
-        self.start_run(paths=(), milestone=True)
-        (self.root / FILE).write_text("ordinary delivery")
-        self.git_command("commit", "-qam", "delivery")
+        from vibebaton.config import build_model_catalog
+
+        self.start_run(paths=(), milestone=True, lean=True)
+        with self.assertRaisesRegex(SchemaValidationError, "Unverified"):
+            self.store.complete_task("run", "M1", "T1", actor="worker", message="delivery", duration_sec=0,
+                                     self_heals=0, rejects=0, escalated=False, summary="", commit_sha=self.start)
+        self.assertFalse(self.events("task_passed"))
+
+        # Exercise a real lean task. No child review state is expected, but
+        # the delivery still requires a registered, checked integration.
+        for name in (*self.git, "check_path_whitelist"):
+            if hasattr(git_ops, name):
+                self.enterContext(patch("vibebaton.engine." + name, getattr(git_ops, name)))
+        self.git_command("branch", "ms", self.start)
+        milestone = self.engine._repair_plan(self.node)
+        def deliver(*args, **kwargs):
+            (Path(kwargs["workdir"]) / FILE).write_text("ordinary delivery")
+            return CLIResult("ok", 0, "done", "", 0, [])
+        self.cli.side_effect = deliver
+        success = await self.engine._execute_task(
+            run_id="run", plan=PlanDAG("1","small",[milestone]), milestone_id="M1",
+            spec=milestone.tasks[0], milestone_branch="ms", overrides={},
+            catalog=build_model_catalog(self.engine.cfg, None))
+        self.assertTrue(success, self.store.get_task("run","T1")["last_error"])
+        self.git_command("merge","--ff-only","ms")
         sha = self.git_command("rev-parse", "HEAD")
-        self.store.complete_task("run", "M1", "T1", actor="worker", message="delivery", duration_sec=0,
-                                 self_heals=0, rejects=0, escalated=False, summary="", commit_sha=sha)
+        event, = self.events("task_passed")
+        self.assertEqual((event["merge_base_sha"],event["commit_sha"]), (self.start,sha))
+        self.assertNotEqual(self.start,sha)
+        self.assertEqual(self.git_command("show", sha + ":" + FILE),"ordinary delivery")
         self.assertIsNone(self.store.get_repair_state(NODE))
         initial = self.store.get_repair_state(self.node)
         candidate = replace(initial.candidate, candidate_sha=sha, tree_sha=self.git_command("write-tree"))

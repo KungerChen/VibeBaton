@@ -6370,3 +6370,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - AC11、AC17。engine.py 仅为旧场景传入 legacy_scene。git_ops.py 按门禁完整 SHA 做 squash，比较目标旧值后更新。v1 继续验证源引用、工作树和合入意图。tests/test_repair_merge.py 用同一次审核者越界提交检查严格模式、意图、契约混用和旧版结果，核对源、目标树、父提交与回执。
 - 新 Git 回归及原场景入口用例分别单跑通过。修前启动的十模块命令最终退出 1，场景在修后独跑通过并标记 FLAKY，冲突模块与另一批测试并行时仍有 2 项超过 30 秒，签收和回执未派发。
 - 修后 run_tests_parallel.py 指定五模块 54 项通过（1793.069 秒）。gate-0 分组复核，test_repair_engine 在五模块中通过 22 项，test_conflict_resolver_engine 单跑通过 4 项（39.372 秒），其余八模块通过 93 项（372.794 秒），三组均无重试和未跑。git diff --check 通过。并发超时风险仍在，保留原门禁和超时。已定向自测，待引擎集成及全量门禁、用户验收。
+
+<a id="20261217-204135-m5-receipt"></a>
+## 20261217-204135-m5-receipt
+
+- 55bd1d M5 两轮自动预算已用完，第二轮模型在等待测试时 stalled，未产生已提交变化。门禁 1085 的旧 M4 用例直接调用 v1 完成事务，单独复现 Unverified or stale task completion。依用户两轮后宿主接管要求，只登记两份旧测试依赖，未修改产品守卫。
+- test_repair_scope.py 增加直接完成必须被拒绝的断言。改用真实隔离 Git、实际任务执行、准备、合入与最终交付回执产生无子账本的历史，核对前后 SHA 和内容，保留独立文件不能扩权的校验。预登记前序模块还发现旧 M1 测试用自然语言作废里程碑额度。test_repair_contract.py 现用真实事务预占，先断言无回执拒退，再在测试库记录配对的启动故障，保留跨 ID 重放去重断言。
+- 证据 vb-p32/evidence/m5-history-red.log、m5-history-migration.log、m5-shadow.log、m5-contract-corrected.log。7 模块 292 项初跑仅旧计量用例报错，修复后该模块 20 项全过，2.491 秒。分批结果不能代替同提交正式门禁，仍待 M5 首审和全部门禁。回退参考 3339fffb。
