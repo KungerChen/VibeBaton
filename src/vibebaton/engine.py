@@ -44,8 +44,8 @@ from .config import (
     build_model_catalog,
 )
 from .db import (
-    ActiveRunError, ApprovalPolicySnapshot, DecisionKind, RunTerminalError, StateStore, registered_candidates,
-    run_directory,
+    ActiveRunError, ApprovalPolicySnapshot, DecisionKind, RunTerminalError, StateStore, _is_zero_test_gate_error,
+    handoff_verification, registered_candidates, run_directory,
 )
 from .evidence import receipt_payload, record_gate_receipts, run_snapshot_path, summarize_output_text
 from .gates import GateSuiteResult, out_of_scope_failing_tests, run_gate_suite
@@ -4519,6 +4519,59 @@ class OrchestrationEngine:
             return stop("dispatch_unconfirmed", candidate_ref=ref)
         return stop("existing_candidate", candidate_ref=ref)
 
+    async def _verify_handoff_task(
+        self, run_id: str, milestone_id: str, spec: TaskSpec, milestone_branch: str,
+        obligation: dict[str, Any], start_time: float,
+    ) -> bool:
+        """Verify-only: run the task gate on the fixed handed-back commit, never re-merge it.
+
+        The commit must still be in the milestone branch. No command, zero tests or a failed gate leave
+        the task FAILED with the reason, in the same cycle and without a free round.
+        """
+        sha = obligation["handoff_sha"]
+
+        def fail(reason: str, detail: str) -> bool:
+            message = f"Handoff verification of {spec.id} failed: {detail}"
+            self.store.log_event(run_id, "handoff_verification_failed", task_id=spec.id, milestone_id=milestone_id,
+                                 message=message, payload={"reason": reason, "handoff_sha": sha})
+            self.store.update_task(run_id, spec.id, status=TaskStatus.FAILED, last_error=message,
+                                   duration_sec=time.monotonic() - start_time)
+            return False
+
+        self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
+        if _run_git(self.repo_path, ["merge-base", "--is-ancestor", sha, "refs/heads/" + milestone_branch],
+                    check=False).returncode:
+            return fail("handoff_commit_missing", f"{sha[:7]} is no longer in {milestone_branch}")
+        if not (spec.verify_cmd or "").strip():
+            return fail("no_verification_command", "the task has no verification command to run")
+        isolated = self._worktree_root() / run_id[-6:] / f"handoff-{spec.id.lower()}"
+        if isolated.exists():
+            remove_worktree(self.repo_path, isolated, allow_detached=True, force=True,
+                            worktree_settings=self.cfg.worktree)
+        create_worktree(self.repo_path, isolated, None, sha, worktree_settings=self.cfg.worktree)
+        try:
+            suite = await self._run_gates(run_id, "task", spec.id, [spec.verify_cmd], isolated,
+                                          task_id=spec.id, milestone_id=milestone_id)
+            moved = resolve_ref_sha(isolated, "HEAD") != sha
+        finally:
+            remove_worktree(self.repo_path, isolated, allow_detached=True, force=True,
+                            worktree_settings=self.cfg.worktree)
+        summary = suite.summary_text()
+        output = "\n".join([summary, *(f"{r.stdout}\n{r.stderr}" for r in suite.results)])
+        if moved:
+            return fail("handoff_checkout_moved", "the verification checkout left the handed-back commit")
+        if _is_zero_test_gate_error(output):
+            return fail("zero_tests", "the verification command ran no tests")
+        if not suite.passed:
+            return fail("gate_failed", summary[:2000])
+        if not self.store.complete_handoff_verification(
+                run_id, spec.id, handoff_sha=sha, verify_cmd=spec.verify_cmd,
+                duration_sec=time.monotonic() - start_time):
+            self.store.log_event(run_id, "handoff_verification_stale", task_id=spec.id, milestone_id=milestone_id,
+                                 payload={"handoff_sha": sha})
+            return False
+        return True
+
     async def _finish_v1_task(
         self, state: rr.NodeState, gates: evidence.GateEvidence, spec: TaskSpec, workdir: Path,
         branch: str, milestone_id: str, target: str, overrides: dict[str, str],
@@ -4674,6 +4727,11 @@ class OrchestrationEngine:
         human_approval = approval if approval and approval["source"] == "human" else None
         # Retries layer scope extensions and a note over the immutable plan entry.
         events = self.store.get_events(run_id, limit=-1)
+        if (self.store.repair_contract(run_id) == Contract.V1
+                and (obligation := handoff_verification(events, spec.id)) is not None):
+            # Verify-only handoff: no worker and no model, only the task gate on the fixed commit.
+            return await self._verify_handoff_task(run_id, milestone_id, spec, milestone_branch, obligation,
+                                                   start_time)
         overlay = diagnosis.task_overlay(events, spec.id, spec.allowed_paths)
         # Read after dispatch, so it includes every choice accepted while the task was PENDING.
         node = diagnosis.node_models(events, "task", spec.id)
@@ -6097,6 +6155,22 @@ class OrchestrationEngine:
         )
         if returned_by_owner and isinstance(note, str) and note.strip():
             handoff_criteria.append(f"Project owner handoff note:\n{note.strip()}")
+        if returned_by_owner and latest_retry.get("verify_task_ids") is not None:
+            record = next((evidence._payload(e).get("handoff_plan") for e in reversed(self.store.get_events(run_id, limit=-1))
+                           if e["kind"] == "manual_handoff_returned"
+                           and evidence._payload(e).get("handoff_sha") == latest_retry.get("handoff_sha")), None) or {}
+            # A handed-back commit is not reviewed per task. The milestone review owns its clauses.
+            for item in record.get("obligations") or []:
+                if item["group"] == "verify":
+                    handoff_criteria.append(
+                        f"Task {item['task_id']} passed only by its gate on handed-back commit "
+                        f"{record['handoff_sha'][:12]}"
+                        + (" with test-only changes" if item.get("test_only") else "")
+                        + f". Confirm its acceptance criteria and open issues {item['issue_ids'] or 'none'} "
+                        f"against {', '.join(item['paths'])}.")
+            for task_id in record.get("affected_passed_task_ids") or []:
+                handoff_criteria.append(f"Task {task_id} had passed before, and the handed-back commit "
+                                        f"{record['handoff_sha'][:12]} changed its files. Recheck its acceptance criteria.")
         fix_round = len(charged_fixes)
         amendment_remediation = any(fix.get("decision_kind") == "milestone_amendment" for fix in charged_fixes)
         round_zero = bool(deferrals) and not scope_fix_started and not returned_by_owner

@@ -6658,12 +6658,18 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True)
 
             changed_files = handoff.changed_files_between(repo, baseline_sha, head_sha)
-            retried = store.return_handoff_run(
-                run_id, milestone_id=info["milestone_id"], branch_name=branch_name,
-                baseline_sha=baseline_sha, handoff_sha=head_sha, note=note, idempotency_key=key,
-                rerun_failed_tasks=rerun_failed_tasks, changed_files=changed_files,
-                before_return=release_takeover, resume_message="Run resumed after manual handoff",
-            )
+            try:
+                retried = store.return_handoff_run(
+                    run_id, milestone_id=info["milestone_id"], branch_name=branch_name,
+                    baseline_sha=baseline_sha, handoff_sha=head_sha, note=note, idempotency_key=key,
+                    rerun_failed_tasks=rerun_failed_tasks, changed_files=changed_files,
+                    before_return=release_takeover, resume_message="Run resumed after manual handoff",
+                )
+            except diagnosis.DiagnosisError as exc:
+                if not exc.code.startswith("handoff_"):
+                    raise
+                # The handed-back commit cannot be attributed. Nothing was written or released.
+                raise _LineageError(exc.code.upper(), str(exc), changed_files=list(changed_files)) from exc
         if retried.replayed:
             self._send_json(200, web_diagnosis.retry_replay(store, run_id, payload, handoff_mode=True) or {})
             return

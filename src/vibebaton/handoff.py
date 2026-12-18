@@ -352,13 +352,16 @@ def changed_files_between(repo: Path, baseline_sha: str, head_sha: str) -> tuple
     if not baseline_sha or not head_sha or baseline_sha == head_sha:
         return ()
     try:
-        proc = git_ops._run_git(repo, ["diff", "--name-only", "-z", f"{baseline_sha}..{head_sha}"], check=False)
+        # A rename moves ownership of both names, so list each side.
+        proc = git_ops._run_git(
+            repo, ["diff", "--no-renames", "--name-only", "-z", f"{baseline_sha}..{head_sha}"], check=False,
+        )
     except git_ops.GitError:
         return ()
     if proc.returncode != 0:
         return ()
     return tuple(
-        part.replace("\\", "/").lstrip("./")
+        part.replace("\\", "/").removeprefix("./")
         for part in proc.stdout.split("\0")
         if part
     )
