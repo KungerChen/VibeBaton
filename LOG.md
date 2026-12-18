@@ -6511,3 +6511,93 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - review_repair.repair_trigger 以最近经凭据核实的失败集成输出或原审核候选为依据。除周期和候选 ID 外，节点、基线、提交和树都要一致。tests/test_repair_milestones.py 验证两次非法回执和第三次成功、两份草稿、三次独立计数、原问题复核及错误输入拒绝。
 - m6-1355-red.log 实际复现两次 Invalid repair JSON 后 pending_milestone_review。m6-1355-green.log 两组测试通过，含集成后重试与人工替代。前一提交为 80b1be69，正式门禁仍由原执行器逐项验证。
 - 状态为已定向自测，待原项签收。
+
+<a id="20261218-142000-m7-walkthrough"></a>
+## 20261218-142000-m7-walkthrough  Phase 32 四条离线走查与验收对照
+
+- 2026-12-18 14:20 PST 起，分支 `baton/55bd1d/m7-t09`，起点 `54a7511a`。仅新增 `tests/test_repair_walkthrough.py` 并追加本记录和索引。回退本轮可撤销这三处增量。旧 `test_e2e_pipeline` 保留无标记运行第 5 次转计划席的历史断言。
+- 首轮指定模块 4 项，3 失败、1 错误。复核和独跑均未通过。本地 CLI 命令只传强度，执行前被 `Worker outside current execution authority` 拦截，交还用例尚无节点状态。模板补传 `{model_name}` 并在子进程对照实际型号。另一次直接串行复查首项通过，后 3 项建库报 `missing config value GIT_CONFIG_VALUE_0`。Windows 恢复空环境值后 Git 配置对不完整，临时仓库显式隔离继承配置。
+- 加入归档检查后，正常、升档和交还通过，格式恢复在归档中核对未决决定失败，复核同样失败。原因见 `db.py::_list_open_decisions_in_conn`，归档时查询明确过滤待办。修正后分别断言归档时操作列表为空、SQLite 的 open 行全字段不变、解档后同一决定重新可见。版本错误只注入临时库的副本，保留运行库和 Git 引用。
+
+### 走查方法和证据位置
+
+四例各用临时 Git 仓库、用户目录、凭据路径及随机回环端口。通过 `/api/runs/repair-preview` 和 `/api/runs/start` 创建，校验 `run_created.repair_contract=1`、确认快照和同 ID 重放。仅记录守护进程启动请求，由测试进程直接调用 `execute_run`，恢复时重建引擎。就绪状态和目录档位为固定样本。所有席位使用本地 Python CLI 子进程，型号均为模拟标签。
+
+| 用例 | 可复核事实 | 证据 |
+| --- | --- | --- |
+| `test_normal` | 计划、首做、任务审核、里程碑审核共 4 次，无返修和升档 | `role_invoked` 与 `role_completed`、待签收归档 |
+| `test_upgrade` | 不匹配快照返回 409，未建运行。计划首次 429，首次写越界，第二次被机械拦截。随后两次小修打回，同一 B001 从新增、仍开到解决，第二轮 Luna Medium → High。共 11 次，其中计划 2、首做和自愈 3、返修 2、任务审核 3、里程碑审核 1。计划席从未执行 | `quota_rate_limited` → `whitelist_violation` → `mechanical_gate_caught` → 两次 `task_review_rejected` → `task_step_up.call_id` → 任务及里程碑通过 |
+| `test_handoff` | 专家 High 已到上限，2 次有效打回只派发 1 轮返修。停止时已调用 5 次，B001 未结。归档恢复后在接管检出提交，交还时任务仍未通过。只增加任务和里程碑审核，共 7 次 | `repair_routing` 末项为 `no_eligible_upgrade`、空目标。交还 SHA 等于复核候选 |
+| `test_format` | 无效 JSON 后补正一次，再错进入人工等待。有效打回与返修均为 0。解档后通过 `resolve` 批准重审，三次任务审核对应同一候选，只采纳一次。共 6 次 | `review_invalid` 的 correct、wait，`run_decisions`、`review_retry` 与最终审核 |
+
+`assert_dispatch` 对照子进程临时 `calls.jsonl`、事件用途、型号、候选和调用键。`delivered` 核对任务详情、SQLite 节点、门禁和审核候选、运行结果引用及最终树，使用原始 SHA 反查错误交付证明。四例均止于 `READY_FOR_FINAL_GATE`，结果分支相对 main 只增加 `greeting.txt`，内容为 `Hello world`。人工签收前 main 的 SHA 保持起点。临时目录随测试清理，保留上表和可重放断言。
+
+### 版本交接演练
+
+- 另在交还用例的隔离仓库用 `git archive pre-rfc-p32-20261215 src/vibebaton` 取出旧版 Python 源码（`6185cf0`）。在隔离前读取标签，避免临时 Git 配置隔离后仓库所有者校验拒绝访问。旧版子进程核实模块路径后创建无标记 PAUSED 记录。SQLite backup 复制无返修表的库，新版连续两次打开，按旧契约恢复至 RUNNING，生成战报后暂停归档。同库由正式入口创建谱系 v1。
+- 交还前将新版 FAILED 库另存并排除出旧版交接清单。旧版只打开旧库副本，读历史战报、恢复、暂停、归档并新建到 PENDING。复查新版副本的 49 条事件和节点状态不变，B001 仍开，两个候选引用核对成功。旧记录没有新状态。兼容引擎继续交还至待签收。未将任何备份覆盖到原库。
+- 这是人工分库交接。旧版 `StateStore.claim_run_execution` 未识别 v1 标记，不能靠它自动拒绝未结束的新版运行。实际切换前停收新任务，逐一核对所有未结束和可恢复的运行，保留其库、工作树、引用和证据，交兼容版本走完、人工交接或明确终止。核对无冲突后才可整组切换 Studio、守护进程、CLI、MCP 和种子。未演练生产切换或旧版直接接入混合库。
+
+### AC01–AC38 证据对照
+
+表中短名 `X` 指向 `tests/test_repair_X.py`。本轮只执行 `walkthrough`。标为“部分实测”的行只覆盖表内所述样本，其余组合待引擎核验。“待核验”给出已有回归位置，不计入本轮通过数。历史依据见 [M1](#20261215-164029-p32-m1-store)、[M2](#20261215-201116-p32-m2-review)、[M3](#20261217-064800-m3-routing)、[M4](#20261217-105705-m4-scope)、[M5](#20261217-221247-m5-owner-verification)、[M6](#20261218-0500-m6-recovery-entry)。
+
+| 编号 | 核对内容和证据位置 | 本轮状态 |
+| --- | --- | --- |
+| AC01 | `issue_history` 三轮新旧问题、复发和同名隔离。走查升档保持同一 B001 | 部分实测 |
+| AC02 | `verdicts`、`review` 分级、空拒绝、矛盾结论及范围修订 | 待核验 |
+| AC03 | `walkthrough.test_format` 无效 JSON 一次补正后等待、原候选重审。其他异常见 `review_calls` | 部分实测 |
+| AC04 | `review_calls` 传输、模板、备用与认证。走查的 429 发生在计划阶段 | 待核验 |
+| AC05 | `walkthrough.test_upgrade` 两次有效拒绝只升一次。无自愈的 3 执行、3 审核见 `task_sequences` | 部分实测 |
+| AC06 | `thresholds`、`takeovers` 重大返工和回归提前接管 | 待核验 |
+| AC07 | `walkthrough.test_handoff` 无合格目标不扣第二轮。预算矩阵见 `thresholds`、`milestones` | 部分实测 |
+| AC08 | `walkthrough.test_upgrade` 确认席位同型号升档。锁定、备用和冷却见 `choices`、`routing` | 部分实测 |
+| AC09 | `takeovers`、`engine` 专家漏修、依赖阻断和一次合入 | 待核验 |
+| AC10 | `takeovers`、`task_sequences` 逐入口接管及复审责任 | 待核验 |
+| AC11 | `task_sequences` 场景、精简流程和旧版样本 | 待核验 |
+| AC12 | `milestones` 两轮里程碑修复和结果引用时序。走查升档发生在任务层 | 待核验 |
+| AC13 | `scope` 仅修阻断项，拒绝顺手修改及回执不符 | 待核验 |
+| AC14 | `paths`、`permissions`、`git` 精确授权与 Git 操作。走查首次越界未进入结果树 | 部分实测 |
+| AC15 | `delta`、`scope` 完整增量和疑点说明 | 待核验 |
+| AC16 | `criteria`、`gate_suite` 长条款、漏回执、验证轮和零测试 | 待核验 |
+| AC17 | `walkthrough.delivered` 任务、里程碑、结果树一致，错误交付 SHA 被拒。冲突和分支移动见 `merge` | 部分实测 |
+| AC18 | `walkthrough.assert_dispatch` 核对重试、补正、升档的实际调用。限额与缺费用见 `usage` | 部分实测 |
+| AC19 | `restart`、`recovery` 进程中断、并发及合入回执对账 | 待核验 |
+| AC20 | `walkthrough.test_handoff` 人工提交后仍需复审。指定重试见 `retry`。实际恢复抽屉缺少新版选项 | API 部分实测，界面待修 |
+| AC21 | `walkthrough.unsigned` 签收前 main 不动。审批、诊断及挂账见 `decisions`、`permissions` | 部分实测 |
+| AC22 | 上述旧库演练和 `walkthrough.archive_and_restore` 拒绝未知或矛盾版本。普通 v1 和引用释放见 `archive` | 部分实测 |
+| AC23 | `surface`、`evidence`、`web/src/components/guided/repairPreview.test.ts`。预览、重放与任务详情已查，浏览器战报首过率与打回历史不符 | 发现偏差，待修 |
+| AC24 | `walkthrough` 四例及下列浏览器记录 | 自动化 4/4，浏览器四例已检查，界面偏差待修 |
+| AC25 | `capabilities`、`choices` 目录冲突、同榜与别名 | 待核验 |
+| AC26 | `capabilities`、`surface` 核实强度来源、提供方清单和命令模板 | 待核验 |
+| AC27 | `walkthrough.launch` 快照开关不匹配返回 409，同 ID 只启动一次。目录漂移和子运行见 `surface` | 部分实测 |
+| AC28 | `usage`、`recovery` 触顶续跑基线和累计消费 | 待核验 |
+| AC29 | `walkthrough.test_format` 明确审核重试用途，携带决定 ID 和策略版本。其余权限见 `decisions` | 部分实测 |
+| AC30 | `retry` 多节点定向重试和幂等性。恢复抽屉缺少新版任务选择所需的输入 | 多节点待核验，界面待修 |
+| AC31 | `handoff` 部分交还、未改节点与共享文件。走查仅单节点 | 多节点待核验，界面待修 |
+| AC32 | `paths`、`git` 字面文件名、大小写和重命名两端 | 待核验 |
+| AC33 | `walkthrough.archive_and_restore` 失败、等待人工、待签收的归档副本。暂停、引用丢失及依赖见 `archive` | 部分实测 |
+| AC34 | `issue_history.test_ac34_unresolved_b_and_raw_evidence_survive_empty_new_blockers`。升档例第二轮无新增，旧项仍开 | 部分实测 |
+| AC35 | `evidence` 历史命名、最终通过后仍标记及可信事件来源 | 待核验 |
+| AC36 | 旧库恢复和新版正式创建见演练。代审见 `evidence`，源码、wheel 与临时种子见 `distribution` | 部分实测 |
+| AC37 | `evidence`、`takeovers` 相同型号不同职责、独立复审。走查同型号的两个审核席不代替同型号接管 | 待核验 |
+| AC38 | `task_sequences`、`milestones` 返修中再次门禁失败及原基线。走查机械失败在初审前 | 待核验 |
+
+### 隔离浏览器观察
+
+- 内置浏览器连接不可用。使用已安装的无头 Chrome、临时用户目录和 Vite 开发服务，仅访问本机回环地址，前端缓存写入临时目录。浏览器由页面中的临时测试脚本操作控件，按可见文本和控件状态核对。未构建前端。Chrome 独立 GPU 进程启动失败，改用进程内 GPU。首次拦截同步接口时误拦 `syncSplashMotion.ts`，收窄为 API 请求后页面正常。预检遇 403 后按测试端口配置开发来源。未连接外部服务。
+- 通过 API 发车后进入对应 Studio 运行页。初次访问正常和升档的签收页时，页面自动请求 `/translations` 的通俗解释，额外启动本地脚本，末次候选比对报错。测试环境设置 `VIBEBATON_OFFLINE_BRAINSTORM=1` 并清除宿主运行标识，保留调用数断言。模拟环境的本机工具状态栏仍显示没有可用编码工具，不能据此确认真实客户端就绪。
+- 正常例进入 Final Sign-Off，显示 1/1、1 个改动文件及不同的起点和结果。点击收起并展开内嵌战报，正文可见性为真、假、真。报告显示审核 2 次、返修 0 次，未报费用标为 unknown。示例门禁只检查前缀，未绑定完整 RFC 条款，签收摘要仍提示该条待检查。
+- 升档例的签收页保留 Flagged in review 和 Reworked，机械拦截显示 1 次。**AC23 发现统计不一致，待宿主处理**。重放 `test_upgrade` 到待签收，打开战报，只有一个普通任务，已记录两次有效打回和两轮返修，但 Bulk Worker First-Pass Rate 为 100.0%，任务表打回为 0。`src/vibebaton/report.py` 的 `routine_first_pass` 和任务表使用 `review_reject_count`。应对照 v1 的实际拒绝历史复核这两处口径，保留旧版报表兼容性。本任务无权修改报表。
+- 交还例显示 FAILED、`no_eligible_upgrade` 和 Terra High。点击 Manual takeover 展开接管区，可见先编辑、提交再交还的提示。提交前按钮禁用，未写交还事件，调用保持 5 次。**AC20、AC30、AC31 的前端接入待修**。页面找不到 `handoff-rerun-verify`、`handoff-rerun-rerun` 和提示。核对 `web/src/components/guided/ContextDrawer.tsx` 的 `FailedRunDecisionPanel`，调用 `FailureRecoverySection` 时缺少 `repair`。`FailureRecoverySection.tsx` 仅在 `repair?.contract === 1` 时取失败任务，否则使用空列表，跳过定向选择和交还选项。API 交还已验证，页面选择未通过。两文件均在白名单外。
+- 格式异常例在等待时看到 `review_invalid/json`，审批卡说明只重新审核原候选。选择批准后按钮为 Approve，再选拒绝后批准取消，按钮为 Reject and pause the run。未提交页面选择，待办仍在、无决定事件。英文界面中诊断正文仍为中文。实际恢复由隔离用例通过 API 完成。
+
+### 检查范围与交接
+
+- 最终源码运行 `python scripts/run_tests_parallel.py test_repair_walkthrough`，1 模块 4 项首跑通过，418.926 秒，退出码 0。零测试模块 0，未派发 0，跳过 0，模块重试 0，FLAKY 0。脚本内模拟的 429 重试只计入走查调用。未改动旧四级测试。
+- 离线解释开关生效后分别收起、再展开正常和升档页的内嵌战报，脚本调用保持 4 和 11 次。升档页明细有第二轮 `repeated_rejection`、`valid_rejects=2`、`repairs_used=2` 和 Medium → High，通过后连续打回数归零。该历史与上面的首过率摘要不一致。
+- 第二次模块运行中，首跑和立即复核均因归档断言失败。修正后的独跑通过，脚本汇总 4 项、1 个 FLAKY 模块，合计 773.641 秒。该轮不同进程读到的测试版本不同，单列保留，另以最终源码从头执行指定命令。
+- 本轮未发现独立基线测试失败。历史 M6 的 `test_repair_decisions` 冲突和后续处理见 [恢复记录](#20261218-0500-m6-recovery-entry) 和 [修正](#20261218-0730-m6-auto-apply-hold)。本轮未重跑这些模块。
+- 引擎待执行并等待完成的集成门禁为 `python scripts/run_tests_parallel.py`、`npm --prefix web test`、`npm --prefix web run typecheck`、`npm --prefix web run build -- --configLoader runner`。由宿主按集成提交补记结果及零测试、跳过、未派发、重试、不稳定项和独立基线失败。AC 对照表的待核验项、双语一致性、发车控件完整操作、安装包和临时种子加载尚未在本轮验证。
+- 真实模型验证尚待单独授权。建议先在新隔离仓库只验正常流程，最多 4 次，人工核对账单后再决定是否测升档、交还、异常恢复，分别最多 11、7、6 次，合计上限 28 次。建议总预算 30 美元、累计模型时间 45 分钟，触及任一上限即停，无法确认计费时不派发。真实服务不主动制造限流。未调用产品真实模型，未发布、未合入 main，未更新 README 或在用种子。
+- 状态为本任务已自测，待用户验收。主机侧先复核战报及失败抽屉两处问题，修复后重走升档和人工交还页。用户最终核对发车授权范围、实际升档和停止理由、返修记录、交还选择及签收前后的分支，保留签收和发布决定。
