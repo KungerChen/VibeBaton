@@ -233,6 +233,7 @@ class Review:
     task_findings: tuple[tuple[str, Finding], ...] = ()
     # Receipt IDs refer to this accepted review's immutable gate suite.
     resolution_proofs: tuple[tuple[str, str, Coverage], ...] = ()
+    handoff_checks: tuple[IssueCheck, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -475,6 +476,8 @@ def decode_state(raw: str) -> NodeState:
             "change_checks": tuple(ChangeCheck(**{**c, "issue_ids": tuple(c["issue_ids"])})
                                    for c in r.get("change_checks", ())),
             "resolved_deferral_ids": tuple(r.get("resolved_deferral_ids", ())),
+            "handoff_checks": tuple(IssueCheck(**{**c, "refs": tuple(c["refs"])})
+                                    for c in r.get("handoff_checks", ())),
             "deferred_items": tuple(map(DeferredScopeItem.from_dict, r.get("deferred_items", ()))),
             "task_findings": tuple((key, finding(f)) for key, f in r.get("task_findings", ())),
             "resolution_proofs": tuple(
@@ -898,6 +901,7 @@ class ReviewContext:
     deferral_ids: tuple[str, ...] = ()
     deferrals_verified: bool = True
     bindings: tuple[CriterionBinding, ...] | None = None
+    handoff_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1026,7 +1030,8 @@ def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
     reason = raw.get("escalate_reason")
     reason = "" if reason is None else _text(reason, "escalate_reason", optional=True)
     if verdict == VerdictKind.PLAN_AMENDMENT:
-        for field in ("blocking_issues", "issue_checks", "change_checks", "resolved_deferral_ids", "deferred_items"):
+        for field in ("blocking_issues", "issue_checks", "change_checks", "resolved_deferral_ids", "deferred_items",
+                      "handoff_checks"):
             if raw.get(field, []) != []:
                 raise SchemaValidationError(f"Amendment cannot adjudicate {field}")
         return Review(request, ctx.reviewer, verdict, _text(raw.get("summary", reason), "amendment reason"),
@@ -1098,6 +1103,17 @@ def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
     if ((confirmed or ctx.deferral_ids) and state.node.node_kind != "milestone"
             or not set(ctx.deferral_ids).issuperset(confirmed) or set(confirmed).intersection(issues)):
         raise SchemaValidationError("Unexpected resolved_deferral_ids")
+    handoffs: dict[str, IssueCheck] = {}
+    for item in _objects(raw.get("handoff_checks", []), "handoff_checks"):
+        key = _text(item.get("id"), "handoff_checks.id")
+        refs = _ids(item.get("refs"), f"{key}.refs")
+        if (key not in ctx.handoff_ids or key in handoffs or state.node.node_kind != "milestone"
+                or item.get("result") != "resolved" or not refs or not evidence_ids.issuperset(refs)):
+            raise SchemaValidationError("Invalid handoff review evidence")
+        handoffs[key] = IssueCheck(key, "resolved", refs, _text(item.get("evidence"), f"{key}.evidence"))
+    if (verdict == VerdictKind.PASS or not unresolved and not any(f.tier == "blocking" for f in findings)):
+        if set(ctx.handoff_ids) != handoffs.keys():
+            raise SchemaValidationError(f"Missing handoff_checks: {sorted(set(ctx.handoff_ids) - handoffs.keys())}")
     verified = ctx.deferrals_verified and sorted(confirmed) == sorted(ctx.deferral_ids)
     if ctx.scope_review and not deferred and "deferred_items" not in raw and not unresolved and not any(
         f.tier == "blocking" for f in findings
@@ -1119,7 +1135,7 @@ def _validate_payload(raw: dict[str, Any], ctx: ReviewContext) -> Review:
         request, ctx.reviewer, verdict, summary, findings, tuple(checks), nitpicks, reason, ctx.artifact_key,
         raw["delta_result"], verified, changes, confirmed, deferred,
         tuple((key, issue.finding) for key, issue in issues.items() if key.startswith("task/")),
-        tuple(proofs),
+        tuple(proofs), tuple(handoffs.values()),
     )
 
 

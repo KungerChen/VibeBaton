@@ -484,3 +484,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261218-0500-m6-recovery-entry | 2026-12-18 | M6 统一任务恢复入口、限额守卫与跨阶段验证，汇总 M6 | [LOG.md](LOG.md#20261218-0500-m6-recovery-entry) | 已定向自测，待引擎门禁和独立核销
 20261218-0730-m6-auto-apply-hold | 2026-12-18 | M6 诊断遇未决决定交由存储层拦截，修复 T05/T08 守卫冲突 | [LOG.md](LOG.md#20261218-0730-m6-auto-apply-hold) | 已定向自测，待引擎门禁和独立核销
 20261218-063357-m6-host-retry-admission | 2026-12-18 | M6 宿主接管，修复调度恢复、授权、周期和调用计量 | [LOG.md](LOG.md#20261218-063357-m6-host-retry-admission) | 宿主处理中，尚未交还
+20261218-065158-m6-host-recovery-receipts | 2026-12-18 | M6 以 Git 回执恢复中断并核验人工交还的每个节点 | [LOG.md](LOG.md#20261218-065158-m6-host-recovery-receipts) | 宿主处理中，尚未交还

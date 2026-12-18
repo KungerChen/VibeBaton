@@ -12,6 +12,13 @@ Return one JSON object. Copy target_id and candidate_id exactly. Include verdict
 arrays blocking_issues, issue_checks and change_checks, even when empty. Include
 resolved_deferral_ids (possibly empty) for pending scope deferrals.
 
+When manual_handoffs is present, compare each manual_delta with the current delivery,
+the named task's acceptance criteria and the candidate evidence. Include previously
+passed tasks and test-only changes. For each verified obligation return a handoff_checks
+entry with its exact id, result "resolved", a nonempty refs array of supplied evidence
+IDs and a specific evidence string. PASS requires every obligation. Report any defect
+that prevents confirmation as a blocking issue and leave that obligation unresolved.
+
 - List only new findings in blocking_issues. A blocking defect needs file (exact
   repository-relative path), positive line or symbol, category, message describing
   reproducible behavior, criterion (supplied ID), suggested_fix and verification.

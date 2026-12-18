@@ -277,6 +277,73 @@ class VoidRefundTests(RecoveryFixture):
         self.assertEqual(len(self.events(state.node.run_id, "repair_round_voided")), 1)
 
 
+class SchedulerRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    def task(self, *, reviewer="milestone_reviewer", command=True):
+        from tests.test_repair_recovery import UnifiedTaskRecoveryTests
+
+        fixture = UnifiedTaskRecoveryTests()
+        loop = engine_tests.TaskLoopTests()
+        loop.enterContext = self.enterContext
+        loop.prepare(limit=2, reviewer=reviewer, command=command)
+        fixture.loop, fixture.case, fixture.store, fixture.node = loop, loop.case, loop.case.store, loop.node
+        return fixture
+
+    async def test_unreviewed_task_reconciles_git_before_worker_and_exactly_once(self):
+        fx = self.task(reviewer=None)
+        with mock.patch.object(StateStore, "complete_task", side_effect=Crash()):
+            with self.assertRaises(Crash):
+                await fx.enter([fx.loop.right], False)
+        head = fx.loop.git("rev-parse", "ms")
+        before = fx.purposes()
+        self.assertEqual(before, ["task_execute"])
+        self.assertFalse(fx.case.events("task_passed"))
+        await fx.scheduled([])
+        fx.assert_merged_once()
+        self.assertEqual(fx.loop.git("rev-parse", "ms"), head)
+        self.assertEqual(fx.purposes(), before)
+
+    async def test_approved_candidate_survives_removed_branch_and_archive(self):
+        fx = self.task(command=False)
+        with mock.patch.object(fx.case.engine, "_publish_candidate", side_effect=Crash()):
+            with self.assertRaises(Crash):
+                await fx.enter([fx.loop.right, "PASS"], False)
+        state = fx.store.get_repair_state(fx.node)
+        task = fx.store.get_task("run", "T1")
+        git_ops.remove_worktree(fx.case.repo, Path(task["worktree_path"]), branch_name=task["branch_name"])
+        git_ops.check_candidate_ref(fx.case.repo, state.candidate)
+        fx.store.pause_run("run")
+        fx.store.archive_run("run")
+        fx.store.unarchive_run("run")
+        fx.store.resume_run("run")
+        await fx.scheduled([])
+        fx.assert_merged_once()
+        self.assertEqual(fx.purposes(), ["task_execute", "task_review"])
+
+    async def test_restart_releases_a_proven_nonstart_and_not_an_unknown_call(self):
+        from vibebaton.cli_runner import CLIResult
+
+        fx = self.task()
+        record = fx.store.log_event
+
+        def after_nonstart(run_id, kind, *args, **kwargs):
+            record(run_id, kind, *args, **kwargs)
+            if kind == "role_completed" and kwargs["payload"].get("purpose") == "task_repair":
+                raise Crash()
+
+        def failed_launch(*args):
+            return CLIResult("error", 1, "", "", 0, [], failure_kind="startup_error")
+
+        with mock.patch.object(fx.store, "log_event", side_effect=after_nonstart):
+            with self.assertRaises(Crash):
+                await fx.enter([fx.loop.wrong, "MINOR_FIX", failed_launch], False)
+        self.assertEqual(fx.store.read_recovery(fx.node).point, RecoveryPoint.DISPATCH_REGISTERED)
+        done = await fx.scheduled([fx.loop.right, "PASS"])
+        self.assertEqual([i.billing_status for i in done.rounds], ["voided", "charged"])
+        self.assertEqual(done.repairs_used, 1)
+        self.assertEqual(len(fx.case.events("repair_round_voided")), 1)
+        fx.assert_merged_once()
+
+
 class TaskRestartTests(unittest.IsolatedAsyncioTestCase):
     """The scheduler's task entry, killed at one point and then started again on the same files."""
 

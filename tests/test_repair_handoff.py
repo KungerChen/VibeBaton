@@ -16,13 +16,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tests import test_engine_poll_and_cleanup as poll
 from tests import test_repair_recovery as golden
 from vibebaton import diagnosis
 from vibebaton.db import StateStore, _plan_handoff, handoff_verification
 from vibebaton.diagnosis import DiagnosisError
-from vibebaton.engine import OrchestrationEngine
-from vibebaton.gates import GateCommandResult, GateSuiteResult
 from vibebaton.handoff import changed_files_between
 from vibebaton.review_repair import HandoffGroup
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus
@@ -75,16 +72,24 @@ class HandoffStoreFixture(unittest.TestCase):
         self.store = StateStore(tmp / "state.db")
         self.run = self.store.create_run(self.repo, rfc, run_id="handoff")
         self.store.register_plan(self.run, plan(self.shared))
+        with self.store._connect() as conn:
+            conn.execute("UPDATE milestones SET branch_name='baton/ms' WHERE id='M1'")
         if self.v1:
             mark_v1(self.store, self.run)
         fail(self.store, self.run)
         self.released: list[str] = []
 
     def hand_back(self, paths, rerun=None, key: str | None = None, sha: str = HEAD):
-        return self.store.return_handoff_run(
-            self.run, milestone_id=M1, branch_name="baton/ms", baseline_sha=BASE, handoff_sha=sha,
-            idempotency_key=key, rerun_failed_tasks=rerun, changed_files=paths,
-            before_return=lambda: self.released.append("released"), resume_message="go")
+        from contextlib import nullcontext
+
+        # The plan matrix has no Git repository. Real commit, path and gate checks are below.
+        fixture = (patch("vibebaton.handoff.handoff_operations", return_value=dict.fromkeys(paths or (), "modify"))
+                   if sha == HEAD else nullcontext())
+        with fixture:
+            return self.store.return_handoff_run(
+                self.run, milestone_id=M1, branch_name="baton/ms", baseline_sha=getattr(self, "base", BASE),
+                handoff_sha=sha, idempotency_key=key, rerun_failed_tasks=rerun, changed_files=paths,
+                before_return=lambda: self.released.append("released"), resume_message="go")
 
     def status(self) -> dict[str, str]:
         rows = {t["id"]: t["status"] for t in self.store.get_tasks(self.run)}
@@ -223,11 +228,22 @@ class HandoffPlanTests(HandoffStoreFixture):
         self.assertEqual(raised.exception.code, "handoff_already_returned")
         self.assertEqual(len(self.events("manual_handoff_returned")), 1)
 
-    def test_unresolved_issue_file_attributes_a_change_outside_the_scope(self):
+    def test_impact_alone_is_not_write_authority(self):
+        from vibebaton.review_repair import ExactGrant, NodeKey
+
         tasks = [dict(t) for t in self.store.get_tasks(self.run)]
-        issue = SimpleNamespace(id="B001", finding=SimpleNamespace(file="src/legacy.py"))
-        states = {"B": SimpleNamespace(unresolved=(issue,))}
-        handoff_plan, record = _plan_handoff(self.run, M1, BASE, HEAD, tasks, [], states, ["src/legacy.py"], None)
+        issue = SimpleNamespace(id="B001", finding=SimpleNamespace(file="src/legacy.py", related_paths=()))
+        states = {"B": SimpleNamespace(unresolved=(issue,), cycle=0)}
+        args = (self.run, M1, BASE, HEAD, tasks, [], states, ["src/legacy.py"], None)
+        with self.assertRaises(DiagnosisError):
+            _plan_handoff(*args)
+        tasks[1]["spec_json"] = json.dumps({"allowed_paths": []})
+        with self.assertRaises(DiagnosisError):
+            _plan_handoff(*args)
+        grant = ExactGrant(NodeKey(self.run, "task", "B"), 0, "src/legacy.py", "delete", "B001")
+        with self.assertRaises(DiagnosisError):
+            _plan_handoff(*args, grants={"B": (grant,)}, operations={"src/legacy.py": "modify"})
+        handoff_plan, record = _plan_handoff(*args, grants={"B": (grant,)}, operations={"src/legacy.py": "delete"})
         groups = {o.node.target_id: (o.group, o.paths, o.issue_ids) for o in handoff_plan.obligations}
         self.assertEqual(groups, {"A": (HandoffGroup.UNTOUCHED, (), ()),
                                   "B": (HandoffGroup.VERIFY, ("src/legacy.py",), ("B001",))})
@@ -278,7 +294,7 @@ class VerificationEvidenceTests(HandoffStoreFixture):
         with self.store._connect() as conn:
             return self.store._handoff_verified(conn, self.run, M1, "A", self.repo)
 
-    def test_pass_once_on_the_fixed_commit_and_reject_a_lost_commit(self):
+    def test_direct_completion_refuses_missing_proof_and_pause(self):
         self.assertEqual(changed_files_between(self.repo, self.base, self.head), ("src/a.py",))
         self.hand_back(list(changed_files_between(self.repo, self.base, self.head)), False, sha=self.head)
         complete = lambda sha: self.store.complete_handoff_verification(  # noqa: E731
@@ -286,19 +302,16 @@ class VerificationEvidenceTests(HandoffStoreFixture):
         self.assertFalse(complete(self.head))  # not dispatched yet
         self.store.update_task(self.run, "A", status=TaskStatus.RUNNING)
         self.assertFalse(complete(self.base))  # another commit
-        self.assertTrue(complete(self.head))
-        self.assertFalse(complete(self.head))  # replay after a restart
-        passed = self.events("task_passed")
-        self.assertEqual(len(passed), 1)
-        receipt = json.loads(passed[0]["payload_json"])
-        self.assertEqual((receipt["handoff_sha"], receipt["source"], receipt["paths"]),
-                         (self.head, "manual_handoff", ["src/a.py"]))
-        self.assertNotIn("commit_sha", receipt)  # no merge: the commit is already in the milestone
-        self.assertTrue(self.verified())
+        self.assertFalse(complete(self.head))  # no authenticated gate or review
+        self.store.pause_run(self.run)
+        self.assertFalse(complete(self.head))
+        self.assertFalse(self.events("task_passed"))
+        self.assertFalse(self.verified())
 
-        git(self.repo, "update-ref", "refs/heads/baton/ms", self.base)  # ref moved, handed-back commit lost
-        with self.assertRaises(SchemaValidationError):
-            self.verified()
+    def test_renamed_or_unrelated_paths_cannot_be_omitted(self):
+        with self.assertRaises(DiagnosisError):
+            self.hand_back(["src/b.py"], False, sha=self.head)
+        self.assertEqual(self.released, [])
 
     def test_rename_lists_both_names(self):
         git(self.repo, "mv", "src/a.py", "src/b.py")
@@ -307,80 +320,144 @@ class VerificationEvidenceTests(HandoffStoreFixture):
                          ["src/a.py", "src/b.py"])
 
 
-class VerifyOnlyEngineTests(poll.EngineHarness):
-    """The verify-only path runs the task gate on the fixed commit, never a worker or a merge."""
+class VerifyOnlyEngineTests(unittest.IsolatedAsyncioTestCase):
+    """Real Git, scoped gates and SQLite. Only the model boundary is scripted."""
 
-    def setUp(self) -> None:
-        super().setUp()
+    def prepare(self, command='python -c "print(123)"', *, reviewed=False, rerun=False, both=False):
+        from tests import test_repair_scope as scope
+        from vibebaton import git_ops
+
+        case = self.case = scope.ScopedEngineTests()
+        case.enterContext = self.enterContext
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        for name in (*case.git, "check_path_whitelist"):
+            if hasattr(git_ops, name):
+                self.enterContext(patch("vibebaton.engine." + name, getattr(git_ops, name)))
+        self.engine, self.store, self.repo, self.cli = case.engine, case.store, case.repo, case.cli
+        case.root = case.repo
+        self.git = case.git_command
+        self.git("branch", "dev", case.start)
+        self.git("switch", "-q", "-c", "baton/ms")
+        (self.repo / "src").mkdir()
+        self.paths = ["src/a.py", "src/b.py"] if both else ["src/a.py"]
+        for path in self.paths:
+            (self.repo / path).write_text("manual = 1\n", encoding="utf8")
+        self.git("add", "src")
+        self.git("commit", "-qm", "manual")
+        self.head = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "dev")
+        case.rfc_path.write_text("## Verification & Acceptance Criteria\n1. Keep manual changes.\n")
         self.plan = plan()
-        self.run = self.store.create_run(self.repo, self.rfc_path)
+        for task in self.plan.milestones[0].tasks:
+            task.reviewer_role = "milestone_reviewer" if reviewed else None
+            task.verify_cmd = command
+        self.command = command
+        self.run = self.store.create_run(self.repo, case.rfc_path, run_id="run")
         self.store.register_plan(self.run, self.plan)
         mark_v1(self.store, self.run)
+        self.store.freeze_merge_branches(self.run, "trunk", "dev")
+        with self.store._connect() as conn:
+            conn.execute("UPDATE milestones SET branch_name='baton/ms' WHERE id='M1'")
         fail(self.store, self.run)
-        self.store.return_handoff_run(self.run, milestone_id=M1, branch_name="baton/ms", baseline_sha=BASE,
-                                      handoff_sha=HEAD, changed_files=["src/a.py"], resume_message="go")
-        self.git["resolve_ref_sha"].return_value = HEAD
-        self.ancestor = 0
-        real_run_git = OrchestrationEngine.__init__.__globals__["_run_git"]
+        self.store.return_handoff_run(self.run, milestone_id=M1, branch_name="baton/ms", baseline_sha=case.start,
+                                      handoff_sha=self.head, changed_files=self.paths, rerun_failed_tasks=rerun,
+                                      resume_message="go")
 
-        def run_git(cwd, args, **kwargs):
-            if args[:2] == ["merge-base", "--is-ancestor"]:
-                return subprocess.CompletedProcess(args, self.ancestor, "", "")
-            return real_run_git(cwd, args, **kwargs)
+    async def execute(self, task_id="A"):
+        from vibebaton.config import build_model_catalog
 
-        self.enterContext(patch("vibebaton.engine._run_git", side_effect=run_git))
-
-    def gate(self, passed: bool, stdout: str, exit_code: int = 0) -> None:
-        result = GateSuiteResult(passed, [GateCommandResult("test-a", passed, exit_code, stdout, "", 0.1)])
-        self.enterContext(patch("vibebaton.engine.run_gate_suite", return_value=result))
-
-    async def execute(self, task_id: str = "A") -> bool:
-        self.store.try_dispatch_task(self.run, task_id)
+        self.assertTrue(self.store.try_dispatch_task(self.run, task_id, resume_existing=True))
         spec = next(t for t in self.plan.milestones[0].tasks if t.id == task_id)
-        return await self.engine._execute_task(run_id=self.run, plan=self.plan, milestone_id=M1, spec=spec,
-                                               milestone_branch="baton/ms", overrides={}, catalog=[])
-
-    def failure(self) -> dict:
-        events = [e for e in self.store.get_events(self.run, limit=-1) if e["kind"] == "handoff_verification_failed"]
-        return json.loads(events[-1]["payload_json"]) if events else {}
+        return await self.engine._execute_task(
+            run_id=self.run, plan=self.plan, milestone_id=M1, spec=spec, milestone_branch="baton/ms",
+            overrides={}, catalog=build_model_catalog(self.engine.cfg, None))
 
     async def test_gate_pass_on_the_fixed_commit_completes_without_worker_or_merge(self):
-        self.gate(True, "Ran 3 tests in 0.1s\nOK")
-        self.assertTrue(await self.execute())
+        from vibebaton import git_ops
+
+        self.prepare()
+        with patch.object(git_ops, "create_worktree", wraps=git_ops.create_worktree) as added:
+            self.assertTrue(await self.execute(), self.store.get_task(self.run, "A")["last_error"])
+        self.assertTrue(any(c.args[2:4] == (None, self.head) for c in added.call_args_list))
         self.assertEqual(self.store.get_task(self.run, "A")["status"], "PASSED")
+        self.assertEqual(self.store.get_task(self.run, "B")["status"], "FAILED")
         self.cli.assert_not_called()
-        self.git["merge_branch_into"].assert_not_called()
-        self.git["commit_worktree_changes"].assert_not_called()
-        args = self.git["create_worktree"].call_args.args
-        self.assertEqual((args[2], args[3]), (None, HEAD))  # detached checkout at the handed-back commit
-        self.git["remove_worktree"].assert_called()
-        # Restart: the task is PASSED, so a stale verification of the same obligation records nothing.
+        self.assertEqual(self.git("rev-parse", "baton/ms"), self.head)
+        self.assertFalse(self.case.events("task_merge_prepared"))
         self.assertFalse(self.store.complete_handoff_verification(
-            self.run, "A", handoff_sha=HEAD, verify_cmd="test-a", duration_sec=0.0))
-        self.assertEqual(len([e for e in self.store.get_events(self.run, limit=-1) if e["kind"] == "task_passed"]), 1)
+            self.run, "A", handoff_sha=self.head, verify_cmd=self.command, duration_sec=0.0))
+        passed, = self.case.events("task_passed")
+        self.assertTrue(passed["handoff_verified"])
+        self.assertNotIn("commit_sha", passed)
+        with self.store._connect() as conn:
+            self.assertTrue(self.store._handoff_verified(conn, self.run, M1, "A", self.repo))
+            with conn:
+                conn.execute("DELETE FROM events WHERE kind='gate_receipt'")
+            with self.assertRaises(SchemaValidationError):
+                self.store._handoff_verified(conn, self.run, M1, "A", self.repo)
 
     async def test_failures_keep_the_task_failed_with_the_reason(self):
-        cases = {
-            "zero_tests": (False, "Ran 0 tests in 0.000s\nNO TESTS RAN", 5, 0),
-            "gate_failed": (False, "FAILED (failures=1)", 1, 0),
-            "handoff_commit_missing": (True, "Ran 3 tests\nOK", 0, 1),
-        }
-        for reason, (passed, stdout, exit_code, ancestor) in cases.items():
-            with self.subTest(reason=reason):
-                self.store.update_task(self.run, "A", status=TaskStatus.PENDING)
-                self.gate(passed, stdout, exit_code)
-                self.ancestor = ancestor
+        for reason, code in (("zero_tests", "print('Ran 0 tests in 0.0s\\nNO TESTS RAN');exit(5)"),
+                             ("zero_tests", "print('# tests 0')"), ("gate_failed", "raise AssertionError()"),
+                             ("gate_changed", "open('draft.txt','w').write('manual')"),
+                             ("handoff_commit_missing", "print(1)")):
+            with self.subTest(reason=reason, code=code):
+                self.prepare(f'python -c "{code}"')
+                if reason == "handoff_commit_missing":
+                    self.git("update-ref", "refs/heads/baton/ms", self.case.start, self.head)
                 self.assertFalse(await self.execute())
                 task = self.store.get_task(self.run, "A")
-                self.assertEqual((task["status"], self.failure()["reason"]), ("FAILED", reason))
+                self.assertEqual(task["status"], "FAILED")
+                self.assertEqual(self.case.events("handoff_verification_failed")[-1]["reason"], reason)
                 self.assertEqual(task["review_reject_count"], 2)
                 self.cli.assert_not_called()
-        self.assertFalse([e for e in self.store.get_events(self.run, limit=-1) if e["kind"] == "task_passed"])
+                self.assertFalse(self.case.events("task_passed"))
 
     async def test_untouched_task_is_not_verify_only(self):
+        self.prepare()
         events = self.store.get_events(self.run, limit=-1)
         self.assertIsNone(handoff_verification(events, "B"))
         self.assertEqual(self.store.get_task(self.run, "B")["status"], "FAILED")
+
+    async def test_required_reviewer_on_handback_has_to_pass_before_completion(self):
+        from tests import test_repair_review as reviews
+        from vibebaton.cli_runner import CLIResult
+        from vibebaton.review_repair import NodeKey
+
+        self.prepare(reviewed=True)
+
+        def reviewer(*args, **kw):
+            state = self.store.get_repair_state(NodeKey(self.run, "task", "A"))
+            self.assertEqual(state.candidate.candidate_sha, self.head)
+            self.assertNotEqual(self.store.get_task(self.run, "A")["status"], "PASSED")
+            raw = dict(reviews.initial_pass(), target_id="A", candidate_id=state.candidate.candidate_id)
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+        self.cli.side_effect = reviewer
+        self.assertTrue(await self.execute(), self.store.get_task(self.run, "A")["last_error"])
+        self.assertEqual([e["purpose"] for e in self.case.events("role_invoked")], ["task_review"])
+        self.assertEqual(self.git("rev-parse", "baton/ms"), self.head)
+
+    async def test_rerun_workers_start_at_the_same_frozen_commit(self):
+        from vibebaton.cli_runner import CLIResult
+
+        self.prepare(rerun=True, both=True)
+        bases = []
+
+        def worker(*args, **kw):
+            root = Path(kw["workdir"])
+            bases.append(git(root, "rev-parse", "HEAD"))
+            (root / self.paths[len(bases)-1]).write_text("manual = 2\n", encoding="utf8")
+            return CLIResult("ok", 0, "updated", "", 0, [])
+
+        self.cli.side_effect = worker
+        for tid in ("A", "B"):
+            self.assertTrue(await self.execute(tid), self.store.get_task(self.run, tid)["last_error"])
+        self.assertEqual(bases, [self.head] * 2)
+        self.assertEqual(self.git("rev-list", "--count", self.head + "..baton/ms"), "2")
+        for path in self.paths:
+            self.assertEqual(self.git("show", "baton/ms:" + path), "manual = 2")
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from vibebaton.schemas import MilestoneSpec, PlanDAG, SchemaValidationError, Tas
 
 
 class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
-    def prepare(self, initial="broken"):
+    def prepare(self, initial="broken", *, extra=()):
         case = self.case = scope.ScopedEngineTests()
         case.enterContext = self.enterContext
         case.setUp()
@@ -32,7 +32,7 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         self.store.create_run(case.repo, case.rfc_path, run_id="run")
         command = f"""python -c "assert 'bad' not in open('{scope.FILE}').read()" """
         task = TaskSpec("T1", "Review", reviewer_role=None, allowed_paths=["ui/**"])
-        self.spec = MilestoneSpec("M1", "Cross review", tasks=[task], gate_commands=[command.strip()] * 2)
+        self.spec = MilestoneSpec("M1", "Cross review", tasks=[task, *extra], gate_commands=[command.strip()] * 2)
         self.store.register_plan("run", PlanDAG("1", "small", [self.spec]))
         with self.store._connect() as conn:
             conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
@@ -104,6 +104,111 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
             conn.execute("DELETE FROM events WHERE kind='task_merge_prepared'")
             with self.assertRaises(SchemaValidationError):
                 self.store._require_completed_tasks(conn, "run", "M1")
+
+    async def test_handoff_checked_for_both_failed_and_previously_passed_task(self):
+        from vibebaton.config import build_model_catalog
+        from vibebaton.schemas import RunStatus
+
+        task = TaskSpec("A", "Repair A", reviewer_role=None, allowed_paths=["src/a.py"],
+                        verify_cmd="git diff --check", acceptance_criteria=["Confirm A on the handoff"])
+        self.prepare(extra=[task])
+        self.store.update_task("run", "A", status=TaskStatus.FAILED)
+        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+        self.store.update_run_status("run", RunStatus.FAILED)
+        base = self.git("rev-parse", "ms")
+        self.git("switch", "-q", "ms")
+        (self.case.repo / "src").mkdir()
+        (self.case.repo / "src/a.py").write_text("edited = True\n")
+        (self.case.repo / scope.FILE).write_text("former delivery affected\n")
+        self.git("add", "src", "ui")
+        self.git("commit", "-qm", "handoff")
+        head = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "-")
+        self.store.return_handoff_run("run", milestone_id="M1", branch_name="ms", baseline_sha=base,
+                                      handoff_sha=head, changed_files=["src/a.py", scope.FILE], resume_message="go")
+        event = next(e for e in self.store.get_events("run", limit=-1) if e["kind"] == "manual_handoff_returned")
+        ids = [f"handoff/{event['id']}/{tid}" for tid in ("A", "T1")]
+
+        def review(*args, **kwargs):
+            state = self.store.get_repair_state(self.node)
+            self.calls.append("review")
+            self.assertIn(head, kwargs["prompt"])
+            for key in ids:
+                self.assertIn(key, kwargs["prompt"])
+            raw = dict(reviews.initial_pass(), target_id="M1", candidate_id=state.candidate.candidate_id)
+            # An unqualified PASS must produce a correction, never a milestone completion.
+            if len(self.calls) > 1:
+                raw["handoff_checks"] = [dict(id=k, result="resolved", refs=["H1", "G1"],
+                                                evidence="Checked both changed paths against their criteria") for k in ids]
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+        self.case.cli.side_effect = review
+        ok = await self.case.engine._execute_milestone(
+            run_id="run", plan=PlanDAG("1", "small", [self.spec]), milestone=self.spec, milestone_branch="ms",
+            dev_branch="dev", rfc_text=self.case.rfc_path.read_text(), overrides={},
+            catalog=build_model_catalog(self.case.engine.cfg, None))
+        self.assertTrue(ok, [e["message"] for e in self.store.get_events("run") if e["kind"] == "milestone_blocked"])
+        self.assertEqual(self.calls, ["review", "review"])
+        self.assertEqual(self.git("rev-parse", "ms"), head)
+        self.assertEqual(len(self.case.events("milestone_passed")), 1)
+        accepted = self.store.get_repair_state(self.node).reviews[-1].review
+        self.assertCountEqual([c.id for c in accepted.handoff_checks], ids)
+        self.assertEqual([e["purpose"] for e in self.case.events("role_invoked")], ["milestone_review"] * 2)
+
+    async def test_restart_both_merges_without_rewriting_or_rechecking_successful_calls(self):
+        class Interrupted(BaseException):
+            pass
+
+        self.prepare()
+        with patch.object(self.store, "finish_internal_merge", side_effect=Interrupted()):
+            with self.assertRaises(Interrupted):
+                await self.execute()
+        current = self.store.get_repair_state(self.node)
+        self.assertEqual(current.merge_intent.path, rr.MergePath.INTERNAL)
+        self.assertEqual(self.calls, ["review", "medium"])
+        self.assertFalse(self.case.events("milestone_fix_applied"))
+        first = self.git("rev-parse", "ms")
+        with patch.object(self.store, "complete_milestone", side_effect=Interrupted()):
+            with self.assertRaises(Interrupted):
+                await self.execute()
+        final = self.git("rev-parse", "dev")
+        self.assertEqual(self.store.get_repair_state(self.node).merge_intent.path, rr.MergePath.DELIVERY)
+        self.assertEqual(self.calls, ["review", "medium", "review", "high", "review"])
+        self.assertTrue(await self.execute())
+        self.assertEqual(self.git("rev-parse", "dev"), final)
+        self.assertEqual(self.calls, ["review", "medium", "review", "high", "review"])
+        self.assertEqual(len(self.case.events("gate_receipt")), 6)
+        self.assertEqual(len(self.case.events("milestone_passed")), 1)
+        self.assertEqual([e["commit_sha"] for e in self.case.events("milestone_fix_applied")],
+                         [first, self.git("rev-parse", "ms")])
+
+    async def test_uncertain_milestone_checkout_retains_unsealed_writes(self):
+        class Interrupted(BaseException):
+            pass
+
+        self.prepare()
+        writes = []
+
+        def write_then_die(*args, **kwargs):
+            path = Path(kwargs["workdir"]) / "draft.txt"
+            path.write_text("not sealed", encoding="utf8")
+            writes.append(path)
+            raise Interrupted()
+
+        original = self.respond
+
+        def dispatch(*args, **kwargs):
+            if self.calls:
+                return write_then_die(*args, **kwargs)
+            return original(*args, **kwargs)
+
+        self.case.cli.side_effect = dispatch
+        with self.assertRaises(Interrupted):
+            await self.execute()
+        self.assertEqual(writes[0].read_text(encoding="utf8"), "not sealed")
+        self.assertFalse(await self.execute())
+        self.assertEqual(writes[0].read_text(encoding="utf8"), "not sealed")
+        self.assertEqual(len(writes), 1)
 
     async def test_two_distinct_defects(self):
         self.prepare()

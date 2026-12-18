@@ -480,7 +480,9 @@ _TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]+
 def _plan_handoff(
     run_id: str, milestone_id: str, baseline_sha: str, handoff_sha: str, tasks: Sequence[Mapping[str, Any]],
     events: list[dict[str, Any]], states: Mapping[str, NodeState | None], changed_files: Sequence[str] | None,
-    rerun_failed_tasks: bool | None,
+    rerun_failed_tasks: bool | None, *, operations: Mapping[str, str] | None = None,
+    grants: Mapping[str, tuple[ExactGrant, ...]] | None = None,
+    deliveries: Mapping[str, tuple[str, ...]] | None = None,
 ) -> tuple[HandoffPlan, dict[str, Any]]:
     """Split a repair_contract=1 handoff into reimplement, verify-only and untouched failed tasks.
 
@@ -492,16 +494,37 @@ def _plan_handoff(
     changed = tuple(dict.fromkeys(p.replace("\\", "/") for p in changed_files or ()))
     if not changed:
         raise diagnosis.DiagnosisError("handoff_paths_unknown", "The handed-back commit has no readable changed paths.")
-    hits: dict[str, tuple[str, ...]] = {}
-    for task in tasks:
-        raw = json.loads(task["spec_json"] or "{}").get("allowed_paths") or []
-        allowed = diagnosis.effective_allowed_paths(
-            [p for p in raw if isinstance(p, str) and p.strip()], events, task["id"])
-        state = states.get(task["id"])
-        issue_files = {issue.finding.file for issue in state.unresolved} if state else set()
-        hits[task["id"]] = tuple(p for p in changed if not allowed or p in allowed or p in issue_files
-                                 or git_ops._matches_any_glob(p, allowed))
-    unattributed = [p for p in changed if not any(p in owned for owned in hits.values())]
+    # Authorization and impact are separate. An issue or dependency adds verification,
+    # never write permission. Empty legacy scopes cover only proven delivery paths.
+    owned: set[str] = set()
+    impacts: dict[str, set[str]] = {}
+    specs = {task["id"]: json.loads(task["spec_json"] or "{}") for task in tasks}
+    for tid, spec in specs.items():
+        allowed = diagnosis.effective_allowed_paths(spec.get("allowed_paths") or [], events, tid)
+        state = states.get(tid)
+        prior = set((deliveries or {}).get(tid, ()))
+        exact = {
+            g.path for g in (grants or {}).get(tid, ()) if state and g.node == NodeKey(run_id, "task", tid)
+            and g.cycle == state.cycle and g.operation == (operations or {}).get(g.path)
+            and g.issue_id in {i.id for i in state.unresolved}
+        }
+        permitted = {p for p in changed if p in exact or (p in prior if not allowed else
+                     p in allowed or git_ops._matches_any_glob(p, allowed))}
+        owned.update(permitted)
+        relevant = {p for i in state.unresolved for p in
+                    (i.finding.file, *(a.path for a in i.finding.related_paths))} if state else set()
+        impacts[tid] = permitted | set(changed).intersection(prior | relevant)
+    for _ in range(len(specs)):
+        if not any(impacts.values()):
+            break
+        previous = {tid: paths.copy() for tid, paths in impacts.items()}
+        for tid, spec in specs.items():
+            for dep in spec.get("depends_on") or []:
+                impacts[tid].update(previous.get(dep, ()))
+        if previous == impacts:
+            break
+    hits = {tid: tuple(p for p in changed if p in paths) for tid, paths in impacts.items()}
+    unattributed = [p for p in changed if p not in owned]
     if unattributed:
         raise diagnosis.DiagnosisError(
             "handoff_unattributed",
@@ -530,6 +553,7 @@ def _plan_handoff(
     groups = {g: [o.node.target_id for o in obligations if o.group == g] for g in HandoffGroup}
     record = {
         "baseline_sha": baseline_sha, "handoff_sha": handoff_sha, "changed_paths": list(changed),
+        "operations": dict(operations or {}), "affected_paths": {k: list(v) for k, v in hits.items() if v},
         "obligations": [{"task_id": o.node.target_id, "group": o.group.value, "paths": list(o.paths),
                          "issue_ids": list(o.issue_ids),
                          "test_only": bool(o.paths) and all(_TEST_PATH.search(p) for p in o.paths)}
@@ -543,18 +567,48 @@ def _plan_handoff(
     return plan, record
 
 
+def handoff_reviews(events: Sequence[Mapping[str, Any]], mid: str) -> list[dict[str, Any]]:
+    """Freeze each affected task as an independent review obligation, including earlier deliveries."""
+    checks = []
+    for event in events:
+        if event["kind"] != "manual_handoff_returned" or event["milestone_id"] != mid:
+            continue
+        record = json.loads(event["payload_json"]).get("handoff_plan")
+        if not record:
+            continue
+        obligations = [o for o in record["obligations"] if o["group"] != HandoffGroup.UNTOUCHED]
+        obligations.extend(dict(task_id=tid, group="previously_passed", paths=record["affected_paths"][tid])
+                           for tid in record["affected_passed_task_ids"])
+        for task in obligations:
+            checks.append(dict(**task, id=f"handoff/{event['id']}/{task['task_id']}",
+                               baseline_sha=record["baseline_sha"], handoff_sha=record["handoff_sha"]))
+    return checks
+
+
 def handoff_verification(events: Sequence[Mapping[str, Any]], task_id: str) -> dict[str, Any] | None:
-    """The frozen handoff obligation that asks for verify-only of this task in its current cycle."""
+    task = handoff_task(events, task_id)
+    return task if task and task["group"] == HandoffGroup.VERIFY else None
+
+
+def handoff_task(events: Sequence[Mapping[str, Any]], task_id: str) -> dict[str, Any] | None:
+    """Return this task's exact commit and next step for the active handoff cycle."""
     from . import diagnosis  # diagnosis imports this module
 
     retry_id, retry = diagnosis.node_retry(events, "task", task_id)
-    if retry.get("mode") != "handoff" or task_id not in (retry.get("verify_task_ids") or []):
+    if (retry.get("mode") != "handoff" or "verify_task_ids" not in retry or task_id not in
+            [*(retry.get("verify_task_ids") or []), *(retry.get("rerun_task_ids") or [])]):
         return None
-    returned = next((e for e in reversed(events) if e["id"] < retry_id and e["kind"] == "manual_handoff_returned"), None)
+    returned = next((e for e in reversed(events) if e["id"] < retry_id and e["kind"] == "manual_handoff_returned"
+                     and json.loads(e["payload_json"]).get("handoff_sha") == retry.get("handoff_sha")), None)
     record = json.loads(returned["payload_json"]).get("handoff_plan") if returned else None
     if not isinstance(record, dict) or record.get("handoff_sha") != retry.get("handoff_sha"):
         raise SchemaValidationError("Handoff plan missing for a verify-only task")
-    obligation = next(o for o in record["obligations"] if o["task_id"] == task_id)
+    matches = [o for o in record["obligations"] if o["task_id"] == task_id]
+    expected = HandoffGroup.VERIFY if task_id in retry["verify_task_ids"] else HandoffGroup.RERUN
+    if (len(matches) != 1 or matches[0]["group"] != expected
+            or record.get("baseline_sha") != retry.get("baseline_sha")):
+        raise SchemaValidationError("Changed handoff obligation")
+    obligation = matches[0]
     return {**obligation, "milestone_id": returned["milestone_id"], "baseline_sha": record["baseline_sha"],
             "handoff_sha": record["handoff_sha"], "retry_event_id": retry_id}
 
@@ -755,6 +809,22 @@ class StateStore:
             state.repair_limit if state else None,
         )
         return RecoveryView(node, contract, cycle, state, recovery_point(state), budget)
+
+    def pending_task_merge(self, node: NodeKey) -> NodeState | None:
+        """Ordinary tasks without a review persist their only merge intent in the event stream."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT kind,payload_json FROM events WHERE run_id=? AND task_id=? "
+                "AND kind IN ('task_merge_prepared','task_passed') ORDER BY id DESC LIMIT 1",
+                (node.run_id, node.target_id)).fetchone()
+            if not row or row["kind"] != "task_merge_prepared":
+                return None
+            prepared = decode_state(row["payload_json"])
+            if (prepared.node != node or prepared.review_required or not prepared.merge_intent
+                    or prepared.merge_intent.path != MergePath.TASK
+                    or prepared.merge_intent.candidate != prepared.candidate):
+                raise SchemaValidationError("Invalid pending task merge")
+            return prepared
 
     def get_repair_state(self, node: NodeKey) -> NodeState | None:
         with self._connect() as conn:
@@ -1801,6 +1871,17 @@ class StateStore:
             if row["milestone_id"] != (None if task and row["kind"] == "review_issues_updated" else mid):
                 raise SchemaValidationError("Review call belongs to another milestone")
             records.append((row["kind"], payload))
+        if not task:
+            events = [dict(row) for row in conn.execute(
+                "SELECT * FROM events WHERE run_id=? AND milestone_id=? AND kind='manual_handoff_returned' ORDER BY id",
+                (node.run_id, mid))]
+            required = {o["id"] for o in handoff_reviews(events, mid)}
+            if required != {check.id for check in review.handoff_checks} or len(required) != len(review.handoff_checks):
+                raise SchemaValidationError("Missing handoff review evidence")
+            refs = {r.id for r in request.evidence}
+            for check in review.handoff_checks:
+                if check.result != "resolved" or not check.evidence.strip() or not check.refs or not refs.issuperset(check.refs):
+                    raise SchemaValidationError("Unconfirmed handoff criterion")
         if not review.artifact_key or [kind for kind, _ in records] != [
                 "role_invoked", "role_completed", "review_issues_updated"]:
             raise SchemaValidationError("Missing or ambiguous review evidence")
@@ -1841,10 +1922,36 @@ class StateStore:
         return policy.event_id
 
     @staticmethod
-    def _handoff_verified(conn: sqlite3.Connection, rid: str, mid: str, task_id: str, repo: Path) -> bool:
-        """The task's latest completion is a verify-only pass on a handed-back commit still in the milestone."""
+    def _require_handoff_proof(conn: sqlite3.Connection, repo: Path, task: sqlite3.Row, state: NodeState,
+                               obligation: dict, command: str) -> None:
         from . import git_ops
 
+        rid, tid, mid = task["run_id"], task["id"], task["milestone_id"]
+        spec = json.loads(task["spec_json"])
+        persisted = StateStore._repair_state(conn, NodeKey(rid, "task", tid))
+        needs_review = bool(spec.get("reviewer_role") or task["escalated"] or obligation["issue_ids"]
+                            or task["last_review_json"])
+        candidate = state.candidate
+        if (state.node != NodeKey(rid, "task", tid) or state.merge_intent or not command
+                or command != spec.get("verify_cmd") or mid != obligation["milestone_id"]
+                or state.cycle != obligation["retry_event_id"] or candidate.candidate_sha != obligation["handoff_sha"]
+                or candidate.base_sha != obligation["baseline_sha"] or StateStore._cycle_superseded(conn, candidate)
+                or (needs_review and not state.review_required)
+                or persisted != (state if state.review_required else None)):
+            raise SchemaValidationError("Changed handoff identity or missing review duty")
+        branch = conn.execute("SELECT branch_name FROM milestones WHERE run_id=? AND id=?", (rid, mid)).fetchone()
+        if (not branch or not branch[0] or git_ops._run_git(repo, [
+                "merge-base", "--is-ancestor", candidate.candidate_sha, "refs/heads/" + branch[0]], check=False).returncode):
+            raise SchemaValidationError("Handed-back commit is no longer in the milestone")
+        git_ops.check_candidate_ref(repo, candidate)
+        facts = ProgressFacts(candidate, (command,), state.gate_suite, (), ())
+        require_progress(state, MergePath.TASK, facts)
+        StateStore._require_gate_events(conn, facts)
+        StateStore._require_review_call(conn, state, mid)
+
+    @staticmethod
+    def _handoff_verified(conn: sqlite3.Connection, rid: str, mid: str, task_id: str, repo: Path) -> bool:
+        """Revalidate the original, candidate-bound handoff proof whenever delivery advances."""
         passed = conn.execute("SELECT id,payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id=? "
                               "AND kind='task_passed' ORDER BY id DESC LIMIT 1", (rid, mid, task_id)).fetchone()
         receipt = json.loads(passed["payload_json"]) if passed else {}
@@ -1853,12 +1960,16 @@ class StateStore:
         events = [dict(r) for r in conn.execute("SELECT * FROM events WHERE run_id=? AND id<? ORDER BY id",
                                                 (rid, passed["id"]))]
         obligation = handoff_verification(events, task_id)
-        branch = conn.execute("SELECT branch_name FROM milestones WHERE run_id=? AND id=?", (rid, mid)).fetchone()
-        sha = receipt.get("handoff_sha")
-        if (obligation is None or obligation["handoff_sha"] != sha or obligation["milestone_id"] != mid
-                or not branch or not branch[0] or git_ops._run_git(
-                    repo, ["merge-base", "--is-ancestor", sha, "refs/heads/" + branch[0]], check=False).returncode):
+        task = conn.execute("SELECT * FROM tasks WHERE run_id=? AND id=?", (rid, task_id)).fetchone()
+        state = StateStore._repair_state(conn, NodeKey(rid, "task", task_id))
+        if not state and receipt.get("lean_proof"):
+            state = decode_state(json.dumps(receipt["lean_proof"]))
+        if (not obligation or not task or not state or state.candidate.candidate_id != receipt.get("candidate_id")
+                or task["status"] != TaskStatus.PASSED or obligation["handoff_sha"] != receipt.get("handoff_sha")
+                or obligation["retry_event_id"] != receipt.get("retry_event_id")
+                or obligation["baseline_sha"] != receipt.get("baseline_sha") or obligation["paths"] != receipt.get("paths")):
             raise SchemaValidationError("Invalid handoff verification evidence")
+        StateStore._require_handoff_proof(conn, repo, task, state, obligation, receipt.get("verify_cmd"))
         return True
 
     def _require_completed_tasks(self, conn: sqlite3.Connection, rid: str, mid: str) -> None:
@@ -2036,7 +2147,18 @@ class StateStore:
     def _run_repair_states(conn: sqlite3.Connection, run_id: str) -> list[NodeState]:
         rows = conn.execute("SELECT node_kind,target_id FROM review_repair_state WHERE run_id=? "
                             "ORDER BY node_kind,target_id", (run_id,)).fetchall()
-        return [StateStore._repair_state(conn, NodeKey(run_id, kind, target)) for kind, target in rows]
+        states = [StateStore._repair_state(conn, NodeKey(run_id, kind, target)) for kind, target in rows]
+        for event in conn.execute("SELECT task_id,payload_json FROM events "
+                                  "WHERE run_id=? AND kind='task_merge_prepared' ORDER BY id", (run_id,)):
+            prepared = decode_state(event["payload_json"])
+            if prepared.node != NodeKey(run_id, "task", event["task_id"]) or prepared.review_required:
+                raise SchemaValidationError("Invalid archived task preparation")
+            states.append(prepared)
+        for event in conn.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='task_passed'", (run_id,)):
+            raw = json.loads(event[0])
+            if raw.get("handoff_verified") and raw.get("lean_proof"):
+                states.append(decode_state(json.dumps(raw["lean_proof"])))
+        return states
 
     def unarchive_run(self, run_id: str, *, actor: str = "human") -> dict[str, Any]:
         """Restore visibility if no active run conflicts. Recovery stays a separate explicit action.
@@ -2705,9 +2827,9 @@ class StateStore:
         changed_files: Sequence[str] | None, before_return: Callable[[], None] | None, resume_message: str | None,
     ) -> RetriedTasks:
         """Freeze the per-task handoff plan. Nothing passes here: verification runs on the fixed commit later."""
-        from . import diagnosis  # diagnosis imports this module
+        from . import diagnosis, git_ops, handoff
 
-        milestone = conn.execute("SELECT status FROM milestones WHERE run_id = ? AND id = ?",
+        milestone = conn.execute("SELECT status,branch_name FROM milestones WHERE run_id = ? AND id = ?",
                                  (run_id, milestone_id)).fetchone()
         if milestone is None:
             raise ValueError(f"Run {run_id} has no milestone {milestone_id!r}")
@@ -2721,8 +2843,30 @@ class StateStore:
             "SELECT id, status, spec_json, last_error FROM tasks WHERE run_id = ? AND milestone_id = ? ORDER BY id",
             (run_id, milestone_id))]
         states = {t["id"]: self._repair_state(conn, NodeKey(run_id, "task", t["id"])) for t in tasks}
+        if milestone["branch_name"] != branch_name or milestone["status"] != TaskStatus.FAILED:
+            raise diagnosis.DiagnosisError("handoff_changed", "Wrong handoff branch or milestone.")
+        repo = Path(self._find_run_row(conn, run_id)["repo_path"])
+        operations = handoff.handoff_operations(repo, branch_name, baseline_sha, handoff_sha)
+        if set(operations) != set(changed_files or ()):
+            raise diagnosis.DiagnosisError("handoff_changed", "The handoff change list does not match Git.")
+        grants = {tid: self._grants_in_conn(conn, s.node) for tid, s in states.items() if s}
+        deliveries = {}
+        for task in tasks:
+            tid = task["id"]
+            prior = states[tid]
+            if prior:
+                git_ops.check_candidate_ref(repo, prior.candidate)
+                deliveries[tid] = git_ops.delivery_paths(repo, prior.candidate)
+            elif not json.loads(task["spec_json"]).get("allowed_paths"):
+                prepared = next((e for e in reversed(events) if e["kind"] == "task_merge_prepared"
+                                 and e["task_id"] == tid), None)
+                if prepared:
+                    delivery = decode_state(prepared["payload_json"]).candidate
+                    git_ops.check_candidate_ref(repo, delivery)
+                    deliveries[tid] = git_ops.delivery_paths(repo, delivery)
         plan, record = _plan_handoff(run_id, milestone_id, baseline_sha, handoff_sha, tasks, events, states,
-                                     changed_files, rerun_failed_tasks)
+                                     changed_files, rerun_failed_tasks, operations=operations, grants=grants,
+                                     deliveries=deliveries)
         rerun_ids, verify_ids = record["rerun_task_ids"], record["verify_task_ids"]
         untouched_ids = record["untouched_task_ids"]
         if before_return is not None:
@@ -2776,30 +2920,34 @@ class StateStore:
 
     def complete_handoff_verification(
         self, run_id: str, task_id: str, *, handoff_sha: str, verify_cmd: str, duration_sec: float,
+        verified_state: NodeState | None = None,
     ) -> bool:
-        """Pass a verify-only handoff task once its gates passed on the fixed handed-back commit.
-
-        Returns False when the obligation is no longer current (another retry, a replay or a stop).
-        """
+        """Only a verified, unchanged manual candidate can complete without a second merge."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if self._repair_contract(conn, run_id) != Contract.V1:
                 raise SchemaValidationError("Handoff verification requires repair_contract=1")
-            events = [dict(r) for r in conn.execute("SELECT * FROM events WHERE run_id = ? ORDER BY id", (run_id,))]
+            run = self._find_run_row(conn, run_id)
+            events = [dict(r) for r in conn.execute("SELECT * FROM events WHERE run_id=? ORDER BY id", (run_id,))]
             obligation = handoff_verification(events, task_id)
-            task = conn.execute("SELECT status FROM tasks WHERE run_id = ? AND id = ?", (run_id, task_id)).fetchone()
-            if (obligation is None or obligation["handoff_sha"] != handoff_sha or task is None
-                    or task["status"] not in (TaskStatus.RUNNING.value, TaskStatus.GATE_CHECKING.value)
-                    or any(d["task_id"] == task_id for d in self._list_open_decisions_in_conn(conn, run_id))
-                    or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()):
+            task = conn.execute("SELECT * FROM tasks WHERE run_id=? AND id=?", (run_id, task_id)).fetchone()
+            if (not run or run["archived_at"] is not None or run["status"] != RunStatus.RUNNING
+                    or not verified_state or not obligation or obligation["handoff_sha"] != handoff_sha or not task
+                    or task["status"] not in (TaskStatus.RUNNING, TaskStatus.GATE_CHECKING, TaskStatus.REVIEWING)
+                    or self._task_waiting(conn, run_id, task_id)
+                    or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (run_id,)).fetchone()):
                 return False
-            self._update_task_in_conn(conn, run_id, task_id, status=TaskStatus.PASSED, duration_sec=duration_sec)
+            self._require_handoff_proof(conn, Path(run["repo_path"]), task, verified_state, obligation, verify_cmd)
+            self._update_task_in_conn(conn, run_id, task_id, status=TaskStatus.PASSED, duration_sec=duration_sec,
+                                      last_error=None)
             self._log_event_in_conn(
                 conn, run_id, "task_passed", actor="engine", task_id=task_id, milestone_id=obligation["milestone_id"],
                 message=f"Task {task_id} verified on handed-back commit {handoff_sha[:7]}",
                 payload={"handoff_sha": handoff_sha, "baseline_sha": obligation["baseline_sha"],
                          "source": "manual_handoff", "handoff_verified": True, "verify_cmd": verify_cmd,
-                         "paths": obligation["paths"], "retry_event_id": obligation["retry_event_id"]},
+                         "paths": obligation["paths"], "retry_event_id": obligation["retry_event_id"],
+                         "candidate_id": verified_state.candidate.candidate_id, "cycle": verified_state.cycle,
+                         **({} if verified_state.review_required else {"lean_proof": asdict(verified_state)})},
             )
             return True
 
@@ -2924,7 +3072,7 @@ class StateStore:
             self._log_event_in_conn(conn, node.run_id, "milestone_fix_applied", milestone_id=node.target_id,
                                     payload=dict(round=state.repairs_used, commit_sha=integrated.candidate_sha,
                                                  candidate_id=integrated.candidate_id, scoped=scoped,
-                                                 source_candidate=asdict(intent.candidate),
+                                                 source_candidate=asdict(intent.candidate), intent=asdict(intent),
                                                  integrated_candidate=asdict(integrated)))
             return state
 
@@ -3069,43 +3217,46 @@ class StateStore:
         """Exact grants a human confirmed for this node's current cycle, re-verified against stored requests."""
         with self._connect() as conn:
             conn.execute("BEGIN")
-            state = self._repair_state(conn, node)
-            if (self._repair_contract(conn, node.run_id) != Contract.V1 or not state
-                    or self._cycle_superseded(conn, state.candidate)):
-                return ()
-            policy = self._latest_approval_policy_in_conn(conn, node.run_id)
-            version = policy.policy.version if policy else 0
-            task = node.node_kind == "task"
-            grants: list[ExactGrant] = []
-            for event in conn.execute(
-                "SELECT e.task_id, e.milestone_id, e.payload_json, d.status, d.decision_kind FROM events e "
-                "JOIN run_decisions d ON d.decision_id = json_extract(e.payload_json, '$.decision_id') "
-                "WHERE e.run_id=? AND e.kind='human_decision' AND d.run_id=e.run_id "
-                "AND d.task_id IS e.task_id AND d.milestone_id IS e.milestone_id "
-                "AND d.policy_version=? ORDER BY e.id", (node.run_id, version)).fetchall():
-                payload = json.loads(event["payload_json"])
-                owner = event["task_id"] if task else event["milestone_id"]
-                if (owner != node.target_id or not task and event["task_id"]
-                        or event["status"] != "consumed" or payload.get("purpose") != ApprovalPurpose.PATHS
-                        or payload.get("decision") != "approve" or payload.get("source") != "human"
-                        or payload.get("cycle") != state.cycle
-                        or not re.fullmatch("[a-f0-9]{64}", str(payload.get("repair_paths_digest", "")))
-                        or event["decision_kind"] != ("task_scope_amendment" if task else "milestone_amendment")):
-                    continue
-                candidate = payload.get("candidate_id")
-                data = None
-                for prior in (state.candidate, *state.superseded_candidates,
-                              *(r.input_candidate for r in state.rounds)):
-                    if prior.candidate_id == candidate and prior.cycle == state.cycle:
-                        binding = ApprovalBinding(payload["decision_id"], prior, event["decision_kind"],
-                                                  ApprovalPurpose.PATHS, 0, 0, payload["repair_paths_digest"])
-                        data = self._paths_request_in_conn(conn, node.run_id, payload["decision_id"], binding)
-                        break
-                if data is None:
-                    continue
-                grants.extend(ExactGrant(node, state.cycle, item["path"], item["operation"], item["issue_id"])
-                              for item in data["missing"])
-            return tuple(dict.fromkeys(grants))
+            return self._grants_in_conn(conn, node)
+
+    def _grants_in_conn(self, conn: sqlite3.Connection, node: NodeKey) -> tuple[ExactGrant, ...]:
+        state = self._repair_state(conn, node)
+        if (self._repair_contract(conn, node.run_id) != Contract.V1 or not state
+                or self._cycle_superseded(conn, state.candidate)):
+            return ()
+        policy = self._latest_approval_policy_in_conn(conn, node.run_id)
+        version = policy.policy.version if policy else 0
+        task = node.node_kind == "task"
+        grants: list[ExactGrant] = []
+        for event in conn.execute(
+            "SELECT e.task_id, e.milestone_id, e.payload_json, d.status, d.decision_kind FROM events e "
+            "JOIN run_decisions d ON d.decision_id = json_extract(e.payload_json, '$.decision_id') "
+            "WHERE e.run_id=? AND e.kind='human_decision' AND d.run_id=e.run_id "
+            "AND d.task_id IS e.task_id AND d.milestone_id IS e.milestone_id "
+            "AND d.policy_version=? ORDER BY e.id", (node.run_id, version)).fetchall():
+            payload = json.loads(event["payload_json"])
+            owner = event["task_id"] if task else event["milestone_id"]
+            if (owner != node.target_id or not task and event["task_id"]
+                    or event["status"] != "consumed" or payload.get("purpose") != ApprovalPurpose.PATHS
+                    or payload.get("decision") != "approve" or payload.get("source") != "human"
+                    or payload.get("cycle") != state.cycle
+                    or not re.fullmatch("[a-f0-9]{64}", str(payload.get("repair_paths_digest", "")))
+                    or event["decision_kind"] != ("task_scope_amendment" if task else "milestone_amendment")):
+                continue
+            candidate = payload.get("candidate_id")
+            data = None
+            for prior in (state.candidate, *state.superseded_candidates,
+                          *(r.input_candidate for r in state.rounds)):
+                if prior.candidate_id == candidate and prior.cycle == state.cycle:
+                    binding = ApprovalBinding(payload["decision_id"], prior, event["decision_kind"],
+                                              ApprovalPurpose.PATHS, 0, 0, payload["repair_paths_digest"])
+                    data = self._paths_request_in_conn(conn, node.run_id, payload["decision_id"], binding)
+                    break
+            if data is None:
+                continue
+            grants.extend(ExactGrant(node, state.cycle, item["path"], item["operation"], item["issue_id"])
+                          for item in data["missing"])
+        return tuple(dict.fromkeys(grants))
 
     def milestone_amendment(self, state: NodeState, prompt: str) -> bool:
         """Return True only for a policy-authorized, ordinary amendment of this candidate."""

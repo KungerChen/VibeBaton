@@ -1028,6 +1028,7 @@ def build_repair_material(
     constraints: tuple[str, ...] = (), known_limitations: tuple[str, ...] = (),
     approvals: tuple[str, ...] = (), correction_errors: tuple[str, ...] = (),
     deferrals: tuple[dict[str, Any], ...] = (),
+    handoffs: tuple[dict[str, Any], ...] = (),
 ) -> RepairMaterial:
     """Build one independent v1 request. Artifacts are full contents keyed by evidence ID.
 
@@ -1133,6 +1134,8 @@ def build_repair_material(
         payload["impacts"] = {key: asdict(value) for key, value in impacts.items()}
     if deferrals:
         payload["pending_scope_deferrals"] = deferrals
+    if handoffs:
+        payload["manual_handoffs"] = handoffs
     # The correction may add diagnostics, but must not replace any original evidence.
     context = {k: v for k, v in payload.items() if k != "purpose"}
     context_hash = hashlib.sha256(json.dumps(context, sort_keys=True, ensure_ascii=False).encode()).hexdigest()

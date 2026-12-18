@@ -2258,6 +2258,22 @@ def candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
         return False  # hidden index entries or modified presets are not provably sealed
 
 
+def restore_candidate_checkout(repo: Path, workdir: Path, branch: str, candidate: Candidate,
+                               settings: WorktreeSettings | None = None) -> None:
+    """Reattach a verified candidate without resetting a branch or replacing an existing directory."""
+    check_candidate_ref(repo, candidate)
+    if (workdir.absolute() != workdir.resolve() or _is_link_or_reparse(workdir)
+            or not candidate_checkout_owned(repo, workdir, branch, (candidate,))):
+        raise GitError("Unowned or changed recovery checkout")
+    if not workdir.exists():
+        if not _branch_exists(repo, branch):
+            _run_git(repo, ["update-ref", "--no-deref", "refs/heads/" + branch, candidate.candidate_sha, ""])
+        create_takeover_worktree(repo, workdir, branch, worktree_settings=settings)
+    require_repair_worktree(repo, workdir)
+    if check_sealed_candidate(workdir, candidate) != "refs/heads/" + branch:
+        raise GitError("Unexpected recovery checkout branch")
+
+
 def validate_repair_paths(repo: Path, scope: RepairScope) -> None:
     """Pre-dispatch physical checks supplement the pure RepairScope contract."""
     before = scope.baseline.candidate
