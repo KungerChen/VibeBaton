@@ -115,7 +115,7 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([i.id for i in old.unresolved], ["B001"])
         self.store.update_run_status("run", RunStatus.FAILED)
         self.git("switch", "-q", "ms")
-        (self.case.repo / scope.FILE).write_text("fixed by owner\\n")
+        (self.case.repo / scope.FILE).write_text("fixed by owner\n")
         self.git("commit", "-qam", "manual")
         head = self.git("rev-parse", "HEAD")
         self.git("switch", "-q", "-")
@@ -375,6 +375,138 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.store.list_open_decisions("run"))
         self.assertEqual(self.case.events("auto_approved")[0]["purpose"], rr.ApprovalPurpose.SCOPE)
         self.assertEqual(self.case.events("milestone_fix_round")[0]["decision_kind"], "milestone_amendment")
+
+    async def test_interruption_between_milestone_launch_failure_and_refund(self):
+        from vibebaton.report import compute_run_limit_state
+
+        class Interrupted(BaseException):
+            pass
+
+        self.prepare("bad")
+        self.case.cli.side_effect = [
+            CLIResult("error", 127, "", "missing", 0, [], failure_kind="startup_error"),
+            CLIResult("error", 1, "", "actual failure", 0, []),
+        ]
+        with patch.object(self.store, "void_unstarted_milestone", side_effect=Interrupted()):
+            with self.assertRaises(Interrupted):
+                await self.execute()
+        charged = self.store.get_repair_state(self.node)
+        self.assertEqual(charged.repairs_used, 1)
+        self.assertFalse(await self.execute())  # next call starts but fails, so it remains charged
+        after = self.store.get_repair_state(self.node)
+        self.assertEqual([r.billing_status for r in after.rounds], ["voided", "charged"])
+        self.assertEqual(after.repairs_used, 1)
+        self.assertEqual(len(self.case.events("milestone_fix_round_voided")), 1)
+        self.assertEqual(len(self.case.events("role_invoked")), 2)
+        self.assertEqual(compute_run_limit_state(self.store.get_events("run", limit=-1))["usage"]["invocations"], 1)
+        self.assertFalse(await self.execute())
+        self.assertEqual(self.store.get_repair_state(self.node), after)
+        self.assertEqual(len(self.case.events("role_invoked")), 2)
+
+    async def test_two_partial_integration_suites_never_combine_receipts(self):
+        class Interrupted(BaseException):
+            pass
+
+        self.prepare()
+        log = self.store.log_event
+        interrupted = []
+        for stop in ("gate_started", "gate_receipt"):
+            def crash(run_id, kind, *args, **kwargs):
+                log(run_id, kind, *args, **kwargs)
+                if kind == stop and self.calls == ["review", "medium"]:
+                    interrupted.append(kwargs["payload"]["gate_suite_id"])
+                    raise Interrupted()
+            with patch.object(self.store, "log_event", side_effect=crash):
+                with self.assertRaises(Interrupted):
+                    await self.execute()
+            self.assertEqual(self.calls, ["review", "medium"])
+        self.assertEqual(len(set(interrupted)), 2)
+        self.assertTrue(await self.execute(), [e["message"] for e in self.store.get_events("run")
+                                               if e["kind"] == "milestone_blocked"])
+        self.assertEqual(self.calls, ["review", "medium", "review", "high", "review"])
+        state = self.store.get_repair_state(self.node)
+        suite = state.reviews[1].gate_suite
+        self.assertNotIn(suite.gate_suite_id, interrupted)
+        receipts = self.case.events("gate_receipt")
+        self.assertEqual([p["index"] for p in receipts if p["gate_suite_id"] == suite.gate_suite_id], [1, 2])
+        self.assertEqual([p["gate_suite_id"] for p in receipts if p["gate_suite_id"] in interrupted], interrupted[1:])
+        self.assertEqual(len(self.case.events("milestone_fix_applied")), 2)
+
+    async def test_milestone_exact_grant_owns_only_approved_integration_operation(self):
+        from vibebaton.diagnosis import DiagnosisError
+        from vibebaton.schemas import RunStatus
+
+        self.prepare()
+        self.case.engine.cfg.policies.max_review_rejects = 0
+        self.assertFalse(await self.execute())
+        state = self.store.get_repair_state(self.node)
+        target = "integration.py"
+        self.git("switch", "-q", "ms")
+        (self.case.repo / target).write_text("fixed = True\n")
+        self.git("add", target)
+        self.git("commit", "-qm", "approved integration")
+        head = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "-")
+
+        def handoff(*, probe=False):
+            from vibebaton.db import StateStore
+
+            store = self.store
+            if probe:
+                # Each rejection is probed on its own snapshot. A real failed run stays failed.
+                copy = StateStore(Path(self.enterContext(tempfile.TemporaryDirectory())) / "probe.db")
+                with store._connect() as original, copy._connect() as destination:
+                    original.backup(destination)
+                store = copy
+            store.update_run_status("run", RunStatus.FAILED)
+            store.update_milestone("run", "M1", TaskStatus.FAILED)
+            return store.return_handoff_run("run", milestone_id="M1", branch_name="ms",
+                baseline_sha=state.candidate.candidate_sha, handoff_sha=head, changed_files=[target], resume_message="go")
+
+        def approve(operation, version, key):
+            self.store.update_run_status("run", RunStatus.RUNNING)
+            request = rr.ScopeRequest(rr.RepairBaseline(state.candidate, 1),
+                                      (rr.RepairPath("B001", target, operation, "Integration point"),))
+            decision = self.store.request_repair_paths(request, "M1")
+            digest = self.store.waiting_decision_payloads("run")[decision]["repair_paths_digest"]
+            self.store.resolve_decision("run", "approve", "only this operation", decision_id=decision,
+                                        expected_policy_version=version, idempotency_key=key, repair_paths_digest=digest)
+
+        with self.assertRaises(DiagnosisError):
+            handoff(probe=True)
+        approve("modify", 0, "wrong")
+        with self.assertRaises(DiagnosisError):
+            handoff(probe=True)
+        approve("create", 0, "right")
+        self.store.append_policy_baseline("run", ["final_merge"], 0, "new-policy")
+        with self.assertRaises(DiagnosisError):
+            handoff(probe=True)
+        approve("create", 1, "fresh")
+        self.assertEqual(list(handoff()), [])
+        self.assertEqual(self.store.repair_grants(rr.NodeKey("run", "task", "T1")), ())
+        returned = next(e for e in self.store.get_events("run", limit=-1) if e["kind"] == "manual_handoff_returned")
+        record = json.loads(returned["payload_json"])["handoff_plan"]
+        self.assertEqual(record["affected_passed_task_ids"], [])
+        self.assertEqual(record["integration"], [{"path": target, "issue_id": "B001", "operation": "create"}])
+
+        def review(*args, **kw):
+            current = self.store.get_repair_state(self.node)
+            ref = f"handoff/{returned['id']}/milestone/M1"
+            self.assertIn(ref, kw["prompt"])
+            self.assertIn(target, kw["prompt"])
+            req = current.pending.request
+            raw = dict(reviews.initial_pass(), target_id="M1", candidate_id=current.candidate.candidate_id,
+                delta_result="related", issue_checks=[dict(id="milestone/M1/B001", result="resolved", refs=["H2"],
+                                                           evidence="Integration point added")],
+                change_checks=[dict(id=r.id, issue_ids=["milestone/M1/B001"], result="related", evidence="Integration")
+                               for r in req.evidence if r.kind == "change"],
+                handoff_checks=[dict(id=ref, result="resolved", refs=["H2", "G1"], evidence="Checked integration")])
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+        self.case.cli.side_effect = review
+        self.assertTrue(await self.execute(), [e["message"] for e in self.store.get_events("run")
+                                               if e["kind"] == "milestone_blocked"])
+        self.assertEqual(self.git("rev-parse", "ms"), head)
 
     async def test_gate_repair_start_failure_returns_only_the_unused_charge(self):
         self.prepare("bad")

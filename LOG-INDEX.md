@@ -486,3 +486,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261218-063357-m6-host-retry-admission | 2026-12-18 | M6 宿主接管，修复调度恢复、授权、周期和调用计量 | [LOG.md](LOG.md#20261218-063357-m6-host-retry-admission) | 宿主处理中，尚未交还
 20261218-065158-m6-host-recovery-receipts | 2026-12-18 | M6 以 Git 回执恢复中断并核验人工交还的每个节点 | [LOG.md](LOG.md#20261218-065158-m6-host-recovery-receipts) | 宿主处理中，尚未交还
 20261218-071856-m6-host-integration-boundaries | 2026-12-18 | M6 补齐旧周期交还、审批并发与检出缺失的集成路径 | [LOG.md](LOG.md#20261218-071856-m6-host-integration-boundaries) | 已分组自测，待完整门禁及独立核销
+20261218-083338-m6-host-closed-outputs | 2026-12-18 | M6 核销后追加的 7 个断点和交还场景 | [LOG.md](LOG.md#20261218-083338-m6-host-closed-outputs) | 已定向自测，待独立签收和全部门禁

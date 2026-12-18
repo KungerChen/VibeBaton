@@ -309,6 +309,73 @@ class SchedulerRecoveryTests(unittest.IsolatedAsyncioTestCase):
         fixture.loop, fixture.case, fixture.store, fixture.node = loop, loop.case, loop.case.store, loop.node
         return fixture
 
+    async def test_completed_first_writer_without_sealed_output_requires_explicit_retry(self):
+        fx = self.task(command=False)
+        call = dict(purpose="task_execute", node_kind="task", target_id="T1", cycle=0, call_id="old")
+        fx.store.log_event("run", "role_invoked", task_id="T1", milestone_id="M1", payload=call)
+        fx.store.log_event("run", "role_completed", task_id="T1", milestone_id="M1", payload=dict(call, status="ok"))
+        await fx.scheduled([], False)
+        self.assertEqual(fx.purposes(), ["task_execute"])
+        self.assertEqual(fx.case.events("repair_stopped")[-1]["reason"], "unconfirmed_task_dispatch")
+        self.assertEqual(fx.store.get_task("run", "T1")["status"], "FAILED")
+
+    async def test_first_writer_crash_preserves_the_draft_and_does_not_redispatch(self):
+        fx = self.task()
+        def write_then_crash(file, state):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("unfinished", encoding="utf8")
+            raise Crash()
+
+        with self.assertRaises(Crash):
+            await fx.enter([write_then_crash], False)
+        task = fx.store.get_task("run", "T1")
+        draft = Path(task["worktree_path"]) / fx.loop.path
+        self.assertEqual(draft.read_text(), "unfinished")
+        self.assertIsNone(fx.store.get_repair_state(fx.node))
+        await fx.scheduled([], False)
+        self.assertEqual(fx.purposes(), ["task_execute"])
+        self.assertEqual(draft.read_text(), "unfinished")
+        self.assertEqual(fx.store.get_task("run", "T1")["status"], "FAILED")
+
+    async def test_known_failed_outputs_remain_charged_until_explicit_retry(self):
+        from vibebaton.cli_runner import CLIResult
+        from vibebaton.schemas import TaskStatus
+
+        for outcome in ("blocked", "unchanged", "malformed"):
+            with self.subTest(outcome=outcome):
+                fx = self.task(command=False)
+
+                def worker(file, state):
+                    if outcome == "malformed":
+                        file.write_text("failed draft", encoding="utf8")
+                        return CLIResult("ok", 0, "not json", "", 0, [])
+                    raw = dict(candidate_id=state.candidate.candidate_id, repairs=[
+                        dict(id="B001", action="blocked" if outcome == "blocked" else "as_suggested",
+                             files=[] if outcome == "blocked" else [fx.loop.path],
+                             reason="Blocked or no change", verification="Inspect heading")])
+                    return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+                before = await fx.enter([fx.loop.wrong, "MINOR_FIX", worker], False)
+                self.assertEqual(before.repairs_used, 1)
+                self.assertEqual(before.rounds[-1].billing_status, "charged")
+                self.assertIsNone(registered_dispatch(before))
+                self.assertTrue(before.rounds[-1].failure_key)
+                self.assertEqual(len(fx.case.events("repair_attempt_failed")), 1)
+                self.assertFalse(fx.store.void_unstarted_task(before))
+                self.assertEqual([i.id for i in before.unresolved], ["B001"])
+                old = Path(fx.store.get_task("run", "T1")["worktree_path"]) / fx.loop.path
+                fx.store.update_milestone("run", "M1", TaskStatus.FAILED)
+                fx.store.update_run_status("run", RunStatus.FAILED)
+                fx.store.retry_failed_run("run", retry_task_ids=["T1"], resume_message="go")
+                final = await fx.scheduled([fx.loop.right, "PASS"])
+                self.assertEqual(final.rounds[0], before.rounds[0])
+                self.assertEqual(final.repairs_used, 1)
+                self.assertEqual(fx.purposes(), ["task_execute", "task_review", "task_repair",
+                                                 "task_repair", "task_review"])
+                if outcome == "malformed":
+                    self.assertEqual(old.read_text(encoding="utf8"), "failed draft")
+                fx.assert_merged_once()
+
     async def test_unreviewed_task_reconciles_git_before_worker_and_exactly_once(self):
         fx = self.task(reviewer=None)
         with mock.patch.object(StateStore, "complete_task", side_effect=Crash()):

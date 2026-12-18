@@ -2166,9 +2166,11 @@ class OrchestrationEngine:
                         issue_ids=[i.id for i in origin.unresolved],
                         repairs_used=self.store.get_repair_state(node).repairs_used, result=result, **fields)
 
-        def log(result: str, **fields: Any) -> None:
-            self.store.log_event(rid, "repair_scope_checked", task_id=task_id, milestone_id=mid,
-                                 payload=report(result, **fields))
+        def log(result: str, *, terminal: bool = False, **fields: Any) -> None:
+            checked = report(result, **fields)
+            if terminal and self.store.finish_failed_repair(self.store.get_repair_state(node), mid, checked):
+                return
+            self.store.log_event(rid, "repair_scope_checked", task_id=task_id, milestone_id=mid, payload=checked)
 
         if isinstance(scope, rr.ScopeRequest):
             log("authorization_required", file_count=len(scope.missing), missing=[asdict(p) for p in scope.missing])
@@ -2231,7 +2233,7 @@ class OrchestrationEngine:
                     raise RepairStopped("untrusted_repair_output")
                 receipt = rr.validate_repair_receipt(result.text, scope)
                 if any(row.action == "blocked" for row in receipt.repairs):
-                    log("blocked", receipt=asdict(receipt))
+                    log("blocked", terminal=True, receipt=asdict(receipt))
                     raise RepairStopped("blocked")
                 _run_git(workdir, ["merge-base", "--is-ancestor", current.candidate_sha, "HEAD"])
                 delta = git_ops.commit_repair_changes(workdir, "Repair " + node.target_id, scope, receipt,
@@ -2258,7 +2260,9 @@ class OrchestrationEngine:
                 except RepairGateFailed as exc:
                     charge = next(p for p in reversed(calls) if p.get("artifact_key") in
                                   {a.artifact_key for a in attempts} and (p["attempt"] == 1 or p.get("self_heal")))
-                    log("gate_failed", receipt=asdict(receipt), charge_id=charge["call_id"],
+                    used = state.repairs_used if milestone else self.store.get_task(rid, task_id)["self_heal_count"]
+                    log("gate_failed", terminal=not exc.suite.environment_error and used >= limit,
+                        receipt=asdict(receipt), charge_id=charge["call_id"],
                         environment_error=bool(exc.suite.environment_error))
                     if milestone and exc.suite.environment_error:
                         if charge.get("self_heal"):
@@ -2269,7 +2273,6 @@ class OrchestrationEngine:
                                 node, replace(item, billing_status="voided", void_reason="gate_environment"),
                                 expected_revision=state.revision, request_id=item.trigger_review_id,
                                 operation_id="void-" + charge["call_id"])
-                    used = state.repairs_used if milestone else self.store.get_task(rid, task_id)["self_heal_count"]
                     if exc.suite.environment_error or used >= limit:
                         raise
                     gate_result = str(exc)
@@ -2294,7 +2297,7 @@ class OrchestrationEngine:
                 return sample
         except (SchemaValidationError, GitError, RepairStopped) as exc:
             if str(exc) != "blocked" and not isinstance(exc, RepairGateFailed):
-                log("rejected", violation=type(exc).__name__, reason=str(exc))
+                log("rejected", terminal=True, violation=type(exc).__name__, reason=str(exc))
             raise
 
     def _seal_repair(self, state: rr.NodeState, completed: rr.RepairRound, checked: dict, mid: str) -> rr.NodeState:
@@ -4595,8 +4598,7 @@ class OrchestrationEngine:
             suite_id = state.gate_suite.gate_suite_id
         elif commands:
             # The repair and receipt are stored together, just before the review is queued.
-            ids = {p.get("gate_suite_id") for e in events if e["kind"] == "gate_receipt"
-                   and (p := evidence._payload(e)).get("candidate") == asdict(candidate)}
+            ids = set(evidence.live_gate_suites(candidate, events))
             if len(ids) != 1 or not all(ids) or request:
                 raise RepairStopped("missing_or_ambiguous_gate_suite")
             suite_id = ids.pop()
@@ -4720,6 +4722,7 @@ class OrchestrationEngine:
             return stop("existing_candidate", candidate_ref=ref)
         if view.cycle_pending:
             state = self._open_retry_cycle(state, view.cycle)
+            self.store.update_task(node.run_id, spec.id, branch_name=branch, worktree_path=str(worktree_dir))
             view = self.store.read_recovery(node)
         finish = dict(spec=spec, workdir=worktree_dir, branch=branch, milestone_id=milestone_id,
                       target=milestone_branch, overrides=overrides, actor=actor, summary="",
@@ -4744,8 +4747,6 @@ class OrchestrationEngine:
         self, spec: TaskSpec, obligation: dict, candidate: rr.Candidate, workdir: Path,
     ) -> evidence.GateEvidence:
         """Use the normal candidate-bound gate path. It creates its own isolated checkout."""
-        if not (spec.verify_cmd or "").strip():
-            raise RepairStopped("no_verification_command")
         if candidate.candidate_sha != obligation["handoff_sha"]:
             raise RepairStopped("handoff_commit_missing")
         try:
@@ -4907,7 +4908,7 @@ class OrchestrationEngine:
             if state.gate_suite:
                 validation = rr.ValidationRound(candidate, state.gate_suite.gate_suite_id, commands)
                 gates = evidence.index_gate_suite(validation, events, workdir=workdir)
-            facts = rr.ProgressFacts(candidate, commands, gates.suite, (), (),
+            facts = rr.ProgressFacts(candidate, commands, gates.suite if gates is not None else None, (), (),
                                      candidate if sample and sample.evidence.delta_present else None)
             obligation = handoff_verification(events, spec.id)
             if obligation and candidate.candidate_sha == obligation["handoff_sha"]:
@@ -5021,9 +5022,14 @@ class OrchestrationEngine:
         stored = self.store.get_repair_state(task_key) if repair_v1 else None
         obligation = handoff_task(events, spec.id) if repair_v1 else None
         incoming = bool(obligation and (not stored or stored.cycle != obligation["retry_event_id"]))
+        cycle = rr.node_cycle(events, task_key) if repair_v1 else 0
         if obligation:
             branch_name += "-handoff-" + str(obligation["retry_event_id"])
-            worktree_dir = worktree_dir.with_name("handoff-" + spec.id.lower())
+            worktree_dir = worktree_dir.with_name(f"handoff-{spec.id.lower()}-{obligation['retry_event_id']}")
+        elif cycle:
+            # Retain the previous checkout, including any rejected worker's unsealed draft.
+            branch_name += "-retry-" + str(cycle)
+            worktree_dir = worktree_dir.with_name(worktree_dir.name + "-retry-" + str(cycle))
         restart = bool(prepared or stored and not incoming)
         if repair_v1 and not restart:
             original_scene = scene_mode.scene_for(domain, spec.assignee_role) if table is not None else None
@@ -5084,6 +5090,7 @@ class OrchestrationEngine:
         attempt = int(previous.get("attempts") or 0)
         manual_candidate = None
         created_checkout = False
+        task_base = None
         try:
             if obligation:
                 sha = obligation["handoff_sha"]
@@ -5117,6 +5124,29 @@ class OrchestrationEngine:
                         git_ops.create_fresh_branch(self.repo_path, branch_name, sha)
                         git_ops.create_takeover_worktree(self.repo_path, worktree_dir, branch_name,
                                                          worktree_settings=self.cfg.worktree)
+                elif repair_v1:
+                    # Never let the legacy checkout reset an unregistered, interrupted first writer.
+                    if os.path.lexists(worktree_dir) or git_ops._branch_exists(self.repo_path, branch_name):
+                        raise RepairStopped("unregistered_task_checkout")
+                    calls = set()
+                    completed_input = False
+                    for event in events:
+                        if event["task_id"] != spec.id or event["kind"] not in ("role_invoked", "role_completed"):
+                            continue
+                        payload = evidence._payload(event)
+                        if payload.get("purpose") != "task_execute":
+                            continue
+                        if event["kind"] == "role_invoked":
+                            calls.add(payload.get("call_id"))
+                        else:
+                            calls.discard(payload.get("call_id"))
+                            if event["id"] > cycle and payload.get("status") == "ok":
+                                completed_input = True
+                    if calls or completed_input:
+                        raise RepairStopped("unconfirmed_task_dispatch")
+                    git_ops.create_fresh_branch(self.repo_path, branch_name, milestone_branch)
+                    git_ops.create_takeover_worktree(self.repo_path, worktree_dir, branch_name,
+                                                     worktree_settings=self.cfg.worktree)
                 else:
                     create_worktree(
                         self.repo_path, worktree_dir, branch_name, start_point=milestone_branch,
@@ -5130,6 +5160,8 @@ class OrchestrationEngine:
             self.store.update_task(run_id, spec.id, status=TaskStatus.RUNNING, current_role=current_role,
                                    worktree_path=str(worktree_dir), branch_name=branch_name)
             if manual_candidate:
+                if not spec.verify_cmd and not duty.sources and not (stored and stored.review_required):
+                    raise RepairStopped("no_verification_command")
                 self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
                 gates = await self._verify_handoff_task(spec, obligation, manual_candidate, worktree_dir)
                 sample = None
@@ -5802,6 +5834,10 @@ class OrchestrationEngine:
 
         except (RepairStopped, SchemaValidationError) as exc:
             retain_failed_writer = isinstance(exc, _WriterChanged)
+            if repair_v1 and str(exc) in ("unconfirmed_task_dispatch", "unregistered_task_checkout",
+                                          "occupied_handoff_checkout", "unsettled_handoff_input"):
+                self.store.log_event(run_id, "repair_stopped", task_id=spec.id, milestone_id=milestone_id,
+                                     payload=dict(reason=str(exc), cycle=cycle, target_id=spec.id))
             if obligation:
                 self.store.log_event(run_id, "handoff_verification_failed", task_id=spec.id, milestone_id=milestone_id,
                                      payload={"reason": str(exc)[:128], "handoff_sha": obligation["handoff_sha"]})
@@ -5917,7 +5953,14 @@ class OrchestrationEngine:
                 clear = not repair_v1 or passed or (
                     created_checkout and not retain_failed_writer and not self.store.get_repair_state(task_key)
                     and not self.store.pending_task_merge(task_key))
-                if repair_v1 and obligation and clear:
+                if repair_v1 and clear and created_checkout and not passed:
+                    # No ledger yet: only discard a checkout that is still the exact clean input.
+                    clear = (not obligation and task_base is not None and resolve_ref_sha(worktree_dir, "HEAD") == task_base
+                             and _run_git(worktree_dir, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
+                             == "refs/heads/" + branch_name and not git_ops._repair_dirty(worktree_dir)
+                             and _run_git(worktree_dir, ["write-tree"]).stdout.strip()
+                             == _run_git(worktree_dir, ["rev-parse", task_base + "^{tree}"]).stdout.strip())
+                if repair_v1 and obligation and passed:
                     latest = self.store.get_repair_state(task_key)
                     candidates = registered_candidates(latest) if latest else (manual_candidate,) if manual_candidate else ()
                     clear = git_ops.candidate_checkout_owned(self.repo_path, worktree_dir, branch_name, candidates)
@@ -6283,6 +6326,8 @@ class OrchestrationEngine:
         if intent is None:
             if not item:
                 return state
+            if self.store.void_unstarted_milestone(state):
+                return self.store.get_repair_state(node)
             # A scoped output stays registered between internal integration and gate sealing.
             last = next((e for e in reversed(events) if e["milestone_id"] == spec.id and not e["task_id"]
                          and e["kind"] in ("role_invoked", "milestone_fix_applied")), None)
@@ -6355,14 +6400,27 @@ class OrchestrationEngine:
                                                      preview=rr.prepare_merge(preview, facts, intent))
         if not scoped:
             return state
-        suites = {p["gate_suite_id"] for e in events if e["kind"] == "gate_started"
-                  and (p := evidence._payload(e)).get("candidate") == asdict(integrated)}
+        suites = evidence.live_gate_suites(integrated, events)
+        gates = None
         if suites:
             if len(suites) != 1:
                 raise RepairStopped("ambiguous_integration_gate")
-            gates = evidence.index_gate_suite(rr.ValidationRound(integrated, suites.pop(), tuple(spec.gate_commands)),
-                                               events, workdir=workdir, require_receipts=bool(ids))
-        else:
+            key, start = next(iter(suites.items()))
+            validation = rr.ValidationRound(integrated, key, tuple(spec.gate_commands))
+            try:
+                gates = evidence.index_gate_suite(validation, events, workdir=workdir, require_receipts=bool(ids))
+            except evidence.IncompleteGateSuite:
+                # A closed isolated checkout proves this interrupted round no longer owns
+                # a live directory. Never append to it or combine receipts across rounds.
+                if (not re.fullmatch(r"[0-9a-f]{32}", key)
+                        or os.path.lexists(self._worktree_root() / ("gate-" + key))
+                        or start.get("source") != evidence.check_gate_candidate(integrated, workdir)
+                        or self.store.get_repair_state(node) != state):
+                    raise RepairStopped("unconfirmed_gate_interruption")
+                self._check_repair_control(rid)
+                self.store.log_event(rid, "gate_round_interrupted", milestone_id=spec.id,
+                                     payload=dict(candidate=asdict(integrated), gate_suite_id=key))
+        if gates is None:
             gates = await self.validate_candidate(integrated, workdir, require_receipts=bool(ids))
         children = tuple(child for t in spec.tasks if
                          (child := self.store.get_repair_state(NodeKey(rid, "task", t.id))))
@@ -7122,9 +7180,14 @@ class OrchestrationEngine:
         artifacts = sample.indexed_artifacts(events, workdir=workdir)
         handoffs = handoff_reviews(events, node.target_id) if milestone else []
         for item in handoffs:
-            if item["task_id"] not in registered:
-                raise SchemaValidationError("Unknown handoff task")
-            item["acceptance_criteria"] = registered[item["task_id"]].get("acceptance_criteria", [])
+            if item["group"] == "integration":
+                item["acceptance_criteria"] = [i.finding.criterion for i in state.issues if i.id in item["issue_ids"]]
+                if not item["acceptance_criteria"]:
+                    raise SchemaValidationError("Missing milestone integration obligation")
+            else:
+                if item["task_id"] not in registered:
+                    raise SchemaValidationError("Unknown handoff task")
+                item["acceptance_criteria"] = registered[item["task_id"]].get("acceptance_criteria", [])
             _run_git(workdir, ["merge-base", "--is-ancestor", item["handoff_sha"], candidate.candidate_sha])
             item["manual_delta"] = _run_git(workdir, [
                 "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--binary",

@@ -198,6 +198,7 @@ class RepairRound:
     changed_paths: tuple[str, ...] = ()
     receipt_key: str | None = None
     void_reason: str | None = None
+    failure_key: str | None = None  # a completed but rejected output, still charged
 
 
 @dataclass(frozen=True)
@@ -574,6 +575,8 @@ def repair_trigger(state: NodeState) -> ReviewRequest | None:
     A new cycle resets the counters. The accepted review keeps its original ID, candidate and
     evidence. It can authorize a scoped repair, never approval of a later cycle.
     """
+    if state.current_rounds and state.current_rounds[-1].failure_key:
+        return None
     if state.pending:
         return state.pending.request if state.pending.kind == "repair" else None
     if not state.cycle or not state.unresolved or not state.reviews or state.merge_intent:
@@ -592,7 +595,9 @@ def apply_round(state: NodeState, item: RepairRound) -> NodeState:
     """Register before dispatch, then seal or void the same round once."""
     charge = int(state.node.node_kind == "milestone" or item.trigger_review_id is not None)
     last = state.rounds[-1] if state.rounds else None
-    active = last and last.billing_status == "charged" and last.output_candidate is None
+    if item.failure_key or (state.current_rounds and state.current_rounds[-1].failure_key):
+        raise SchemaValidationError("A completed failed repair needs an explicit new cycle")
+    active = registered_dispatch(state)
     if not active:
         request = repair_trigger(state)
         trigger = request.review_id if request else None
@@ -1632,8 +1637,7 @@ def choose_repair(state: NodeState, routing: RepairRouting, *, self_heal: bool =
     if (not trigger or (state.pending and not state.valid_rejects) or not state.reviews
             or state.reviews[-1].review.request != trigger
             or state.reviews[-1].effective_verdict not in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK)
-            or (state.rounds and state.rounds[-1].billing_status == "charged"
-                and not state.rounds[-1].output_candidate)):
+            or registered_dispatch(state)):
         return RepairDecision("stop", "no_pending_rejection")
 
     milestone = state.node.node_kind == "milestone"
@@ -1806,7 +1810,7 @@ def repair_worker_input(state: NodeState, scope: RepairScope, criteria: tuple[Cr
     required = [i for i in blockers if i.status != IssueStatus.RESOLVED]
     clauses = {c.id: c for c in criteria}
     last = state.rounds[-1] if state.rounds else None
-    if last and last.billing_status == "charged" and last.output_candidate is None:
+    if registered_dispatch(state):
         if (scope.baseline != RepairBaseline(last.input_candidate, last.round)
                 or scope.issue_ids != last.issue_ids or set(scope.allowed_files) != set(last.allowed_files)):
             raise SchemaValidationError("Repair input differs from registered round")
@@ -2350,7 +2354,8 @@ class CycleOpening:
 def registered_dispatch(state: NodeState) -> RepairRound | None:
     """The charged round registered before dispatch whose output is not sealed yet."""
     last = state.rounds[-1] if state.rounds else None
-    return last if last and last.billing_status == "charged" and last.output_candidate is None else None
+    return (last if last and last.billing_status == "charged" and last.input_candidate.cycle == state.cycle
+            and last.output_candidate is None and not last.failure_key else None)
 
 
 def open_cycle(state: NodeState, opening: CycleOpening) -> NodeState:
@@ -2396,6 +2401,8 @@ def recovery_point(state: NodeState | None) -> RecoveryPoint:
         return RecoveryPoint.MERGE_RECORDED
     if registered_dispatch(state):
         return RecoveryPoint.DISPATCH_REGISTERED
+    if state.current_rounds and state.current_rounds[-1].failure_key:
+        return RecoveryPoint.IDLE
     pending = state.pending.kind if state.pending else None
     if pending == "review":
         return RecoveryPoint.AWAITING_REVIEW

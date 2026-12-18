@@ -27,7 +27,7 @@ from .review_repair import (
     Contract, NodeKey, NodeState, Pending, RepairRound, ScopeRequest, Review, ReviewDispatch, ReviewFailure, ReviewRequest, apply_review,
     TakeoverReason, apply_round, compatibility_projection, decode_state, queue_review, require_contract,
     CycleOpening, RecoveryView, RepairBudget, RetryScope, Usage, node_cycle, open_cycle, recovery_point, repair_trigger,
-    candidate_ref, HandoffGroup, HandoffObligation, HandoffPlan, registered_dispatch, VoidCredential,
+    candidate_ref, HandoffGroup, HandoffObligation, HandoffPlan, registered_dispatch, VoidCredential, RepairAttempt,
 )
 from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
 
@@ -488,6 +488,7 @@ def _plan_handoff(
     rerun_failed_tasks: bool | None, *, operations: Mapping[str, str] | None = None,
     grants: Mapping[str, tuple[ExactGrant, ...]] | None = None,
     deliveries: Mapping[str, tuple[str, ...]] | None = None,
+    milestone_state: NodeState | None = None, milestone_grants: tuple[ExactGrant, ...] = (),
 ) -> tuple[HandoffPlan, dict[str, Any]]:
     """Split a repair_contract=1 handoff into reimplement, verify-only and untouched failed tasks.
 
@@ -529,6 +530,15 @@ def _plan_handoff(
         if previous == impacts:
             break
     hits = {tid: tuple(p for p in changed if p in paths) for tid, paths in impacts.items()}
+    integration = []
+    if milestone_state and milestone_state.node == NodeKey(run_id, "milestone", milestone_id):
+        unresolved = {i.id for i in milestone_state.unresolved}
+        for grant in milestone_grants:
+            if (grant.node == milestone_state.node and grant.cycle == milestone_state.cycle
+                    and grant.issue_id in unresolved and grant.path in changed
+                    and grant.operation == (operations or {}).get(grant.path)):
+                owned.add(grant.path)
+                integration.append(dict(path=grant.path, issue_id=grant.issue_id, operation=grant.operation))
     unattributed = [p for p in changed if p not in owned]
     if unattributed:
         raise diagnosis.DiagnosisError(
@@ -559,6 +569,7 @@ def _plan_handoff(
     record = {
         "baseline_sha": baseline_sha, "handoff_sha": handoff_sha, "changed_paths": list(changed),
         "operations": dict(operations or {}), "affected_paths": {k: list(v) for k, v in hits.items() if v},
+        "integration": integration,
         "obligations": [{"task_id": o.node.target_id, "group": o.group.value, "paths": list(o.paths),
                          "issue_ids": list(o.issue_ids),
                          "test_only": bool(o.paths) and all(_TEST_PATH.search(p) for p in o.paths)}
@@ -584,6 +595,12 @@ def handoff_reviews(events: Sequence[Mapping[str, Any]], mid: str) -> list[dict[
         obligations = [o for o in record["obligations"] if o["group"] != HandoffGroup.UNTOUCHED]
         obligations.extend(dict(task_id=tid, group="previously_passed", paths=record["affected_paths"][tid])
                            for tid in record["affected_passed_task_ids"])
+        if record.get("integration"):
+            rows = record["integration"]
+            checks.append(dict(id=f"handoff/{event['id']}/milestone/{mid}", group="integration",
+                               issue_ids=sorted({r["issue_id"] for r in rows}),
+                               paths=sorted({r["path"] for r in rows}), operations=rows,
+                               baseline_sha=record["baseline_sha"], handoff_sha=record["handoff_sha"]))
         for task in obligations:
             checks.append(dict(**task, id=f"handoff/{event['id']}/{task['task_id']}",
                                baseline_sha=record["baseline_sha"], handoff_sha=record["handoff_sha"]))
@@ -985,6 +1002,70 @@ class StateStore:
             return None
         return VoidCredential(node, state.cycle, item.round, first, done[next(reversed(calls))])
 
+    def finish_failed_repair(self, expected: NodeState, mid: str, evidence: dict[str, Any]) -> bool:
+        """Close a rejected, completed output without refunding it or accepting its files."""
+        node = expected.node
+        tid = node.target_id if node.node_kind == "task" else None
+        item = registered_dispatch(expected)
+        if (not item or expected.merge_intent or evidence.get("result") not in ("blocked", "rejected", "gate_failed")
+                or evidence.get("baseline", {}).get("candidate") != asdict(item.input_candidate)
+                or evidence.get("baseline", {}).get("round") != item.round
+                or evidence.get("node_kind") != node.node_kind or evidence.get("target_id") != node.target_id
+                or evidence.get("cycle") != expected.cycle or evidence.get("issue_ids") != list(item.issue_ids)
+                or not re.fullmatch("repair/[0-9a-f]{32}", evidence.get("evidence_key", ""))
+                or evidence["evidence_key"] != "repair/" + str(evidence.get("operation_id"))
+                or not re.fullmatch("[0-9a-f]{64}", evidence.get("details_digest", ""))):
+            return False
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if (self._repair_state(conn, node) != expected or self._cycle_superseded(conn, expected.candidate)
+                    or self._repair_contract(conn, node.run_id) != Contract.V1):
+                return False
+            root = run_directory(Path(self._find_run_row(conn, node.run_id)["repo_path"]), node.run_id)
+            path = root / (evidence["evidence_key"] + ".json")
+            if (path.resolve().parent != root.resolve() / "repair" or path.is_symlink() or not path.is_file()
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != evidence["details_digest"]):
+                return False
+            # Unknown or only partially paired calls remain in flight. A receipt is not
+            # evidence of completion unless it belongs to the actual final writer.
+            calls, done = {}, {}
+            for row in conn.execute(
+                "SELECT kind,payload_json FROM events WHERE run_id=? AND task_id IS ? AND milestone_id=? "
+                "AND kind IN ('role_invoked','role_completed') ORDER BY id", (node.run_id, tid, mid)):
+                data = json.loads(row["payload_json"])
+                if (data.get("purpose") != node.node_kind + "_repair" or data.get("target_id") != node.target_id
+                        or data.get("cycle") != expected.cycle or data.get("round") != item.round
+                        or data.get("candidate_id") != item.input_candidate.candidate_id):
+                    continue
+                key = data.get("call_id")
+                if not key or key in done:
+                    return False
+                if row["kind"] == "role_invoked":
+                    if key in calls or data.get("attempt") != len(calls) + 1:
+                        return False
+                    calls[key] = data
+                elif key not in calls or any(data.get(k) != v for k, v in calls[key].items()):
+                    return False
+                else:
+                    done[key] = data
+            if not calls or calls.keys() != done.keys() or done[next(reversed(calls))].get("status") != "ok":
+                return False
+            attempts = tuple(RepairAttempt(c["attempt"], c["provider"] + ":" + c["model"], c["artifact_key"])
+                             for c in calls.values())
+            failed = replace(item, attempts=attempts, failure_key=evidence["evidence_key"])
+            state = replace(expected, rounds=(*expected.rounds[:-1], failed), revision=expected.revision + 1)
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (state.revision, json.dumps(asdict(state)), node.run_id, node.node_kind, node.target_id))
+            self._log_event_in_conn(conn, node.run_id, "repair_scope_checked", task_id=tid,
+                                    milestone_id=mid, payload=evidence)
+            self._log_event_in_conn(conn, node.run_id, "repair_attempt_failed", task_id=tid, milestone_id=mid,
+                                    payload=dict(node_kind=node.node_kind, target_id=node.target_id, cycle=state.cycle,
+                                                 round=item.round, call_id=next(reversed(calls)), revision=state.revision,
+                                                 candidate_id=state.candidate.candidate_id, repairs_used=state.repairs_used,
+                                                 result=evidence["result"], evidence_key=failed.failure_key))
+            return True
+
     def void_unstarted_task(self, state: NodeState) -> bool:
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -1003,7 +1084,7 @@ class StateStore:
         """Bind a refund to this registration and its actual provider or gate failure."""
         node = state.node
         item = state.rounds[-1]
-        calls = {}
+        calls, invoked = {}, {}
         started = failed = None
         environment = False
         for row in conn.execute(
@@ -1034,29 +1115,47 @@ class StateStore:
             if row["kind"] == "role_invoked":
                 if data.get("self_heal"):
                     raise SchemaValidationError("Heal has a separate charge")
+                if not key or key in calls or data.get("attempt") != len(calls) + 1:
+                    raise SchemaValidationError("Ambiguous milestone void evidence")
                 calls[key] = None
+                invoked[key] = data
             elif key in calls:
+                if calls[key] is not None or any(k not in data or data[k] != v for k, v in invoked[key].items()):
+                    raise SchemaValidationError("Mismatched milestone void evidence")
                 failure = data.get("failure_kind")
-                calls[key] = failure if failure in ("startup_error", "template_error") else data["status"]
+                if any(data.get(k) for k in ("prompt_tokens", "completion_tokens", "cached_tokens", "cost_usd")):
+                    calls[key] = "metered"
+                elif data.get("status") == "error" and failure in ("startup_error", "template_error"):
+                    calls[key] = failure
+                else:
+                    calls[key] = data.get("status", "unknown")
         refundable = ("startup_error", "template_error", "auth_failed")
         if not calls or not (reason == "gate_environment" and environment
-                             or reason in (*refundable, "auth_expired") and all(v in refundable for v in calls.values())):
+                             or reason in (*refundable, "auth_expired") and all(v in refundable for v in calls.values())
+                             and calls[next(reversed(calls))] == ("auth_failed" if reason == "auth_expired" else reason)):
             raise SchemaValidationError("Missing milestone void evidence")
         return next(iter(calls))
 
-    def void_unstarted_milestone(self, state: NodeState, reason: str) -> bool:
+    def void_unstarted_milestone(self, state: NodeState, reason: str | None = None) -> bool:
         """Never refund a fallback chain that already contains a real execution."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if state.node.node_kind != "milestone" or self._repair_state(conn, state.node) != state:
                 raise SchemaValidationError("Stale milestone charge")
-            try:
-                key = self._milestone_void_evidence(conn, state, reason)
-            except SchemaValidationError:
+            item = registered_dispatch(state)
+            if not item or state.merge_intent:
                 return False
-            change = replace(state.rounds[-1], billing_status="voided", void_reason=reason)
-            return self.commit_repair(state.node, change, expected_revision=state.revision, request_id=None,
-                                      operation_id="void/" + key, _conn=conn) is not None
+            reasons = (reason,) if reason else ("startup_error", "template_error", "auth_failed", "gate_environment")
+            for cause in reasons:
+                try:
+                    key = self._milestone_void_evidence(conn, state, cause)
+                except SchemaValidationError:
+                    continue
+                change = replace(item, billing_status="voided", void_reason=cause)
+                return self.commit_repair(state.node, change, expected_revision=state.revision,
+                                          request_id=item.trigger_review_id, operation_id="void/" + key,
+                                          _conn=conn) is not None
+            return False
 
     def void_repair_heal(self, state: NodeState, call_id: str, reason: str) -> bool:
         """Refund only the latest independently charged mechanical attempt, once."""
@@ -1938,8 +2037,8 @@ class StateStore:
         needs_review = bool(spec.get("reviewer_role") or task["escalated"] or obligation["issue_ids"]
                             or task["last_review_json"])
         candidate = state.candidate
-        if (state.node != NodeKey(rid, "task", tid) or state.merge_intent or not command
-                or command != spec.get("verify_cmd") or mid != obligation["milestone_id"]
+        if (state.node != NodeKey(rid, "task", tid) or state.merge_intent
+                or (not command and not state.review_required) or (command or "") != (spec.get("verify_cmd") or "") or mid != obligation["milestone_id"]
                 or state.cycle != obligation["retry_event_id"] or candidate.candidate_sha != obligation["handoff_sha"]
                 or candidate.base_sha != obligation["baseline_sha"] or StateStore._cycle_superseded(conn, candidate)
                 or (needs_review and not state.review_required)
@@ -1950,7 +2049,7 @@ class StateStore:
                 "merge-base", "--is-ancestor", candidate.candidate_sha, "refs/heads/" + branch[0]], check=False).returncode):
             raise SchemaValidationError("Handed-back commit is no longer in the milestone")
         git_ops.check_candidate_ref(repo, candidate)
-        facts = ProgressFacts(candidate, (command,), state.gate_suite, (), ())
+        facts = ProgressFacts(candidate, (command,) if command else (), state.gate_suite, (), ())
         require_progress(state, MergePath.TASK, facts)
         StateStore._require_gate_events(conn, facts)
         StateStore._require_review_call(conn, state, mid)
@@ -2872,9 +2971,11 @@ class StateStore:
                     delivery = decode_state(prepared["payload_json"]).candidate
                     git_ops.check_candidate_ref(repo, delivery)
                     deliveries[tid] = git_ops.delivery_paths(repo, delivery)
+        parent = self._repair_state(conn, NodeKey(run_id, "milestone", milestone_id))
+        parent_grants = self._grants_in_conn(conn, parent.node) if parent else ()
         plan, record = _plan_handoff(run_id, milestone_id, baseline_sha, handoff_sha, tasks, events, states,
                                      changed_files, rerun_failed_tasks, operations=operations, grants=grants,
-                                     deliveries=deliveries)
+                                     deliveries=deliveries, milestone_state=parent, milestone_grants=parent_grants)
         rerun_ids, verify_ids = record["rerun_task_ids"], record["verify_task_ids"]
         untouched_ids = record["untouched_task_ids"]
         if before_return is not None:

@@ -245,6 +245,36 @@ class GateEvidence:
         return "机械验证通过" if self.suite else "无机械验证"
 
 
+def live_gate_suites(candidate: Candidate, events: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Select still eligible validation rounds. A discarded prefix can never supply receipts."""
+    suites = {}
+    closed = set()
+    identity = asdict(candidate)
+    for event in events:
+        if event.get("kind") not in ("gate_started", "gate_receipt", "gate_round_interrupted"):
+            continue
+        payload = _payload(event)
+        if payload.get("candidate") != identity:
+            continue
+        key = payload.get("gate_suite_id")
+        if (not isinstance(key, str) or not key or key in closed
+                or event.get("run_id") != candidate.node.run_id
+                or event.get(candidate.node.node_kind + "_id") != candidate.node.target_id):
+            raise SchemaValidationError("Mismatched or retired gate round")
+        if event["kind"] == "gate_started":
+            suites[key] = payload
+        elif key not in suites:
+            raise SchemaValidationError("Unregistered gate round")
+        elif event["kind"] == "gate_round_interrupted":
+            closed.add(key)
+            del suites[key]
+    return suites
+
+
+class IncompleteGateSuite(SchemaValidationError):
+    """All observed receipts have valid bindings and passed, but some are still missing."""
+
+
 def _index_gate_events(validation: ValidationRound, events: Iterable[dict[str, Any]]) -> GateEvidence:
     """Replay one run's ordered events against the caller's frozen manifest."""
     node = validation.candidate.node
@@ -292,6 +322,8 @@ def _index_gate_events(validation: ValidationRound, events: Iterable[dict[str, A
                                        payload["log_key"], payload["exit_code"]))
         refs.append(EvidenceRef(key, "gate", f"event/{event_id}"))
         artifacts[key] = json.dumps(payload, ensure_ascii=False)
+    if started and len(receipts) < len(validation.commands):
+        raise IncompleteGateSuite("Changed checkout or incomplete gate suite")
     suite = validate_gate_suite(validation, tuple(receipts), observed=validation.candidate, clean=True)
     return GateEvidence(suite, tuple(refs), artifacts, source)
 

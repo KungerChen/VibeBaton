@@ -446,9 +446,76 @@ class VerifyOnlyEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e["purpose"] for e in self.case.events("role_invoked")], ["task_review"])
         self.assertEqual(self.git("rev-parse", "baton/ms"), self.head)
 
+    async def test_repeated_handoff_preserves_the_first_verification_checkout(self):
+        from tests import test_repair_review as reviews
+        from vibebaton.cli_runner import CLIResult
+        from vibebaton.review_repair import NodeKey
+
+        for rerun, command in ((False, "git diff --check"), (False, ""), (True, "")):
+            with self.subTest(rerun=rerun, command=command):
+                self.prepare(command, reviewed=True)
+                node = NodeKey(self.run, "task", "A")
+                self.plan.milestones[0].tasks[0].max_review_rejects = 0
+                reviews_seen = []
+
+                def dispatch(*args, **kw):
+                    call = self.case.events("role_invoked")[-1]
+                    if call["purpose"] == "task_execute":
+                        self.assertTrue(rerun)
+                        (Path(kw["workdir"]) / "src/a.py").write_text("manual = 3\n")
+                        return CLIResult("ok", 0, "updated", "", 0, [])
+                    state = self.store.get_repair_state(node)
+                    req = state.pending.request
+                    self.assertEqual(req.no_commands, not command)
+                    reviews_seen.append(req)
+                    raw = dict(reviews.initial_pass(), target_id="A", candidate_id=state.candidate.candidate_id)
+                    if not state.issues:
+                        raw.update(verdict="MINOR_FIX", blocking_issues=[dict(
+                            file="src/a.py", tier="blocking", category="content", line=1, criterion="AC-1",
+                            message="Still old", suggested_fix="Update value", verification="Read value")])
+                    else:
+                        raw.update(delta_result="related", issue_checks=[dict(
+                            id="B001", result="resolved", refs=["F1"], evidence="Verified updated value")],
+                            change_checks=[dict(id=r.id, issue_ids=["B001"], result="related", evidence="New value")
+                                           for r in req.evidence if r.kind == "change"])
+                    return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+                self.cli.side_effect = dispatch
+                self.assertFalse(await self.execute())
+                first = self.store.get_repair_state(node)
+                self.assertIsNotNone(first)
+                self.assertEqual(len(reviews_seen), 1)
+                self.assertEqual([i.id for i in first.unresolved], ["B001"])
+                directory = Path(self.store.get_task(self.run, "A")["worktree_path"])
+                self.assertTrue(directory.exists())
+                self.store.update_milestone(self.run, M1, TaskStatus.FAILED)
+                self.store.update_run_status(self.run, RunStatus.FAILED)
+                self.git("switch", "-q", "baton/ms")
+                (self.repo / "src/a.py").write_text("manual = 2\n")
+                self.git("commit", "-qam", "second manual")
+                second = self.git("rev-parse", "HEAD")
+                self.git("switch", "-q", "dev")
+                self.store.return_handoff_run(self.run, milestone_id=M1, branch_name="baton/ms", baseline_sha=self.head,
+                    handoff_sha=second, changed_files=["src/a.py"], rerun_failed_tasks=rerun, resume_message="go")
+                self.assertTrue(await self.execute(), self.store.get_task(self.run, "A")["last_error"])
+                self.assertEqual((directory / "src/a.py").read_text().strip(), "manual = 1")
+                self.assertNotEqual(self.store.get_task(self.run, "A")["worktree_path"], str(directory))
+                self.assertEqual(len(reviews_seen), 2)
+                self.assertEqual(reviews_seen[1].required_issue_ids, ("B001",))
+                self.assertEqual(len(self.case.events("task_passed")), 1)
+                self.assertEqual(len(self.case.events("gate_receipt")), 2 if command else 0)
+                self.assertEqual(self.git("rev-list", "--count", second + "..baton/ms"), str(int(rerun)))
+
+    async def test_without_a_gate_or_reviewer_no_handoff_can_pass(self):
+        self.prepare("")
+        self.assertFalse(await self.execute())
+        self.assertFalse(self.case.events("task_passed"))
+        self.cli.assert_not_called()
+
     async def test_occupied_handoff_directory_is_never_removed(self):
         self.prepare()
-        occupied = self.engine._worktree_root() / self.run[-6:] / "handoff-a"
+        obligation = handoff_verification(self.store.get_events(self.run, limit=-1), "A")
+        occupied = self.engine._worktree_root() / self.run[-6:] / f"handoff-a-{obligation['retry_event_id']}"
         occupied.mkdir(parents=True)
         file = occupied / "draft.txt"
         file.write_text("keep this")
@@ -458,13 +525,28 @@ class VerifyOnlyEngineTests(unittest.IsolatedAsyncioTestCase):
         self.cli.assert_not_called()
 
     async def test_existing_open_issue_survives_handoff_until_the_reviewer_checks_it(self):
+        await self._verify_handoff_after_rejection(False)
+
+    async def test_failed_repair_output_does_not_prevent_manual_replacement(self):
+        await self._verify_handoff_after_rejection(True)
+
+    async def _verify_handoff_after_rejection(self, failed):
         from tests.test_repair_restart import SchedulerRecoveryTests
+        from vibebaton.cli_runner import CLIResult
 
         setup = SchedulerRecoveryTests()
         setup.enterContext = self.enterContext
         fx = setup.task(command=True)
-        fx.loop.task.max_review_rejects = 0
-        before = await fx.enter([fx.loop.wrong, "MINOR_FIX"], False)
+        def invalid_receipt(file, state):
+            file.write_text("retain the rejected draft", encoding="utf8")
+            return CLIResult("ok", 0, "not a receipt", "", 0, [])
+
+        fx.loop.task.max_review_rejects = int(failed)
+        replies = [fx.loop.wrong, "MINOR_FIX"] + ([invalid_receipt] if failed else [])
+        before = await fx.enter(replies, False)
+        if failed:
+            self.assertTrue(before.rounds[-1].failure_key)
+            draft = Path(fx.store.get_task("run", "T1")["worktree_path"]) / fx.loop.path
         self.assertEqual([i.id for i in before.unresolved], ["B001"])
         fx.store.update_milestone("run", M1, TaskStatus.FAILED)
         fx.store.update_run_status("run", RunStatus.FAILED)
@@ -482,7 +564,11 @@ class VerifyOnlyEngineTests(unittest.IsolatedAsyncioTestCase):
                                     resume_message="go")
         fx.case.start = head  # the scripted reviewer checks that the target has not moved
         done = await fx.scheduled(["PASS"])
-        self.assertEqual(fx.purposes(), ["task_execute", "task_review", "task_review"])
+        self.assertEqual(fx.purposes(), ["task_execute", "task_review"] + (["task_repair"] if failed else [])
+                         + ["task_review"])
+        if failed:
+            self.assertEqual(draft.read_text(), "retain the rejected draft")
+            self.assertEqual(done.rounds[0], before.rounds[0])
         self.assertEqual(done.reviews[-1].review.request.required_issue_ids, ("B001",))
         self.assertEqual(done.reviews[:-1], before.reviews)
         self.assertFalse(done.unresolved)
