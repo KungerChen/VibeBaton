@@ -29,6 +29,7 @@ from .guided_session import load_session
 from .model_speed import split_speed, with_speed
 from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
 from .report import compute_run_limit_state
+from .review_repair import Contract, NodeKey
 from .schemas import RunStatus, TaskStatus, is_worktree_id
 
 _LOGGER = logging.getLogger(__name__)
@@ -182,6 +183,61 @@ def failure_epoch(events: Iterable[dict[str, Any]]) -> int:
 
 def _epoch_start_id(events: list[dict[str, Any]]) -> int:
     return max((int(e["id"]) for e in events if e.get("kind") == "failure_retried"), default=0)
+
+
+def _retry_targets(payload: Mapping[str, Any], key: str) -> list[str]:
+    value = payload.get(key)
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def node_retry(events: Iterable[dict[str, Any]], node_kind: str, target_id: str) -> tuple[int, dict[str, Any]]:
+    """The latest ``failure_retried`` that explicitly retried this node, as (event ID, payload), else (0, {}).
+
+    Retries of sibling nodes and schedule-only reopenings of a parent milestone do not count,
+    so retrying one task never truncates another node's history or budget. A record without
+    any target list predates per-node targets and counts as a retry of the whole run.
+    """
+    key = "task_ids" if node_kind == "task" else "milestone_ids"
+    found: tuple[int, dict[str, Any]] = (0, {})
+    for event in events:
+        if event.get("kind") == "failure_retried":
+            payload = _payload(event)
+            untargeted = "task_ids" not in payload and "milestone_ids" not in payload
+            if untargeted or target_id in _retry_targets(payload, key):
+                found = (int(event["id"]), payload)
+    return found
+
+
+def _overlay_retry(events: Iterable[dict[str, Any]], node_kind: str, target_id: str) -> dict[str, Any]:
+    """The retry whose note and model still apply to this node, else {}.
+
+    A later targeted retry of other tasks leaves them in place. A later whole-run (legacy form)
+    retry that does not name the node ends them, as before targeted retries existed.
+    """
+    key = "task_ids" if node_kind == "task" else "milestone_ids"
+    found: dict[str, Any] = {}
+    for event in events:
+        if event.get("kind") == "failure_retried":
+            payload = _payload(event)
+            if target_id in _retry_targets(payload, key):
+                found = payload
+            elif "reopened_milestone_ids" not in payload:
+                found = {}
+    return found
+
+
+def node_events(events: list[dict[str, Any]], node_kind: str, target_id: str) -> list[dict[str, Any]]:
+    """Every event after this node's own latest explicit retry: the node's current cycle."""
+    start = node_retry(events, node_kind, target_id)[0]
+    return [event for event in events if int(event["id"]) > start]
+
+
+def targeted_retry(events: list[dict[str, Any]], milestone_id: str) -> tuple[str, ...] | None:
+    """The persisted task selection when the latest retry reopened this milestone for selected tasks only."""
+    retry = _latest_retry(events)
+    if "retry_task_ids" not in retry or milestone_id not in _retry_targets(retry, "reopened_milestone_ids"):
+        return None
+    return tuple(_retry_targets(retry, "task_ids"))
 
 
 def added_paths(events: Iterable[dict[str, Any]], task_id: str) -> list[str]:
@@ -376,16 +432,13 @@ def _milestone_failure_facts(milestone: Mapping[str, Any], current: Iterable[dic
 def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
     """The run record behind a failure, for display as is and as model context.
 
-    Event-based details cover the current failure only: events after the latest retry.
+    Event-based details cover each node's current cycle: events after its own latest explicit
+    retry, so retrying a sibling does not hide the evidence of a task still failed.
     """
     run = store.get_run(run_id)
     if run is None:
         raise ValueError(f"Run '{run_id}' not found")
     events = store.get_events(run_id, limit=-1)
-    start = _epoch_start_id(events)
-    current = [event for event in events if int(event["id"]) > start]
-    receipts = gate_receipts(current)
-    calls = _model_calls(current)
     tasks = store.get_tasks(run_id)
 
     failed_tasks = []
@@ -393,6 +446,9 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
         if task["status"] != TaskStatus.FAILED.value:
             continue
         task_id = task["id"]
+        current = node_events(events, "task", task_id)
+        receipts = gate_receipts(current)
+        calls = _model_calls(current)
         try:
             spec = json.loads(task["spec_json"] or "{}")
         except ValueError:
@@ -432,6 +488,8 @@ def failure_facts(store: StateStore, run_id: str) -> dict[str, Any]:
             "gate_receipts": [],
         }
         if milestone["status"] == TaskStatus.FAILED.value:
+            current = node_events(events, "milestone", milestone_id)
+            receipts = gate_receipts(current)
             entry["gate_receipts"] = [
                 _receipt(r) for r in receipts if r["scope"] == "milestone" and r["target_id"] == milestone_id
             ]
@@ -720,6 +778,73 @@ def find_retry_replay(events: Iterable[dict[str, Any]], idempotency_key: str) ->
     return found
 
 
+def check_retry_replay(replay: Mapping[str, Any], retry_task_ids: object, retry_model: object) -> None:
+    """Raise ``idempotency_key_conflict`` when a reused key names other targets or another model.
+
+    A batch retry replayed without a selector keeps its earlier contract: the key alone identifies it.
+    """
+    if replay.get("retry_task_ids") is None and retry_task_ids is None:
+        return
+    def targets(value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            return sorted(value)
+        return repr(value)
+
+    requested_model = None if retry_model is None else _model_spec(retry_model) or repr(retry_model)
+    if (targets(replay.get("retry_task_ids")) != targets(retry_task_ids)
+            or replay.get("retry_model") != requested_model):
+        raise DiagnosisError(
+            "idempotency_key_conflict", "idempotency_key was already used for other retry targets or another model.",
+        )
+
+
+def select_retry_tasks(
+    selection: object, tasks: list[Mapping[str, Any]], milestones: list[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Validate ``retry_task_ids`` as a whole: FAILED tasks of one failed milestone, each ready to run.
+
+    Returns the sorted selection, its milestone and the failed tasks it leaves for a later retry.
+    """
+    if (not isinstance(selection, list) or not selection
+            or any(not isinstance(item, str) or not item.strip() for item in selection)):
+        raise DiagnosisError("invalid_retry_task_ids", "retry_task_ids must be a non-empty list of task IDs.")
+    if len(set(selection)) != len(selection):
+        raise DiagnosisError("invalid_retry_task_ids", "retry_task_ids lists a task more than once.")
+    rows = {task["id"]: task for task in tasks}
+    failed = sorted(task_id for task_id, task in rows.items() if task["status"] == TaskStatus.FAILED.value)
+    if not failed:
+        raise DiagnosisError(
+            "retry_task_ids_unsupported", "This failure has no failed tasks to select. Retry without retry_task_ids.",
+        )
+    for task_id in selection:
+        if task_id not in rows:
+            raise DiagnosisError("unknown_task", f"{task_id!r} is not a task of this run.")
+        if task_id not in failed:
+            raise DiagnosisError("task_not_failed", f"{task_id!r} is {rows[task_id]['status']}, not FAILED.")
+    milestone_ids = {rows[task_id]["milestone_id"] for task_id in selection}
+    if len(milestone_ids) != 1:
+        raise DiagnosisError("cross_milestone_retry", "retry_task_ids must belong to one milestone.")
+    milestone_id = milestone_ids.pop()
+    if not any(m["id"] == milestone_id and m["status"] == TaskStatus.FAILED.value for m in milestones):
+        raise DiagnosisError("milestone_not_failed", f"Milestone {milestone_id} is not FAILED.")
+    siblings = {task_id: task for task_id, task in rows.items() if task["milestone_id"] == milestone_id}
+    for task_id in selection:
+        try:
+            depends_on = json.loads(rows[task_id]["spec_json"] or "{}").get("depends_on") or []
+        except (ValueError, AttributeError):
+            depends_on = []
+        unmet = [dep for dep in depends_on if dep in siblings and siblings[dep]["status"] != TaskStatus.PASSED.value]
+        if unmet:
+            raise DiagnosisError(
+                "dependencies_unmet", f"{task_id} depends on {', '.join(unmet)}, which has not passed.",
+            )
+    chosen = sorted(selection)
+    return {"task_ids": chosen, "milestone_id": milestone_id,
+            "remaining_task_ids": [task_id for task_id in failed if task_id not in chosen]}
+
+
 def _latest_task_exit_code(events: list[dict[str, Any]], task_id: str) -> int | None:
     codes = [r["exit_code"] for r in gate_receipts(events) if r["scope"] == "task" and r["target_id"] == task_id]
     return codes[-1] if codes else None
@@ -809,13 +934,17 @@ def plan_retry(
     gate_timeout_sec: object = None,
     idempotency_key: object = None,
     retry_model: object = None,
+    retry_task_ids: object = None,
+    contract: Contract = Contract.LEGACY,
     cfg: BatonConfig | None = None,
 ) -> dict[str, Any]:
     """Validate the optional parts of a retry of a FAILED run against its record.
 
     Raises ``DiagnosisError``: ``diagnosis_stale`` when the diagnosis belongs to an earlier
     failure, any other code for a bad request. Reads only the given rows, plus the failed
-    milestone's tracked files from Git when a scope extension names one.
+    milestone's tracked files from Git when a scope extension names one. ``retry_task_ids``
+    needs ``repair_contract=1``. A selection that leaves failed tasks behind cannot carry an
+    option that acts on the whole run.
     """
     if idempotency_key is not None:
         try:
@@ -841,7 +970,18 @@ def plan_retry(
         if started.get("failure_epoch") != epoch:
             raise DiagnosisError("diagnosis_stale", f"Diagnosis {diagnosis_id} belongs to an earlier failure.")
 
-    current = [event for event in events if int(event["id"]) > _epoch_start_id(events)]
+    selection = None
+    if retry_task_ids is not None:
+        if contract != Contract.V1:
+            raise DiagnosisError(
+                "retry_task_ids_unsupported", "This run predates targeted retries. Retry without retry_task_ids.",
+            )
+        selection = select_retry_tasks(retry_task_ids, list(tasks), list(milestones))
+        if selection["remaining_task_ids"] and gate_timeout_sec is not None:
+            raise DiagnosisError(
+                "partial_retry_global_option",
+                "A longer gate timeout applies to the whole run. Select every failed task or retry without it.",
+            )
     failed = {task["id"]: task for task in tasks if task["status"] == TaskStatus.FAILED.value}
     scope = None
     if scope_extension is not None:
@@ -850,6 +990,8 @@ def plan_retry(
         task_id = scope_extension["task_id"]
         if not isinstance(task_id, str) or task_id not in failed:
             raise DiagnosisError("unknown_task", f"{task_id!r} is not a FAILED task of this run.")
+        if selection is not None and task_id not in selection["task_ids"]:
+            raise DiagnosisError("scope_extension_outside_selection", f"{task_id} is not among retry_task_ids.")
         try:
             spec = json.loads(failed[task_id]["spec_json"] or "{}")
         except ValueError:
@@ -859,13 +1001,14 @@ def plan_retry(
         added = validate_scope_extension(
             scope_extension["add_paths"], allowed_paths=previous,
             tracked_paths=_tracked_paths(repo, f"refs/heads/{branch}") if branch else (),
-            out_of_scope_tests=_out_of_scope_tests(current, task_id),
+            out_of_scope_tests=_out_of_scope_tests(node_events(events, "task", task_id), task_id),
         )
         scope = {"task_id": task_id, "added_paths": added, "previous_allowed_paths": previous,
                  "effective_allowed_paths": previous + added}
     gate = None
     if gate_timeout_sec is not None:
-        timed_out = [task_id for task_id in failed if _latest_task_exit_code(current, task_id) == 124]
+        timed_out = [task_id for task_id in failed
+                     if _latest_task_exit_code(node_events(events, "task", task_id), task_id) == 124]
         previous_timeout = effective_gate_timeout(events)
         timeout = validate_gate_timeout(
             gate_timeout_sec, latest_exit_code=124 if timed_out else None, current_timeout_sec=previous_timeout,
@@ -879,6 +1022,7 @@ def plan_retry(
         "note": note, "note_source": (note_source or "human") if note else None,
         "diagnosis_id": diagnosis_id, "idempotency_key": idempotency_key, "failure_epoch": epoch,
         "scope": scope, "gate": gate, "retry_model": selected_model,
+        **({"selection": selection} if selection is not None else {}),
     }
 
 
@@ -913,12 +1057,12 @@ def _note_attribution(retry: Mapping[str, Any], events: list[dict[str, Any]]) ->
 
 
 def task_overlay(events: list[dict[str, Any]], task_id: str, allowed_paths: list[str]) -> TaskOverlay:
-    """Return the task's effective scope and its applicable settings from the latest retry."""
+    """Return the task's effective scope and the settings of the latest retry that selected this task."""
     effective = effective_allowed_paths(allowed_paths, events, task_id)
-    retry = _latest_retry(events)
+    retry = _overlay_retry(events, "task", task_id)
     model = None
     lines: list[str] = []
-    if task_id in (retry.get("task_ids") or []):
+    if retry:
         if retry.get("mode") != "handoff":
             model = _retry_model(retry)
         note = retry.get("note")
@@ -932,8 +1076,8 @@ def task_overlay(events: list[dict[str, Any]], task_id: str, allowed_paths: list
 
 
 def milestone_retry_note(events: list[dict[str, Any]], milestone_id: str) -> str:
-    """Return the full note section when the latest retry covered this milestone without failed tasks."""
-    retry = _latest_retry(events)
+    """Return the full note section when the milestone's own latest retry had no failed tasks."""
+    retry = _overlay_retry(events, "milestone", milestone_id)
     if retry.get("task_ids") != [] or milestone_id not in (retry.get("milestone_ids") or []):
         return ""
     note = retry.get("note")
@@ -943,8 +1087,11 @@ def milestone_retry_note(events: list[dict[str, Any]], milestone_id: str) -> str
 
 
 def milestone_retry_model(events: list[dict[str, Any]], milestone_id: str) -> str | None:
-    """Return the latest override for a milestone retry without failed tasks."""
-    retry = _latest_retry(events)
+    """Return the override of the milestone's own latest retry when it had no failed tasks.
+
+    A task retry that only reopens the milestone for scheduling neither sets nor clears it.
+    """
+    retry = _overlay_retry(events, "milestone", milestone_id)
     if (
         retry.get("mode") == "handoff"
         or retry.get("task_ids") != []
@@ -994,6 +1141,32 @@ def node_models(events: Iterable[dict[str, Any]], node_kind: str, target_id: str
     return found
 
 
+def _repair_hold(store: StateStore, run_id: str, events: list[dict[str, Any]]) -> str | None:
+    """Why an automatic retry may not open a new cycle for a failed repair_contract=1 node.
+
+    A new cycle would reset the node's rejection and repair counters, so open review duty,
+    an exhausted repair budget or a recorded repair stop (lock, quota, budget) leaves it to a person.
+    """
+    if store.repair_contract(run_id) != Contract.V1:
+        return None
+    nodes = [NodeKey(run_id, "task", t["id"]) for t in store.get_tasks(run_id)
+             if t["status"] == TaskStatus.FAILED.value]
+    nodes += [NodeKey(run_id, "milestone", m["id"]) for m in store.get_milestones(run_id)
+              if m["status"] == TaskStatus.FAILED.value]
+    for node in nodes:
+        state = store.get_repair_state(node)
+        if state is not None and (state.unresolved or state.pending):
+            return "open_review"
+        if state is not None and state.repair_limit is not None and state.repairs_used >= state.repair_limit:
+            return "repair_budget_exhausted"
+        task_id = node.target_id if node.node_kind == "task" else None
+        if any(event["kind"] == "repair_stopped" and event.get("task_id") == task_id
+               and (task_id or event.get("milestone_id") == node.target_id)
+               for event in node_events(events, node.node_kind, node.target_id)):
+            return "repair_stopped"
+    return None
+
+
 def auto_apply_plan(
     store: StateStore, run_id: str, result: Mapping[str, Any] | None, *, chained: bool = False,
     policy: ApprovalPolicy | None = None,
@@ -1022,6 +1195,8 @@ def auto_apply_plan(
         return None, "auto_apply_chain_limit"
     if _limit_reached(events):
         return None, "limit_reached"
+    if (hold := _repair_hold(store, run_id, events)) is not None:
+        return None, hold
     if result is None:
         return None, "no_diagnosis"
     epoch = int(result["failure_epoch"])

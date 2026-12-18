@@ -5836,7 +5836,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         )
         if not facts["failed_tasks"] and run["status"] == RunStatus.FAILED.value:
             events = store.get_events(run_id, limit=-1)
-            epoch_start = diagnosis._epoch_start_id(events)
+            # A milestone's history starts at its own retry; a planner failure at the latest one.
+            epoch_start = (diagnosis.node_retry(events, "milestone", failed_milestone)[0]
+                           if failed_milestone is not None else diagnosis._epoch_start_id(events))
             role = "critical_executor" if failed_milestone is not None else "tactical_planner"
             for event in events:
                 if event["kind"] != "role_completed" or event["id"] <= epoch_start:

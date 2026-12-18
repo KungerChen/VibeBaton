@@ -323,10 +323,10 @@ _REVIEW_TIER_RULES = (
 
 
 def _current_milestone_events(events: list[dict[str, Any]], milestone_id: str) -> list[dict[str, Any]]:
-    epoch_start = diagnosis._epoch_start_id(events)
+    """The milestone's events since its own latest explicit retry. Task retries do not truncate them."""
     return [
-        event for event in events
-        if int(event["id"]) > epoch_start and event.get("milestone_id") == milestone_id
+        event for event in diagnosis.node_events(events, "milestone", milestone_id)
+        if event.get("milestone_id") == milestone_id
     ]
 
 
@@ -359,7 +359,7 @@ def milestone_failure_summary(events: list[dict[str, Any]], milestone_id: str) -
     """Name the direct cause of a milestone failure from the current failure epoch.
 
     Uses the milestone's last fix error, review rejection, or gate failure after the
-    latest ``failure_retried``; without evidence it keeps the generic wording.
+    milestone's own latest retry; without evidence it keeps the generic wording.
     """
     current = _current_milestone_events(events, milestone_id)
     cause_index = next(
@@ -4051,6 +4051,8 @@ class OrchestrationEngine:
         in_flight: dict[str, asyncio.Task[bool]] = {}
         halted_ids: set[str] = set()
         cancel_on_unwind = False
+        # A targeted retry persists its selection. Pause, restart and approvals read the same set.
+        selected = diagnosis.targeted_retry(self.store.get_events(run_id, limit=-1), milestone.id)
 
         try:
             while True:
@@ -4072,7 +4074,9 @@ class OrchestrationEngine:
                             and not waiting_ids and not self.store.list_open_decisions(run_id)):
                         self.store.update_run_status(run_id, RunStatus.RUNNING)
 
-                if failed_ids:
+                # Unselected failures stay FAILED: not dispatched, and not blocking the selected tasks.
+                parked = failed_ids - set(selected) if selected is not None else set()
+                if failed_ids - parked:
                     if in_flight:
                         await asyncio.gather(*in_flight.values(), return_exceptions=True)
                     self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
@@ -4111,6 +4115,8 @@ class OrchestrationEngine:
                 for tid, spec in tasks_by_id.items():
                     if tid in done_ids or tid in in_flight or tid in waiting_ids or tid in halted_ids:
                         continue
+                    if parked and tid not in selected:
+                        continue  # Until every failure is resolved, only the selected tasks run.
                     if all(dep in done_ids or dep not in tasks_by_id for dep in spec.depends_on):
                         if not self.store.try_dispatch_task(run_id, tid):
                             break
@@ -4135,6 +4141,21 @@ class OrchestrationEngine:
                     if await self._stop_if_paused(self.store.get_run(run_id)):
                         return False
                     if halted_ids:
+                        return False
+                    if parked:
+                        # No milestone review, no downstream work and no automatic retry of the rest.
+                        remaining = sorted(parked)
+                        self.store.log_event(
+                            run_id, "targeted_retry_incomplete", milestone_id=milestone.id,
+                            message=f"Selected tasks finished; still failed: {', '.join(remaining)}",
+                            payload={"task_ids": list(selected), "remaining_task_ids": remaining},
+                        )
+                        self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
+                        await self._fail_milestone(
+                            run_id, milestone.id,
+                            f"Milestone {milestone.id}: tasks still failed: {', '.join(remaining)}",
+                            title="Failed tasks remain", action_hint="Retry the remaining failed tasks in Studio.",
+                        )
                         return False
                     message = "No runnable tasks remaining before milestone completion."
                     self.store.log_event(
@@ -4659,8 +4680,10 @@ class OrchestrationEngine:
         escalated_in_retry = False
         step_up_target: tuple[str, str] | None = None
         if overlay.retry_model:
-            # A later role escalation clears any step-up made for the previous role.
-            for event in takewhile(lambda event: event["kind"] != "failure_retried", reversed(events)):
+            # A later role escalation clears any step-up made for the previous role. Only this
+            # task's own retry starts its cycle; a sibling's retry does not truncate it.
+            cycle_start = diagnosis.node_retry(events, "task", spec.id)[0]
+            for event in takewhile(lambda event: event["id"] > cycle_start, reversed(events)):
                 if event["task_id"] != spec.id:
                     continue
                 if event["kind"] == "task_escalated":
@@ -6045,8 +6068,10 @@ class OrchestrationEngine:
         scope_fix_started = scope_fix_finished = False
         for event in self.store.get_events(run_id, limit=-1):
             kind = event["kind"]
-            if kind == "failure_retried":
-                charged_fixes.clear()  # An explicit retry starts a fresh budget.
+            if kind == "failure_retried" and milestone.id in (json.loads(event["payload_json"]).get("milestone_ids") or []):
+                # An explicit retry of this milestone starts a fresh budget. Reopening it so selected
+                # tasks can run, or retrying another node, keeps the rounds already used.
+                charged_fixes.clear()
                 latest_retry = json.loads(event["payload_json"])
             if event["milestone_id"] != milestone.id:
                 continue

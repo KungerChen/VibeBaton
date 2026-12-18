@@ -27,6 +27,7 @@ _START_LOCK = threading.Lock()
 _SETTINGS_KEYS = ("auto_on_failure", "auto_apply")
 _RETRY_KEYS = (
     "note", "note_source", "diagnosis_id", "idempotency_key", "scope_extension", "gate_timeout_sec", "retry_model",
+    "retry_task_ids",
 )
 
 
@@ -177,6 +178,8 @@ def retry_replay(
     if (retried.get("mode") == "handoff") != handoff_mode:
         mode = "non-handoff retry" if handoff_mode else "handoff"
         raise DiagnosisError("idempotency_key_conflict", f"idempotency_key was already used for a {mode}.")
+    if not handoff_mode:
+        diagnosis.check_retry_replay(retried, options.get("retry_task_ids"), options.get("retry_model"))
     return {"run_id": run_id, "status": run["status"], "retried_tasks": retried.get("task_ids") or [],
             "applied": retried.get("applied"), "replayed": True}
 

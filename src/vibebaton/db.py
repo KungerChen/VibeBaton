@@ -2147,13 +2147,16 @@ class StateStore:
         source: str = "human",
         setting: str | None = None,
         retry_model: str | None = None,
+        retry_task_ids: Sequence[str] | None = None,
         cfg: BatonConfig | None = None,
         before_retry: Callable[[], None] | None = None,
         resume_message: str | None = None,
     ) -> RetriedTasks:
         """Reopen a FAILED run: failed tasks and milestones go back to PENDING with fresh retry budgets.
 
-        Returns the reset task IDs. By default the run is left PAUSED. With ``resume_message`` it
+        With ``retry_task_ids`` (repair_contract=1 only) just those failed tasks are reset. Their
+        milestone is reopened for scheduling without a fresh repair budget, and the other failed
+        tasks stay FAILED. Returns the reset task IDs. By default the run is left PAUSED. With ``resume_message`` it
         becomes RUNNING and records ``run_resumed`` in the same transaction. The optional parts (a
         note for the next prompt, a scope extension, a longer gate timeout, a model override) are validated and
         recorded as events in the same transaction; a known ``idempotency_key`` returns the earlier
@@ -2162,7 +2165,8 @@ class StateStore:
         """
         from . import diagnosis  # diagnosis imports this module
 
-        options = (note, note_source, diagnosis_id, scope_extension, gate_timeout_sec, idempotency_key, retry_model)
+        options = (note, note_source, diagnosis_id, scope_extension, gate_timeout_sec, idempotency_key, retry_model,
+                   retry_task_ids)
         extended = source != "human" or any(option is not None for option in options)
         now = time.time()
         with self._connect() as conn:
@@ -2183,6 +2187,7 @@ class StateStore:
                         raise diagnosis.DiagnosisError(
                             "idempotency_key_conflict", "idempotency_key was already used for a handoff.",
                         )
+                    diagnosis.check_retry_replay(replay, retry_task_ids, retry_model)
                     return RetriedTasks(replay.get("task_ids") or [], applied=replay.get("applied"), replayed=True)
             if row["status"] != RunStatus.FAILED.value:
                 raise RunNotFailedError(f"Run {run_id} is {row['status']}, not FAILED")
@@ -2195,24 +2200,34 @@ class StateStore:
                     [dict(r) for r in conn.execute("SELECT * FROM milestones WHERE run_id = ?", (run_id,))],
                     note=note, note_source=note_source, diagnosis_id=diagnosis_id, scope_extension=scope_extension,
                     gate_timeout_sec=gate_timeout_sec, idempotency_key=idempotency_key,
-                    retry_model=retry_model, cfg=cfg,
+                    retry_model=retry_model, retry_task_ids=retry_task_ids, cfg=cfg,
+                    contract=self._repair_contract(conn, run_id) if retry_task_ids is not None else Contract.LEGACY,
                 )
-            task_ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM tasks WHERE run_id = ? AND status = ? ORDER BY id", (run_id, TaskStatus.FAILED.value),
-            )]
-            milestone_ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM milestones WHERE run_id = ? AND status = ? ORDER BY idx",
-                (run_id, TaskStatus.FAILED.value),
-            )]
+            selection = plan.pop("selection", None) if plan is not None else None
+            if selection is None:
+                task_ids = [r["id"] for r in conn.execute(
+                    "SELECT id FROM tasks WHERE run_id = ? AND status = ? ORDER BY id",
+                    (run_id, TaskStatus.FAILED.value),
+                )]
+                milestone_ids = [r["id"] for r in conn.execute(
+                    "SELECT id FROM milestones WHERE run_id = ? AND status = ? ORDER BY idx",
+                    (run_id, TaskStatus.FAILED.value),
+                )]
+            else:
+                task_ids, milestone_ids = selection["task_ids"], []
             if before_retry is not None:
                 before_retry()
-            conn.execute(
+            # Only the reset tasks start a new cycle. Unselected failures keep their status and counters.
+            conn.executemany(
                 "UPDATE tasks SET status = ?, self_heal_count = 0, review_reject_count = 0, updated_at = ? "
-                "WHERE run_id = ? AND status = ?",
-                (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value),
+                "WHERE run_id = ? AND id = ? AND status = ?",
+                [(TaskStatus.PENDING.value, now, run_id, task_id, TaskStatus.FAILED.value) for task_id in task_ids],
             )
-            conn.execute("UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND status = ?",
-                         (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value))
+            conn.executemany(
+                "UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ?",
+                [(TaskStatus.PENDING.value, now, run_id, milestone_id, TaskStatus.FAILED.value)
+                 for milestone_id in (milestone_ids if selection is None else [selection["milestone_id"]])],
+            )
             status = RunStatus.RUNNING if resume_message is not None else RunStatus.PAUSED
             conn.execute("UPDATE runs SET status = ?, finished_at = NULL, updated_at = ? WHERE id = ?",
                          (status.value, now, run_id))
@@ -2226,6 +2241,10 @@ class StateStore:
                 return int(cursor.lastrowid)
 
             payload: dict[str, Any] = {"task_ids": task_ids, "milestone_ids": milestone_ids}
+            if selection is not None:
+                # The parent is reopened only so the selected tasks can run: its cycle and used rounds stay.
+                payload.update(reopened_milestone_ids=[selection["milestone_id"]], retry_task_ids=task_ids,
+                               remaining_task_ids=selection["remaining_task_ids"])
             applied = None
             if plan is not None:
                 # The approval policy in force, so a briefing can set the action beside it.
@@ -2255,7 +2274,10 @@ class StateStore:
                 )
                 if retry_model is not None:
                     applied["retry_model"] = payload["retry_model"] = plan["retry_model"]
-            insert("failure_retried", f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})", payload)
+            message = f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})"
+            if selection is not None and selection["remaining_task_ids"]:
+                message += f"; still failed: {', '.join(selection['remaining_task_ids'])}"
+            insert("failure_retried", message, payload)
             if resume_message is not None:
                 self._log_event_in_conn(conn, run_id, "run_resumed", actor=actor, message=resume_message)
         return RetriedTasks(task_ids, applied=applied)
@@ -2278,7 +2300,8 @@ class StateStore:
             if retry is None:
                 return False
             payload = json.loads(retry["payload_json"])
-            if payload.get("mode") == "handoff" or not payload.get("milestone_ids"):
+            reopened = [*(payload.get("milestone_ids") or []), *(payload.get("reopened_milestone_ids") or [])]
+            if payload.get("mode") == "handoff" or not reopened:
                 return False
             # A milestone that already started in this retry must keep the progress it made.
             milestones = {
@@ -2286,10 +2309,10 @@ class StateStore:
                     "SELECT id, status FROM milestones WHERE run_id = ?", (run_id,),
                 )
             }
-            if any(milestones.get(mid) != TaskStatus.PENDING.value for mid in payload["milestone_ids"]):
+            if any(milestones.get(mid) != TaskStatus.PENDING.value for mid in reopened):
                 return False
             now = time.time()
-            for table, ids in (("milestones", payload["milestone_ids"]), ("tasks", payload.get("task_ids", []))):
+            for table, ids in (("milestones", reopened), ("tasks", payload.get("task_ids", []))):
                 conn.executemany(
                     f"UPDATE {table} SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ?",
                     [(TaskStatus.FAILED.value, now, run_id, item, TaskStatus.PENDING.value) for item in ids],
