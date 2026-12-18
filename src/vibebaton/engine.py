@@ -3137,6 +3137,7 @@ class OrchestrationEngine:
         scope_id: str,
         on_merged: Callable[[], None] | None = None,
         source_sha: str | None = None,
+        legacy_scene: bool = False,
         on_merge_base: Callable[[str], None] | None = None,
         isolate_at: str | None = None,
     ) -> MergeResult:
@@ -3148,6 +3149,8 @@ class OrchestrationEngine:
             policies = self.cfg.policies
             worktree_root = self._worktree_root()
             squash_merge = partial(merge_branch_into, source_sha=source_sha) if source_sha else merge_branch_into
+            if legacy_scene:
+                squash_merge = partial(merge_branch_into, source_sha=source_sha, legacy_scene=True)
             if isolate_at is not None:
                 if not source_sha or not self._merge_lock.locked():
                     raise GitError("Isolated resolution requires a pinned source and merge lock")
@@ -5255,6 +5258,7 @@ class OrchestrationEngine:
                     scope_id=f"task_{spec.id}",
                     on_merged=_mark_task_passed,
                     source_sha=scene_candidate_sha,
+                    legacy_scene=not repair_v1 and scene_candidate_sha is not None,
                 )
                 _mark_task_passed()
                 return True

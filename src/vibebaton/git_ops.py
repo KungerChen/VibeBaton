@@ -1733,6 +1733,7 @@ def merge_branch_into(
     *,
     on_merge_failure: Callable[[Path, subprocess.CompletedProcess[str]], None] | None = None,
     source_sha: str | None = None,
+    legacy_scene: bool = False,
     intent: MergeIntent | None = None,
     isolate_at: str | None = None,
     original_source: tuple[str, str] | None = None,
@@ -1747,7 +1748,13 @@ def merge_branch_into(
     handler, a conflicted merge raises MergeConflictError after aborting the squash.
     """
     source, target = f"refs/heads/{source_branch}", f"refs/heads/{target_branch}"
-    if intent is not None:
+    if legacy_scene:
+        # Old scene reviews pin the gate commit, even if the reviewer advanced the checkout.
+        if (intent is not None or isolate_at is not None or original_source is not None
+                or not source_sha or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", source_sha)):
+            raise GitError("Legacy scene merge requires only a full gate commit ID")
+        _check_merge_refs(repo, source, target)
+    elif intent is not None:
         if (source, source_sha, target) != (intent.source_ref, intent.source_sha, intent.target_ref):
             raise GitError("Merge arguments do not match intent")
         if facts := read_merge_facts(repo, intent):
@@ -1810,7 +1817,7 @@ def merge_branch_into(
         if staged:
             _run_git(merge_wt, ["commit", "-m", commit_message])
             new_head = resolve_ref_sha(merge_wt, "HEAD")
-        if source_sha is None:
+        if source_sha is None or legacy_scene:
             if staged:
                 _run_git(repo, ["update-ref", "--no-deref", target, new_head, base_head])
             return None

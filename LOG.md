@@ -6363,3 +6363,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - tests/test_repair_engine.py 先复现无审核状态的 v1 任务可直接完成。修后提前完成、待签收、重复意图及签收前引用移动定向通过。初次冲突测试暴露解决器调用缺少用途字段，已补独立调用 ID 和 merge_conflict。五模块验证中，集成门禁待引擎执行。
 - 验证收尾。原冲突门禁失败样本与目标内容相同，首跑只有一次门禁。现在显式拦截整份交付被丢弃，另用实际改写触发失败门禁。最新冲突、签收和双轮里程碑 3 项单独通过。指定 python scripts/run_tests_parallel.py test_repair_engine test_repair_merge test_repair_takeovers test_repair_task_sequences test_repair_milestones 最终 53 项通过，1885.053 秒，0 失败、0 未跑。首跑期间修正上述样本并补签收用例，引擎模块复跑 22 项通过，脚本标记 FLAKY 1。其他模块首跑通过。git diff --check 通过。
 - 已定向自测，待引擎完整门禁和用户验收。静态检查发现白名单外 tests/test_repair_scope.py 的 test_history_without_child_ledger 直接调用 v1 complete_task 构造历史数据，缺少本轮要求的意图和回执，预计需由宿主迁移夹具。未改该文件，未执行真实主分支合入。
+
+## 20261217-181050-m5-scene
+
+- 2026-12-17 18:10 PST，baton/55bd1d/ms-m5，M5 gate-0 兼容性修复，基线 5909727e。原门禁日志 milestone-M5-e3bec1a684f443f6b4314fe478aa706f-1.log 和本地十模块首跑均在 CoreReviewMergeTests 的 PASS、PLAN_AMENDMENT 两例报 Source branch moved。冲突模块并行超时，原门禁独跑通过。
+- AC11、AC17。engine.py 仅为旧场景传入 legacy_scene。git_ops.py 按门禁完整 SHA 做 squash，比较目标旧值后更新。v1 继续验证源引用、工作树和合入意图。tests/test_repair_merge.py 用同一次审核者越界提交检查严格模式、意图、契约混用和旧版结果，核对源、目标树、父提交与回执。
+- 新 Git 回归及原场景入口用例分别单跑通过。修前启动的十模块命令最终退出 1，场景在修后独跑通过并标记 FLAKY，冲突模块与另一批测试并行时仍有 2 项超过 30 秒，签收和回执未派发。
+- 修后 run_tests_parallel.py 指定五模块 54 项通过（1793.069 秒）。gate-0 分组复核，test_repair_engine 在五模块中通过 22 项，test_conflict_resolver_engine 单跑通过 4 项（39.372 秒），其余八模块通过 93 项（372.794 秒），三组均无重试和未跑。git diff --check 通过。并发超时风险仍在，保留原门禁和超时。已定向自测，待引擎集成及全量门禁、用户验收。

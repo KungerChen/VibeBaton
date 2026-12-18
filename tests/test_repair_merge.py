@@ -125,6 +125,27 @@ class RepairMergeTests(unittest.TestCase):
         self.assertEqual(self.run_git("show", caught.exception.candidate_sha + ":page"), "rewritten")
         self.assertEqual(self.run_git("rev-parse", "target"), before)
 
+    def test_scene_receipt_after_reviewer_commit(self):
+        intent = self.prepare()
+        self.file.write_text("unverified")
+        (self.repo / "outside").write_text("unapproved")
+        self.run_git("add", ".")
+        self.run_git("commit", "-qm", "reviewer edit")
+        moved = self.run_git("rev-parse", "source")
+        for mode in ("pinned", "intent", "mixed", "legacy"):
+            with self.subTest(mode=mode):
+                if mode == "legacy":
+                    git.merge_branch_into(*self.args, source_sha=self.sha, legacy_scene=True)
+                    self.assertEqual(self.run_git("rev-parse", "target^{tree}"), self.candidate.tree_sha)
+                    self.assertEqual(self.run_git("rev-parse", "target^"), self.base)
+                else:
+                    with self.assertRaises(git.GitError):
+                        git.merge_branch_into(*self.args, source_sha=self.sha, legacy_scene=mode == "mixed",
+                                              intent=None if mode == "pinned" else intent)
+                    self.assertEqual(self.run_git("rev-parse", "target"), self.base)
+                self.assertEqual(self.run_git("rev-parse", "source"), moved)
+                self.assertEqual(self.run_git("for-each-ref", "--format=%(refname)", "refs/vibebaton"), "")
+
     def test_pinned_linked_checkout(self):
         linked = self.root / "linked"
         self.run_git("switch", "-q", "--detach")
