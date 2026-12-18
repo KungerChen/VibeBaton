@@ -7,6 +7,7 @@ import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline } from '../ui/MarkdownView';
+import { RepairOpenItems, type RepairFailureSummary } from './FailureRecoverySection';
 import {
   MAX_ANNOTATION_CHARS,
   MAX_ANNOTATIONS,
@@ -33,6 +34,8 @@ export interface SignoffDiffViewerProps {
   canAnnotate: boolean;
   /** Opens a changed file, or reveals it in the file manager; without it the file headers offer neither. */
   onOpenPath?: (options: { path?: string; reveal?: boolean }) => Promise<unknown>;
+  /** The run's repair state (`summarizeRepairFailures`); open issues and repair stops show above the files. */
+  repair?: RepairFailureSummary;
 }
 
 export interface TaskGroup { taskId: string; title: string; files: RunDiffFile[] }
@@ -92,8 +95,15 @@ function reasonLabel(reason: RunDiffReason, copy: DiffCopy['reasons'], titles: P
         : copy.reworkedTask(reason.task_id, task(reason.task_id));
     case 'core_task':
       return copy.coreTask(reason.task_id, task(reason.task_id));
-    default:
+    case 'docs':
+    case 'test':
+    case 'routine':
       return copy[reason.kind];
+    default: {
+      // A newer server's risk kind still shows, as its code, rather than as a blank badge.
+      const kind: unknown = (reason as { kind?: unknown }).kind;
+      return typeof kind === 'string' ? kind.slice(0, 64) : '';
+    }
   }
 }
 
@@ -192,7 +202,7 @@ function NoteEditor({ copy, title, draft, returnTo, onSave, onCancel }: NoteEdit
   );
 }
 
-function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPath }: SignoffDiffViewerProps) {
+function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPath, repair }: SignoffDiffViewerProps) {
   const signOffCopy = MESSAGES[locale].guided.signOff;
   const copy = signOffCopy.diff;
   const [view, setView] = useState<ViewMode>('priority');
@@ -531,6 +541,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
   if (diff.files.length === 0) {
     return (
       <section className="signoff-diff" aria-label={copy.title} data-term-skip="true">
+        <RepairOpenItems repair={repair} locale={locale} />
         <p className="signoff-diff__empty">{copy.noChanges}</p>
       </section>
     );
@@ -555,6 +566,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
           ))}
         </div>
       </div>
+      <RepairOpenItems repair={repair} locale={locale} />
       {openFailed && <p className="signoff-diff__notice" data-tone="error" role="alert">{signOffCopy.openFailed}</p>}
       {view === 'priority' ? renderFiles(diff.files, 'priority') : renderTaskView()}
       {canAnnotate && (

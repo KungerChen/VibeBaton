@@ -9,7 +9,10 @@ import type {
 import { MESSAGES } from '../../i18n/messages';
 import { FailedRunDecisionPanel } from './ContextDrawer';
 import { FailureDiagnosisSummary, type FailureDiagnosisClient } from './FailureDiagnosisSummary';
-import { FailureRecoverySection, type FailureRecoverySectionProps } from './FailureRecoverySection';
+import {
+  FailureRecoverySection, summarizeRepairFailures, type FailureRecoverySectionProps, type RepairFailureSummary,
+} from './FailureRecoverySection';
+import { LEGACY_REPAIR_EVENTS, V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
 const css = readFileSync(new URL('./FailureDiagnosis.css', import.meta.url), 'utf8');
@@ -316,6 +319,172 @@ describe('failed run recovery', () => {
     client.retryRun.mockRejectedValueOnce(new ApiError(400, 'invalid retry_model'));
     await view.click('submit_retry_with_model');
     expect(view.get('role', 'alert').props.children).toBe(ZH.errors.INVALID_INPUT);
+  });
+});
+
+describe('repair facts from events', () => {
+  test('reads open issues, rounds and the stop of each node from the golden run', () => {
+    const summary = summarizeRepairFailures(V1_REPAIR_EVENTS as unknown as Record<string, unknown>[]);
+    expect(summary.contract).toBe(1);
+    expect(summary.nodes['task:T2']).toEqual({ unresolved: ['B001'], repairsUsed: 2, repairLimit: 2, stopReason: 'budget_exhausted' });
+    expect(summary.nodes['task:T1']).toEqual({ unresolved: [], repairsUsed: 1, repairLimit: 2, stopReason: null });
+  });
+
+  test('a legacy run has no contract and no repair facts', () => {
+    expect(summarizeRepairFailures(LEGACY_REPAIR_EVENTS as unknown as Record<string, unknown>[]))
+      .toEqual({ contract: null, nodes: {} });
+  });
+
+  test('an explicit retry of one task resets its rounds and stop, keeps its issues and leaves the sibling alone', () => {
+    const stop = (task: string) => ({
+      kind: 'repair_stopped', task_id: task, milestone_id: 'M1',
+      payload: { reason: 'budget_exhausted', repairs_used: 2, repair_limit: 2, unresolved: ['B001'] },
+    });
+    const summary = summarizeRepairFailures([
+      { kind: 'run_created', payload_json: '{"repair_contract":1}' }, stop('A'), stop('B'),
+      { kind: 'failure_retried', payload: { task_ids: ['A'] } },
+    ]);
+    expect(summary.nodes['task:A']).toEqual({ unresolved: ['B001'], repairsUsed: null, repairLimit: null, stopReason: null });
+    expect(summary.nodes['task:B']).toEqual({ unresolved: ['B001'], repairsUsed: 2, repairLimit: 2, stopReason: 'budget_exhausted' });
+  });
+
+  test('keeps only well-formed IDs and reason codes', () => {
+    const summary = summarizeRepairFailures([
+      { kind: 'review_issues_updated', task_id: 'A', payload: { new_finding: ['B001', '<img src=x>', 7, 'x'.repeat(40)] } },
+      { kind: 'repair_stopped', task_id: 'A', payload: { reason: 'Run rm -rf / now' } },
+      { kind: 'review_issues_updated', task_id: 'C', payload_json: '{not json' },
+    ]);
+    expect(summary.nodes['task:A']).toMatchObject({ unresolved: ['B001'], stopReason: 'unknown' });
+    expect(summary.nodes['task:C']).toEqual({ unresolved: [], repairsUsed: null, repairLimit: null, stopReason: null });
+  });
+});
+
+describe('targeted retry and hand-back on repair-contract runs', () => {
+  const REPAIR: RepairFailureSummary = {
+    contract: 1,
+    nodes: {
+      'task:A': { unresolved: ['B001', 'B002'], repairsUsed: 2, repairLimit: 2, stopReason: 'budget_exhausted' },
+      'task:B': { unresolved: ['B003'], repairsUsed: 2, repairLimit: 2, stopReason: 'no_effective_increment' },
+    },
+  };
+  const twoFailed = (extra: Partial<RunHandoffInfo> = {}) => response(worktree({ failed_task_ids: ['A', 'B'], ...extra }));
+  const checkbox = (view: Awaited<ReturnType<typeof mountRecovery>>, task: string) => {
+    const node = elements(view.find('data-field', 'failed-tasks')?.props.children as ReactNode)
+      .find((item) => item.props['data-field'] === 'retry-task' && item.props.value === task);
+    assert(node, `Missing checkbox for ${task}`);
+    return node;
+  };
+
+  test('lists each failed task with open issues, rounds, stop reason and next steps before any action', async () => {
+    const view = await mountRecovery(fakeClient(twoFailed()), { repair: REPAIR, locale: 'zh' });
+    const html = view.html();
+    expect(html).toContain('未结问题：B001、B002');
+    expect(html).toContain('返修轮次：已用 2/2');
+    expect(html).toContain('已停止：返修轮次已用完');
+    expect(html).toContain('已停止：返修没有带来任何改动');
+    expect(html).toContain('可以改选模型后重试、人工修复后交还，或停止并重新规划。');
+    expect(html.match(/data-primary="true"/g)).toBeNull();
+  });
+
+  test('defaults to every failed task, retries only the ticked one and names the model and the kept tasks (AC20, AC30)', async () => {
+    const client = fakeClient(twoFailed());
+    const view = await mountRecovery(client, { repair: REPAIR });
+    await view.click('open_retry_with_model');
+    expect(checkbox(view, 'A').props.checked).toBe(true);
+    expect(checkbox(view, 'B').props.checked).toBe(true);
+    expect(view.action('submit_retry_with_model').props.children).toBe('Retry 2 selected tasks');
+    expect(view.html()).toContain('A, B each start a new cycle, all on OpenAI Codex / Second @medium.');
+
+    await view.call(checkbox(view, 'B'), 'onChange', { checked: false });
+    expect(view.action('submit_retry_with_model').props.children).toBe('Retry only A');
+    const scope = view.html();
+    expect(scope).toContain('Only A starts a new cycle, on OpenAI Codex / Second @medium.');
+    expect(scope).toContain('B stay failed with their model and counts.');
+    client.retryRun.mockRejectedValueOnce(new ApiError(409, 'busy', { code: 'RUN_BUSY' }));
+    await view.click('submit_retry_with_model');
+    await view.click('submit_retry_with_model');
+    const [first, again] = client.retryRun.mock.calls.map(([, body]) => body);
+    expect(first).toEqual({ retry_model: 'codex_sub:second@medium', retry_task_ids: ['A'], idempotency_key: expect.any(String) });
+    // The same request resubmitted keeps its key, so the server cannot start it twice.
+    expect(again).toEqual(first);
+  });
+
+  test('a changed target or model is a new request with a new key', async () => {
+    const client = fakeClient(twoFailed());
+    client.retryRun.mockRejectedValue(new ApiError(409, 'busy', { code: 'RUN_BUSY' }));
+    const view = await mountRecovery(client, { repair: REPAIR });
+    await view.click('open_retry_with_model');
+    await view.call(checkbox(view, 'B'), 'onChange', { checked: false });
+    await view.click('submit_retry_with_model');
+    await view.call(checkbox(view, 'A'), 'onChange', { checked: false });
+    await view.call(checkbox(view, 'B'), 'onChange', { checked: true });
+    await view.click('submit_retry_with_model');
+    await view.change('retry-model-select', 'dsh_opencode:first');
+    await view.click('submit_retry_with_model');
+    const bodies = client.retryRun.mock.calls.map(([, body]) => body!);
+    expect(bodies.map((body) => [body.retry_task_ids, body.retry_model])).toEqual([
+      [['A'], 'codex_sub:second@medium'], [['B'], 'codex_sub:second@medium'], [['B'], 'dsh_opencode:first@high'],
+    ]);
+    expect(new Set(bodies.map((body) => body.idempotency_key)).size).toBe(3);
+  });
+
+  test('cannot submit an empty selection', async () => {
+    const client = fakeClient(twoFailed());
+    const view = await mountRecovery(client, { repair: REPAIR });
+    await view.click('open_retry_with_model');
+    await view.call(checkbox(view, 'A'), 'onChange', { checked: false });
+    await view.call(checkbox(view, 'B'), 'onChange', { checked: false });
+    expect(view.action('submit_retry_with_model').props.disabled).toBe(true);
+    expect(view.html()).toContain('Select at least one task.');
+    await view.call(view.action('submit_retry_with_model'), 'onClick');
+    expect(client.retryRun).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['no repair facts', undefined],
+    ['a legacy run', { contract: null, nodes: {} }],
+  ] as const)('%s keeps the retry of every failure and the plain hand-back', async (_label, repair) => {
+    const client = fakeClient(twoFailed({ ahead_commits: 1, can_return: true }));
+    const view = await mountRecovery(client, { repair });
+    expect(view.find('data-field', 'failed-tasks')).toBeUndefined();
+    expect(view.find('data-field', 'handoff-rerun')).toBeUndefined();
+    await view.click('open_retry_with_model');
+    expect(view.action('submit_retry_with_model').props.children).toBe(EN.submitRetry);
+    await view.click('submit_retry_with_model');
+    expect(client.retryRun.mock.calls[0][1]).not.toHaveProperty('retry_task_ids');
+    await view.click('handoff_return');
+    expect(client.postRunHandoff.mock.calls[0][1]).not.toHaveProperty('rerun_failed_tasks');
+  });
+
+  test.each([
+    ['auto', undefined, 'Tasks the commit touches are verified on it; a task without tests is reimplemented.'],
+    ['verify', false, 'Verification still runs.'],
+    ['rerun', true, 'Reimplemented from your commit, then verified: A, B'],
+  ] as const)('the %s hand-back choice says what happens to each task and sends rerun_failed_tasks=%s (AC31)', async (option, flag, hint) => {
+    const client = fakeClient(twoFailed({ ahead_commits: 1, can_return: true }));
+    const view = await mountRecovery(client, { repair: REPAIR });
+    expect(view.html()).toContain('Failed now: A, B');
+    await view.call(view.field(`handoff-rerun-${option}`), 'onChange');
+    expect(view.field('handoff-rerun-hint').props.children).toContain(hint);
+    await view.click('handoff_return');
+    const body = client.postRunHandoff.mock.calls[0][1];
+    if (flag === undefined) expect(body).not.toHaveProperty('rerun_failed_tasks');
+    else expect(body.rerun_failed_tasks).toBe(flag);
+    expect(view.diagnosis.onRetried).toHaveBeenCalledOnce();
+  });
+
+  test('a different hand-back choice after a rejection is a new request', async () => {
+    const client = fakeClient(twoFailed({ ahead_commits: 1, can_return: true }));
+    client.postRunHandoff.mockRejectedValue(new ApiError(409, 'busy', { code: 'RUN_BUSY' }));
+    const view = await mountRecovery(client, { repair: REPAIR });
+    await view.call(view.field('handoff-rerun-verify'), 'onChange');
+    await view.click('handoff_return');
+    await view.click('handoff_return');
+    await view.call(view.field('handoff-rerun-rerun'), 'onChange');
+    await view.click('handoff_return');
+    const keys = client.postRunHandoff.mock.calls.map(([, body]) => body.idempotency_key);
+    expect(keys[0]).toBe(keys[1]);
+    expect(keys[2]).not.toBe(keys[0]);
   });
 });
 

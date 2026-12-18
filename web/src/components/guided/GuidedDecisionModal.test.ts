@@ -869,3 +869,115 @@ describe('GuidedDecisionModal plan_signoff', () => {
     expect(vi.mocked(Modal).mock.lastCall?.[0].title).toBe(MESSAGES.en.guided.decision.title);
   });
 });
+
+describe('GuidedDecisionModal approval purposes (AC29)', () => {
+  const DIGEST = 'd'.repeat(64);
+  const PATHS: OpenDecision = {
+    ...OPEN_DECISION,
+    decision_kind: 'task_scope_amendment',
+    purpose: 'repair_paths',
+    cycle: 1,
+    candidate_id: 'cand-1',
+    repair_paths_digest: DIGEST,
+    repair_paths: {
+      baseline: {
+        candidate: {
+          node: { run_id: 'run-42', node_kind: 'task', target_id: 'M2-T10' }, cycle: 1, candidate_id: 'cand-1',
+          base_sha: 'b'.repeat(40), candidate_sha: 'a'.repeat(40), tree_sha: 'c'.repeat(40), repair_contract: 1,
+        },
+        round: 1,
+      },
+      missing: [
+        { issue_id: 'B002', operation: 'rename', path: 'src/old.ts', reason: 'Move the parser' },
+        { issue_id: 'B002', operation: 'rename', path: 'src/new.ts', reason: 'Move the parser' },
+        { issue_id: 'B003', operation: 'create', path: 'tests/<script>x</script>.ts', reason: '[link](javascript:alert(1)) **bold**' },
+      ],
+    },
+  };
+
+  test.each([
+    ['review_retry', 'general'], ['review_auth', 'general'], ['scope_amendment', 'task_scope_amendment'],
+    ['repair_paths', 'task_scope_amendment'], ['merge_conflict', 'merge_conflict'], ['milestone_signoff', 'milestone_signoff'],
+    ['plan_signoff', 'plan_signoff'],
+  ] as const)('states what a %s approval continues, in both locales', async (purpose, kind) => {
+    for (const locale of ['en', 'zh'] as const) {
+      await mount(decisionProps({ locale, openDecisions: [{ ...PATHS, purpose, decision_kind: kind }], approvalPolicy: STEP_BY_STEP_POLICY }));
+      const block = findNode((node) => node.props['data-field'] === 'purpose');
+      expect(block.props['data-purpose']).toBe(purpose);
+      expect(markup()).toMatch(locale === 'zh' ? /本次批准的用途/ : /What this approval allows/);
+      expect(markup().includes('data-field="repair-paths"')).toBe(purpose === 'repair_paths');
+    }
+  });
+
+  test('a decision without a purpose keeps the ordinary card', async () => {
+    await mount(decisionProps({ openDecisions: [OPEN_DECISION], approvalPolicy: STEP_BY_STEP_POLICY }));
+    expect(markup()).not.toContain('data-field="purpose"');
+  });
+
+  test('lists every requested path as text and echoes the digest only on approve', async () => {
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({ openDecisions: [PATHS], approvalPolicy: STEP_BY_STEP_POLICY, resolver }));
+    const html = markup();
+    expect(html.match(/data-operation="rename"/g)).toHaveLength(2);
+    expect(html).toContain('src/old.ts');
+    expect(html).toContain('src/new.ts');
+    // Paths and reasons from the server are plain text: no element, no link, no markdown.
+    expect(html).toContain('tests/&lt;script&gt;x&lt;/script&gt;.ts');
+    expect(html).toContain('[link](javascript:alert(1)) **bold**');
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('href=');
+    // Exact grants are never approved for the same kind in bulk.
+    expect(sameKindCheckbox()).toBeUndefined();
+
+    await chooseOption('approve');
+    await submitDecision();
+    const requests = resolver.mock.calls.map(([payload]) => toResolveRunRequest(payload));
+    expect(requests[0]).toMatchObject({ decision: 'approve', decision_id: 'decision-1', repair_paths_digest: DIGEST, auto_approve_same_kind: false });
+  });
+
+  test('a reject never carries the digest', async () => {
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({ openDecisions: [PATHS], approvalPolicy: STEP_BY_STEP_POLICY, resolver }));
+    await chooseOption('reject');
+    await submitDecision();
+    expect(toResolveRunRequest(resolver.mock.calls[0][0])).not.toHaveProperty('repair_paths_digest');
+  });
+
+  test.each([
+    ['no digest', { repair_paths_digest: undefined }],
+    ['no file list', { repair_paths: undefined }],
+    ['an empty file list', { repair_paths: { ...PATHS.repair_paths!, missing: [] } }],
+  ])('without confirmation data (%s) only reject stays possible', async (_label, patch) => {
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({ openDecisions: [{ ...PATHS, ...patch }], approvalPolicy: STEP_BY_STEP_POLICY, resolver }));
+    expect(markup()).toContain('data-field="repair-paths-missing"');
+    await chooseOption('approve');
+    const submit = findNode((node) => node.type === Button && node.props.type === 'submit');
+    expect(submit.props.disabled).toBe(true);
+    await submitDecision();
+    expect(resolver).not.toHaveBeenCalled();
+    await chooseOption('reject');
+    await submitDecision();
+    expect(resolver.mock.calls.map(([payload]) => payload.choice)).toEqual(['reject']);
+  });
+
+  test('applying an exempting policy skips exact path grants', async () => {
+    const resolver = vi.fn(async (_payload: GuidedResolvePayload) => ({ ok: true }));
+    await mount(decisionProps({
+      openDecisions: [PATHS, { ...OPEN_DECISION, decision_id: 'decision-2', task_id: 'M2-T11' }],
+      approvalPolicy: EXEMPT_POLICY,
+      resolver,
+    }));
+    // The focused grant is not exempt, so the person answers it directly.
+    expect(markup()).toContain('type="radio"');
+    expect(markup()).not.toContain(MESSAGES.en.approvalPolicy.applyPolicyAndContinue(1));
+    await mount(decisionProps({
+      taskId: 'M2-T11',
+      openDecisions: [PATHS, { ...OPEN_DECISION, decision_id: 'decision-2', task_id: 'M2-T11' }],
+      approvalPolicy: EXEMPT_POLICY,
+      resolver,
+    }));
+    await submitDecision();
+    expect(resolver.mock.calls.map(([payload]) => payload.decisionId)).toEqual(['decision-2']);
+  });
+});
