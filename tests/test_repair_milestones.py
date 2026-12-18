@@ -540,19 +540,31 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
             old.append(draft)
             return CLIResult("ok", 0, "missing receipt", "", 0, [])
         self.case.cli.side_effect = invalid
-        self.assertFalse(await self.execute())
-        failed = self.store.get_repair_state(self.node)
-        self.assertTrue(failed.rounds[-1].failure_key)
-        self.store.update_run_status("run", RunStatus.FAILED)
-        self.store.retry_failed_run("run", resume_message="go")
+        for n in (1, 2):
+            self.assertFalse(await self.execute())
+            failed = self.store.get_repair_state(self.node)
+            self.assertEqual((len(failed.rounds), failed.repairs_used), (n, 1))
+            self.assertTrue(failed.rounds[-1].failure_key)
+            self.assertEqual([i.id for i in failed.unresolved], ["B001"])
+            self.store.update_run_status("run", RunStatus.FAILED)
+            self.store.retry_failed_run("run", resume_message="go")
+        retry = next(rr.RetryScope.from_event(e) for e in reversed(self.store.get_events("run", limit=-1))
+                     if e["kind"] == "failure_retried")
+        for field in ("base_sha", "candidate_sha", "tree_sha"):
+            wrong = replace(failed.candidate, cycle=retry.event_id, candidate_id="wrong", **{field: "f" * 40})
+            self.assertIsNone(rr.repair_trigger(rr.open_cycle(failed, rr.CycleOpening(retry, wrong))))
         self.case.cli.side_effect = self.pass_remaining
         self.assertTrue(await self.execute(), [e["message"] for e in self.store.get_events("run")
                                                if e["kind"] == "milestone_blocked"])
-        self.assertEqual(old[0].read_text(), "draft awaiting owner")
+        self.assertEqual(len(set(old)), 2)
+        self.assertTrue(all(p.read_text() == "draft awaiting owner" for p in old))
         state = self.store.get_repair_state(self.node)
-        self.assertEqual(state.rounds[0], failed.rounds[0])
+        self.assertEqual(state.rounds[:-1], failed.rounds)
+        self.assertEqual(len({r.input_candidate.cycle for r in state.rounds}), 3)
         self.assertEqual((state.repairs_used, state.valid_rejects), (1, 0))
         self.assertFalse(state.unresolved)
+        self.assertEqual(state.reviews[-1].review.request.required_issue_ids, ("milestone/M1/B001",))
+        self.assertEqual(len(self.case.events("milestone_passed")), 1)
 
     async def test_restart_refunds_only_unstarted_heal_and_keeps_the_first_charge(self):
         class Crash(BaseException):
