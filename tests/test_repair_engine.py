@@ -434,6 +434,96 @@ class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.case.store.get_task("run", "child")["status"], "PENDING")
         return self.case.store.get_repair_state(self.node)
 
+    async def test_conflict_is_reviewed_before_publication(self):
+        from vibebaton.cli_runner import CLIResult
+
+        for outcome in ("PASS", "MINOR_FIX", "gate"):
+            with self.subTest(outcome=outcome):
+                self.prepare()
+                self.case.engine.cfg.policies.auto_resolve_merge_conflicts = True
+                observed = []
+
+                def review(file, state):
+                    if not observed:
+                        parallel = self.case.repo / self.path
+                        parallel.parent.mkdir(exist_ok=True)
+                        parallel.write_text("parallel")
+                        self.git("add", self.path)
+                        self.git("commit", "-qm", "parallel")
+                        self.git("update-ref", "refs/heads/ms", self.git("rev-parse", "HEAD"), self.case.start)
+                        observed.append(self.git("rev-parse", "ms"))
+                    self.assertEqual(self.git("rev-parse", "ms"), observed[0])
+                    self.assertEqual(self.case.store.get_task("run", "child")["status"], "PENDING")
+                    raw = dict(reviews.initial_pass(), target_id="T1", candidate_id=state.candidate.candidate_id,
+                               summary="Inspect title")
+                    if state.reviews:
+                        self.assertIn("parallel", file.read_text())
+                        if outcome == "MINOR_FIX":
+                            raw.update(verdict=outcome, blocking_issues=[dict(file=self.path, tier="blocking",
+                                category="content", line=1, criterion="AC-1", message="Wrong title",
+                                suggested_fix="Restore h1", verification="Inspect h1")])
+                    return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+                def resolve(file, state):
+                    file.write_text("broken parallel" if outcome == "gate" else self.right + "parallel")
+                    return CLIResult("ok", 0, "resolved", "", 0, [])
+
+                self.replies = [self.right, review, resolve] + ([] if outcome == "gate" else [review])
+                success = await self.case.engine._execute_task(**self.args)
+                self.assertEqual(success, outcome == "PASS", self.case.store.get_task("run", "T1")["last_error"])
+                self.assertFalse(self.replies)
+                expected = ["task_execute", "task_review", "merge_conflict"]
+                self.assertEqual(self.calls, expected if outcome == "gate" else [*expected, "task_review"])
+                receipts = self.case.events("gate_receipt")
+                self.assertEqual([g["passed"] for g in receipts], [True, outcome != "gate"])
+                self.assertNotEqual(receipts[0]["candidate"], receipts[1]["candidate"])
+                self.assertEqual(len(self.case.events("task_passed")), int(success))
+                if success:
+                    self.assertEqual(self.git("show", "ms:" + self.path), self.right + "parallel")
+                    self.assertEqual(self.git("rev-parse", "ms^"), observed[0])
+                else:
+                    self.assertEqual(self.git("rev-parse", "ms"), observed[0])
+                    self.assertEqual(self.case.store.get_task("run", "child")["status"], "PENDING")
+
+    async def test_unverified_completion_and_ready_are_blocked(self):
+        self.prepare()
+        store = self.case.store
+        with self.assertRaises(SchemaValidationError):
+            store.complete_task("run", "M1", "T1", actor="human", message="approve", duration_sec=0,
+                                self_heals=0, rejects=0, escalated=False, summary="", commit_sha=self.case.start)
+        with self.assertRaises(SchemaValidationError):
+            store.mark_run_ready("run", self.case.start, "approve")
+        self.assertFalse(self.case.events("task_passed"))
+
+    async def test_final_gate_rechecks_delivered_result(self):
+        from tests.test_repair_milestones import MilestoneLoopTests
+        from vibebaton.cli_runner import CLIResult
+        from vibebaton.schemas import RunStatus
+
+        case = MilestoneLoopTests()
+        case.enterContext = self.enterContext
+        case.prepare()
+
+        def accept(*args, **kwargs):
+            state = case.store.get_repair_state(case.node)
+            raw = dict(reviews.initial_pass(), target_id="M1", candidate_id=state.candidate.candidate_id)
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+        case.case.cli.side_effect = accept
+        self.assertTrue(await case.execute(), case.case.events("milestone_blocked"))
+        result = case.git("rev-parse", "dev")
+        self.assertNotEqual(result, case.case.start)
+        self.assertEqual(case.case.events("milestone_passed")[0]["result_sha"], result)
+        with self.assertRaises(SchemaValidationError):
+            case.store.mark_run_ready("run", case.case.start, "wrong result")
+        self.assertTrue(case.store.mark_run_ready("run", result, "ready"))
+        self.assertEqual(case.store.get_run("run")["status"], RunStatus.READY_FOR_FINAL_GATE)
+        case.store.require_final_delivery("run", result)
+        case.git("update-ref", "refs/heads/dev", case.case.start, result)
+        with self.assertRaises(git_ops.GitError):
+            case.store.claim_run_execution("run")
+        self.assertFalse(case.case.events("final_gate_approved"))
+
     async def test_expert_title(self):
         for correct in (False, True):
             with self.subTest(correct=correct):

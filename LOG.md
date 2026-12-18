@@ -6353,3 +6353,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 事件 982 已在 05b9f1e9 核销四项，另有两个实际变体。宿主按授权直接修复，无新增自动返修。
 - engine.py 对无白名单回退取原始交付、子任务最终交付和里程碑累计改动的交集，另有合入记录时再核验实际提交边界。review_repair.py 在定位脚本方法时先隔离字符串、注释与正则中的非结构花括号。tests/test_repair_scope.py 增加临时授权叠加兄弟任务撤回、仅本方法和跨方法、正则转义和字符类对照。
 - 初测 8 处断言失败；修后识别一条过度转义的正则夹具，修正后 TypeScript 编译器确认 14 份源码均合法且含两个方法。5 条定向通过，7 个相关模块 232 项全过，无跳过或重跑，191.343 秒。见 vb-p32/evidence/m4-final-red.log、m4-final-green2.log、m4-final-replay.log。待独立签收和完整门禁。回退参考 05b9f1e9。
+
+<a id="20261217-170143-m5-merge"></a>
+## 20261217-170143-m5-merge
+
+- 2026-12-17 17:01 PST，分支 baton/55bd1d/m5-t07。M5-T01 至 T06 已引入审核义务和批准用途（53b5e3df）、固定提交与 Git 回执（d462f6fb）、任务和里程碑返修循环（a8d8ccb6、e1730f6d）、接管与调用顺序回归（b7e9354f、395f2f23）。本轮 T07 回退参考 395f2f23。
+- engine.py、git_ops.py 在合入锁内共用预览、意图、固定源和引用比较更新。隔离冲突解决后对新候选重新执行计划门禁和适用审核。已计费的返修回执不能证明解决器的新改动，遇到此类改写转冲突处置。内部集成保持原增量和目标基线，仍需里程碑复审。
+- db.py 在准备及完成时读取当前计划、待办和挂账，完成时复核门禁事件、源和 Git 结果。普通免审任务将意图记入 task_merge_prepared。待签收、最终批准入口校验交付，主分支仍需人工批准。
+- tests/test_repair_engine.py 先复现无审核状态的 v1 任务可直接完成。修后提前完成、待签收、重复意图及签收前引用移动定向通过。初次冲突测试暴露解决器调用缺少用途字段，已补独立调用 ID 和 merge_conflict。五模块验证中，集成门禁待引擎执行。
+- 验证收尾。原冲突门禁失败样本与目标内容相同，首跑只有一次门禁。现在显式拦截整份交付被丢弃，另用实际改写触发失败门禁。最新冲突、签收和双轮里程碑 3 项单独通过。指定 python scripts/run_tests_parallel.py test_repair_engine test_repair_merge test_repair_takeovers test_repair_task_sequences test_repair_milestones 最终 53 项通过，1885.053 秒，0 失败、0 未跑。首跑期间修正上述样本并补签收用例，引擎模块复跑 22 项通过，脚本标记 FLAKY 1。其他模块首跑通过。git diff --check 通过。
+- 已定向自测，待引擎完整门禁和用户验收。静态检查发现白名单外 tests/test_repair_scope.py 的 test_history_without_child_ledger 直接调用 v1 complete_task 构造历史数据，缺少本轮要求的意图和回执，预计需由宿主迁移夹具。未改该文件，未执行真实主分支合入。

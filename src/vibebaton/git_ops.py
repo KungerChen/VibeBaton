@@ -1734,6 +1734,8 @@ def merge_branch_into(
     on_merge_failure: Callable[[Path, subprocess.CompletedProcess[str]], None] | None = None,
     source_sha: str | None = None,
     intent: MergeIntent | None = None,
+    isolate_at: str | None = None,
+    original_source: tuple[str, str] | None = None,
 ) -> MergeFacts | None:
     """Squash-merge source_branch into target_branch using a temporary detached integration worktree.
 
@@ -1768,6 +1770,8 @@ def merge_branch_into(
         remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
 
     base_head = resolve_ref_sha(repo, f"refs/heads/{target_branch}")
+    if isolate_at is not None and (not source_sha or base_head != isolate_at):
+        raise GitError("Conflict target changed before isolation")
     if intent is not None and base_head != intent.target_before:
         raise GitError("Target changed after preview")
     _run_git(repo, ["worktree", "add", "--detach", "--", str(merge_wt), base_head])
@@ -1823,9 +1827,15 @@ def merge_branch_into(
             if _pinned_checkout(repo, source, source_sha) != checkout:
                 raise GitError("Pinned checkout moved")
             baseline = _run_git(repo, ["merge-base", base_head, source_sha]).stdout.strip()
-        if (merge_res.returncode or _merge_delta(repo, baseline, source_sha) != _merge_delta(repo, base_head, tree)):
+        if (isolate_at is not None or merge_res.returncode or _merge_delta(repo, baseline, source_sha) != _merge_delta(repo, base_head, tree)):
             raise MergeRecheckRequired(repo, new_head)
         commands = [f"verify {source} {source_sha}", f"update {target} {new_head} {base_head}"]
+        if original_source:
+            ref, sha = original_source
+            _check_merge_refs(repo, ref, target)
+            if resolve_ref_sha(repo, ref) != sha:
+                raise GitError("Original source moved during recheck")
+            commands.append(f"verify {ref} {sha}")
         if intent is not None:
             if tree != intent.expected_tree:
                 raise GitError("Squash result differs from merge intent")

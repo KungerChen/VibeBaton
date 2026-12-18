@@ -23,7 +23,7 @@ from .approval_policy import (
 )
 from .config import BatonConfig
 from .review_repair import (
-    ApprovalBinding, ApprovalPurpose, Candidate, MergeIntent, MergePath, ProgressFacts, prepare_merge,
+    ApprovalBinding, ApprovalPurpose, Candidate, MergeIntent, MergePath, ProgressFacts, prepare_merge, require_completion, require_progress, ValidationRound,
     Contract, NodeKey, NodeState, Pending, RepairRound, Review, ReviewDispatch, ReviewFailure, ReviewRequest, apply_review,
     TakeoverReason, apply_round, compatibility_projection, decode_state, queue_review, require_contract,
 )
@@ -1317,6 +1317,8 @@ class StateStore:
             conflict = self._conflicting_run(conn, row)
             if conflict:
                 raise ActiveRunError(f"Repository already has active run {conflict}")
+            if row["status"] == RunStatus.READY_FOR_FINAL_GATE:
+                self._require_final_delivery(conn, run_id, row["result_sha"])
             conn.execute("INSERT INTO run_execution_locks (run_id, token) VALUES (?, ?)", (run_id, token))
         return token
 
@@ -1482,8 +1484,85 @@ class StateStore:
                 (RunStatus.FAILED.value, reason, now, now, run_id, RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value),
             )
 
+    @staticmethod
+    def _require_gate_events(conn: sqlite3.Connection, facts: ProgressFacts) -> None:
+        from . import evidence
+
+        if not facts.gates:
+            return
+        node = facts.candidate.node
+        validation = ValidationRound(facts.candidate, facts.gates.gate_suite_id, facts.commands)
+        rows = conn.execute("SELECT * FROM events WHERE run_id=? AND kind IN ('gate_started','gate_receipt') "
+                            "AND (task_id=? OR milestone_id=?) ORDER BY id",
+                            (node.run_id, node.target_id, node.target_id))
+        if evidence._index_gate_events(validation, map(dict, rows)).suite != facts.gates:
+            raise SchemaValidationError("Gate receipts changed")
+
+    def _require_completed_tasks(self, conn: sqlite3.Connection, rid: str, mid: str) -> None:
+        rows = conn.execute("SELECT id,status,spec_json,escalated FROM tasks WHERE run_id=? AND milestone_id=?",
+                            (rid, mid))
+        for task in rows:
+            child = self._repair_state(conn, NodeKey(rid, "task", task["id"]))
+            spec = json.loads(task["spec_json"])
+            if task["status"] != TaskStatus.PASSED:
+                raise SchemaValidationError("Unfinished milestone tasks")
+            if not child:
+                if task["escalated"] or spec.get("reviewer_role"):
+                    raise SchemaValidationError("Missing required child review")
+                continue
+            if (not child.merge_intent or child.merge_intent.path != MergePath.TASK
+                    or child.merge_intent.candidate != child.candidate):
+                raise SchemaValidationError("Missing child delivery")
+            command = spec.get("verify_cmd")
+            facts = ProgressFacts(child.candidate, (command,) if command else (), child.gate_suite,
+                                  (), (), child.candidate)
+            require_progress(child, MergePath.TASK, facts)
+            self._require_gate_events(conn, facts)
+
+    def _require_final_delivery(self, conn: sqlite3.Connection, run_id: str, sha: str | None) -> None:
+        from . import git_ops
+
+        if self._repair_contract(conn, run_id) != Contract.V1:
+            return
+        if not sha or self._list_open_decisions_in_conn(conn, run_id):
+            raise SchemaValidationError("Missing result or outstanding decisions")
+        rows = conn.execute("SELECT id,status,gate_commands_json FROM milestones WHERE run_id=?", (run_id,))
+        deliveries = {}
+        for row in rows:
+            mid = row["id"]
+            state = self._repair_state(conn, NodeKey(run_id, "milestone", mid))
+            if (row["status"] != TaskStatus.PASSED or self._open_scope_deferrals_in_conn(conn, run_id, mid)
+                    or not state or not state.merge_intent or state.merge_intent.path != MergePath.DELIVERY
+                    or state.merge_intent.candidate != state.candidate):
+                raise SchemaValidationError("Incomplete milestone delivery")
+            confirmed = state.reviews[-1].review.resolved_deferral_ids if state.reviews else ()
+            facts = ProgressFacts(state.candidate, tuple(json.loads(row["gate_commands_json"])),
+                                  state.gate_suite, (), confirmed, state.candidate)
+            require_progress(state, MergePath.DELIVERY, facts)
+            self._require_gate_events(conn, facts)
+            self._require_completed_tasks(conn, run_id, mid)
+            deliveries[mid] = state.merge_intent
+        last = conn.execute("SELECT milestone_id,payload_json FROM events WHERE run_id=? AND kind='milestone_passed' "
+                            "ORDER BY id DESC LIMIT 1", (run_id,)).fetchone()
+        if not last or last["milestone_id"] not in deliveries or json.loads(last["payload_json"]).get("result_sha") != sha:
+            raise SchemaValidationError("Missing final delivery checkpoint")
+        run = self._find_run_row(conn, run_id)
+        intent = deliveries[last["milestone_id"]]
+        if run["start_sha"] and intent.target_ref != "refs/heads/baton/runs/" + run_id:
+            raise SchemaValidationError("Wrong run branch")
+        proof = git_ops.read_merge_facts(Path(run["repo_path"]), intent)
+        if not proof or proof.target_sha != sha:
+            raise SchemaValidationError("Final result changed")
+
+    def require_final_delivery(self, run_id: str, sha: str | None) -> None:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            self._require_final_delivery(conn, run_id, sha)
+
     def mark_run_ready(self, run_id: str, sha: str | None, summary: str) -> bool:
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._require_final_delivery(conn, run_id, sha)
             updated = conn.execute(
                 "UPDATE runs SET status = ?, result_sha = ?, summary = ?, updated_at = ? "
                 "WHERE id = ? AND status NOT IN (?, ?, ?, ?) "
@@ -1669,6 +1748,8 @@ class StateStore:
             values.append(finished_at)
         values.append(run_id)
         with self._connect() as conn:
+            if status == RunStatus.READY_FOR_FINAL_GATE and self._repair_contract(conn, run_id) == Contract.V1:
+                raise SchemaValidationError("Use mark_run_ready for verified delivery")
             if status in (RunStatus.RUNNING, RunStatus.SUPERSEDED):
                 conn.execute("BEGIN IMMEDIATE")
                 self._reap_stale_locks_in_conn(conn)
@@ -2118,7 +2199,64 @@ class StateStore:
                 self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=resume_message)
         return RetriedTasks(all_task_ids, applied=applied)
 
-    def finish_internal_merge(self, active: NodeState, integrated: Candidate, *, scoped: bool) -> NodeState:
+    def _merge_inputs(self, conn: sqlite3.Connection, state: NodeState, path: MergePath,
+                      facts: ProgressFacts) -> str:
+        """Read the plan, obligations and outstanding work inside the write transaction."""
+        node = state.node
+        rid = node.run_id
+        task = path == MergePath.TASK
+        run = self._find_run_row(conn, rid)
+        if (not run or run["status"] not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
+                or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
+            raise SchemaValidationError("Run cannot advance")
+        if task:
+            row = conn.execute("SELECT milestone_id, spec_json, status, escalated FROM tasks WHERE run_id=? AND id=?",
+                               (rid, node.target_id)).fetchone()
+            mid = row["milestone_id"]
+            spec = json.loads(row["spec_json"])
+            command = spec.get("verify_cmd")
+            commands = (command,) if command else ()
+            if (spec.get("reviewer_role") or row["escalated"]) and not state.review_required:
+                raise SchemaValidationError("Planned task review missing")
+        else:
+            mid = node.target_id
+            row = conn.execute("SELECT gate_commands_json, status FROM milestones WHERE run_id=? AND id=?",
+                               (rid, mid)).fetchone()
+            commands = tuple(json.loads(row["gate_commands_json"]))
+            if tuple(self._open_scope_deferrals_in_conn(conn, rid, mid)) != facts.open_deferrals:
+                raise SchemaValidationError("Scope deferrals changed")
+            self._require_completed_tasks(conn, rid, mid)
+        if row["status"] == TaskStatus.PASSED:
+            raise SchemaValidationError("Node already completed")
+        if path != MergePath.INTERNAL and commands != facts.commands:
+            raise SchemaValidationError("Gate commands changed")
+        if any(d["milestone_id"] in (None, mid) and (not task or d["task_id"] in (None, node.target_id))
+               for d in self._list_open_decisions_in_conn(conn, rid)):
+            raise SchemaValidationError("Pending decision prevents merge")
+        require_progress(state, path, facts)
+        self._require_gate_events(conn, facts)
+        return mid
+
+    def _verify_merge_result(self, conn: sqlite3.Connection, state: NodeState, facts: ProgressFacts,
+                             mid: str, expected_sha: str | None = None) -> str:
+        from . import git_ops
+
+        intent = state.merge_intent
+        if not intent or self._merge_inputs(conn, state, intent.path, facts) != mid:
+            raise SchemaValidationError("Invalid merge destination")
+        rid = state.node.run_id
+        repo = Path(self._find_run_row(conn, rid)["repo_path"])
+        proof = git_ops.read_merge_facts(repo, intent)
+        source_sha = proof.result_sha if proof and intent.path == MergePath.INTERNAL else intent.source_sha
+        if (not proof or (expected_sha is not None and proof.result_sha != expected_sha)
+                or git_ops.resolve_ref_sha(repo, intent.source_ref) != source_sha):
+            raise SchemaValidationError("Missing or mismatched merge receipt")
+        require_completion(state, facts, intent=intent, result_sha=proof.result_sha,
+                           target_sha=proof.target_sha, target_tree=proof.target_tree)
+        return proof.result_sha
+
+    def finish_internal_merge(self, active: NodeState, integrated: Candidate, *, scoped: bool,
+                              preview: NodeState, facts: ProgressFacts) -> NodeState:
         """A scoped round stays open across integrated gate failures and its bounded heals."""
         node = active.node
         intent = active.merge_intent
@@ -2127,6 +2265,10 @@ class StateStore:
             if (not intent or intent.path != MergePath.INTERNAL or integrated.tree_sha != intent.expected_tree
                     or self._repair_state(conn, node) != active):
                 raise SchemaValidationError("Stale internal merge")
+            if (preview.merge_intent != intent or preview.node != node or integrated.node != node
+                    or integrated.cycle != active.cycle or integrated.candidate_id != intent.candidate.candidate_id):
+                raise SchemaValidationError("Integration preview changed")
+            self._verify_merge_result(conn, preview, facts, node.target_id, integrated.candidate_sha)
             state = replace(active, merge_intent=None, revision=active.revision + 1)
             if not scoped:
                 if state.rounds:
@@ -2149,8 +2291,12 @@ class StateStore:
         task = node.node_kind == "task"
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            if self._repair_contract(conn, node.run_id) != Contract.V1 or self._repair_state(conn, node) != (active or state):
+            lean = task and not state.review_required
+            expected_state = None if lean else (active or state)
+            if self._repair_contract(conn, node.run_id) != Contract.V1 or self._repair_state(conn, node) != expected_state:
                 raise SchemaValidationError("Stale merge state")
+            if (intent.path == MergePath.INTERNAL) != bool(active):
+                raise SchemaValidationError("Internal integration needs active state")
             if active:
                 if intent.path != MergePath.INTERNAL or active.merge_intent or active.node != node:
                     raise SchemaValidationError("Invalid active integration")
@@ -2158,25 +2304,25 @@ class StateStore:
                             replace(active, candidate=intent.candidate, gate_suite=None))
                 if expected != state:
                     raise SchemaValidationError("Integration does not match active round")
-            if task:
-                row = conn.execute("SELECT milestone_id, spec_json FROM tasks WHERE run_id=? AND id=?",
-                                   (node.run_id, node.target_id)).fetchone()
-                milestone_id = row["milestone_id"]
-                command = json.loads(row["spec_json"]).get("verify_cmd")
-                commands = (command,) if command else ()
-            else:
-                milestone_id = node.target_id
-                row = conn.execute("SELECT gate_commands_json FROM milestones WHERE run_id=? AND id=?",
-                                   (node.run_id, milestone_id)).fetchone()
-                commands = tuple(json.loads(row[0]))
-            if intent.path != MergePath.INTERNAL and commands != facts.commands:
-                raise SchemaValidationError("Gate commands changed")
-            if any((d["task_id"] == node.target_id if task else d["milestone_id"] == milestone_id)
-                   for d in self._list_open_decisions_in_conn(conn, node.run_id)):
-                raise SchemaValidationError("Pending decision prevents merge")
-            if not task and tuple(self._open_scope_deferrals_in_conn(conn, node.run_id, milestone_id)) != facts.open_deferrals:
-                raise SchemaValidationError("Scope deferrals changed")
+            milestone_id = self._merge_inputs(conn, state, intent.path, facts)
+            run = self._find_run_row(conn, node.run_id)
+            if intent.target_ref == "refs/heads/" + (run["base_ref"] or "main"):
+                raise SchemaValidationError("Base branch requires human final approval")
+            if run["start_sha"]:
+                branch = conn.execute("SELECT branch_name FROM milestones WHERE run_id=? AND id=?",
+                                      (node.run_id, milestone_id)).fetchone()[0]
+                destination = "baton/runs/" + node.run_id if intent.path == MergePath.DELIVERY else branch
+                if intent.target_ref != "refs/heads/" + destination:
+                    raise SchemaValidationError("Wrong merge target for this node")
             updated = prepare_merge(state, facts, intent)
+            if lean:
+                # No repair ledger for ordinary unreviewed work. Keep its intent in the event log.
+                if conn.execute("SELECT 1 FROM events WHERE run_id=? AND task_id=? AND kind='task_merge_prepared'",
+                                (node.run_id, node.target_id)).fetchone():
+                    raise SchemaValidationError("Outstanding task merge intent")
+                self._log_event_in_conn(conn, node.run_id, "task_merge_prepared", task_id=node.target_id,
+                                        milestone_id=milestone_id, payload=asdict(updated))
+                return updated
             if active:
                 updated = replace(active, merge_intent=intent, revision=active.revision + 1)
             conn.execute("UPDATE review_repair_state SET revision=?, state_json=? "
@@ -2929,19 +3075,22 @@ class StateStore:
     def complete_milestone(
         self, run_id: str, milestone_id: str, *, review: dict[str, Any], reviewer: str, message: str,
         deferral_ids: Sequence[str], milestone_commit_sha: str | None,
-        verified_state: NodeState | None = None,
+        verified_state: NodeState | None = None, facts: ProgressFacts | None = None,
     ) -> None:
         """Finish a merged milestone and close its confirmed deferrals atomically."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            result_sha = None
             open_deferrals = self._open_scope_deferrals_in_conn(conn, run_id, milestone_id)
             if self._repair_contract(conn, run_id) == Contract.V1:
                 node = NodeKey(run_id, "milestone", milestone_id)
-                if (not verified_state or self._repair_state(conn, node) != verified_state
+                if (not verified_state or not facts or review.get("verdict") != "PASS"
+                        or self._repair_state(conn, node) != verified_state
                         or not verified_state.merge_intent or verified_state.merge_intent.path != MergePath.DELIVERY
                         or verified_state.candidate.candidate_sha != milestone_commit_sha
                         or any(d["milestone_id"] == milestone_id for d in self._list_open_decisions_in_conn(conn, run_id))):
                     raise SchemaValidationError("Missing verified milestone delivery")
+                result_sha = self._verify_merge_result(conn, verified_state, facts, milestone_id)
             if set(open_deferrals) != set(deferral_ids) or (deferral_ids and not milestone_commit_sha):
                 raise ValueError(f"Milestone {milestone_id} has unconfirmed scope deferrals")
             if deferral_ids:
@@ -2956,7 +3105,8 @@ class StateStore:
             )
             self._log_event_in_conn(
                 conn, run_id, "milestone_passed", actor=reviewer, milestone_id=milestone_id, message=message,
-                payload={"commit_sha": milestone_commit_sha} if milestone_commit_sha else None,
+                payload=({"commit_sha": milestone_commit_sha, "result_sha": result_sha} if result_sha else
+                         {"commit_sha": milestone_commit_sha} if milestone_commit_sha else None),
             )
 
     def get_tasks(self, run_id: str, milestone_id: str | None = None) -> list[dict[str, Any]]:
@@ -3006,6 +3156,7 @@ class StateStore:
         duration_sec: float, self_heals: int, rejects: int, escalated: bool, summary: str,
         scope_deferral: dict[str, Any] | None = None, commit_sha: str | None = None,
         merge_base_sha: str | None = None, verified_state: NodeState | None = None,
+        facts: ProgressFacts | None = None,
     ) -> None:
         """Record a merged task and any scope deferral in the same transaction."""
         payload: dict[str, Any] = {"escalated": escalated, "self_heals": self_heals, "rejects": rejects}
@@ -3019,16 +3170,20 @@ class StateStore:
             conn.execute("BEGIN IMMEDIATE")
             node = NodeKey(run_id, "task", task_id)
             current = self._repair_state(conn, node)
-            if current or verified_state:
+            if self._repair_contract(conn, run_id) == Contract.V1 or current or verified_state:
                 intent = verified_state.merge_intent if verified_state else None
-                if (not intent or verified_state.node != node or intent.path != MergePath.TASK
+                if (not facts or not intent or verified_state.node != node or intent.path != MergePath.TASK
                         or not commit_sha or merge_base_sha != intent.target_before
                         or current != (verified_state if verified_state.review_required else None)
                         or any(d["task_id"] == task_id for d in self._list_open_decisions_in_conn(conn, run_id))):
                     raise SchemaValidationError("Unverified or stale task completion")
-                row = conn.execute("SELECT status FROM tasks WHERE run_id=? AND id=?", (run_id, task_id)).fetchone()
-                if not row or row["status"] == TaskStatus.PASSED:
-                    raise SchemaValidationError("Task already completed")
+                if not current:
+                    prepared = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND task_id=? "
+                                            "AND kind='task_merge_prepared' ORDER BY id DESC LIMIT 1",
+                                            (run_id, task_id)).fetchone()
+                    if not prepared or decode_state(prepared[0]) != verified_state:
+                        raise SchemaValidationError("Missing task merge preparation")
+                self._verify_merge_result(conn, verified_state, facts, milestone_id, commit_sha)
             self._update_task_in_conn(
                 conn, run_id, task_id, status=TaskStatus.PASSED, self_heal_count=self_heals,
                 review_reject_count=rejects, escalated=int(escalated), duration_sec=duration_sec,

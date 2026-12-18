@@ -15,7 +15,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, replace
 from functools import partial
 from itertools import count, takewhile
@@ -833,6 +833,7 @@ class OrchestrationEngine:
             raise ValueError(f"Run {run_id} is {run['status']}, not READY_FOR_FINAL_GATE")
         if "final_merge" not in self.effective_approval_policy(run_id).gates:
             raise ValueError("Run approval policy must include final_merge")
+        self.store.require_final_delivery(run_id, run["result_sha"])
         return run
 
     async def stop_run_for_replan(self, run_id: str, *, timeout_sec: float = 30.0) -> ReplanFailureContext:
@@ -1547,6 +1548,10 @@ class OrchestrationEngine:
                     return None
                 metadata = reservation
             elif record_role and not review_call:
+                if (artifact_key.startswith("merge_") and "_resolve_" in artifact_key
+                        and self.store.repair_contract(run_id) == Contract.V1):
+                    metadata = dict(call_id=uuid.uuid4().hex, purpose="merge_conflict", artifact_key=artifact_key,
+                                    role=role_name, provider=active_provider.name, model=active_model)
                 if (task_id and artifact_key.startswith(f"{task_id}_exec_")
                         and self.store.repair_contract(run_id) == Contract.V1):
                     if not self._task_target_allowed(run_id, task_id, role_name, active_provider, active_model, cfg):
@@ -3133,14 +3138,20 @@ class OrchestrationEngine:
         on_merged: Callable[[], None] | None = None,
         source_sha: str | None = None,
         on_merge_base: Callable[[str], None] | None = None,
+        isolate_at: str | None = None,
     ) -> MergeResult:
         """Serialize integration merges and dispatch callbacks on the engine event loop."""
-        async with self._merge_lock:
+        # Isolated resolutions are called by _publish_candidate under the same lock.
+        async with (nullcontext() if isolate_at is not None else self._merge_lock):
             if on_merge_base is not None:
                 on_merge_base(resolve_ref_sha(self.repo_path, f"refs/heads/{target_branch}"))
             policies = self.cfg.policies
             worktree_root = self._worktree_root()
             squash_merge = partial(merge_branch_into, source_sha=source_sha) if source_sha else merge_branch_into
+            if isolate_at is not None:
+                if not source_sha or not self._merge_lock.locked():
+                    raise GitError("Isolated resolution requires a pinned source and merge lock")
+                squash_merge = partial(merge_branch_into, source_sha=source_sha, isolate_at=isolate_at)
             if not policies.auto_resolve_merge_conflicts:
                 try:
                     result = merge_branch_with_resolver(
@@ -4178,7 +4189,7 @@ class OrchestrationEngine:
 
     def _initial_candidate_review(
         self, state: rr.NodeState, spec: TaskSpec | MilestoneSpec, gates: evidence.GateEvidence,
-        workdir: Path, max_chars: int,
+        workdir: Path, max_chars: int, *, initial: bool = True,
     ) -> evidence.ReviewSample:
         candidate = state.candidate
         # The initial diff is delivery context, not a claimed repair delta.
@@ -4215,9 +4226,10 @@ class OrchestrationEngine:
                                     material.refs, no_commands=not spec.gate_commands)
         else:
             request = ReviewRequest(uuid.uuid4().hex, candidate, kind, (), material.refs, no_commands=not spec.verify_cmd)
-            started = replace(state, pending=Pending("review", request))
-            self.store.commit_repair(state.node, started, operation_id="start/" + request.review_id,
-                                     expected_revision=None, request_id=None)
+            if initial:
+                started = replace(state, pending=Pending("review", request))
+                self.store.commit_repair(state.node, started, operation_id="start/" + request.review_id,
+                                         expected_revision=None, request_id=None)
         events = self.store.get_events(state.node.run_id, limit=-1)
         digest = next((evidence._payload(e).get("rfc_sha256") for e in events
                        if e["kind"] == "repair_started" and e["task_id"] == (None if milestone else spec.id)
@@ -4225,6 +4237,116 @@ class OrchestrationEngine:
         if not digest:
             raise SchemaValidationError("Missing review RFC snapshot")
         return evidence.ReviewSample(request, spec, digest, material, artifacts, max_chars, workdir=workdir)
+
+    async def _recheck_merge(
+        self, state: rr.NodeState, workdir: Path, candidate: rr.Candidate, mid: str,
+        overrides: dict[str, str],
+    ) -> tuple[rr.NodeState, rr.ProgressFacts, ReviewVerdict | None]:
+        node = state.node
+        rid = node.run_id
+        spec = self._repair_plan(node)
+        task = isinstance(spec, TaskSpec)
+        commands = ((spec.verify_cmd,) if spec.verify_cmd else ()) if task else tuple(spec.gate_commands)
+        self._check_repair_control(rid)
+        gates = await self.validate_candidate(candidate, workdir)
+        proposed = replace(state, candidate=candidate, gate_suite=gates.suite)
+        deferrals = [] if task else self.store.open_scope_deferrals(rid, mid)
+        ids = tuple(d["deferral_id"] for d in deferrals)
+        facts = rr.ProgressFacts(candidate, commands, gates.suite, (), ids)
+        if not state.review_required:
+            return proposed, facts, None
+        sample = self._initial_candidate_review(proposed, spec, gates, workdir, 256_000, initial=False)
+        request = sample.request
+        role = state.duty.reviewer(self.cfg.roles)
+        if not role or not self.store.commit_repair(
+            node, rr.ReviewDispatch(request, gates.suite), expected_revision=state.revision,
+            operation_id="queue/" + request.review_id, request_id=None,
+        ):
+            raise RepairStopped("merge_review_unavailable")
+        manual = diagnosis.node_models(self.store.get_events(rid, limit=-1), node.node_kind, spec.id).review_model
+        verdict = await self._run_review(
+            run_id=rid, reviewer_role=role, target_id=spec.id, context_title=spec.title,
+            acceptance_criteria=spec.acceptance_criteria if task else [], diff_text="", workdir=workdir,
+            artifact_key="review_" + request.review_id, task_id=spec.id if task else None, milestone_id=mid,
+            overrides={**overrides, role: manual} if manual else overrides,
+            preferred=() if manual else state.duty.scene_slot, cfg=self.cfg, review_sample=sample,
+            pending_scope_deferrals=deferrals)
+        current = self.store.get_repair_state(node)
+        if (verdict.verdict != VerdictKind.PASS or not current or not current.reviews
+                or current.reviews[-1].review.request.review_id != request.review_id):
+            raise RepairStopped("merge_recheck_failed")
+        sample.indexed_artifacts(self.store.get_events(rid, limit=-1), workdir=workdir)
+        return current, facts, verdict
+
+    async def _publish_candidate(
+        self, state: rr.NodeState, facts: rr.ProgressFacts, path: rr.MergePath, workdir: Path,
+        source: str, target: str, message: str, mid: str, overrides: dict[str, str],
+        *, active: rr.NodeState | None = None,
+    ) -> tuple[rr.NodeState, rr.ProgressFacts, git_ops.MergeFacts, ReviewVerdict | None]:
+        """Called under the merge lock, held through the caller's completion transaction."""
+        rid = state.node.run_id
+        original = state.candidate
+        before = resolve_ref_sha(workdir, "refs/heads/" + target)
+        if active and before != original.base_sha:
+            raise RepairStopped("milestone_moved")
+        rewrite = None
+        verdict = None
+        try:
+            try:
+                ready = prepare_candidate_merge(workdir, state, facts, path, source, target)
+            except MergeConflictError:
+                if active or not self.cfg.policies.auto_resolve_merge_conflicts:
+                    raise
+                await self._merge_with_conflict_resolution(
+                    rid, source, target, message, gate_commands=None, scope_id=state.node.target_id,
+                    source_sha=original.candidate_sha, isolate_at=before)
+                raise GitError("Resolution did not produce an isolated candidate")
+        except git_ops.MergeRecheckRequired as exc:
+            rewrite = exc
+
+        checkout = workdir
+        original_source = None
+        try:
+            if rewrite:
+                # A scoped worker receipt is tied to its exact output. Never rebind it to resolver edits.
+                if active or any(r.billing_status == "charged" for r in state.rounds):
+                    raise MergeConflictError(source, target, [], reason=str(rewrite))
+                sha = rewrite.candidate_sha
+                if sha == before:
+                    raise MergeConflictError(source, target, [], reason="Resolution dropped the entire delivery")
+                if _run_git(workdir, ["show", "-s", "--format=%P", sha]).stdout.strip() != before:
+                    raise GitError("Resolution base changed")
+                candidate = replace(original, candidate_id=uuid.uuid4().hex, base_sha=before, candidate_sha=sha,
+                                    tree_sha=_run_git(workdir, ["rev-parse", sha + "^{tree}"]).stdout.strip())
+                if not set(git_ops.delivery_paths(workdir, candidate)) <= set(git_ops.delivery_paths(workdir, original)):
+                    raise MergeConflictError(source, target, [], reason="Resolution exceeded delivery paths")
+                original_source = ("refs/heads/" + source, original.candidate_sha)
+                source = rewrite.branch
+                isolated = self._worktree_root() / ("recheck-" + candidate.candidate_id)
+                git_ops.create_worktree(self.repo_path, isolated, None, sha)
+                checkout = isolated
+                _run_git(checkout, ["switch", "--no-guess", source])
+                state, facts, verdict = await self._recheck_merge(state, checkout, candidate, mid, overrides)
+                if git_ops.check_sealed_candidate(workdir, original) != original_source[0]:
+                    raise GitError("Original checkout changed during recheck")
+                ready = prepare_candidate_merge(checkout, state, facts, path, source, target)
+            intent = ready.merge_intent
+            if intent.target_before != before or (active and intent.expected_tree != original.tree_sha):
+                raise RepairStopped("merge_target_moved")
+            self._check_repair_control(rid)
+            recorded = self.store.record_merge_intent(state, facts, intent, active=active)
+            proof = git_ops.merge_branch_into(checkout, source, target, message, self._worktree_root(),
+                                              source_sha=intent.source_sha, intent=intent,
+                                              original_source=original_source)
+            if not proof or git_ops.read_merge_facts(checkout, intent) != proof:
+                raise GitError("Missing merge receipt")
+            rr.require_completion(ready, facts, intent=intent, result_sha=proof.result_sha,
+                                  target_sha=proof.target_sha, target_tree=proof.target_tree)
+            return recorded, facts, proof, verdict
+        finally:
+            if checkout != workdir:
+                git_ops.remove_worktree(self.repo_path, checkout, expected_branch=source, allow_detached=True,
+                                         force=True, worktree_settings=self.cfg.worktree)
 
     async def _finish_v1_task(
         self, state: rr.NodeState, gates: evidence.GateEvidence, spec: TaskSpec, workdir: Path,
@@ -4302,16 +4424,10 @@ class OrchestrationEngine:
                 gates = evidence.index_gate_suite(validation, events, workdir=workdir)
             facts = rr.ProgressFacts(candidate, commands, gates.suite, (), (),
                                      candidate if sample and sample.evidence.delta_present else None)
-            ready = prepare_candidate_merge(workdir, state, facts, rr.MergePath.TASK, branch, target)
+            ready, facts, proof, _ = await self._publish_candidate(
+                state, facts, rr.MergePath.TASK, workdir, branch, target, f"feat({spec.id}): {spec.title}",
+                milestone_id, overrides)
             intent = ready.merge_intent
-            if sample:
-                ready = self.store.record_merge_intent(state, facts, intent)
-            proof = git_ops.merge_branch_into(workdir, branch, target, f"feat({spec.id}): {spec.title}",
-                                              self._worktree_root(), source_sha=intent.source_sha, intent=intent)
-            if not proof or git_ops.read_merge_facts(workdir, intent) != proof:
-                raise GitError("Missing task merge receipt")
-            rr.require_completion(ready, facts, intent=intent, result_sha=proof.result_sha,
-                                  target_sha=proof.target_sha, target_tree=proof.target_tree)
             task = self.store.get_task(rid, spec.id)
             self.store.complete_task(
                 rid, milestone_id, spec.id, actor=task["current_role"] or actor,
@@ -4319,7 +4435,7 @@ class OrchestrationEngine:
                 self_heals=task["self_heal_count"], rejects=state.valid_rejects,
                 escalated=rr.ReviewSource.TAKEOVER in state.duty.sources,
                 summary=summary if not state.rounds else state.reviews[-1].review.summary,
-                commit_sha=proof.result_sha, merge_base_sha=intent.target_before, verified_state=ready,
+                commit_sha=proof.result_sha, merge_base_sha=intent.target_before, verified_state=ready, facts=facts,
             )
             return True
 
@@ -5323,22 +5439,17 @@ class OrchestrationEngine:
                 preview = replace(active, candidate=local, gate_suite=None)
             ids = tuple(d["deferral_id"] for d in self.store.open_scope_deferrals(node.run_id, node.target_id))
             facts = rr.ProgressFacts(local, (), None, (), ids, local if staged else None)
-            ready = prepare_candidate_merge(workdir, preview, facts, rr.MergePath.INTERNAL, source, target)
-            intent = ready.merge_intent
-            if intent.target_before != before or intent.expected_tree != output.tree_sha:
-                raise RepairStopped("milestone_moved")
-            recorded = self.store.record_merge_intent(preview, facts, intent, active=active)
-            proof = git_ops.merge_branch_into(workdir, source, target, f"fix({node.target_id}): integrate repair",
-                                              self._worktree_root(), source_sha=intent.source_sha, intent=intent)
-            if not proof or git_ops.read_merge_facts(workdir, intent) != proof:
-                raise GitError("Missing integration receipt")
-            rr.require_completion(ready, facts, intent=intent,
-                                  result_sha=proof.result_sha, target_sha=proof.target_sha, target_tree=proof.target_tree)
+            recorded, facts, proof, _ = await self._publish_candidate(
+                preview, facts, rr.MergePath.INTERNAL, workdir, source, target,
+                f"fix({node.target_id}): integrate repair", node.target_id, {}, active=active)
+            intent = recorded.merge_intent
+            ready = rr.prepare_merge(preview, facts, intent)
             # Squash integration changes the commit identity, never the checked tree.
             _run_git(workdir, ["update-ref", intent.source_ref, proof.result_sha, intent.source_sha])
             integrated = replace(output, candidate_sha=proof.result_sha)
             git_ops.check_sealed_candidate(workdir, integrated)
-            return self.store.finish_internal_merge(recorded, integrated, scoped=bool(staged)), integrated
+            return self.store.finish_internal_merge(recorded, integrated, scoped=bool(staged),
+                                                    preview=ready, facts=facts), integrated
 
     async def _apply_milestone_fix(
         self, *, run_id: str, milestone: MilestoneSpec, milestone_branch: str, fix_branch: str,
@@ -5650,20 +5761,13 @@ class OrchestrationEngine:
             # The integration branch owns the reviewed commit. Use a checkout attached to that exact ref.
             _run_git(workdir, ["switch", "--no-guess", branch])
             try:
-                intent = prepare_candidate_merge(workdir, state, facts, rr.MergePath.DELIVERY, branch, dev).merge_intent
-                if intent.target_before != base or intent.expected_tree != candidate.tree_sha:
-                    raise RepairStopped("delivery_target_moved")
-                ready = self.store.record_merge_intent(state, facts, intent)
                 message = f"milestone({spec.id}): {spec.title}"
-                proof = git_ops.merge_branch_into(workdir, branch, dev, message, self._worktree_root(),
-                                                  source_sha=intent.source_sha, intent=intent)
-                if not proof or git_ops.read_merge_facts(workdir, intent) != proof:
-                    raise GitError("Missing delivery receipt")
-                rr.require_completion(ready, facts, intent=intent, result_sha=proof.result_sha,
-                                      target_sha=proof.target_sha, target_tree=proof.target_tree)
+                ready, facts, proof, revised = await self._publish_candidate(
+                    state, facts, rr.MergePath.DELIVERY, workdir, branch, dev, message, spec.id, overrides)
+                verdict = revised or verdict
                 self.store.complete_milestone(run_id, spec.id, review=verdict.to_dict(), reviewer=verdict.reviewer,
-                                              message=message, deferral_ids=ids, milestone_commit_sha=candidate.candidate_sha,
-                                              verified_state=ready)
+                                              message=message, deferral_ids=ids, milestone_commit_sha=ready.candidate.candidate_sha,
+                                              verified_state=ready, facts=facts)
             finally:
                 _run_git(workdir, ["switch", "--no-guess", source])
             return True
