@@ -155,9 +155,12 @@ def _gate_metadata(validation: ValidationRound, index: int) -> dict[str, Any]:
 
 def record_gate_started(store: Any, validation: ValidationRound, index: int, total: int,
                         command: str, *, workdir: Path, timeout_sec: float,
-                        milestone_id: str | None = None, source: Path | None = None) -> str:
+                        milestone_id: str | None = None, source: Path | None = None,
+                        owner: str | None = None) -> str:
     """Use from run_gate_suite's one-based start callback. Return the live log key."""
     payload = _gate_metadata(validation, index)
+    if owner:
+        payload["execution_owner"] = owner
     node = validation.candidate.node
     if (type(total) is not int or total != payload["total"] or command != payload["command"]
             or node.node_kind == "milestone" and milestone_id not in (None, node.target_id)):

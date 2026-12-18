@@ -570,7 +570,7 @@ def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
 
 
 def repair_trigger(state: NodeState) -> ReviewRequest | None:
-    """Use a prior rejection only on an explicit retry of exactly its sealed input.
+    """Use a prior rejection on explicit retry of its input or its verified failed integration.
 
     A new cycle resets the counters. The accepted review keeps its original ID, candidate and
     evidence. It can authorize a scoped repair, never approval of a later cycle.
@@ -584,9 +584,13 @@ def repair_trigger(state: NodeState) -> ReviewRequest | None:
     last = state.reviews[-1]
     old = last.review.request.candidate
     current = state.candidate
-    if (last.effective_verdict in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK)
+    previous = state.superseded_candidates[-1] if state.superseded_candidates else None
+    bound = previous == old or any(
+        r.failure_key and r.output_candidate == previous and r.trigger_review_id == last.review.request.review_id
+        for r in state.rounds if r.output_candidate)
+    if (previous and bound and last.effective_verdict in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK)
             and old.cycle < current.cycle and old in state.superseded_candidates
-            and current == replace(old, cycle=state.cycle, candidate_id=current.candidate_id)):
+            and current == replace(previous, cycle=state.cycle, candidate_id=current.candidate_id)):
         return last.review.request
     return None
 

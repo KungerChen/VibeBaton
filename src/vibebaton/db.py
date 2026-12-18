@@ -1053,7 +1053,34 @@ class StateStore:
             attempts = tuple(RepairAttempt(c["attempt"], c["provider"] + ":" + c["model"], c["artifact_key"])
                              for c in calls.values())
             failed = replace(item, attempts=attempts, failure_key=evidence["evidence_key"])
-            state = replace(expected, rounds=(*expected.rounds[:-1], failed), revision=expected.revision + 1)
+            state = expected
+            if node.node_kind == "milestone" and evidence["candidate"] != asdict(expected.candidate):
+                # A scoped integration can be committed in Git before its gate fails.
+                # Rebind only to the exact squash proved by the same integration receipt.
+                from . import git_ops
+
+                applied = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND milestone_id=? "
+                                       "AND kind='milestone_fix_applied' ORDER BY id DESC LIMIT 1",
+                                       (node.run_id, mid)).fetchone()
+                row = json.loads(applied[0]) if applied else {}
+                if not row.get("scoped") or row.get("integrated_candidate") != evidence["candidate"]:
+                    return False
+                raw = row["intent"]
+                source = Candidate(**{**raw["candidate"], "node": node})
+                intent = MergeIntent(**{**raw, "candidate": source, "path": MergePath.INTERNAL})
+                candidate = Candidate(**{**evidence["candidate"], "node": node})
+                repo = Path(self._find_run_row(conn, node.run_id)["repo_path"])
+                git_ops.check_candidate_ref(repo, candidate)
+                proof = git_ops.read_merge_facts(repo, intent)
+                if (not proof or raw != asdict(intent) or candidate.cycle != expected.cycle
+                        or asdict(candidate) != row["integrated_candidate"] or candidate.tree_sha != intent.expected_tree
+                        or candidate.candidate_sha != proof.result_sha or candidate.base_sha != item.input_candidate.base_sha
+                        or row["source_candidate"] != asdict(source) or source.cycle != expected.cycle):
+                    return False
+                failed = replace(failed, output_candidate=candidate)
+                state = replace(expected, candidate=candidate, pending=None, approval=None, gate_suite=None,
+                                superseded_candidates=(*expected.superseded_candidates, expected.candidate))
+            state = replace(state, rounds=(*expected.rounds[:-1], failed), revision=expected.revision + 1)
             conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
                          "WHERE run_id=? AND node_kind=? AND target_id=?",
                          (state.revision, json.dumps(asdict(state)), node.run_id, node.node_kind, node.target_id))
@@ -1063,6 +1090,7 @@ class StateStore:
                                     payload=dict(node_kind=node.node_kind, target_id=node.target_id, cycle=state.cycle,
                                                  round=item.round, call_id=next(reversed(calls)), revision=state.revision,
                                                  candidate_id=state.candidate.candidate_id, repairs_used=state.repairs_used,
+                                                 input_candidate_id=item.input_candidate.candidate_id,
                                                  result=evidence["result"], evidence_key=failed.failure_key))
             return True
 
@@ -1157,19 +1185,21 @@ class StateStore:
                                           _conn=conn) is not None
             return False
 
-    def void_repair_heal(self, state: NodeState, call_id: str, reason: str) -> bool:
+    def void_repair_heal(self, state: NodeState, call_id: str, reason: str | None = None) -> bool:
         """Refund only the latest independently charged mechanical attempt, once."""
+        from .report import unstarted_call
+
         node = state.node
         task = node.node_kind == "task"
         item = state.rounds[-1]
         key = (node.run_id, node.node_kind, node.target_id)
-        if item.output_candidate or item.billing_status != "charged":
+        if not registered_dispatch(state) or state.merge_intent:
             return False
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if self._repair_state(conn, node) != state:
                 return False
-            calls = {}
+            calls, starts = {}, {}
             environment = False
             for row in conn.execute(
                 "SELECT kind,payload_json FROM events WHERE run_id=? AND kind IN "
@@ -1186,21 +1216,38 @@ class StateStore:
                     continue
                 if data.get("round") != item.round or data.get("purpose") != node.node_kind + "_repair":
                     continue
+                if data.get("candidate_id") != item.input_candidate.candidate_id:
+                    return False
+                cid = data["call_id"]
                 if row["kind"] == "role_invoked":
                     if data.get("self_heal"):
                         calls.clear()
-                        if data["call_id"] != call_id:
+                        starts.clear()
+                        if cid != call_id:
                             continue
-                    if calls or data["call_id"] == call_id and data.get("self_heal"):
-                        calls[data["call_id"]] = None
-                elif data["call_id"] in calls:
-                    failure = data.get("failure_kind")
-                    calls[data["call_id"]] = failure if failure in ("startup_error", "template_error") else data["status"]
-            if not calls or (reason == "gate_environment" and (task or not environment)):
+                    if calls or cid == call_id and data.get("self_heal"):
+                        if cid in starts or (starts and data.get("attempt") != starts[next(reversed(starts))]["attempt"] + 1):
+                            return False
+                        starts[cid], calls[cid] = data, None
+                elif cid in starts:
+                    if calls[cid] is not None or any(data.get(k) != v for k, v in starts[cid].items()):
+                        return False
+                    if unstarted_call(starts[cid], data, allow_auth=True):
+                        calls[cid] = "auth_failed" if data["status"] == "auth_failed" else data["failure_kind"]
+                    else:
+                        calls[cid] = "executed"
+            if not calls or any(value is None for value in calls.values()):
                 return False
-            if reason != "gate_environment" and (reason not in ("startup_error", "auth_failed", "template_error")
-                    or any(status not in ("startup_error", "auth_failed", "template_error") for status in calls.values())):
-                return False
+            if reason == "gate_environment":
+                if task or not environment:
+                    return False
+            else:
+                if "executed" in calls.values():
+                    return False
+                actual = calls[next(reversed(calls))]
+                if reason is not None and actual != reason:
+                    return False
+                reason = actual
             if task:
                 updated = conn.execute("UPDATE tasks SET self_heal_count=self_heal_count-1 "
                                        "WHERE run_id=? AND id=? AND self_heal_count>0", (node.run_id, node.target_id))
@@ -1210,7 +1257,7 @@ class StateStore:
             conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
                          "WHERE run_id=? AND node_kind=? AND target_id=?",
                          (refunded.revision, json.dumps(asdict(refunded), ensure_ascii=False), *key))
-            payload = dict(operation_id="void-" + call_id, call_id=call_id, cycle=state.cycle,
+            payload = dict(operation_id="void-" + call_id, call_id=call_id, call_ids=list(calls), cycle=state.cycle,
                            node_kind=node.node_kind, target_id=node.target_id, void_reason=reason,
                            round=item.round if task else state.repairs_used, repairs_used=refunded.repairs_used)
             self._log_event_in_conn(conn, node.run_id, "repair_heal_voided", payload=payload,

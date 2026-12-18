@@ -12,6 +12,30 @@ from vibebaton.cli_runner import CLIResult
 from vibebaton.schemas import MilestoneSpec, PlanDAG, SchemaValidationError, TaskSpec, TaskStatus
 
 
+def exit_during_validation(repo, config, database, checkout, raw, stop):
+    """Run a real gate in a child that cannot execute Python cleanup after the committed event."""
+    import asyncio
+    import os
+
+    from vibebaton.config import HotReloadConfig
+    from vibebaton.db import StateStore
+    from vibebaton.engine import OrchestrationEngine
+
+    store = StateStore(Path(database))
+    engine = OrchestrationEngine(Path(repo), HotReloadConfig(Path(config)), store)
+    data = json.loads(raw)
+    candidate = rr.Candidate(**{**data, "node": rr.NodeKey(**data["node"])})
+    record = store.log_event
+
+    def crash(run, kind, *args, **kwargs):
+        record(run, kind, *args, **kwargs)
+        if kind == stop:
+            os._exit(73)
+
+    with patch.object(store, "log_event", side_effect=crash):
+        asyncio.run(engine.validate_candidate(candidate, Path(checkout)))
+
+
 class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
     def prepare(self, initial="broken", *, extra=()):
         case = self.case = scope.ScopedEngineTests()
@@ -408,18 +432,41 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
             pass
 
         self.prepare()
-        log = self.store.log_event
+        import subprocess
+        import sys
+
+        validate = self.case.engine.validate_candidate
         interrupted = []
         for stop in ("gate_started", "gate_receipt"):
-            def crash(run_id, kind, *args, **kwargs):
-                log(run_id, kind, *args, **kwargs)
-                if kind == stop and self.calls == ["review", "medium"]:
-                    interrupted.append(kwargs["payload"]["gate_suite_id"])
-                    raise Interrupted()
-            with patch.object(self.store, "log_event", side_effect=crash):
+            async def die(candidate, checkout, **kwargs):
+                if self.calls != ["review", "medium"]:
+                    return await validate(candidate, checkout, **kwargs)
+                code = ("import sys; from tests.test_repair_milestones import exit_during_validation; "
+                        "exit_during_validation(*sys.argv[1:])")
+                child = subprocess.run([sys.executable, "-B", "-c", code, str(self.case.repo),
+                    str(self.case.config_path), str(self.store.db_path), str(checkout),
+                    json.dumps(asdict(candidate)), stop], capture_output=True)
+                self.assertEqual(child.returncode, 73, child.stderr[-500:])
+                raise Interrupted()
+
+            with patch.object(self.case.engine, "validate_candidate", side_effect=die):
                 with self.assertRaises(Interrupted):
                     await self.execute()
             self.assertEqual(self.calls, ["review", "medium"])
+            key = self.case.events(stop)[-1]["gate_suite_id"]
+            interrupted.append(key)
+            remaining = self.case.engine._worktree_root() / ("gate-" + key)
+            self.assertTrue(remaining.is_dir())
+            if stop == "gate_started":
+                with patch("vibebaton.engine._is_lock_token_alive", return_value=True):
+                    self.assertFalse(await self.execute())
+                self.assertFalse(self.case.events("gate_round_interrupted"))
+            if stop == "gate_receipt":
+                draft = remaining / "draft.txt"
+                draft.write_text("hold")
+                self.assertFalse(await self.execute())
+                self.assertEqual(draft.read_text(), "hold")
+                draft.unlink()
         self.assertEqual(len(set(interrupted)), 2)
         self.assertTrue(await self.execute(), [e["message"] for e in self.store.get_events("run")
                                                if e["kind"] == "milestone_blocked"])
@@ -431,6 +478,140 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p["index"] for p in receipts if p["gate_suite_id"] == suite.gate_suite_id], [1, 2])
         self.assertEqual([p["gate_suite_id"] for p in receipts if p["gate_suite_id"] in interrupted], interrupted[1:])
         self.assertEqual(len(self.case.events("milestone_fix_applied")), 2)
+
+    def pass_remaining(self, *args, **kw):
+        response = self.respond(*args, **kw)
+        if self.calls[-1] != "review":
+            return response
+        data = dict(json.loads(response.text), verdict="PASS", blocking_issues=[])
+        returned = [e for e in self.store.get_events("run", limit=-1) if e["kind"] == "manual_handoff_returned"]
+        if returned:
+            data["handoff_checks"] = [dict(id=f"handoff/{returned[-1]['id']}/T1", result="resolved",
+                                           refs=["F1", "G1"], evidence="Fixed integration checked")]
+        return CLIResult("ok", 0, json.dumps(data), "", 0, [])
+
+    async def test_failed_scoped_integration_allows_retry_or_manual_replacement(self):
+        from vibebaton.schemas import RunStatus
+
+        for manual in (False, True):
+            with self.subTest(manual=manual):
+                self.prepare()
+                self.case.engine.cfg.policies.max_review_rejects = 1
+                self.writes = ["bad preset"]
+                self.assertFalse(await self.execute())
+                failed = self.store.get_repair_state(self.node)
+                sha = self.git("rev-parse", "ms")
+                self.assertEqual(failed.candidate.candidate_sha, sha)
+                self.assertEqual(failed.rounds[-1].output_candidate, failed.candidate)
+                self.assertTrue(failed.rounds[-1].failure_key)
+                self.assertEqual(failed.repairs_used, 1)
+                self.assertEqual([i.id for i in failed.unresolved], ["B001"])
+                self.store.update_run_status("run", RunStatus.FAILED)
+                if manual:
+                    self.git("switch", "-q", "ms")
+                    (self.case.repo / scope.FILE).write_text("correct preset\n")
+                    self.git("commit", "-qam", "owner fix")
+                    head = self.git("rev-parse", "HEAD")
+                    self.git("switch", "-q", "-")
+                    self.store.return_handoff_run("run", milestone_id="M1", branch_name="ms", baseline_sha=sha,
+                        handoff_sha=head, changed_files=[scope.FILE], resume_message="go")
+                else:
+                    self.store.retry_failed_run("run", resume_message="go")
+                self.case.cli.side_effect = self.pass_remaining
+                self.writes = ["correct preset"]
+                self.assertTrue(await self.execute(), [e["message"] for e in self.store.get_events("run")
+                                                       if e["kind"] == "milestone_blocked"])
+                final = self.store.get_repair_state(self.node)
+                self.assertFalse(final.unresolved)
+                self.assertEqual(final.repairs_used, int(not manual))
+                self.assertEqual(final.rounds[0], failed.rounds[0])
+                self.assertEqual(self.git("show", "dev:" + scope.FILE).strip(), "correct preset")
+
+    async def test_explicit_milestone_retry_preserves_the_invalid_writers_draft(self):
+        from vibebaton.schemas import RunStatus
+
+        self.prepare()
+        old = []
+        def invalid(*args, **kw):
+            if not self.calls:
+                return self.respond(*args, **kw)
+            draft = Path(kw["workdir"]) / scope.FILE
+            draft.write_text("draft awaiting owner")
+            old.append(draft)
+            return CLIResult("ok", 0, "missing receipt", "", 0, [])
+        self.case.cli.side_effect = invalid
+        self.assertFalse(await self.execute())
+        failed = self.store.get_repair_state(self.node)
+        self.assertTrue(failed.rounds[-1].failure_key)
+        self.store.update_run_status("run", RunStatus.FAILED)
+        self.store.retry_failed_run("run", resume_message="go")
+        self.case.cli.side_effect = self.pass_remaining
+        self.assertTrue(await self.execute(), [e["message"] for e in self.store.get_events("run")
+                                               if e["kind"] == "milestone_blocked"])
+        self.assertEqual(old[0].read_text(), "draft awaiting owner")
+        state = self.store.get_repair_state(self.node)
+        self.assertEqual(state.rounds[0], failed.rounds[0])
+        self.assertEqual((state.repairs_used, state.valid_rejects), (1, 0))
+        self.assertFalse(state.unresolved)
+
+    async def test_restart_refunds_only_unstarted_heal_and_keeps_the_first_charge(self):
+        class Crash(BaseException):
+            pass
+
+        self.prepare()
+        self.writes = ["bad preset", "fixed preset"]
+        record = self.store.log_event
+
+        def early_failure(*args, **kw):
+            if self.case.events("role_invoked")[-1].get("self_heal"):
+                return CLIResult("error", 127, "", "not launched", 0, [], failure_kind="startup_error")
+            return self.respond(*args, **kw)
+
+        def cut(run, kind, *args, **kw):
+            record(run, kind, *args, **kw)
+            if kind == "role_completed" and kw["payload"].get("self_heal"):
+                raise Crash()
+
+        self.case.cli.side_effect = early_failure
+        with patch.object(self.store, "log_event", side_effect=cut):
+            with self.assertRaises(Crash):
+                await self.execute()
+        failed = self.store.get_repair_state(self.node)
+        self.assertEqual(failed.repairs_used, 2)
+        self.assertFalse(self.case.events("repair_heal_voided"))
+        from vibebaton.db import StateStore
+
+        invoked = self.case.events("role_invoked")[-1]
+        for case in ("unconfirmed", "ran", "fallback_ran", "wrong_identity"):
+            probe = StateStore(Path(self.enterContext(tempfile.TemporaryDirectory())) / "copy.db")
+            with self.store._connect() as original, probe._connect() as destination:
+                original.backup(destination)
+                if case == "unconfirmed":
+                    destination.execute("DELETE FROM events WHERE kind='role_completed' AND "
+                                        "json_extract(payload_json, '$.call_id')=?", (invoked["call_id"],))
+                elif case == "fallback_ran":
+                    fallback = dict(invoked, self_heal=False, attempt=3, call_id="other")
+                    for kind, payload in [("role_invoked", fallback), ("role_completed", dict(fallback, status="ok"))]:
+                        probe._log_event_in_conn(destination, "run", kind, milestone_id="M1", payload=payload)
+                else:
+                    changed = dict(invoked, status="ok") if case == "ran" else dict(
+                        invoked, model="other", status="error", failure_kind="startup_error")
+                    destination.execute("UPDATE events SET payload_json=? WHERE kind='role_completed' "
+                                        "AND json_extract(payload_json, '$.call_id')=?",
+                                        (json.dumps(changed), invoked["call_id"]))
+            self.assertFalse(probe.void_repair_heal(failed, invoked["call_id"]))
+            self.assertEqual(probe.get_repair_state(self.node), failed)
+        self.case.cli.side_effect = self.pass_remaining
+        self.assertTrue(await self.execute(), [e["message"] for e in self.store.get_events("run")
+                                               if e["kind"] == "milestone_blocked"])
+        current = self.store.get_repair_state(self.node)
+        self.assertEqual(current.repairs_used, 2)
+        void, = self.case.events("repair_heal_voided")
+        self.assertFalse(self.store.void_repair_heal(current, void["call_id"], "startup_error"))
+        self.assertEqual([c["attempt"] for c in self.case.events("role_invoked")
+                          if c["purpose"] == "milestone_repair"], [1, 2, 3])
+        self.assertEqual(self.git("show", "dev:" + scope.FILE).strip(), "fixed preset")
+        self.assertEqual(len(self.case.events("milestone_passed")), 1)
 
     async def test_milestone_exact_grant_owns_only_approved_integration_operation(self):
         from vibebaton.diagnosis import DiagnosisError
