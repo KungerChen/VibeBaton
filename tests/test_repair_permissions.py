@@ -192,9 +192,11 @@ class ExactPathApprovalTests(StoreFixture):
         with self.subTest("policy switched"):
             baseline = self.store.append_policy_baseline("run", ["final_merge"], 0, "baseline", include_decisions=True)
             self.assertEqual(baseline["newly_exempt_decision_ids"], [])
-            with self.assertRaisesRegex(ValueError, "Stale"):
-                self.approve(expected_policy_version=1)
+            with self.assertRaisesRegex(ValueError, "changed"):
+                self.approve(expected_policy_version=0)
             self.assert_unconsumed()
+            self.approve(expected_policy_version=1)
+            self.assertTrue(self.store.repair_grants(self.node))
 
     def test_same_kind_bulk_approval_skips_paths_but_rebinds_them(self):
         other = self.store.open_decision("run", "task_scope_amendment", "M1", "T2", "d" * 40)
@@ -303,6 +305,10 @@ class CliMcpTests(StoreFixture):
             server.dispatch_tool("baton_resolve", {"run_id": "run", "decision": "approve"})
         exact = {"run_id": "run", "decision": "approve", "decision_id": self.key,
                  "expected_policy_version": 0, "idempotency_key": "mcp-1"}
+        for version in (False, 0.0):
+            with self.assertRaises(ValueError):
+                server.dispatch_tool("baton_resolve", {**exact, "expected_policy_version": version,
+                                                        "repair_paths_digest": self.digest})
         for digest in (None, "0" * 64):
             with self.subTest(digest=digest), self.assertRaises(ValueError):
                 server.dispatch_tool("baton_resolve", {**exact, **({"repair_paths_digest": digest} if digest else {})})
@@ -350,6 +356,48 @@ class WebResolveTests(WebServerTestCase):
 
 class EngineGrantTests(unittest.IsolatedAsyncioTestCase):
     """Real worktree, store and dispatch from the M4 harness; only the provider is scripted."""
+
+    async def test_delete_and_both_rename_endpoints_survive_approval(self):
+        from vibebaton.review_repair import RelatedPath
+
+        for operation in ("delete", "rename"):
+            with self.subTest(operation=operation):
+                case = scoped.ScopedEngineTests()
+                case.enterContext = self.enterContext
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                dest = "ui/moved.tsx"
+                related = (RelatedPath(dest, "new location"),) if operation == "rename" else ()
+                commit = case.store.commit_repair
+
+                def record(node, change, **kwargs):
+                    if isinstance(change, Review):
+                        finding, limitation = change.blocking_issues
+                        change = replace(change, blocking_issues=(replace(finding, related_paths=related), limitation))
+                    return commit(node, change, **kwargs)
+
+                with patch.object(case.store, "commit_repair", side_effect=record):
+                    case.start_run(paths=())
+                files = [FILE, dest] if related else [FILE]
+                request = await case.run_repair(operations=dict.fromkeys(files, operation))
+                self.assertEqual([(p.path, p.operation) for p in request.missing], [(p, operation) for p in files])
+                key = case.store.request_repair_paths(request, "M1")
+                case.cli.assert_not_called()
+                case.store.resolve_decision("run", "approve", decision_id=key, expected_policy_version=0,
+                                            idempotency_key="exact-op", repair_paths_digest=digest_of(request))
+
+                def worker(*args, **kwargs):
+                    if related:
+                        (case.root / FILE).rename(case.root / dest)
+                    else:
+                        (case.root / FILE).unlink()
+                    return case.reply(files=files)
+
+                case.cli.side_effect = worker
+                sample = await case.run_repair()
+                self.assertNotIsInstance(sample, ScopeRequest)
+                self.assertEqual(case.cli.call_count, 1)
+                self.assertEqual(set(case.store.get_repair_state(case.node).rounds[-1].changed_paths), set(files))
 
     async def test_confirmed_request_unblocks_only_that_repair(self):
         case = scoped.ScopedEngineTests()

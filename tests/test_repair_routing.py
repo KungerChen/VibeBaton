@@ -391,12 +391,28 @@ class RepairDispatchTests(EngineHarness):
         return await self.engine.invoke_repair(
             self.node, prompt="repair", workdir=self.repo, artifact_key="fix", allowed_files=("src/presets.py",), **kw)
 
+    def reject_in_retry_cycle(self):
+        # The routing sample starts after a fresh rejection, with the launch snapshot kept.
+        previous = self.store.get_repair_state(self.node)
+        event = self.store.get_events(self.rid, limit=-1)[-1]
+        scope = rr.RetryScope.from_event(event)
+        candidate = replace(previous.candidate, cycle=scope.event_id, candidate_id="retry-input")
+        opened = self.commit(rr.CycleOpening(scope, candidate))
+        request = replace(previous.pending.request, review_id="retry-review", candidate=candidate,
+                          required_issue_ids=tuple(i.id for i in opened.unresolved))
+        self.commit(rr.ReviewDispatch(request, rr.GateSuite("retry-suite", candidate, True, ("G1",))))
+        checks = tuple(rr.IssueCheck(i.id, "open", ("H1",), "still open in the new cycle")
+                       for i in opened.unresolved)
+        verdict = previous.reviews[-1].effective_verdict
+        rejected = self.commit(rr.Review(request, "reviewer", verdict, "checked again", issue_checks=checks))
+        self.assertEqual((rejected.cycle, rejected.valid_rejects, rejected.repairs_used), (scope.event_id, 1, 0))
+
     def seal_and_reject(self, number=2):
         state = self.store.get_repair_state(self.node)
         item = state.rounds[-1]
         attempts = tuple(rr.RepairAttempt(p["attempt"], p["provider"] + ":" + p["model"], p["artifact_key"])
                          for p in self.events("role_completed") if p.get("round") == item.round)
-        state = self.commit(replace(item, attempts=attempts, output_candidate=fx.candidate(number, self.node),
+        state = self.commit(replace(item, attempts=attempts, output_candidate=fx.candidate(number, self.node, state.cycle),
                                     changed_paths=("src/presets.py",)))
         pending = fx.awaiting_review(number, state)
         state = self.commit(rr.ReviewDispatch(pending.pending.request, pending.gate_suite))
@@ -439,6 +455,7 @@ class RepairDispatchTests(EngineHarness):
                     self.store.log_event(self.rid, "failure_retried", payload={
                         "task_ids": [] if mode == "milestone" else [self.task.id], "milestone_ids": ["M1"],
                         "retry_model": WORKER.provider + ":" + WORKER.spec})
+                    self.reject_in_retry_cycle()
                 if mode == "locked":
                     self.manual(BACKUP)
                 proof = rr.RegressionProof("R1", "check", "other" if mode == "old" else "check")
@@ -700,6 +717,7 @@ class RepairDispatchTests(EngineHarness):
             self.engine._repair_snapshots(self.rid)
             self.store.log_event(self.rid, "failure_retried", payload={
                 "task_ids": [self.task.id], "retry_model": BACKUP.provider + ":" + BACKUP.spec})
+            self.reject_in_retry_cycle()
             if not major:
                 await self.invoke()
                 self.seal_and_reject()
@@ -995,6 +1013,7 @@ class RepairDispatchTests(EngineHarness):
         self.models[1] = entry(EXPERT)
         self.store.log_event(self.rid, "failure_retried", payload={
             "task_ids": [self.task.id], "retry_model": BACKUP.provider + ":" + BACKUP.spec})
+        self.reject_in_retry_cycle()
         with self.assertRaises(RepairStopped):
             await self.invoke()
         self.assertFalse(self.events("role_invoked"))
@@ -1287,6 +1306,7 @@ class RepairDispatchTests(EngineHarness):
                 else:
                     self.store.log_event(self.rid,"failure_retried",payload={
                         "task_ids":[self.task.id],"retry_model":"dsh:"+BACKUP.spec})
+                    self.reject_in_retry_cycle()
                     await self.invoke()
                     self.seal_and_reject()
                     with self.assertRaisesRegex(RepairStopped,"locked"):

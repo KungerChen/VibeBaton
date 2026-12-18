@@ -111,6 +111,13 @@ class TargetedRetryStoreTests(RetryStoreFixture):
         self.assertEqual([(t["task_id"], [e["message"] for e in t["exec_errors"]]) for t in facts["failed_tasks"]],
                          [("B", ["B crashed in cycle zero"])])
 
+        # The recorded retry already revoked the prior cycle, even before the scheduler runs.
+        self.assertEqual(self.store.read_recovery(self.a).budget.repairs_used, 0)
+        self.assertEqual(self.store.read_recovery(self.a).budget.cycle, retry_a.event_id)
+        with self.assertRaisesRegex(SchemaValidationError, "superseded"):
+            self.register(a)
+        self.assertEqual(self.store.get_repair_state(self.a), a)
+
         # The ledger of A opens only through the stored event; B cannot borrow it.
         with self.assertRaises(SchemaValidationError):
             self.commit(b, CycleOpening(retry_a, self.candidate(self.b, retry_a.event_id)), "open-B")
@@ -202,6 +209,32 @@ class TargetedRetryStoreTests(RetryStoreFixture):
         self.assertEqual(raised.exception.code, "retry_task_ids_unsupported")
         self.assertEqual(list(self.store.retry_failed_run(planner)), [])
 
+    def test_v1_batch_replay_cannot_change_the_model(self):
+        fail(self.store, self.run)
+        args = {"idempotency_key": "batch", "retry_model": MODEL}
+        self.store.retry_failed_run(self.run, **args)
+        self.assertTrue(self.store.retry_failed_run(self.run, **args).replayed)
+        for other in ("worker:other", None):
+            changed = dict(args, retry_model=other)
+            with self.assertRaises(DiagnosisError):
+                self.store.retry_failed_run(self.run, **changed)
+            with self.assertRaises(DiagnosisError):
+                web_diagnosis.retry_replay(self.store, self.run, changed)
+
+    def test_parked_failures_survive_diagnosis_and_automatic_retry(self):
+        fail(self.store, self.run)
+        self.store.retry_failed_run(self.run, retry_task_ids=["A"], resume_message="go")
+        fail(self.store, self.run, failed=["B"], passed=["A", "C"])
+        result = {"category": "transient", "diagnosis_id": "after-a", "recommended_action": {"kind": "retry"},
+                  "failure_epoch": diagnosis.failure_epoch(self.events(self.run))}
+        self.assertEqual(diagnosis.auto_apply_plan(self.store, self.run, result), (None, "parked_failures"))
+        before = self.events(self.run)
+        with self.assertRaises(DiagnosisError) as denied:
+            self.store.retry_failed_run(self.run, source="auto_apply")
+        self.assertEqual(denied.exception.code, "parked_failures")
+        self.assertEqual(self.events(self.run), before)
+        self.assertEqual(self.status(self.run)["B"], "FAILED")
+
     def test_legacy_contract_rejects_the_selector(self):
         legacy = self.create("legacy", marker=None)
         fail(self.store, legacy)
@@ -238,7 +271,10 @@ class TargetedRetryStoreTests(RetryStoreFixture):
 
         options = web_diagnosis.retry_options({"retry_task_ids": ["A"], "idempotency_key": "web-a"})
         self.assertEqual(options, {"retry_task_ids": ["A"], "idempotency_key": "web-a"})
-        self.assertEqual(web_diagnosis.retry_options({"retry_task_ids": None}), {})
+        self.assertEqual(web_diagnosis.retry_options({}), {})
+        for invalid in (None, [], {}, "A", 1, False):
+            with self.assertRaises(_BadRequest):
+                web_diagnosis.retry_options({"retry_task_ids": invalid})
         with self.assertRaises(_BadRequest):
             web_diagnosis.retry_options({"task_ids": ["A"]})
         fail(self.store, self.run)

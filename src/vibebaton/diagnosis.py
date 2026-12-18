@@ -778,13 +778,21 @@ def find_retry_replay(events: Iterable[dict[str, Any]], idempotency_key: str) ->
     return found
 
 
-def check_retry_replay(replay: Mapping[str, Any], retry_task_ids: object, retry_model: object) -> None:
-    """Raise ``idempotency_key_conflict`` when a reused key names other targets or another model.
+def check_handoff_replay(
+    replay: Mapping[str, Any], rerun: bool | None, *, receipt: Mapping[str, str] | None = None,
+) -> None:
+    """Do not allow a handoff replay to change the verification or reimplementation group."""
+    if replay.get("repair_contract") == 1 and (
+            (replay.get("applied") or {}).get("rerun_failed_tasks") is not rerun
+            or receipt and any(replay.get(k) != v for k, v in receipt.items())):
+        raise DiagnosisError("idempotency_key_conflict", "This key belongs to a different handoff.")
 
-    A batch retry replayed without a selector keeps its earlier contract: the key alone identifies it.
-    """
-    if replay.get("retry_task_ids") is None and retry_task_ids is None:
+
+def check_retry_replay(replay: Mapping[str, Any], retry_task_ids: object, retry_model: object) -> None:
+    """V1 binds the selected tasks and model, including the default batch target."""
+    if replay.get("repair_contract") != 1 and replay.get("retry_task_ids") is None and retry_task_ids is None:
         return
+
     def targets(value: object) -> object:
         if value is None:
             return None
@@ -1169,6 +1177,12 @@ def _repair_hold(store: StateStore, run_id: str, events: list[dict[str, Any]]) -
     return None
 
 
+def parked_failures(events: list[dict[str, Any]], failed: set[str]) -> bool:
+    """A targeted retry never delegates its unselected tasks to automatic diagnosis."""
+    retry = _latest_retry(events)
+    return "retry_task_ids" in retry and bool(failed - set(retry.get("task_ids") or ()))
+
+
 def auto_apply_plan(
     store: StateStore, run_id: str, result: Mapping[str, Any] | None, *, chained: bool = False,
     policy: ApprovalPolicy | None = None,
@@ -1201,6 +1215,8 @@ def auto_apply_plan(
         return None, hold
     if result is None:
         return None, "no_diagnosis"
+    if parked_failures(events, failed_ids):
+        return None, "parked_failures"
     epoch = int(result["failure_epoch"])
     if result.get("superseded") or is_superseded(store, run_id, epoch):
         return None, "superseded"

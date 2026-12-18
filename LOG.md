@@ -6454,3 +6454,13 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - `tests/test_repair_recovery.py` 新增 `AutoApplyHoldTests`：同一个未结节点分别在有、无未决决定两种情况下验证。无决定时返回 `open_review`；有决定时返回计划，但 `retry_failed_run` 被拒。两种情况下节点状态、运行 FAILED 状态均不变，也不写 `failure_retried`。
 - 验证：指定门禁 8 个模块，加 `test_failure_actions`、`test_diagnosis_retry_note`、`test_p12_policy_handoff`，共 11 个模块 156 项全部通过，无重试和波动。全量门禁待引擎执行。
 - 状态：已定向自测，待引擎门禁和独立核销。回退参考 `3c359ea`。
+
+<a id="20261218-063357-m6-host-retry-admission"></a>
+## 20261218-063357-m6-host-retry-admission  M6 宿主接管，修复调度恢复、授权、周期和调用计量
+
+- 2026-12-18 06:33 PST。初始提交 b5c2156f，运行 55bd1d 审核 1297 有 25 项阻断问题。T09 已自动自愈两次，宿主接管，阶段完整验收尚未执行。本次修改只在 M6 接手树内。事件 1305、1306 增补直接依赖的历史合约、路由、范围及里程碑测试，保留合法转换和拒绝断言。
+- 修复 db.py、engine.py、review_repair.py 的真实调度恢复、指定重试、权限撤销和呼叫作废。恢复已封存的增量时核对原始问题、门禁和本地回执，不重派初始执行者。核对诊断、重试、交还的幂等身份，修正策略更新、归档、版本与暂停边界。report.py 按实际调用身份区分升档、角色接管和未启动调用。源文件和测试详见本次提交。
+- 日志在本期外层 evidence/20261217-signoff。修复前 4 个恢复反例、10 个控制反例、计量与越界操作均有失败复现。隔离副本 m6-b5c2156-scheduler-prototype1 的 4 项、m6-scheduler-boundaries-1 的 2 项、m6-select-cycle-final-1 的 1 项分别通过。接手树 m6-control-g1 的 10 项、m6-account-g1 的 21 项、m6-meter-routing-1 的 6 模块 213 项、m6-ops-g1 的 3 项分别通过，各轮部分重叠。
+- m6-control-reg1 曾出现一个过期策略期望错误，调整为旧版本拒绝、当前策略明确批准后放行。m6-cycle-guard-1 揭示 5 个直接续用旧周期或缺失候选引用的样本。保留原模型、计量和限制断言，绑定合法新周期及引用后 m6-cycle-guard-2 的 8 项均通过。后续将统一重跑。
+- 剩余包括手工交还的实际验证、合入断点回补、检出目录保护以及独立验证。未修改运行时种子、共享主工作树及已完成的阶段记录，回退参照本次改动前的 b5c2156f。
+- 状态为宿主处理中，尚未交还。

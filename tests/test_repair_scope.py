@@ -291,7 +291,7 @@ class ScopedEngineTests(EngineHarness):
         self.enterContext(patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": models}))
         self.enterContext(patch("vibebaton.panel_ranking.read_scene_ranking", return_value=routing().ranking))
 
-    def start_run(self, command="", *, paths=("ui/**",), milestone=False, major=False, lean=False):
+    def start_run(self, command="", *, paths=("ui/**",), milestone=False, major=False, lean=False, retry_model=None):
         self.node = NodeKey("run", "milestone", "M1") if milestone else NODE
         self.before = Candidate(self.node, 0, "C17", self.start, self.start, self.git_command("rev-parse", "HEAD^{tree}"))
         self.rfc_path.write_text("## Constraints\nKeep API stable.\n## Verification & Acceptance Criteria\n"
@@ -308,8 +308,11 @@ class ScopedEngineTests(EngineHarness):
         with self.store._connect() as conn:
             conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'",
                          (json.dumps(dict(run_id="run", repair_contract=1)),))
+        if retry_model:
+            self.store.log_event("run", "failure_retried", payload={"task_ids": ["T1"], "retry_model": retry_model})
+            self.before = replace(self.before, cycle=self.store.get_events("run", limit=-1)[-1]["id"])
         request = ReviewRequest("R1", self.before, self.node.node_kind, (), ())
-        state = NodeState(self.node, 0, 2, self.before, pending=rr.Pending("review", request))
+        state = NodeState(self.node, self.before.cycle, 2, self.before, pending=rr.Pending("review", request))
         self.store.commit_repair(self.node, state, expected_revision=None, operation_id="start", request_id=None)
         finding = Finding(FILE, "bug", "wrong preset", "AC-1", "fix lookup", "run test", 1)
         verdict = VerdictKind.MAJOR_REWORK if major else VerdictKind.MINOR_FIX
@@ -681,9 +684,8 @@ class ScopedEngineTests(EngineHarness):
             self.assertIsInstance(self.engine.repair_scope(state,self.root),rr.ScopeRequest)
 
     async def test_heal_follows_actual_expert_after_retry_and_preserves_acceptance(self):
-        self.start_run('python -c "assert open(\'ui/[id].tsx\').read() == \'fixed\'"', major=True)
-        self.store.log_event("run","failure_retried",payload={"task_ids":["T1"],
-                             "retry_model":BACKUP.provider+":"+BACKUP.spec})
+        self.start_run('python -c "assert open(\'ui/[id].tsx\').read() == \'fixed\'"',
+                       major=True, retry_model=BACKUP.provider + ":" + BACKUP.spec)
         def worker(*args, **kw):
             (self.root / FILE).write_text("bad" if self.cli.call_count == 1 else "fixed")
             return self.reply()

@@ -252,6 +252,7 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         candidate = rr.Candidate(self.node, 0, "C1", self.case.start, self.git("rev-parse", "ms"),
                                  self.git("rev-parse", "ms^{tree}"))
         active = rr.NodeState(self.node, 0, 2, candidate)
+        git_ops.seal_candidate_ref(self.case.repo, candidate)
         store.commit_repair(self.node, active, expected_revision=None, request_id=None,
                             operation_id="start", entry="milestone_repair")
 

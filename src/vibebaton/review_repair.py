@@ -546,7 +546,8 @@ def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
             raise SchemaValidationError("Correction must preserve the original request and gate suite")
     if state.rounds:
         last = state.rounds[-1]
-        if last.billing_status == "charged" and last.output_candidate != request.candidate:
+        if (last.input_candidate.cycle == state.cycle and last.billing_status == "charged"
+                and last.output_candidate != request.candidate):
             raise SchemaValidationError("Review does not match repair output")
     history = state.superseded_candidates
     if request.candidate != state.candidate and state.candidate not in history:
@@ -556,16 +557,37 @@ def queue_review(state: NodeState, dispatch: ReviewDispatch) -> NodeState:
                    pending=Pending("review", request), correction_error="", revision=state.revision + 1)
 
 
+def repair_trigger(state: NodeState) -> ReviewRequest | None:
+    """Use a prior rejection only on an explicit retry of exactly its sealed input.
+
+    A new cycle resets the counters. The accepted review keeps its original ID, candidate and
+    evidence. It can authorize a scoped repair, never approval of a later cycle.
+    """
+    if state.pending:
+        return state.pending.request if state.pending.kind == "repair" else None
+    if not state.cycle or not state.unresolved or not state.reviews or state.merge_intent:
+        return None
+    last = state.reviews[-1]
+    old = last.review.request.candidate
+    current = state.candidate
+    if (last.effective_verdict in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK)
+            and old.cycle < current.cycle and old in state.superseded_candidates
+            and current == replace(old, cycle=state.cycle, candidate_id=current.candidate_id)):
+        return last.review.request
+    return None
+
+
 def apply_round(state: NodeState, item: RepairRound) -> NodeState:
     """Register before dispatch, then seal or void the same round once."""
     charge = int(state.node.node_kind == "milestone" or item.trigger_review_id is not None)
     last = state.rounds[-1] if state.rounds else None
     active = last and last.billing_status == "charged" and last.output_candidate is None
     if not active:
-        trigger = state.pending.request.review_id if state.pending else None
+        request = repair_trigger(state)
+        trigger = request.review_id if request else None
         if (type(item.round) is not int or item.round != len(state.rounds) + 1
                 or item.input_candidate != state.candidate
-                or (state.node.node_kind == "task" and state.pending is None and
+                or (state.node.node_kind == "task" and request is None and
                     (state.reviews or any(r.billing_status == "charged" for r in state.rounds)))
                 or item.trigger_review_id != trigger or (state.pending and state.pending.kind != "repair")
                 or item.issue_ids != tuple(i.id for i in state.unresolved)
@@ -1582,8 +1604,9 @@ def choose_repair(state: NodeState, routing: RepairRouting, *, self_heal: bool =
         return RepairDecision("stop", routing.control)
     if state.repairs_used >= state.repair_limit:
         return RepairDecision("stop", "budget_exhausted")
-    if (not state.pending or state.pending.kind != "repair" or not state.valid_rejects or not state.reviews
-            or state.reviews[-1].review.request != state.pending.request
+    trigger = repair_trigger(state)
+    if (not trigger or (state.pending and not state.valid_rejects) or not state.reviews
+            or state.reviews[-1].review.request != trigger
             or state.reviews[-1].effective_verdict not in (VerdictKind.MINOR_FIX, VerdictKind.MAJOR_REWORK)
             or (state.rounds and state.rounds[-1].billing_status == "charged"
                 and not state.rounds[-1].output_candidate)):
@@ -1619,7 +1642,7 @@ def choose_repair(state: NodeState, routing: RepairRouting, *, self_heal: bool =
     if not slot or not current:
         return RepairDecision("stop", "unauthorized_writer")
 
-    major = state.reviews[-1].effective_verdict == VerdictKind.MAJOR_REWORK
+    major = bool(state.valid_rejects) and state.reviews[-1].effective_verdict == VerdictKind.MAJOR_REWORK
     regression = routing.regression and routing.regression.verified(state, routing.receipts)
     escalation = not self_heal and (major or regression or state.valid_rejects >= 2)
     locked = bool(original and _locked(original, _execution_seats(frozen.authorization), milestone))
@@ -2162,7 +2185,8 @@ def require_progress(state: NodeState, path: MergePath, facts: ProgressFacts) ->
     if (not isinstance(path, MergePath) or (path == MergePath.TASK) != task
             or facts.candidate != state.candidate or state.pending or facts.open_decisions):
         raise SchemaValidationError("Wrong candidate, merge path or pending work")
-    last = next((r for r in reversed(state.rounds) if r.billing_status == "charged"), None)
+    last = next((r for r in reversed(state.rounds) if r.billing_status == "charged"
+                 and r.input_candidate.cycle == state.cycle), None)
     if last:
         if last.output_candidate is None:
             raise SchemaValidationError("Repair still in progress")
@@ -2351,7 +2375,7 @@ def recovery_point(state: NodeState | None) -> RecoveryPoint:
     pending = state.pending.kind if state.pending else None
     if pending == "review":
         return RecoveryPoint.AWAITING_REVIEW
-    if pending == "repair":
+    if repair_trigger(state):
         return RecoveryPoint.REJECT_STORED
     if pending:
         return RecoveryPoint.WAITING_HUMAN
@@ -2382,9 +2406,10 @@ class VoidCredential:
     def operation_id(self) -> str:
         return f"void/{self.cycle}/{self.round}/{self.call_id}"
 
-    def applies_to(self, state: NodeState) -> bool:
+    def applies_to(self, state: NodeState, *, call_id: str | None = None) -> bool:
         active = registered_dispatch(state)
-        return bool(active and (self.node, self.cycle, self.round) == (state.node, state.cycle, active.round))
+        return bool(active and self.call_id == call_id
+                    and (self.node, self.cycle, self.round) == (state.node, state.cycle, active.round))
 
 
 CANDIDATE_REF_PREFIX = "refs/vibebaton/repair/"

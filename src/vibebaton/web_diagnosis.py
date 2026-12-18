@@ -160,6 +160,10 @@ def retry_options(payload: dict[str, Any]) -> dict[str, Any]:
     unknown = sorted(set(payload) - set(_RETRY_KEYS))
     if unknown:
         raise _BadRequest(f"Unknown retry field(s): {', '.join(unknown)}")
+    if "retry_task_ids" in payload:
+        targets = payload["retry_task_ids"]
+        if not isinstance(targets, list) or not targets:
+            raise _BadRequest("retry_task_ids must be a nonempty array of task IDs")
     return {key: payload[key] for key in _RETRY_KEYS if key in payload
             and (key == "retry_model" or payload[key] is not None)}
 
@@ -178,7 +182,9 @@ def retry_replay(
     if (retried.get("mode") == "handoff") != handoff_mode:
         mode = "non-handoff retry" if handoff_mode else "handoff"
         raise DiagnosisError("idempotency_key_conflict", f"idempotency_key was already used for a {mode}.")
-    if not handoff_mode:
+    if handoff_mode:
+        diagnosis.check_handoff_replay(retried, options.get("rerun_failed_tasks"))
+    else:
         diagnosis.check_retry_replay(retried, options.get("retry_task_ids"), options.get("retry_model"))
     return {"run_id": run_id, "status": run["status"], "retried_tasks": retried.get("task_ids") or [],
             "applied": retried.get("applied"), "replayed": True}

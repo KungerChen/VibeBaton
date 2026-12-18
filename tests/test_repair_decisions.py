@@ -518,14 +518,35 @@ class ExactPathRouteMatrixTests(DecisionMatrixFixture):
                 self.assertEqual(baseline["newly_exempt_decision_ids"], [sibling])
                 self.assertEqual(sorted(row["decision_id"] for row in self.store.list_open_decisions(run)),
                                  sorted([sibling, key]))
-                with self.assertRaisesRegex(ValueError, "Stale|changed"):
-                    self.store.resolve_decision(
-                        run, "approve", decision_id=key, expected_policy_version=1,
-                        idempotency_key="stale", repair_paths_digest=digest,
-                    )
+                for invalid in (0, True, 1.0, -1, "1"):
+                    with self.assertRaises(ValueError):
+                        self.store.resolve_decision(
+                            run, "approve", decision_id=key, expected_policy_version=invalid,
+                            idempotency_key="stale", repair_paths_digest=digest,
+                        )
                 self.assert_unconsumed_path(node, key, scope, digest, open_ids=[sibling, key])
                 self.assertIsNone(self.store.read_approval(prior))
                 self.assertEqual(self.store.repair_grants(node), ())
+                self.store.resolve_decision(
+                    run, "approve", decision_id=key, expected_policy_version=1,
+                    idempotency_key="fresh", repair_paths_digest=digest,
+                )
+                self.assertEqual(len(self.store.repair_grants(node)), len(scope.missing))
+                self.store.append_policy_baseline(run, ["final_merge"], 1, "next")
+                self.assertEqual(self.store.repair_grants(node), ())
+
+    def test_version_zero_rejects_boolean_and_float_without_consuming_decision(self):
+        run = self.new_run("strict-version")
+        node, state = self.fresh_node_state(run, "task")
+        key, scope, digest = self.open_path_request(state)
+        for version in (False, 0.0):
+            with self.assertRaises(ValueError):
+                self.store.resolve_decision(run, "approve", decision_id=key, expected_policy_version=version,
+                                            idempotency_key="approve", repair_paths_digest=digest)
+        self.assert_unconsumed_path(node, key, scope, digest)
+        self.store.resolve_decision(run, "approve", decision_id=key, expected_policy_version=0,
+                                    idempotency_key="approve", repair_paths_digest=digest)
+        self.assertEqual(len(self.store.repair_grants(node)), len(scope.missing))
 
     def test_same_kind_auto_approval_rebinds_but_never_approves_exact_paths(self) -> None:
         for kind in ("task", "milestone"):

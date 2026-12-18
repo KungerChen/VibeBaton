@@ -20,7 +20,7 @@ from vibebaton.db import ActiveRunError, StateStore, registered_candidates
 from vibebaton.review_repair import (
     Candidate, NodeKey, NodeState, RecoveryPoint, VoidCredential, candidate_ref, recovery_point, registered_dispatch,
 )
-from vibebaton.schemas import RunStatus
+from vibebaton.schemas import RunStatus, SchemaValidationError
 
 
 class Crash(BaseException):
@@ -255,14 +255,19 @@ class ArchiveLifecycleTests(LedgerRefs):
 class VoidRefundTests(RecoveryFixture):
     def test_registered_dispatch_refunds_once(self):
         state = self.breakpoint(RecoveryPoint.DISPATCH_REGISTERED)
-        credential = VoidCredential(state.node, state.cycle, registered_dispatch(state).round, "call-1",
-                                    "not_dispatched")
+        from tests.test_repair_recovery import record_nonstart
+
+        record_nonstart(self.store, state, "register-1")
+        credential = VoidCredential(state.node, state.cycle, registered_dispatch(state).round, "register-1",
+                                    "startup_error")
         item = replace(registered_dispatch(state), billing_status="voided", void_reason=credential.reason)
 
         def void(op: str):
             return self.store.commit_repair(state.node, item, operation_id=op, expected_revision=state.revision,
                                             request_id=item.trigger_review_id)
 
+        with self.assertRaisesRegex(SchemaValidationError, "void evidence"):
+            void(replace(credential, call_id="another").operation_id)
         refunded = void(credential.operation_id)
         self.assertEqual((refunded.repairs_used, recovery_point(refunded)), (0, RecoveryPoint.REJECT_STORED))
         self.assertEqual(void(credential.operation_id), refunded)  # duplicate delivery

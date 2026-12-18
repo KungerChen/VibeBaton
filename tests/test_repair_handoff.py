@@ -130,6 +130,30 @@ class HandoffPlanTests(HandoffStoreFixture):
                 self.assertIsNone(handoff_verification(events, "B"))
                 self.assertEqual(self.released, ["released"])
 
+    def test_partial_and_full_handoff_separate_retry_from_reopening(self):
+        from vibebaton.review_repair import NodeKey, RetryScope
+
+        for rerun in (False, True):
+            with self.subTest(rerun=rerun):
+                self.setUp()
+                targets = self.hand_back(["src/a.py"], rerun)
+                scope = RetryScope.from_event(self.events("failure_retried")[-1])
+                self.assertEqual(scope.task_ids, tuple(targets))
+                self.assertFalse(set(scope.reopened_milestone_ids) & set(scope.milestone_ids))
+                self.assertEqual(self.store.read_recovery(NodeKey(self.run, "task", "A")).cycle, scope.event_id)
+                self.assertEqual(self.store.read_recovery(NodeKey(self.run, "task", "B")).cycle,
+                                 scope.event_id if rerun else 0)
+                self.assertEqual(self.store.read_recovery(NodeKey(self.run, "milestone", M1)).cycle, 0)
+
+    def test_archived_handoff_keeps_the_takeover_and_events(self):
+        from vibebaton.db import RunTerminalError
+
+        self.store.archive_run(self.run)
+        before = self.events()
+        with self.assertRaises(RunTerminalError):
+            self.hand_back(["src/a.py"])
+        self.assertEqual((self.events(), self.released), (before, []))
+
     def test_true_reimplements_the_explicit_failed_list(self):
         retried = self.hand_back(["src/a.py"], True)
         self.assertEqual(list(retried), ["A", "B"])
@@ -182,7 +206,15 @@ class HandoffPlanTests(HandoffStoreFixture):
 
     def test_replay_and_a_second_key_never_apply_the_commit_twice(self):
         first = self.hand_back(["src/a.py"], key="handoff-1")
+        from vibebaton import web_diagnosis
+
         replay = self.hand_back(["src/a.py"], key="handoff-1")
+        for option in (True, False):
+            with self.assertRaises(DiagnosisError):
+                self.hand_back(["src/a.py"], option, key="handoff-1")
+            with self.assertRaises(DiagnosisError):
+                web_diagnosis.retry_replay(self.store, self.run, {
+                    "idempotency_key": "handoff-1", "rerun_failed_tasks": option}, handoff_mode=True)
         self.assertEqual((list(replay), replay.replayed), (list(first), True))
         self.assertEqual(len(self.events("manual_handoff_returned")), 1)
         self.store.update_run_status(self.run, RunStatus.FAILED, summary="failed again")

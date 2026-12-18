@@ -37,7 +37,13 @@ class UsageFixture(RecoveryFixture):
         call_id = f"call-{self.calls + 1}"
         self.log(run, "repair_routing", {"routing_id": call_id, "phase": "plan", "status": "dispatch",
                                          "reason": reason})
-        return self.call(run, "task_repair", completed={"cost_usd": 0.01}, **invoked)
+        self.call(run, "task_repair", completed={"cost_usd": 0.01}, **invoked)
+        self.log(run, "repair_routing", dict(
+            routing_id=call_id, call_id=call_id, phase="result", status="ok", node_kind="task", target_id="A",
+            cycle=0, candidate_id="C1", round=invoked.get("round", 1), attempt=invoked.get("attempt", 1),
+            actual_target={"model": "m"}, role_takeover=False, capability_upgrade=reason != "minor_fix",
+            availability_fallback=invoked.get("attempt", 1) > 1))
+        return call_id
 
     def usage(self, run: str, node: NodeKey | None = None, state=None, store: StateStore | None = None) -> dict:
         events = (store or self.store).get_events(run, limit=-1)
@@ -150,7 +156,7 @@ class CallKindTests(UsageFixture):
         usage = self.usage(run, node)
         self.assertEqual(usage["calls"], {
             "invocations": 8, "reviews": 3, "review_fallbacks": 1, "corrections": 1, "repairs": 5,
-            "repair_fallbacks": 1, "escalations": 2, "unreported_cost": 1,
+            "repair_fallbacks": 1, "escalations": 2, "role_takeovers": 0, "unreported_cost": 1,
         })
         whole = self.usage(run)
         self.assertEqual(whole["calls"]["invocations"], 9)
@@ -158,6 +164,41 @@ class CallKindTests(UsageFixture):
         self.assertEqual(whole["cumulative"]["unreported_cost_invocations"], 1)
         self.assertEqual(whole["cumulative"]["reported_cost_usd"], 0.57)
         self.assertEqual(whole["cumulative"], whole["period"])
+
+    def test_review_startup_failure_leaves_capacity_for_real_fallback(self):
+        run = self.create("review-cap")
+        self.log(run, "limits_in_force", {"max_invocations": 1})
+        identity = dict(review_id="R1", review_kind="task", correction=0, candidate_sha="a" * 40,
+                        tree_sha="b" * 40, base_sha="c" * 40, template_sha256="d" * 64, context_hash="e" * 64)
+        self.call(run, completed={"status": "error", "failure_kind": "startup_error"}, **identity)
+        self.assertIsNone(compute_run_limit_state(self.events(run))["reached"])
+        self.call(run, attempt=2, completed={"cost_usd": 0.1}, **identity)
+        usage = self.usage(run)
+        self.assertEqual((usage["calls"]["invocations"], usage["calls"]["review_fallbacks"]), (1, 1))
+        self.assertEqual(usage["cumulative"]["invocations"], 1)
+        for changed in ({"model": "other"}, {"review_id": "other"}, {"context_hash": "f" * 64}, {"cached_tokens": 1}):
+            self.call(run, completed={"status": "error", "failure_kind": "startup_error", **changed}, **identity)
+        self.assertEqual(self.usage(run)["cumulative"]["invocations"], 5)
+
+    def test_execution_identity_and_actual_routing_result(self):
+        run = self.create("actual")
+        node = NodeKey(run, "task", "A")
+        worker = dict(call_id="worker-1", purpose="task_execute", artifact_key="t", target_id="A",
+                      selection_source="lineup", cycle=0, role="worker", provider="p", model="m")
+        self.log(run, "role_invoked", worker)
+        self.log(run, "role_completed", dict(worker, status="ok"))
+        for index, (status, takeover, upgrade) in enumerate([("auth_failed", False, False),
+                                                              ("ok", True, False), ("ok", False, True)], 1):
+            call_id = f"call-{index}"
+            plan = dict(routing_id=call_id, node_kind="task", target_id="A", cycle=0,
+                        candidate_id="C1", round=index, attempt=1, reason="major_rework")
+            self.log(run, "repair_routing", dict(plan, phase="plan", status="dispatch"))
+            self.call(run, "task_repair", round=index, completed={"status": status})
+            self.log(run, "repair_routing", dict(plan, phase="result", status=status, call_id=call_id,
+                                                  actual_target={"model": "m"} if status == "ok" else None,
+                                                  capability_upgrade=upgrade, role_takeover=takeover))
+        calls = self.usage(run, node)["calls"]
+        self.assertEqual((calls["invocations"], calls["escalations"], calls["role_takeovers"]), (4, 1, 1))
 
     def test_missing_cost_is_never_reported_as_zero(self):
         for completed, reported, unknown in (({"cost_usd": 0}, 0.0, 0), ({}, 0.0, 1), ({"cost_usd": None}, 0.0, 1),

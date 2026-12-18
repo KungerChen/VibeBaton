@@ -284,12 +284,14 @@ class InterruptionPointTests(RecoveryFixture):
     def test_void_credential_binds_one_registered_dispatch(self):
         state = self.breakpoint(RecoveryPoint.DISPATCH_REGISTERED)
         credential = VoidCredential(state.node, 0, 1, "call-1", "startup_error")
-        self.assertTrue(credential.applies_to(state))
+        self.assertFalse(credential.applies_to(state))
+        self.assertFalse(credential.applies_to(state, call_id="other"))
+        self.assertTrue(credential.applies_to(state, call_id="call-1"))
         self.assertEqual(credential.operation_id, "void/0/1/call-1")
         for other in (replace(credential, round=2), replace(credential, cycle=7),
                       replace(credential, node=replace(state.node, target_id="B"))):
-            self.assertFalse(other.applies_to(state))
-        self.assertFalse(credential.applies_to(self.seal(state)))
+            self.assertFalse(other.applies_to(state, call_id="call-1"))
+        self.assertFalse(credential.applies_to(self.seal(state), call_id="call-1"))
         for bad in (dict(reason="model_failed"), dict(round=0), dict(call_id=" "), dict(cycle=-1)):
             with self.subTest(bad=bad), self.assertRaises(SchemaValidationError):
                 replace(credential, **bad)
@@ -503,6 +505,17 @@ BLOCKERS = (
 HEX = "a" * 64
 
 
+def record_nonstart(store, state, call_id):
+    item, node = state.rounds[-1], state.node
+    payload = dict(purpose="task_repair", call_id=call_id, artifact_key="fix-" + call_id, role="bulk_worker",
+                   provider="p", model="m", attempt=1, cycle=state.cycle, round=item.round,
+                   candidate_id=state.candidate.candidate_id, review_id=item.trigger_review_id,
+                   node_kind="task", target_id=node.target_id)
+    store.log_event(node.run_id, "role_invoked", task_id=node.target_id, payload=payload)
+    store.log_event(node.run_id, "role_completed", task_id=node.target_id,
+                    payload=dict(payload, status="error", failure_kind="startup_error"))
+
+
 class ReservationGuardTests(RecoveryFixture):
     """Each metered reservation re-reads limits and stop signals under the writer lock (AC18).
 
@@ -543,6 +556,33 @@ class ReservationGuardTests(RecoveryFixture):
             if attempt is not None:
                 payload["artifact_key"] = "review-" + call_id
         return attempt
+
+    def test_void_needs_the_registered_call_and_every_attempt_proven_unstarted(self):
+        for status in ("ok", "unconfirmed", "startup_error", "mismatch", "fallback"):
+            with self.subTest(status=status):
+                run = self.create("refund-" + status)
+                node = NodeKey(run, "task", "A")
+                before = self.reject(self.start(node))
+                self.assertTrue(self.reserve_repair(before, "original"))
+                state = self.store.get_repair_state(node)
+                item = state.rounds[-1]
+                call = json.loads(self.events(run, "role_invoked")[-1]["payload_json"])
+                if status != "unconfirmed":
+                    done = dict(call, status="ok" if status == "ok" else "error", failure_kind="startup_error")
+                    if status == "mismatch":
+                        done["model"] = "other"
+                    self.store.log_event(run, "role_completed", task_id="A", milestone_id=MILESTONE, payload=done)
+                if status == "fallback":
+                    extra = dict(call, attempt=2, call_id="second", artifact_key="second")
+                    self.store.log_event(run, "role_invoked", task_id="A", milestone_id=MILESTONE, payload=extra)
+                    self.store.log_event(run, "role_completed", task_id="A", milestone_id=MILESTONE,
+                                         payload=dict(extra, status="ok"))
+                with self.assertRaises(SchemaValidationError):
+                    self.store.commit_repair(node, replace(item, billing_status="voided", void_reason="not_dispatched"),
+                        expected_revision=state.revision, request_id=item.trigger_review_id, operation_id="unrelated")
+                self.assertEqual(self.store.get_repair_state(node), state)
+                self.assertEqual(self.store.void_unstarted_task(state), status == "startup_error")
+                self.assertEqual(self.store.get_repair_state(node).repairs_used, int(status != "startup_error"))
 
     def test_every_blocker_stops_repair_and_review_reservations_without_charge(self):
         for label, limits, call in BLOCKERS:
@@ -657,6 +697,21 @@ class UnifiedTaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.loop.replies)
         return self.store.get_repair_state(self.node)
 
+    async def scheduled(self, replies, success=True) -> NodeState:
+        """Exercise the scheduler's admission before the existing task's recovery entry."""
+        args = {k: v for k, v in self.loop.args.items() if k not in ("spec", "milestone_id")}
+        # Stop at this task's completion without starting its dependent or the milestone review.
+        ms = replace(args["plan"].milestones[0], tasks=[self.loop.task])
+        self.loop.replies = list(replies)
+        with mock.patch.object(self.case.engine, "_run_milestone_gate_and_review", return_value=True) as delivery:
+            result = await self.case.engine._execute_milestone(
+                **args, milestone=ms, dev_branch="dev", rfc_text=self.case.rfc_path.read_text())
+        self.assertEqual(result, success, self.store.get_task("run", "T1")["last_error"])
+        self.assertEqual(delivery.await_count, int(success))
+        self.assertFalse(self.loop.replies)
+        self.assertFalse(self.case.events("dag_deadlock"))
+        return self.store.get_repair_state(self.node)
+
     def purposes(self) -> list[str]:
         return [e["purpose"] for e in self.case.events("role_invoked")]
 
@@ -685,7 +740,7 @@ class UnifiedTaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.purposes(), ["task_execute", "task_review"])
 
         resumed = self.explicit_resume({"max_invocations": 2})
-        done = await self.enter([self.loop.right, "PASS"], True)
+        done = await self.scheduled([self.loop.right, "PASS"])
         self.assertEqual(self.purposes(), ["task_execute", "task_review", "task_repair", "task_review"])
         self.assertEqual(len(self.case.events("task_review_rejected")), 1)  # the stored reject is not recounted
         self.assertEqual((done.repairs_used, done.issues[0].id, len(done.rounds)), (1, "B001", 1))
@@ -705,12 +760,70 @@ class UnifiedTaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
         request = paused.pending.request
 
         self.explicit_resume({"max_invocations": 1})  # the same limit: exactly one more call
-        done = await self.enter(["PASS"], True)
+        done = await self.scheduled(["PASS"])
         review, = [e for e in self.case.events("role_invoked") if e["purpose"] == "task_review"]
         self.assertEqual((review["review_id"], review["candidate_id"]),
                          (request.review_id, paused.candidate.candidate_id))
         self.assertEqual(done.reviews[-1].review.request, request)
         self.assertEqual(len(self.case.events("repair_started")), 1)  # no second start, no new candidate
+        self.assert_merged_once()
+
+    async def test_selected_retry_reopens_only_the_exhausted_cycle(self):
+        from vibebaton.schemas import RunStatus, TaskStatus
+
+        bad = self.loop.wrong
+        original = await self.enter([bad, "MINOR_FIX", bad + "first", "MINOR_FIX",
+                                     bad + "second", "MINOR_FIX"], False)
+        self.assertEqual((original.valid_rejects, original.repairs_used), (3, 2))
+        self.assertEqual(self.store.get_task("run", "T1")["status"], "FAILED")
+        self.store.update_milestone("run", "M1", TaskStatus.FAILED)
+        self.store.update_run_status("run", RunStatus.FAILED)
+        self.store.retry_failed_run("run", retry_task_ids=["T1"], idempotency_key="T1-once", resume_message="go")
+        retry = self.store.read_recovery(self.node)
+        self.assertTrue(retry.cycle_pending)
+        done = await self.scheduled([self.loop.right, "PASS"])
+        self.assertEqual((done.repairs_used, done.valid_rejects, done.cycle), (1, 0, retry.cycle))
+        self.assertEqual(done.rounds[:-1], original.rounds)
+        self.assertEqual(done.reviews[:-1], original.reviews)
+        self.assertEqual(done.rounds[-1].trigger_review_id, original.pending.request.review_id)
+        self.assertEqual(done.reviews[-1].review.request.required_issue_ids, ("B001",))
+        self.assertNotEqual(done.gate_suite, original.gate_suite)
+        self.assertFalse(self.store.read_recovery(self.node).cycle_pending)
+        self.assertEqual(self.purposes().count("task_execute"), 1)
+        self.assertEqual(len(self.case.events("repair_cycle_opened")), 1)
+        self.assertIsNone(self.store.get_task("run", "T1")["last_error"])
+        self.assert_merged_once()
+
+    async def test_sealed_delta_reuses_receipts_before_review_and_correction(self):
+        class Crash(BaseException):
+            pass
+
+        commit = self.store.commit_repair
+
+        def stop_before_queue(node, change, **kwargs):
+            if isinstance(change, ReviewDispatch) and change.request.required_issue_ids:
+                raise Crash()
+            return commit(node, change, **kwargs)
+
+        with mock.patch.object(self.store, "commit_repair", side_effect=stop_before_queue):
+            with self.assertRaises(Crash):
+                await self.enter([self.loop.wrong, "MINOR_FIX", self.loop.right], False)
+        sealed = self.store.get_repair_state(self.node)
+        self.assertEqual(recovery_point(sealed), RecoveryPoint.CANDIDATE_SEALED)
+        before = self.case.events("gate_receipt")
+        self.store.log_event("run", "limits_in_force", payload={"max_invocations": 3})
+        queued = await self.scheduled([], False)
+        self.assertEqual(recovery_point(queued), RecoveryPoint.AWAITING_REVIEW)
+        self.assertEqual(queued.pending.request.required_issue_ids, ("B001",))
+        self.assertFalse(self.store.try_dispatch_task("run", "T1"))
+        self.explicit_resume({"max_invocations": 1})
+        correcting = await self.scheduled(["invalid"], False)
+        self.assertEqual(correcting.pending.request, replace(queued.pending.request, correction=1))
+        self.explicit_resume({"max_invocations": 1})
+        done = await self.scheduled(["PASS"])
+        self.assertEqual((done.rounds, done.repairs_used), (sealed.rounds, 1))
+        self.assertEqual(self.purposes(), ["task_execute", "task_review", "task_repair", "task_review", "task_review"])
+        self.assertEqual(self.case.events("gate_receipt"), before)
         self.assert_merged_once()
 
     async def test_user_pause_and_stop_before_repair_never_charge_and_plain_resume_continues(self):
@@ -756,6 +869,30 @@ class UnifiedTaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.case.events("repair_stopped")[-1]["reason"], "unowned_checkout")
         self.assertEqual((self.purposes(), self.store.get_repair_state(self.node)), (calls, paused))
         self.assertEqual(self.loop.git("rev-parse", "ms"), self.case.start)
+
+
+class MilestoneReviewRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_resume_milestone_after_repair_before_review(self):
+        from tests.test_repair_milestones import MilestoneLoopTests
+
+        loop = MilestoneLoopTests()
+        loop.enterContext = self.enterContext
+        loop.prepare()
+        loop.store.log_event("run", "limits_in_force", payload={"max_invocations": 2})
+        with self.assertRaises(RunLimitPause):
+            await loop.execute()
+        state = loop.store.get_repair_state(loop.node)
+        self.assertEqual(recovery_point(state), RecoveryPoint.AWAITING_REVIEW)
+        self.assertEqual(loop.calls, ["review", "medium"])
+        loop.store.pause_run("run")
+        loop.store.resume_run("run")
+        loop.store.log_event("run", "limits_in_force", payload={"max_invocations": 3, "reason": "resume"})
+        self.assertTrue(await loop.execute(), [e["message"] for e in loop.store.get_events("run")
+                                               if e["kind"] == "milestone_blocked"])
+        self.assertEqual(loop.calls, ["review", "medium", "review", "high", "review"])
+        final = loop.store.get_repair_state(loop.node)
+        self.assertEqual(final.reviews[1].review.request, state.pending.request)
+        self.assertEqual(len(loop.case.events("gate_receipt")), 6)
 
 
 if __name__ == "__main__":

@@ -240,7 +240,13 @@ class ArchiveRestoreTests(ArchiveFixture):
                                  candidate_ref(state.candidate))
 
     def test_unarchive_checks_active_workspace_conflict(self):
-        case = self.prepare_archive_case(RunStatus.PAUSED)
+        self.assert_restore_conflict(RunStatus.PAUSED)
+
+    def test_unarchive_checks_conflict_for_retryable_failure(self):
+        self.assert_restore_conflict(RunStatus.FAILED)
+
+    def assert_restore_conflict(self, status):
+        case = self.prepare_archive_case(status)
         run = case["run"]
         self.store.archive_run(run)
         other = self.create("active-conflict")
@@ -533,6 +539,18 @@ class VersionRestoreTests(ArchiveFixture):
             rows = {row["run_id"]: row["count"] for row in conn.execute(
                 "SELECT run_id, COUNT(*) AS count FROM review_repair_state GROUP BY run_id")}
         self.assertEqual(rows, {normal: 1, child: 1})
+
+    def test_unknown_contract_is_blocked_before_resume_execution_and_batch_retry(self):
+        run = self.create("incompatible", marker={"repair_contract": 2})
+        for status, service in [(RunStatus.PAUSED, self.store.resume_run),
+                                (RunStatus.PAUSED, self.store.claim_run_execution),
+                                (RunStatus.FAILED, self.store.retry_failed_run)]:
+            self.set_status(run, status)
+            before = self.events(run)
+            with self.assertRaisesRegex(SchemaValidationError, "unknown"):
+                service(run)
+            self.assertEqual(self.events(run), before)
+            self.assertEqual(self.store.get_run(run)["status"], status)
 
     def test_unknown_version_markers_are_read_only_and_rejected(self):
         for marker in (2, None, True, False, "1", 0, -1, 1.0):

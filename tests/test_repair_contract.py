@@ -524,8 +524,14 @@ class RepairStoreTests(unittest.TestCase):
         item = RepairRound(1, "R2", a.candidate, ("B001", "B002"), (A.file,), "worker", "charged")
         charged = self.commit(a, item, "dispatch")
         void = replace(item, billing_status="voided", void_reason="not dispatched")
-        refunded = self.commit(charged, void, "void")
-        self.assertEqual(self.commit(charged, void, "void"), refunded)
+        with self.assertRaisesRegex(SchemaValidationError, "void evidence"):
+            self.commit(charged, void, "void")
+        from tests.test_repair_recovery import record_nonstart
+
+        record_nonstart(self.store, charged, "dispatch")
+        void = replace(void, void_reason="startup_error")
+        refunded = self.commit(charged, void, "void/0/1/dispatch")
+        self.assertEqual(self.commit(charged, void, "void/0/1/dispatch"), refunded)
         self.assertEqual((refunded.repairs_used, refunded.valid_rejects), (0, 1))
         kinds = [e["kind"] for e in self.store.get_events("v1")]
         self.assertEqual(kinds.count("repair_result_discarded"), 3)
