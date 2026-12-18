@@ -1286,6 +1286,7 @@ class OrchestrationEngine:
         review_call: _ReviewCall | None = None,
         reserve_repair: Callable[[str], dict[str, Any] | None] | None = None,
         scene_writer: bool = False,
+        milestone_wake: Callable[[str, str], None] | None = None,
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         metadata: dict[str, Any] = {}
@@ -1416,6 +1417,10 @@ class OrchestrationEngine:
                             )
                     if review_call:
                         return False  # A seat override applies to the next review request.
+                    if milestone_wake:
+                        # A milestone retry lock can shadow a node choice, even on the same provider.
+                        milestone_wake(active_provider.name, active_model)
+                        return False
                     reassigned = self._reassigned_ready_node_model(
                         run_id,
                         cfg,
@@ -2699,6 +2704,7 @@ class OrchestrationEngine:
         repair_call: _RepairCall | None = None,
         reserve_milestone: Callable[[str, str, str], dict[str, Any]] | None = None,
         milestone_targets: tuple[rr.RepairTarget, ...] = (),
+        milestone_wake: Callable[[str, str], None] | None = None,
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
@@ -2957,6 +2963,7 @@ class OrchestrationEngine:
                     reserve_repair=(lambda key: reserve_milestone(key, active_provider.name, active_model))
                     if reserve_milestone else None,
                     scene_writer=direct_scene == (active_provider.name, active_model),
+                    **({"milestone_wake": milestone_wake} if milestone_wake else {}),
                 )
             except _ProviderQuotaExhausted:
                 if not review_call:
@@ -5529,8 +5536,7 @@ class OrchestrationEngine:
             return self.store.finish_internal_merge(recorded, integrated, scoped=bool(staged),
                                                     preview=ready, facts=facts), integrated
 
-    def _milestone_targets(self, state: rr.NodeState, events: list[dict[str, Any]],
-                           *, allow_wait: bool = True) -> tuple[rr.RepairTarget, ...]:
+    def _milestone_targets(self, state: rr.NodeState, events: list[dict[str, Any]]) -> tuple[rr.RepairTarget, ...]:
         """Ordinary fixes and round zero use the same authority as scoped milestone writers."""
         snapshot = rr.decode_repair_snapshot(self._repair_snapshots(state.node.run_id)["milestone:"])
         if snapshot.authorization.workspace != str(self.repo_path):
@@ -5547,7 +5553,7 @@ class OrchestrationEngine:
             if seat.target.role == "critical_executor" and _retained_repair_seat(self.cfg, seat)
         ))
         targets = tuple(t for t in authorized if route.availability.get(t) == "ready")
-        if not targets and allow_wait:
+        if not targets:
             maximum = self.cfg.policies.max_quota_sleep_sec
             cooling = [(self.store.get_provider_cooldown(t.provider), t) for t in authorized
                        if route.availability.get(t) == "cooldown"]
@@ -5628,15 +5634,35 @@ class OrchestrationEngine:
         item = None
         attempt = 0
 
+        wait_deadline = None
+
+        def reselect(provider: str, model: str, *, waiting: bool) -> list[dict[str, Any]]:
+            nonlocal wait_deadline
+            self._check_repair_control(run_id)
+            fresh = self.store.get_events(run_id, limit=-1)
+            if (dispatch_config is not self.cfg
+                    or any(e["kind"] == "failure_retried" and e["id"] > events[-1]["id"] for e in fresh)):
+                raise RepairStopped("milestone_context_changed")
+            target = rr.RepairTarget.from_spec("critical_executor", provider, model)
+            eligible = self._milestone_targets(active, fresh)
+            selected = target if target in eligible else eligible[0]
+            remaining = self.store.get_provider_cooldown(selected.provider)
+            if waiting or remaining > 0:
+                now = time.monotonic()
+                if wait_deadline is None:
+                    wait_deadline = now + dispatch_config.policies.max_quota_sleep_sec
+                if remaining and now + remaining > wait_deadline + 0.01:
+                    raise RepairStopped("milestone_cooldown_exceeded")
+            if selected != target or (not waiting and remaining > 0):
+                raise _NodeModelReassigned(dispatch_config.providers[selected.provider], selected.spec)
+            return fresh
+
+        def wake(provider: str, model: str) -> None:
+            reselect(provider, model, waiting=True)
+
         def reserve(key: str, provider: str, model: str) -> dict[str, Any]:
             nonlocal active, item, attempt
-            target = rr.RepairTarget.from_spec("critical_executor", provider, model)
-            fresh = self.store.get_events(run_id, limit=-1)
-            self._check_repair_control(run_id)
-            if (dispatch_config is not self.cfg
-                    or any(e["kind"] == "failure_retried" and e["id"] > events[-1]["id"] for e in fresh)
-                    or target not in self._milestone_targets(active, fresh, allow_wait=False)):
-                raise RepairStopped("milestone_target_changed")
+            fresh = reselect(provider, model, waiting=False)
             git_ops.check_sealed_candidate(workdir, active.candidate)
             if resolve_ref_sha(workdir, "refs/heads/" + milestone_branch) != active.candidate.candidate_sha:
                 raise RepairStopped("milestone_moved")
@@ -5663,7 +5689,8 @@ class OrchestrationEngine:
                 run_id=run_id, role_name="critical_executor", prompt=prompt, workdir=workdir,
                 artifact_key=f"milestone_{milestone.id}_fix_r{fix_round}", model_overrides=overrides,
                 milestone_id=milestone.id, reserve_milestone=reserve if active else None,
-                milestone_targets=targets, recover_lineup_cli_errors=bool(active),
+                milestone_targets=targets, milestone_wake=wake if active else None,
+                recover_lineup_cli_errors=bool(active),
             )
             if fix_res.status != "ok":
                 outcome = (fix_res.failure_kind if active and fix_res.failure_kind in _REPAIR_NOT_STARTED

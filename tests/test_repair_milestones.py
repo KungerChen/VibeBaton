@@ -237,7 +237,7 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.case.events("milestone_passed"))
 
     async def test_locked_milestone_cooldown_waits_before_charging_and_rechecks(self):
-        for changed in (False, True):
+        for changed in ("same", "provider", "effort", "model", "retry"):
             with self.subTest(changed=changed):
                 await self._check_cooling_milestone(changed)
 
@@ -279,6 +279,16 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
             targets()
         cool(10)
         self.assertEqual(targets(), (scope.EXPERT,))
+        if changed == "retry":
+            update(scope.BACKUP)
+            store.log_event("run", "failure_retried", payload={
+                "milestone_ids": ["M1"], "task_ids": [], "retry_model": primary + ":" + scope.EXPERT.spec})
+            self.assertEqual(targets(), (scope.EXPERT,))
+        expected = {
+            "provider": scope.BACKUP,
+            "effort": replace(scope.EXPERT, effort="high"),
+            "model": replace(scope.EXPERT, model=scope.WORKER.model),
+        }.get(changed, scope.EXPERT)
         seen = []
 
         async def wake(rid, provider, delay, *, wake_check):
@@ -286,9 +296,11 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(0 < delay <= 60)
             self.assertEqual(store.get_repair_state(self.node).repairs_used, 0)
             self.assertFalse(self.case.events("milestone_fix_round"))
+            # A retry lock must not wake up for a lower-priority node choice.
+            self.assertFalse(wake_check())
             seen.append(provider)
-            if changed:
-                update(scope.BACKUP)
+            if changed in ("provider", "effort", "model"):
+                update(expected)
             store.reset_provider_backoff(primary)
             return wake_check()
 
@@ -301,7 +313,6 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
                 store, "get_provider_cooldown", side_effect=delay):
             self.assertFalse(await self.execute())
         self.assertEqual(seen, [primary])
-        expected = scope.BACKUP if changed else scope.EXPERT
         self.assertEqual([(e["provider"], e["model"]) for e in self.case.events("role_invoked")],
                          [(expected.provider, expected.spec)])
         self.assertEqual(store.get_repair_state(self.node).repairs_used, 1)
