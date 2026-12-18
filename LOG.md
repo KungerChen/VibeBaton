@@ -6377,3 +6377,21 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 55bd1d M5 两轮自动预算已用完，第二轮模型在等待测试时 stalled，未产生已提交变化。门禁 1085 的旧 M4 用例直接调用 v1 完成事务，单独复现 Unverified or stale task completion。依用户两轮后宿主接管要求，只登记两份旧测试依赖，未修改产品守卫。
 - test_repair_scope.py 增加直接完成必须被拒绝的断言。改用真实隔离 Git、实际任务执行、准备、合入与最终交付回执产生无子账本的历史，核对前后 SHA 和内容，保留独立文件不能扩权的校验。预登记前序模块还发现旧 M1 测试用自然语言作废里程碑额度。test_repair_contract.py 现用真实事务预占，先断言无回执拒退，再在测试库记录配对的启动故障，保留跨 ID 重放去重断言。
 - 证据 vb-p32/evidence/m5-history-red.log、m5-history-migration.log、m5-shadow.log、m5-contract-corrected.log。7 模块 292 项初跑仅旧计量用例报错，修复后该模块 20 项全过，2.491 秒。分批结果不能代替同提交正式门禁，仍待 M5 首审和全部门禁。回退参考 3339fffb。
+
+<a id="20261217-214003-m5-host-guards"></a>
+## 20261217-214003-m5-host-guards
+
+- 2026-12-17 21:40 PST。运行 55bd1d 的 M5 在 e66cc4fb 收到独立审核 1119，gate-0、gate-1 已核销。两次自动返工都已使用，按用户授权进入宿主接管，在原接管树 milestone/55bd1d-m5 处理 16 项，原上限和记录保持不变。
+- 第一组改动涉及 engine.py、db.py、git_ops.py 和 M5 相关测试。冻结运行实际分支，重验子任务交付及审核调用，核对占用目标的所有工作树；内部集成重新签发候选身份。审核等待保留原状态，未决决定拦截人工升级和派发。空实现使用相同隔离门禁，失败写入不转交。里程碑初次、普通修复及备用执行受授权检查，独立记录每次调用，按凭据核销未启动轮次。
+- 定向红绿样本见宿主 vb-p32/evidence/m5-{guard,decisions,attempts,rounds}-*.log。第一组 3 项修复前均失败，修改夹具分支及独立临时目录后 4 项通过。第二组修复前 6 个断言失败，修复后合计 5 项通过。第三组修复前两次意外放行，修复后含原有合法接管 3 项通过。第四组缺失调用用途、锁失效和启动仍收费，修复后 3 项通过。临时目录夹具初版误用系统临时目录的固定子目录，已改用逐例临时目录。首次测试残留的 child 和空 trees 目录清理遭策略阻止。
+- 本地批量执行渠道依用户要求已由宿主切换 OpenCode Go，部署证据见运行目录上层 runtime/LOG.md 的 20261217-211125-opencode-go。该本机配置与待验收产品代码分别维护。
+- 进行中，仍需处理审批、挂账和冲突结果分流，完成定向测试、独立核对及全量门禁。回退参考为接管前 e66cc4fb。
+
+<a id="20261217-221247-m5-owner-verification"></a>
+## 20261217-221247-m5-owner-verification
+
+- 2026-12-17 22:12 PST。延续 20261217-214003-m5-host-guards，在 e66cc4fb 上完成 1119 的 16 项修复。仅交给原独立审核席位核销，不新增返工次数。证据映射见本机 vb-p32/evidence/20261217-signoff/M5-1119-disposition.json。
+- 范围复核把同一候选及其门禁交给独立审核，白名单外事项按已接纳明细原子挂账；冲突后的新候选单独分流等待、修订、拒绝与通过。精确路径申请把操作、原因、问题与基线一并绑定，普通批准与同类自动批准均不能授予。普通修订策略和同类决定在写事务中协调版本。M6 继续处理精确授权消费、周期恢复与 Git 对账，关注 request_repair_paths、freeze_merge_branches、task_merge_prepared、milestone_fix_applied 的来源与集成候选、review_issues_updated 与配对调用，保留已通过用例约束。
+- 先见 m5-scope-red.log 两项失败，修正后 m5-scope-green.log 3 项通过，含冲突改写后 PASS、MINOR_FIX、PLAN_AMENDMENT 和门禁失败。单独构造两条普通兄弟决定，一次解决后状态 RUNNING，人工和策略分别可读。同一提交的修订复审样例曾误缺增量解释触发正常审查等待，夹具按实际增量补齐，m5-ordinary-amendment.log 4 项通过。初版测试临时目录已逐项验证并完整移存宿主 evidence/m5-fixture-212912、m5-empty-212914，保留故障复现记录。
+- 兼容性补测 m5-boundary.log 8 模块 178 项通过。其后加强调用、交付和版本归属，宿主 m5-owner-chain.log 共 9 模块 201 项，1383.105 秒，失败、波动、未跑均为 0。两个集合有重叠。git diff --check 通过。尚未签收，保留正式门禁和独立核销。
+- 宿主部署独立于产品提交。按用户追加要求，GPT‑6.3 的关键执行、里程碑备用、批量备用切为 Claude Opus 5.5。22:12 修正执行强度为 Medium，两处备用为 High。切换期间无新调用。18 个待办的种子分配重放见上级 runtime/opus-medium.json。合入回退参考为 e66cc4fb。

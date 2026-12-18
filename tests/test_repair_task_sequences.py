@@ -83,9 +83,11 @@ class TaskSequenceTests(unittest.IsolatedAsyncioTestCase):
         plan = PlanDAG("1", "small", [MilestoneSpec("M1", "Title", tasks=[task, child])])
         case.store.register_plan("run", plan)
         with case.store._connect() as conn:
+            conn.execute("UPDATE milestones SET branch_name='ms' WHERE id='M1'")
             conn.execute("UPDATE events SET payload_json=? WHERE run_id='run' AND kind='run_created'",
                          ('{"repair_contract":1}',))
         self.task = task
+        case.store.freeze_merge_branches("run", "main", "dev")
         self.args = dict(run_id="run", plan=plan, milestone_id="M1", spec=self.task,
                          milestone_branch="ms", overrides=overrides or {},
                          catalog=build_model_catalog(case.engine.cfg, None))
@@ -590,6 +592,8 @@ class TaskSequenceTests(unittest.IsolatedAsyncioTestCase):
         self.prepare(task=task, scene_table=table)
         state = await self.execute([WRONG, "invalid", "invalid"], False)
         self.assertEqual(self.calls, ["task_execute", "task_review", "task_review"])
+        self.assertEqual(self.case.store.get_run("run")["status"], "WAITING_HUMAN")
+        self.assertEqual(self.case.store.get_task("run", "T1")["status"], "WAITING_HUMAN")
         self.assertEqual(state.pending.kind, "review_wait")
         self.assertEqual(state.approval.purpose, rr.ApprovalPurpose.REVIEW_RETRY)
         self.assertEqual((state.valid_rejects, state.repairs_used, state.rounds, state.reviews), (0, 0, (), ()))

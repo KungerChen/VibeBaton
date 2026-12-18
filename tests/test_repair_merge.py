@@ -72,6 +72,22 @@ class RepairMergeTests(unittest.TestCase):
                     self.apply(intent)
                 self.assertEqual(self.run_git("rev-parse", "target"), before)
 
+    def test_checked_out_destination_rejected_at_preview_and_apply(self):
+        intent = self.prepare()
+        other = self.root / "other"
+        self.run_git("worktree", "add", "-q", str(other), "target")
+        with self.assertRaisesRegex(git.GitError, "checked out"):
+            self.prepare()
+        with self.assertRaisesRegex(git.GitError, "checked out"):
+            self.apply(intent)
+        self.assertEqual(self.run_git("rev-parse", "target"), self.base)
+        self.run_git("worktree", "remove", str(other))
+        self.run_git("switch", "-q", "target")
+        self.run_git("worktree", "add", "-q", str(other), "source")
+        with self.assertRaisesRegex(git.GitError, "checked out"):
+            git.prepare_merge_intent(other, self.candidate, rr.MergePath.TASK, "source", "target")
+        self.assertEqual(self.run_git("rev-parse", "target"), self.base)
+
     def test_changed_inputs(self):
         intent = self.prepare()
         for change in ("tree", "expected", "branch", "disk", "index", "head", "target"):

@@ -78,6 +78,7 @@ class TakeoverTests(unittest.IsolatedAsyncioTestCase):
         plan = PlanDAG("1", "small", [MilestoneSpec("M1", "Title", tasks=[self.task, child])])
         case.store.register_plan("run", plan)
         with case.store._connect() as conn:
+            conn.execute("UPDATE milestones SET branch_name='ms' WHERE id='M1'")
             conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
         if size is not None or task_kind == "core":
             payload = {"lineup": {"size": size or "small"}}
@@ -95,6 +96,7 @@ class TakeoverTests(unittest.IsolatedAsyncioTestCase):
                              (json.dumps(overrides),))
         if escalate:
             case.store.escalate_task("run", "T1")
+        case.store.freeze_merge_branches("run", "main", "dev")
         self.args = dict(
             run_id="run", plan=plan, milestone_id="M1", spec=self.task,
             milestone_branch="ms", overrides=dict(overrides or {}),

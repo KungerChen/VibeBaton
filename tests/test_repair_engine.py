@@ -264,6 +264,7 @@ class ApprovalTests(unittest.IsolatedAsyncioTestCase):
             await case.call()
         state = case.store.get_repair_state(fx.TASK)
         self.assertEqual(state.pending.kind, "review_wait")
+        self.assertEqual(case.store.get_run("v1")["status"], "WAITING_HUMAN")
         self.assertEqual(state.approval.purpose, rr.ApprovalPurpose.REVIEW_RETRY)
         self.assertEqual((state.repairs_used, state.valid_rejects, case.cli.await_count), (0, 0, 2))
         self.assertFalse(case.events("task_passed"))
@@ -306,22 +307,93 @@ class ApprovalTests(unittest.IsolatedAsyncioTestCase):
     async def test_intent_is_durable_and_compare_and_set(self):
         case = self.harness(reviews.ReviewIntegrationTests)
         case.prepare()
+        case.store.freeze_merge_branches("v1", "trunk", "dev")
+        with self.assertRaises(SchemaValidationError):
+            case.store.freeze_merge_branches("v1", "trunk", "trunk")
         case.cli.return_value = case.reply(reviews.initial_pass())
         self.assertEqual((await case.call()).verdict, VerdictKind.PASS)
         state = case.store.get_repair_state(fx.TASK)
         candidate = state.candidate
         intent = rr.MergeIntent(rr.MergePath.TASK, candidate, "refs/heads/task", candidate.candidate_sha,
-                                "refs/heads/milestone", candidate.base_sha, candidate.tree_sha)
+                                "refs/heads/milestone/v1-m1", candidate.base_sha, candidate.tree_sha)
         facts = rr.ProgressFacts(candidate, ("python check.py",), state.gate_suite, (), ())
         with self.assertRaises(SchemaValidationError):
             case.store.record_merge_intent(state, replace(facts, commands=("unrelated",)), intent)
         self.assertEqual(case.events("merge_intent"), [])
+        with self.assertRaises(SchemaValidationError):
+            case.store.record_merge_intent(state, facts, replace(intent, target_ref="refs/heads/dev"))
         ready = case.store.record_merge_intent(state, facts, intent)
         self.assertEqual(case.store.get_repair_state(fx.TASK), ready)
         with self.assertRaises(SchemaValidationError):
             case.store.record_merge_intent(state, facts, intent)
         self.assertEqual(case.events("merge_intent"), [asdict(intent)])
         self.assertFalse(case.events("task_passed"))
+
+    async def test_pending_decision_stops_manual_upgrade_and_dispatch_even_without_ledger(self):
+        for kind in ("general", "merge_conflict", "task_scope_amendment", "milestone_amendment"):
+            with self.subTest(kind=kind):
+                case = self.harness(reviews.ReviewIntegrationTests)
+                case.prepare(extra=TaskSpec("next", "Next"))
+                store = case.store
+                task = None if kind == "milestone_amendment" else "next"
+                store.open_decision("v1", kind, "M1", task, case.sample.request.candidate.candidate_sha)
+                with self.assertRaises(ValueError):
+                    store.escalate_task("v1", "next")
+                self.assertFalse(store.try_dispatch_task("v1", "next"))
+                self.assertFalse(store.get_task("v1", "next")["escalated"])
+                self.assertEqual(len(store.list_open_decisions("v1")), 1)
+
+    async def test_no_review_call_no_delivery(self):
+        case = self.harness(reviews.ReviewIntegrationTests)
+        case.prepare()
+        case.store.freeze_merge_branches("v1", "trunk", "dev")
+        case.cli.return_value = case.reply(reviews.initial_pass())
+        await case.call()
+        state = case.store.get_repair_state(fx.TASK)
+        candidate = state.candidate
+        intent = rr.MergeIntent(rr.MergePath.TASK, candidate, "refs/heads/task", candidate.candidate_sha,
+                                "refs/heads/milestone/v1-m1", candidate.base_sha, candidate.tree_sha)
+        facts = rr.ProgressFacts(candidate, ("python check.py",), state.gate_suite, (), ())
+        with case.store._connect() as conn:
+            conn.execute("DELETE FROM events WHERE kind='role_completed'")
+        with self.assertRaises(SchemaValidationError):
+            case.store.record_merge_intent(state, facts, intent)
+
+    async def test_same_kind_approval_survives_its_own_policy_change(self):
+        case = self.harness(reviews.ReviewIntegrationTests)
+        case.prepare()
+        candidate = case.sample.request.candidate
+        key = case.store.open_decision("v1", "task_scope_amendment", "M1", fx.TASK.target_id,
+                                       candidate.candidate_sha)
+        prior = case.store.get_repair_state(fx.TASK).approval
+        case.store.resolve_decision("v1", "approve", decision_id=key, auto_approve_same_kind=True)
+        after = case.store.get_repair_state(fx.TASK).approval
+        self.assertEqual(after.policy_version, prior.policy_version + 1)
+        self.assertIsNone(case.store.read_approval(prior))
+        self.assertEqual(case.store.read_approval(after), after)
+        self.assertIsNotNone(case.engine._latest_approval("v1", task_id=fx.TASK.target_id))
+
+    async def test_paths_have_their_own_non_automatic_decision(self):
+        case = self.harness(reviews.ReviewIntegrationTests)
+        case.prepare()
+        finding = dict(asdict(reviews.A), criterion="AC-11", related_paths=[])
+        case.cli.return_value = case.reply(dict(reviews.initial_pass(), verdict="MINOR_FIX", blocking_issues=[finding]))
+        await case.call()
+        state = case.store.get_repair_state(fx.TASK)
+        request = rr.ScopeRequest(rr.RepairBaseline(state.candidate, 1), (
+            rr.RepairPath("B001", "ui/new.ts", "create", "Add missing entry"),))
+        key = case.store.request_repair_paths(request, "M1")
+        binding = case.store.get_repair_state(fx.TASK).approval
+        payload = case.store.waiting_decision_payloads("v1")[key]
+        self.assertEqual(binding.purpose, rr.ApprovalPurpose.PATHS)
+        self.assertEqual(payload["repair_paths_digest"], binding.repair_paths_digest)
+        self.assertEqual(payload["repair_paths"]["missing"], [asdict(request.missing[0])])
+        self.assertIsNone(case.engine._latest_approval("v1", task_id=fx.TASK.target_id))
+        for auto in (True, False):
+            with self.assertRaises(ValueError):
+                case.store.resolve_decision("v1", "approve", decision_id=key, auto_approve_same_kind=auto)
+        self.assertIsNone(case.store.read_approval(binding))
+        self.assertEqual(case.store.list_open_decisions("v1")[0]["decision_id"], key)
 
     async def test_auth_is_bound_to_review_and_cannot_be_replayed_as_retry(self):
         case = self.harness(reviews.ReviewIntegrationTests)
@@ -342,7 +414,7 @@ class ApprovalTests(unittest.IsolatedAsyncioTestCase):
 class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
     """Exercise the scheduler's task entry with real Git, SQLite, gates and scripted transport."""
 
-    def prepare(self, *, limit=1, reviewer="milestone_reviewer", command=True):
+    def prepare(self, *, limit=1, reviewer="milestone_reviewer", command=True, leaf=False):
         from unittest.mock import patch
         from tests import test_repair_scope as scope
         from vibebaton.schemas import MilestoneSpec, PlanDAG
@@ -364,13 +436,16 @@ class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
         case.store.create_run(case.repo, case.rfc_path, run_id="run")
         gate = """python -c "from pathlib import Path; assert '<main>' in Path('web/index.html').read_text()" """
         self.task = TaskSpec("T1", "Heading", domain="backend", reviewer_role=reviewer,
-                             verify_cmd=gate.strip() if command else "", max_review_rejects=limit,
+                             verify_cmd=gate.strip() if command is True else command or "", max_review_rejects=limit,
                              max_self_heal=1, allowed_paths=[self.path])
         child = TaskSpec("child", "Dependent", depends_on=["T1"])
-        plan = PlanDAG("1", "small", [MilestoneSpec("M1", "Title", tasks=[self.task, child])])
+        plan = PlanDAG("1", "small", [MilestoneSpec("M1", "Title", tasks=[self.task] if leaf else [self.task, child],
+                                                        gate_commands=["verify-all"] if leaf else [])])
         case.store.register_plan("run", plan)
         with case.store._connect() as conn:
+            conn.execute("UPDATE milestones SET branch_name='ms' WHERE id='M1'")
             conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
+        case.store.freeze_merge_branches("run", "main", "dev")
         self.args = dict(run_id="run", plan=plan, milestone_id="M1", spec=self.task,
                          milestone_branch="ms", overrides={}, catalog=build_model_catalog(case.engine.cfg, None))
         case.cli.side_effect = self.respond
@@ -434,10 +509,69 @@ class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.case.store.get_task("run", "child")["status"], "PENDING")
         return self.case.store.get_repair_state(self.node)
 
+    async def test_empty_attempt_cannot_inherit_a_gate_write(self):
+        from vibebaton.cli_runner import CLIResult
+
+        self.prepare(reviewer=None, command=(
+            """python -c "from pathlib import Path; p=Path('web/index.html'); """
+            """p.parent.mkdir(exist_ok=True); p.exists() or p.write_text('unearned')" """
+        ).strip())
+        self.replies = [lambda *_: CLIResult("ok", 0, "done", "", 0, [])]
+        self.assertFalse(await self.case.engine._execute_task(**self.args))
+        starts = self.case.events("gate_started")
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0]["candidate"]["candidate_sha"], self.case.start)
+        self.assertFalse(self.case.events("task_passed"))
+        self.assertEqual(self.git("rev-parse", "ms"), self.case.start)
+
+    async def test_partial_write_never_transfers_to_another_author(self):
+        from vibebaton.cli_runner import CLIResult
+
+        def partial(path, state):
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(self.wrong)
+            return CLIResult("error", 1, "", "failed after write", 0, [])
+
+        self.prepare(reviewer=None, command=False)
+        self.replies = [partial, self.right, "PASS"]
+        self.assertFalse(await self.case.engine._execute_task(**self.args))
+        self.assertEqual(self.calls, ["task_execute"])
+        self.assertFalse(self.case.events("task_passed"))
+        workdir = self.case.store.get_task("run", "T1")["worktree_path"]
+        self.assertEqual((Path(workdir) / self.path).read_text(), self.wrong)
+
+    async def test_leaf_scope_review_reuses_candidate_and_records_deferral(self):
+        from vibebaton.approval_policy import resolve_launch_policy
+        from vibebaton.cli_runner import CLIResult
+
+        self.prepare(leaf=True)
+        store = self.case.store
+        store.initialize_approval_policy("run", resolve_launch_policy("overnight", "final_gate_only", []))
+
+        def reply(file, state):
+            second = bool(state.reviews)
+            raw = dict(reviews.initial_pass(), target_id="T1", candidate_id=state.candidate.candidate_id,
+                       verdict="PASS" if second else "PLAN_AMENDMENT", summary="Also need stylesheet")
+            if second:
+                raw["deferred_items"] = [dict(criterion_ref="AC-1", missing_behavior="Style", suggested_paths=[
+                    "styles.css"], verification_hint="Check the stylesheet")]
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+        state = await self.execute([self.right, reply, reply], True)
+        self.assertEqual(self.calls, ["task_execute", "task_review", "task_scope_review"])
+        first, second = state.reviews
+        self.assertEqual(first.review.request.candidate, second.review.request.candidate)
+        self.assertEqual(first.gate_suite, second.gate_suite)
+        self.assertEqual(len(self.case.events("gate_receipt")), 1)
+        deferred, = store.open_scope_deferrals("run", "M1")
+        self.assertEqual(deferred["commit_sha"], self.git("rev-parse", "ms"))
+        self.assertEqual(deferred["items"][0]["suggested_paths"], ["styles.css"])
+        self.assertFalse(store.list_open_decisions("run"))
+
     async def test_conflict_is_reviewed_before_publication(self):
         from vibebaton.cli_runner import CLIResult
 
-        for outcome in ("PASS", "MINOR_FIX", "gate"):
+        for outcome in ("PASS", "MINOR_FIX", "gate", "PLAN_AMENDMENT"):
             with self.subTest(outcome=outcome):
                 self.prepare()
                 self.case.engine.cfg.policies.auto_resolve_merge_conflicts = True
@@ -458,6 +592,8 @@ class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
                                summary="Inspect title")
                     if state.reviews:
                         self.assertIn("parallel", file.read_text())
+                        if outcome == "PLAN_AMENDMENT":
+                            raw.update(verdict=outcome)
                         if outcome == "MINOR_FIX":
                             raw.update(verdict=outcome, blocking_issues=[dict(file=self.path, tier="blocking",
                                 category="content", line=1, criterion="AC-1", message="Wrong title",
@@ -478,6 +614,10 @@ class TaskLoopTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([g["passed"] for g in receipts], [True, outcome != "gate"])
                 self.assertNotEqual(receipts[0]["candidate"], receipts[1]["candidate"])
                 self.assertEqual(len(self.case.events("task_passed")), int(success))
+                if outcome == "PLAN_AMENDMENT":
+                    decision, = self.case.store.list_open_decisions("run")
+                    self.assertEqual(decision["candidate_sha"], receipts[1]["candidate"]["candidate_sha"])
+                    self.assertEqual(decision["decision_kind"], "task_scope_amendment")
                 if success:
                     self.assertEqual(self.git("show", "ms:" + self.path), self.right + "parallel")
                     self.assertEqual(self.git("rev-parse", "ms^"), observed[0])

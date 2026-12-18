@@ -561,6 +561,9 @@ class ScopedEngineTests(EngineHarness):
             if hasattr(git_ops, name):
                 self.enterContext(patch("vibebaton.engine." + name, getattr(git_ops, name)))
         self.git_command("branch", "ms", self.start)
+        with self.store._connect() as conn:
+            conn.execute("UPDATE milestones SET branch_name='ms' WHERE id='M1'")
+        self.store.freeze_merge_branches("run", "main", "dev")
         milestone = self.engine._repair_plan(self.node)
         def deliver(*args, **kwargs):
             (Path(kwargs["workdir"]) / FILE).write_text("ordinary delivery")

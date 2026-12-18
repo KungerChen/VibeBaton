@@ -2181,7 +2181,14 @@ def require_progress(state: NodeState, path: MergePath, facts: ProgressFacts) ->
         raise SchemaValidationError("Missing or changed gate evidence")
     if state.review_required or state.reviews:
         accepted = state.reviews[-1] if state.reviews else None
-        kinds = ("task", "task_review", "scene_core", "scene_core_review") if task else ("milestone", "milestone_review")
+        kinds = (("task", "task_review", "scene_core", "scene_core_review", "task_scope_review")
+                 if task else ("milestone", "milestone_review"))
+        if accepted and accepted.review.request.review_kind == "task_scope_review":
+            previous = state.reviews[-2] if len(state.reviews) >= 2 else None
+            if (not task or not previous or previous.effective_verdict != VerdictKind.PLAN_AMENDMENT
+                    or previous.review.request.candidate != state.candidate or previous.gate_suite != gates
+                    or not accepted.review.deferred_items):
+                raise SchemaValidationError("Unverified scope deferral")
         if (not accepted or accepted.effective_verdict != VerdictKind.PASS
                 or accepted.review.request.candidate != state.candidate or accepted.gate_suite != gates
                 or accepted.review.request.review_kind not in kinds

@@ -1,5 +1,6 @@
 """Offline Phase 31 M1 replay with real milestone integration refs and duplicate commands."""
 import json
+import tempfile
 import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -25,7 +26,7 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         path = case.repo / scope.FILE
         path.write_text(initial + " preset\n")
         self.git("commit", "-qam", "delivery")
-        self.git("branch", "ms")
+        self.git("branch", "ms", case.start)
         case.rfc_path.write_text("## Verification & Acceptance Criteria\n1. Check cross review.\n2. Keep preset.\n")
         self.store = case.store
         self.store.create_run(case.repo, case.rfc_path, run_id="run")
@@ -33,9 +34,25 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         task = TaskSpec("T1", "Review", reviewer_role=None, allowed_paths=["ui/**"])
         self.spec = MilestoneSpec("M1", "Cross review", tasks=[task], gate_commands=[command.strip()] * 2)
         self.store.register_plan("run", PlanDAG("1", "small", [self.spec]))
-        self.store.update_task("run", "T1", status=TaskStatus.PASSED)
         with self.store._connect() as conn:
             conn.execute("UPDATE events SET payload_json=? WHERE kind='run_created'", ('{"repair_contract":1}',))
+            conn.execute("UPDATE milestones SET branch_name='ms' WHERE id='M1'")
+        self.store.freeze_merge_branches("run", "trunk", "dev")
+        child = rr.NodeKey("run", "task", "T1")
+        candidate = rr.Candidate(child, 0, "delivery", case.start, self.git("rev-parse", "HEAD"),
+                                 self.git("write-tree"))
+        source = "sampletask"
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        checkout = scratch / "child"
+        self.git("worktree", "add", "-q", "-b", source, str(checkout), "HEAD")
+        intent = git_ops.prepare_merge_intent(checkout, candidate, rr.MergePath.TASK, source, "ms")
+        facts = rr.ProgressFacts(candidate, (), None, (), ())
+        ready = self.store.record_merge_intent(rr.NodeState(child, 0, 1, candidate), facts, intent)
+        proof = git_ops.merge_branch_into(checkout, source, "ms", "delivery", scratch / "trees",
+                                          intent=intent, source_sha=candidate.candidate_sha)
+        self.store.complete_task("run", "M1", "T1", actor="worker", message="delivery", duration_sec=0,
+                                 self_heals=0, rejects=0, escalated=False, summary="", verified_state=ready,
+                                 commit_sha=proof.result_sha, merge_base_sha=case.start, facts=facts)
         self.node = rr.NodeKey("run", "milestone", "M1")
         case.cli.side_effect = self.respond
         self.calls = []
@@ -81,11 +98,19 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
             run_id="run", milestone=self.spec, milestone_branch="ms", dev_branch="dev",
             rfc_text=self.case.rfc_path.read_text(), overrides={})
 
+    def test_missing_child_delivery_cannot_be_inferred_from_status(self):
+        self.prepare()
+        with self.store._connect() as conn:
+            conn.execute("DELETE FROM events WHERE kind='task_merge_prepared'")
+            with self.assertRaises(SchemaValidationError):
+                self.store._require_completed_tasks(conn, "run", "M1")
+
     async def test_two_distinct_defects(self):
         self.prepare()
         passed = await self.execute()
         self.assertTrue(passed, (self.calls, [e["message"] for e in self.store.get_events("run")
                                              if e["kind"] == "milestone_blocked"]))
+        self.assertEqual(len(self.case.events("milestone_rejected")), 2)
         self.assertEqual(self.calls, ["review", "medium", "review", "high", "review"])
         state = self.store.get_repair_state(self.node)
         self.assertEqual(state.repairs_used, 2)
@@ -99,6 +124,9 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
                          [r.output_candidate.candidate_sha for r in state.rounds])
         self.assertEqual(self.git("rev-parse", "dev^{tree}"), self.git("rev-parse", "ms^{tree}"))
         self.assertEqual(len(self.case.events("milestone_fix_applied")), 2)
+        for item, repair in zip(self.case.events("milestone_fix_applied"), state.rounds):
+            self.assertNotEqual(item["source_candidate"]["candidate_id"], item["candidate_id"])
+            self.assertEqual(item["integrated_candidate"], asdict(repair.output_candidate))
         self.assertEqual(len(self.case.events("milestone_passed")), 1)
 
     async def test_shared_budget_and_scoped_heal(self):
@@ -165,6 +193,60 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(refund().repairs_used, 0)
         self.assertEqual(len(self.case.events("milestone_fix_round_voided")), 1)
 
+    def test_verified_void_after_application_counts_once(self):
+        from vibebaton.engine import _count_non_voided_repair_rounds
+
+        history = [dict(kind="milestone_fix_" + suffix, payload_json='{"round":1}')
+                   for suffix in ("round", "applied", "round_voided", "round_voided")]
+        self.assertEqual(_count_non_voided_repair_rounds(history), 0)
+
+    async def test_ordinary_amendment_uses_the_shared_budget_under_project_policy(self):
+        from vibebaton.approval_policy import resolve_launch_policy
+
+        self.prepare()
+        self.store.initialize_approval_policy("run", resolve_launch_policy("overnight", "final_gate_only", []))
+
+        def amend(*args, **kw):
+            state = self.store.get_repair_state(self.node)
+            raw = dict(reviews.initial_pass(), target_id="M1", candidate_id=state.candidate.candidate_id)
+            if not state.pending:
+                (Path(kw["workdir"]) / scope.FILE).write_text("fixed default")
+                return CLIResult("ok", 0, "done", "", 0, [])
+            if not state.reviews:
+                raw.update(verdict="PLAN_AMENDMENT", summary="Use the original default")
+            else:
+                raw.update(delta_result="related")
+            return CLIResult("ok", 0, json.dumps(raw), "", 0, [])
+
+        self.case.cli.side_effect = amend
+        self.assertTrue(await self.execute(), self.case.events("milestone_blocked"))
+        self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 1)
+        self.assertFalse(self.store.list_open_decisions("run"))
+        self.assertEqual(self.case.events("auto_approved")[0]["purpose"], rr.ApprovalPurpose.SCOPE)
+        self.assertEqual(self.case.events("milestone_fix_round")[0]["decision_kind"], "milestone_amendment")
+
+    async def test_gate_repair_start_failure_returns_only_the_unused_charge(self):
+        self.prepare("bad")
+        self.case.cli.side_effect = [CLIResult("error", 127, "", "could not start", 0, [],
+                                              failure_kind="startup_error")]
+        self.assertFalse(await self.execute())
+        active = self.store.get_repair_state(self.node)
+        self.assertEqual(active.repairs_used, 0)
+        self.assertEqual(active.rounds[-1].billing_status, "voided")
+        self.assertEqual(len(self.case.events("milestone_fix_round_voided")), 1)
+        self.assertFalse(self.case.events("milestone_passed"))
+
+    async def test_locked_unavailable_milestone_never_falls_through(self):
+        self.prepare("bad")
+        self.case.engine.cfg.roles["critical_executor"].fallback = [
+            scope.FallbackTarget(scope.BACKUP.provider, scope.BACKUP.spec)]
+        self.store.log_event("run", "node_model_updated", milestone_id="M1",
+                             payload=dict(node_kind="milestone", target_id="M1", fix_model="removed:model"))
+        self.case.cli.side_effect = [CLIResult("error", 1, "", "should not run", 0, [])]
+        self.assertFalse(await self.execute())
+        self.assertFalse(self.case.events("role_invoked"))
+        self.assertFalse(self.case.events("milestone_fix_round"))
+
     async def test_round_zero_preserves_deferral_when_reviewed_ref_moves(self):
         self.prepare()
         self.store.log_event("run", "scope_deferred", milestone_id="M1", payload={
@@ -185,6 +267,10 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.case.cli.call_count, 2)
         self.assertEqual(self.store.get_repair_state(self.node).repairs_used, 0)
         self.assertFalse(self.case.events("milestone_fix_round"))
+        call, done = self.case.events("role_invoked")[0], self.case.events("role_completed")[0]
+        self.assertEqual((call["purpose"], call["round"]), ("milestone_repair", 0))
+        self.assertTrue(call["call_id"])
+        self.assertEqual((call["call_id"], call["artifact_key"]), (done["call_id"], done["artifact_key"]))
         self.assertEqual(self.case.events("scope_deferred_fix_finished")[0]["status"], "applied")
         self.assertTrue(self.store.open_scope_deferrals("run", "M1"))
         self.assertFalse(self.case.events("milestone_passed"))

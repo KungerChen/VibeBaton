@@ -1659,6 +1659,13 @@ def _check_merge_refs(repo: Path, source: str, target: str) -> None:
             raise GitError("Indirect merge branch")
 
 
+def _require_free_target(repo: Path, target: str) -> None:
+    # A source checkout cannot see another worktree's HEAD via symbolic-ref.
+    fields = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0")
+    if "branch " + target in fields:
+        raise GitError(f"Target branch '{target}' is currently checked out in a worktree")
+
+
 def prepare_merge_intent(repo: Path, candidate: Candidate, path: MergePath,
                          source_branch: str, target_branch: str) -> MergeIntent:
     """Call in the source checkout under the merge lock. Persist before applying."""
@@ -1666,6 +1673,7 @@ def prepare_merge_intent(repo: Path, candidate: Candidate, path: MergePath,
 
     source, target = f"refs/heads/{source_branch}", f"refs/heads/{target_branch}"
     _check_merge_refs(repo, source, target)
+    _require_free_target(repo, target)
     _check_merge_source(repo, candidate, source)
     before = resolve_ref_sha(repo, target)
     _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, before])
@@ -1691,7 +1699,7 @@ def _merge_receipt(intent: MergeIntent) -> str:
     return "refs/vibebaton/merges/" + hashlib.sha256(encoded).hexdigest()
 
 
-def read_merge_facts(repo: Path, intent: MergeIntent) -> MergeFacts | None:
+def read_merge_facts(repo: Path, intent: MergeIntent, *, allow_descendant: bool = False) -> MergeFacts | None:
     """None means still at the original target without a receipt. Ambiguity stops recovery."""
     _check_merge_refs(repo, intent.source_ref, intent.target_ref)
     receipt = _merge_receipt(intent)
@@ -1701,10 +1709,13 @@ def read_merge_facts(repo: Path, intent: MergeIntent) -> MergeFacts | None:
         return None
     result = resolve_ref_sha(repo, receipt)
     tree = _run_git(repo, ["rev-parse", result + "^{tree}"]).stdout.strip()
-    if (target != result or tree != intent.expected_tree
+    if allow_descendant and result != target:
+        # Subsequent children and milestone repairs may advance this same target.
+        _run_git(repo, ["merge-base", "--is-ancestor", result, target])
+    if ((not allow_descendant and target != result) or tree != intent.expected_tree
             or (result != intent.target_before and
                 _run_git(repo, ["show", "-s", "--format=%P", result]).stdout.strip() != intent.target_before)
-            or resolve_ref_sha(repo, intent.target_ref) != result):
+            or resolve_ref_sha(repo, intent.target_ref) != target):
         raise GitError("Merge receipt and current target disagree")
     return MergeFacts(intent, result, target, tree)
 
@@ -1759,6 +1770,7 @@ def merge_branch_into(
             raise GitError("Merge arguments do not match intent")
         if facts := read_merge_facts(repo, intent):
             return facts
+        _require_free_target(repo, target)
         _check_merge_source(repo, intent.candidate, source)
     elif source_sha is not None:
         _check_merge_refs(repo, source, target)
@@ -1847,6 +1859,7 @@ def merge_branch_into(
             if tree != intent.expected_tree:
                 raise GitError("Squash result differs from merge intent")
             commands.append(f"create {_merge_receipt(intent)} {new_head}")
+        _require_free_target(repo, target)
         _run_git_bytes(repo, ["update-ref", "--stdin", "--no-deref"],
                        input_bytes=("\n".join(commands) + "\n").encode())
         return read_merge_facts(repo, intent) if intent is not None else None
@@ -2264,6 +2277,28 @@ def collect_repair_delta(repo: Path, baseline: RepairBaseline, candidate: Candid
             or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
         raise GitError("Repair HEAD, index or working tree changed")
     return DeltaManifest(baseline, candidate, files, complete=not any(f.binary for f in files))
+
+
+def writer_snapshot(repo: Path) -> tuple[str, str, str, str, tuple[str, ...]]:
+    """Track HEAD, its attachment, index and working files independently across a failed call."""
+    head = resolve_ref_sha(repo, "HEAD")
+    branch = _run_git(repo, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
+    index = _run_git(repo, ["write-tree"]).stdout.strip()
+    dirty = _repair_dirty(repo)
+    digest = hashlib.sha256()
+    if dirty:
+        _guard_repair_paths(repo, dirty, index)
+        for name in dirty:
+            path = repo / name
+            if not path.exists():
+                digest.update(b"deleted")
+                continue
+            if not path.is_file():
+                raise GitError("Cannot establish writer boundary")
+            digest.update(str(path.stat().st_mode).encode())
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return head, branch, index, digest.hexdigest(), tuple(dirty)
 
 
 def _preview_repair_tree(repo: Path, index: str, dirty: list[str]) -> str:
