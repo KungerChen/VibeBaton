@@ -1,5 +1,6 @@
 """Golden routing examples with offline dispatch and temporary SQLite ledgers."""
 import json
+import subprocess
 import unittest
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
@@ -325,6 +326,33 @@ class RepairDispatchTests(EngineHarness):
         self.task = TaskSpec(fx.TASK.target_id, "repair", domain="backend")
         self.index = 0
 
+    def writer_repo(self):
+        """Only the writer-path tests need a real sealed Git checkout."""
+        from vibebaton import git_ops
+
+        if not (self.repo / ".git").exists():
+            subprocess.run(["git", "init", "-q", "-b", "ms"], cwd=self.repo, check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "base"],
+                           cwd=self.repo, check=True)
+            self.enterContext(patch.multiple(
+                "vibebaton.engine", create_worktree=git_ops.create_worktree, remove_worktree=git_ops.remove_worktree,
+                resolve_ref_sha=git_ops.resolve_ref_sha, commit_worktree_changes=git_ops.commit_worktree_changes,
+                check_path_whitelist=git_ops.check_path_whitelist,
+            ))
+        return self.repo
+
+    def initial_writer(self):
+        from vibebaton import git_ops
+
+        checkout = self.writer_repo() / ("initial-" + self.rid)
+        git_ops.create_worktree(self.repo, checkout, None, "ms")
+        return checkout
+
+    async def run_worker(self, **kwargs):
+        self.writer_repo()
+        return await self.engine._execute_task(**kwargs)
+
     def start(self, *, milestone=False, major=False, limit=2, overrides=None, mechanical=False):
         self.index += 1
         self.rid = f"v{self.index}"
@@ -522,7 +550,7 @@ class RepairDispatchTests(EngineHarness):
                     "scenes": {"table": {"backend_bulk": {"execute": [BACKUP.provider + ":" + BACKUP.spec]}}}})
                 if mode == "writer":
                     await self.engine._invoke_role(
-                        self.rid, WORKER.role, "initial", self.repo, self.task.id + "_exec_1", {},
+                        self.rid, WORKER.role, "initial", self.initial_writer(), self.task.id + "_exec_1", {},
                         task_id=self.task.id, milestone_id="M1")
                     self.store.log_event(self.rid, "role_completed", task_id=self.task.id,
                                          payload={"purpose": "task_review", "model": MAX.spec, "status": "ok"})
@@ -1192,7 +1220,7 @@ class RepairDispatchTests(EngineHarness):
                                          (json.dumps(dict(run_id=self.rid, repair_contract=1)), self.rid))
                     with patch("vibebaton.engine.run_gate_suite", return_value=GateSuiteResult(False, [])), patch(
                             "vibebaton.engine.compute_step_up_target", side_effect=[(HIGH.provider, HIGH.spec), None]):
-                        await self.engine._execute_task(run_id=self.rid, plan=plan, milestone_id="M1", spec=task,
+                        await self.run_worker(run_id=self.rid, plan=plan, milestone_id="M1", spec=task,
                                                         milestone_branch="ms", overrides={}, catalog=catalog)
                     first = canonical if v1 and pin.startswith("claude") else WORKER.spec
                     self.assertEqual([e["model"] for e in self.events("role_completed")],
@@ -1225,7 +1253,7 @@ class RepairDispatchTests(EngineHarness):
                 plan = PlanDAG("1", "small", [MilestoneSpec("M1", "test", tasks=[self.task])])
                 self.engine._repair_snapshots(self.rid, catalog)
                 with patch("vibebaton.engine.run_gate_suite", return_value=GateSuiteResult(False, [])):
-                    await self.engine._execute_task(run_id=self.rid, plan=plan, milestone_id="M1", spec=self.task,
+                    await self.run_worker(run_id=self.rid, plan=plan, milestone_id="M1", spec=self.task,
                                                     milestone_branch="ms", overrides={}, catalog=catalog)
                 calls = self.events("role_completed")
                 allowed = {WORKER.spec} if pin else {WORKER.spec, HIGH.spec, EXPERT.spec,
@@ -1249,7 +1277,7 @@ class RepairDispatchTests(EngineHarness):
                 self.store.reset_provider_backoff(BACKUP.provider)
                 if not cold:
                     self.cli.side_effect = [CLIResult("error",1,"","offline",0,[]),CLIResult("ok",0,"ok","",0,[])]
-                await self.engine._invoke_role(self.rid,WORKER.role,"initial",self.repo,self.task.id+"_exec_1",{},
+                await self.engine._invoke_role(self.rid,WORKER.role,"initial",self.initial_writer(),self.task.id+"_exec_1",{},
                     task_id=self.task.id,milestone_id="M1",preferred=table["backend_bulk"]["execute"])
                 self.cli.side_effect = None
                 self.assertEqual(self.events("role_completed")[-1]["model"], (BACKUP if cold else WORKER).spec)
@@ -1366,7 +1394,7 @@ class RepairDispatchTests(EngineHarness):
         catalog = build_model_catalog(self.cfg, None)
         self.engine._repair_snapshots(self.rid, catalog)
         with patch("vibebaton.engine.run_gate_suite",return_value=GateSuiteResult(False,[])):
-            await self.engine._execute_task(run_id=self.rid,plan=plan,milestone_id="M1",spec=self.task,
+            await self.run_worker(run_id=self.rid,plan=plan,milestone_id="M1",spec=self.task,
                                             milestone_branch="ms",overrides={},catalog=catalog)
         return [x["model"] for x in self.events("role_completed") if x["status"]=="ok"]
 
@@ -1476,7 +1504,7 @@ class RepairDispatchTests(EngineHarness):
                     self.cli.side_effect=transport
                     with patch("vibebaton.cli_runner._start_cli_process",side_effect=error("entry")), patch(
                             "vibebaton.engine.run_gate_suite", return_value=GateSuiteResult(which=="backend_bulk",[])):
-                        await self.engine._execute_task(run_id=self.rid,plan=plan,milestone_id="M1",spec=self.task,
+                        await self.run_worker(run_id=self.rid,plan=plan,milestone_id="M1",spec=self.task,
                             milestone_branch="ms",overrides={},catalog=build_model_catalog(self.cfg,None))
                     ok = [x for x in self.events("role_completed") if x.get("purpose")=="task_execute"]
                     self.assertEqual([x["model"] for x in ok if x["status"]=="ok"],

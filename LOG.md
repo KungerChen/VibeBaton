@@ -6395,3 +6395,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 先见 m5-scope-red.log 两项失败，修正后 m5-scope-green.log 3 项通过，含冲突改写后 PASS、MINOR_FIX、PLAN_AMENDMENT 和门禁失败。单独构造两条普通兄弟决定，一次解决后状态 RUNNING，人工和策略分别可读。同一提交的修订复审样例曾误缺增量解释触发正常审查等待，夹具按实际增量补齐，m5-ordinary-amendment.log 4 项通过。初版测试临时目录已逐项验证并完整移存宿主 evidence/m5-fixture-212912、m5-empty-212914，保留故障复现记录。
 - 兼容性补测 m5-boundary.log 8 模块 178 项通过。其后加强调用、交付和版本归属，宿主 m5-owner-chain.log 共 9 模块 201 项，1383.105 秒，失败、波动、未跑均为 0。两个集合有重叠。git diff --check 通过。尚未签收，保留正式门禁和独立核销。
 - 宿主部署独立于产品提交。按用户追加要求，GPT‑6.3 的关键执行、里程碑备用、批量备用切为 Claude Opus 5.5。22:12 修正执行强度为 Medium，两处备用为 High。切换期间无新调用。18 个待办的种子分配重放见上级 runtime/opus-medium.json。合入回退参考为 e66cc4fb。
+
+<a id="20261217-225324-m5-routing-worktrees"></a>
+## 20261217-225324-m5-routing-worktrees
+
+- 2026-12-17 22:53 PST。原始审核 1119 关联的 f98ba64c 在第一组 126 项通过，冲突模块独跑后通过并记 FLAKY。第二组 1134 的 test_repair_routing 连续三次失败，缺少 Git 提交和索引的旧样例触发真实写入保护。门禁 1139 未签发通过，原 16 项及 gate-1 共 17 项仍须独立核销，自动额度已用 2，剩余 0。
+- 宿主在候选归档副本中先验证，按 M5-T07 关联范围仅迁移 tests/test_repair_routing.py 的写入路径用例。建立真实隔离源提交、任务工作树与 Git 检查，脚本化提供方和门禁结果保持原样。既有断言不变，生产检查不变。通过授权记录加入测试路径，导入后逐文件核对测试和四个实现模块与实测副本一致。
+- m5-routing-real.log 73 项 646.946 秒全部通过。门禁与定向选集差异见宿主 evidence/20261217-signoff/gate-coverage-1134.json。此前组合回归只覆盖具体门禁要求的 16 个模块中的 8 个，漏了路由。后续对照原命令核对实际覆盖，保留完整门禁。
+- 宿主种子 3bfec3d 保留原交还前的拒绝与本次失败的关联，59 项回归通过。当前待独立签收与完整门禁。候选回退参考 f98ba64c，未重置额度。
