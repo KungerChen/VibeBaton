@@ -6601,3 +6601,18 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 引擎待执行并等待完成的集成门禁为 `python scripts/run_tests_parallel.py`、`npm --prefix web test`、`npm --prefix web run typecheck`、`npm --prefix web run build -- --configLoader runner`。由宿主按集成提交补记结果及零测试、跳过、未派发、重试、不稳定项和独立基线失败。AC 对照表的待核验项、双语一致性、发车控件完整操作、安装包和临时种子加载尚未在本轮验证。
 - 真实模型验证尚待单独授权。建议先在新隔离仓库只验正常流程，最多 4 次，人工核对账单后再决定是否测升档、交还、异常恢复，分别最多 11、7、6 次，合计上限 28 次。建议总预算 30 美元、累计模型时间 45 分钟，触及任一上限即停，无法确认计费时不派发。真实服务不主动制造限流。未调用产品真实模型，未发布、未合入 main，未更新 README 或在用种子。
 - 状态为本任务已自测，待用户验收。主机侧先复核战报及失败抽屉两处问题，修复后重走升档和人工交还页。用户最终核对发车授权范围、实际升档和停止理由、返修记录、交还选择及签收前后的分支，保留签收和发布决定。
+
+<a id="20261218-153900-m7-gate0-repair"></a>
+
+## 20261218-153900-m7-gate0-repair  M7 定向门禁 gate-0 修复：新版契约默认启用后的旧样本与断言
+
+- 2026-12-18 15:39 PST，分支 `baton/55bd1d/ms-m7`，起点 `cdec6674`。范围限于阻断项 gate-0 列出的 16 个模块。只改测试，未改 `src/`。回退即撤销本轮 6 个测试文件和本条记录。
+- **复现。** 并行脚本跑阻断命令，`test_case_export`、`test_diagnosis_milestone_facts`、`test_failure_diagnosis`、`test_guided_session_api` 失败，提前结束，8 个模块未派发。补跑后又发现 `test_signoff_diff_api`、`test_role_invoked_artifact_key` 失败。直接 `python -m unittest` 时 `test_guided_session_api` 大量报 `missing config value GIT_CONFIG_VALUE_0`，原因是本机 Codex 注入的 `GIT_CONFIG_*` 含空值，并行脚本已有防护，不属本次失败。
+- **共同根因。** M7-T08 让所有新建运行写 `repair_contract=1`，并用 `fx.legacy_sample` 把手工伪造状态的旧样本改回旧契约，但这些模块未同步。
+  - `test_diagnosis_milestone_facts` 的 e4dcb6/P19 样本、`test_case_export` 的 panel 历史导出与 `TestGraphAndTraceSynthesis` 两个手写时间线、`test_signoff_diff_api` 依赖未登记的旧 `M1-T1_review_1.json`：均为手写历史，标为旧契约。新版诊断以账本为准、导出只保留元数据、签收只认登记证据，这些行为由 `test_repair_evidence` 覆盖，没有放宽。
+  - `test_failure_diagnosis` 的 codex 模板没有 `{effort}`，新版按 RFC 第 1、3 节拒绝无法表达强度的目标，执行者被 `Worker outside current execution authority` 拦下，失败模型集合为空，诊断改选了执行者自己的型号。测试模板补 `-c model_reasoning_effort="{effort}"`，断言不变。
+  - `test_guided_session_api`：未确认时服务端保存 `allow_repair_effort_step_up=false` 和自建的 `repair_snapshot` 基线（RFC 第 3 节）。默认发车断言改为精确比较并核对基线关闭、工作区一致。修订子运行按 RFC 不继承这两项，断言改为子运行等于父运行去掉这两项，父运行仍须带基线。原 409 `RUN_BUSY` 是首个子测失败后未释放仓库的连带结果。
+  - `test_role_invoked_artifact_key` 走真实 `engine.create_run`。原用例标为旧契约，保留旧格式 `{"artifact_key": ...}` 断言。新增新版用例：确认 `run_created` 带 `repair_contract=1`，执行、门禁返修各自的 key 与 `purpose`，审核 key 以 `review_` 开头、以本次 `call_id` 结尾，每对 `role_invoked/role_completed` 的 `call_id`、`purpose`、`artifact_key` 一致，每个 key 都有提示文件。为让新版运行走到签收，fake 命令模板加 `{model}`，脚本审核按材料的 `delta_present` 和 `suspicious_ids` 回答，与走查用例写法相同。
+- **验证。** `python scripts/run_tests_parallel.py` 加阻断项的 16 个模块：16 模块 383 项，0 失败，跳过 1，退出码 0。`test_guided_session_api` 首跑 1 项失败、复核通过，记 FLAKY。
+- **遗留风险。** FLAKY 为 `test_duplicate_key_recovers_one_run_and_one_session_across_servers`：8 路负载下 4 个并发同键发车之一返回 500，栈为 `db.create_lineage_run` 的 `BEGIN IMMEDIATE` 报 `database is locked`。该事务持锁期间运行 `prepare` 的 Git 快照，忙等上限 10 秒。独跑 5 次全部通过。M7 未改这段锁设计，本轮不改，待宿主决定是否单独处理。
+- 前端检查、`test_repair_evidence`、`test_repair_distribution`、`test_repair_walkthrough` 等其他检查项未在本轮重跑，本轮未改源码和共享夹具。全量 Python、`npm --prefix web test`、typecheck 和 build 留给引擎门禁。状态：已定向自测，待引擎门禁。

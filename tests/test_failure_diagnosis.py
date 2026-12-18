@@ -55,7 +55,9 @@ LINEUP: dict[str, Any] = {
     "daemon": {"prevent_sleep_windows": False},
     "providers": {
         "codex_sub": {"command": [
-            "codex", "exec", "--json", "--model", "{model_name}", "-s", "workspace-write", "-o", "{output_file}", "-",
+            # A version 1 run only dispatches a target whose effort the template can carry.
+            "codex", "exec", "--json", "--model", "{model_name}", "-c", 'model_reasoning_effort="{effort}"',
+            "-s", "workspace-write", "-o", "{output_file}", "-",
         ]},
         "agy_sub": {"command": ["agy", "--model", "{model_name}", "--effort", "{effort}", "--dangerously-skip-permissions"]},
     },

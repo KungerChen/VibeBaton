@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from tests import repair_fixtures as fx
 from vibebaton import diagnosis
 from vibebaton.db import StateStore, run_directory
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
@@ -70,7 +71,8 @@ def build_milestone_failure(
     rfc = repo / "RFC.md"
     rfc.write_text("# Reliable handoffs\n", encoding="utf-8")
     store = StateStore(repo / ".baton" / "state.sqlite")
-    run_id = store.create_run(repo, rfc)
+    # Pre-Phase 32 failures (e4dcb6, P19) with hand-written states and review_json: a legacy run.
+    run_id = fx.legacy_sample(store, store.create_run(repo, rfc))
     specs = [
         MilestoneSpec(mid, mid, tasks=[TaskSpec(f"{mid}-T1", "Implement handoff")])
         for mid in (*passed_milestone_ids, milestone_id)

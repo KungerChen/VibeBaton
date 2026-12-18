@@ -523,7 +523,8 @@ class CaseExportTests(unittest.TestCase):
 
     def test_panel_trace_optional_fields_preserve_case_redaction_and_billing(self) -> None:
         repo = Path(self.store.get_run(self.run_id)["repo_path"])
-        run_id = self.store.create_run(repo, repo / "00_RFC.md", mode="panel")
+        # Historical panel export with a hand-written trace: legacy contract keeps member previews.
+        run_id = fx.legacy_sample(self.store, self.store.create_run(repo, repo / "00_RFC.md", mode="panel"))
         panel_dir = repo / ".baton" / "runs" / run_id / "panel"
         panel_dir.mkdir(parents=True)
         report = f"## Findings\n- Local finding {_GITHUB_KEY}\n## Recommendations\n- None\n## Risks & Open Questions\n- None"
@@ -718,6 +719,8 @@ class TestGraphAndTraceSynthesis(unittest.TestCase):
                 self.repo_path, self.repo_path / "RFC.md", run_id="run-synthesis",
                 model_overrides={"tactical_planner": "claude_sub:plan-override"},
             )
+            # Lifecycle events and states below are hand-written, so this replays a legacy run.
+            fx.legacy_sample(self.store, self.run_id)
         with patch("vibebaton.db.time.time", return_value=101.0):
             self.store.register_plan(self.run_id, PlanDAG(
                 rfc_version="1.0", complexity_tier="S", milestones=[
@@ -852,6 +855,7 @@ class TestGraphAndTraceSynthesis(unittest.TestCase):
             self.repo_path, self.repo_path / "RFC.md", run_id="run-OpenCode",
             model_overrides={"bulk_worker": "dsh_opencode:opencode-model"},
         )
+        fx.legacy_sample(self.store, run_id)  # a hand-written legacy timeline keeps its messages
         self.store.register_plan(run_id, PlanDAG(
             rfc_version="1.0", complexity_tier="S", milestones=[
                 MilestoneSpec(id="DSH_OpenCode", title="Stage", tasks=[
