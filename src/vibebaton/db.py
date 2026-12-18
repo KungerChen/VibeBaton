@@ -26,6 +26,7 @@ from .review_repair import (
     ApprovalBinding, ApprovalPurpose, Candidate, MergeIntent, MergePath, ProgressFacts, prepare_merge, require_completion, require_progress, ValidationRound,
     Contract, NodeKey, NodeState, Pending, RepairRound, ScopeRequest, Review, ReviewDispatch, ReviewFailure, ReviewRequest, apply_review,
     TakeoverReason, apply_round, compatibility_projection, decode_state, queue_review, require_contract,
+    CycleOpening, RecoveryView, RepairBudget, RetryScope, Usage, node_cycle, open_cycle, recovery_point,
 )
 from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
 
@@ -612,6 +613,34 @@ class StateStore:
             self._log_event_in_conn(conn, rid, "role_invoked", actor=actor, message=message,
                                     task_id=task_id, milestone_id=milestone_id, payload=payload)
 
+    def read_recovery(self, node: NodeKey) -> RecoveryView:
+        """One consistent read of the node cycle, ledger, resume point and budget readings.
+
+        Read-only for every contract version. Unknown or inconsistent versions raise.
+        """
+        from .report import compute_run_limit_state
+
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            if not conn.execute("SELECT 1 FROM runs WHERE id=?", (node.run_id,)).fetchone():
+                raise ValueError(f"Run '{node.run_id}' not found")
+            contract = self._repair_contract(conn, node.run_id)
+            state = self._repair_state(conn, node)
+            events = [dict(row) for row in conn.execute(
+                "SELECT id,run_id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (node.run_id,),
+            )]
+        period = compute_run_limit_state(events)
+        # Without limit events there is no baseline, so the same metering covers the whole run.
+        cumulative = compute_run_limit_state(
+            [e for e in events if e["kind"] not in ("limit_reached", "limits_in_force")])["usage"]
+        cycle = node_cycle(events, node)
+        budget = RepairBudget(
+            Usage.from_usage(cumulative), Usage.from_usage(period["usage"]), period["baseline_event_id"],
+            state.cycle if state else cycle, state.valid_rejects if state else 0,
+            state.repairs_used if state else 0, state.repair_limit if state else None,
+        )
+        return RecoveryView(node, contract, cycle, state, recovery_point(state), budget)
+
     def get_repair_state(self, node: NodeKey) -> NodeState | None:
         with self._connect() as conn:
             conn.execute("BEGIN")
@@ -847,7 +876,7 @@ class StateStore:
             return True
 
     def commit_repair(
-        self, node: NodeKey, change: NodeState | ReviewDispatch | Review | ReviewFailure | RepairRound, *,
+        self, node: NodeKey, change: NodeState | ReviewDispatch | Review | ReviewFailure | RepairRound | CycleOpening, *,
         operation_id: str, expected_revision: int | None, request_id: str | None,
         children: tuple[NodeState, ...] = (), deferral_ids: tuple[str, ...] | None = None,
         entry: Literal["review", "takeover", "milestone_repair"] = "review",
@@ -1046,6 +1075,18 @@ class StateStore:
                     kind = ("repair_round_voided" if change.billing_status == "voided" else
                             "repair_round_finished" if change.output_candidate else "repair_round_registered")
                     event.update(round=change.round, void_reason=change.void_reason, receipt_key=change.receipt_key)
+                elif isinstance(change, CycleOpening):
+                    # Only the stored event can name the retried nodes; a caller cannot widen it.
+                    retries = [dict(row) for row in conn.execute(
+                        "SELECT id,run_id,kind,payload_json FROM events WHERE run_id=? AND kind='failure_retried' "
+                        "ORDER BY id", (node.run_id,))]
+                    stored = next((e for e in retries if e["id"] == change.scope.event_id), None)
+                    if (not stored or RetryScope.from_event(stored) != change.scope
+                            or node_cycle(retries, node) != change.scope.event_id):
+                        raise SchemaValidationError("Retry event does not open this node's cycle")
+                    state = open_cycle(current, change)
+                    kind = "repair_cycle_opened"
+                    event.update(previous_cycle=current.cycle, retry_event_id=change.scope.event_id)
                 else:
                     raise SchemaValidationError("Cannot overwrite repair state")
                 # Opening a review wait has already committed this revision inside the transaction.

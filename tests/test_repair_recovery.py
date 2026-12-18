@@ -1,0 +1,491 @@
+"""Phase 32 M6 golden example: recovery state, node cycles and interruption points.
+
+Every scenario runs against a temporary SQLite store, real temporary Git objects
+and refs, a controllable clock and scripted review and repair results. Later M6
+tasks extend these fixtures instead of building their own ledgers.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import subprocess
+import tempfile
+import time as real_time
+import unittest
+from dataclasses import asdict, replace
+from pathlib import Path
+from unittest import mock
+
+from tests.repair_fixtures import A, B
+from vibebaton import git_ops
+from vibebaton.db import StateStore
+from vibebaton.review_repair import (
+    CANDIDATE_REF_PREFIX, Candidate, Contract, CycleOpening, EvidenceRef, GateSuite, HandoffGroup,
+    HandoffObligation, HandoffPlan, IssueCheck, IssueStatus, MergeIntent, MergePath, NodeKey, NodeState,
+    Pending, RecoveryPoint, RecoveryRequest, RepairAttempt, RepairRound, RetryScope, Review, ReviewDispatch,
+    ReviewRequest, VoidCredential, candidate_ref, node_cycle, open_cycle, recovery_point, registered_dispatch,
+    verify_candidate_ref,
+)
+from vibebaton.schemas import MilestoneSpec, PlanDAG, SchemaValidationError, TaskSpec, VerdictKind
+
+MILESTONE = "M1"
+TASKS = ("A", "B", "C")
+V1 = {"repair_contract": 1}
+
+
+class Clock:
+    """Deterministic wall clock for event timestamps. Everything else uses the real module."""
+
+    def __init__(self) -> None:
+        self.now = 1_800_000_000.0
+
+    def time(self) -> float:
+        self.now += 1.0
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(real_time, name)
+
+
+class Repo:
+    """Real Git objects without touching a working tree or index."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.git("init", "-q")
+        self.base, _ = self.commit("base", parent=None)
+
+    def git(self, *args: str, stdin: str | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", *args],
+            cwd=self.path, input=stdin, capture_output=True, text=True, check=check,
+        )
+
+    def commit(self, label: str, *, parent: str | None = "base") -> tuple[str, str]:
+        blob = self.git("hash-object", "-w", "--stdin", stdin=label).stdout.strip()
+        tree = self.git("mktree", stdin=f"100644 blob {blob}\tfile.txt\n").stdout.strip()
+        parents = [] if parent is None else ["-p", self.base if parent == "base" else parent]
+        sha = self.git("commit-tree", tree, *parents, "-m", label).stdout.strip()
+        return sha, tree
+
+    def read_ref(self, ref: str) -> tuple[str | None, str | None]:
+        found = self.git("rev-parse", "--verify", "--quiet", ref, check=False)
+        if found.returncode:
+            return None, None
+        return found.stdout.strip(), self.git("rev-parse", ref + "^{tree}").stdout.strip()
+
+
+def request(number: int, candidate: Candidate, required: tuple[str, ...]) -> tuple[ReviewRequest, GateSuite]:
+    suite = GateSuite(f"S{number}", candidate, True, (f"G{number}",))
+    evidence = (EvidenceRef("H1", "change", f"diff-{number}"), EvidenceRef(f"G{number}", "gate", f"gate-{number}"))
+    return ReviewRequest(f"R{number}", candidate, candidate.node.node_kind, required, evidence), suite
+
+
+class RecoveryFixture(unittest.TestCase):
+    """Scripted ledger transitions through the real StateStore transaction entry points."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "repo").mkdir()
+        self.repo = Repo(root / "repo")
+        self.rfc = root / "repo" / "spec.md"
+        self.rfc.write_text("Fixture RFC", encoding="utf-8")
+        self.db_path = root / "state.db"
+        self.clock = Clock()
+        patcher = mock.patch("vibebaton.db.time", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.store = StateStore(self.db_path)
+        self.labels = 0
+
+    # -- run and event fixtures ---------------------------------------------------------------
+
+    def create(self, run_id: str, marker: dict | None = V1) -> str:
+        run = self.store.create_run(self.repo.path, self.rfc, run_id=run_id)
+        self.store.register_plan(run, PlanDAG("1", "small", [MilestoneSpec(
+            MILESTONE, "Recovery", tasks=[TaskSpec(t, f"Task {t}") for t in TASKS])]))
+        if marker is not None:
+            # Production creation stamps the marker in M7. Here the sample selects its version explicitly.
+            with self.store._connect() as conn:
+                conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
+                             (json.dumps(marker), run))
+        return run
+
+    def events(self, run: str, kind: str | None = None) -> list[dict]:
+        with self.store._connect() as conn:
+            rows = conn.execute("SELECT * FROM events WHERE run_id=? ORDER BY id", (run,)).fetchall()
+        return [dict(r) for r in rows if kind is None or r["kind"] == kind]
+
+    def log(self, run: str, kind: str, payload: dict) -> int:
+        self.store.log_event(run, kind, payload=payload)
+        return self.events(run)[-1]["id"]
+
+    def retry(self, run: str, tasks=(), milestones=(), reopened=None) -> RetryScope:
+        payload = {"task_ids": list(tasks), "milestone_ids": list(milestones)}
+        if reopened is not None:
+            payload["reopened_milestone_ids"] = list(reopened)
+        self.log(run, "failure_retried", payload)
+        return RetryScope.from_event(self.events(run)[-1])
+
+    # -- scripted ledger transitions ------------------------------------------------------------
+
+    def candidate(self, node: NodeKey, cycle: int = 0) -> Candidate:
+        self.labels += 1
+        sha, tree = self.repo.commit(f"{node.run_id}/{node.target_id}/{self.labels}")
+        return Candidate(node, cycle, f"C{self.labels}", self.repo.base, sha, tree)
+
+    def commit(self, state: NodeState, change, op: str, **kw):
+        return self.store.commit_repair(
+            state.node, change, operation_id=op, expected_revision=state.revision,
+            request_id=state.pending.request.review_id if state.pending else None, **kw,
+        )
+
+    def start(self, node: NodeKey) -> NodeState:
+        first = self.candidate(node)
+        req, suite = request(1, first, ())
+        state = NodeState(node, 0, 2, first, suite, Pending("review", req))
+        return self.store.commit_repair(node, state, operation_id="start", expected_revision=None, request_id=None)
+
+    def reject(self, state: NodeState) -> NodeState:
+        req = state.pending.request
+        if not state.issues:
+            review = Review(req, "task_reviewer", VerdictKind.MINOR_FIX, "A and B are overwritten", (A, B),
+                            artifact_key=f"review-{req.review_id}")
+        else:
+            review = Review(req, "task_reviewer", VerdictKind.MINOR_FIX, "Still overwritten", (), tuple(
+                IssueCheck(i.id, "open", ("H1",), "H1 still replaces it") for i in state.issues
+            ), artifact_key=f"review-{req.review_id}", delta_result="related")
+        return self.commit(state, review, "accept-" + req.review_id)
+
+    def register(self, state: NodeState) -> NodeState:
+        item = RepairRound(len(state.rounds) + 1, state.pending.request.review_id, state.candidate,
+                           tuple(i.id for i in state.unresolved), (A.file,), "worker", "charged")
+        return self.commit(state, item, f"register-{item.round}")
+
+    def seal(self, state: NodeState) -> NodeState:
+        item = replace(registered_dispatch(state), attempts=(RepairAttempt(1, "worker", "patch"),),
+                       output_candidate=self.candidate(state.node, state.cycle), changed_paths=(A.file,),
+                       receipt_key=f"receipt-{len(state.rounds)}")
+        return self.commit(state, item, f"seal-{item.round}")
+
+    def queue(self, state: NodeState) -> NodeState:
+        number = len(state.reviews) + 1
+        req, suite = request(number, state.candidate, tuple(i.id for i in state.issues))
+        return self.commit(state, ReviewDispatch(req, suite), f"queue-{number}")
+
+    def approve(self, state: NodeState) -> NodeState:
+        req = state.pending.request
+        checks = tuple(IssueCheck(i, "resolved", ("H1", req.evidence[-1].id), "fixed and gated")
+                       for i in req.required_issue_ids)
+        review = Review(req, "task_reviewer", VerdictKind.PASS, "All fixed", issue_checks=checks,
+                        delta_result="related", artifact_key=f"review-{req.review_id}")
+        return self.commit(state, review, "accept-" + req.review_id)
+
+    def two_rejects(self, node: NodeKey) -> NodeState:
+        return self.reject(self.queue(self.seal(self.register(self.reject(self.start(node))))))
+
+    def record_merged_in_git(self, state: NodeState) -> NodeState:
+        """Write the intent as the merge transaction would, then let Git finish before the database."""
+        cand = state.candidate
+        self.repo.git("update-ref", "refs/heads/task-" + cand.node.target_id, cand.candidate_sha)
+        target = f"refs/heads/baton/{cand.node.run_id}/{MILESTONE}"
+        self.repo.git("update-ref", target, self.repo.base)
+        intent = MergeIntent(MergePath.TASK, cand, "refs/heads/task-" + cand.node.target_id, cand.candidate_sha,
+                             target, self.repo.base, cand.tree_sha)
+        recorded = replace(state, merge_intent=intent, revision=state.revision + 1)
+        with self.store._connect() as conn:
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (recorded.revision, json.dumps(asdict(recorded)), *asdict(cand.node).values()))
+        merged = self.repo.git("commit-tree", intent.expected_tree, "-p", intent.target_before,
+                               "-m", "squash").stdout.strip()
+        self.repo.git("update-ref", target, merged, intent.target_before)
+        self.repo.git("update-ref", git_ops._merge_receipt(intent), merged)
+        return recorded
+
+    def breakpoint(self, point: RecoveryPoint) -> NodeState:
+        """Build each AC19 interruption point independently in its own run."""
+        node = NodeKey(self.create("bp-" + point.value), "task", "A")
+        state = self.reject(self.start(node))
+        if point == RecoveryPoint.REJECT_STORED:
+            return state
+        state = self.register(state)
+        if point == RecoveryPoint.DISPATCH_REGISTERED:
+            return state
+        state = self.seal(state)
+        if point == RecoveryPoint.CANDIDATE_SEALED:
+            return state
+        state = self.queue(state)
+        if point == RecoveryPoint.AWAITING_REVIEW:
+            return state
+        return self.record_merged_in_git(self.approve(state))
+
+
+class InterruptionPointTests(RecoveryFixture):
+    EXPECTED = {
+        RecoveryPoint.REJECT_STORED: (1, 0, "repair"),
+        RecoveryPoint.DISPATCH_REGISTERED: (1, 1, "repair"),
+        RecoveryPoint.CANDIDATE_SEALED: (1, 1, None),
+        RecoveryPoint.AWAITING_REVIEW: (1, 1, "review"),
+        RecoveryPoint.MERGE_RECORDED: (0, 1, None),
+    }
+
+    def test_five_breakpoints_survive_restart_unchanged(self):
+        for point, (rejects, used, pending) in self.EXPECTED.items():
+            with self.subTest(point=point):
+                state = self.breakpoint(point)
+                events = self.events(state.node.run_id)
+                # A new store instance models a restarted process reading the same file.
+                view = StateStore(self.db_path).read_recovery(state.node)
+                self.assertEqual(view.point, point)
+                self.assertEqual(recovery_point(view.state), point)
+                self.assertEqual(view.state, state)
+                self.assertEqual(view.contract, Contract.V1)
+                self.assertEqual((view.cycle, view.cycle_pending), (0, False))
+                self.assertEqual((view.budget.valid_rejects, view.budget.repairs_used), (rejects, used))
+                self.assertEqual(view.state.pending.kind if view.state.pending else None, pending)
+                self.assertEqual([i.id for i in view.state.issues], ["B001", "B002"])
+                self.assertEqual(self.events(state.node.run_id), events, "reading must not write")
+
+    def test_git_merged_before_database_completion_is_observable(self):
+        state = self.breakpoint(RecoveryPoint.MERGE_RECORDED)
+        facts = git_ops.read_merge_facts(self.repo.path, state.merge_intent)
+        self.assertEqual(facts.result_sha, self.repo.read_ref(state.merge_intent.target_ref)[0])
+        self.assertEqual(facts.target_tree, state.candidate.tree_sha)
+        self.assertNotEqual(self.store.get_task(state.node.run_id, "A")["status"], "passed")
+        with self.assertRaisesRegex(SchemaValidationError, "Reconcile"):
+            open_cycle(state, CycleOpening(RetryScope(99, ("A",), ()), replace(state.candidate, cycle=99,
+                                                                                 candidate_id="new")))
+
+    def test_failed_transaction_rolls_back_and_replay_is_idempotent(self):
+        state = self.breakpoint(RecoveryPoint.REJECT_STORED)
+        run = state.node.run_id
+        before = self.events(run)
+        item = RepairRound(1, "R1", state.candidate, ("B001", "B002"), (A.file,), "worker", "charged")
+        with mock.patch.object(StateStore, "_log_event_in_conn", side_effect=sqlite3.OperationalError("disk I/O")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.commit(state, item, "register-1")
+        self.assertEqual(self.store.read_recovery(state.node).state, state)
+        self.assertEqual(self.events(run), before)
+
+        registered = self.commit(state, item, "register-1")
+        self.assertEqual(recovery_point(registered), RecoveryPoint.DISPATCH_REGISTERED)
+        after = self.events(run)
+        self.assertEqual(self.commit(state, item, "register-1"), registered)  # duplicate delivery
+        self.assertEqual(self.events(run), after)
+        self.assertIsNone(self.commit(state, item, "late-register"))         # stale revision
+        self.assertEqual(self.events(run)[-1]["kind"], "repair_result_discarded")
+        self.assertEqual(self.store.read_recovery(state.node).budget.repairs_used, 1)
+
+    def test_void_credential_binds_one_registered_dispatch(self):
+        state = self.breakpoint(RecoveryPoint.DISPATCH_REGISTERED)
+        credential = VoidCredential(state.node, 0, 1, "call-1", "startup_error")
+        self.assertTrue(credential.applies_to(state))
+        self.assertEqual(credential.operation_id, "void/0/1/call-1")
+        for other in (replace(credential, round=2), replace(credential, cycle=7),
+                      replace(credential, node=replace(state.node, target_id="B"))):
+            self.assertFalse(other.applies_to(state))
+        self.assertFalse(credential.applies_to(self.seal(state)))
+        for bad in (dict(reason="model_failed"), dict(round=0), dict(call_id=" "), dict(cycle=-1)):
+            with self.subTest(bad=bad), self.assertRaises(SchemaValidationError):
+                replace(credential, **bad)
+        with self.assertRaisesRegex(SchemaValidationError, "void credential"):
+            open_cycle(state, CycleOpening(RetryScope(99, ("A",), ()), replace(state.candidate, cycle=99,
+                                                                                 candidate_id="new")))
+
+
+class NodeCycleTests(RecoveryFixture):
+    def setUp(self) -> None:
+        super().setUp()
+        self.run = self.create("multi")
+        self.a, self.b = (NodeKey(self.run, "task", t) for t in ("A", "B"))
+        self.milestone = NodeKey(self.run, "milestone", MILESTONE)
+
+    def cycles(self) -> list[int]:
+        events = self.events(self.run)
+        return [node_cycle(events, n) for n in (self.a, self.b, NodeKey(self.run, "task", "C"), self.milestone)]
+
+    def test_targeted_retry_opens_only_the_selected_cycle(self):
+        a, b = self.two_rejects(self.a), self.two_rejects(self.b)
+        self.assertEqual([(s.valid_rejects, s.repairs_used) for s in (a, b)], [(2, 1), (2, 1)])
+
+        retry_a = self.retry(self.run, tasks=["A"], reopened=[MILESTONE])
+        self.assertEqual(self.cycles(), [retry_a.event_id, 0, 0, 0])  # schedule reopen keeps the milestone cycle
+        self.assertTrue(self.store.read_recovery(self.a).cycle_pending)
+        self.assertFalse(self.store.read_recovery(self.b).cycle_pending)
+
+        fresh = self.candidate(self.a, retry_a.event_id)
+        events = self.events(self.run)
+        for forged in (CycleOpening(retry_a, replace(fresh, node=self.b)),
+                       CycleOpening(replace(retry_a, task_ids=("A", "B")), fresh),
+                       CycleOpening(replace(retry_a, event_id=retry_a.event_id - 1), fresh)):
+            with self.subTest(forged=forged), self.assertRaises(SchemaValidationError):
+                self.commit(b if forged.candidate.node == self.b else a, forged, "forged")
+        self.assertEqual(self.events(self.run), events)
+
+        opened = self.commit(a, CycleOpening(retry_a, fresh), "open-A")
+        self.assertEqual((opened.cycle, opened.valid_rejects, opened.repairs_used), (retry_a.event_id, 0, 0))
+        self.assertEqual(opened.issues, a.issues)  # same IDs, statuses and history
+        self.assertEqual((opened.rounds, opened.reviews, opened.duty), (a.rounds, a.reviews, a.duty))
+        self.assertEqual(opened.superseded_candidates[-1], a.candidate)
+        self.assertIsNone(opened.pending)
+        self.assertEqual(self.store.get_task(self.run, "A")["review_reject_count"], 0)
+        self.assertEqual(self.store.get_task(self.run, "B")["review_reject_count"], 2)
+        self.assertEqual(self.store.read_recovery(self.b).state, b)
+        logged = self.events(self.run)[-1]
+        self.assertEqual(logged["kind"], "repair_cycle_opened")
+        self.assertEqual(json.loads(logged["payload_json"])["previous_cycle"], 0)
+        self.assertEqual(self.commit(a, CycleOpening(retry_a, fresh), "open-A"), opened)
+        self.assertIsNone(self.commit(a, CycleOpening(retry_a, fresh), "open-A-again"))
+
+        # Retrying B later must not truncate A's cycle or evidence.
+        retry_b = self.retry(self.run, tasks=["B"], reopened=[MILESTONE])
+        self.assertEqual(self.cycles(), [retry_a.event_id, retry_b.event_id, 0, 0])
+        self.assertEqual(self.store.read_recovery(self.a).state, opened)
+        with self.assertRaises(SchemaValidationError):  # A's ledger cannot jump to B's event
+            self.commit(opened, CycleOpening(retry_b, self.candidate(self.a, retry_b.event_id)), "open-A-b")
+
+    def test_explicit_milestone_legacy_batch_and_withdrawn_retries(self):
+        explicit = self.retry(self.run, milestones=[MILESTONE], reopened=[])
+        self.assertEqual(self.cycles(), [0, 0, 0, explicit.event_id])
+        batch = self.retry(self.run, tasks=["A", "B"], milestones=[MILESTONE])  # legacy form: all explicit
+        self.assertEqual(self.cycles(), [batch.event_id, batch.event_id, 0, batch.event_id])
+        self.retry(self.run, tasks=["C"], reopened=[MILESTONE])
+        with self.store._connect() as conn:
+            conn.execute("UPDATE events SET kind='failure_retry_interrupted' WHERE id=(SELECT MAX(id) FROM events)")
+        self.assertEqual(self.cycles(), [batch.event_id, batch.event_id, 0, batch.event_id])
+
+    def test_malformed_retry_targets_are_rejected(self):
+        for payload in ({"task_ids": ["A", "A"]}, {"task_ids": "A"}, {"task_ids": [""]},
+                        {"milestone_ids": [MILESTONE], "reopened_milestone_ids": [MILESTONE]}):
+            with self.subTest(payload=payload), self.assertRaises(SchemaValidationError):
+                RetryScope.from_event({"id": 5, "kind": "failure_retried", "payload_json": json.dumps(payload)})
+        with self.assertRaises(SchemaValidationError):
+            node_cycle([{"id": 5, "run_id": "other", "kind": "failure_retried", "payload_json": "{}"}], self.a)
+        with self.assertRaises(SchemaValidationError):
+            RetryScope.from_event({"id": 5, "kind": "manual_handoff_returned", "payload_json": "{}"})
+
+
+class VersionAndCandidateRefTests(RecoveryFixture):
+    def test_legacy_and_unknown_runs_stay_isolated(self):
+        legacy = NodeKey(self.create("legacy", marker=None), "task", "A")
+        before = self.events("legacy")
+        view = self.store.read_recovery(legacy)
+        self.assertEqual((view.contract, view.state, view.point), (Contract.LEGACY, None, RecoveryPoint.NONE))
+        self.assertIsNone(view.budget.repair_limit)
+        scope = self.retry("legacy", tasks=["A"])
+        with self.assertRaisesRegex(SchemaValidationError, "Legacy"):
+            self.store.commit_repair(legacy, CycleOpening(scope, self.candidate(legacy, scope.event_id)),
+                                     operation_id="open", expected_revision=0, request_id=None)
+        self.assertEqual(len(self.events("legacy")), len(before) + 1)  # only the retry fixture
+        with self.store._connect() as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM review_repair_state WHERE run_id='legacy'").fetchone())
+        future = NodeKey(self.create("future", marker={"repair_contract": 2}), "task", "A")
+        with self.assertRaises(SchemaValidationError):
+            self.store.read_recovery(future)
+        with self.assertRaises(ValueError):
+            self.store.read_recovery(NodeKey("missing", "task", "A"))
+
+    def test_candidate_ref_checks_full_node_identity_in_git(self):
+        node = NodeKey(self.create("run-abc"), "task", "A")
+        cand = self.candidate(node)
+        twins = [replace(cand, node=n) for n in (
+            NodeKey("x-run-abc", "task", "A"), NodeKey("run-abc", "milestone", "A"), NodeKey("run-abc", "task", "B"),
+        )] + [replace(cand, cycle=4), replace(cand, candidate_id="C99")]
+        refs = {candidate_ref(c) for c in (cand, *twins)}
+        self.assertEqual(len(refs), len(twins) + 1)
+        ref = candidate_ref(cand)
+        self.assertTrue(ref.startswith(CANDIDATE_REF_PREFIX))
+        self.assertNotIn("run-abc", ref)
+        self.repo.git("check-ref-format", ref)
+
+        self.assertEqual(self.repo.read_ref(ref), (None, None))
+        with self.assertRaisesRegex(SchemaValidationError, "missing"):
+            verify_candidate_ref(cand, ref, commit_sha=None, tree_sha=None)
+        self.repo.git("update-ref", ref, cand.candidate_sha, "0" * 40)
+        verify_candidate_ref(cand, ref, **dict(zip(("commit_sha", "tree_sha"), self.repo.read_ref(ref))))
+        for twin in twins:
+            with self.subTest(twin=twin), self.assertRaisesRegex(SchemaValidationError, "another"):
+                verify_candidate_ref(twin, ref, commit_sha=cand.candidate_sha, tree_sha=cand.tree_sha)
+        moved, _ = self.repo.commit("moved")
+        self.repo.git("update-ref", ref, moved, cand.candidate_sha)
+        with self.assertRaisesRegex(SchemaValidationError, "moved"):
+            verify_candidate_ref(cand, ref, **dict(zip(("commit_sha", "tree_sha"), self.repo.read_ref(ref))))
+
+
+class BudgetReadingTests(RecoveryFixture):
+    def call(self, run: str, call_id: str, **completed) -> None:
+        base = {"purpose": "task_review", "call_id": call_id, "role": "task_reviewer", "model": "m",
+                "provider": "p", "target_id": "A", "cycle": 0}
+        self.log(run, "role_invoked", base)
+        self.log(run, "role_completed", {**base, "status": "ok", **completed})
+
+    def test_cumulative_period_and_node_counters_are_independent(self):
+        run = self.create("budget")
+        node = NodeKey(run, "task", "A")
+        state = self.reject(self.start(node))
+        self.log(run, "limits_in_force", {"max_invocations": 1})
+        self.call(run, "c1", duration_sec=16, cost_usd=0.12)
+        self.log(run, "limit_reached", {"limit": "max_invocations"})
+        resumed = self.log(run, "limits_in_force", {"max_invocations": 2})  # explicit user resume
+
+        budget = self.store.read_recovery(node).budget
+        self.assertEqual((budget.cumulative.invocations, budget.cumulative.model_duration_sec,
+                          budget.cumulative.reported_cost_usd), (1, 16.0, 0.12))
+        self.assertEqual((budget.period.invocations, budget.period_baseline_event_id), (0, resumed))
+        self.assertEqual((budget.cycle, budget.valid_rejects, budget.repairs_used, budget.repair_limit),
+                         (0, state.valid_rejects, state.repairs_used, 2))
+
+        self.log(run, "run_paused", {})
+        self.log(run, "run_resumed", {})  # an ordinary pause never grants a new period
+        self.call(run, "c2")              # no reported cost is not zero cost
+        budget = self.store.read_recovery(node).budget
+        self.assertEqual((budget.cumulative.invocations, budget.period.invocations), (2, 1))
+        self.assertEqual(budget.period_baseline_event_id, resumed)
+        self.assertEqual(budget.cumulative.unreported_cost_invocations, 1)
+        self.assertEqual(budget.cumulative.reported_cost_usd, 0.12)
+        self.assertEqual((budget.valid_rejects, budget.repairs_used), (1, 0))
+
+
+class RecoveryValueTests(unittest.TestCase):
+    def test_idempotent_request_identity(self):
+        first = RecoveryRequest("run", "retry", "key-1", ("B", "A"), "gpt@high")
+        self.assertEqual(first.targets, ("A", "B"))
+        self.assertTrue(RecoveryRequest("run", "retry", "key-1", ("A", "B"), "gpt@high").replays(first))
+        self.assertFalse(RecoveryRequest("run", "retry", "key-2", ("A",)).replays(first))
+        self.assertFalse(RecoveryRequest("other", "retry", "key-1", ("A",)).replays(first))
+        for changed in (dict(targets=("A",)), dict(retry_model=None), dict(operation="handoff")):
+            with self.subTest(changed=changed), self.assertRaisesRegex(SchemaValidationError, "conflict"):
+                replace(first, **changed).replays(first)
+        for bad in (dict(targets=()), dict(targets=("A", "A")), dict(idempotency_key=""), dict(operation="all")):
+            with self.subTest(bad=bad), self.assertRaises(SchemaValidationError):
+                replace(first, **bad)
+
+    def test_handoff_plan_lists_only_targets_needing_verification(self):
+        a, b, c = (NodeKey("run", "task", t) for t in TASKS)
+        plan = HandoffPlan("run", MILESTONE, "1" * 40, "2" * 40, (
+            HandoffObligation(a, HandoffGroup.VERIFY, ("src/b.py", "src/a.py"), ("B001",)),
+            HandoffObligation(b, HandoffGroup.UNTOUCHED, (), ("B001",)),
+            HandoffObligation(c, HandoffGroup.RERUN),
+        ))
+        self.assertEqual(plan.outstanding, (a, c))
+        self.assertEqual(plan.obligations[0].paths, ("src/a.py", "src/b.py"))
+        invalid = (
+            lambda: HandoffObligation(b, HandoffGroup.UNTOUCHED, ("src/a.py",)),
+            lambda: HandoffObligation(a, HandoffGroup.VERIFY, ("src/a.py", "src/a.py")),
+            lambda: HandoffObligation(a, HandoffGroup.VERIFY, ("../escape.py",)),
+            lambda: replace(plan, handoff_sha=plan.baseline_sha),
+            lambda: replace(plan, obligations=plan.obligations[:1] * 2),
+            lambda: replace(plan, obligations=(HandoffObligation(NodeKey("other", "task", "A"), HandoffGroup.RERUN),)),
+            lambda: replace(plan, obligations=(HandoffObligation(NodeKey("run", "milestone", "M2"),
+                                                                 HandoffGroup.VERIFY),)),
+        )
+        for index, build in enumerate(invalid):
+            with self.subTest(index=index), self.assertRaises(SchemaValidationError):
+                build()
+
+
+if __name__ == "__main__":
+    unittest.main()
