@@ -112,7 +112,7 @@ from .notifier import AttentionEvent, AttentionNotifier
 from . import report as _report_module
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
-from .schemas import CriterionBinding, PlanDAG, RunStatus, TaskStatus, is_worktree_id
+from .schemas import CriterionBinding, PlanDAG, RunStatus, TaskSpec, TaskStatus, TaskTier, is_worktree_id
 from .workflow_recommend import (
     LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
     build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
@@ -305,6 +305,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis/chat"), "_post_run_diagnosis_chat"),
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
     ("POST", re.compile(r"/api/runs/start"), "_post_run_start"),
+    ("POST", re.compile(r"/api/runs/repair-preview"), "_post_run_repair_preview"),
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
     ("POST", re.compile(r"/api/runs/([^/]+)/retry"), "_post_run_retry"),
     ("POST", re.compile(r"/api/runs/([^/]+)/resolve"), "_post_run_resolve"),
@@ -885,6 +886,7 @@ def _expected_workspace(payload: Mapping[str, Any]) -> tuple[str, int] | None:
 # These handlers check the expected workspace inside their own lock.
 _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
     "_post_run_control", "_post_run_approval_policy", "_post_run_translations", "_post_run_start",
+    "_post_run_repair_preview",
     "_post_run_diagnosis", "_post_run_diagnosis_chat", "_post_workspace_open", "_get_run_case_export",
 })
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
@@ -6140,6 +6142,58 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server._launch_lock:
             self._check_run_workspace(self._run_expected)
             self._start_run(payload)
+
+    def _post_run_repair_preview(self) -> None:
+        """Read-only repair authorization for the launch confirmation: no run, no model call, no secret."""
+        payload = self._read_json_body()
+        unknown = sorted(payload.keys() - {"lineup", "scenes", "allow_repair_effort_step_up"})
+        if unknown:
+            raise _BadRequest(f"Unknown repair preview field(s): {', '.join(unknown)}")
+        if "lineup" not in payload:
+            raise _BadRequest("lineup is required")
+        allow = payload.get("allow_repair_effort_step_up", False)
+        if type(allow) is not bool:
+            raise _BadRequest("allow_repair_effort_step_up must be a boolean")
+        with self.server._launch_lock:
+            # The same workspace guard, lineup and scene normalization and readiness check as a launch.
+            self._check_run_workspace(self._run_expected)
+            with self.server.config_lock:
+                repo, loader, store = self.server.repo_path, self.server.loader, self.server.store
+                workspace = {"path": str(repo), "generation": self.server.workspace_generation}
+            lineup = self._structured_lineup(payload["lineup"], loader.current)
+            validated_scenes = None
+            if "scenes" in payload:
+                try:
+                    validated_scenes = scene_mode.validate_scene_table(payload["scenes"])
+                except ValueError as exc:
+                    raise _BadRequest(str(exc)) from exc
+            overrides = lineup["model_overrides"]
+            self._preflight("overnight", lineup, model_overrides=overrides)
+            scenes = None
+            if validated_scenes is not None:
+                normalized, _ = scene_mode.normalize_scene_table(validated_scenes, self._readiness())
+                # A launch saves a table only when some slot has a target; the engine then reads None.
+                if any(specs for slots in normalized.values() for specs in slots.values()):
+                    scenes = scene_mode.validate_scene_table(normalized)
+            engine = OrchestrationEngine(repo, loader, store, credentials_path=self.server.credentials_path)
+            # Before planning there are no tasks, so show each execution role's ceiling. Nodes may narrow it later.
+            plans = {
+                f"task:{role}": asdict(engine.preview_repair(
+                    task=TaskSpec(id=f"preview-{role}", title=role, tier=tier, assignee_role=role),
+                    overrides=overrides, scenes=scenes, allow_repair_effort_step_up=allow,
+                ))
+                for role, tier in (("bulk_worker", TaskTier.ROUTINE), ("critical_executor", TaskTier.CRITICAL))
+                if role in loader.current.roles
+            }
+            plans["milestone:"] = asdict(engine.preview_repair(
+                task=None, overrides=overrides, scenes=scenes, allow_repair_effort_step_up=allow,
+            ))
+        authorization = plans["milestone:"]["authorization"]
+        self._send_json(200, {"repair_snapshot": {
+            "version": plans["milestone:"]["version"], "workspace": workspace,
+            "allow_repair_effort_step_up": allow, "lineup_digest": authorization["lineup_digest"],
+            "scenes_digest": authorization["scenes_digest"], "plans": plans,
+        }})
 
     def _effective_lineup(self, overrides: dict[str, str], config: BatonConfig | None = None) -> dict[str, Any]:
         if config is None:

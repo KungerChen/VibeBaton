@@ -66,6 +66,24 @@ import {
   type WorkspaceInfo,
 } from './client';
 import type { BlockedScope, LiveOutputChunk } from './client';
+import {
+  RepairPlanChangedError,
+  type GuidedLaunchRunRequest,
+  type RepairPlanChangedResponse,
+  type RepairPreviewRequest,
+  type RepairSnapshot,
+  type RoleCallPurpose,
+} from './client';
+import {
+  EXPECTED_LEGACY_CALLS,
+  EXPECTED_V1_CALLS,
+  EXPECTED_V1_COUNTS,
+  EXPECTED_V1_EXECUTORS,
+  LEGACY_REPAIR_EVENTS,
+  V1_REPAIR_EVENTS,
+  type ExpectedCallClassification,
+  type RepairFixtureEvent,
+} from '../engine/repairEvents.fixture';
 
 const health = { status: 'ok', version: 'test' };
 
@@ -2078,4 +2096,266 @@ test('updateStudioSettings and restartStudio call the host studio endpoints', as
       expect.objectContaining({ method: 'POST', body: JSON.stringify({}) }),
     ],
   ]);
+});
+
+// Phase 32 M7: read-only repair preview, launch confirmation and the golden repair events.
+
+const repairTarget = (role: string, effort: RepairSnapshot['plans'][string]['slots'][number]['highest_effort']) => ({
+  role, provider: 'claude_sub', model: 'claude-haiku-5-5', effort, speed: '',
+});
+
+const repairSnapshot: RepairSnapshot = {
+  version: 1,
+  workspace: { path: 'D:/repo', generation: 3 },
+  allow_repair_effort_step_up: true,
+  lineup_digest: 'a'.repeat(64),
+  scenes_digest: 'b'.repeat(64),
+  plans: {
+    'task:bulk_worker': {
+      authorization: {
+        workspace: 'D:/repo',
+        seats: [{
+          target: repairTarget('bulk_worker', 'high'), source: 'lineup', purpose: 'execute', fallback: false,
+          allocated: false, allocation_source: 'primary', shadowed_pin: false,
+        }],
+        allow_repair_effort_step_up: true,
+        escalate_role: 'critical_executor',
+        lineup_digest: 'a'.repeat(64),
+        scenes_digest: 'b'.repeat(64),
+        exclusions: [],
+      },
+      slots: [{
+        start: repairTarget('bulk_worker', 'high'),
+        upgrades: [
+          { target: repairTarget('bulk_worker', 'xhigh'), role_takeover: false, capability_upgrade: true, availability_fallback: false },
+          { target: repairTarget('bulk_worker', 'max'), role_takeover: false, capability_upgrade: true, availability_fallback: false },
+        ],
+        takeovers: [],
+        fallbacks: [],
+        highest_effort: 'max',
+        restriction: '',
+        unavailable_reason: '',
+        verified_capability: true,
+      }],
+      version: 1,
+      generated_at: '',
+    },
+  },
+};
+
+const lineup = {
+  roles: { bulk_worker: 'claude_sub', critical_executor: 'codex_sub' },
+  model_overrides: { bulk_worker: 'claude_sub:claude-haiku-5-5@high', critical_executor: 'codex_sub:gpt-6.2-sol@high' },
+};
+
+test('previewRepair posts the lineup, scenes and switch to the workspace-bound read-only route', async () => {
+  const workspace = { path: 'D:/repo', generation: 3 };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json({ repair_snapshot: repairSnapshot }));
+  const client = new BatonApiClient('', fetchImpl, workspace);
+  await client.init();
+  const body = {
+    lineup,
+    scenes: {
+      backend_core: { review: [], execute: [] },
+      backend_bulk: { review: [], execute: ['claude_sub:claude-haiku-5-5@high'] },
+      frontend_core: { review: [], execute: [] },
+      frontend_bulk: { review: [], execute: [] },
+      copy_core: { review: [], execute: [] },
+      copy_bulk: { review: [], execute: [] },
+    },
+    allow_repair_effort_step_up: true,
+  } satisfies RepairPreviewRequest;
+
+  await expect(client.previewRepair(body)).resolves.toEqual({ repair_snapshot: repairSnapshot });
+  const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) });
+  expect(fetchImpl.mock.calls[1]).toEqual([
+    `/api/runs/repair-preview?${query}`, { ...jsonRequest('POST', body), cache: 'no-store' },
+  ]);
+});
+
+test('previewRepair surfaces explicit refusals as ApiError and never fakes a preview in demo mode', async () => {
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(
+    { error: 'allow_repair_effort_step_up must be a boolean' }, { status: 400 },
+  )).mockResolvedValueOnce(Response.json({ code: 'WORKSPACE_CHANGED', error: 'The workspace changed' }, { status: 409 }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  await expect(client.previewRepair({ lineup })).rejects.toMatchObject({ name: 'ApiError', status: 400 });
+  await expect(client.previewRepair({ lineup })).rejects.toMatchObject({ status: 409, code: 'WORKSPACE_CHANGED' });
+
+  const demo = new BatonApiClient('', vi.fn<typeof fetch>());
+  await expect(demo.previewRepair({ lineup })).rejects.toMatchObject({ status: 0 });
+});
+
+test('a guided launch carries the confirmed snapshot unchanged with its switch', async () => {
+  const started = { run_id: 'r1', daemon_pid: 7, status: 'STARTED' };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(started, { status: 201 }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const payload = {
+    launch_request_id: 'launch-1', rfc_markdown: '# RFC', lineup,
+    allow_repair_effort_step_up: true, repair_snapshot: repairSnapshot,
+  } satisfies GuidedLaunchRunRequest & { launch_request_id: string };
+  await expect(client.startGuidedRun(payload)).resolves.toEqual(started);
+  expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/start', {
+    ...jsonRequest('POST', payload), signal: expect.any(AbortSignal),
+  });
+  // A launch without a lineup has no confirmation entry and cannot claim a repair authorization.
+  expectTypeOf<{ launch_request_id: string; role_providers: Record<string, string>; repair_snapshot: RepairSnapshot }>()
+    .not.toMatchTypeOf<GuidedLaunchRunRequest>();
+  expectTypeOf<{ launch_request_id: string; model_overrides: Record<string, string>; allow_repair_effort_step_up: true }>()
+    .not.toMatchTypeOf<GuidedLaunchRunRequest>();
+});
+
+test('maps REPAIR_PLAN_CHANGED to a typed error that carries the new preview', async () => {
+  const changed = { ...repairSnapshot, plans: {} };
+  const conflict = { code: 'REPAIR_PLAN_CHANGED', error: 'Confirm the repair plan again', repair_snapshot: changed } satisfies RepairPlanChangedResponse;
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(conflict, { status: 409 }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+
+  const result = client.startGuidedRun({ launch_request_id: 'launch-1', lineup, repair_snapshot: repairSnapshot });
+  await expect(result).rejects.toBeInstanceOf(RepairPlanChangedError);
+  await expect(result).rejects.toMatchObject({ status: 409, code: 'REPAIR_PLAN_CHANGED', snapshot: changed, data: conflict });
+});
+
+test.each([
+  { status: 409, body: { code: 'REPAIR_PLAN_CHANGED' } },
+  { status: 409, body: { code: 'REPAIR_PLAN_CHANGED', repair_snapshot: { version: '1', plans: {}, allow_repair_effort_step_up: false } } },
+  { status: 400, body: { code: 'REPAIR_PLAN_CHANGED', repair_snapshot: repairSnapshot } },
+  { status: 409, body: { code: 'WORKSPACE_CHANGED', repair_snapshot: repairSnapshot } },
+])('keeps a generic ApiError for HTTP $status $body.code outside the repair contract', async ({ status, body }) => {
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(body, { status }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const result = client.startGuidedRun({ launch_request_id: 'launch-1', lineup });
+  await expect(result).rejects.toMatchObject({ name: 'ApiError', status, code: body.code });
+  await expect(result).rejects.not.toBeInstanceOf(RepairPlanChangedError);
+});
+
+test('an exact path approval echoes the digest of the request the user reviewed', async () => {
+  const resolved = { run_id: 'r1', decision: 'approve', daemon_pid: 9 };
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(resolved));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const decision = {
+    decision_id: 'd1', decision_kind: 'task_scope_amendment', milestone_id: 'M1', task_id: 'T1', candidate_sha: 'c'.repeat(40),
+    purpose: 'repair_paths', cycle: 0, candidate_id: 'cand-1', repair_paths_digest: 'd'.repeat(64),
+    repair_paths: {
+      baseline: {
+        candidate: {
+          node: { run_id: 'r1', node_kind: 'task', target_id: 'T1' }, cycle: 0, candidate_id: 'cand-1',
+          base_sha: 'b'.repeat(40), candidate_sha: 'c'.repeat(40), tree_sha: 'e'.repeat(40), repair_contract: 1,
+        },
+        round: 1,
+      },
+      missing: [
+        { issue_id: 'B001', path: 'ui/[id].tsx', operation: 'rename', reason: 'Move the page' },
+        { issue_id: 'B001', path: 'ui/[slug].tsx', operation: 'rename', reason: 'Move the page' },
+      ],
+    },
+  } satisfies OpenDecision;
+  const body = {
+    decision: 'approve', decision_id: decision.decision_id, expected_policy_version: 2, idempotency_key: 'k-1',
+    repair_paths_digest: decision.repair_paths_digest,
+  } satisfies ResolveRunRequest;
+  await expect(client.resolveRun('r1', body)).resolves.toEqual(resolved);
+  expect(fetchImpl.mock.calls[1]).toEqual(['/api/runs/r1/resolve', jsonRequest('POST', body)]);
+});
+
+const CALL_PURPOSES: readonly RoleCallPurpose[] = [
+  'task_execute', 'task_repair', 'task_review', 'task_scope_review', 'milestone_repair', 'milestone_review', 'merge_conflict',
+];
+
+function payload(event: RepairFixtureEvent): Record<string, unknown> {
+  return JSON.parse(event.payload_json) as Record<string, unknown>;
+}
+
+function calls(events: readonly RepairFixtureEvent[], expected: readonly ExpectedCallClassification[]) {
+  const byId = new Map(events.map((event) => [event.id, event]));
+  return expected.map((item) => ({ item, invoked: byId.get(item.invokedId), completed: byId.get(item.completedId) }));
+}
+
+test.each([
+  { name: 'v1', events: V1_REPAIR_EVENTS, expected: EXPECTED_V1_CALLS },
+  { name: 'legacy', events: LEGACY_REPAIR_EVENTS, expected: EXPECTED_LEGACY_CALLS },
+])('golden $name events: every model call has exactly one expected classification', ({ events, expected }) => {
+  const invoked = events.filter((event) => event.kind === 'role_invoked').map((event) => event.id);
+  const completed = events.filter((event) => event.kind === 'role_completed').map((event) => event.id);
+  expect(expected.map((item) => item.invokedId)).toEqual(invoked);
+  expect(expected.map((item) => item.completedId)).toEqual(completed);
+  for (const { item, invoked: start, completed: end } of calls(events, expected)) {
+    const data = payload(end!);
+    expect(start!.task_id ?? start!.milestone_id).toBe(item.node.id);
+    expect(item.node.kind).toBe(start!.task_id ? 'task' : 'milestone');
+    expect({ role: data.role, provider: data.provider, model: data.model }).toEqual(item.actual);
+    expect(start!.actor).toBe(`${item.actual.role}:${item.actual.model}`);
+  }
+  expect(new Set(events.map((event) => event.id)).size).toBe(events.length);
+  expect(events.map((event) => event.id)).toEqual([...events.map((event) => event.id)].sort((a, b) => a - b));
+});
+
+test('golden v1 events: purpose, call ID and attempt come from the payload, never from the role', () => {
+  for (const { item, invoked, completed } of calls(V1_REPAIR_EVENTS, EXPECTED_V1_CALLS)) {
+    const start = payload(invoked!);
+    const end = payload(completed!);
+    expect(CALL_PURPOSES).toContain(item.purpose);
+    expect([start.call_id, start.purpose, start.artifact_key]).toEqual([item.callId, item.purpose, end.artifact_key]);
+    expect([end.call_id, end.purpose]).toEqual([item.callId, item.purpose]);
+    expect(item.seat).toBe(item.purpose!.endsWith('review') ? 'reviewer' : 'executor');
+    expect(item.purpose!.startsWith(item.node.kind)).toBe(true);
+    const attempt = typeof start.correction === 'number' ? start.correction + 1 : start.attempt ?? 1;
+    expect(item.attempt).toBe(attempt);
+  }
+  expect(new Set(EXPECTED_V1_CALLS.map((item) => item.callId)).size).toBe(EXPECTED_V1_CALLS.length);
+});
+
+test('golden v1 events: delegated review, same-model calls, correction, fallback and stop', () => {
+  const kinds = new Set(V1_REPAIR_EVENTS.map((event) => event.kind));
+  for (const kind of ['review_invalid', 'review_issues_updated', 'repair_routing', 'repair_stopped']) expect(kinds).toContain(kind);
+
+  // A milestone_reviewer call on task T1 stays on T1's review seat and does not become its executor.
+  const delegated = EXPECTED_V1_CALLS.filter((item) => item.actual.role === 'milestone_reviewer' && item.node.kind === 'task');
+  expect(delegated).toEqual([expect.objectContaining({ node: { kind: 'task', id: 'T1' }, seat: 'reviewer', purpose: 'task_review' })]);
+  const lastExecutor = (id: string) => EXPECTED_V1_CALLS.filter((item) => item.node.id === id && item.seat === 'executor').at(-1)!.actual;
+  for (const [id, target] of Object.entries(EXPECTED_V1_EXECUTORS)) {
+    expect({ provider: lastExecutor(id).provider, model: lastExecutor(id).model }).toEqual(target);
+  }
+
+  // Executor and reviewer on the same base model are two independent calls with different purposes.
+  const [exec, review] = EXPECTED_V1_CALLS.filter((item) => item.node.id === 'T1').slice(0, 2);
+  expect(exec.actual.model.split('@')[0]).toBe(review.actual.model.split('@')[0]);
+  expect([exec.purpose, review.purpose]).toEqual(['task_execute', 'task_review']);
+  expect(exec.callId).not.toBe(review.callId);
+
+  // The correction re-reviews the same review ID without a repair round.
+  const invalid = V1_REPAIR_EVENTS.find((event) => event.kind === 'review_invalid')!;
+  const corrected = V1_REPAIR_EVENTS.find((event) => event.id === 43)!;
+  expect(payload(invalid)).toMatchObject({ action: 'correct', review_id: 'rv-t1-2' });
+  expect(payload(corrected)).toMatchObject({ review_id: 'rv-t1-2', correction: 1, purpose: 'task_review' });
+  const rounds = (id: string) => new Set(V1_REPAIR_EVENTS.filter((event) => event.task_id === id && event.kind === 'role_invoked'
+    && payload(event).purpose === 'task_repair').map((event) => payload(event).round)).size;
+  expect({ T1: rounds('T1'), T2: rounds('T2') }).toEqual({ T1: EXPECTED_V1_COUNTS.T1.repairRounds, T2: EXPECTED_V1_COUNTS.T2.repairRounds });
+
+  // A fallback channel is an availability fallback, never a capability step-up; the effort change is.
+  const results = V1_REPAIR_EVENTS.filter((event) => event.kind === 'repair_routing' && payload(event).phase === 'result');
+  expect(results.map((event) => [event.task_id, payload(event).availability_fallback, payload(event).capability_upgrade]))
+    .toEqual([['T1', true, false], ['T2', false, true]]);
+
+  const stopped = V1_REPAIR_EVENTS.find((event) => event.kind === 'repair_stopped')!;
+  expect(payload(stopped)).toMatchObject({ reason: 'budget_exhausted', unresolved: EXPECTED_V1_COUNTS.T2.unresolved });
+  for (const id of ['T1', 'T2'] as const) {
+    const own = EXPECTED_V1_CALLS.filter((item) => item.node.id === id);
+    expect(own.length).toBe(EXPECTED_V1_COUNTS[id].modelCalls);
+    expect(own.filter((item) => item.seat === 'reviewer').length).toBe(EXPECTED_V1_COUNTS[id].reviewCalls);
+  }
+});
+
+test('golden legacy events keep the role-based reading and carry no purpose', () => {
+  for (const event of LEGACY_REPAIR_EVENTS) {
+    expect(payload(event)).not.toHaveProperty('purpose');
+    expect(payload(event)).not.toHaveProperty('call_id');
+  }
+  for (const item of EXPECTED_LEGACY_CALLS) {
+    expect(item.seat).toBe(['micro_orchestrator', 'milestone_reviewer'].includes(item.actual.role) ? 'reviewer' : 'executor');
+  }
 });

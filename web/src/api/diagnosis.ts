@@ -188,6 +188,11 @@ export interface RetryRunRequest {
   gate_timeout_sec?: number;
   /** One retry only, as `provider:model` or `provider:model@effort[+speed]`. */
   retry_model?: string;
+  /**
+   * Retry only these failed tasks of the failed milestone (repair-contract runs). Non-empty, no duplicates,
+   * dependencies met; `retry_model` then applies to them alone. Absent keeps the old retry of every failure.
+   */
+  retry_task_ids?: string[];
 }
 
 /**
@@ -239,11 +244,44 @@ export interface PostRunHandoffRequest {
   action: 'prepare' | 'return';
   note?: string;
   idempotency_key?: string;
+  /**
+   * `return` only. True reimplements every failed task of the milestone (list them before confirming); false
+   * skips reimplementation but never verification. Absent keeps the zero-test rerun rule.
+   */
+  rerun_failed_tasks?: boolean;
 }
 
 export interface HandoffApplied {
   handoff_sha: string | null;
   note: string | null;
+  rerun_failed_tasks?: boolean;
+}
+
+export type HandoffGroup = 'rerun' | 'verify' | 'untouched';
+
+/** What one failed task owes after a handoff: reimplement, verify on the handed-back commit, or nothing yet. */
+export interface HandoffObligation {
+  task_id: string;
+  group: HandoffGroup;
+  paths: string[];
+  issue_ids: string[];
+  test_only: boolean;
+}
+
+/** The impact frozen when a handoff is returned (`handoff_plan` of `manual_handoff_returned`). */
+export interface HandoffImpact {
+  baseline_sha: string;
+  handoff_sha: string;
+  changed_paths: string[];
+  operations: Record<string, string>;
+  affected_paths: Record<string, string[]>;
+  integration: { path: string; issue_id: string; operation: string }[];
+  obligations: HandoffObligation[];
+  rerun_task_ids: string[];
+  verify_task_ids: string[];
+  untouched_task_ids: string[];
+  /** Passed tasks the commit changed; the milestone review rechecks their clauses. */
+  affected_passed_task_ids: string[];
 }
 
 /** Prepare returns worktree status. Return starts a daemon or replays a previous return. */
