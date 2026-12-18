@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import web_server
@@ -58,6 +59,8 @@ class TestGuidedLineageApi(GuidedApiTestCase):
         sha = _git(self.repo, "rev-parse", "HEAD")
         _git(self.repo, "checkout", "-q", "main")
         self.store.set_run_result_sha(run_id, sha)
+        # The delivery is committed by hand rather than by the engine, so this is a legacy-contract run.
+        fx.legacy_sample(self.store, run_id)
         self.store.update_run_status(run_id, RunStatus.READY_FOR_FINAL_GATE)
         return sha
 

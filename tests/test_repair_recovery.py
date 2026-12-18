@@ -108,11 +108,10 @@ class RecoveryFixture(unittest.TestCase):
         run = self.store.create_run(self.repo.path, self.rfc, run_id=run_id)
         self.store.register_plan(run, PlanDAG("1", "small", [MilestoneSpec(
             MILESTONE, "Recovery", tasks=[TaskSpec(t, f"Task {t}") for t in TASKS])]))
-        if marker is not None:
-            # Production creation stamps the marker in M7. Here the sample selects its version explicitly.
-            with self.store._connect() as conn:
-                conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
-                             (json.dumps(marker), run))
+        # Production creation stamps the marker since M7. Here the sample selects its version explicitly.
+        with self.store._connect() as conn:
+            conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
+                         (json.dumps(marker) if marker is not None else "{}", run))
         return run
 
     def events(self, run: str, kind: str | None = None) -> list[dict]:

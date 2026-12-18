@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from tests import repair_fixtures as fx
 from tests.no_identity_env import init_repo_without_identity, no_identity_env, run_git
 from vibebaton import engine as engine_module
 from vibebaton import git_ops
@@ -150,14 +151,15 @@ class EngineCommitIdentityTests(unittest.IsolatedAsyncioTestCase):
             "pricing": {"auto_sync": False},
             "diagnosis": {"auto_apply": False},
             "policies": {"auto_resolve_merge_conflicts": False},
-            "providers": {"worker": {}},
+            "providers": {"worker": {"command": ["worker", "--model", "{model}"]}},
             "roles": {
                 "bulk_worker": {"provider": "worker", "model": "flash@low"},
+                "critical_executor": {"provider": "worker", "model": "flash@low"},
                 "milestone_reviewer": {"provider": "worker", "model": "flash@low"},
             },
         }), encoding="utf-8")
         self.rfc_path = self.root / "rfc.md"
-        self.rfc_path.write_text("# Identity test\n", encoding="utf-8")
+        self.rfc_path.write_text("# Identity test\n\n## Verification & Acceptance Criteria\n1. Write work.txt with the configured identity.\n", encoding="utf-8")
         self.plan_path = self.root / "plan.json"
         plan = PlanDAG(
             "v1",
@@ -197,7 +199,7 @@ class EngineCommitIdentityTests(unittest.IsolatedAsyncioTestCase):
         async def _runner(provider: Any, **kwargs: Any) -> CLIResult:
             role = kwargs["extra_env"]["VIBEBATON_ROLE"]
             if role == "milestone_reviewer":
-                return CLIResult("ok", 0, json.dumps({"verdict": "PASS", "summary": "OK"}), "", 0.0, [])
+                return CLIResult("ok", 0, fx.pass_review(kwargs["prompt"], "OK"), "", 0.0, [])
             if state["fail"]:
                 return CLIResult("failed", 1, "", "simulated failure", 0.0, [])
             workdir = Path(kwargs["workdir"])
@@ -344,7 +346,9 @@ class EngineCommitIdentityTests(unittest.IsolatedAsyncioTestCase):
         non_git = self.root / "plain-dir"
         non_git.mkdir()
         store, engine = self._make_engine(non_git)
+        # This non-Git case stubs the entire milestone, including delivery.
         run_id = store.create_run(non_git, self.rfc_path, plan_path=self.plan_path)
+        fx.legacy_sample(store, run_id)
 
         with (
             no_identity_env(),

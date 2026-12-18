@@ -112,7 +112,10 @@ from .notifier import AttentionEvent, AttentionNotifier
 from . import report as _report_module
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
-from .schemas import CriterionBinding, PlanDAG, RunStatus, TaskSpec, TaskStatus, TaskTier, is_worktree_id
+from .schemas import (
+    CriterionBinding, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus, TaskTier, is_worktree_id,
+)
+from . import review_repair as rr
 from .workflow_recommend import (
     LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
     build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
@@ -1265,6 +1268,43 @@ class _LineageError(Exception):
     def __init__(self, code: str, message: str, **details: Any) -> None:
         super().__init__(message)
         self.code, self.details = code, details
+
+
+_REPAIR_SNAPSHOT_KEYS = frozenset({
+    "version", "workspace", "allow_repair_effort_step_up", "lineup_digest", "scenes_digest", "plans",
+})
+
+
+def _confirmed_repair_snapshot(value: object) -> dict[str, Any]:
+    """Check the shape of a repair_snapshot echoed by a launch. Its content is compared after a rebuild."""
+    try:
+        if not isinstance(value, dict) or value.keys() != _REPAIR_SNAPSHOT_KEYS:
+            raise ValueError("fields")
+        workspace, plans = value["workspace"], value["plans"]
+        if (type(value["version"]) is not int or type(value["allow_repair_effort_step_up"]) is not bool
+                or not isinstance(value["lineup_digest"], str) or not isinstance(value["scenes_digest"], str)
+                or not isinstance(workspace, dict) or workspace.keys() != {"path", "generation"}
+                or not isinstance(workspace["path"], str) or type(workspace["generation"]) is not int
+                or not isinstance(plans, dict) or not plans):
+            raise ValueError("types")
+        for key, plan in plans.items():
+            if not isinstance(key, str) or not isinstance(plan, dict):
+                raise ValueError("plans")
+            rr.decode_repair_snapshot(plan)
+    except (AttributeError, KeyError, TypeError, ValueError, SchemaValidationError) as exc:
+        raise _BadRequest("repair_snapshot is malformed") from exc
+    return value
+
+
+def _same_repair_snapshot(confirmed: dict[str, Any], current: dict[str, Any]) -> bool:
+    """Compare every authorizing field of two typed previews. Timestamps carry no authority."""
+    if any(confirmed[key] != current[key] for key in _REPAIR_SNAPSHOT_KEYS - {"plans"}):
+        return False
+    if confirmed["plans"].keys() != current["plans"].keys():
+        return False
+    return not any(rr.repair_snapshot_changed(rr.decode_repair_snapshot(confirmed["plans"][key]),
+                                              rr.decode_repair_snapshot(current["plans"][key]))
+                   for key in current["plans"])
 
 
 class _KeyedLaunchStore(StateStore):
@@ -6167,33 +6207,44 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     validated_scenes = scene_mode.validate_scene_table(payload["scenes"])
                 except ValueError as exc:
                     raise _BadRequest(str(exc)) from exc
-            overrides = lineup["model_overrides"]
-            self._preflight("overnight", lineup, model_overrides=overrides)
-            scenes = None
-            if validated_scenes is not None:
-                normalized, _ = scene_mode.normalize_scene_table(validated_scenes, self._readiness())
-                # A launch saves a table only when some slot has a target; the engine then reads None.
-                if any(specs for slots in normalized.values() for specs in slots.values()):
-                    scenes = scene_mode.validate_scene_table(normalized)
-            engine = OrchestrationEngine(repo, loader, store, credentials_path=self.server.credentials_path)
-            # Before planning there are no tasks, so show each execution role's ceiling. Nodes may narrow it later.
-            plans = {
-                f"task:{role}": asdict(engine.preview_repair(
-                    task=TaskSpec(id=f"preview-{role}", title=role, tier=tier, assignee_role=role),
-                    overrides=overrides, scenes=scenes, allow_repair_effort_step_up=allow,
-                ))
-                for role, tier in (("bulk_worker", TaskTier.ROUTINE), ("critical_executor", TaskTier.CRITICAL))
-                if role in loader.current.roles
-            }
-            plans["milestone:"] = asdict(engine.preview_repair(
-                task=None, overrides=overrides, scenes=scenes, allow_repair_effort_step_up=allow,
+            self._preflight("overnight", lineup, model_overrides=lineup["model_overrides"])
+            snapshot = self._repair_snapshot(lineup, validated_scenes, allow, repo, loader, store, workspace)
+        self._send_json(200, {"repair_snapshot": snapshot})
+
+    def _repair_snapshot(
+        self, lineup: dict[str, Any], validated_scenes: scene_mode.SceneTable | None, allow: bool,
+        repo: Path, loader: HotReloadConfig, store: StateStore, workspace: dict[str, Any],
+    ) -> dict[str, Any]:
+        """What a launch with this lineup authorizes for repair, in the JSON form the client echoes.
+
+        The caller holds the launch lock and ran the launch preflight. Reads the workspace catalog only.
+        """
+        overrides = lineup["model_overrides"]
+        scenes = None
+        if validated_scenes is not None:
+            normalized, _ = scene_mode.normalize_scene_table(validated_scenes, self._readiness())
+            # A launch saves a table only when some slot has a target; the engine then reads None.
+            if any(specs for slots in normalized.values() for specs in slots.values()):
+                scenes = scene_mode.validate_scene_table(normalized)
+        engine = OrchestrationEngine(repo, loader, store, credentials_path=self.server.credentials_path)
+        # Before planning there are no tasks, so show each execution role's ceiling. Nodes may narrow it later.
+        plans = {
+            f"task:{role}": asdict(engine.preview_repair(
+                task=TaskSpec(id=f"preview-{role}", title=role, tier=tier, assignee_role=role),
+                overrides=overrides, scenes=scenes, allow_repair_effort_step_up=allow,
             ))
+            for role, tier in (("bulk_worker", TaskTier.ROUTINE), ("critical_executor", TaskTier.CRITICAL))
+            if role in loader.current.roles
+        }
+        plans["milestone:"] = asdict(engine.preview_repair(
+            task=None, overrides=overrides, scenes=scenes, allow_repair_effort_step_up=allow,
+        ))
         authorization = plans["milestone:"]["authorization"]
-        self._send_json(200, {"repair_snapshot": {
+        return json.loads(json.dumps({
             "version": plans["milestone:"]["version"], "workspace": workspace,
             "allow_repair_effort_step_up": allow, "lineup_digest": authorization["lineup_digest"],
             "scenes_digest": authorization["scenes_digest"], "plans": plans,
-        }})
+        }))
 
     def _effective_lineup(self, overrides: dict[str, str], config: BatonConfig | None = None) -> dict[str, Any]:
         if config is None:
@@ -6486,6 +6537,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest(str(exc)) from exc
         if "criterion_bindings" in payload and selected_lineup is None:
             raise _BadRequest("criterion_bindings requires a lineup")
+        repair_allow = payload.get("allow_repair_effort_step_up", False)
+        if type(repair_allow) is not bool:
+            raise _BadRequest("allow_repair_effort_step_up must be a boolean")
+        if selected_lineup is None and {"allow_repair_effort_step_up", "repair_snapshot"} & payload.keys():
+            raise _BadRequest("allow_repair_effort_step_up and repair_snapshot require a lineup")
+        confirmed_repair = _confirmed_repair_snapshot(payload["repair_snapshot"]) if "repair_snapshot" in payload else None
+        if repair_allow and confirmed_repair is None:
+            raise _BadRequest("allow_repair_effort_step_up requires the repair_snapshot that was shown")
         overrides = selected_lineup["model_overrides"] if selected_lineup is not None else self._lineup_overrides(payload)
         if "panelists" in payload and mode != "panel":
             raise _BadRequest("panelists requires panel mode")
@@ -6548,6 +6607,18 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             selection["criterion_bindings"] = bindings
         if panel is not None:
             selection["panel"] = panel  # the specialists shown on the card are the ones the engine runs
+        if selected_lineup is not None:
+            # Rebuild the authorization from the same inputs and never trust the echoed copy. Without a
+            # confirmation the run keeps today's fixed-effort baseline, which the server saves itself.
+            with self.server.config_lock:
+                loader, workspace = self.server.loader, {"path": str(repo), "generation": self.server.workspace_generation}
+            repair = self._repair_snapshot(selected_lineup, validated_scenes, repair_allow, repo, loader,
+                                           self.server.store, workspace)
+            if confirmed_repair is not None and not _same_repair_snapshot(confirmed_repair, repair):
+                raise _LineageError("REPAIR_PLAN_CHANGED", "The repair path changed after it was shown. Confirm it again.",
+                                    repair_snapshot=repair)
+            selection["allow_repair_effort_step_up"] = repair_allow
+            selection["repair_snapshot"] = repair
         info = _workspace_info(repo)
         if info["is_git_repo"] and not info["has_commits"]:
             # The engine branches off the base branch's head; without a commit it would fail right away.

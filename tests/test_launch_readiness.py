@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host, make_readiness_snapshot
 from vibebaton import cli, cli_registry, credentials, mcp_server, web_server, workflow_recommend
 from vibebaton.config import FallbackTarget, RoleConfig, parse_config_dict
@@ -516,6 +517,8 @@ class LaunchEntryPointTests(unittest.TestCase):
         self.assertNotIn("warnings", started)
         parent = started["run_id"]
         server.store.set_run_result_sha(parent, server.store.get_run(parent)["start_sha"])
+        # Simulated pre-contract completion with no reviewed candidate.
+        fx.legacy_sample(server.store, parent)
         server.store.update_run_status(parent, RunStatus.READY_FOR_FINAL_GATE)
 
         del os.environ["FIXTURE_LAUNCH_API_KEY"]
@@ -536,6 +539,8 @@ class LaunchEntryPointTests(unittest.TestCase):
         self.assertEqual(server.store.get_run(parent)["status"], RunStatus.SUPERSEDED.value)
 
         server.store.set_run_result_sha(child["id"], child["start_sha"])
+        # Simulated pre-contract completion with no reviewed candidate.
+        fx.legacy_sample(server.store, child["id"])
         server.store.update_run_status(child["id"], RunStatus.READY_FOR_FINAL_GATE)
         os.environ["FIXTURE_LAUNCH_API_KEY"] = "fixture-key"
         status, revised = self.request_changes(child["id"])

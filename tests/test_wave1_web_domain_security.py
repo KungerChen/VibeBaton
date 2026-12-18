@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from tests.test_panel_case_export import _seed_panel_run
@@ -348,6 +349,8 @@ class TestItem2SymlinkAndPathTraversal(GuidedApiTestCase):
         sha = _git(self.repo, "rev-parse", "HEAD")
         _git(self.repo, "checkout", "-q", "main")
         self.store.set_run_result_sha(l_run_id, sha)
+        # Simulated pre-contract completion with no reviewed candidate.
+        fx.legacy_sample(self.store, l_run_id)
         self.store.update_run_status(l_run_id, RunStatus.READY_FOR_FINAL_GATE)
 
         with self.store._connect() as conn:

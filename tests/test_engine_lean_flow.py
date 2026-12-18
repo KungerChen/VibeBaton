@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from vibebaton import engine as engine_module
 from vibebaton.case_export import export_sanitized_case
@@ -117,7 +118,9 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         return ok(json.dumps({"verdict": "PASS", "summary": "OK"})), "fake:fake-model"
 
     def launch(self, size: str | None = "small", *, mode: str = "overnight", **selection: object) -> str:
+        # These retries assert exact pre-contract review artifacts and the original lean flow.
         run_id = self.engine.create_run(self.rfc, mode=mode)
+        fx.legacy_sample(self.store, run_id)
         if size is not None:
             lineup = {"roles": {}, "model_overrides": {}, "size": size}
             self.store.log_event(run_id, "guided_launch_selection",

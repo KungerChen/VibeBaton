@@ -21,6 +21,7 @@ from unittest.mock import patch
 # An editable install can point at the main checkout rather than this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from vibebaton import config as config_module
 from vibebaton.cli_runner import CLIResult
@@ -473,7 +474,7 @@ class TestEngineLimitCircuitBreaker(unittest.IsolatedAsyncioTestCase):
         baton = self.repo / ".baton"
         baton.mkdir()
         self.rfc = baton / "00_RFC.md"
-        self.rfc.write_text("# Limit Breaker Test RFC\n\nImplement the requested file.\n", encoding="utf-8")
+        self.rfc.write_text("# Limit Breaker Test RFC\n\nImplement the requested file.\n\n## Verification & Acceptance Criteria\n1. Create the requested output.\n", encoding="utf-8")
         self.config_path = self.fixture.root / "baton.toml"
         self.config_path.write_text(_format_toml_limits(), encoding="utf-8")
         self.store = StateStore(baton / "state.sqlite")
@@ -532,7 +533,7 @@ class TestEngineLimitCircuitBreaker(unittest.IsolatedAsyncioTestCase):
             target.write_text(f"done {call_index}\n", encoding="utf-8")
             stdout = "implemented"
         else:
-            stdout = json.dumps({"verdict": "PASS", "summary": "Looks good"})
+            stdout = fx.pass_review(kwargs["prompt"], "Looks good")
 
         return CLIResult(
             status="ok",

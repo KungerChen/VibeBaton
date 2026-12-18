@@ -370,6 +370,10 @@ class EngineQuotaSleepAndEscalationTests(unittest.IsolatedAsyncioTestCase):
         (self.repo / "app.txt").write_text("base\n", encoding="utf-8")
         subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True, capture_output=True)
         subprocess.run(["git", "commit", "-m", "init"], cwd=self.repo, check=True, capture_output=True)
+        # Match dispatch in production: only the manager checkout contains the run's .baton files.
+        self.worker = self.root / "worker"
+        subprocess.run(["git", "worktree", "add", "--detach", str(self.worker), "HEAD"],
+                       cwd=self.repo, check=True, capture_output=True)
         self.rfc = self.repo / ".baton" / "00_RFC.md"
         self.rfc.parent.mkdir(parents=True, exist_ok=True)
         self.rfc.write_text("# Demo RFC\nImplement feature.\n", encoding="utf-8")
@@ -410,8 +414,8 @@ class EngineQuotaSleepAndEscalationTests(unittest.IsolatedAsyncioTestCase):
                 "pricing": {"auto_sync": False},
                 "policies": {"max_quota_sleep_sec": max_quota_sleep_sec},
                 "providers": {
-                    "claude_sub": {"command": ["claude"], "max_concurrency": 1, "cooldown_backoff_sec": [300]},
-                    "codex_sub": {"command": ["codex"], "max_concurrency": 1, "cooldown_backoff_sec": [300]},
+                    "claude_sub": {"command": ["claude", "--model", "{model}"], "max_concurrency": 1, "cooldown_backoff_sec": [300]},
+                    "codex_sub": {"command": ["codex", "--model", "{model}"], "max_concurrency": 1, "cooldown_backoff_sec": [300]},
                 },
                 "roles": roles,
             }),
@@ -424,7 +428,13 @@ class EngineQuotaSleepAndEscalationTests(unittest.IsolatedAsyncioTestCase):
         import time as time_mod
 
         engine = self._make_engine(with_fallback=True)
-        run_id = engine.store.create_run(self.repo, self.rfc)
+        overrides = {"critical_executor": "claude_sub:claude-opus-5-5@medium"}
+        run_id = engine.store.create_run(self.repo, self.rfc, model_overrides=overrides)
+        engine.store.register_plan(run_id, self._PlanDAG.from_dict({
+            "milestones": [{"id": "M1", "title": "M1", "tasks": [
+                {"id": "T1", "title": "Task", "assignee_role": "critical_executor"},
+            ]}],
+        }))
         calls: list[str] = []
 
         async def fake_invoke(provider, **kwargs):
@@ -447,7 +457,7 @@ class EngineQuotaSleepAndEscalationTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("vibebaton.engine.invoke_provider", side_effect=fake_invoke):
             res, actor = await engine._invoke_role(
-                run_id, "critical_executor", "Do work", self.repo, "T1_exec_1", {}, task_id="T1", milestone_id="M1",
+                run_id, "critical_executor", "Do work", self.worker, "T1_exec_1", overrides, task_id="T1", milestone_id="M1",
             )
 
         self.assertEqual((res.status, actor), ("ok", "codex_sub:gpt-6.2-sol@max"))
@@ -463,7 +473,8 @@ class EngineQuotaSleepAndEscalationTests(unittest.IsolatedAsyncioTestCase):
         from vibebaton.schemas import RunStatus, TaskStatus
 
         engine = self._make_engine(max_quota_sleep_sec=21600, with_fallback=False)
-        run_id = engine.store.create_run(self.repo, self.rfc)
+        overrides = {"critical_executor": "claude_sub:claude-opus-5-5@medium"}
+        run_id = engine.store.create_run(self.repo, self.rfc, model_overrides=overrides)
         plan = self._PlanDAG.from_dict({
             "milestones": [{
                 "id": "M1",
@@ -507,7 +518,7 @@ class EngineQuotaSleepAndEscalationTests(unittest.IsolatedAsyncioTestCase):
         ):
             res, actor = await asyncio.wait_for(
                 engine._invoke_role(
-                    run_id, "critical_executor", "Work", self.repo, "T1_exec_1", {}, task_id="T1", milestone_id="M1",
+                    run_id, "critical_executor", "Work", self.worker, "T1_exec_1", overrides, task_id="T1", milestone_id="M1",
                 ),
                 timeout=5,
             )
@@ -525,7 +536,8 @@ class EngineQuotaSleepAndEscalationTests(unittest.IsolatedAsyncioTestCase):
         from vibebaton.schemas import RunStatus, TaskStatus
 
         engine = self._make_engine(max_quota_sleep_sec=21600, with_fallback=False)
-        run_id = engine.store.create_run(self.repo, self.rfc)
+        overrides = {"critical_executor": "claude_sub:claude-opus-5-5@medium"}
+        run_id = engine.store.create_run(self.repo, self.rfc, model_overrides=overrides)
         plan = self._PlanDAG.from_dict({
             "milestones": [{
                 "id": "M1",
@@ -558,7 +570,7 @@ class EngineQuotaSleepAndEscalationTests(unittest.IsolatedAsyncioTestCase):
             reassigned_task = asyncio.create_task(reassign_soon())
             res, actor = await asyncio.wait_for(
                 engine._invoke_role(
-                    run_id, "critical_executor", "Work", self.repo, "T1_exec_1", {}, task_id="T1", milestone_id="M1",
+                    run_id, "critical_executor", "Work", self.worker, "T1_exec_1", overrides, task_id="T1", milestone_id="M1",
                 ),
                 timeout=5,
             )

@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
@@ -56,22 +57,28 @@ class GateReceiptEngineTests(unittest.IsolatedAsyncioTestCase):
             "daemon": {"base_branch": "main", "dev_branch": "dev", "prevent_sleep_windows": False},
             "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
             "policies": {"auto_resolve_merge_conflicts": False},
-            "providers": {"fake": {"command": [sys.executable, "-c", "pass"]}},
+            "providers": {"fake": {"command": [sys.executable, "-c", "pass", "--model", "{model}"]}},
             "roles": {role: {"provider": "fake", "model": "fake-model"} for role in ROLES},
         }), encoding="utf-8")
         self.store = StateStore(baton / "state.sqlite")
         self.engine = OrchestrationEngine(self.repo, HotReloadConfig(config), self.store)
         self.enterContext(patch("vibebaton.engine.pricing.trigger_background_pricing_sync"))
-        self.enterContext(patch.object(self.engine, "_invoke_role", side_effect=self.invoke))
+        self.enterContext(patch("vibebaton.engine.run_provider_cli", side_effect=self.invoke))
+        self.enterContext(patch.object(self.engine, "_invoke_role", wraps=self.engine._invoke_role))
         self.builds_on = "T1_exec_1"  # the call that writes greeting.txt
 
-    async def invoke(self, **kwargs: object) -> tuple[CLIResult, str]:
-        role, key = str(kwargs["role_name"]), str(kwargs["artifact_key"])
+    async def invoke(
+        self, provider: object, *, prompt_file: Path, workdir: Path, prompt: str,
+        extra_env: dict[str, str], **kwargs: object,
+    ) -> CLIResult:
+        role, key = extra_env["VIBEBATON_ROLE"], prompt_file.stem
         if role == "critical_executor":
             if key == self.builds_on:
-                (Path(str(kwargs["workdir"])) / "greeting.txt").write_text("Hello!\n", encoding="utf-8")
-            return ok("done"), "fake:fake-model"
-        return ok(json.dumps({"verdict": "PASS", "summary": "OK"})), "fake:fake-model"
+                (workdir / "greeting.txt").write_text("Hello!\n", encoding="utf-8")
+            return ok("done")
+        review = (fx.pass_review(prompt) if '"candidate_id"' in prompt
+                  else json.dumps({"verdict": "PASS", "summary": "OK"}))
+        return ok(review)
 
     def receipts(self, run_id: str) -> list[dict]:
         return gate_receipts(self.store.get_events(run_id, limit=-1))
@@ -88,6 +95,8 @@ class GateReceiptEngineTests(unittest.IsolatedAsyncioTestCase):
         saved = self.fixture.root / "input.json"
         saved.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         run_id = self.engine.create_run(self.rfc, plan_path=saved)
+        # Manual escalation here asserts the legacy no-review sequence.
+        fx.legacy_sample(self.store, run_id)
         self.store.register_plan(run_id, plan)
         self.store.update_task(run_id, "T1", attempts=2)
         control = VibeBatonMCPServer(default_repo=self.repo, explicit_config=self.engine.config_loader.path)
@@ -122,6 +131,8 @@ class GateReceiptEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_failing_gate_command_leaves_a_failed_receipt_and_the_suite_stops_there(self) -> None:
         self.builds_on = "milestone_M1_fix_r1"  # the first build misses the file; the fix round adds it
         run_id = self.lean_run()
+        # This replay builds on the legacy milestone_M1_fix_r1 call.
+        fx.legacy_sample(self.store, run_id)
         status = await self.engine.execute_run(run_id)
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
         receipts = self.receipts(run_id)
@@ -135,7 +146,16 @@ class GateReceiptEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((row["result"], len(row["receipts"])), ("passed", 2))
 
     async def test_a_task_check_leaves_a_task_receipt(self) -> None:
-        command = EXISTS + " && echo diagnostics > verify-output.txt"
+        await self._check_task_receipt(legacy=True, writes_output=True)
+
+    async def test_v1_task_receipt_belongs_to_the_verified_candidate(self) -> None:
+        await self._check_task_receipt(legacy=False, writes_output=False)
+
+    async def test_v1_writes_during_verification_cannot_earn_a_passing_receipt(self) -> None:
+        await self._check_task_receipt(legacy=False, writes_output=True)
+
+    async def _check_task_receipt(self, *, legacy: bool, writes_output: bool) -> None:
+        command = EXISTS + (" && echo diagnostics > verify-output.txt" if writes_output else "")
         plan = {
             "rfc_version": "v1", "complexity_tier": "S", "summary": "Planned",
             "milestones": [{"id": "M1", "title": "Planned", "gate_commands": [], "tasks": [
@@ -147,7 +167,19 @@ class GateReceiptEngineTests(unittest.IsolatedAsyncioTestCase):
         plan_file.write_text(json.dumps(plan), encoding="utf-8")
         self.builds_on = "M1T1_exec_1"
         run_id = self.engine.create_run(self.rfc, mode="overnight", plan_path=plan_file)
+        if legacy:
+            fx.legacy_sample(self.store, run_id)
         status = await self.engine.execute_run(run_id)
+        if writes_output and not legacy:
+            self.assertEqual(status, RunStatus.FAILED)
+            task = self.store.get_task(run_id, "M1T1")
+            self.assertEqual(task["status"], TaskStatus.FAILED)
+            self.assertIn("Candidate changed", task["last_error"])
+            self.assertFalse(any(r["passed"] for r in self.receipts(run_id)))
+            (milestone,) = self.store.get_milestones(run_id)
+            self.assertEqual(self.fixture.git("rev-parse", milestone["branch_name"]), self.fixture.initial_sha)
+            self.assertEqual(self.fixture.git("rev-parse", "main"), self.fixture.initial_sha)
+            return
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
         self.assertEqual([(r["scope"], r["target_id"], r["command"], r["passed"]) for r in self.receipts(run_id)],
                          [("task", "M1T1", command, True)])

@@ -28,6 +28,7 @@ from .review_repair import (
     TakeoverReason, apply_round, compatibility_projection, decode_state, queue_review, require_contract,
     CycleOpening, RecoveryView, RepairBudget, RetryScope, Usage, node_cycle, open_cycle, recovery_point, repair_trigger,
     candidate_ref, HandoffGroup, HandoffObligation, HandoffPlan, registered_dispatch, VoidCredential, RepairAttempt,
+    REPAIR_CONTRACT,
 )
 from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
 
@@ -1769,7 +1770,10 @@ class StateStore:
         self, conn: sqlite3.Connection, run_id: str, mode: str,
         approval_policy: ApprovalPolicy | None, guided_launch_selection: dict[str, Any] | None,
     ) -> None:
-        self._log_event_in_conn(conn, run_id, "run_created", message=f"Run created in {mode} mode")
+        # Every new run, including a lineage child, starts on the current repair contract. A child
+        # carries no counts, authorization or closures from its parent (RFC section 7).
+        self._log_event_in_conn(conn, run_id, "run_created", message=f"Run created in {mode} mode",
+                                payload={"repair_contract": REPAIR_CONTRACT})
         if approval_policy is not None:
             self._log_approval_policy_in_conn(conn, run_id, approval_policy)
         if guided_launch_selection is not None:

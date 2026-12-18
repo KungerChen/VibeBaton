@@ -1361,6 +1361,9 @@ export interface HandoffInvocation {
   created_at: number;
   status: string | null;
   duration_sec: number | null;
+  /** Repair-contract calls only: what the call was for. A task review by `milestone_reviewer` stays on the task's review seat. */
+  purpose?: RoleCallPurpose;
+  call_id?: string;
 }
 
 export interface RunHandoff {

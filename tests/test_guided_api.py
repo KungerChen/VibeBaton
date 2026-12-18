@@ -91,6 +91,7 @@ from vibebaton.git_ops import GitError, create_backup_tag, restore_backup_tag
 from vibebaton.rfc_checker import check_rfc_readiness
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_cli_registry import HTTP_KEY_ENVS, fake_cli_env, fake_calls
 from tests.test_web_server import WebServerTestCase
@@ -157,7 +158,8 @@ class GuidedApiTestCase(WebServerTestCase):
     def seed_run(self, status: RunStatus = RunStatus.RUNNING, *, verify_cmd: str | None = None) -> str:
         rfc = self.repo / ".baton" / "00_RFC.md"
         rfc.write_text("# Seeded RFC\n", encoding="utf-8")
-        run_id = self.store.create_run(self.repo, rfc)
+        # Statuses below are written directly rather than produced by the engine: a legacy-contract run.
+        run_id = fx.legacy_sample(self.store, self.store.create_run(self.repo, rfc))
         plan = PlanDAG(
             rfc_version="v1.0",
             complexity_tier="S",

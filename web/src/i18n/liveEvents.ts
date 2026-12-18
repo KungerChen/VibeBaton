@@ -333,6 +333,12 @@ export function translateEventKind(kind: string, locale: Locale): string {
   return locale === 'en' ? kind.replace(/_/g, ' ') : kind;
 }
 
+/** The seat a repair-contract call belongs to, such as "Task Review"; null for older calls without a purpose. */
+export function translateCallPurpose(purpose: unknown, locale: Locale): string | null {
+  return typeof purpose === 'string' && Object.hasOwn(CALL_PURPOSE_LABELS, purpose)
+    ? CALL_PURPOSE_LABELS[purpose][locale] : null;
+}
+
 export function translateTier(tier: string, locale: Locale): string {
   const entry = TIER_LABELS[tier.toLowerCase()];
   return entry ? entry[locale] : tier;

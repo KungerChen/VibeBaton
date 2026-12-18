@@ -51,6 +51,7 @@ from vibebaton.db import ActiveRunError, RetriedTasks, StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus, TaskTier
 from vibebaton.schemas import RunLimitPause
+from tests import repair_fixtures as fx
 
 
 class HandoffRunCase(unittest.TestCase):
@@ -72,9 +73,10 @@ class HandoffRunCase(unittest.TestCase):
         self.rfc.write_text("# Manual recovery\n", encoding="utf-8")
 
         self.store = StateStore(self.repo / ".baton" / "state.sqlite", workspace=self.repo)
-        self.run_id = self.store.create_run(
+        # Failures and handoffs are written here directly rather than produced by the engine: a legacy run.
+        self.run_id = fx.legacy_sample(self.store, self.store.create_run(
             self.repo, self.rfc, run_id="run-handoff-012abc", model_overrides=self.model_overrides,
-        )
+        ))
         self.plan = PlanDAG("v1", "Manual recovery", [
             MilestoneSpec("M1", "Recover tasks", tasks=[
                 TaskSpec("M1-T1", "Implement recovery"),

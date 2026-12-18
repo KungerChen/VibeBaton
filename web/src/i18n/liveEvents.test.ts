@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { LEGACY_REPAIR_EVENTS, V1_REPAIR_EVENTS, type RepairFixtureEvent } from '../engine/repairEvents.fixture';
-import { formatLiveEventMessage, localizeFinalGateSummary, translateEventKind, translateTier } from './liveEvents';
+import { formatLiveEventMessage, localizeFinalGateSummary, translateCallPurpose, translateEventKind, translateTier } from './liveEvents';
 
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 
@@ -799,6 +799,26 @@ describe('repair contract events', () => {
       });
       expect(badReason.summary).not.toContain('javascript:');
       expect(badReason.summary).toContain('B001');
+    }
+  });
+});
+
+describe('translateCallPurpose', () => {
+  test('names the seat of every repair-contract purpose in both locales and ignores older calls', () => {
+    const purposes = ['task_execute', 'task_repair', 'task_review', 'task_scope_review',
+      'milestone_repair', 'milestone_review', 'merge_conflict'] as const;
+    for (const purpose of purposes) {
+      const en = translateCallPurpose(purpose, 'en');
+      const zh = translateCallPurpose(purpose, 'zh');
+      expect(en).toMatch(/^[A-Z][A-Za-z ]+$/);
+      expect(zh).toMatch(CJK_REGEX);
+    }
+    // A task review by the milestone reviewer is still the task's review seat.
+    expect(translateCallPurpose('task_review', 'en')).toBe('Task Review');
+    expect(translateCallPurpose('task_review', 'zh')).toBe('任务审核');
+    for (const value of [undefined, null, '', 'milestone_reviewer', 'toString', '__proto__', 3]) {
+      expect(translateCallPurpose(value, 'en')).toBeNull();
+      expect(translateCallPurpose(value, 'zh')).toBeNull();
     }
   });
 });

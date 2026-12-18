@@ -694,6 +694,36 @@ def record_model_upgrades(
             store.log_event(run_id, "model_upgrade_available", payload={"upgrades": upgrades})
 
 
+def _within_launch(
+    snapshot: rr.RepairSnapshot, shown: dict[str, rr.RepairSnapshot] | None, plan_key: str,
+) -> rr.RepairSnapshot:
+    """Intersect each live route with its own confirmed starting seat, purpose and order."""
+    if shown is None:
+        return snapshot
+    plan = shown.get(plan_key)
+    original = {s.start: s for s in plan.slots} if plan else {}
+    permitted = plan.authorization.seats if plan else ()
+    seats = tuple(s for s in snapshot.authorization.seats if s in permitted or s.source == "pinned")
+    slots = []
+    for slot in snapshot.slots:
+        prior = original.get(slot.start)
+        if prior is None:
+            continue
+        upgrades = tuple(o for o in prior.upgrades if o in slot.upgrades)
+        highest = slot.start.effort
+        for option in upgrades:
+            if replace(option.target, effort=slot.start.effort) == slot.start:
+                highest = option.target.effort
+        slots.append(replace(
+            slot, upgrades=upgrades, highest_effort=highest,
+            takeovers=tuple(o for o in prior.takeovers if o in slot.takeovers),
+            fallbacks=tuple(t for t in prior.fallbacks if t in slot.fallbacks),
+            verified_capability=prior.verified_capability and slot.verified_capability,
+            unavailable_reason=slot.unavailable_reason or prior.unavailable_reason,
+        ))
+    return replace(snapshot, authorization=replace(snapshot.authorization, seats=seats), slots=tuple(slots))
+
+
 class OrchestrationEngine:
     """Self-hosting 4-tier DAG orchestration engine with hot-reload & quota awareness."""
 
@@ -1908,16 +1938,38 @@ class OrchestrationEngine:
         run = self.store.get_run(run_id)
         overrides = json.loads(run["model_overrides_json"] or "{}")
         table = self._run_scene_table(run_id)
+        allow, shown = self._launch_repair_authorization(run_id)
         plans = {}
         for row in self.store.get_tasks(run_id):
             task = TaskSpec.from_dict(json.loads(row["spec_json"]))
-            plans["task:" + task.id] = asdict(self.preview_repair(
-                task=task, overrides=overrides, scenes=table, catalog=catalog,
-            ))
+            plans["task:" + task.id] = asdict(_within_launch(self.preview_repair(
+                task=task, overrides=overrides, scenes=table, catalog=catalog, allow_repair_effort_step_up=allow,
+            ), shown, "task:" + task.assignee_role))
         for domain in ("", *scene_mode.DOMAINS):
-            plans["milestone:" + domain] = asdict(self.preview_repair(
-                task=None, overrides=overrides, scenes=table, domain=domain))
+            plans["milestone:" + domain] = asdict(_within_launch(self.preview_repair(
+                task=None, overrides=overrides, scenes=table, domain=domain, allow_repair_effort_step_up=allow,
+            ), shown, "milestone:"))
         return self.store.freeze_repair_authorization(run_id, plans)
+
+    def _launch_repair_authorization(self, run_id: str) -> tuple[bool, dict[str, rr.RepairSnapshot] | None]:
+        """The step-up switch and the targets the launch confirmed, from this run's own creation record.
+
+        CLI, MCP, older clients and revisions have no confirmation: the switch stays off and the
+        freeze uses the configuration in force now. A confirmed launch can only narrow from here.
+        """
+        selection = self._guided_launch_selection(run_id)
+        confirmed = selection.get("repair_snapshot")
+        if not isinstance(confirmed, dict):
+            return False, None
+        try:
+            if confirmed["workspace"]["path"] != str(self.repo_path):
+                return False, {}
+            shown = {key: rr.decode_repair_snapshot(plan) for key, plan in confirmed["plans"].items()}
+        except (AttributeError, KeyError, TypeError, SchemaValidationError):
+            return False, {}  # an unreadable confirmation authorizes no repair path
+        allow = (selection.get("allow_repair_effort_step_up") is True
+                 and confirmed.get("allow_repair_effort_step_up") is True)
+        return allow, shown
 
     def _check_repair_control(self, run_id: str) -> None:
         self._check_dispatch_pause(run_id)
@@ -3292,6 +3344,7 @@ class OrchestrationEngine:
         legacy_scene: bool = False,
         on_merge_base: Callable[[str], None] | None = None,
         isolate_at: str | None = None,
+        on_resolution_attempt: Callable[[list[str]], None] | None = None,
     ) -> MergeResult:
         """Serialize integration merges and dispatch callbacks on the engine event loop."""
         # Isolated resolutions are called by _publish_candidate under the same lock.
@@ -3354,6 +3407,8 @@ class OrchestrationEngine:
                     model_overrides=json.loads(run.get("model_overrides_json") or "{}"),
                 )
                 attempts += 1
+                if on_resolution_attempt is not None:
+                    on_resolution_attempt(files.copy())
                 return res.status == "ok"
 
             def resolver(merge_wt: Path, files: list[str], context: str) -> bool:
@@ -4501,6 +4556,8 @@ class OrchestrationEngine:
             raise RepairStopped("milestone_moved")
         rewrite = None
         verdict = None
+        # A clean rebase can also require rechecking. Only a resolver attempt represents a conflict.
+        resolutions: list[list[str]] = []
         try:
             try:
                 ready = prepare_candidate_merge(workdir, state, facts, path, source, target)
@@ -4509,7 +4566,7 @@ class OrchestrationEngine:
                     raise
                 await self._merge_with_conflict_resolution(
                     rid, source, target, message, gate_commands=None, scope_id=state.node.target_id,
-                    source_sha=original.candidate_sha, isolate_at=before)
+                    source_sha=original.candidate_sha, isolate_at=before, on_resolution_attempt=resolutions.append)
                 raise GitError("Resolution did not produce an isolated candidate")
         except git_ops.MergeRecheckRequired as exc:
             rewrite = exc
@@ -4538,7 +4595,18 @@ class OrchestrationEngine:
                 checkout = isolated
                 _run_git(checkout, ["switch", "--no-guess", source])
                 git_ops.seal_candidate_ref(self.repo_path, candidate)
-                state, facts, verdict = await self._recheck_merge(state, checkout, candidate, mid, overrides)
+                try:
+                    state, facts, verdict = await self._recheck_merge(state, checkout, candidate, mid, overrides)
+                except RepairGateFailed as exc:
+                    if not resolutions or exc.suite.environment_error:
+                        raise
+                    conflict = MergeConflictError(original_source[0].removeprefix("refs/heads/"), target,
+                                                  resolutions[0], reason="gate rejected resolution")
+                    self.store.log_event(
+                        rid, "merge_conflict_failed", message=str(conflict),
+                        payload={"conflicted_files": conflict.conflicted_files, "reason": conflict.reason},
+                    )
+                    raise conflict from exc
                 if git_ops.check_sealed_candidate(workdir, original) != original_source[0]:
                     raise GitError("Original checkout changed during recheck")
                 ready = prepare_candidate_merge(checkout, state, facts, path, source, target)
@@ -4558,6 +4626,11 @@ class OrchestrationEngine:
                 raise GitError("Missing merge receipt")
             rr.require_completion(ready, facts, intent=intent, result_sha=proof.result_sha,
                                   target_sha=proof.target_sha, target_tree=proof.target_tree)
+            if resolutions:
+                self.store.log_event(
+                    rid, "merge_conflict_resolved", message=f"Resolved merge conflict in {state.node.target_id}",
+                    payload={"conflicted_files": resolutions[0], "attempts": len(resolutions)},
+                )
             return recorded, facts, proof, verdict
         finally:
             if checkout != workdir:

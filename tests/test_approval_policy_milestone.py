@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_ADAPTER,
     DESKPILOT_CASE,
@@ -89,9 +90,11 @@ class DeskPilotMilestoneTests(unittest.IsolatedAsyncioTestCase):
         if defer:
             self.roles["micro_orchestrator"] = stub_reviewer(_AMENDMENT, _SCOPED_PASS)
         self.plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
-        return self.engine.create_run(
+        # DeskPilot scripts the original milestone verdict and checks the original round identifiers.
+        run_id = self.engine.create_run(
             self.rfc, plan_path=self.plan_path, approval_policy=resolve_launch_policy("overnight", preset, ()),
         )
+        return fx.legacy_sample(self.store, run_id)
 
     async def execute(self, run_id: str, *, resume: bool = False) -> RunStatus:
         async def invoke(*, role_name: str, **kwargs: object) -> tuple[CLIResult, str]:

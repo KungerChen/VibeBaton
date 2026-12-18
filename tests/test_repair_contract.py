@@ -230,10 +230,10 @@ class RepairStoreTests(unittest.TestCase):
         with self.store._connect() as conn:
             payload = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='run_created'",
                                    (run,)).fetchone()[0]
-            self.assertNotIn("repair_contract", json.loads(payload))
-            if "repair_contract" in sample:
-                conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
-                             (json.dumps(sample), run))
+            # Since M7 every real creation is version 1. Each sample then selects its version explicitly.
+            self.assertEqual(json.loads(payload), {"repair_contract": 1})
+            conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
+                         (json.dumps(sample) if "repair_contract" in sample else "{}", run))
             if "parent_run_id" in sample:
                 conn.execute("UPDATE runs SET parent_run_id=? WHERE id=?", (sample["parent_run_id"], run))
         return replace(TASK, run_id=run)

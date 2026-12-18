@@ -17,6 +17,7 @@ from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
 from tests.test_workflow_recommend import example_scan
 from vibebaton import brainstorm, guided_session, web_server
@@ -100,6 +101,8 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         sha = _git(self.repo, "rev-parse", "HEAD")
         _git(self.repo, "checkout", "-q", "main")
         self.store.set_run_result_sha(run_id, sha)
+        # The delivery is committed by hand rather than by the engine, so this is a legacy-contract run.
+        fx.legacy_sample(self.store, run_id)
         self.store.update_run_status(run_id, RunStatus.READY_FOR_FINAL_GATE)
 
     def test_session_partial_update_restart_reset_and_workspace_scope(self) -> None:

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from tests.readiness_fixtures import all_ready_host
 from vibebaton import diagnosis
@@ -121,7 +122,8 @@ class FailedRun:
         self.store = self.fixture.open_db()
         rfc_path = self.fixture.root / "rfc.md"
         rfc_path.write_text(rfc, encoding="utf-8")
-        self.run_id = self.store.create_run(self.repo, rfc_path)
+        # The 26e68a failure happened on a legacy run, and its history is written here directly.
+        self.run_id = fx.legacy_sample(self.store, self.store.create_run(self.repo, rfc_path))
         task = TaskSpec(
             "T1", "Add the policies key", assignee_role="critical_executor", reviewer_role=None,
             escalate_role="critical_executor", verify_cmd=VERIFY, allowed_paths=["src/api.py"],
@@ -779,7 +781,7 @@ class EngineCliFake:
         elif role == "tactical_planner":
             text = json.dumps(failing_plan().to_dict())
         elif role == "milestone_reviewer":
-            text = json.dumps({"verdict": "PASS", "summary": "OK"})
+            text = fx.pass_review(kwargs["prompt"], "OK")
         else:
             text = "done"
         return CLIResult("ok", 0, text, "", 0.1, list(provider.command))
@@ -798,7 +800,7 @@ class AutoDiagnosisHookTests(unittest.TestCase):
         self.repo = self.fixture.repo.resolve()
         baton = self.repo / ".baton"
         baton.mkdir()
-        (baton / "00_RFC.md").write_text("# Add the policies key\n", encoding="utf-8")
+        (baton / "00_RFC.md").write_text("# Add the policies key\n\n## Verification & Acceptance Criteria\n1. The API keys include policies.\n", encoding="utf-8")
         (baton / "plan.json").write_text(json.dumps(failing_plan().to_dict()), encoding="utf-8")
         self.config_path = baton / "config.json"
         self.write_config()

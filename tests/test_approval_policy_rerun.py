@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_CASE,
     deskpilot_plan,
@@ -71,7 +72,9 @@ class TaskRerunAfterCleanupTests(unittest.IsolatedAsyncioTestCase):
         plan_path = self.repo / ".baton" / "plan.json"
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         policy = resolve_launch_policy("overnight", "step_by_step", ())
-        return self.engine.create_run(self.repo / ".baton" / "00_RFC.md", plan_path=plan_path, approval_policy=policy)
+        # The scripted amendment uses the pre-contract rebuild after cleanup.
+        run_id = self.engine.create_run(self.repo / ".baton" / "00_RFC.md", plan_path=plan_path, approval_policy=policy)
+        return fx.legacy_sample(self.store, run_id)
 
     async def resume(self, run_id: str) -> None:
         # Both approval paths must verify the rebuild even in review-first mode.

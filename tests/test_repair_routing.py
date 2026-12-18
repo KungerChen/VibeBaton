@@ -1237,10 +1237,8 @@ class RepairDispatchTests(EngineHarness):
                                    verify_cmd="verify", max_self_heal=0, escalate_role=WORKER.role)
                     plan = PlanDAG("1", "small", [MilestoneSpec("M1", "test", tasks=[task])])
                     self.store.register_plan(self.rid, plan)
-                    if v1:
-                        with self.store._connect() as conn:
-                            conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
-                                         (json.dumps(dict(run_id=self.rid, repair_contract=1)), self.rid))
+                    if not v1:
+                        fx.legacy_sample(self.store, self.rid)
                     with patch("vibebaton.engine.run_gate_suite", return_value=GateSuiteResult(False, [])), patch(
                             "vibebaton.engine.compute_step_up_target", side_effect=[(HIGH.provider, HIGH.spec), None]):
                         await self.run_worker(run_id=self.rid, plan=plan, milestone_id="M1", spec=task,

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from tests import repair_fixtures as fx
 from tests.no_identity_env import init_repo_without_identity, no_identity_env, run_git
 from vibebaton import engine as engine_module
 from vibebaton.cli_runner import CLIResult
@@ -41,9 +42,10 @@ class CommitFailurePatchTests(unittest.IsolatedAsyncioTestCase):
                     "pricing": {"auto_sync": False},
                     "diagnosis": {"auto_apply": False},
                     "policies": {"auto_resolve_merge_conflicts": False},
-                    "providers": {"worker": {"max_concurrency": 4}},
+                    "providers": {"worker": {"command": ["worker", "--model", "{model}"], "max_concurrency": 4}},
                     "roles": {
                         "bulk_worker": {"provider": "worker", "model": "flash@low"},
+                        "critical_executor": {"provider": "worker", "model": "flash@low"},
                         "milestone_reviewer": {"provider": "worker", "model": "flash@low"},
                     },
                 }
@@ -51,7 +53,7 @@ class CommitFailurePatchTests(unittest.IsolatedAsyncioTestCase):
             encoding="utf-8",
         )
         self.rfc_path = self.root / "rfc.md"
-        self.rfc_path.write_text("# Commit failure patch test\n", encoding="utf-8")
+        self.rfc_path.write_text("# Commit failure patch test\n\n## Verification & Acceptance Criteria\n1. Commit the requested files.\n", encoding="utf-8")
         self.enterContext(mock.patch("vibebaton.engine.pricing.trigger_background_pricing_sync"))
         self.enterContext(
             mock.patch(
@@ -88,6 +90,12 @@ class CommitFailurePatchTests(unittest.IsolatedAsyncioTestCase):
         return hook_path
 
     async def test_commit_failure_saves_patch_relative_to_merge_base_and_logs_events(self) -> None:
+        await self._check_sibling_commit_failure(legacy=True)
+
+    async def test_v1_failed_commit_keeps_uncommitted_sibling_edits(self) -> None:
+        await self._check_sibling_commit_failure(legacy=False)
+
+    async def _check_sibling_commit_failure(self, *, legacy: bool) -> None:
         repo = init_repo_without_identity(
             self.root / "repo-sibling-merge",
             files={"README.md": "line 1\nline 2\n"},
@@ -148,6 +156,8 @@ class CommitFailurePatchTests(unittest.IsolatedAsyncioTestCase):
         ):
             initial_sha = resolve_ref_sha(repo, "HEAD")
             run_id = engine.create_run(self.rfc_path, plan_path=plan_path)
+            if legacy:
+                fx.legacy_sample(store, run_id)
             status = await engine.execute_run(run_id)
 
             self.assertEqual(status, RunStatus.FAILED)
@@ -164,7 +174,13 @@ class CommitFailurePatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(failing_task["attempts"], 1)
 
             worktree_path = Path(failing_task["worktree_path"])
-            self.assertFalse(worktree_path.exists())
+            if legacy:
+                self.assertFalse(worktree_path.exists())
+            else:
+                self.assertTrue(worktree_path.is_dir())
+                self.assertEqual((worktree_path / "README.md").read_text(encoding="utf-8"), "line 1\nmodified by T2\n")
+                self.assertEqual((worktree_path / "src" / "new_feature.py").read_text(encoding="utf-8"),
+                                 "def added() -> str:\n    return 'ok'\n")
 
             expected_patch_rel = f".baton/runs/{run_id}/patches/T2-Fail-attempt1.patch"
             patch_path = repo / expected_patch_rel
@@ -205,6 +221,12 @@ class CommitFailurePatchTests(unittest.IsolatedAsyncioTestCase):
                 run_git(repo, "worktree", "remove", "--force", str(verify_wt), check=False)
 
     async def test_patch_write_failure_logs_null_patch_and_truncates_payload(self) -> None:
+        await self._check_failed_patch_write(legacy=True)
+
+    async def test_v1_failed_patch_write_keeps_staged_draft(self) -> None:
+        await self._check_failed_patch_write(legacy=False)
+
+    async def _check_failed_patch_write(self, *, legacy: bool) -> None:
         repo = init_repo_without_identity(self.root / "repo-write-failure")
         plan_path = self._write_plan(
             [
@@ -238,13 +260,19 @@ class CommitFailurePatchTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(Path, "write_bytes", side_effect=OSError(long_save_reason)),
         ):
             run_id = engine.create_run(self.rfc_path, plan_path=plan_path)
+            if legacy:
+                fx.legacy_sample(store, run_id)
             status = await engine.execute_run(run_id)
 
         self.assertEqual(status, RunStatus.FAILED)
         task = store.get_task(run_id, "T1")
         assert task is not None
         self.assertEqual(task["status"], TaskStatus.FAILED.value)
-        self.assertFalse(Path(task["worktree_path"]).exists())
+        if legacy:
+            self.assertFalse(Path(task["worktree_path"]).exists())
+        else:
+            draft = Path(task["worktree_path"]) / "feature.txt"
+            self.assertEqual(draft.read_text(encoding="utf-8"), "hello\n")
         self.assertNotIn("Changes saved as patch:", str(task["last_error"] or ""))
 
         events = _events_for_task(store, run_id, "T1")
@@ -262,6 +290,12 @@ class CommitFailurePatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["reason"].startswith("disk write error: "))
 
     async def test_empty_diff_before_add_logs_warning_only(self) -> None:
+        await self._check_before_add(legacy=True)
+
+    async def test_v1_before_add_keeps_untracked_draft(self) -> None:
+        await self._check_before_add(legacy=False)
+
+    async def _check_before_add(self, *, legacy: bool) -> None:
         repo = init_repo_without_identity(self.root / "repo-empty-diff")
         plan_path = self._write_plan(
             [
@@ -289,6 +323,8 @@ class CommitFailurePatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertLogs("vibebaton.engine", level="WARNING") as captured_logs,
         ):
             run_id = engine.create_run(self.rfc_path, plan_path=plan_path)
+            if legacy:
+                fx.legacy_sample(store, run_id)
             status = await engine.execute_run(run_id)
 
         self.assertEqual(status, RunStatus.FAILED)
@@ -296,7 +332,11 @@ class CommitFailurePatchTests(unittest.IsolatedAsyncioTestCase):
         task = store.get_task(run_id, "T1")
         assert task is not None
         self.assertEqual(task["status"], TaskStatus.FAILED.value)
-        self.assertFalse(Path(task["worktree_path"]).exists())
+        if legacy:
+            self.assertFalse(Path(task["worktree_path"]).exists())
+        else:
+            draft = Path(task["worktree_path"]) / "untracked.txt"
+            self.assertEqual(draft.read_text(encoding="utf-8"), "not staged\n")
         self.assertNotIn("Changes saved as patch:", str(task["last_error"] or ""))
 
         self.assertEqual(len(_events_for_task(store, run_id, "T1", "git_error")), 1)

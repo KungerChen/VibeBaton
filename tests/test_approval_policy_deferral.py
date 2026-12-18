@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_ADAPTER,
     DESKPILOT_CASE,
@@ -71,7 +72,9 @@ class DeskPilotDeferralTests(unittest.IsolatedAsyncioTestCase):
     def start(self, plan: PlanDAG | None = None, *, preset: str | None = None) -> str:
         self.plan_path.write_text(json.dumps((plan or deskpilot_plan()).to_dict()), encoding="utf-8")
         policy = resolve_launch_policy("overnight", preset, ()) if preset is not None else None
-        return self.engine.create_run(self.rfc, plan_path=self.plan_path, approval_policy=policy)
+        # This fixture exercises the original PLAN_AMENDMENT and round-zero deferral protocol.
+        run_id = self.engine.create_run(self.rfc, plan_path=self.plan_path, approval_policy=policy)
+        return fx.legacy_sample(self.store, run_id)
 
     def events(self, run_id: str, kind: str) -> list[dict]:
         return events_of_kind(self.store, run_id, kind)

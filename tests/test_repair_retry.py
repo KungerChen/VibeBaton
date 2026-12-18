@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from unittest.mock import AsyncMock, Mock, patch
 
+from tests import repair_fixtures as fx
 from tests import test_engine_poll_and_cleanup as poll
 from tests import test_repair_recovery as golden
 from vibebaton import diagnosis, web_diagnosis
@@ -54,7 +55,9 @@ class RetryStoreFixture(golden.RecoveryFixture):
     def create(self, run_id: str, marker: dict | None = golden.V1) -> str:
         run = self.store.create_run(self.repo.path, self.rfc, run_id=run_id)
         self.store.register_plan(run, plan())
-        if marker is not None:
+        if marker is None:
+            fx.legacy_sample(self.store, run)
+        else:
             mark_v1(self.store, run)
         return run
 

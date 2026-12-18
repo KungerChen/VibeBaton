@@ -26,6 +26,7 @@ from vibebaton.panel import PANEL_CROSS_REVIEW_COMPLETED, build_panel_trace
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 from vibebaton import case_export
 
+from tests import repair_fixtures as fx
 from tests.test_web_server import WebServerTestCase
 
 
@@ -94,7 +95,9 @@ def _seed_run(tmp_path: Path, **overrides: Any) -> tuple[StateStore, str]:
         "rfc_path": repo_path / "00_RFC.md",
         **overrides,
     }
+    # Historical bundle with hand-made review events and pre-contract artifact names.
     run_id = store.create_run(**run_fields)
+    fx.legacy_sample(store, run_id)
     store.register_plan(
         run_id,
         PlanDAG(

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import DEFAULT, patch
 
+from tests import repair_fixtures as fx
 from vibebaton.allocation import (
     ALLOWED_BUDGET_PROFILES,
     compute_step_up_target,
@@ -406,6 +407,8 @@ class TestTaskDispatchAllocation(unittest.IsolatedAsyncioTestCase):
         plan = PlanDAG("v1", "M", [MilestoneSpec("M1", "Allocation", tasks=[task])])
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         run_id = self.store.create_run(self.repo, self.rfc_path, plan_path=plan_path, model_overrides=overrides)
+        # This dispatch-only harness mocks Git and every milestone delivery.
+        fx.legacy_sample(self.store, run_id)
         return run_id, await self.engine.execute_run(run_id)
 
     def _worker_targets(self) -> list[tuple[str, str]]:

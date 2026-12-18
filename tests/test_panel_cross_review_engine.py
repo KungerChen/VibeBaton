@@ -47,6 +47,7 @@ from vibebaton.schemas import RunStatus
 from vibebaton.workflow_recommend import ReadinessSnapshot
 from vibebaton.web_server import _catalog_models, _model_catalog_cache_path
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host, make_readiness_snapshot
 from tests.test_panel_engine import PLAN, PanelEngineTestCase
 from tests.test_panel_isolation import _COMMITTED, _FAKE_CLI, _TRACKED, _USER_EDIT, _snapshot
@@ -433,7 +434,9 @@ class CrossReviewEngineTest(PanelEngineTestCase):
     def start(self, settings: PanelSettings) -> tuple[str, Path]:
         confirmed = build_confirmation_snapshot(settings, {"provider": "http", "model": "S"})
         settings = replace(settings, cross_review=True, cross_review_snapshot=confirmed)
+        # Panel dispatch is real in this fixture, but its milestone completion is an AsyncMock.
         run_id = self.engine.create_run(self.rfc, mode="panel")
+        fx.legacy_sample(self.store, run_id)
         self.store.log_event(run_id, "guided_launch_selection", payload={"panel": panel_plan(settings, "auto", None)})
         return run_id, self.repo / ".baton" / "runs" / run_id / "panel"
 
