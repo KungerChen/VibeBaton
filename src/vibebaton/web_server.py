@@ -1152,6 +1152,11 @@ class _OpenDecision(TypedDict):
     api_key_env: NotRequired[str | None]
     command: NotRequired[str]
     environment_error: NotRequired[str]
+    purpose: NotRequired[str]
+    cycle: NotRequired[int]
+    candidate_id: NotRequired[str]
+    repair_paths: NotRequired[dict[str, Any]]
+    repair_paths_digest: NotRequired[str]
 
 
 class _RunApprovalState(TypedDict):
@@ -2553,6 +2558,10 @@ def apply_role_model_upgrades(server: _CanvasHTTPServer, payload: Mapping[str, A
             return 500, {"error": f"Cannot save role models ({exc})"}
 
 
+# Purpose-bound decisions expose their binding so a client can confirm an exact path request.
+_DECISION_BINDING_KEYS = ("purpose", "cycle", "candidate_id", "repair_paths", "repair_paths_digest")
+
+
 def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> list[_OpenDecision]:
     if not decisions:
         return []
@@ -2563,7 +2572,7 @@ def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> 
         payload = {
             "decision_id": row["decision_id"], "decision_kind": row["decision_kind"],
             "milestone_id": row["milestone_id"], "task_id": row["task_id"], "candidate_sha": row["candidate_sha"],
-            **{key: event[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in event},
+            **{key: event[key] for key in ("reason", *DECISION_DETAIL_KEYS, *_DECISION_BINDING_KEYS) if key in event},
         }
         payloads.append(cast(_OpenDecision, payload))
     return payloads
@@ -6750,8 +6759,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         source = payload.get("source", "human")
         if source not in ("human", "policy_apply"):
             raise _BadRequest("source must be human or policy_apply")
+        paths_digest = payload.get("repair_paths_digest")
+        if paths_digest is not None and (not isinstance(paths_digest, str) or not paths_digest):
+            raise _BadRequest("repair_paths_digest must be a non-empty string")
 
-        legacy = decision_id is None and version is None and idempotency_key is None and not auto_approve and source == "human"
+        legacy = (decision_id is None and version is None and idempotency_key is None and not auto_approve
+                  and source == "human" and paths_digest is None)
         if legacy:
             if store.is_stop_requested(run_id):
                 raise ActiveRunError(f"Run {run_id} is stopping for replan")
@@ -6779,7 +6792,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 result = store.resolve_decision(
                     run_id, decision, note, decision_id=decision_id, expected_policy_version=version,
                     idempotency_key=idempotency_key, auto_approve_same_kind=auto_approve, source=source, task_id=task_id,
-                    require_idle_executor=auth_target is not None,
+                    require_idle_executor=auth_target is not None, repair_paths_digest=paths_digest,
                 )
             except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise

@@ -23,7 +23,7 @@ from .approval_policy import (
 )
 from .config import BatonConfig
 from .review_repair import (
-    ApprovalBinding, ApprovalPurpose, Candidate, MergeIntent, MergePath, ProgressFacts, prepare_merge, require_completion, require_progress, ValidationRound,
+    ApprovalBinding, ApprovalPurpose, Candidate, ExactGrant, MergeIntent, MergePath, ProgressFacts, prepare_merge, require_completion, require_progress, ValidationRound,
     Contract, NodeKey, NodeState, Pending, RepairRound, ScopeRequest, Review, ReviewDispatch, ReviewFailure, ReviewRequest, apply_review,
     TakeoverReason, apply_round, compatibility_projection, decode_state, queue_review, require_contract,
     CycleOpening, RecoveryView, RepairBudget, RetryScope, Usage, node_cycle, open_cycle, recovery_point,
@@ -56,6 +56,11 @@ DecisionKind = Literal[
 DecisionSource = Literal["human", "policy_apply"]
 DECISION_DETAIL_KEYS = ("provider", "login_cmd", "api_key_env", "command", "environment_error", "review_id", "call_id", "model")
 _POLICY_DECISION_KINDS = frozenset(ALLOWED_APPROVAL_GATES) - {"final_merge"}
+
+
+def _repair_paths_digest(data: Mapping[str, Any]) -> str:
+    """Canonical digest of the engine-generated (issue_id, operation, path, reason) request."""
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 class RunDecision(TypedDict):
@@ -2665,6 +2670,79 @@ class StateStore:
                 reason="repair_paths", path_request=request,
             )
 
+    def _paths_binding_in_conn(self, conn: sqlite3.Connection, waiting: RunDecision) -> ApprovalBinding | None:
+        """The live exact-path binding owned by this decision, if any."""
+        if not waiting["candidate_sha"] or not (waiting["task_id"] or waiting["milestone_id"]):
+            return None
+        node = NodeKey(waiting["run_id"], "task" if waiting["task_id"] else "milestone",
+                       waiting["task_id"] or waiting["milestone_id"])
+        state = self._repair_state(conn, node)
+        binding = state.approval if state else None
+        if binding and binding.decision_id == waiting["decision_id"] and binding.purpose == ApprovalPurpose.PATHS:
+            return binding
+        return None
+
+    @staticmethod
+    def _paths_request_in_conn(conn: sqlite3.Connection, run_id: str, decision_id: str,
+                               binding: ApprovalBinding) -> dict[str, Any] | None:
+        """Read the original request from its opening event. Never accept paths from a client."""
+        node = binding.candidate.node
+        for row in conn.execute("SELECT task_id, milestone_id, payload_json FROM events WHERE run_id=? "
+                                "AND kind='waiting_human_decision' ORDER BY id DESC", (run_id,)):
+            payload = json.loads(row["payload_json"])
+            if payload.get("decision_id") != decision_id:
+                continue
+            data = payload.get("repair_paths")
+            owner = row["task_id"] if node.node_kind == "task" else row["milestone_id"]
+            if (not isinstance(data, dict) or owner != node.target_id
+                    or node.node_kind == "milestone" and row["task_id"]
+                    or payload.get("purpose") != ApprovalPurpose.PATHS
+                    or payload.get("cycle") != binding.candidate.cycle
+                    or payload.get("candidate_id") != binding.candidate.candidate_id
+                    or payload.get("repair_paths_digest") != binding.repair_paths_digest
+                    or _repair_paths_digest(data) != binding.repair_paths_digest
+                    or data.get("baseline", {}).get("candidate") != asdict(binding.candidate)):
+                return None
+            return data
+        return None
+
+    def repair_grants(self, node: NodeKey) -> tuple[ExactGrant, ...]:
+        """Exact grants a human confirmed for this node's current cycle, re-verified against stored requests."""
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            state = self._repair_state(conn, node)
+            if self._repair_contract(conn, node.run_id) != Contract.V1 or not state:
+                return ()
+            task = node.node_kind == "task"
+            grants: list[ExactGrant] = []
+            for event in conn.execute(
+                "SELECT e.task_id, e.milestone_id, e.payload_json, d.status, d.decision_kind FROM events e "
+                "JOIN run_decisions d ON d.decision_id = json_extract(e.payload_json, '$.decision_id') "
+                "WHERE e.run_id=? AND e.kind='human_decision' ORDER BY e.id", (node.run_id,)).fetchall():
+                payload = json.loads(event["payload_json"])
+                owner = event["task_id"] if task else event["milestone_id"]
+                if (owner != node.target_id or not task and event["task_id"]
+                        or event["status"] != "consumed" or payload.get("purpose") != ApprovalPurpose.PATHS
+                        or payload.get("decision") != "approve" or payload.get("source") != "human"
+                        or payload.get("cycle") != state.cycle
+                        or not re.fullmatch("[a-f0-9]{64}", str(payload.get("repair_paths_digest", "")))
+                        or event["decision_kind"] != ("task_scope_amendment" if task else "milestone_amendment")):
+                    continue
+                candidate = payload.get("candidate_id")
+                data = None
+                for prior in (state.candidate, *state.superseded_candidates,
+                              *(r.input_candidate for r in state.rounds)):
+                    if prior.candidate_id == candidate and prior.cycle == state.cycle:
+                        binding = ApprovalBinding(payload["decision_id"], prior, event["decision_kind"],
+                                                  ApprovalPurpose.PATHS, 0, 0, payload["repair_paths_digest"])
+                        data = self._paths_request_in_conn(conn, node.run_id, payload["decision_id"], binding)
+                        break
+                if data is None:
+                    continue
+                grants.extend(ExactGrant(node, state.cycle, item["path"], item["operation"], item["issue_id"])
+                              for item in data["missing"])
+            return tuple(dict.fromkeys(grants))
+
     def milestone_amendment(self, state: NodeState, prompt: str) -> bool:
         """Return True only for a policy-authorized, ordinary amendment of this candidate."""
         rid, mid = state.node.run_id, state.node.target_id
@@ -2776,7 +2854,7 @@ class StateStore:
                     if path_request:
                         purpose = ApprovalPurpose.PATHS
                         data = asdict(path_request)
-                        digest = hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                        digest = _repair_paths_digest(data)
                         payload.update(repair_paths=data, repair_paths_digest=digest)
                     binding = ApprovalBinding(waiting["decision_id"], current.candidate, kind, purpose,
                                               waiting["policy_version"], current.revision + 1, digest)
@@ -2956,9 +3034,14 @@ class StateStore:
         self, run_id: str, decision: str, note: str = "", *, decision_id: str | None = None,
         expected_policy_version: int | None = None, idempotency_key: str | None = None,
         auto_approve_same_kind: bool = False, source: DecisionSource = "human", task_id: str | None = None,
-        require_idle_executor: bool = False,
+        require_idle_executor: bool = False, repair_paths_digest: str | None = None,
     ) -> ResolveDecisionResult:
-        """Settle a decision against the current policy and cache the transaction's response."""
+        """Settle a decision against the current policy and cache the transaction's response.
+
+        An exact path request is approved only by a human who names the decision, the policy
+        version, an idempotency key and the digest of the stored request.
+        """
+        named = decision_id is not None
         if idempotency_key is not None:
             validate_idempotency_key(idempotency_key)
         with self._connect() as conn:
@@ -3003,6 +3086,11 @@ class StateStore:
                 raise ValueError(f"Current policy does not allow applying automatic approval to {kind!r}")
             if require_idle_executor and self._executor_or_stop_pending(conn, run_id):
                 raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
+            if self._paths_binding_in_conn(conn, target) and decision == "approve" and (
+                    not named or expected_policy_version is None or idempotency_key is None
+                    or source != "human" or auto_approve_same_kind or repair_paths_digest is None):
+                raise ValueError("Exact path approval requires a human, decision_id, expected_policy_version, "
+                                 "idempotency_key and repair_paths_digest")
 
             now = time.time()
             v1_update = auto_approve_same_kind and self._repair_contract(conn, run_id) == Contract.V1
@@ -3027,6 +3115,7 @@ class StateStore:
             payload = self._consume_decision_in_conn(
                 conn, target, decision, note, source=source, now=now,
                 policy_event_id=snapshot.event_id if source == "policy_apply" and snapshot else None,
+                repair_paths_digest=repair_paths_digest,
             )
             if auto_approve_same_kind:
                 if not v1_update:
@@ -3100,11 +3189,15 @@ class StateStore:
     def _consume_decision_in_conn(
         self, conn: sqlite3.Connection, waiting: RunDecision, decision: str, note: str, *,
         source: DecisionSource | Literal["policy"], now: float, policy_event_id: int | None = None,
+        repair_paths_digest: str | None = None,
     ) -> dict[str, Any]:
         run_id, task_id, milestone_id = waiting["run_id"], waiting["task_id"], waiting["milestone_id"]
         next_status = TaskStatus.PENDING
         reconsider = None
         binding = None
+        confirmed: dict[str, Any] | None = None
+        if repair_paths_digest is not None and not self._paths_binding_in_conn(conn, waiting):
+            raise ValueError("repair_paths_digest only confirms an exact path request")
         if (task_id or milestone_id) and waiting["candidate_sha"]:
             node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
             current = self._repair_state(conn, node)
@@ -3120,9 +3213,16 @@ class StateStore:
                     or binding.decision_kind != waiting["decision_kind"]
                     or binding.candidate.candidate_sha != waiting["candidate_sha"]
                     or binding.policy_version != (policy.policy.version if policy else 0)
-                    or binding.purpose == ApprovalPurpose.PATHS
                 ):
                     raise ValueError("Stale or unconfirmed repair decision")
+                if decision == "approve" and binding.purpose == ApprovalPurpose.PATHS:
+                    # The digest must match the stored request for this candidate and its repair step.
+                    if (source != "human" or repair_paths_digest != binding.repair_paths_digest
+                            or not current.pending or current.pending.kind != "repair"):
+                        raise ValueError("Exact path approval needs the confirmed repair_paths_digest")
+                    confirmed = self._paths_request_in_conn(conn, run_id, waiting["decision_id"], binding)
+                    if confirmed is None:
+                        raise ValueError("Stored repair path request does not match this decision")
             if (waiting["decision_kind"] == "general" and current and current.pending
                     and current.pending.kind == "review_wait"):
                 if (not binding or binding.purpose != ApprovalPurpose.REVIEW_RETRY
@@ -3153,6 +3253,9 @@ class StateStore:
         if binding:
             payload.update(purpose=binding.purpose, candidate_id=binding.candidate.candidate_id,
                            cycle=binding.candidate.cycle)
+        if confirmed is not None:
+            payload.update(repair_paths_digest=binding.repair_paths_digest, repair_grants=[
+                dict(issue_id=p["issue_id"], operation=p["operation"], path=p["path"]) for p in confirmed["missing"]])
         payload.update(decision=decision, note=note, at=now, source=source, status=status, consumed_at=now)
         if policy_event_id is not None:
             payload["policy_event_id"] = policy_event_id
@@ -3218,7 +3321,8 @@ class StateStore:
                 removed_gates = set(previous_gates).difference(normalized)
                 replay = {
                     **policy.to_dict(), "open_decisions": decisions,
-                    "newly_exempt_decision_ids": [row["decision_id"] for row in decisions if row["decision_kind"] in removed_gates],
+                    "newly_exempt_decision_ids": [row["decision_id"] for row in decisions if row["decision_kind"] in removed_gates
+                                                  and not self._paths_binding_in_conn(conn, row)],
                 }
                 self._save_idempotent_response(conn, run_id, idempotency_key, replay)
             if include_decisions:

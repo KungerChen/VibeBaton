@@ -175,6 +175,10 @@ class VibeBatonMCPServer:
                     "run_id": {"type": "string"},
                     "decision": {"type": "string", "enum": ["approve", "reject"]},
                     "note": {"type": "string", "default": ""},
+                    "decision_id": {"type": "string"},
+                    "expected_policy_version": {"type": "integer"},
+                    "idempotency_key": {"type": "string"},
+                    "repair_paths_digest": {"type": "string"},
                 },
                 "required": ["run_id", "decision"],
             },
@@ -495,6 +499,23 @@ class VibeBatonMCPServer:
                 if issues:
                     hints = [workflow_recommend.format_provider_readiness_hint(issue) for issue in issues]
                     raise ValueError("\n".join(hints))
+            if args.get("decision_id") is not None:
+                # Purpose-bound decisions, including exact path requests, are settled by ID only.
+                key = args.get("idempotency_key")
+                result = store.resolve_decision(
+                    rid, decision, note, decision_id=str(args["decision_id"]),
+                    expected_policy_version=args.get("expected_policy_version"), idempotency_key=key,
+                    repair_paths_digest=args.get("repair_paths_digest"),
+                )
+                pid = None
+                if result["should_start_daemon"]:
+                    pid, _, error = store.launch_after_resolution(
+                        rid, lambda: _spawn_detached_daemon(repo, cfg_path, rid), idempotency_key=key)
+                    if error is not None:
+                        raise ValueError(error)
+                return {"run_id": rid, "decision": decision, "resumed_daemon_pid": pid}
+            if args.get("repair_paths_digest") is not None:
+                raise ValueError("repair_paths_digest requires decision_id")
             store.record_human_decision(rid, decision, note)
             pid = None
             if decision == "approve":

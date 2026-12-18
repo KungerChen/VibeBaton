@@ -2081,6 +2081,8 @@ class OrchestrationEngine:
         origin = self.store.get_repair_state(node)
         if not origin or not origin.pending or origin.pending.kind != "repair" or not origin.unresolved:
             raise RepairStopped("no_pending_rejection")
+        # Human-confirmed exact paths for this node and cycle, re-verified from the stored request.
+        grants = tuple(dict.fromkeys((*grants, *self.store.repair_grants(node))))
         spec = self._repair_plan(node)
         milestone = isinstance(spec, MilestoneSpec)
         task_id = None if milestone else node.target_id
