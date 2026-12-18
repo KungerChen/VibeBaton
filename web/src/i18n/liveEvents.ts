@@ -99,6 +99,11 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   scene_fallback: { en: 'Routed Model Fallback', zh: '分工模型改用后备' },
   task_scene_review_unresolved: { en: 'Per-task Review Deferred', zh: '逐任务审核转交评审' },
   node_model_updated: { en: 'Models Changed', zh: '模型已调整' },
+  review_invalid: { en: 'Review Output Invalid', zh: '审核结果无效' },
+  review_issues_updated: { en: 'Review Issues Updated', zh: '审核问题已更新' },
+  repair_routing: { en: 'Repair Routing', zh: '修复路由' },
+  repair_scope_checked: { en: 'Repair Scope Checked', zh: '修复范围已核对' },
+  repair_stopped: { en: 'Repair Stopped', zh: '修复已停止' },
 };
 
 const TIER_LABELS: Record<string, { en: string; zh: string }> = {
@@ -184,6 +189,11 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   handoff_worktree_prepared: { en: 'Prepared takeover worktree for manual edits', zh: '已准备人工接手目录' },
   manual_handoff_returned: { en: 'Handed back with manual changes', zh: '已交还修改并继续' },
   node_model_updated: { en: 'Manually changed models for a task or milestone', zh: '已手动调整任务或里程碑的模型' },
+  review_invalid: { en: 'Review output was invalid; no repair round was consumed', zh: '审核结果无效，未消耗修复轮次' },
+  review_issues_updated: { en: 'Review updated the issue list', zh: '审核已更新问题清单' },
+  repair_routing: { en: 'Repair routing recorded', zh: '已记录修复路由' },
+  repair_scope_checked: { en: 'Repair scope check recorded', zh: '已记录修复范围核对' },
+  repair_stopped: { en: 'Repair stopped', zh: '修复已停止' },
 };
 
 const AUTO_APPLY_SKIP_REASONS: Record<string, { en: string; zh: string }> = {
@@ -340,6 +350,499 @@ function readEventPayload(payload: unknown): Record<string, unknown> {
   return data && typeof data === 'object' && !Array.isArray(data)
     ? data as Record<string, unknown>
     : {};
+}
+
+type LocalizedText = { en: string; zh: string };
+
+const NEW_REPAIR_EVENT_KINDS = new Set([
+  'review_invalid',
+  'review_issues_updated',
+  'repair_routing',
+  'repair_scope_checked',
+  'repair_stopped',
+]);
+
+const CALL_PURPOSE_LABELS: Record<string, LocalizedText> = {
+  task_execute: { en: 'Task Execution', zh: '任务执行' },
+  task_repair: { en: 'Task Repair', zh: '任务修复' },
+  task_review: { en: 'Task Review', zh: '任务审核' },
+  task_scope_review: { en: 'Task Scope Review', zh: '任务范围审核' },
+  milestone_repair: { en: 'Milestone Repair', zh: '里程碑修复' },
+  milestone_review: { en: 'Milestone Review', zh: '里程碑审核' },
+  merge_conflict: { en: 'Merge Conflict Resolution', zh: '合并冲突处理' },
+};
+
+const REPAIR_REASON_LABELS: Record<string, LocalizedText> = {
+  first_reject: { en: 'first rejection', zh: '首次打回' },
+  second_reject: { en: 'second rejection', zh: '第二次打回' },
+  minor_fix: { en: 'minor fix', zh: '小修' },
+  self_heal: { en: 'gate self-heal', zh: '门禁自愈' },
+  major_rework: { en: 'major rework', zh: '重大返工' },
+  regression: { en: 'regression', zh: '回归' },
+  repeated_rejection: { en: 'repeated rejection', zh: '连续打回' },
+  locked: { en: 'automatic upgrade is locked', zh: '自动升档已锁定' },
+  fixed_effort: { en: 'effort step-up is not authorized for this seat', zh: '该席位不允许自动提高推理强度' },
+  unknown_effort: { en: 'the current effort level cannot be verified', zh: '无法核实当前推理强度' },
+  levels_exhausted: { en: 'no higher effort level is available', zh: '没有可用的更高档位' },
+  no_eligible_upgrade: { en: 'no eligible upgrade target', zh: '没有合资格的升档目标' },
+  unavailable: { en: 'no target is available', zh: '没有可用目标' },
+  provider_removed: { en: 'provider was removed from the workspace', zh: '提供方已从工作区移除' },
+  provider_unavailable: { en: 'provider is unavailable', zh: '提供方不可用' },
+  invalid_command: { en: 'provider command cannot run repairs', zh: '提供方命令无法执行修复' },
+  unsupported_spec: { en: 'model does not support this setting', zh: '型号不支持该设置' },
+  budget_exhausted: { en: 'repair budget exhausted', zh: '修复预算已用尽' },
+  no_pending_rejection: { en: 'no pending rejection', zh: '没有待处理的打回' },
+  no_executor: { en: 'no executor is available', zh: '没有可用执行者' },
+  authorization_changed: { en: 'repair authorization changed', zh: '修复授权已变化' },
+  unauthorized_writer: { en: 'writer is not authorized', zh: '写入者未获授权' },
+  cooldown_exceeded: { en: 'provider cooldown exceeded the wait limit', zh: '提供方冷却超过等待上限' },
+  cooldown: { en: 'provider is cooling down', zh: '提供方冷却中' },
+  busy: { en: 'provider slot is busy', zh: '提供方并发槽已满' },
+  route_changed: { en: 'repair route changed', zh: '修复路由已变化' },
+  node_model_updated: { en: 'node model changed', zh: '节点模型已调整' },
+  pause_or_limit: { en: 'run paused or reached a limit', zh: '运行已暂停或触及上限' },
+  unknown_write: { en: 'writer state could not be confirmed', zh: '无法确认写入状态' },
+  blocked: { en: 'repair was blocked by the writer', zh: '修复被写入方阻塞' },
+  no_effective_increment: { en: 'repair made no effective change', zh: '修复没有产生有效改动' },
+  untrusted_repair_output: { en: 'repair output could not be trusted', zh: '修复输出不可信' },
+  missing_repair_template: { en: 'repair template is missing', zh: '缺少修复模板' },
+  empty_scope: { en: 'repair scope is empty', zh: '修复范围为空' },
+  repair_requires_isolated_checkout: { en: 'an isolated repair checkout is required', zh: '需要隔离的修复工作区' },
+  wrong_repair_worktree: { en: 'repair worktree does not match', zh: '修复工作区不匹配' },
+  pending_task_decision: { en: 'waiting for human decision', zh: '等待人工处理' },
+  pending_milestone_review: { en: 'waiting for milestone review', zh: '等待里程碑审核' },
+  review_wait: { en: 'waiting for review', zh: '等待审核' },
+  dispatch_unconfirmed: { en: 'dispatch or result could not be confirmed', zh: '无法确认派发或结果' },
+  merge_review_unavailable: { en: 'merge review is unavailable', zh: '合入审核不可用' },
+  merge_recheck_failed: { en: 'merge recheck failed', zh: '合入复审未通过' },
+  merge_candidate_rejected: { en: 'merge candidate was rejected', zh: '合入候选被拒绝' },
+  candidate_ref_missing: { en: 'candidate reference is missing', zh: '候选引用缺失' },
+  candidate_ref_damaged: { en: 'candidate reference is damaged', zh: '候选引用已损坏' },
+};
+
+const REPAIR_UPGRADE_RESTRICTED_REASONS = new Set([
+  'locked',
+  'fixed_effort',
+  'unknown_effort',
+  'levels_exhausted',
+  'no_eligible_upgrade',
+  'unavailable',
+  'provider_removed',
+  'provider_unavailable',
+  'invalid_command',
+  'unsupported_spec',
+]);
+
+const REPAIR_STATUS_LABELS: Record<string, LocalizedText> = {
+  error: { en: 'call failed', zh: '调用失败' },
+  cli_error: { en: 'call failed', zh: '调用失败' },
+  http_error: { en: 'call failed', zh: '调用失败' },
+  nonzero_exit: { en: 'call failed', zh: '调用失败' },
+  startup_error: { en: 'startup failed', zh: '启动失败' },
+  template_error: { en: 'configuration failed', zh: '配置失败' },
+  timeout: { en: 'timed out', zh: '超时' },
+  stalled: { en: 'stalled', zh: '无响应' },
+  auth_failed: { en: 'login failed', zh: '登录失效' },
+  rate_limited: { en: 'rate limited', zh: '触发限流' },
+  interrupted: { en: 'interrupted', zh: '已中断' },
+  cancelled: { en: 'cancelled', zh: '已取消' },
+  stopped: { en: 'not dispatched', zh: '未派发' },
+  waited: { en: 'waited for availability', zh: '等待可用目标' },
+};
+
+const REVIEW_VERDICT_LABELS: Record<string, LocalizedText> = {
+  pass: { en: 'passed', zh: '通过' },
+  reject: { en: 'rejected', zh: '打回' },
+  minor_fix: { en: 'rejected (minor fix)', zh: '打回（小修）' },
+  major_rework: { en: 'rejected (major rework)', zh: '打回（重大返工）' },
+  plan_amendment: { en: 'plan amendment requested', zh: '要求修订计划' },
+};
+
+const REPAIR_SCOPE_RESULT_LABELS: Record<string, LocalizedText> = {
+  authorization_required: { en: 'waiting for human file approval', zh: '等待人工批准文件范围' },
+  blocked: { en: 'blocked by the writer', zh: '被写入方标记为阻塞' },
+  rejected: { en: 'repair rejected before review', zh: '修复在审核前被拒绝' },
+  gate_failed: { en: 'mechanical gate failed', zh: '机械门禁未通过' },
+  integration_ready: { en: 'repair integrated, awaiting review', zh: '修复已集成，等待审核' },
+  pending_review: { en: 'awaiting review', zh: '等待审核' },
+  passed: { en: 'scope check passed', zh: '范围核对通过' },
+  ok: { en: 'scope check passed', zh: '范围核对通过' },
+};
+
+const REPAIR_VIOLATION_LABELS: Record<string, LocalizedText> = {
+  SchemaValidationError: { en: 'repair receipt or evidence invalid', zh: '修复回执或证据无效' },
+  GitError: { en: 'Git check failed', zh: 'Git 检查失败' },
+  RepairStopped: { en: 'repair stopped', zh: '修复已停止' },
+};
+
+function payloadCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1_000_000
+    ? value : null;
+}
+
+function payloadPositiveCount(value: unknown): number | null {
+  const count = payloadCount(value);
+  return count !== null && count > 0 ? count : null;
+}
+
+function safeToken(value: unknown, maxLength = 120): string {
+  const text = payloadText(value);
+  return text && text.length <= maxLength && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(text) ? text : '';
+}
+
+function safeReason(value: unknown): string {
+  const text = payloadText(value);
+  return /^[a-z][a-z0-9_]{0,63}$/.test(text) ? text : '';
+}
+
+function safeIssueIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const ids: string[] = [];
+  for (const item of value) {
+    const id = safeToken(item, 80);
+    if (id && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id) && !ids.includes(id)) ids.push(id);
+  }
+  return ids.slice(0, 12);
+}
+
+function formatReason(code: string, locale: Locale): string {
+  const entry = REPAIR_REASON_LABELS[code];
+  if (entry) return entry[locale];
+  return locale === 'en' ? code.replace(/_/g, ' ') : code;
+}
+
+function formatTargetSpec(model: string, effort: string, speed: string): string {
+  const base = model.includes('@') ? model : effort ? `${model}@${effort}` : model;
+  return speed && base.includes('@') ? `${base}+${speed}` : base;
+}
+
+function formatTarget(
+  role: string, provider: string, model: string, effort: string, speed: string, locale: Locale,
+): string {
+  const target = `${formatProviderDisplay(provider)}/${formatTargetSpec(model, effort, speed)}`;
+  if (!role) return target;
+  const roleLabel = translateRole(role, locale);
+  return locale === 'en' ? `${roleLabel} (${target})` : `${roleLabel}（${target}）`;
+}
+
+function formatPayloadTarget(value: unknown, locale: Locale): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  const data = value as Record<string, unknown>;
+  const provider = safeToken(data.provider);
+  const model = safeToken(data.model);
+  if (!provider || !model) return '';
+  return formatTarget(safeToken(data.role), provider, model, safeToken(data.effort), safeToken(data.speed), locale);
+}
+
+function reviewInvalidErrorLabel(error: string, locale: Locale): string {
+  const lower = error.toLowerCase();
+  const en = locale === 'en';
+  const ids = Array.from(new Set(error.match(/\b[A-Z]\d{3,}\b/g) ?? [])).slice(0, 12);
+  const withIds = (enText: string, zhText: string) => {
+    if (!ids.length) return en ? enText : zhText;
+    return en ? `${enText} for ${ids.join(', ')}` : `${zhText}（${ids.join('、')}）`;
+  };
+  if (/(missing_issue_check|issue_checks|issue check|must recheck|invalid disposition for)/.test(lower)) {
+    return withIds('missing a required issue conclusion', '缺少必核问题的结论');
+  }
+  if (/(json|utf-8|encoding|fence|expected review object|truncated|malformed)/.test(lower)) {
+    return en ? 'invalid JSON or encoding' : 'JSON 或编码无效';
+  }
+  if (/(target_id|candidate_id|review_id|candidate|target)/.test(lower)) {
+    return en ? 'target or candidate mismatch' : '目标或候选不匹配';
+  }
+  if (/(verdict|pass|escalat)/.test(lower)) {
+    return withIds('inconsistent verdict', '结论不一致');
+  }
+  if (/deferral/.test(lower)) {
+    return en ? 'invalid scope deferral' : '范围挂账无效';
+  }
+  if (/(evidence|refs|receipt|criterion|handoff)/.test(lower)) {
+    return en ? 'missing or invalid evidence' : '证据缺失或无效';
+  }
+  if (/change/.test(lower)) return en ? 'invalid change check' : '变更核对无效';
+  if (/issue/.test(lower)) return withIds('incomplete issue check', '问题核对不完整');
+  return en ? 'review output did not pass validation' : '审核结果未通过校验';
+}
+
+function formatReviewInvalid(data: Record<string, unknown>, locale: Locale): FormattedLiveEvent | null {
+  const reviewId = safeToken(data.review_id, 80);
+  const action = payloadText(data.action).toLowerCase();
+  const error = payloadText(data.error);
+  if (!reviewId && !action && !error && data.review_kind === undefined) return null;
+  const en = locale === 'en';
+  const prefix = reviewId ? (en ? `Review ${reviewId}` : `审核 ${reviewId}`) : (en ? 'Review output' : '审核结果');
+  const errorLabel = reviewInvalidErrorLabel(error, locale);
+  if (action === 'wait') {
+    return { summary: en
+      ? `${prefix}: ${errorLabel}; waiting for human decision. No repair round was consumed.`
+      : `${prefix}：${errorLabel}，等待人工处理。未消耗修复轮次。` };
+  }
+  if (action === 'correct') {
+    return { summary: en
+      ? `${prefix}: ${errorLabel}; requesting format correction and re-reviewing. No repair round was consumed.`
+      : `${prefix}：${errorLabel}，正在格式补正并重新审核。未消耗修复轮次。` };
+  }
+  return { summary: en
+    ? `${prefix}: ${errorLabel}; review correction pending. No repair round was consumed.`
+    : `${prefix}：${errorLabel}，等待审核补正。未消耗修复轮次。` };
+}
+
+function formatReviewIssuesUpdated(data: Record<string, unknown>, locale: Locale): FormattedLiveEvent | null {
+  const verdict = payloadText(data.verdict).toLowerCase();
+  const reviewId = safeToken(data.review_id, 80);
+  const recognized = Boolean(verdict || reviewId || data.review_kind !== undefined
+    || ['new_finding', 'persistent', 'regression', 'resolved'].some((key) => Array.isArray(data[key])));
+  if (!recognized) return null;
+  const en = locale === 'en';
+  const subject = reviewId ? (en ? `Review ${reviewId}` : `审核 ${reviewId}`) : (en ? 'Review' : '审核');
+  const verdictLabel = REVIEW_VERDICT_LABELS[verdict]?.[locale];
+  const parts = [verdictLabel ? `${subject} ${verdictLabel}` : subject];
+  const groups: [string, LocalizedText][] = [
+    ['new_finding', { en: 'new', zh: '新增' }],
+    ['persistent', { en: 'still open', zh: '仍未解决' }],
+    ['regression', { en: 'regression', zh: '回归' }],
+    ['resolved', { en: 'resolved', zh: '已解决' }],
+  ];
+  for (const [key, label] of groups) {
+    const ids = safeIssueIds(data[key]);
+    if (!ids.length) continue;
+    parts.push(en
+      ? `${ids.length} ${label.en} (${ids.join(', ')})`
+      : `${label.zh} ${ids.length} 项（${ids.join('、')}）`);
+  }
+  parts.push(...formatRepairBudget(data, locale));
+  return { summary: parts.join(' · ') };
+}
+
+function formatRejectionCount(count: number, locale: Locale): string {
+  return locale === 'en' ? `${count} ${count === 1 ? 'rejection' : 'rejections'}` : `${count} 次打回`;
+}
+
+function formatRepairBudget(data: Record<string, unknown>, locale: Locale): string[] {
+  const parts: string[] = [];
+  const en = locale === 'en';
+  const rejects = payloadCount(data.valid_rejects);
+  if (rejects !== null) parts.push(formatRejectionCount(rejects, locale));
+  const used = payloadCount(data.repairs_used);
+  const limit = payloadCount(data.repair_limit);
+  if (used !== null && limit !== null) {
+    parts.push(en ? `repair rounds ${used}/${limit}` : `修复轮次 ${used}/${limit}`);
+  } else if (used !== null) {
+    parts.push(en ? `repair rounds used ${used}` : `已用修复轮次 ${used}`);
+  } else if (limit !== null) {
+    parts.push(en ? `repair limit ${limit}` : `修复轮次上限 ${limit}`);
+  }
+  return parts;
+}
+
+function routingResultStatus(status: string, locale: Locale): string {
+  if (!status || status === 'ok' || status === 'dispatched') return '';
+  const entry = REPAIR_STATUS_LABELS[status];
+  if (entry) return entry[locale];
+  if (/^[a-z][a-z0-9_]{0,63}$/.test(status)) return locale === 'en' ? status.replace(/_/g, ' ') : status;
+  return '';
+}
+
+function formatRepairRouting(data: Record<string, unknown>, locale: Locale): FormattedLiveEvent | null {
+  const phase = payloadText(data.phase).toLowerCase();
+  const status = payloadText(data.status).toLowerCase();
+  const reason = safeReason(data.reason);
+  const round = payloadPositiveCount(data.round);
+  const planned = formatPayloadTarget(data.planned_target, locale)
+    || formatPayloadTarget(data.candidate_target, locale);
+  const original = formatPayloadTarget(data.original_target, locale);
+  const actual = formatPayloadTarget(data.actual_target, locale);
+  const recognized = Boolean(phase || status || reason || round !== null || planned || original || actual
+    || data.valid_rejects !== undefined || data.repairs_used !== undefined || data.repair_limit !== undefined);
+  if (!recognized) return null;
+  const en = locale === 'en';
+  const roundHead = round !== null
+    ? (en ? `Repair round ${round}` : `修复第 ${round} 轮`)
+    : (en ? 'Repair' : '修复');
+  const budget = formatRepairBudget(data, locale);
+  const reasonLabel = reason ? formatReason(reason, locale) : '';
+  const restricted = Boolean(reason && REPAIR_UPGRADE_RESTRICTED_REASONS.has(reason));
+  const reasonPart = reasonLabel
+    ? (restricted
+      ? (en ? `Upgrade restricted: ${reasonLabel}` : `升档受限：${reasonLabel}`)
+      : (en ? `reason: ${reasonLabel}` : `原因：${reasonLabel}`))
+    : '';
+  const originalPart = (hide: string) => (
+    original && original !== hide ? (en ? `from ${original}` : `原目标 ${original}`) : ''
+  );
+  const isResult = phase === 'result' || (!phase && Boolean(actual));
+  if (isResult) {
+    if (actual) {
+      const parts = [en ? `${roundHead} actual call: ${actual}` : `${roundHead}实际调用：${actual}`];
+      const previous = originalPart(actual);
+      if (previous) parts.push(previous);
+      if (data.availability_fallback === true) parts.push(en ? 'availability fallback' : '可用性回退');
+      if (data.capability_upgrade === true) parts.push(en ? 'capability step-up' : '能力升档');
+      if (data.role_takeover === true) parts.push(en ? 'role takeover' : '角色接管');
+      if (reasonPart) parts.push(reasonPart);
+      const statusLabel = routingResultStatus(status, locale);
+      if (statusLabel) parts.push(statusLabel);
+      parts.push(...budget);
+      return { summary: parts.join(' · ') };
+    }
+    const parts = [en ? `${roundHead} result · no model was called` : `${roundHead}结果 · 未实际调用模型`];
+    if (planned) parts.push(en ? `planned target ${planned}` : `计划目标 ${planned}`);
+    if (reasonPart) parts.push(reasonPart);
+    const statusLabel = routingResultStatus(status, locale);
+    if (statusLabel) parts.push(statusLabel);
+    parts.push(...budget);
+    return { summary: parts.join(' · ') };
+  }
+  const planPrevious = originalPart(planned);
+  if (status === 'wait') {
+    const parts = [en ? `${roundHead} plan · waiting for an available target` : `${roundHead}计划 · 等待可用目标`];
+    if (planned) parts.push(en ? `planned target ${planned}` : `计划目标 ${planned}`);
+    if (planPrevious) parts.push(planPrevious);
+    if (reasonPart) parts.push(reasonPart);
+    parts.push(...budget);
+    return { summary: parts.join(' · ') };
+  }
+  if (status === 'stop') {
+    const parts = [en
+      ? `${roundHead} plan · stopped before dispatch; no model was called`
+      : `${roundHead}计划 · 派发前停止，未调用模型`];
+    if (reasonPart) parts.push(reasonPart);
+    if (planned) parts.push(en ? `planned target ${planned}` : `计划目标 ${planned}`);
+    if (planPrevious) parts.push(planPrevious);
+    parts.push(...budget);
+    return { summary: parts.join(' · ') };
+  }
+  const parts = [en ? `${roundHead} plan` : `${roundHead}计划`];
+  parts.push(planned
+    ? (en ? `planned target ${planned}` : `计划目标 ${planned}`)
+    : (en ? 'no target planned' : '未记录计划目标'));
+  if (planPrevious) parts.push(planPrevious);
+  parts.push(...budget);
+  if (reasonPart) parts.push(reasonPart);
+  return { summary: parts.join(' · ') };
+}
+
+function formatRepairScopeChecked(data: Record<string, unknown>, locale: Locale): FormattedLiveEvent | null {
+  const result = payloadText(data.result).toLowerCase();
+  const issueIds = safeIssueIds(data.issue_ids);
+  const files = payloadCount(data.file_count);
+  const blocks = payloadCount(data.block_count);
+  const repairsUsed = payloadCount(data.repairs_used);
+  const violation = payloadText(data.violation);
+  const recognized = Boolean(result || issueIds.length || files !== null || blocks !== null
+    || repairsUsed !== null || violation || data.evidence_key !== undefined);
+  if (!recognized) return null;
+  const en = locale === 'en';
+  const resultLabel = REPAIR_SCOPE_RESULT_LABELS[result]?.[locale]
+    ?? (en ? 'scope check recorded' : '已记录范围核对');
+  const parts = [en ? `Repair scope check: ${resultLabel}` : `修复范围核对：${resultLabel}`];
+  if (issueIds.length) parts.push(en ? `issues ${issueIds.join(', ')}` : `问题 ${issueIds.join('、')}`);
+  if (files !== null && blocks !== null) {
+    parts.push(en
+      ? `${files} ${files === 1 ? 'file' : 'files'}, ${blocks} ${blocks === 1 ? 'block' : 'blocks'}`
+      : `${files} 个文件、${blocks} 个变更块`);
+  } else if (files !== null) {
+    parts.push(en ? `${files} ${files === 1 ? 'file' : 'files'}` : `${files} 个文件`);
+  } else if (blocks !== null) {
+    parts.push(en ? `${blocks} ${blocks === 1 ? 'block' : 'blocks'}` : `${blocks} 个变更块`);
+  }
+  if (repairsUsed !== null) parts.push(en ? `repair rounds used ${repairsUsed}` : `已用修复轮次 ${repairsUsed}`);
+  if (data.environment_error === true) parts.push(en ? 'gate environment error' : '门禁环境异常');
+  const violationLabel = REPAIR_VIOLATION_LABELS[violation]?.[locale];
+  if (violationLabel) parts.push(violationLabel);
+  return { summary: parts.join(' · ') };
+}
+
+function formatRepairStopped(data: Record<string, unknown>, locale: Locale): FormattedLiveEvent | null {
+  const reason = safeReason(data.reason);
+  const recognized = Boolean(reason || data.unresolved !== undefined || data.repairs_used !== undefined
+    || data.repair_limit !== undefined || data.valid_rejects !== undefined);
+  if (!recognized) return null;
+  const en = locale === 'en';
+  const reasonLabel = reason ? formatReason(reason, locale) : '';
+  const restricted = Boolean(reason && REPAIR_UPGRADE_RESTRICTED_REASONS.has(reason));
+  const parts: string[] = [];
+  if (restricted && reasonLabel) parts.push(en ? `Upgrade restricted: ${reasonLabel}` : `升档受限：${reasonLabel}`);
+  parts.unshift(reasonLabel && !restricted
+    ? (en ? `Repair stopped: ${reasonLabel}` : `修复已停止：${reasonLabel}`)
+    : (en ? 'Repair stopped' : '修复已停止'));
+  parts.push(...formatRepairBudget(data, locale));
+  const unresolved = safeIssueIds(data.unresolved);
+  if (unresolved.length) {
+    parts.push(en ? `unresolved ${unresolved.join(', ')}` : `未解决 ${unresolved.join('、')}`);
+  }
+  return { summary: parts.join(' · ') };
+}
+
+function formatRepairEvent(kind: string, locale: Locale, payload: unknown): FormattedLiveEvent | null {
+  if (!NEW_REPAIR_EVENT_KINDS.has(kind)) return null;
+  const data = readEventPayload(payload);
+  if (!Object.keys(data).length) return null;
+  switch (kind) {
+    case 'review_invalid': return formatReviewInvalid(data, locale);
+    case 'review_issues_updated': return formatReviewIssuesUpdated(data, locale);
+    case 'repair_routing': return formatRepairRouting(data, locale);
+    case 'repair_scope_checked': return formatRepairScopeChecked(data, locale);
+    case 'repair_stopped': return formatRepairStopped(data, locale);
+    default: return null;
+  }
+}
+
+function formatRoleCallEvent(
+  kind: string, rawMessage: string, locale: Locale, payload: unknown,
+): FormattedLiveEvent | null {
+  if (kind !== 'role_invoked' && kind !== 'role_completed') return null;
+  const data = readEventPayload(payload);
+  const purposeKey = payloadText(data.purpose);
+  const purposeLabel = CALL_PURPOSE_LABELS[purposeKey]?.[locale];
+  if (!purposeLabel) return null;
+  const en = locale === 'en';
+  let purpose = purposeLabel;
+  const correction = payloadPositiveCount(data.correction);
+  if (correction !== null && purposeKey.endsWith('_review')) {
+    purpose = en ? `${purpose} · Format Correction ${correction}` : `${purpose} · 格式补正 ${correction}`;
+  }
+  const round = payloadPositiveCount(data.round);
+  if (round !== null && (purposeKey === 'task_repair' || purposeKey === 'milestone_repair')) {
+    purpose = en ? `${purpose} · Round ${round}` : `${purpose} · 第 ${round} 轮`;
+  }
+  const invokedMatch = kind === 'role_invoked'
+    ? /^Invoking\s+([a-z0-9_]+)\s*\(([^)]+)\)\s*$/i.exec(rawMessage) : null;
+  const completedMatch = kind === 'role_completed'
+    ? /^Completed\s+([a-z0-9_]+)\s*\(([^)]+)\)\s+in\s+([\d.]+)s(?:\s*\(([^)]+)\))?\s*$/i.exec(rawMessage) : null;
+  const roleToken = safeToken(data.role);
+  const provider = safeToken(data.provider);
+  const model = safeToken(data.model);
+  let roleLabel = '';
+  let targetLabel = '';
+  if (roleToken && provider && model) {
+    roleLabel = translateRole(roleToken, locale);
+    targetLabel = formatTarget('', provider, model, safeToken(data.effort), safeToken(data.speed), locale);
+  } else {
+    const match = invokedMatch ?? completedMatch;
+    if (!match) return null;
+    const matchedTarget = safeToken(match[2], 160);
+    if (!matchedTarget) return null;
+    roleLabel = translateRole(match[1], locale);
+    targetLabel = formatProviderReferences(matchedTarget);
+  }
+  if (kind === 'role_invoked') {
+    return { summary: en
+      ? `${purpose} · Invoking ${roleLabel} (${targetLabel})`
+      : `${purpose} · 调用 ${roleLabel}（${targetLabel}）` };
+  }
+  let duration = completedMatch ? completedMatch[3] : '';
+  if (!duration && typeof data.duration_sec === 'number' && Number.isFinite(data.duration_sec) && data.duration_sec >= 0) {
+    duration = data.duration_sec.toFixed(1);
+  }
+  let statusLabel = completedMatch ? safeToken(completedMatch[4], 40) : '';
+  if (!statusLabel) statusLabel = safeToken(data.status, 40);
+  const durationPart = duration ? (en ? ` in ${duration}s` : `，用时 ${duration} 秒`) : '';
+  const statusPart = statusLabel ? ` · ${statusLabel}` : '';
+  return { summary: en
+    ? `${purpose} · Completed ${roleLabel} (${targetLabel})${durationPart}${statusPart}`
+    : `${purpose} · 完成 ${roleLabel}（${targetLabel}）${durationPart}${statusPart}` };
 }
 
 function formatMergeConflictMessage(
@@ -510,6 +1013,14 @@ export function formatLiveEventMessage(
         }, locale)}`,
       };
     }
+  }
+  const repairEvent = formatRepairEvent(kind, locale, payload);
+  if (repairEvent) return repairEvent;
+  const roleCall = formatRoleCallEvent(kind, trimmed, locale, payload);
+  if (roleCall) return roleCall;
+  if (NEW_REPAIR_EVENT_KINDS.has(kind)) {
+    const summary = FALLBACK_SUMMARY_BY_KIND[kind][locale];
+    return { summary, ...(trimmed && trimmed !== summary ? { rawDetail: trimmed } : {}) };
   }
   if (!trimmed) {
     const fallback = FALLBACK_SUMMARY_BY_KIND[kind]?.[locale];
