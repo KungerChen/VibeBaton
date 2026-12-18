@@ -324,9 +324,19 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(boundary=boundary, change=change):
                     await self._race(boundary, change)
 
-    async def _race(self, boundary, change):
+    async def test_reselection_auth_belongs_to_actual_writer_without_duplicate_fallback(self):
+        for boundary in ("candidate", "transaction"):
+            for locked in (True, False):
+                for limited in (True, False):
+                    with self.subTest(boundary=boundary, locked=locked, limited=limited):
+                        await self._race(boundary, "provider", auth=True, locked=locked, limited=limited)
+        await self._race("wake", "provider", auth=True, limited=True)
+        await self._race("unchanged", "provider", auth=True, locked=False)
+        await self._race("unchanged", "provider", auth=True, locked=True)
+
+    async def _race(self, boundary, change, *, auth=False, locked=True, limited=False):
         from tests.test_engine_poll_and_cleanup import EngineHarness
-        from vibebaton.engine import RepairStopped
+        from vibebaton.engine import RepairStopped, _ProviderAuthExpired
 
         case = EngineHarness()
         case.enterContext = self.enterContext
@@ -356,7 +366,11 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
                             payload=dict(node_kind="milestone", target_id=spec.id,
                                          fix_model=target.provider + ":" + target.spec))
 
-        choose(primary)
+        if locked:
+            choose(backup if boundary == "unchanged" else primary)
+        if limited:
+            case.engine._limited_runs.add(rid)
+            store.log_event(rid, "limits_in_force", payload={"max_invocations": 1})
         expected = {"effort": replace(primary, effort="high"),
                     "model": replace(primary, model=scope.WORKER.model), "provider": backup}.get(change, primary)
         injected = False
@@ -407,7 +421,7 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         def execute(provider, **kwargs):
             self.assertEqual(store.get_provider_cooldown(provider.name), 0)
             self.assertFalse(case.engine._provider_is_billing_exhausted(provider.name))
-            return CLIResult("error", 1, "", "scripted execution", 0, [])
+            return CLIResult("auth_failed" if auth else "error", 1, "", "scripted execution", 0, [])
 
         case.cli.side_effect = execute
         blocked = change in ("over_limit", "billing")
@@ -415,13 +429,39 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
                 case.engine, "_wait_provider_cooldown", side_effect=wake), patch.object(
                 git_ops, "check_sealed_candidate", side_effect=seal), patch.object(
                 store, "register_repair_call", side_effect=enter):
-            if blocked:
+            if auth:
+                with self.assertRaises(_ProviderAuthExpired) as failure:
+                    await launch()
+                self.assertEqual(failure.exception.provider, backup.provider)
+                await case.engine._request_auth_decision(rid, failure.exception, milestone_id=spec.id,
+                                                          candidate_sha=active.candidate.candidate_sha)
+                decision, = store.list_open_decisions(rid)
+                info = store.waiting_decision_payloads(rid)[decision["decision_id"]]
+                self.assertEqual((info["provider"], info["reason"]), (backup.provider, "auth_expired"))
+                self.assertNotEqual(info.get("login_cmd"), "codex login")
+            elif blocked:
                 with self.assertRaises(RepairStopped):
                     await launch()
             else:
                 self.assertFalse(await launch())
-        self.assertTrue(injected)
-        calls = [json.loads(e["payload_json"]) for e in store.get_events(rid, limit=-1) if e["kind"] == "role_invoked"]
+        self.assertEqual(injected, boundary != "unchanged")
+        history = store.get_events(rid, limit=-1)
+        calls = [json.loads(e["payload_json"]) for e in history if e["kind"] == "role_invoked"]
+        if auth:
+            targets = [primary, backup] if boundary == "unchanged" and not locked else [backup]
+            self.assertEqual([(c["provider"], c["model"], c["attempt"]) for c in calls],
+                             [(t.provider, t.spec, n) for n,t in enumerate(targets, 1)])
+            self.assertEqual(case.cli.call_count, len(targets))
+            self.assertEqual(len({call["artifact_key"] for call in calls}), len(targets))
+            self.assertEqual(len({call["call_id"] for call in calls}), len(targets))
+            self.assertEqual([c["round"] for c in calls], [1] * len(targets))
+            self.assertEqual(store.get_repair_state(node).repairs_used, 0)
+            self.assertEqual(sum(e["kind"] == "milestone_fix_round_voided" for e in history), 1)
+            self.assertFalse(any(e["kind"] == "limit_reached" for e in history))
+            self.assertEqual([e["actor"] for e in history if e["kind"] == "provider_auth_expired"],
+                             [backup.provider])
+            self.assertEqual(store.get_run(rid)["status"], "WAITING_HUMAN")
+            return
         self.assertEqual([(c["provider"], c["model"], c["attempt"]) for c in calls],
                          [] if blocked else [(expected.provider, expected.spec, 1)])
         self.assertEqual(store.get_repair_state(node).repairs_used, int(not blocked))

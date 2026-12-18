@@ -2706,7 +2706,7 @@ class OrchestrationEngine:
         review_call: _ReviewCall | None = None,
         repair_call: _RepairCall | None = None,
         reserve_milestone: Callable[[str, str, str], dict[str, Any]] | None = None,
-        milestone_targets: tuple[rr.RepairTarget, ...] = (),
+        milestone_targets: Callable[[], tuple[rr.RepairTarget, ...]] | None = None,
         milestone_wake: Callable[[str, str], None] | None = None,
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
@@ -2885,9 +2885,16 @@ class OrchestrationEngine:
         rate_limit_attempts = 0
         active_provider = provider
         active_model = role.model
-        remaining_fallbacks = list(role.fallback)
-        if reserve_milestone:
-            remaining_fallbacks = [FallbackTarget(t.provider, t.spec) for t in milestone_targets[1:]]
+        attempted_writers: dict[rr.RepairTarget, CLIResult] = {}
+
+        def writer_fallbacks() -> list[FallbackTarget]:
+            if milestone_targets is None:
+                return list(role.fallback)
+            current = rr.RepairTarget.from_spec(role_name, active_provider.name, active_model)
+            return [FallbackTarget(t.provider, t.spec) for t in milestone_targets()
+                    if t != current and t not in attempted_writers]
+
+        remaining_fallbacks = writer_fallbacks()
         following_auth_failure = False
         last_non_auth: tuple[CLIResult, str] | None = prior_failure
 
@@ -2981,6 +2988,19 @@ class OrchestrationEngine:
                 old_target = f"{active_provider.name}/{active_model}"
                 active_provider = reassigned.provider
                 active_model = reassigned.model
+                if milestone_targets is not None:
+                    # A new lock replaces the whole plan, including its remaining fallbacks.
+                    # Never turn a previous authentication failure into a second paid attempt.
+                    selected = rr.RepairTarget.from_spec(role_name, active_provider.name, active_model)
+                    previous = attempted_writers.get(selected)
+                    if previous is not None:
+                        if previous.status == "auth_failed":
+                            self._raise_review_auth(cfg, active_provider.name)
+                        return previous, f"{active_provider.name}:{active_model}"
+                    provider = active_provider
+                    remaining_fallbacks = writer_fallbacks()
+                    last_non_auth = None
+                    last_auth = None
                 rate_limit_attempts = 0
                 following_auth_failure = False
                 self.store.log_event(
@@ -3001,8 +3021,12 @@ class OrchestrationEngine:
                 review_call = replace(review_call, prior=(*review_call.prior, dict(
                     correction=review_call.request.correction, provider=active_provider.name,
                     model=active_model, call_id=res.call_id, status=res.status)))
+            if milestone_targets is not None and res.call_id:
+                attempted_writers[rr.RepairTarget.from_spec(role_name, active_provider.name, active_model)] = res
             if res.status == "auth_failed":
                 last_auth = active_provider.name
+                if milestone_targets is not None:
+                    remaining_fallbacks = writer_fallbacks()
             elif not review_call or res.failure_kind not in ("template_error", "billing_skipped"):
                 last_non_auth = res, actor
             if res.status == "ok":
@@ -3108,7 +3132,8 @@ class OrchestrationEngine:
                 # The responses already establish the auth state. Use the configured login recipe.
                 if not last_auth:
                     return res, actor  # The entire lineup was skipped before dispatch.
-                self._raise_review_auth(cfg, last_auth if review_call else provider.name, review_call)
+                login_provider = last_auth if review_call or milestone_targets is not None else provider.name
+                self._raise_review_auth(cfg, login_provider, review_call)
 
     @staticmethod
     def _raise_review_auth(cfg: BatonConfig, provider: str, review: _ReviewCall | None = None) -> None:
@@ -5701,7 +5726,9 @@ class OrchestrationEngine:
                 run_id=run_id, role_name="critical_executor", prompt=prompt, workdir=workdir,
                 artifact_key=f"milestone_{milestone.id}_fix_r{fix_round}", model_overrides=overrides,
                 milestone_id=milestone.id, reserve_milestone=reserve if active else None,
-                milestone_targets=targets, milestone_wake=wake if active else None,
+                milestone_targets=(lambda: self._milestone_targets(active, self.store.get_events(run_id, limit=-1)))
+                                  if active else None,
+                milestone_wake=wake if active else None,
                 recover_lineup_cli_errors=bool(active),
             )
             if fix_res.status != "ok":
