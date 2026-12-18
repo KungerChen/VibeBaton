@@ -2,7 +2,7 @@ import './GuidedWorkbench.css';
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
-  ApiError, cliEntryReady, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
+  ApiError, cliEntryReady, CrossReviewPlanChangedError, type RepairPreviewRequest, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
   type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunLineageFields,
   type RunPanelTraceResponse, type RunSnapshot, type SceneModeResponse, type SceneTable, type StopAndReplanResult, type UpdateRunApprovalPolicyResult,
@@ -1656,6 +1656,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
         (next) => { warnings = next; });
       return warnings.length ? { run_id: runId, warnings: [...warnings] } : { run_id: runId };
     },
+    // A revision inherits its parent's choices and has no repair confirmation of its own.
+    ...(replanContext ? {} : {
+      previewRepair: (body: RepairPreviewRequest, signal: AbortSignal) =>
+        (loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client).previewRepair(body, signal),
+    }),
   }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale,
     loadedWorkspace]);
 

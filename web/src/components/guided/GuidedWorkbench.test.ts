@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
-  ApiError, BatonApiClient, type ApiMode, type CliDriver, type GuidedSession, type GuidedSessionPatch,
+  ApiError, BatonApiClient, RepairPlanChangedError, type ApiMode, type RepairSnapshot, type CliDriver, type GuidedSession, type GuidedSessionPatch,
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunHandoffsResponse,
   type RunDiffResponse, type RunSnapshot, type StopAndReplanResult, type UpdateRunApprovalPolicyResult, type WorkflowLineup,
   type WorkspaceInfo,
@@ -16,6 +16,7 @@ import { MESSAGES } from '../../i18n/messages';
 import { formatRoute, parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
 import type { LiveRunSnapshot } from '../../types/graph';
+import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 import type { RunListItem } from '../../types/graph';
 import { ExportCaseModal } from '../transfer/ExportCaseModal';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
@@ -770,6 +771,64 @@ describe('GuidedWorkbench live interactions', () => {
     if (hasWarnings) expect(toast).toHaveBeenNthCalledWith(2,
       'L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.', 'ok');
     expect(toast).toHaveBeenCalledTimes(hasWarnings ? 2 : 1);
+  });
+
+  test('a new launch previews its repair path in the loaded workspace and passes a 409 change back unchanged', async () => {
+    setup(snapshot(null));
+    stored.active_stage = 'blueprint';
+    stored.active_run_id = null;
+    const source = { path: '/repo', generation: 3 };
+    api.getGuidedSession = vi.fn(async () => ({ ...structuredClone(stored), workspace: source }));
+    const lineup: WorkflowLineup = { roles: { critical_executor: 'codex' }, model_overrides: { critical_executor: 'gpt-x@medium' } };
+    const shown: RepairSnapshot = { version: 1, workspace: source, allow_repair_effort_step_up: true,
+      lineup_digest: 'l', scenes_digest: 's', plans: {} };
+    const changed = { ...shown, version: 2 };
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ repair_snapshot: shown }))
+      .mockResolvedValueOnce(Response.json({ code: 'REPAIR_PLAN_CHANGED', error: 'changed', repair_snapshot: changed },
+        { status: 409 }));
+    const wire = new BatonApiClient('', fetchImpl);
+    wire.mode = 'local';
+    api.withRunWorkspace = (workspace: WorkspaceIdentity) => wire.withRunWorkspace(workspace);
+    await mount();
+    const launchApi = find((node) => node.type === GuidedBrainstormStep).props.api as GuidedBrainstormApi;
+    const scoped = `?expected_workspace=${encodeURIComponent(JSON.stringify(source))}`;
+
+    const body = { lineup, allow_repair_effort_step_up: true };
+    await expect(launchApi.previewRepair!(body, new AbortController().signal)).resolves.toEqual({ repair_snapshot: shown });
+    expect(fetchImpl.mock.calls[0][0]).toBe(`/api/runs/repair-preview${scoped}`);
+    expect(JSON.parse(fetchImpl.mock.calls[0][1]!.body as string)).toEqual(body);
+
+    // The saved pending launch carries the confirmed snapshot; the start request sends it as saved.
+    const payload: LaunchPayload = { launch_request_id: 'k1', rfc_markdown: '# RFC', mode: 'overnight', preset: null, lineup,
+      allow_repair_effort_step_up: true, repair_snapshot: shown };
+    stored.workflow.guided_pending_launch = JSON.stringify(payload);
+    await act(async () => {
+      await expect(launchApi.startRun(payload)).rejects.toSatisfy((failure: unknown) =>
+        failure instanceof RepairPlanChangedError && failure.snapshot.version === 2);
+    });
+    expect(fetchImpl.mock.calls[1][0]).toBe(`/api/runs/start${scoped}`);
+    expect(JSON.parse(fetchImpl.mock.calls[1][1]!.body as string)).toMatchObject({ launch_request_id: 'k1',
+      allow_repair_effort_step_up: true, repair_snapshot: shown });
+  });
+
+  test('a stopped run\'s revision gets no repair preview and sends no repair fields', async () => {
+    setup(snapshot({ id: 'r1', status: 'SUPERSEDED' }));
+    const context: StopAndReplanResult = { ok: true, status: 'SUPERSEDED', run_id: 'r1',
+      failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: 'Build failed' };
+    stored.active_stage = 'blueprint';
+    stored.brainstorm.replan_contexts = { r1: JSON.stringify(context) };
+    const payload = { launch_request_id: 'revision-key', rfc_markdown: '# Revised RFC', mode: 'overnight' as const, preset: null,
+      lineup: { roles: readyTeam.roles, model_overrides: {} }, allow_repair_effort_step_up: true,
+      repair_snapshot: { version: 1, workspace: { path: '/repo', generation: 1 }, allow_repair_effort_step_up: true,
+        lineup_digest: 'l', scenes_digest: 's', plans: {} } };
+    stored.workflow.guided_pending_launch = payload;
+    api.requestChanges = vi.fn(async () => ({ run_id: 'r1', status: 'SUPERSEDED', revision_run_id: 'r2' })) as never;
+    await mount();
+    const launchApi = find((node) => node.type === GuidedBrainstormStep).props.api as GuidedBrainstormApi;
+    expect(launchApi.previewRepair).toBeUndefined();
+    await expect(launchApi.startRun(payload)).resolves.toEqual({ run_id: 'r2' });
+    expect(JSON.stringify(vi.mocked(api.requestChanges).mock.calls)).not.toContain('repair');
   });
 
   test('a superseded 409 removes actions and returns to the current run', async () => {
