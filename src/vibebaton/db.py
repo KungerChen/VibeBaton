@@ -2802,8 +2802,8 @@ class StateStore:
                 (run_id, key, json.dumps(response, ensure_ascii=False)),
             )
 
-    def _refresh_scope_binding(self, conn: sqlite3.Connection, waiting: RunDecision, version: int) -> bool:
-        """Carry the exact ordinary choice across its own policy update, never a path grant."""
+    def _refresh_policy_binding(self, conn: sqlite3.Connection, waiting: RunDecision, version: int) -> bool:
+        """Rebind an unchanged wait or live ordinary approval. Return eligibility for same-kind approval."""
         if not waiting["candidate_sha"] or not (waiting["task_id"] or waiting["milestone_id"]):
             return True
         node = NodeKey(waiting["run_id"], "task" if waiting["task_id"] else "milestone",
@@ -2812,7 +2812,8 @@ class StateStore:
         if not state:
             return True
         binding = state.approval
-        if (not binding or binding.decision_id != waiting["decision_id"] or binding.purpose == ApprovalPurpose.PATHS
+        if (not binding or binding.decision_id != waiting["decision_id"]
+                or waiting["status"] != "open" and binding.purpose != ApprovalPurpose.SCOPE
                 or state.candidate != binding.candidate or state.revision != binding.revision
                 or waiting["candidate_sha"] != binding.candidate.candidate_sha
                 or waiting["decision_kind"] != binding.decision_kind
@@ -2823,10 +2824,17 @@ class StateStore:
         conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
                      "WHERE run_id=? AND node_kind=? AND target_id=?",
                      (state.revision, json.dumps(asdict(state)), node.run_id, node.node_kind, node.target_id))
-        conn.execute("UPDATE run_decisions SET policy_version=? WHERE decision_id=? AND status='open'",
-                     (version + 1, waiting["decision_id"]))
+        conn.execute("UPDATE run_decisions SET policy_version=? WHERE decision_id=? AND policy_version=?",
+                     (version + 1, waiting["decision_id"], version))
         waiting["policy_version"] = version + 1
-        return True
+        self._log_event_in_conn(conn, node.run_id, "decision_policy_refreshed",
+                                task_id=waiting["task_id"], milestone_id=waiting["milestone_id"],
+                                payload=dict(decision_id=binding.decision_id, purpose=binding.purpose,
+                                             cycle=state.cycle, candidate_id=state.candidate.candidate_id,
+                                             previous_version=version, policy_version=version + 1,
+                                             status=waiting["status"]))
+        # A file request remains open. Only its owning node can authorize that exact digest.
+        return binding.purpose != ApprovalPurpose.PATHS
 
     def resolve_decision(
         self, run_id: str, decision: str, note: str = "", *, decision_id: str | None = None,
@@ -2886,8 +2894,19 @@ class StateStore:
                 new_gates = tuple(gate for gate in gates if gate != kind)
                 policy = ApprovalPolicy(new_gates, derive_preset(new_gates), version + 1, "run_ephemeral", "explicit")
                 if v1_update:
-                    if not self._refresh_scope_binding(conn, target, version):
+                    # A policy revision applies to the whole run. Refresh other waits without
+                    # consuming them, including review-only decisions and exact-path requests.
+                    eligible = {d["decision_id"] for d in open_decisions
+                                if self._refresh_policy_binding(conn, d, version)}
+                    if decision_id not in eligible:
                         raise ValueError("Cannot automatically approve paths or stale scope")
+                    settled = conn.execute(
+                        "SELECT * FROM run_decisions WHERE run_id=? AND policy_version=? "
+                        "AND status IN ('consumed','auto_approved') "
+                        "AND decision_kind IN ('task_scope_amendment','milestone_amendment')",
+                        (run_id, version)).fetchall()
+                    for row in settled:
+                        self._refresh_policy_binding(conn, cast(RunDecision, dict(row)), version)
                     policy_event_id = self._log_approval_policy_in_conn(conn, run_id, policy)
             payload = self._consume_decision_in_conn(
                 conn, target, decision, note, source=source, now=now,
@@ -2898,7 +2917,7 @@ class StateStore:
                     policy_event_id = self._log_approval_policy_in_conn(conn, run_id, policy)
                 for sibling in open_decisions:
                     if sibling["decision_id"] != decision_id and sibling["decision_kind"] == kind:
-                        if v1_update and not self._refresh_scope_binding(conn, sibling, version):
+                        if v1_update and sibling["decision_id"] not in eligible:
                             continue
                         self._consume_decision_in_conn(
                             conn, sibling, "approve", "", source="policy", now=now, policy_event_id=policy_event_id,

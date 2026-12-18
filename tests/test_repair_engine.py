@@ -373,6 +373,51 @@ class ApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(case.store.read_approval(after), after)
         self.assertIsNotNone(case.engine._latest_approval("v1", task_id=fx.TASK.target_id))
 
+    async def test_policy_change_preserves_other_live_bindings(self):
+        from vibebaton.approval_policy import resolve_launch_policy
+
+        for mode in ("consumed", "waiting", "same_kind"):
+            with self.subTest(mode=mode):
+                case = self.harness(reviews.ReviewIntegrationTests)
+                case.prepare(extra=TaskSpec("sibling", "Sibling", reviewer_role="micro_orchestrator"))
+                store = case.store
+                store.initialize_approval_policy("v1", resolve_launch_policy("interactive", "step_by_step", []))
+                first = store.get_repair_state(fx.TASK)
+                other = replace(first.node, target_id="sibling")
+                candidate = replace(first.candidate, node=other, candidate_id="C18")
+                request = rr.ReviewRequest("R18", candidate, "task", (), (), no_commands=True)
+                state = rr.NodeState(other, 0, 1, candidate, pending=rr.Pending("review", request))
+                store.commit_repair(other, state, expected_revision=None, request_id=None, operation_id="sibling")
+                if mode == "waiting":
+                    case.cli.side_effect = [case.reply({}), case.reply({})]
+                    with self.assertRaises(RunLimitPause):
+                        await case.call()
+                    key = store.get_repair_state(fx.TASK).pending.decision_id
+                else:
+                    key = store.open_decision("v1", "task_scope_amendment", "M1", fx.TASK.target_id,
+                                              first.candidate.candidate_sha)
+                    if mode == "consumed":
+                        store.resolve_decision("v1", "approve", decision_id=key)
+                old = store.get_repair_state(fx.TASK).approval
+                second = store.open_decision("v1", "task_scope_amendment", "M1", other.target_id,
+                                             candidate.candidate_sha)
+                result = store.resolve_decision("v1", "approve", decision_id=second, auto_approve_same_kind=True)
+                self.assertIsNone(store.read_approval(old))
+                live = store.get_repair_state(fx.TASK)
+                self.assertEqual(live.approval.policy_version, 2)
+                self.assertEqual(live.approval.candidate, first.candidate)
+                if mode == "waiting":
+                    self.assertEqual(result["remaining_open_decisions"], 1)
+                    self.assertEqual(live.pending.kind, "review_wait")
+                    self.assertIsNone(case.engine._latest_approval("v1", task_id=fx.TASK.target_id))
+                    store.resolve_decision("v1", "approve", decision_id=key, expected_policy_version=2)
+                    self.assertEqual(store.get_repair_state(fx.TASK).pending.kind, "review")
+                else:
+                    self.assertEqual(result["remaining_open_decisions"], 0)
+                    self.assertEqual(store.read_approval(live.approval), live.approval)
+                    self.assertIsNotNone(case.engine._latest_approval("v1", task_id=fx.TASK.target_id))
+                self.assertIsNotNone(case.engine._latest_approval("v1", task_id=other.target_id))
+
     async def test_paths_have_their_own_non_automatic_decision(self):
         case = self.harness(reviews.ReviewIntegrationTests)
         case.prepare()

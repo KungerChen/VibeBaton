@@ -1359,7 +1359,7 @@ class OrchestrationEngine:
                             f"policies.max_quota_sleep_sec ({max_sleep}s)"
                         ),
                     )
-                if (review_call or max_sleep > 0) and cooldown > max_sleep:
+                if (review_call or reserve_repair or max_sleep > 0) and cooldown > max_sleep:
                     skipped_quota("cooldown_exceeded")
                     raise _ProviderQuotaExhausted(
                         f"{active_provider.name}:{active_model}",
@@ -1406,14 +1406,15 @@ class OrchestrationEngine:
 
                 def wake_on_reassigned() -> bool:
                     nonlocal reassigned
-                    if review_call:
+                    if review_call or reserve_repair:
                         left = self.store.get_provider_cooldown(active_provider.name)
                         if left and time.monotonic() - wait_start + left > max_sleep + 0.01:
                             skipped_quota("cooldown_exceeded")
                             raise _ProviderQuotaExhausted(
                                 f"{active_provider.name}:{active_model}",
-                                CLIResult("rate_limited", 1, "", "Review wait limit exceeded", 0, []),
+                                CLIResult("rate_limited", 1, "", "Provider wait limit exceeded", 0, []),
                             )
+                    if review_call:
                         return False  # A seat override applies to the next review request.
                     reassigned = self._reassigned_ready_node_model(
                         run_id,
@@ -5528,7 +5529,8 @@ class OrchestrationEngine:
             return self.store.finish_internal_merge(recorded, integrated, scoped=bool(staged),
                                                     preview=ready, facts=facts), integrated
 
-    def _milestone_targets(self, state: rr.NodeState, events: list[dict[str, Any]]) -> tuple[rr.RepairTarget, ...]:
+    def _milestone_targets(self, state: rr.NodeState, events: list[dict[str, Any]],
+                           *, allow_wait: bool = True) -> tuple[rr.RepairTarget, ...]:
         """Ordinary fixes and round zero use the same authority as scoped milestone writers."""
         snapshot = rr.decode_repair_snapshot(self._repair_snapshots(state.node.run_id)["milestone:"])
         if snapshot.authorization.workspace != str(self.repo_path):
@@ -5540,11 +5542,16 @@ class OrchestrationEngine:
         if not primary or route.control:
             raise RepairStopped("milestone_authority_unavailable")
         seats = (primary,) if rr._locked(primary, auth.seats, True) else rr._execution_seats(auth)
-        targets = tuple(dict.fromkeys(
+        authorized = tuple(dict.fromkeys(
             seat.target for seat in seats
             if seat.target.role == "critical_executor" and _retained_repair_seat(self.cfg, seat)
-            and route.availability.get(seat.target) == "ready"
         ))
+        targets = tuple(t for t in authorized if route.availability.get(t) == "ready")
+        if not targets and allow_wait:
+            maximum = self.cfg.policies.max_quota_sleep_sec
+            cooling = [(self.store.get_provider_cooldown(t.provider), t) for t in authorized
+                       if route.availability.get(t) == "cooldown"]
+            targets = tuple(t for seconds, t in sorted(cooling, key=lambda p: p[0]) if 0 <= seconds <= maximum)
         if not targets:
             raise RepairStopped("milestone_writer_unavailable")
         return targets
@@ -5581,6 +5588,7 @@ class OrchestrationEngine:
                 retry_section = diagnosis.milestone_retry_note(events, milestone.id)
         retry_model = diagnosis.milestone_retry_model(events, milestone.id)
         fix_model = diagnosis.node_models(events, "milestone", milestone.id).fix_model
+        dispatch_config = self.cfg
         targets = ()
         if active:
             targets = self._milestone_targets(active, events)
@@ -5624,7 +5632,10 @@ class OrchestrationEngine:
             nonlocal active, item, attempt
             target = rr.RepairTarget.from_spec("critical_executor", provider, model)
             fresh = self.store.get_events(run_id, limit=-1)
-            if target not in targets or target not in self._milestone_targets(active, fresh):
+            self._check_repair_control(run_id)
+            if (dispatch_config is not self.cfg
+                    or any(e["kind"] == "failure_retried" and e["id"] > events[-1]["id"] for e in fresh)
+                    or target not in self._milestone_targets(active, fresh, allow_wait=False)):
                 raise RepairStopped("milestone_target_changed")
             git_ops.check_sealed_candidate(workdir, active.candidate)
             if resolve_ref_sha(workdir, "refs/heads/" + milestone_branch) != active.candidate.candidate_sha:
@@ -5639,7 +5650,7 @@ class OrchestrationEngine:
                         node_kind="milestone", target_id=milestone.id,
                         decision_kind="deferral" if round_zero else
                         "milestone_amendment" if amendment_remediation else "gate")
-            if not self.store.register_repair_call(active, item, last_event=events[-1]["id"], payload=call,
+            if not self.store.register_repair_call(active, item, last_event=fresh[-1]["id"], payload=call,
                                                    task_id=None, milestone_id=milestone.id):
                 raise RepairStopped("route_changed")
             active = self.store.get_repair_state(active.node)

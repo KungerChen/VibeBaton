@@ -236,6 +236,76 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.case.events("milestone_fix_round_voided")), 1)
         self.assertFalse(self.case.events("milestone_passed"))
 
+    async def test_locked_milestone_cooldown_waits_before_charging_and_rechecks(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                await self._check_cooling_milestone(changed)
+
+    async def _check_cooling_milestone(self, changed):
+        from vibebaton.engine import RepairStopped
+
+        self.prepare("bad")
+        engine, store = self.case.engine, self.store
+        engine.cfg.policies.max_quota_sleep_sec = 60
+        engine.cfg.roles["critical_executor"].fallback = [scope.FallbackTarget(scope.BACKUP.provider, scope.BACKUP.spec)]
+        primary = scope.EXPERT.provider
+        candidate = rr.Candidate(self.node, 0, "C1", self.case.start, self.git("rev-parse", "ms"),
+                                 self.git("rev-parse", "ms^{tree}"))
+        active = rr.NodeState(self.node, 0, 2, candidate)
+        store.commit_repair(self.node, active, expected_revision=None, request_id=None,
+                            operation_id="start", entry="milestone_repair")
+
+        def update(target):
+            store.log_event("run", "node_model_updated", milestone_id="M1",
+                            payload=dict(node_kind="milestone", target_id="M1",
+                                         fix_model=target.provider + ":" + target.spec))
+
+        def targets():
+            return engine._milestone_targets(active, store.get_events("run", limit=-1))
+
+        def cool(seconds, kind="window_cooldown"):
+            store.reset_provider_backoff(primary)
+            store.trigger_provider_cooldown(primary, [seconds], "test", explicit_wait_sec=seconds, quota_kind=kind)
+
+        self.assertEqual(targets()[0], scope.EXPERT)
+        cool(10)
+        self.assertEqual(targets()[0].provider, scope.BACKUP.provider)
+        update(scope.EXPERT)
+        cool(90)
+        with self.assertRaises(RepairStopped):
+            targets()
+        cool(10, "billing_exhausted")
+        with self.assertRaises(RepairStopped):
+            targets()
+        cool(10)
+        self.assertEqual(targets(), (scope.EXPERT,))
+        seen = []
+
+        async def wake(rid, provider, delay, *, wake_check):
+            self.assertEqual(provider, primary)
+            self.assertTrue(0 < delay <= 60)
+            self.assertEqual(store.get_repair_state(self.node).repairs_used, 0)
+            self.assertFalse(self.case.events("milestone_fix_round"))
+            seen.append(provider)
+            if changed:
+                update(scope.BACKUP)
+            store.reset_provider_backoff(primary)
+            return wake_check()
+
+        self.case.cli.side_effect = [CLIResult("error", 1, "", "actual failure", 0, [])]
+
+        def delay(provider):
+            return 10.0 if provider == primary and not seen else 0.0
+
+        with patch.object(engine, "_wait_provider_cooldown", side_effect=wake), patch.object(
+                store, "get_provider_cooldown", side_effect=delay):
+            self.assertFalse(await self.execute())
+        self.assertEqual(seen, [primary])
+        expected = scope.BACKUP if changed else scope.EXPERT
+        self.assertEqual([(e["provider"], e["model"]) for e in self.case.events("role_invoked")],
+                         [(expected.provider, expected.spec)])
+        self.assertEqual(store.get_repair_state(self.node).repairs_used, 1)
+
     async def test_locked_unavailable_milestone_never_falls_through(self):
         self.prepare("bad")
         self.case.engine.cfg.roles["critical_executor"].fallback = [
