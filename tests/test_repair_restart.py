@@ -1,0 +1,401 @@
+"""Phase 32 M6-T02: candidate refs, archive lifecycle and interruption reconciliation.
+
+Extends the M6 golden fixtures with real candidate refs and linked worktrees, and drives
+the scheduler's task entry through a simulated process death and a restart. Every
+scenario uses temporary repositories and databases only.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest import mock
+
+from tests import test_repair_engine as engine_tests
+from tests.test_repair_recovery import RecoveryFixture
+from vibebaton import git_ops
+from vibebaton.db import ActiveRunError, StateStore, registered_candidates
+from vibebaton.review_repair import (
+    Candidate, NodeKey, NodeState, RecoveryPoint, VoidCredential, candidate_ref, recovery_point, registered_dispatch,
+)
+from vibebaton.schemas import RunStatus
+
+
+class Crash(BaseException):
+    """Process death at a chosen point. Ordinary engine error handling cannot absorb it."""
+
+
+class LedgerRefs(RecoveryFixture):
+    def seal_all(self, state: NodeState) -> dict[str, tuple[str | None, str | None]]:
+        for candidate in registered_candidates(state):
+            git_ops.seal_candidate_ref(self.repo.path, candidate)
+        return self.refs(state)
+
+    def refs(self, state: NodeState) -> dict[str, tuple[str | None, str | None]]:
+        return {candidate_ref(c): self.repo.read_ref(candidate_ref(c)) for c in registered_candidates(state)}
+
+    def set_status(self, run: str, status: RunStatus) -> None:
+        # Only the run row is under test here; the delivery checks of mark_run_ready are not.
+        with self.store._connect() as conn:
+            conn.execute("UPDATE runs SET status=? WHERE id=?", (status.value, run))
+
+    def checkout_candidate(self, node: NodeKey, label: str) -> Candidate:
+        """A candidate whose tree can be checked out on every platform."""
+        blob = self.repo.git("hash-object", "-w", "--stdin", stdin=label).stdout.strip()
+        tree = subprocess.run(["git", "mktree"], cwd=self.repo.path, check=True, capture_output=True,
+                              input=f"100644 blob {blob}\tfile.txt\n".encode()).stdout.decode().strip()
+        sha = self.repo.git("commit-tree", tree, "-p", self.repo.base, "-m", label).stdout.strip()
+        return Candidate(node, 0, label, self.repo.base, sha, tree)
+
+
+class CandidateRefTests(LedgerRefs):
+    def test_seal_is_create_only_and_outlives_branch_reset_and_cleanup(self):
+        cand = self.candidate(NodeKey(self.create("run-abc"), "task", "A"))
+        ref = git_ops.seal_candidate_ref(self.repo.path, cand)
+        self.assertEqual(ref, candidate_ref(cand))
+        self.assertEqual(git_ops.seal_candidate_ref(self.repo.path, cand), ref)  # replay
+        self.assertEqual(self.repo.read_ref(ref), (cand.candidate_sha, cand.tree_sha))
+        # create_worktree -B resets the task branch and the task cleanup deletes it.
+        branch = "refs/heads/baton/un-abc/a"
+        self.repo.git("update-ref", branch, cand.candidate_sha)
+        self.repo.git("update-ref", branch, self.repo.base)
+        self.repo.git("update-ref", "-d", branch)
+        self.repo.git("reflog", "expire", "--expire=now", "--all")
+        self.repo.git("gc", "-q", "--prune=now")
+        self.assertEqual(git_ops.check_candidate_ref(self.repo.path, cand), ref)
+
+    def test_seal_refuses_moved_refs_and_invalid_candidates(self):
+        node = NodeKey(self.create("run-abc"), "task", "A")
+        cand, other = self.candidate(node), self.candidate(node)
+        ref = candidate_ref(cand)
+        self.repo.git("update-ref", ref, other.candidate_sha)
+        with self.assertRaises(git_ops.CandidateRefError) as caught:
+            git_ops.seal_candidate_ref(self.repo.path, cand)
+        self.assertEqual(caught.exception.reason, "moved")
+        self.assertEqual(self.repo.read_ref(ref)[0], other.candidate_sha)
+
+        root, _ = self.repo.commit("unrelated", parent=None)
+        for bad in (replace(cand, candidate_id="X1", tree_sha=other.tree_sha),
+                    replace(cand, candidate_id="X2", base_sha=root),
+                    replace(cand, candidate_id="X3", candidate_sha="f" * 40)):
+            with self.subTest(bad=bad), self.assertRaises(git_ops.GitError):
+                git_ops.seal_candidate_ref(self.repo.path, bad)
+            self.assertEqual(self.repo.read_ref(candidate_ref(bad)), (None, None))
+
+    def test_check_never_falls_back_to_a_branch_head(self):
+        node = NodeKey(self.create("run-abc"), "task", "A")
+        cand = self.candidate(node)
+        self.repo.git("update-ref", "refs/heads/baton/un-abc/a", cand.candidate_sha)
+        with self.assertRaises(git_ops.CandidateRefError) as caught:
+            git_ops.check_candidate_ref(self.repo.path, cand)
+        self.assertEqual(caught.exception.reason, "missing")
+        git_ops.seal_candidate_ref(self.repo.path, cand)
+        self.repo.git("update-ref", candidate_ref(cand), self.candidate(node).candidate_sha)
+        with self.assertRaises(git_ops.CandidateRefError) as caught:
+            git_ops.check_candidate_ref(self.repo.path, cand)
+        self.assertEqual(caught.exception.reason, "moved")
+
+    def test_release_compares_the_exact_ref_and_commit(self):
+        cand = self.candidate(NodeKey(self.create("run-abc"), "task", "A"))
+        twin = self.candidate(NodeKey(self.create("x-run-abc"), "task", "A"))  # same ID suffix
+        for c in (cand, twin):
+            git_ops.seal_candidate_ref(self.repo.path, c)
+        self.assertEqual(git_ops.release_candidate_ref(self.repo.path, cand), "released")
+        self.assertEqual(self.repo.read_ref(candidate_ref(cand)), (None, None))
+        self.assertEqual(self.repo.read_ref(candidate_ref(twin))[0], twin.candidate_sha)
+        self.assertEqual(git_ops.release_candidate_ref(self.repo.path, cand), "missing")
+
+        moved, _ = self.repo.commit("moved")
+        self.repo.git("update-ref", candidate_ref(twin), moved)
+        self.assertEqual(git_ops.release_candidate_ref(self.repo.path, twin), "moved")
+        self.assertEqual(self.repo.read_ref(candidate_ref(twin))[0], moved)
+
+    def test_checkout_ownership_before_reset_or_cleanup(self):
+        node = NodeKey(self.create("run-abc"), "task", "A")
+        sealed, unsealed = self.checkout_candidate(node, "sealed"), self.checkout_candidate(node, "unsealed")
+        git_ops.seal_candidate_ref(self.repo.path, sealed)
+        worktree, branch = self.repo.path.parent / "wt", "baton/un-abc/a"
+
+        def owned() -> bool:
+            return git_ops.candidate_checkout_owned(self.repo.path, worktree, branch, (sealed, unsealed))
+
+        def in_worktree(*args: str) -> None:
+            subprocess.run(["git", *args], cwd=worktree, check=True, capture_output=True)
+
+        self.assertTrue(owned())                          # nothing to lose
+        self.repo.git("branch", branch, unsealed.candidate_sha)
+        self.assertFalse(owned())                         # branch holds unsealed work
+        self.repo.git("branch", "-f", branch, sealed.candidate_sha)
+        self.assertTrue(owned())
+        self.repo.git("worktree", "add", "-q", str(worktree), branch)
+        self.assertTrue(owned())
+        for damage in ("untracked", "modified", "staged"):
+            with self.subTest(damage=damage):
+                target = worktree / ("draft.txt" if damage == "untracked" else "file.txt")
+                target.write_text("human draft", encoding="utf-8")
+                if damage == "staged":
+                    in_worktree("add", "file.txt")
+                self.assertFalse(owned())
+                self.assertEqual(target.read_text(encoding="utf-8"), "human draft")
+                in_worktree("reset", "-q", "--hard")
+                in_worktree("clean", "-qfd")
+                self.assertTrue(owned())
+        in_worktree("switch", "-q", "--detach")
+        self.assertFalse(owned())                         # not on the task branch
+        in_worktree("switch", "-q", branch)
+        self.repo.git("worktree", "remove", "--force", str(worktree))
+        worktree.mkdir()
+        (worktree / "file.txt").write_text("unregistered", encoding="utf-8")
+        self.assertFalse(owned())
+
+
+class ArchiveLifecycleTests(LedgerRefs):
+    CASES = (
+        (RunStatus.PAUSED, RecoveryPoint.DISPATCH_REGISTERED),
+        (RunStatus.WAITING_HUMAN, RecoveryPoint.AWAITING_REVIEW),
+        (RunStatus.FAILED, RecoveryPoint.REJECT_STORED),
+        (RunStatus.READY_FOR_FINAL_GATE, RecoveryPoint.CANDIDATE_SEALED),
+    )
+
+    def test_archive_keeps_everything_and_unarchive_only_rechecks(self):
+        for status, point in self.CASES:
+            with self.subTest(status=status):
+                state = self.breakpoint(point)
+                run = state.node.run_id
+                refs = self.seal_all(state)
+                self.set_status(run, status)
+                before = self.store.read_recovery(state.node)
+                self.store.archive_run(run, reason="later")
+                archived = StateStore(self.db_path).read_recovery(state.node)
+                self.assertEqual((archived.state, archived.point, archived.budget),
+                                 (before.state, point, before.budget))
+                self.assertEqual(self.refs(state), refs)
+
+                self.store.unarchive_run(run)
+                row = self.store.get_run(run)
+                self.assertEqual((row["archived_at"], row["status"]), (None, status))  # no automatic resume
+                self.assertEqual(self.store.read_recovery(state.node).state, before.state)
+                self.assertEqual([i.id for i in before.state.issues], ["B001", "B002"])
+                self.assertEqual(git_ops.check_candidate_ref(self.repo.path, state.candidate),
+                                 candidate_ref(state.candidate))
+                self.assertEqual(self.refs(state), refs)
+
+    def test_unarchive_refuses_missing_or_moved_candidates(self):
+        for damage in ("missing", "moved"):
+            with self.subTest(damage=damage):
+                run = self.create("lost-" + damage)
+                state = self.two_rejects(NodeKey(run, "task", "A"))
+                self.seal_all(state)
+                self.set_status(run, RunStatus.FAILED)
+                self.store.archive_run(run)
+                ref = candidate_ref(state.candidate)
+                if damage == "missing":
+                    self.repo.git("update-ref", "-d", ref)
+                else:
+                    self.repo.git("update-ref", ref, self.repo.base)
+                # A branch at the right commit is no substitute for the candidate ref.
+                self.repo.git("update-ref", f"refs/heads/baton/{run}/a", state.candidate.candidate_sha)
+                events = self.events(run)
+                with self.assertRaises(git_ops.CandidateRefError) as caught:
+                    self.store.unarchive_run(run)
+                self.assertEqual(caught.exception.reason, damage)
+                self.assertIsNotNone(self.store.get_run(run)["archived_at"])
+                self.assertEqual(self.events(run), events)
+                self.assertEqual(self.repo.read_ref(ref)[0], None if damage == "missing" else self.repo.base)
+
+    def test_release_only_after_permanent_end_and_only_exact_refs(self):
+        run = self.create("done")
+        state = self.two_rejects(NodeKey(run, "task", "A"))
+        refs = self.seal_all(state)
+        self.assertGreaterEqual(len(refs), 2)
+        twin = self.two_rejects(NodeKey(self.create("x-done"), "task", "A"))
+        twin_refs = self.seal_all(twin)
+
+        for status in (RunStatus.FAILED, RunStatus.PAUSED):  # retryable or resumable
+            self.set_status(run, status)
+            with self.assertRaises(ActiveRunError):
+                self.store.release_candidate_refs(run)
+        child = self.create("child")
+        with self.store._connect() as conn:
+            conn.execute("UPDATE runs SET parent_run_id=? WHERE id=?", (run, child))
+        self.set_status(run, RunStatus.COMPLETED)
+        with self.assertRaisesRegex(ActiveRunError, "Child run"):
+            self.store.release_candidate_refs(run)
+        self.assertEqual(self.refs(state), refs)
+
+        self.set_status(child, RunStatus.COMPLETED)
+        earlier = state.rounds[0].input_candidate
+        self.assertNotEqual(earlier, state.candidate)
+        moved_ref = candidate_ref(earlier)
+        self.repo.git("update-ref", moved_ref, self.repo.base)
+        report = self.store.release_candidate_refs(run)
+        self.assertEqual(report["moved"], [moved_ref])
+        self.assertEqual(sorted(report["released"]), sorted(set(refs) - {moved_ref}))
+        self.assertEqual(report["missing"], [])
+        self.assertEqual(self.repo.read_ref(moved_ref)[0], self.repo.base)  # reported, not deleted
+        self.assertEqual(self.refs(twin), twin_refs)
+        logged = json.loads(self.events(run, "candidate_refs_released")[-1]["payload_json"])
+        self.assertEqual((logged["released"], logged["moved"], logged["purge"]), (len(refs) - 1, 1, False))
+
+        again = self.store.release_candidate_refs(run)
+        self.assertEqual((again["released"], sorted(again["missing"])), ([], sorted(report["released"])))
+
+    def test_explicit_purge_releases_a_retryable_run(self):
+        run = self.create("purge")
+        state = self.two_rejects(NodeKey(run, "task", "A"))
+        refs = self.seal_all(state)
+        self.set_status(run, RunStatus.FAILED)
+        report = self.store.release_candidate_refs(run, purge=True)
+        self.assertEqual(sorted(report["released"]), sorted(refs))
+        self.assertTrue(all(self.repo.read_ref(r) == (None, None) for r in refs))
+
+
+class VoidRefundTests(RecoveryFixture):
+    def test_registered_dispatch_refunds_once(self):
+        state = self.breakpoint(RecoveryPoint.DISPATCH_REGISTERED)
+        credential = VoidCredential(state.node, state.cycle, registered_dispatch(state).round, "call-1",
+                                    "not_dispatched")
+        item = replace(registered_dispatch(state), billing_status="voided", void_reason=credential.reason)
+
+        def void(op: str):
+            return self.store.commit_repair(state.node, item, operation_id=op, expected_revision=state.revision,
+                                            request_id=item.trigger_review_id)
+
+        refunded = void(credential.operation_id)
+        self.assertEqual((refunded.repairs_used, recovery_point(refunded)), (0, RecoveryPoint.REJECT_STORED))
+        self.assertEqual(void(credential.operation_id), refunded)  # duplicate delivery
+        void(replace(credential, call_id="call-2").operation_id)    # a second credential refunds nothing
+        self.assertEqual(self.store.read_recovery(state.node).state, refunded)
+        self.assertEqual(self.store.read_recovery(state.node).budget.repairs_used, 0)
+        self.assertEqual(len(self.events(state.node.run_id, "repair_round_voided")), 1)
+
+
+class TaskRestartTests(unittest.IsolatedAsyncioTestCase):
+    """The scheduler's task entry, killed at one point and then started again on the same files."""
+
+    def setUp(self) -> None:
+        loop = engine_tests.TaskLoopTests()
+        loop.enterContext = self.enterContext
+        loop.prepare(limit=2)
+        self.loop, self.case, self.store, self.node = loop, loop.case, loop.case.store, loop.node
+
+    @staticmethod
+    def die(*_):
+        raise Crash()
+
+    async def crash(self, replies) -> NodeState:
+        self.loop.replies = list(replies)
+        with self.assertRaises(Crash):
+            await self.case.engine._execute_task(**self.loop.args)
+        self.assertFalse(self.loop.replies)
+        return self.store.get_repair_state(self.node)
+
+    def observe(self) -> dict:
+        task = self.store.get_task("run", "T1")
+        return dict(state=self.store.get_repair_state(self.node), ms=self.loop.git("rev-parse", "ms"),
+                    passed=len(self.case.events("task_passed")), calls=len(self.case.events("role_invoked")),
+                    receipts=len(self.case.events("gate_receipt")), worktree=Path(task["worktree_path"]).exists(),
+                    branch=self.loop.git("rev-parse", "--verify", "-q", task["branch_name"]))
+
+    async def restart(self, success: bool, reason: str | None) -> dict:
+        result = await self.case.engine._execute_task(**self.loop.args)
+        self.assertEqual(result, success)
+        stops = self.case.events("repair_stopped")
+        if reason:
+            self.assertEqual(stops[-1]["reason"], reason)
+        return stops[-1] if stops else {}
+
+    async def test_registered_repair_is_neither_redispatched_nor_refunded(self):
+        state = await self.crash([self.loop.wrong, "MINOR_FIX", self.die])
+        self.assertEqual(recovery_point(state), RecoveryPoint.DISPATCH_REGISTERED)
+        before = self.observe()
+        for _ in range(2):
+            stop = await self.restart(False, "dispatch_unconfirmed")
+            self.assertEqual(self.observe(), before)
+        self.assertEqual((stop["recovery_point"], stop["candidate_ref"]),
+                         ("dispatch_registered", candidate_ref(state.candidate)))
+        self.assertEqual((state.repairs_used, [i.id for i in state.unresolved]), (1, ["B001"]))
+        self.assertEqual(before["ms"], self.case.start)
+
+    async def test_git_merge_before_database_completion_is_recorded_once(self):
+        with mock.patch.object(StateStore, "complete_task", side_effect=Crash()):
+            state = await self.crash([self.loop.right, "PASS"])
+        self.assertEqual(recovery_point(state), RecoveryPoint.MERGE_RECORDED)
+        merged = self.loop.git("rev-parse", "ms")
+        self.assertNotEqual(merged, self.case.start)
+        self.assertNotEqual(self.store.get_task("run", "T1")["status"], "PASSED")
+        self.assertFalse(self.case.events("task_passed"))
+
+        calls = len(self.case.events("role_invoked"))
+        await self.restart(True, None)
+        passed, = self.case.events("task_passed")
+        self.assertEqual((passed["commit_sha"], passed["merge_base_sha"]), (merged, self.case.start))
+        self.assertEqual(self.loop.git("rev-parse", "ms"), merged)          # never merged twice
+        self.assertEqual(self.loop.git("rev-list", "--count", self.case.start + "..ms"), "1")
+        self.assertEqual(len(self.case.events("role_invoked")), calls)      # nothing dispatched again
+        self.assertEqual(self.store.get_task("run", "T1")["status"], "PASSED")
+        self.assertFalse(Path(self.store.get_task("run", "T1")["worktree_path"]).exists())
+        git_ops.check_candidate_ref(self.case.repo, state.candidate)       # branch gone, candidate kept
+
+        await self.restart(False, "merge_unverified")                      # a replay completes nothing
+        self.assertEqual(len(self.case.events("task_passed")), 1)
+        self.assertEqual(self.loop.git("rev-parse", "ms"), merged)
+
+    async def test_unclear_merge_target_keeps_the_scene(self):
+        with mock.patch.object(StateStore, "complete_task", side_effect=Crash()):
+            await self.crash([self.loop.right, "PASS"])
+        moved = self.loop.git("rev-parse", "ms")
+        self.loop.git("update-ref", "refs/heads/ms", self.case.start, moved)
+        before = self.observe()
+        stop = await self.restart(False, "merge_unknown")
+        self.assertEqual(stop["recovery_point"], "merge_recorded")
+        self.assertEqual(self.observe(), before)
+        self.assertEqual((before["ms"], before["passed"], before["worktree"]), (self.case.start, 0, True))
+
+    async def test_lost_or_moved_candidate_ref_is_never_replaced(self):
+        state = await self.crash([self.loop.wrong, "MINOR_FIX", self.die])
+        ref = candidate_ref(state.candidate)
+        self.loop.git("update-ref", "-d", ref)
+        before = self.observe()
+        await self.restart(False, "candidate_ref_missing")
+        self.assertEqual(self.observe(), before)
+        self.loop.git("update-ref", ref, self.case.start)
+        await self.restart(False, "candidate_ref_moved")
+        self.assertEqual(self.observe(), before)
+        self.assertEqual(self.loop.git("rev-parse", ref), self.case.start)
+
+    async def test_unsealed_checkout_content_is_left_for_takeover(self):
+        state = await self.crash([self.loop.right, self.die])
+        self.assertEqual(recovery_point(state), RecoveryPoint.AWAITING_REVIEW)
+        draft = Path(self.store.get_task("run", "T1")["worktree_path"]) / "draft.txt"
+        draft.write_text("human edit", encoding="utf-8")
+        before = self.observe()
+        await self.restart(False, "unowned_checkout")
+        self.assertEqual(self.observe(), before)
+        self.assertEqual(draft.read_text(encoding="utf-8"), "human edit")
+        draft.unlink()
+        await self.restart(False, "existing_candidate")
+        self.assertEqual(self.observe(), before)
+
+    async def test_pending_review_after_repair_keeps_issue_baseline_and_receipts(self):
+        state = await self.crash([self.loop.wrong, "MINOR_FIX", self.loop.right, self.die])
+        self.assertEqual(recovery_point(state), RecoveryPoint.AWAITING_REVIEW)
+        last = state.rounds[-1]
+        self.assertEqual((last.output_candidate, state.pending.request.candidate), (state.candidate,) * 2)
+        self.assertEqual(state.pending.request.required_issue_ids, ("B001",))
+        before = self.observe()
+        stop = await self.restart(False, "existing_candidate")
+        self.assertEqual(stop["recovery_point"], "awaiting_review")
+        after = self.observe()
+        self.assertEqual(after, before)
+        self.assertEqual((after["state"].issues, after["state"].rounds[-1].input_candidate, after["state"].gate_suite,
+                          after["state"].rounds[-1].receipt_key),
+                         (state.issues, last.input_candidate, state.gate_suite, last.receipt_key))
+        for candidate in (last.input_candidate, last.output_candidate):
+            git_ops.check_candidate_ref(self.case.repo, candidate)
+
+
+if __name__ == "__main__":
+    unittest.main()

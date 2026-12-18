@@ -27,8 +27,19 @@ from .review_repair import (
     Contract, NodeKey, NodeState, Pending, RepairRound, ScopeRequest, Review, ReviewDispatch, ReviewFailure, ReviewRequest, apply_review,
     TakeoverReason, apply_round, compatibility_projection, decode_state, queue_review, require_contract,
     CycleOpening, RecoveryView, RepairBudget, RetryScope, Usage, node_cycle, open_cycle, recovery_point,
+    candidate_ref,
 )
 from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
+
+
+def registered_candidates(state: NodeState) -> tuple[Candidate, ...]:
+    """Every candidate a ledger names. Each keeps its ref until permanent release."""
+    named = [state.candidate, *state.superseded_candidates]
+    for item in state.rounds:
+        named += [item.input_candidate, item.output_candidate]
+    if state.merge_intent:
+        named.append(state.merge_intent.candidate)
+    return tuple(dict.fromkeys(c for c in named if c))
 
 
 class ApprovalPolicySnapshot(NamedTuple):
@@ -1817,8 +1828,28 @@ class StateStore:
             assert updated is not None
             return dict(updated)
 
+    @staticmethod
+    def _run_repair_states(conn: sqlite3.Connection, run_id: str) -> list[NodeState]:
+        rows = conn.execute("SELECT node_kind,target_id FROM review_repair_state WHERE run_id=? "
+                            "ORDER BY node_kind,target_id", (run_id,)).fetchall()
+        return [StateStore._repair_state(conn, NodeKey(run_id, kind, target)) for kind, target in rows]
+
     def unarchive_run(self, run_id: str, *, actor: str = "human") -> dict[str, Any]:
-        """Restore a previously archived run if doing so does not conflict with an active run."""
+        """Restore visibility if no active run conflicts. Recovery stays a separate explicit action.
+
+        Every current candidate must still be reachable through its exact ref. A missing or
+        moved ref keeps the run archived and is reported; no branch head stands in for it.
+        """
+        from . import git_ops
+
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            row = self._find_run_row(conn, run_id)
+            states = self._run_repair_states(conn, run_id) if row and row["archived_at"] is not None else []
+        for state in states:
+            current = (state.candidate, state.merge_intent.candidate if state.merge_intent else None)
+            for candidate in dict.fromkeys(c for c in current if c):
+                git_ops.check_candidate_ref(Path(row["repo_path"]), candidate)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._reap_stale_locks_in_conn(conn)
@@ -1827,6 +1858,8 @@ class StateStore:
                 raise ValueError(f"Run '{run_id}' not found")
             if row["archived_at"] is None:
                 return dict(row)
+            if self._run_repair_states(conn, run_id) != states:
+                raise ActiveRunError(f"Repair state of run {run_id} changed while unarchiving")
             if row["status"] in (s.value for s in _ACTIVE_RUN_STATUSES):
                 conflict = self._conflicting_run(conn, row)
                 if conflict:
@@ -1842,6 +1875,40 @@ class StateStore:
             updated = self._find_run_row(conn, run_id)
             assert updated is not None
             return dict(updated)
+
+    def release_candidate_refs(self, run_id: str, *, purge: bool = False) -> dict[str, list[str]]:
+        """Permanently release this run's candidate refs by exact name and expected commit.
+
+        Without ``purge`` only a COMPLETED or SUPERSEDED run without an unfinished child run
+        qualifies. FAILED stays retryable and archived runs stay recoverable. Missing or
+        moved refs are only reported, never deleted or replaced.
+        """
+        from . import git_ops
+
+        settled = (RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value)
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            run = self._find_run_row(conn, run_id)
+            if run is None:
+                raise ValueError(f"Run '{run_id}' not found")
+            if self._executor_or_stop_pending(conn, run_id):
+                raise ActiveRunError(f"Run {run_id} still has an executor or a pending stop")
+            if not purge:
+                if run["status"] not in settled:
+                    raise ActiveRunError(f"Run {run_id} is {run['status']} and may still be recovered")
+                child = conn.execute(
+                    "SELECT id FROM runs WHERE parent_run_id=? AND status NOT IN (?, ?) ORDER BY id LIMIT 1",
+                    (run_id, *settled)).fetchone()
+                if child:
+                    raise ActiveRunError(f"Child run {child[0]} still depends on run {run_id}")
+            candidates = {candidate_ref(c): c for state in self._run_repair_states(conn, run_id)
+                          for c in registered_candidates(state)}
+        report: dict[str, list[str]] = {"released": [], "missing": [], "moved": []}
+        for ref, candidate in candidates.items():
+            report[git_ops.release_candidate_ref(Path(run["repo_path"]), candidate)].append(ref)
+        self.log_event(run_id, "candidate_refs_released", actor="human" if purge else "engine",
+                       payload={"purge": purge, **{k: len(v) for k, v in report.items()}})
+        return report
 
     def get_run_by_launch_request_id(self, request_id: str) -> dict[str, Any] | None:
         """Look up the run claimed by a non-null launch request ID."""

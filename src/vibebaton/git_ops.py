@@ -16,7 +16,7 @@ import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict
 
 if TYPE_CHECKING:
     from .config import BatonConfig, WorktreeSettings
@@ -2158,6 +2158,104 @@ def check_sealed_candidate(repo: Path, candidate: Candidate) -> str:
             or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
         raise GitError("Candidate changed in HEAD, index or worktree")
     return _run_git(repo, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
+
+
+class CandidateRefError(GitError):
+    """A candidate ref is missing, moved or no longer usable. Never substitute a branch head."""
+
+    def __init__(self, ref: str, reason: Literal["missing", "moved", "unusable"]) -> None:
+        self.ref, self.reason = ref, reason
+        super().__init__(f"Candidate ref {reason}: {ref}")
+
+
+def _read_candidate_ref(repo: Path, ref: str) -> tuple[str | None, str | None]:
+    found = _run_git(repo, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"], check=False)
+    if found.returncode:
+        return None, None
+    sha = found.stdout.strip()
+    return sha, _run_git(repo, ["rev-parse", sha + "^{tree}"]).stdout.strip()
+
+
+def check_candidate_ref(repo: Path, candidate: Candidate) -> str:
+    """Verify the ref, commit, tree and baseline of a registered candidate before any recovery."""
+    from .review_repair import candidate_ref, verify_candidate_ref
+    from .schemas import SchemaValidationError
+
+    ref = candidate_ref(candidate)
+    commit, tree = _read_candidate_ref(repo, ref)
+    try:
+        verify_candidate_ref(candidate, ref, commit_sha=commit, tree_sha=tree)
+    except SchemaValidationError as exc:
+        raise CandidateRefError(ref, "missing" if commit is None else "moved") from exc
+    try:
+        _repair_tree(repo, candidate)
+    except GitError as exc:
+        raise CandidateRefError(ref, "unusable") from exc
+    return ref
+
+
+def seal_candidate_ref(repo: Path, candidate: Candidate) -> str:
+    """Create the candidate ref before any ledger names the candidate. Replays are idempotent."""
+    from .review_repair import candidate_ref
+
+    ref = candidate_ref(candidate)
+    _repair_tree(repo, candidate)
+    # An empty old value makes Git refuse to overwrite an existing ref.
+    created = _run_git(repo, ["update-ref", "--no-deref", ref, candidate.candidate_sha, ""], check=False)
+    if created.returncode:
+        check_candidate_ref(repo, candidate)
+    return ref
+
+
+def release_candidate_ref(repo: Path, candidate: Candidate) -> Literal["released", "missing", "moved"]:
+    """Delete exactly this candidate's ref, only while it still holds the expected commit."""
+    from .review_repair import candidate_ref
+
+    ref = candidate_ref(candidate)
+    if _run_git(repo, ["show-ref", "--verify", "--quiet", ref], check=False).returncode:
+        return "missing"
+    deleted = _run_git(repo, ["update-ref", "--no-deref", "-d", ref, candidate.candidate_sha], check=False)
+    return "moved" if deleted.returncode else "released"
+
+
+def candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
+                             candidates: Iterable[Candidate]) -> bool:
+    """True when the task checkout and branch hold nothing beyond sealed candidates.
+
+    Only then may create_worktree reset the branch or the task cleanup remove the checkout.
+    Unregistered, redirected, dirty or unsealed content is left for a human takeover.
+    """
+    sealed = set()
+    for candidate in candidates:
+        try:
+            check_candidate_ref(repo, candidate)
+        except CandidateRefError:
+            continue
+        sealed.add(candidate.candidate_sha)
+    ref = "refs/heads/" + branch_name
+    if _branch_exists(repo, branch_name) and resolve_ref_sha(repo, ref) not in sealed:
+        return False
+    worktree_dir = worktree_dir.absolute()
+    if not worktree_dir.exists():
+        return True
+    if worktree_dir != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
+        return False
+    records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
+    for record in records[1:]:
+        path, *fields = record.split("\0")
+        if path.startswith("worktree ") and Path(path[9:]) == worktree_dir:
+            if "branch " + ref not in fields:
+                return False
+            break
+    else:
+        return False
+    try:
+        head = resolve_ref_sha(worktree_dir, "HEAD")
+        return (head in sealed and not _repair_dirty(worktree_dir)
+                and _run_git(worktree_dir, ["write-tree"]).stdout.strip()
+                == _run_git(worktree_dir, ["rev-parse", head + "^{tree}"]).stdout.strip())
+    except GitError:
+        return False  # hidden index entries or modified presets are not provably sealed
 
 
 def validate_repair_paths(repo: Path, scope: RepairScope) -> None:

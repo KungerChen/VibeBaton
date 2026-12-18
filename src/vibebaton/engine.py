@@ -43,7 +43,10 @@ from .config import (
     _load_raw_mapping,
     build_model_catalog,
 )
-from .db import ActiveRunError, ApprovalPolicySnapshot, DecisionKind, RunTerminalError, StateStore, run_directory
+from .db import (
+    ActiveRunError, ApprovalPolicySnapshot, DecisionKind, RunTerminalError, StateStore, registered_candidates,
+    run_directory,
+)
 from .evidence import receipt_payload, record_gate_receipts, run_snapshot_path, summarize_output_text
 from .gates import GateSuiteResult, out_of_scope_failing_tests, run_gate_suite
 from .git_ops import (
@@ -2248,6 +2251,7 @@ class OrchestrationEngine:
                 checked = report("pending_review", receipt=asdict(receipt), evidence_key=key,
                                  evidence_digest=evidence.evidence_digest(material), file_count=len(delta.files),
                                  block_count=sum(len(f.blocks) for f in delta.files))
+                git_ops.seal_candidate_ref(self.repo_path, current)
                 with self.store._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
                     sealed = self.store.commit_repair(node, completed, operation_id=key, expected_revision=state.revision,
@@ -4293,6 +4297,7 @@ class OrchestrationEngine:
             request = ReviewRequest(uuid.uuid4().hex, candidate, kind, (), material.refs, no_commands=not spec.verify_cmd)
             if initial:
                 started = replace(state, pending=Pending("review", request))
+                git_ops.seal_candidate_ref(self.repo_path, candidate)
                 self.store.commit_repair(state.node, started, operation_id="start/" + request.review_id,
                                          expected_revision=None, request_id=None)
         events = self.store.get_events(state.node.run_id, limit=-1)
@@ -4406,6 +4411,7 @@ class OrchestrationEngine:
                 git_ops.create_worktree(self.repo_path, isolated, None, sha)
                 checkout = isolated
                 _run_git(checkout, ["switch", "--no-guess", source])
+                git_ops.seal_candidate_ref(self.repo_path, candidate)
                 state, facts, verdict = await self._recheck_merge(state, checkout, candidate, mid, overrides)
                 if git_ops.check_sealed_candidate(workdir, original) != original_source[0]:
                     raise GitError("Original checkout changed during recheck")
@@ -4427,6 +4433,68 @@ class OrchestrationEngine:
             if checkout != workdir:
                 git_ops.remove_worktree(self.repo_path, checkout, expected_branch=source, allow_detached=True,
                                          force=True, worktree_settings=self.cfg.worktree)
+
+    async def _restart_v1_task(
+        self, node: NodeKey, spec: TaskSpec, milestone_id: str, branch: str, worktree_dir: Path,
+        start_time: float,
+    ) -> bool:
+        """Reconcile a recorded task after a restart. Never dispatch again or merge twice.
+
+        Only a merge whose Git receipt matches the recorded intent is completed, once. Every
+        other point keeps the checkout, branch and ledger as they are and stops with its reason.
+        """
+        view = self.store.read_recovery(node)
+        state = view.state
+        facts = dict(recovery_point=view.point.value, cycle=state.cycle, candidate_id=state.candidate.candidate_id)
+
+        def stop(reason: str, **extra: Any) -> bool:
+            self.store.log_event(node.run_id, "repair_stopped", task_id=spec.id, milestone_id=milestone_id,
+                                 payload=dict(reason=reason, **facts, **extra))
+            return False
+
+        try:
+            ref = git_ops.check_candidate_ref(self.repo_path, state.candidate)
+        except git_ops.CandidateRefError as exc:
+            return stop("candidate_ref_" + exc.reason, candidate_ref=exc.ref)
+        if view.point == rr.RecoveryPoint.MERGE_RECORDED:
+            intent = state.merge_intent
+            async with self._merge_lock:
+                try:
+                    proof = git_ops.read_merge_facts(self.repo_path, intent)
+                except GitError as exc:
+                    return stop("merge_unknown", error=str(exc)[:300])
+                if proof is None:
+                    return stop("merge_not_applied")
+                # The same observations record_merge_intent accepted for this unchanged ledger.
+                last = next((r for r in reversed(state.rounds) if r.billing_status == "charged"), None)
+                progress = rr.ProgressFacts(state.candidate, (spec.verify_cmd,) if spec.verify_cmd else (),
+                                            state.gate_suite, (), (),
+                                            last.output_candidate if last and last.issue_ids else None)
+                task = self.store.get_task(node.run_id, spec.id)
+                try:
+                    self.store.complete_task(
+                        node.run_id, milestone_id, spec.id, actor=task["current_role"] or "engine",
+                        message=f"Task {spec.id} merge reconciled after restart",
+                        duration_sec=time.monotonic() - start_time, self_heals=task["self_heal_count"],
+                        rejects=state.valid_rejects, escalated=rr.ReviewSource.TAKEOVER in state.duty.sources,
+                        summary=state.reviews[-1].review.summary if state.reviews else "",
+                        commit_sha=proof.result_sha, merge_base_sha=intent.target_before,
+                        verified_state=state, facts=progress,
+                    )
+                except SchemaValidationError as exc:
+                    return stop("merge_unverified", error=str(exc)[:300])
+            # As in the task cleanup: the candidate ref, not the branch, keeps the reviewed commit.
+            try:
+                remove_worktree(self.repo_path, worktree_dir, branch_name=branch, worktree_settings=self.cfg.worktree)
+            except (GitError, OSError) as exc:
+                self.store.log_event(node.run_id, "worktree_cleanup_warning", task_id=spec.id,
+                                     message=f"Could not remove worktree {worktree_dir}: {str(exc)[:300]}")
+            return True
+        if not git_ops.candidate_checkout_owned(self.repo_path, worktree_dir, branch, registered_candidates(state)):
+            return stop("unowned_checkout", candidate_ref=ref)
+        if view.point == rr.RecoveryPoint.DISPATCH_REGISTERED:
+            return stop("dispatch_unconfirmed", candidate_ref=ref)
+        return stop("existing_candidate", candidate_ref=ref)
 
     async def _finish_v1_task(
         self, state: rr.NodeState, gates: evidence.GateEvidence, spec: TaskSpec, workdir: Path,
@@ -4635,9 +4703,8 @@ class OrchestrationEngine:
             if (previous.get("branch_name") or previous.get("status") == TaskStatus.RUNNING
                     or worktree_dir.exists()) and self.store.get_repair_state(task_key):
                 # Never let create_worktree reset a candidate owned by the recovery path.
-                self.store.log_event(run_id, "repair_stopped", task_id=spec.id, milestone_id=milestone_id,
-                                     payload={"reason": "existing_candidate"})
-                return False
+                return await self._restart_v1_task(task_key, spec, milestone_id, branch_name, worktree_dir,
+                                                   start_time)
             original_scene = scene_mode.scene_for(domain, spec.assignee_role) if table is not None else None
             slot = (table[original_scene]["review"] if original_scene and (
                 spec.reviewer_role or original_scene.endswith("_core") and self._guided_project_size(run_id) != "small"
@@ -5552,6 +5619,7 @@ class OrchestrationEngine:
                 preview = replace(active, candidate=local, gate_suite=None)
             ids = tuple(d["deferral_id"] for d in self.store.open_scope_deferrals(node.run_id, node.target_id))
             facts = rr.ProgressFacts(local, (), None, (), ids, local if staged else None)
+            git_ops.seal_candidate_ref(self.repo_path, local)
             recorded, facts, proof, _ = await self._publish_candidate(
                 preview, facts, rr.MergePath.INTERNAL, workdir, source, target,
                 f"fix({node.target_id}): integrate repair", node.target_id, {}, active=active)
@@ -5561,6 +5629,7 @@ class OrchestrationEngine:
             _run_git(workdir, ["update-ref", intent.source_ref, proof.result_sha, intent.source_sha])
             integrated = replace(output, candidate_id=uuid.uuid4().hex, candidate_sha=proof.result_sha)
             git_ops.check_sealed_candidate(workdir, integrated)
+            git_ops.seal_candidate_ref(self.repo_path, integrated)
             return self.store.finish_internal_merge(recorded, integrated, scoped=bool(staged),
                                                     preview=ready, facts=facts), integrated
 
@@ -5837,6 +5906,7 @@ class OrchestrationEngine:
             candidate = rr.Candidate(node, 0, uuid.uuid4().hex, base, resolve_ref_sha(workdir, "HEAD"),
                                      _run_git(workdir, ["rev-parse", "HEAD^{tree}"]).stdout.strip())
             state = rr.NodeState(node, 0, self.cfg.policies.max_review_rejects, candidate)
+            git_ops.seal_candidate_ref(self.repo_path, candidate)
             state = self.store.commit_repair(node, state, entry="milestone_repair", expected_revision=None,
                                              request_id=None, operation_id="start/" + candidate.candidate_id)
         if state.merge_intent or state.candidate.base_sha != base:
