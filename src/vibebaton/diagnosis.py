@@ -1146,8 +1146,10 @@ def _repair_hold(store: StateStore, run_id: str, events: list[dict[str, Any]]) -
 
     A new cycle would reset the node's rejection and repair counters, so open review duty,
     an exhausted repair budget or a recorded repair stop (lock, quota, budget) leaves it to a person.
+    An open human decision already holds the run: ``retry_failed_run`` refuses every retry while one
+    is open, so that refusal (recorded as ``retry_rejected``) is the stop reported for it.
     """
-    if store.repair_contract(run_id) != Contract.V1:
+    if store.repair_contract(run_id) != Contract.V1 or store.list_open_decisions(run_id):
         return None
     nodes = [NodeKey(run_id, "task", t["id"]) for t in store.get_tasks(run_id)
              if t["status"] == TaskStatus.FAILED.value]

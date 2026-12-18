@@ -6435,3 +6435,22 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - engine.py 统一使用最新有效执行阵容生成备用，排除当前选择和先前实际尝试。重选时废弃先前候选的故障上下文。认证失败使用最后实际失败的提供方，保持共享轮次、计量、末次核对与事务保护。测试只用脚本化提供方，不会实际派发测试中的 DSH。
 - m5-auth-red.log 复现认证归属错误和单次调用限额提前暂停。m5-auth-bound.log 的 11 种认证与 18 种时序对照全部通过，覆盖认证决定、实际登录对象、备用顺序、调用键、限额与轮次。m5-auth-regression.log 六模块 85 项均通过，含完整里程碑回归，无重试、跳过和波动。git diff --check 通过。
 - 待独立签收并在同一候选重跑全部门禁，保留原审核证据和返工计数。回退参考 01fbcd5。
+
+## 20261218-0500-m6-recovery-entry
+
+- 2026-12-18 PST。M6-T09 串行整合 M6，分支 `baton/55bd1d/m6-t09`，基准 `59cd767`。M6 前序提交：T01 `09f227c` 恢复状态与黄金样例；T02 `40e3d09` 候选引用、归档生命周期与中断对账；T03 `c5ab9a5` 累计消费、计量周期与节点预算分开统计；T04 `2f2c968` 用途绑定审批与逐文件授权；T05 `aede24e` 定向失败重试与节点历史过滤；T06 `59cd767` 人工交还逐任务验证；T07 `eaa5e1e`、T08 `0f6efea` 归档与审批测试矩阵。
+- 复现缺口：v1 任务在“打回已入库、尚未派发修复”或“初审已登记、尚未派发”时触顶暂停，用户明确恢复后再次进入任务，`_restart_v1_task` 一律记 `existing_candidate` 停下。打回次数和问题保住了，但触顶续跑、普通暂停续跑和审批后继续都无法推进。
+- `engine.py`：重启判断移入 `_execute_task` 的 `try`，重启、触顶恢复和审批继续共用原有异常处理（暂停、认证、配额、门禁环境、修复停止）。修复步骤抽成 `_repair_v1_task_round`，`_finish_v1_task` 新增 `resume` 入口。重启时依次核对候选引用、检出归属、未派发登记、任务未决决定、HEAD 与封存分支；`REJECT_STORED` 直接派发该打回的修复，不重计打回；从未派发的初审用已封存候选和门禁回执重建材料，证据引用、类型一致才沿用原请求，否则记 `review_material_changed` 停下。其余断点（修复已登记、修复后待复审、合入未落库以外的不明状态）维持停下。合入对账成功后由调用方的清理移除检出，不再重复删除。
+- 放弃的方案：为修复后待复审重建 `repair_artifacts` 材料。需要回执和增量重算，本轮不做，仍按原行为停下并保留候选。
+- `tests/test_repair_recovery.py` 新增 `ReservationGuardTests`（三种硬限额、暂停、停止请求 × 修复与复审登记，均不写事件、不扣轮；只有触顶后的 `limits_in_force` 开新计量周期，普通暂停续跑与重启进程不给额度，节点打回与修复计数不变，重复登记被拒）和 `UnifiedTaskRecoveryTests`（真实 Git 与 SQLite：触顶于修复前和初审前，恢复后各只派发一次且只合入一次；用户暂停与停止不派发修复，普通恢复后继续；任务有未决决定或检出被手工改动时保持现场）。
+- 验证：`run_tests_parallel.py test_repair_recovery test_repair_restart test_repair_engine test_repair_handoff test_repair_usage` 5 模块 88 项通过。指定门禁命令加 `test_repair_takeovers` 共 9 模块：8 个通过，仅 `test_repair_decisions` 1 项失败（见下条，基准上已存在）。`git diff --check` 通过。全量门禁待引擎执行。
+- 已知阻断（白名单外）：`test_repair_decisions.DiagnosisAndPendingGuardTests.test_diagnosis_cannot_bypass_hard_limit_or_pending_decision_or_lock` 在本轮改动前的基准上已失败。T08 断言“有未结审核的失败节点 + 未决决定”时 `auto_apply_plan` 返回计划，T05 的 `_repair_hold` 按 RFC 第 7 节返回 `open_review`，`test_repair_retry.test_auto_apply_never_reopens_a_held_node` 要求同一结果。应把 decisions 用例改为断言 `(None, "open_review")`，再单独验证手工 `retry_failed_run` 被未决决定拦下。不放宽诊断守卫。
+- 状态：已定向自测，待引擎门禁和独立核销。回退参考 `59cd767`。
+
+## 20261218-0730-m6-auto-apply-hold
+
+- 2026-12-18 PST。M6-T09 门禁返修，分支 `baton/55bd1d/m6-t09`，基准 `3c359ea`。门禁失败只有 `test_repair_decisions.DiagnosisAndPendingGuardTests.test_diagnosis_cannot_bypass_hard_limit_or_pending_decision_or_lock`：节点有未结问题且已有未决人工决定时，T08 要求 `auto_apply_plan` 给出计划，再由 `retry_failed_run` 抛 `ActiveRunError` 拦下；T05 的 `_repair_hold` 先返回了 `open_review`。该测试文件在白名单外。
+- `diagnosis.py`：运行已有未决人工决定时，`_repair_hold` 不再返回原因。`retry_failed_run` 遇到任何未决决定都会拒绝重试（`db.py` 的 `ActiveRunError: has open human decisions`），引擎把这次拒绝记为 `auto_apply_skipped / retry_rejected` 并附原因，节点不会开新周期，打回和修复计数也不会被重置。没有未决决定时，未结审核、预算耗尽和返修停止照旧拦在诊断层（`test_repair_retry.test_auto_apply_never_reopens_a_held_node` 继续断言 `open_review`）。上一条记录建议改 decisions 用例，该文件不在白名单内，所以不采用。
+- `tests/test_repair_recovery.py` 新增 `AutoApplyHoldTests`：同一个未结节点分别在有、无未决决定两种情况下验证。无决定时返回 `open_review`；有决定时返回计划，但 `retry_failed_run` 被拒。两种情况下节点状态、运行 FAILED 状态均不变，也不写 `failure_retried`。
+- 验证：指定门禁 8 个模块，加 `test_failure_actions`、`test_diagnosis_retry_note`、`test_p12_policy_handoff`，共 11 个模块 156 项全部通过，无重试和波动。全量门禁待引擎执行。
+- 状态：已定向自测，待引擎门禁和独立核销。回退参考 `3c359ea`。

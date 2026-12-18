@@ -26,7 +26,9 @@ from vibebaton.review_repair import (
     ReviewRequest, VoidCredential, candidate_ref, node_cycle, open_cycle, recovery_point, registered_dispatch,
     verify_candidate_ref,
 )
-from vibebaton.schemas import MilestoneSpec, PlanDAG, SchemaValidationError, TaskSpec, VerdictKind
+from vibebaton.schemas import (
+    MilestoneSpec, PlanDAG, RunLimitPause, SchemaValidationError, TaskSpec, VerdictKind,
+)
 
 MILESTONE = "M1"
 TASKS = ("A", "B", "C")
@@ -485,6 +487,275 @@ class RecoveryValueTests(unittest.TestCase):
         for index, build in enumerate(invalid):
             with self.subTest(index=index), self.assertRaises(SchemaValidationError):
                 build()
+
+
+
+# -- M6-T09: one recovery entry, limit guards before every reservation, cross-phase consistency ------
+
+BLOCKERS = (
+    # (label, limits_in_force payload, metered call fields); None marks a user control action.
+    ("max_invocations", {"max_invocations": 1}, {}),
+    ("max_model_minutes", {"max_model_minutes": 0.25}, {"duration_sec": 16}),
+    ("max_reported_cost_usd", {"max_reported_cost_usd": 0.1}, {"cost_usd": 0.12}),
+    ("paused", None, None),
+    ("stop_requested", None, None),
+)
+HEX = "a" * 64
+
+
+class ReservationGuardTests(RecoveryFixture):
+    """Each metered reservation re-reads limits and stop signals under the writer lock (AC18).
+
+    The repair reservation covers a first dispatch, an upgrade and an availability fallback (all go
+    through register_repair_call). The review reservation covers a first review, a correction and a
+    reviewer fallback (all go through review_dispatch).
+    """
+
+    def block(self, run: str, label: str, limits, call) -> None:
+        if limits is not None:
+            self.log(run, "limits_in_force", limits)
+            base = {"purpose": "task_execute", "call_id": "x-" + label, "role": "bulk_worker", "model": "m",
+                    "provider": "p", "target_id": "C", "cycle": 0, "artifact_key": "x"}
+            self.log(run, "role_invoked", base)
+            self.log(run, "role_completed", {**base, "status": "ok", **call})
+        elif label == "paused":
+            self.store.pause_run(run)
+        else:
+            self.store.request_run_stop(run)
+
+    def reserve_repair(self, state: NodeState, call_id: str, store: StateStore | None = None) -> bool:
+        item = RepairRound(len(state.rounds) + 1, state.pending.request.review_id, state.candidate,
+                           tuple(i.id for i in state.unresolved), (A.file,), "p:m", "charged")
+        payload = dict(purpose="task_repair", call_id=call_id, artifact_key="fix-" + call_id, role="bulk_worker",
+                       provider="p", model="m", attempt=1, cycle=state.cycle, round=item.round,
+                       candidate_id=state.candidate.candidate_id, review_id=item.trigger_review_id,
+                       node_kind="task", target_id=state.node.target_id)
+        return (store or self.store).register_repair_call(
+            state, item, last_event=self.events(state.node.run_id)[-1]["id"], payload=payload,
+            task_id=state.node.target_id, milestone_id=MILESTONE)
+
+    def reserve_review(self, state: NodeState, call_id: str):
+        payload = dict(call_id=call_id, purpose="task_review", role="task_reviewer", provider="p", model="m",
+                       context_hash=HEX, template_sha256=HEX, lineup=["p:m"], template_version=1)
+        with self.store.review_dispatch(state.pending.request, actor="task_reviewer:m", message="review",
+                                        task_id=state.node.target_id, milestone_id=MILESTONE, payload=payload,
+                                        expected_attempts=0) as attempt:
+            if attempt is not None:
+                payload["artifact_key"] = "review-" + call_id
+        return attempt
+
+    def test_every_blocker_stops_repair_and_review_reservations_without_charge(self):
+        for label, limits, call in BLOCKERS:
+            for kind in ("repair", "review"):
+                with self.subTest(blocker=label, reservation=kind):
+                    run = self.create(f"guard-{label}-{kind}")
+                    node = NodeKey(run, "task", "A")
+                    state = self.reject(self.start(node))
+                    if kind == "review":
+                        state = self.queue(self.seal(self.register(state)))
+                    self.block(run, label, limits, call)
+                    before = self.events(run)
+                    if kind == "repair" or limits is None:
+                        with self.assertRaises(RunLimitPause):
+                            (self.reserve_repair if kind == "repair" else self.reserve_review)(state, "c1")
+                    else:
+                        self.assertIsNone(self.reserve_review(state, "c1"))  # the engine records limit_reached
+                    self.assertEqual(self.events(run), before, "a blocked reservation writes nothing")
+                    view = self.store.read_recovery(node)
+                    self.assertEqual(view.state, state)
+                    self.assertEqual((view.budget.valid_rejects, view.budget.repairs_used),
+                                     (state.valid_rejects, state.repairs_used))
+                    self.assertEqual([i.id for i in view.state.unresolved], ["B001", "B002"])
+                    with self.store._connect() as conn:  # settle the run so the next sample may start
+                        conn.execute("DELETE FROM run_stop_requests WHERE run_id=?", (run,))
+                        conn.execute("UPDATE runs SET status='FAILED' WHERE id=?", (run,))
+
+    def test_explicit_resume_alone_reopens_reservations_and_keeps_node_budgets(self):
+        for label, limits, call in BLOCKERS[:3]:
+            with self.subTest(limit=label):
+                run = self.create("resume-" + label)
+                node = NodeKey(run, "task", "A")
+                state = self.reject(self.start(node))
+                self.block(run, label, limits, call)
+                self.log(run, "limit_reached", {"limit": label})
+                cumulative = self.store.read_recovery(node).budget.cumulative
+                # An ordinary pause and resume or a restarted process never grants a new period.
+                self.log(run, "run_paused", {})
+                self.log(run, "run_resumed", {})
+                for store in (self.store, StateStore(self.db_path)):
+                    with self.assertRaises(RunLimitPause):
+                        self.reserve_repair(state, "early", store)
+                self.assertFalse([e for e in self.events(run, "role_invoked")
+                                  if json.loads(e["payload_json"])["purpose"] == "task_repair"])
+
+                resumed = self.log(run, "limits_in_force", {**limits, "reason": "resume"})  # explicit resume
+                budget = self.store.read_recovery(node).budget
+                self.assertEqual((budget.period.invocations, budget.period_baseline_event_id), (0, resumed))
+                self.assertEqual(budget.cumulative, cumulative)
+                self.assertTrue(self.reserve_repair(state, "after"))
+                charged = self.store.read_recovery(node)
+                self.assertEqual((charged.budget.valid_rejects, charged.budget.repairs_used), (1, 1))
+                self.assertEqual(charged.point, RecoveryPoint.DISPATCH_REGISTERED)
+                self.assertEqual(charged.budget.cumulative.invocations, cumulative.invocations + 1)
+                self.assertEqual(charged.budget.period.invocations, 1)
+                # A repeated delivery of the same reservation is refused, never charged twice.
+                with self.assertRaises(SchemaValidationError):
+                    self.reserve_repair(state, "after")
+                self.assertEqual(self.store.read_recovery(node).budget.repairs_used, 1)
+
+
+class AutoApplyHoldTests(RecoveryFixture):
+    """Diagnosis never reopens a node with unresolved review duty (AC21); an open decision holds it in the store."""
+
+    def test_unresolved_node_is_held_by_diagnosis_or_by_the_open_decision(self):
+        from vibebaton import diagnosis
+        from vibebaton.db import ActiveRunError
+        from vibebaton.schemas import RunStatus, TaskStatus
+
+        retry = {"diagnosis_id": "d1", "failure_epoch": 0, "category": "transient",
+                 "recommended_action": {"kind": "retry"}}
+        for with_decision in (False, True):
+            with self.subTest(open_decision=with_decision):
+                run = self.create(f"hold-{int(with_decision)}")
+                node = NodeKey(run, "task", "A")
+                state = self.reject(self.start(node))
+                if with_decision:
+                    self.store.open_decision(run, "general", MILESTONE, "A", state.candidate.candidate_sha)
+                self.store.update_task(run, "A", status=TaskStatus.FAILED)
+                self.store.update_run_status(run, RunStatus.FAILED, summary="failed")
+                plan, reason = diagnosis.auto_apply_plan(self.store, run, retry)
+                if with_decision:
+                    self.assertIsNone(reason)
+                    with self.assertRaises(ActiveRunError):
+                        self.store.retry_failed_run(run, **plan, actor="engine", source="auto_apply")
+                else:
+                    self.assertEqual((plan, reason), (None, "open_review"))
+                self.assertEqual(self.store.get_repair_state(node), state)
+                self.assertEqual(self.store.get_run(run)["status"], RunStatus.FAILED)
+                self.assertFalse(self.events(run, "failure_retried"))
+
+
+class UnifiedTaskRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    """The scheduler's task entry after a limit pause, a user pause or a pending decision.
+
+    Real Git, SQLite and gates; scripted transport. Re-entering the task is what a restart, an
+    explicit resume or an approved decision does, so all three share these checks.
+    """
+
+    def setUp(self) -> None:
+        from tests import test_repair_engine as engine_tests
+
+        loop = engine_tests.TaskLoopTests()
+        loop.enterContext = self.enterContext
+        loop.prepare(limit=2)
+        self.loop, self.case, self.store, self.node = loop, loop.case, loop.case.store, loop.node
+
+    async def enter(self, replies, success: bool) -> NodeState:
+        self.loop.replies = list(replies)
+        result = await self.case.engine._execute_task(**self.loop.args)
+        self.assertEqual(result, success, self.store.get_task("run", "T1")["last_error"])
+        self.assertFalse(self.loop.replies)
+        return self.store.get_repair_state(self.node)
+
+    def purposes(self) -> list[str]:
+        return [e["purpose"] for e in self.case.events("role_invoked")]
+
+    def explicit_resume(self, limits: dict) -> int:
+        self.store.resume_run("run")
+        self.store.log_event("run", "limits_in_force", payload={**limits, "reason": "resume"})
+        return self.store.get_events("run", limit=-1)[-1]["id"]
+
+    def assert_merged_once(self) -> None:
+        self.assertEqual(len(self.case.events("task_passed")), 1)
+        self.assertEqual(self.loop.git("rev-list", "--count", self.case.start + "..ms"), "1")
+        self.assertEqual(self.loop.git("show", "ms:" + self.loop.path), self.loop.right)
+
+    async def test_limit_before_repair_resumes_the_stored_rejection_once(self):
+        self.store.log_event("run", "limits_in_force", payload={"max_invocations": 2})
+        paused = await self.enter([self.loop.wrong, "MINOR_FIX"], False)
+        self.assertEqual(recovery_point(paused), RecoveryPoint.REJECT_STORED)
+        self.assertEqual((paused.valid_rejects, paused.repairs_used), (1, 0))
+        self.assertEqual(self.store.get_run("run")["status"], "PAUSED")
+        self.assertEqual(self.purposes(), ["task_execute", "task_review"])
+        usage = self.store.read_recovery(self.node).budget.cumulative
+
+        # A restart while still paused dispatches nothing and changes nothing.
+        await self.enter([], False)
+        self.assertEqual(self.store.get_repair_state(self.node), paused)
+        self.assertEqual(self.purposes(), ["task_execute", "task_review"])
+
+        resumed = self.explicit_resume({"max_invocations": 2})
+        done = await self.enter([self.loop.right, "PASS"], True)
+        self.assertEqual(self.purposes(), ["task_execute", "task_review", "task_repair", "task_review"])
+        self.assertEqual(len(self.case.events("task_review_rejected")), 1)  # the stored reject is not recounted
+        self.assertEqual((done.repairs_used, done.issues[0].id, len(done.rounds)), (1, "B001", 1))
+        self.assertEqual(done.rounds[0].trigger_review_id, paused.pending.request.review_id)
+        budget = self.store.read_recovery(self.node).budget
+        self.assertEqual(budget.period_baseline_event_id, resumed)
+        self.assertEqual(budget.period.invocations, 2)
+        self.assertEqual(budget.cumulative.invocations, usage.invocations + 2)
+        self.assert_merged_once()
+        self.assertEqual(self.store.get_task("run", "T1")["status"], "PASSED")
+
+    async def test_limit_before_initial_review_dispatches_the_stored_request(self):
+        self.store.log_event("run", "limits_in_force", payload={"max_invocations": 1})
+        paused = await self.enter([self.loop.right], False)
+        self.assertEqual(recovery_point(paused), RecoveryPoint.AWAITING_REVIEW)
+        self.assertEqual(self.purposes(), ["task_execute"])
+        request = paused.pending.request
+
+        self.explicit_resume({"max_invocations": 1})  # the same limit: exactly one more call
+        done = await self.enter(["PASS"], True)
+        review, = [e for e in self.case.events("role_invoked") if e["purpose"] == "task_review"]
+        self.assertEqual((review["review_id"], review["candidate_id"]),
+                         (request.review_id, paused.candidate.candidate_id))
+        self.assertEqual(done.reviews[-1].review.request, request)
+        self.assertEqual(len(self.case.events("repair_started")), 1)  # no second start, no new candidate
+        self.assert_merged_once()
+
+    async def test_user_pause_and_stop_before_repair_never_charge_and_plain_resume_continues(self):
+        for action in ("pause", "stop"):
+            with self.subTest(action=action):
+                self.setUp()
+                respond = self.loop.respond
+
+                def respond_then_block(*args, **kw):
+                    result = respond(*args, **kw)
+                    if self.loop.calls[-1] == "task_review":
+                        (self.store.pause_run if action == "pause" else self.store.request_run_stop)("run")
+                    return result
+
+                self.case.cli.side_effect = respond_then_block
+                paused = await self.enter([self.loop.wrong, "MINOR_FIX"], False)
+                self.assertEqual((recovery_point(paused), paused.repairs_used), (RecoveryPoint.REJECT_STORED, 0))
+                self.assertNotIn("task_repair", self.purposes())
+                self.assertFalse(self.case.events("repair_routing"))
+                if action == "stop":
+                    continue
+                self.case.cli.side_effect = respond
+                self.store.resume_run("run")
+                await self.enter([self.loop.right, "PASS"], True)
+                self.assertEqual(self.purposes().count("task_repair"), 1)
+                self.assert_merged_once()
+
+    async def test_pending_decision_or_moved_checkout_keeps_the_scene(self):
+        self.store.log_event("run", "limits_in_force", payload={"max_invocations": 2})
+        paused = await self.enter([self.loop.wrong, "MINOR_FIX"], False)
+        self.store.resume_run("run")
+        self.store.log_event("run", "limits_in_force", payload={"max_invocations": 9, "reason": "resume"})
+        decision = self.store.open_decision("run", "general", "M1", "T1", paused.candidate.candidate_sha)
+        calls = self.purposes()
+        await self.enter([], False)
+        self.assertEqual(self.case.events("repair_stopped")[-1]["reason"], "pending_task_decision")
+        self.assertEqual((self.purposes(), self.store.get_repair_state(self.node)), (calls, paused))
+        self.store.resolve_decision("run", "approve", "", decision_id=decision)
+
+        workdir = Path(self.store.get_task("run", "T1")["worktree_path"])
+        self.loop.git("-C", str(workdir), "commit", "--allow-empty", "-q", "-m", "manual")
+        await self.enter([], False)
+        self.assertEqual(self.case.events("repair_stopped")[-1]["reason"], "unowned_checkout")
+        self.assertEqual((self.purposes(), self.store.get_repair_state(self.node)), (calls, paused))
+        self.assertEqual(self.loop.git("rev-parse", "ms"), self.case.start)
 
 
 if __name__ == "__main__":
