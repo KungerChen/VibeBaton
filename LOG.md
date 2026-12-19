@@ -6043,3 +6043,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 同一冲突模块两端都调用 Git 3128 次。WSL2 3.47 和 3.46 秒，Windows 174.24 和 191.37 秒。此结果仅限模块，Windows 成为整轮主要耗时。未获得同一提交的纯 Windows 完整对照，无法宣称 100 倍或确定 Defender 的影响。
 - 独立分支仅运行 test_wsl_regression 和 test_search_lessons，16 例通过。经验索引生成和校验通过，检索 WSL2 命中正确。真实回执在 vb-p32/evidence/20261218-m7 的 platform-7da46c6c、platform-47a6d9dd 和 final-1731。撤销试验时保留证据，不启用独立执行器的该项配置。
 - 状态为已自测，待用户验收。
+
+<a id="20261219-030726-wsl-independent"></a>
+## 20261219-030726-wsl-independent  WSL2 独立分支全量与自举里程碑入口
+
+- 2026-12-19 03:07 PST。用户要求将原有 WSL2 工具扩展到任意已提交分支并保留里程碑审核约束。分支 `codex/wsl-regression` 以 `f3d9978e` 为起点。未更改主工作区、原运行、冻结脚本或已签收的提交。
+- 独立执行示例为 `python -I -B -X utf8 "D:\Projects\VibeBaton-wsl\scripts\run_wsl_regression.py" --standalone --repo "D:\Projects\VibeBaton" --ref "chore/p32-closeout"`。在干净的目标仓库中可省略 `--repo` 和 `--ref`。有本地改动时须明确选择已提交的版本。追加 `--check` 可单独预检。运行依赖 Windows Python 3.12 以上、Git、WSL2 Ubuntu-24.04、对应的 web 依赖和各模块原有工具。输出默认在公共 Git 目录的 `vibebaton-regression/wsl-runs`，可用 `--output-dir` 指定父目录。
+- 自举宿主可将 `python -I -B -X utf8 "D:\Projects\VibeBaton-wsl\scripts\run_wsl_regression.py" --milestone` 原样登记为独审后的全量命令。换位置时以脚本 `--help` 给出的实际路径为准。需标准自举目录 `<stage>/VibeBaton/.baton/worktrees/<运行号末六位>/_ms_<里程碑小写>`、`<stage>/evidence/run-id.txt`、带 bootstrap_runs 的状态库和开放的同提交审核事件。保留原宿主的四参数入口。直接登记时排队时间计入外层命令，原宿主传入预约时沿用原排队口径。
+- 两种入口都使用仓库的全量排队锁。独立入口在获锁后解析提交，临时检出并连接匹配的依赖，测试完成后清理。独立报告的 `mode` 为 `standalone`，`event` 为空。门禁核对审核人、版本、命令和事件，执行前后重复校验。两种入口共用逐用例合并、补测、重试和失败判定。保留冲突模块的 Windows 联接验证。未从普通文本日志推断成功或跳过已有模块。
+- 真实收口分支 `d4a8e4da` 只做预检，找到 278 模块，274 项交 WSL2，4 项固定交 Windows，另补跳过项和冲突验证。基线 `47a6d9dd` 的正式事件 1723 与报告、逐用例清单及原始文件哈希一致，4,132 通过、7 跳过。独立检查仅覆盖同一提交，不能替代收口后的全量。
+- 定向测试 `test_wsl_regression` 与 `test_regression_lock` 共 16 例通过，`test_search_lessons` 9 例通过。更新 TEST-009 并生成、核验 71 条索引。隔离仓库实跑两分支、原宿主入口和 `run_gate_command` 登记入口。验证同一用例在 WSL2 三次失败且 Windows 成功时整轮仍失败，验证拒绝关闭事件和其他里程碑。另在隔离的测试登记下跑真实 `test_panel_report` 和 `test_win32_no_window`，共 9 例通过。六份验证报告保存在本工作树 Git 管理目录的 `checks/20261219-030726-wsl-independent`，均为工具自测。没有发起项目全量或新一轮正式签收。
+- 已自测，待用户验收。回退时停止选用本入口，原试验分支和主线的默认执行方式均保留。

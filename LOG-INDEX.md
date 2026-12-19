@@ -433,3 +433,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261216-065043-lessons-integration | 2026-12-16 | 经验库与检索工具 354c9e2 已快进合入本地 main，保留并行工作，未推送 | [LOG.md](LOG.md#20261216-065043-lessons-integration) | 已自测，待用户验收
 20261219-003936-p32-wsl-compare | 2026-12-19 | M7 原始回归对照与同机 WSL2 试验 | [LOG.md](LOG.md#20261219-003936-p32-wsl-compare) | 进行中
 20261219-014110-wsl-milestone | 2026-12-19 | 同一审核提交的双平台回归与逐用例核对 | [LOG.md](LOG.md#20261219-014110-wsl-milestone) | 已自测，待用户验收
+20261219-030726-wsl-independent | 2026-12-19 | WSL2 独立分支全量与自举里程碑入口 | [LOG.md](LOG.md#20261219-030726-wsl-independent) | 已自测，待用户验收

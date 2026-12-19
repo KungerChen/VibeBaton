@@ -45,12 +45,15 @@ def run(root, report, options):
     start = time.monotonic()
     git("init", "-q", "-b", "main")
     git("index-pack", "--stdin", data=sys.stdin.buffer.read(options["pack_size"]))
-    (source / ".git/shallow").write_text(candidate + "\n" + old + "\n", encoding="ascii")
+    shallow = candidate + "\n" + (old + "\n" if old and old != candidate else "")
+    (source / ".git/shallow").write_text(shallow, encoding="ascii")
     git("checkout", "-q", "--detach", candidate)
     assert git("rev-parse", "HEAD").decode() == candidate
     assert git("rev-parse", "HEAD^{tree}").decode() == options["tree"]
-    assert git("rev-parse", "15c6833:src/vibebaton/report.py").decode() == options["report_blob"]
-    assert git("show", "15c6833:src/vibebaton/report.py") and not git("status", "--porcelain")
+    if old:
+        assert git("rev-parse", "15c6833:src/vibebaton/report.py").decode() == options["report_blob"]
+        assert git("show", "15c6833:src/vibebaton/report.py")
+    assert not git("status", "--porcelain")
     report.update(checkout_s=time.monotonic()-start, python=sys.version.split()[0],
                   git=git("--version").decode(), node=bool(shutil.which("node", path=env["PATH"])),
                   tmpfs=str(root), source_tree=options["tree"], baseline_blob=options["report_blob"])
@@ -121,7 +124,7 @@ if subprocess.check_output(["findmnt", "-no", "FSTYPE", "/dev/shm"]).strip() != 
     raise RuntimeError("Expected dedicated tmpfs")
 if shutil.disk_usage("/dev/shm").free < 2 * 1024**3:
     raise RuntimeError("Insufficient free tmpfs")
-with tempfile.TemporaryDirectory(prefix="vb-p32-", dir="/dev/shm") as owned:
+with tempfile.TemporaryDirectory(prefix="vb-wsl-", dir="/dev/shm") as owned:
     stop = threading.Event()
     def sample():
         available = int(next(l.split()[1] for l in Path("/proc/meminfo").read_text().splitlines()

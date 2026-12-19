@@ -195,10 +195,11 @@
 <!-- lesson: TEST-008 | 度量并减少重复的 Git 和门禁命令 | 性能 提速 metrics-dir | src/vibebaton/git_ops.py, scripts/run_tests_parallel.py -->
 - **真正有效的提速（`20261211-103532-gate-speedup`、`20261209-174000-final-gate-dedupe`）**：通过 `--metrics-dir` 度量 Git 调用次数与耗时分布，砍掉冗余 Git 子进程（每处少起一个进程）、消除终审门禁重复命令、将旧仓库目录查询减量，才真正拿到稳定提速。
 
-<!-- lesson: TEST-009 | 双平台回归按用例对齐并保留失败 | WSL2 Windows 补测 跳过 用例编号 | scripts/run_wsl_regression.py, scripts/wsl_trial.py, tests/test_wsl_regression.py | TEST-001 TEST-003 TEST-004 -->
+<!-- lesson: TEST-009 | 双平台回归按用例对齐并保留失败 | WSL2 Windows 补测 跳过 用例编号 独立全量 门禁回执 | scripts/run_wsl_regression.py, scripts/wsl_trial.py, scripts/wsl_trial_checkout.py, tests/test_wsl_regression.py | TEST-001 TEST-003 TEST-004 -->
 - WSL2 跑完模块仍可能跳过 Windows 专属用例，两个系统的通过总数也可能包含重叠。先固定同一签收提交、模块归属与必补项，再按模块和用例编号逐个核对。
 - Windows 补跑含跳过项的模块，任一端最终失败都保留。两个系统都跳过要分别记录原因。WSL 缺工具与平台限制分别说明。比较耗时时同时列出准备与原生补测。
 - M7 两次正式检查各覆盖 278 模块、4,139 例，4,132 通过、7 跳过。原先 3 个 POSIX 冲突失败在 Windows 均通过，仍按失败处理并修复临时仓库。见 `20261219-014110-wsl-milestone`。
+- 一个分支在跑、另一个分支排队时，先核对工作树、提交和实际完成的模块。独立全量固定提交，结果标明 `standalone`，只作为测试证据。里程碑还要验证当前审核、命令、未关闭的事件及对应工作树。两个入口共用原全量锁。见 `20261219-030726-wsl-independent`。
 
 ---
 

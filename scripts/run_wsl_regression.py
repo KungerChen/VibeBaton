@@ -1,6 +1,12 @@
-"""Run a live Python milestone gate on WSL2 with explicit native Windows coverage."""
+"""Run a reviewed milestone gate, or independently test a committed VibeBaton branch.
+
+Standalone: run_wsl_regression.py --standalone [--repo DIR] [--ref BRANCH] [--check]
+Registered bootstrap milestone: run_wsl_regression.py --milestone
+Legacy host: run_wsl_regression.py STAGE DESTINATION CANDIDATE "python scripts/run_tests_parallel.py"
+"""
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -9,10 +15,13 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-from wsl_trial import COMMAND, current_review, git, ref
+sys.path[:0] = [str(HERE), str(HERE.parent / "src")]
+from vibebaton.regression_lock import full_run_slot, regression_state_dir
+from wsl_trial import COMMAND, MILESTONE, current_review, git, ref, report_baseline
+from wsl_trial_checkout import checkout, check_platforms, repository, revision
 
 # Ownership is determined before execution. Neither side can overrule a nonzero exit.
 NATIVE = {
@@ -96,17 +105,20 @@ def check_attempts(requested, sha, rows, observations, rc):
     return values, end
 
 
-def run_linux(sha, stage, out, modules, full):
-    mode = "full" if full else "group"
-    cmd = [sys.executable, "-I", "-B", str(HERE/"wsl_trial.py"), mode, sha, str(stage), str(out)]
-    if not full:
+def run_linux(sha, stage, out, modules, diagnostic, active):
+    mode = ("full" if diagnostic else "group") if stage else "standalone"
+    cmd = [sys.executable, "-I", "-B", "-X", "utf8", str(HERE/"wsl_trial.py"), mode, sha]
+    if stage:
+        cmd.append(str(stage))
+    cmd.append(str(out))
+    if not diagnostic:
         cmd += ["--modules", *[n[:-3] for n in sorted(modules)]]
     print(f"WSL2 · {len(modules)} modules · {mode} · SHA {sha}", flush=True)
     rc = subprocess.call(cmd)
     data = load(out/"results.json")
     require(data["clean"] and data["removed"] and data["candidate"] == sha and data["source_tree"] == ref("HEAD^{tree}")
-            and data["baseline_blob"] == ref("15c6833:src/vibebaton/report.py")
-            and data["gate"] == current_review(stage, sha), "WSL2 version, cleanup or review mismatch")
+            and data["baseline_blob"] == report_baseline()[1] and data["mode"] == mode
+            and data["gate"] == active, "WSL2 version, cleanup or review mismatch")
     require(len(data["runs"]) == 1 and data["runs"][0]["rc"] == rc
             and not data["runs"][0]["remaining"] and not data["runs"][0]["lingering"],
             "WSL2 process, cleanup or exit mismatch")
@@ -167,45 +179,53 @@ def combine(expected, linux, windows, required):
     return merged
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("stage", type=Path)
-    parser.add_argument("destination", type=Path)
-    parser.add_argument("candidate")
-    parser.add_argument("command")
-    parser.add_argument("--diagnostic", action="store_true")
-    args = parser.parse_args()
+def check_candidate(sha, stage, active):
+    require(ref("HEAD") == sha and not git("status", "--porcelain", "--untracked-files=normal"),
+            "Requires a clean checkout of the selected commit")
+    if stage is not None:
+        require(current_review(stage, sha) == active, "Gate changed during validation")
+
+
+def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False, source_ref=None):
     started = time.monotonic()
-    sha = args.candidate
-    require(re.fullmatch("[a-f0-9]{40}", sha) and ref("HEAD") == sha and not git("status", "--porcelain"),
-            "Requires a clean checkout of the approved SHA")
-    active = current_review(args.stage, sha)
-    require(args.command == active["command"], "Wrong command for open gate")
+    standalone = stage is None
+    require(standalone == (active is None) and not (standalone and diagnostic) and not (check and not standalone),
+            "Independent results cannot be used for gate validation")
+    command = COMMAND if standalone or active["command"] == MILESTONE else active["command"]
+    check_candidate(sha, stage, active)
+    for path in ("scripts/run_tests_parallel.py", "scripts/regression_metrics.py"):
+        require(Path(path).is_file(), f"Missing required runner: {path}")
     inventory = {p.name for p in Path("tests").glob("test_*.py")}
     tracked = {Path(p).name for p in git("ls-tree", "-r", "--name-only", sha, "--", "tests").decode().splitlines()
                if re.fullmatch(r"tests/test_\w+\.py", p)}
     require(inventory == tracked, "Working tree and committed modules differ")
-    full = args.command == COMMAND
-    diagnostic = full and args.diagnostic
-    expected, wsl, native = selection(args.command, inventory, diagnostic)
-    root = args.destination / f"{active['index']}-{active['gate']}"
+    full = command == COMMAND
+    expected, wsl, native = selection(command, inventory, diagnostic)
+    if check:
+        if wsl:
+            report_baseline()
+        check_platforms(wsl, native)
+        print(f"Preflight only: {len(expected)} modules, {len(wsl)} WSL2, {len(native)} Windows "
+              "before supplemental checks. No tests executed.")
+        return 0
+    mode = "standalone" if standalone else "milestone"
     root.mkdir(parents=True, exist_ok=False)
-    manifest = dict(gate=active, candidate=sha, diagnostic=diagnostic, expected=sorted(expected),
+    manifest = dict(mode=mode, gate=active, candidate=sha, source_ref=source_ref, diagnostic=diagnostic,
+                    expected=sorted(expected),
                     linux=sorted(wsl), native={key:NATIVE[key] for key in sorted(native)},
                     executor={p.name: digest(p) for p in [Path(__file__), *sorted(HERE.glob("wsl_trial*.py"))]})
     manifest["wsl_unavailable"] = {k: v for k, v in manifest["native"].items() if k not in wsl}
     write(root/"plan.json", manifest)
-    print(f"Registered: {args.command}\nEvidence: {root}", flush=True)
-    left, lsummary = run_linux(sha, args.stage, root/"linux", wsl, diagnostic) if wsl else ({}, {})
+    print(f"{mode}: {command}\nEvidence: {root}", flush=True)
+    left, lsummary = run_linux(sha, stage, root/"linux", wsl, diagnostic, active) if wsl else ({}, {})
     supplemental = {m for m, rows in left.items() if any(v[0] == "skip" for v in rows.values())}
     if full and "test_conflict_resolver_engine.py" in expected:
         supplemental.add("test_conflict_resolver_engine.py")
     native |= supplemental
     write(root/"native-plan.json", dict(modules=sorted(native), supplemental=sorted(supplemental)))
-    require(current_review(args.stage, sha) == active and ref("HEAD") == sha, "Gate changed before native coverage")
+    check_candidate(sha, stage, active)
     right, rsummary = run_native(sha, root/"windows", native) if native else ({}, {})
-    require(ref("HEAD") == sha and not git("status", "--porcelain") and current_review(args.stage, sha) == active,
-            "Candidate or active gate changed during validation")
+    check_candidate(sha, stage, active)
     matrix = combine(expected, left, right, native)
     write(root/"cases.json", matrix)
     write(root/"wsl-coverage.json", dict(not_scheduled=manifest["wsl_unavailable"],
@@ -221,7 +241,8 @@ def main():
         files.append(root/"linux"/"results.json")
     elapsed = time.monotonic()-started
     rc = int(bool(failures or lsummary.get("exit_code", 0) or rsummary.get("exit_code", 0)))
-    write(root/"report.json", dict(candidate=sha, event=active["gate"], modules=len(expected), tests=len(matrix),
+    write(root/"report.json", dict(mode=mode, candidate=sha, source_ref=source_ref,
+                                   event=None if standalone else active["gate"], modules=len(expected), tests=len(matrix),
                                    totals=totals, not_executed=missing, failures=failures,
                                    wsl_modules=len(left), windows_modules=len(right),
                                    subsystems={"wsl":lsummary, "windows":rsummary},
@@ -232,11 +253,68 @@ def main():
         print("FAILED", key, item)
     for key, item in missing.items():
         print("SKIPPED", key, item)
-    print(f"Report SHA256 {digest(root/'report.json')}")
+    print(f"Report {root/'report.json'}\nReport SHA256 {digest(root/'report.json')}")
     print(f"Ran {len(matrix)} tests in {elapsed:.3f}s")
     print(("FAILED" if rc else "OK") + (f" (skipped={len(missing)})" if missing else ""))
     return rc
 
 
+def announce(message):
+    print(message, flush=True)
+
+
+def independent(argv):
+    parser = argparse.ArgumentParser(prog="run_wsl_regression.py --standalone", allow_abbrev=False)
+    parser.add_argument("--repo", type=Path, default=Path.cwd(), help="VibeBaton checkout (default: current)")
+    parser.add_argument("--ref", help="Committed branch, tag or SHA. Omit to use a clean HEAD")
+    parser.add_argument("--output-dir", type=Path, help="Parent of a new, separate evidence directory")
+    parser.add_argument("--check", action="store_true", help="Verify checkout, dependencies and WSL without running tests")
+    args = parser.parse_args(argv)
+    require("_VIBEBATON_REGRESSION_GATE" not in os.environ, "A reserved gate must use the milestone interface")
+    repo = repository(args.repo)
+    with full_run_slot(repo, os.environ, announce) if not args.check else nullcontext():
+        sha = revision(repo, args.ref)
+        announce(f"Standalone · {repo} · {args.ref or 'HEAD'} · {sha} · committed files only")
+        parent = args.output_dir.resolve() if args.output_dir else regression_state_dir(repo) / "wsl-runs"
+        root = parent / f"{sha[:12]}-{uuid.uuid4().hex[:12]}"
+        with checkout(repo, sha):
+            return execute(sha, root, check=args.check, source_ref=args.ref or "HEAD")
+
+
+def milestone(stage, destination, sha, command, diagnostic=False):
+    require(re.fullmatch("[a-f0-9]{40}", sha) and ref("HEAD") == sha, "Expected the approved commit")
+    active = current_review(stage, sha)
+    require(command == active["command"], "Wrong command for open gate")
+    with full_run_slot(Path.cwd(), os.environ, announce) if command in (COMMAND, MILESTONE) else nullcontext():
+        # Validate the same event again after queuing. Never transfer an invocation to a later gate.
+        root = destination / f"{active['index']}-{active['gate']}"
+        return execute(sha, root, stage=stage, active=active, diagnostic=diagnostic and command == COMMAND)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--standalone"]:
+        return independent(argv[1:])
+    if argv == ["--milestone"]:
+        worktree = Path.cwd().resolve()
+        baton = worktree.parent.parent.parent
+        require(baton.name == ".baton" and baton.parent.name == "VibeBaton" and worktree.name.startswith("_ms_"),
+                "Run --milestone inside an active bootstrap milestone checkout")
+        stage = baton.parent.parent
+        return milestone(stage, stage / "evidence/wsl-milestones", ref("HEAD"), MILESTONE)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     allow_abbrev=False, epilog=f"Register this exact command:\n{MILESTONE}")
+    parser.add_argument("stage", type=Path)
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("candidate")
+    parser.add_argument("command")
+    parser.add_argument("--diagnostic", action="store_true")
+    args = parser.parse_args(argv)
+    return milestone(args.stage, args.destination, args.candidate, args.command, args.diagnostic)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Regression could not complete: {exc}")

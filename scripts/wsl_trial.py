@@ -12,9 +12,21 @@ import time
 
 
 COMMAND = "python scripts/run_tests_parallel.py"
+MILESTONE = f'python -I -B -X utf8 "{Path(__file__).resolve().with_name("run_wsl_regression.py")}" --milestone'
+DISTRO = "Ubuntu-24.04"
+BASELINE = "15c6833"
+
+
+def report_baseline():
+    """Only test_panel_report needs an extra historical Git tree."""
+    if not Path("tests/test_panel_report.py").is_file():
+        return None, None
+    return ref(BASELINE + "^{commit}"), ref(BASELINE + ":src/vibebaton/report.py")
 
 
 def validate_group(command, modules):
+    if command == MILESTONE:
+        command = COMMAND
     if not re.fullmatch(re.escape(COMMAND) + r"(?: test_[A-Za-z0-9_]+)*", command):
         raise ValueError("Only the registered Python gate can launch a group")
     allowed = command.split()[2:]
@@ -22,8 +34,8 @@ def validate_group(command, modules):
         raise ValueError("Group must be a nonempty subset of the active gate")
 
 
-def git(*args, data=None):
-    return subprocess.check_output(["git", *args], input=data)
+def git(*args, data=None, cwd=None):
+    return subprocess.check_output(["git", *args], input=data, cwd=cwd)
 
 
 def ref(name):
@@ -40,10 +52,18 @@ def current_review(stage, sha):
     db = stage / "VibeBaton/.baton/state.sqlite"
     with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("begin")
-        event, mid, data = conn.execute(
+        event_row = conn.execute(
             "select id,milestone_id,payload_json from events where run_id=? "
             "and kind='gate_started' order by id desc limit 1", [run]).fetchone()
+        if not event_row:
+            raise RuntimeError("No milestone gate has started")
+        event, mid, data = event_row
         gate = json.loads(data)
+        if gate["command"] == MILESTONE:
+            location = Path.cwd().resolve()
+            if (location.parent.parent != db.parent.resolve() / "worktrees" or
+                    location.parent.name != run[-6:] or location.name != f"_ms_{mid.lower()}"):
+                raise RuntimeError("Wrong milestone worktree for the registered gate")
         state = json.loads(conn.execute("select states from bootstrap_runs where run_id=?",
                                         [run]).fetchone()[0])[mid]
         status = conn.execute("select status from runs where id=?", [run]).fetchone()[0]
@@ -67,15 +87,17 @@ def current_review(stage, sha):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["cases", "modules", "cancel", "full", "group"])
+    parser.add_argument("mode", choices=["cases", "modules", "cancel", "full", "group", "standalone"])
     parser.add_argument("candidate")
-    parser.add_argument("stage", type=Path)
+    parser.add_argument("stage", type=Path, nargs="?")
     parser.add_argument("out", type=Path)
     parser.add_argument("--cases", type=Path)
     parser.add_argument("--modules", nargs="+", default=[])
     parser.add_argument("-j", type=int, default=8)
     parser.add_argument("--heavy-jobs", type=int, default=4)
     args = parser.parse_args()
+    if (args.stage is None) != (args.mode == "standalone"):
+        parser.error("Only standalone runs omit the gate stage")
     start = time.monotonic()
     if not re.fullmatch("[0-9a-f]{40}", args.candidate) or not (1 <= args.heavy_jobs <= args.j <= 20):
         parser.error("Require full candidate and bounded worker count")
@@ -92,9 +114,9 @@ def main():
     elif args.mode in ("modules", "cancel"):
         if not (1 <= len(args.modules) <= 14 and all(re.fullmatch(r"test_\w+", m) for m in args.modules)):
             parser.error("Require limited named modules")
-    elif args.mode == "group":
+    elif args.mode in ("group", "standalone"):
         if not args.modules or not all(re.fullmatch(r"test_\w+", m) for m in args.modules):
-            parser.error("No valid module list for gate")
+            parser.error("No valid module list")
     elif args.modules or args.cases:
         parser.error("Full pilot has no filters")
     gate = current_review(args.stage, sha) if args.mode in ("full", "group") else None
@@ -102,18 +124,19 @@ def main():
         validate_group(gate["command"], args.modules)
     if args.mode == "full" and gate["command"] != COMMAND:
         parser.error("Not a full Python gate")
-    old = ref("15c6833^{commit}")
+    old, report_blob = report_baseline()
     tree = ref(sha + "^{tree}")
-    objects = git("rev-list", "--objects", "--no-object-names", tree, old + "^{tree}")
+    revisions = list(dict.fromkeys([sha, old] if old else [sha]))
+    objects = git("rev-list", "--objects", "--no-object-names", *(c + "^{tree}" for c in revisions))
     payload = git("pack-objects", "--stdout", "--delta-base-offset", "--threads=2",
-                  data=objects + (sha+"\n"+old+"\n").encode("ascii"))
+                  data=objects + ("\n".join(revisions)+"\n").encode("ascii"))
     guest = Path(__file__).with_name("wsl_trial_guest.py").read_bytes()
     observer = Path(__file__).with_name("wsl_trial_observer.py").read_text(encoding="utf-8")
     config = dict(mode=args.mode, candidate=sha, baseline=old, tree=tree, cases=batches,
-                  report_blob=ref("15c6833:src/vibebaton/report.py"), modules=args.modules,
+                  report_blob=report_blob, modules=args.modules,
                   jobs=args.j, heavy=args.heavy_jobs, observer=observer, pack_size=len(payload))
     args.out.mkdir(parents=True, exist_ok=False)
-    command = ["wsl.exe", "--distribution", "Ubuntu-24.04", "--cd", "/", "--exec",
+    command = ["wsl.exe", "--distribution", DISTRO, "--cd", "/", "--exec",
                "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8",
                "/usr/bin/python3", "-I", "-B", "-c",
                f"import sys; exec(compile(sys.stdin.buffer.read({len(guest)}), 'guest.py', 'exec'))"]

@@ -1,22 +1,136 @@
 """Cross-platform gate invariants. These tests never launch a full suite."""
-from contextlib import closing
+from contextlib import chdir, closing, nullcontext, redirect_stderr, redirect_stdout
+from io import StringIO
 import json
+import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
-sys.path.insert(0, str(SCRIPTS))
-try:
+with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    import run_wsl_regression as runner
+    import wsl_trial_checkout as independent
     from run_wsl_regression import COMMAND, NATIVE, check_attempts, combine, run_native, selection
-    from wsl_trial import current_review, validate_group
-finally:
-    sys.path.remove(str(SCRIPTS))
+    from wsl_trial import MILESTONE, current_review, validate_group
 
 SHA = "4" * 40
 NAME = "test_conflict_resolver_engine.py"
+
+
+class IndependentRegressionTests(unittest.TestCase):
+    def test_standalone_cannot_consume_a_gate_or_accept_its_arguments(self):
+        with patch.dict(os.environ, {"_VIBEBATON_REGRESSION_GATE": "reserved"}):
+            with self.assertRaisesRegex(RuntimeError, "reserved gate"):
+                runner.main(["--standalone"])
+        with redirect_stderr(StringIO()):
+            for args in (["--standalone", "stage", "out", SHA, COMMAND],
+                         ["--standalone", "--diagnostic"], ["--standalone", "--modules", "test_x"],
+                         ["stage", "out", SHA, COMMAND, "--standalone"]):
+                with self.subTest(args=args), self.assertRaises(SystemExit) as raised:
+                    runner.main(args)
+                self.assertEqual(raised.exception.code, 2)
+        with self.assertRaisesRegex(RuntimeError, "Independent results"):
+            runner.execute(SHA, None, stage=Path("missing"))
+        with self.assertRaisesRegex(RuntimeError, "Independent results"):
+            runner.execute(SHA, None, active={"command": COMMAND})
+
+    def test_dirty_default_and_git_overrides_are_rejected(self):
+        with patch.object(independent, "git", return_value=b" M file"):
+            with self.assertRaisesRegex(RuntimeError, "Uncommitted"):
+                independent.revision(Path.cwd(), None)
+        with patch.dict(os.environ, {"GIT_WORK_TREE": "another"}):
+            with self.assertRaisesRegex(RuntimeError, "checkout overrides"):
+                independent.repository(Path.cwd())
+        with self.assertRaises(ValueError):
+            independent.revision(Path.cwd(), "--all")
+
+    def test_live_review_changes_cannot_be_replaced_by_a_standalone_run(self):
+        with patch.object(runner, "ref", return_value=SHA), patch.object(runner, "git", return_value=b""), \
+                patch.object(runner, "current_review", return_value={"gate": 99}):
+            with self.assertRaisesRegex(RuntimeError, "Gate changed"):
+                runner.check_candidate(SHA, Path("stage"), {"gate": 98})
+
+    def test_milestone_requires_the_checkout_and_the_exact_registered_command(self):
+        with tempfile.TemporaryDirectory() as empty, chdir(empty), self.assertRaisesRegex(RuntimeError, "milestone"):
+            runner.main(["--milestone"])
+        with patch.object(runner, "ref", return_value=SHA), \
+                patch.object(runner, "current_review", return_value={"command": COMMAND}), \
+                self.assertRaisesRegex(RuntimeError, "Wrong command"):
+            runner.milestone(Path("stage"), Path("out"), SHA, MILESTONE)
+        validate_group(MILESTONE, ["test_example"])
+        with self.assertRaises(ValueError):
+            validate_group(MILESTONE.replace("--milestone", "--standalone"), ["test_example"])
+
+    def test_checkout_report_and_cleanup_on_success_and_error(self):
+        # Exercise real Git, lock, branch selection and dependency links. No nested suite.
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        repo = base / "project copy"
+        modules = repo / "web/node_modules"
+        for folder in (modules, repo / "scripts", repo / "tests"):
+            folder.mkdir(parents=True)
+        (repo / ".gitignore").write_text("web/node_modules\n", encoding="utf8")
+        (repo / "web/package.json").write_text("{}", encoding="utf8")
+        (modules / "keep").write_text("original", encoding="utf8")
+        for name in ("scripts/run_tests_parallel.py", "scripts/regression_metrics.py",
+                     "tests/test_web_fullstack.py", "tests/test_dual.py"):
+            (repo / name).touch()
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=repo).decode().strip()
+
+        git("init", "-q", "-b", "main")
+        git("add", ".")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture")
+        sha = git("rev-parse", "HEAD")
+        git("branch", "chore/example")
+        (repo / "tests/test_dual.py").write_text("local edit", encoding="utf8")
+        original = git("worktree", "list", "--porcelain")
+        dest = base / "evidence"
+        args = ["--standalone", "--repo", str(repo), "--ref", "chore/example", "--output-dir", str(dest)]
+
+        def side(out):
+            out.mkdir()
+            for name in ("measurements.json", "observations.json", "run-0.log"):
+                (out / name).write_text("[]", encoding="utf8")
+
+        def linux(candidate, stage, out, names, diagnostic, active):
+            self.assertEqual((candidate, stage, names, diagnostic, active),
+                             (sha, None, {"test_dual.py"}, False, None))
+            self.assertNotEqual(Path.cwd(), repo)
+            self.assertEqual(Path("tests/test_dual.py").read_bytes(), b"")
+            self.assertEqual(Path("web/node_modules").resolve(), modules)
+            side(out)
+            (out / "results.json").write_text("{}", encoding="utf8")
+            return {"test_dual.py": {"gap": ["skip", "Windows only"]}}, {"exit_code": 0}
+
+        def native(candidate, out, names):
+            self.assertEqual((candidate, names), (sha, {"test_dual.py", "test_web_fullstack.py"}))
+            side(out)
+            return {n: {"gap": ["ok"]} for n in names}, {"exit_code": 0}
+
+        self.enterContext(patch.object(runner, "current_review", side_effect=AssertionError("read live gate")))
+        self.enterContext(redirect_stdout(StringIO()))
+        before = Path.cwd()
+        with patch.object(runner, "run_linux", side_effect=linux), patch.object(runner, "run_native", side_effect=native):
+            self.assertEqual(runner.main(args), 0)
+        folder, = dest.iterdir()
+        data = runner.load(folder / "report.json")
+        self.assertEqual((data["mode"], data["event"], data["candidate"], data["source_ref"], data["totals"]),
+                         ("standalone", None, sha, "chore/example", {"passed": 2}))
+        self.assertIsNone(runner.load(folder / "plan.json")["gate"])
+        with patch.object(runner, "run_linux", side_effect=RuntimeError("guest unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "guest unavailable"):
+                runner.main(args)
+        self.assertEqual(len(list(dest.glob("*/report.json"))), 1)
+        self.assertEqual(git("worktree", "list", "--porcelain"), original)
+        self.assertEqual(Path.cwd(), before)
+        self.assertEqual((repo / "tests/test_dual.py").read_text(encoding="utf8"), "local edit")
+        self.assertEqual((modules / "keep").read_text(encoding="utf8"), "original")
 
 
 class PlatformPlanTests(unittest.TestCase):
@@ -111,8 +225,23 @@ class PlatformPlanTests(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         current_review(stage, SHA)
                 con.execute("UPDATE bootstrap_runs SET states=?", [json.dumps({"M7": state})])
+                gate["command"] = MILESTONE
+                con.execute("UPDATE milestones SET gate_commands_json=?", [json.dumps([MILESTONE])])
+                con.execute("UPDATE events SET payload_json=?", [json.dumps(gate)])
+                con.commit()
+                direct = db.parent / "worktrees/run/_ms_m7"
+                direct.mkdir(parents=True)
+                with chdir(direct), patch.object(runner, "ref", return_value=SHA), \
+                        patch.object(runner, "full_run_slot", return_value=nullcontext()), \
+                        patch.object(runner, "execute", return_value=0) as call:
+                    self.assertEqual(runner.main(["--milestone"]), 0)
+                    self.assertEqual(call.call_args.kwargs["active"]["command"], MILESTONE)
+                    self.assertEqual(call.call_args.kwargs["active"]["gate"], 12)
+                    self.assertEqual(call.call_args.args[1], stage.resolve() / "evidence/wsl-milestones/0-12")
+                with self.assertRaisesRegex(RuntimeError, "Wrong milestone worktree"):
+                    current_review(stage, SHA)
                 con.execute("INSERT INTO events VALUES (13,'run','M7','bootstrap_gate_finished',?)",
                             [json.dumps({"log_key": "log"})])
                 con.commit()
-                with self.assertRaises(RuntimeError):
+                with chdir(direct), self.assertRaisesRegex(RuntimeError, "open final gate"):
                     current_review(stage, SHA)
