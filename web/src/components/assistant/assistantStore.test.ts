@@ -295,6 +295,74 @@ describe('Assistant context, quota and action interlocks', () => {
     expect(canCompact(store.getSnapshot())).toBe(true);
   });
 
+  test('isolates pending quota, errors and cooldowns across workspace changes and returns', async () => {
+    const { store, fetchQuota, turns } = scriptedChats();
+    const quota: AssistantQuota = {
+      provider: 'first', remaining_percent: 60, unlimited: false, requests: 1,
+      reset_at: null, cooldown_until: null, monthly_cost_usd: null,
+    };
+    const old = deferred<AssistantQuota>();
+    const other = deferred<AssistantQuota>();
+    const current = deferred<AssistantQuota>();
+    fetchQuota.mockReturnValueOnce(old.promise).mockReturnValueOnce(other.promise)
+      .mockReturnValueOnce(current.promise);
+    store.setCurrentWorkspace(workspaceA);
+    store.setConnection(fixtureConnection);
+    const first = store.refreshQuota('first');
+    store.setCurrentWorkspace({ ...workspaceA });
+    expect(store.refreshQuota('first')).toBe(first);
+    await Promise.resolve();
+    store.setCurrentWorkspace(workspaceB);
+    expect(store.getSnapshot().quotas).toEqual({});
+    store.setConnection(fixtureConnection);
+    const second = store.refreshQuota('first');
+    expect(second).not.toBe(first);
+    await Promise.resolve();
+    store.setCurrentWorkspace({ ...workspaceA, generation: 9 });
+    store.setConnection(fixtureConnection);
+    const latest = store.refreshQuota('first');
+    old.resolve({ ...quota, cooldown_until: Date.now() / 1000 + 300 });
+    other.reject(new Error('stale request'));
+    expect(await first).toBeNull();
+    expect(await second).toBeNull();
+    expect(store.getSnapshot().quotas.first).toEqual({ quota: null, loading: true, error: false });
+    expect(store.refreshQuota('first', true)).toBe(latest);
+    expect(fetchQuota).toHaveBeenCalledTimes(3);
+    current.resolve(quota);
+    await latest;
+    expect(store.getSnapshot().quotas.first?.quota).toEqual(quota);
+    const sent = store.send('Ready here');
+    expect(turns).toHaveLength(1);
+    finishTurn(turns[0], { ...workspaceA, generation: 9 });
+    await sent;
+  });
+
+  test('a new generation drops a cached cooldown and ignores a late rate limit from an earlier turn', async () => {
+    const { store, fetchQuota, turns } = scriptedChats();
+    const quota: AssistantQuota = {
+      provider: 'first', remaining_percent: 0, unlimited: false, requests: 1,
+      reset_at: null, cooldown_until: Date.now() / 1000 + 90, monthly_cost_usd: null,
+    };
+    fetchQuota.mockResolvedValueOnce(quota).mockResolvedValue({ ...quota, cooldown_until: null });
+    store.setCurrentWorkspace(workspaceA);
+    store.setConnection(fixtureConnection);
+    await store.refreshQuota('first');
+    store.setCurrentWorkspace({ ...workspaceA, generation: 8 });
+    expect(store.getSnapshot().quotas.first).toBeUndefined();
+    store.setConnection(fixtureConnection);
+    await store.refreshQuota('first');
+    const sent = store.send('Before switching');
+    store.setCurrentWorkspace(workspaceB);
+    store.setConnection(fixtureConnection);
+    await store.refreshQuota('first');
+    turns[0].emit({ type: 'error', session_id: sessionId, code: 'MODEL_ERROR',
+      error: 'Rate limit', provider: 'first', retry_after_sec: 90 });
+    turns[0].finish();
+    await sent;
+    expect(quotaCooldownSeconds(store.getSnapshot().quotas.first?.quota)).toBe(0);
+    expect(fetchQuota).toHaveBeenCalledTimes(3);
+  });
+
   test('isolates late quota results by provider and keeps the meter when manual sync fails', async () => {
     const { store, fetchQuota, startChat, turns, compactSession } = scriptedChats();
     const quota = {

@@ -1650,12 +1650,6 @@ def start_background_catalog_refresh(
             _REFRESH_LOCK.release()
 
 
-def infer_family(model_id: str) -> str:
-    """Infer the model family from ``model_id``, falling back to ``other``."""
-    lower = model_id.lower()
-    return next((key for key, pattern in _FAMILY_ID_PATTERNS.items() if re.match(pattern, lower)), "other")
-
-
 def _merge_opencode_catalog_models(
     base_models: Sequence[ModelCatalogEntry],
     resolved_cache_path: Path,

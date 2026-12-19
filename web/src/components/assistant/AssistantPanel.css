@@ -163,9 +163,13 @@
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;
   scrollbar-gutter: stable;
-  outline: none;
   font-size: var(--fs-body);
   line-height: 1.65;
+}
+
+.assistant-panel__viewport:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 .assistant-panel__messages {

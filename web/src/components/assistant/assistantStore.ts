@@ -275,7 +275,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
   let workbenchWorkspace: WorkspaceIdentity | null = null;
   let previewOrder = 0;
   const cardRequests = new Set<string>();
-  const quotaRequests = new Map<string, Promise<AssistantQuota | null>>();
+  let quotaRequests = new Map<string, Promise<AssistantQuota | null>>();
   const listeners = new Set<() => void>();
 
   function update(patch: Partial<AssistantState>) {
@@ -307,10 +307,12 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
 
   function refreshQuota(provider: string, refresh = false): Promise<AssistantQuota | null> {
     if (!client.fetchQuota || !provider) return Promise.resolve(null);
-    const inFlight = quotaRequests.get(provider);
+    const requests = quotaRequests;
+    const inFlight = requests.get(provider);
     if (inFlight) return inFlight;
     const fetchQuota = client.fetchQuota.bind(client);
     const request = Promise.resolve().then(() => fetchQuota(provider, refresh)).then((quota) => {
+      if (requests !== quotaRequests) return null;
       if (quota.provider !== provider) throw new Error('Mismatched quota provider');
       const previous = quotaEntry(provider)?.quota;
       const previousDeadline = previous?.cooldown_until;
@@ -330,10 +332,10 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       setQuota(provider, result, false, quota.sync_failed === true);
       return result;
     }).catch(() => {
-      setQuota(provider, quotaEntry(provider)?.quota ?? null, false, true);
+      if (requests === quotaRequests) setQuota(provider, quotaEntry(provider)?.quota ?? null, false, true);
       return null;
-    }).finally(() => { quotaRequests.delete(provider); });
-    quotaRequests.set(provider, request);
+    }).finally(() => { requests.delete(provider); });
+    requests.set(provider, request);
     setQuota(provider, quotaEntry(provider)?.quota ?? null, true, false);
     return request;
   }
@@ -538,7 +540,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       }
       case 'error': {
         if (event.provider) turn.provider = event.provider;
-        registerCooldown(turn.provider, event.retry_after_sec);
+        if (sameWorkspace(turn.workspace, state.currentWorkspace)) registerCooldown(turn.provider, event.retry_after_sec);
         const offline = event.code === 'OFFLINE' && sameWorkspace(turn.workspace, state.currentWorkspace);
         finishAnswer(turn, answer.text, answer.stopping, {
           ...session,
@@ -615,7 +617,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
         if (state.activeAnswer) {
           finishAnswer(turn, state.activeAnswer.text, state.activeAnswer.stopping, {}, [], state.activeAnswer.thinking);
         }
-        if (turn.provider) void refreshQuota(turn.provider);
+        if (turn.provider && sameWorkspace(turn.workspace, state.currentWorkspace)) void refreshQuota(turn.provider);
       }
     }
   }
@@ -661,7 +663,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       if (isCurrent()) update({ compactPhase: 'error' });
     } finally {
       if (compactionRequest === request) compactionRequest = null;
-      if (connection?.provider) void refreshQuota(connection.provider);
+      if (connection?.provider && sameWorkspace(currentWorkspace, state.currentWorkspace)) void refreshQuota(connection.provider);
     }
   }
 
@@ -725,7 +727,10 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       temporaryUndo = null;
       const compactPhase = compactionRequest && state.compactPhase === 'compacting' ? 'idle' : state.compactPhase;
       compactionRequest = null;
+      // The first turn may establish the initial identity. Later changes own a fresh request map.
+      if (state.currentWorkspace) quotaRequests = new Map();
       update({ currentWorkspace: workspace, workspaceVerification, messages: invalidatePendingCards(state.messages, workspace),
+        quotas: state.currentWorkspace ? {} : state.quotas,
         connection: null, tier: 'offline', compactPhase, suggestions: [],
         telemetry: state.telemetry?.window_tokens != null ? { ...state.telemetry, window_tokens: null } : state.telemetry });
     }

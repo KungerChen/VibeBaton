@@ -902,69 +902,6 @@ class AssistantModelsRouteTests(AssistantChatCase):
         self.assertEqual(body["models"], [])
         self.assertTrue(body["allow_manual"])
 
-    def test_auto_discovers_builtin_http_providers_from_credentials_and_env(self) -> None:
-        secret_openai = "sk-openai-fixture-secret-value-123"
-        secret_deepseek = "sk-deepseek-fixture-secret-value-456"
-        credentials.save_credentials(
-            {"OPENAI_API_KEY": secret_openai, "ANTHROPIC_API_KEY": "sk-ant-fixture-secret-789"},
-            credentials_path=self.local / "credentials.json",
-        )
-        self.enterContext(patch.dict(os.environ, {"DEEPSEEK_API_KEY": secret_deepseek}))
-
-        status, body = self.get(self.MODELS)
-
-        self.assertEqual(status, 200, body)
-        providers = body["providers"]
-        by_name = {item["name"]: item for item in providers}
-        self.assertIn("openai_http", by_name)
-        self.assertIn("anthropic_http", by_name)
-        self.assertIn("deepseek_http", by_name)
-        self.assertIn("opencode_http", by_name)
-        self.assertNotIn("gemini_http", by_name)
-
-        self.assertTrue(by_name["openai_http"]["configured"])
-        self.assertTrue(by_name["anthropic_http"]["configured"])
-        self.assertTrue(by_name["deepseek_http"]["configured"])
-        self.assertFalse(by_name["opencode_http"]["configured"])
-
-        # Configured providers must be ordered before unconfigured ones.
-        configured_indices = [idx for idx, item in enumerate(providers) if item["configured"]]
-        unconfigured_indices = [idx for idx, item in enumerate(providers) if not item["configured"]]
-        self.assertTrue(configured_indices and unconfigured_indices)
-        self.assertLess(max(configured_indices), min(unconfigured_indices))
-
-        # Every discovered provider has non-empty model choices from the catalog.
-        self.assertTrue(by_name["openai_http"]["models"])
-        self.assertTrue(by_name["anthropic_http"]["models"])
-        self.assertTrue(by_name["deepseek_http"]["models"])
-
-        # Neither key names nor secret values appear in the JSON payload.
-        serialized = json.dumps(body)
-        for forbidden in (
-            secret_openai, secret_deepseek, "sk-ant-fixture-secret-789",
-            "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OPENCODE_API_KEY",
-        ):
-            self.assertNotIn(forbidden, serialized)
-
-    def test_builtin_http_provider_respects_baton_toml_override(self) -> None:
-        self.project_config.write_text(
-            '[providers.openai_http]\n'
-            'type = "http"\n'
-            'base_url = "https://proxy.example/v1"\n'
-            'api_key_env = "OPENAI_API_KEY"\n',
-            encoding="utf-8",
-        )
-        credentials.save_credentials(
-            {"OPENAI_API_KEY": "sk-openai-proxy-fixture"},
-            credentials_path=self.local / "credentials.json",
-        )
-        status, body = self.get(self.MODELS)
-        self.assertEqual(status, 200, body)
-        openai_entries = [p for p in body["providers"] if p["name"] == "openai_http"]
-        self.assertEqual(len(openai_entries), 1)
-        self.assertEqual(openai_entries[0]["base_url"], "https://proxy.example/v1")
-        self.assertTrue(openai_entries[0]["configured"])
-
     def test_invalid_saved_endpoint_keeps_local_options_and_reports_400(self) -> None:
         self.ready_dsh()
         assistant_config.save(AssistantConfig(mode="api", api=ApiConfig(

@@ -10,7 +10,7 @@ import { assistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { CredentialSettings } from './CredentialSettings';
-import { defaultOpenCodeApiClient as openCode } from './OpenCodeApiSettings';
+import { defaultOpenCodeApiClient as openCode, OpenCodeApiSettings } from './OpenCodeApiSettings';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { TestDocument, type TestElement, collectElements, propsOf } from '../../testSupport/reactDom';
 import { markTermKnown, getKnownTermIds } from '../term/termStore';
@@ -434,30 +434,45 @@ describe('mounted Settings Centre', () => {
 
   test('OpenCode credentials stay write-only and refresh models after saving', async () => {
     setup();
-    vi.spyOn(client, 'listCredentials').mockResolvedValue([]);
+    const key = 'OPENCODE_API_KEY';
+    vi.spyOn(client, 'listCredentials').mockResolvedValue([
+      { provider_key: key, configured: false, source: 'none', masked: '' },
+    ]);
+    const save = vi.spyOn(client, 'saveCredentials').mockResolvedValue([
+      { provider_key: key, configured: true, source: 'local_file', masked: '****1234' },
+    ]);
     const status = { configured: false, api_key_masked: '', use_go: true, me: null,
       me_error: '', models_count: 0, models_cached_at: null };
-    vi.spyOn(openCode, 'getStatus').mockResolvedValue(status);
+    vi.spyOn(openCode, 'getStatus').mockResolvedValueOnce(status).mockResolvedValue({
+      ...status, configured: true, api_key_masked: '****1234',
+    });
     vi.spyOn(openCode, 'getModels').mockResolvedValue({
       use_go: true, provider_bucket: 'go', source: 'cache', cached_at: 0, models: [],
     });
     vi.spyOn(openCode, 'getUsage').mockRejectedValue(new Error('Usage unavailable'));
-    const save = vi.spyOn(openCode, 'updateSettings').mockResolvedValue({
-      ...status, configured: true, api_key_masked: '****1234',
-    });
+    const update = vi.spyOn(openCode, 'updateSettings').mockResolvedValue(status);
     await act(async () => root.render(createElement(I18nProvider, {
-      children: createElement(CredentialSettings, { client, onToast: vi.fn() }),
+      children: createElement(CredentialSettings, {
+        client, onToast: vi.fn(), renderOpenCode: (credentials) => createElement(OpenCodeApiSettings, { credentials }),
+      }),
     })));
-    const field = find((el) => el.hasAttribute('data-opencode-key-input'));
-    const submit = find((el) => el.hasAttribute('data-opencode-save-key'));
+    const edit = () => click(find((el) => el.attributes['data-credential-edit'] === key));
+    const input = () => find((el) => el.attributes['data-credential-input'] === key);
+    await edit();
+    const field = input();
+    const form = find((el) => el.tagName === 'FORM');
+    const submit = find((el) => el.tagName === 'BUTTON' && propsOf(el).type === 'submit');
     expect(propsOf(field)).toMatchObject({ type: 'password', autoComplete: 'off', value: '' });
     expect(propsOf(submit).disabled).toBe(true);
     await act(async () => {
       (propsOf(field).onChange as (event: unknown) => void)({ currentTarget: { value: ' fixture-1234 ' } });
     });
-    await click(submit);
-    expect(save.mock.calls).toEqual([[{ api_key: 'fixture-1234' }]]);
-    expect(propsOf(field).value).toBe('');
+    await act(async () => (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }));
+    expect({ credentials: save.mock.calls, settings: update.mock.calls }).toEqual({
+      credentials: [[{ [key]: 'fixture-1234' }]], settings: [],
+    });
+    await edit();
+    expect(propsOf(input()).value).toBe('');
     expect(container.textContent).toContain('****1234');
     expect(container.textContent).not.toContain('fixture-1234');
     expect(openCode.getModels).toHaveBeenLastCalledWith({ useGo: true, refresh: true });
