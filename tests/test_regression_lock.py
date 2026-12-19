@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from vibebaton import regression_lock as slots
 from vibebaton.gates import read_gate_live_log, run_gate_command
+from vibebaton.regression_commands import classify_regression, parallel_options
 
 _COMMAND = "python scripts/run_tests_parallel.py --keep-going --metrics-dir private-path"
 _SRC = Path(__file__).resolve().parents[1] / "src"
@@ -64,6 +65,34 @@ class RegressionSlotTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(slots._full_run_root(_COMMAND + " --root ..", self.repo), self.base.resolve())
         quoted = r'py -3.11 scripts\run_tests_parallel.py --root="..\my repo\checkout" --metrics-dir="a b"'
         self.assertEqual(slots._full_run_root(quoted, self.repo), (self.base / "my repo" / "checkout").resolve())
+
+    def test_aliases_do_not_turn_targeted_runs_into_full_suites(self) -> None:
+        tests = self.repo / "tests"
+        tests.mkdir()
+        for module in ("test_a", "test_b"):
+            (tests / f"{module}.py").touch()
+        old = _COMMAND + " test_a tests/test_b.py"
+        self.assertEqual(parallel_options(old), ["--keep-going", "--metrics-dir", "private-path"])
+        examples = {
+            "full": [old, "python -m unittest", "python -m unittest tests", "python -m unittest discover -s tests -p 'test_*.py'",
+                     "pytest -q ./tests/", "python -m unittest tests.test_a tests.test_b", "pytest tests/*.py",
+                     "python -m pytest tests/test_a.py tests/test_b.py", "python -m scripts.run_tests_parallel"],
+            "targeted": [_COMMAND + " test_a", "python -m unittest discover -s tests -p test_a.py",
+                         "python -m unittest tests.test_a.T.test_f", "pytest tests -k word", "pytest --collect-only",
+                         "pytest -x -c pytest.ini tests/test_a.py", "pytest -m smoke",
+                         "pytest tests/test_a.py::test_a tests/test_b.py::test_b"],
+            "reject": ["pytest && echo done", "echo ok; python -m unittest", "cmd /c " + _COMMAND,
+                       "pytest -c pyproject.toml", "pytest -x", "python -m unittest discover --durations 5",
+                       'bash -lc "pytest tests"', "python -m pytest --maxfail=1 tests"],
+            "other": ["echo pytest", 'python -c "print(1)"', "git status"],
+        }
+        for intent, commands in examples.items():
+            for cmd in commands:
+                self.assertEqual(classify_regression(cmd, self.repo), intent, cmd)
+        self.assertEqual(classify_regression("pytest test_*.py", tests), "full")
+        self.assertIsNone(slots._full_run_root(old, self.repo))
+        with patch.object(slots, "has_regression_runner", return_value=True):
+            self.assertEqual(slots._full_run_root(old, self.repo), self.repo.resolve())
 
     async def _wait_for_queue(self, task: asyncio.Task) -> None:
         async with asyncio.timeout(20):

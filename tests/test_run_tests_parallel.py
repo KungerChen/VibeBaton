@@ -71,14 +71,59 @@ class RunTestsParallelTests(unittest.TestCase):
             self.assertTrue(credentials.exists())
 
     def run_script(self, modules: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (root / "tests").mkdir()
-        for name, source in modules.items():
-            (root / "tests" / f"{name}.py").write_text(source, encoding="utf-8")
+        root = self.module_tree(modules)
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--root", str(root), "-j", "2", *args],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
+
+    def module_tree(self, modules):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "tests").mkdir()
+        for name, source in modules.items():
+            (root / "tests" / f"{name}.py").write_text(source, encoding="utf-8")
+        return root
+
+    def test_only_a_complete_list_enters_the_coordinator(self):
+        root = self.module_tree({"test_one": PASS, "test_two": SKIP})
+        (root / ".git").mkdir()
+        (root / "scripts").mkdir()
+        for name in (SCRIPT.name, "run_wsl_regression.py", "wsl_trial_studio.py"):
+            (root / "scripts" / name).touch()
+        with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]), patch("sys.stderr"), \
+                patch("run_wsl_regression.automatic", return_value=7) as auto:
+            import run_tests_parallel as runner
+            base = ["--root", str(root)]
+            all_names = [*base, "tests/test_two.py", "test_one", "test_one"]
+            with patch.object(runner, "run_suite", return_value=0):
+                self.assertEqual(runner.main([*base, "test_one"]), 0)
+                self.assertEqual(runner.main(all_names, locked_wait=0), 0)
+                with self.assertRaises(SystemExit):
+                    runner.main([*all_names, "test_missing"])
+                (root / "tests/test_two.py").unlink()
+                self.assertEqual(runner.main([*base, "test_one"]), 0)
+                (root / "tests/test_two.py").touch()
+                auto.assert_not_called()
+            for platform in ("linux", "win32"):
+                with patch.object(runner, "sys", platform=platform):
+                    self.assertEqual(runner.main(base), 7)
+                    self.assertEqual(runner.main(all_names), 7)
+                    self.assertEqual(auto.call_args.args[1].modules, [])
+
+    def test_native_receipt_keeps_cases_separate_from_metrics(self):
+        root = self.module_tree({"test_fail": FAIL, "test_skip": SKIP})
+        evidence = {}
+        with patch.object(sys, "path", sys.path.copy()), patch("sys.stdout"):
+            run = runpy.run_path(str(SCRIPT))["main"]
+            args = ["--root", str(root), "--metrics-dir", str(root), "--keep-going", "--no-retry"]
+            self.assertEqual(run(args, locked_wait=1.5, evidence=evidence), 1)
+        rows = next(root.glob("*.jsonl")).read_text(encoding="utf8").splitlines()
+        self.assertEqual(evidence["rows"], list(map(json.loads, rows)))
+        self.assertEqual(evidence["rows"][0]["queue_seconds"], 1.5)
+        self.assertNotIn("cases", evidence["rows"][1])
+        self.assertCountEqual([case for obs in evidence["observations"] for case in obs["cases"]],
+                              [["test_fail.T.test_f", "fail"], ["test_skip.T.test_a", "ok"],
+                               ["test_skip.T.test_s", "skip", "x"]])
 
     @unittest.skipUnless(sys.platform == "win32", "Windows deletes restored empty environment variables")
     def test_inherited_empty_git_config_does_not_break_later_git_commands(self) -> None:

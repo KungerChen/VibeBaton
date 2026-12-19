@@ -15,6 +15,10 @@ COMMAND = "python scripts/run_tests_parallel.py"
 MILESTONE = f'python -I -B -X utf8 "{Path(__file__).resolve().with_name("run_wsl_regression.py")}" --milestone'
 DISTRO = "Ubuntu-24.04"
 BASELINE = "15c6833"
+# A platform partition can cover the whole inventory. The coordinator already
+# owns the slot. Older checkouts predate the locked_wait entry point.
+PARTITION = ("import sys; sys.path.insert(0,'scripts'); from run_tests_parallel import main; "
+             "sys.exit(main(locked_wait=0.0) if 'locked_wait' in main.__code__.co_varnames else main())")
 
 
 def report_baseline():
@@ -120,10 +124,13 @@ def main():
             parser.error("No valid module list")
     elif args.modules or args.cases:
         parser.error("Full pilot has no filters")
-    if args.mode == "studio":
+    if args.mode in ("studio", "standalone"):
         here = Path(__file__).resolve().parent
-        sys.path[:0] = [str(here), str(here.parent / "src")]
+        sys.path[:0] = [str(here), str(here.parents[2] if here.parent.name == "_assets" else here.parent / "src")]
+        from vibebaton.regression_lock import inside_full_run
         from wsl_trial_studio import current_studio_gate
+        if not inside_full_run(Path.cwd()):
+            parser.error("Full partitions require the unified regression coordinator")
 
     def read_gate():
         return current_studio_gate(sha) if args.mode == "studio" else current_review(args.stage, sha)
@@ -143,7 +150,7 @@ def main():
     observer = Path(__file__).with_name("wsl_trial_observer.py").read_text(encoding="utf-8")
     config = dict(mode=args.mode, candidate=sha, baseline=old, tree=tree, cases=batches,
                   report_blob=report_blob, modules=args.modules, no_retry=args.no_retry,
-                  jobs=args.j, heavy=args.heavy_jobs, observer=observer, pack_size=len(payload))
+                  jobs=args.j, heavy=args.heavy_jobs, observer=observer, partition=PARTITION, pack_size=len(payload))
     args.out.mkdir(parents=True, exist_ok=False)
     command = ["wsl.exe", "--distribution", DISTRO, "--cd", "/", "--exec",
                "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8",

@@ -67,7 +67,17 @@ def failed_ids(result):
 
 def run_child():
     destination = Path(sys.argv.pop(1))
-    measure = sys.argv.pop(1) == "metrics"
+    mode = sys.argv.pop(1)
+    measure = mode in ("metrics", "evidence")
+    if mode == "evidence":
+        from wsl_trial_observer import case_status, test_id
+
+        seen = []
+
+        class Recorder(unittest.TextTestResult):
+            def startTest(self, test):
+                seen.append(test_id(test))
+                super().startTest(test)
     sys.path[0] = os.getcwd()
     samples = []
     original = subprocess.run
@@ -83,11 +93,16 @@ def run_child():
             samples.append((verb, round((time.perf_counter() - started) * 1000, 3)))
 
     class Runner(unittest.TextTestRunner):
+        if mode == "evidence":
+            resultclass = Recorder
+
         def run(self, test):
             result = super().run(test)
             data = {"tests": result.testsRun, "skipped": len(result.skipped), "ok": result.wasSuccessful()}
             if measure:
                 data.update(failed_ids=failed_ids(result), git_samples=samples)
+            if mode == "evidence":
+                data["cases"] = case_status(seen, result)
             destination.write_text(json.dumps(data), encoding="utf-8")
             return result
 

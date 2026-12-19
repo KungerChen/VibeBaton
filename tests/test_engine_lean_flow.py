@@ -23,7 +23,7 @@ from vibebaton.db import StateStore
 from vibebaton.engine import _SMALL_PROJECT_PLAN_RULES, OrchestrationEngine
 from vibebaton.regression_lock import FULL_COMMAND, STUDIO_MILESTONE
 from vibebaton.report import compute_run_telemetry, generate_battle_report
-from vibebaton.schemas import PlanDAG, RunStatus
+from vibebaton.schemas import PlanDAG, RunStatus, SchemaValidationError
 
 COMMANDS = ["git ls-files --error-unmatch greeting.txt", "git status --short"]
 RFC = (
@@ -161,6 +161,17 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(PLANNED["milestones"][0], planned):
             m = (await self.plan(self.launch(size=None))).milestones[0]
         self.assertEqual((m.gate_commands, m.tasks[0].verify_cmd), ([STUDIO_MILESTONE, target], target))
+        alias = "python -m pytest tests"
+        for command, expected in ((alias, STUDIO_MILESTONE), (FULL_COMMAND + " --no-retry", FULL_COMMAND + " --no-retry")):
+            with patch.dict(PLANNED["milestones"][0], gate_commands=[command, "python -m unittest", target]):
+                m = (await self.plan(self.launch(size=None))).milestones[0]
+            self.assertEqual(m.gate_commands, [expected, target])
+        with patch.dict(PLANNED["milestones"][0], gate_commands=[alias, FULL_COMMAND, target]):
+            m = (await self.plan(self.launch(size=None), bound.replace(FULL_COMMAND, alias))).milestones[0]
+        self.assertEqual(m.gate_commands, [alias, target])
+        m.tasks[0].verify_cmd = alias
+        with self.assertRaisesRegex(SchemaValidationError, "verify_cmd"):
+            self.engine._register_full_regression(new, PlanDAG("1", "scope", [m]), "")
 
     async def test_plan_is_synthesized_from_the_run_rfc_snapshot(self) -> None:
         run_id = self.launch()

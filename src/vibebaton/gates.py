@@ -27,7 +27,8 @@ from .cli_runner import (
 )
 from .gate_log_io import open_gate_log
 from .git_ops import _matches_any_glob
-from .regression_lock import gate_run_slot
+from .regression_lock import STUDIO_GATE, gate_run_slot
+from .regression_proof import verify_regression
 
 
 # One ``http.server`` / Common Log Format access line, e.g.
@@ -193,6 +194,7 @@ class GateCommandResult:
     stderr: str
     duration_sec: float
     environment_error: str | None = None
+    regression: dict | None = None
 
 
 @dataclass
@@ -355,6 +357,16 @@ async def run_gate_command(
         async with gate_run_slot(command, workdir, env, report, live_log=live_log):
             start = time.monotonic()
             result = await _run_gate_command(command, workdir, timeout_sec, live, start, env)
+            if result.passed and STUDIO_GATE in env:
+                try:
+                    result.regression = await asyncio.to_thread(verify_regression, json.loads(env[STUDIO_GATE]))
+                    if result.stderr.splitlines()[-1:] != ["VB-REGRESSION " + result.regression["sha256"]]:
+                        raise ValueError("missing or mismatched completion digest")
+                except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+                    result.passed, result.exit_code = False, 1
+                    message = f"Full regression receipt rejected: {exc}"
+                    result.stderr += "\n" + message
+                    report(message)
     except BaseException as exc:
         if start is None and isinstance(exc, OSError):
             result = _gate_environment_failure(command, exc, time.monotonic())
@@ -493,7 +505,16 @@ async def _run_gate_command(
             resources.callback(job.release)
             tree_options["creationflags"] |= _CREATE_SUSPENDED
         try:
-            if bash_path is not None:
+            if STUDIO_GATE in env:
+                # Keep the approved command as the gate identity. Never execute a
+                # worker-provided shell string for a registered Python full run.
+                runner = json.loads(env[STUDIO_GATE])["runner"]
+                proc = await asyncio.create_subprocess_exec(
+                    sys.executable, "-I", "-B", "-X", "utf8", runner, "--milestone",
+                    cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                    **tree_options,
+                )
+            elif bash_path is not None:
                 proc = await asyncio.create_subprocess_exec(
                     bash_path, "-c", exec_cmd,
                     cwd=cwd, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,

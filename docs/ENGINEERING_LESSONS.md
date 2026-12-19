@@ -240,6 +240,12 @@
 - 被测代码只读取平台名时，在它使用名字的位置替换引用，例如 `patch.object(studio_settings, "sys", platform="win32")`。保留标准库的真实平台判断。
 - 分别在两个系统复核。修正后 Windows 两个模块 18 例通过，WSL2 相关 13 个模块 143 例通过，唯一跳过的 Windows 专项已在 Windows 通过。见 `107ddd2a` 和 [20261219-041215-default-regression](../LOG.md#20261219-041215-default-regression)。
 
+### 8. 全量测试的识别和签收
+<!-- lesson: TEST-013 | 全量入口与回执校验 | pytest unittest discover discovery 全量枚举 定向过滤 逐例回执 | src/vibebaton/regression_commands.py, src/vibebaton/regression_proof.py, scripts/regression_discovery.py | TEST-010 TEST-011 -->
+- 全量可能由自动发现或列完所有模块触发。`unittest discover -s tests` 跳过起点目录的 `__init__.py`，还需要子包的 `load_tests`。单模块、筛选和只收集用例要单独验证。
+- 正式全量由宿主指定入口和本轮报告位置，核对候选提交、门禁事件、逐例结果和完整性。用户关闭加速后也要留存原生报告。恢复时重新核验，不能只看退出码或输出摘要。
+- 用隔离小仓库运行 `python scripts/check_regression_discovery.py` 检查命令分流，安装 pytest 时一并检查 pytest 路径。修改已通过报告的逐例文件后，恢复签收被拒绝。见 [20261219-072813-regression-policy](../LOG.md#20261219-072813-regression-policy)。
+
 ---
 
 ## 五、Studio 前端架构、并发竞态与 UX 规范

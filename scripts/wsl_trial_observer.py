@@ -1,11 +1,35 @@
 """Read unittest events from one outer regression_metrics child, without changing it."""
+import re
 import sys
+
+
+def test_id(case):
+    key = getattr(case, "test_case", case).id()
+    return key.removeprefix("tests.") if re.fullmatch(r"[\w.]+", key) else "<fixture>"
+
+
+def case_status(seen, result):
+    """Use the same case identity and status for observed and native runs."""
+    status = [[key, "ok"] for key in seen]
+    by_id = {item[0]: item for item in status}
+    for entries, label in ((result.skipped, "skip"), (result.expectedFailures, "xfail"),
+                           (result.failures, "fail"), (result.errors, "error"),
+                           ([(t, "") for t in result.unexpectedSuccesses], "xpass")):
+        for case, reason in entries:
+            key = test_id(case)
+            item = by_id.get(key)
+            if item is None:
+                item = [key, label]
+                status.append(item)
+            item[1:] = [label]
+            if label == "skip":
+                item.append(" ".join(str(reason).split())[:240])
+    return status
 
 
 def observe():
     import json
     import os
-    import re
     import time
     import unittest
     from pathlib import Path
@@ -25,9 +49,6 @@ def observe():
     if slot is None:
         return
     monitor.use_tool_id(slot, "vibebaton-trial")
-    def test_id(case):
-        key = getattr(case, "test_case", case).id()
-        return key.removeprefix("tests.") if re.fullmatch(r"[\w.]+", key) else "<fixture>"
 
     def start(code, offset):
         try:
@@ -37,22 +58,8 @@ def observe():
 
     def finish(code, offset, result):
         try:
-            status = [[key, "ok"] for key in seen]
-            by_id = {item[0]: item for item in status}
-            for entries, label in ((result.skipped, "skip"), (result.expectedFailures, "xfail"),
-                                   (result.failures, "fail"), (result.errors, "error"),
-                                   ([(t, "") for t in result.unexpectedSuccesses], "xpass")):
-                for case, reason in entries:
-                    key = test_id(case)
-                    item = by_id.get(key)
-                    if item is None:
-                        item = [key, label]
-                        status.append(item)
-                    item[1:] = [label]
-                    if label == "skip":
-                        item.append(" ".join(str(reason).split())[:240])
             data = dict(pid=os.getpid(), start=started, module=module, tests=result.testsRun,
-                        skipped=len(result.skipped), cases=status, end=time.time_ns())
+                        skipped=len(result.skipped), cases=case_status(seen, result), end=time.time_ns())
             (output / f"{module}-{started}-{os.getpid()}.json").write_text(
                 json.dumps(data), encoding="utf-8")
         except Exception:

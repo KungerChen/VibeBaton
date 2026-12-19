@@ -26,7 +26,8 @@
   - **独立全量**统一执行 `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`，默认要求干净的 HEAD。测试其他已提交分支加 `--ref 分支名`，指定 `--ref HEAD` 只验证已提交内容，必须说明未提交改动未覆盖。加 `--check` 只做预检。工具自动创建并清理隔离工作树，按需联接匹配的 `web/node_modules`。
   - 旧计划中的 `python scripts/run_tests_parallel.py` 仍兼容。Windows 默认用 WSL2（Ubuntu-24.04）和 Windows 专项，补验 WSL 跳过的模块。Linux 始终用原生并行。
   - 遵从用户在 Studio → 设置 → 偏好设置 → 高级的选择，AI 不得擅自改开关。用户关闭加速或 WSL2 预检不可用时，仍走同一入口，由工具在测试前选择本机并行。工具报错时保留失败信息并排查，禁止换命令或平台重跑全量来替代失败结果。
-  - 双平台模式在公共 Git 目录的 `vibebaton-regression/wsl-runs/` 下保存计划、用例和 `report.json`。直接在 Linux 跑原命令时仍需干净的独立工作树和本地前端依赖。参见[本机配置干扰案例](LOG.md#20261211-192111-scene-test-hermetic)。
+  - 本项目的 `pytest`、`unittest` 常见全量发现命令和显式列出全部模块的调用会转到统一入口。无法保留语义的全量参数或组合命令会被拒绝。按名称、文件或筛选条件定向验证仍用原命令。
+  - 原生和双平台全量都在公共 Git 目录的 `vibebaton-regression/wsl-runs/` 下保存计划、用例和 `report.json`。保留对应目录供门禁恢复时核验。单独的成功文本、独立报告和多次定向结果都不能签收全量门禁。参见[本机配置干扰案例](LOG.md#20261211-192111-scene-test-hermetic)。
 - 并行执行器每个模块单独启动一个进程。以下是本机调度规则。
   - 用 `-j N` 设置总并发，用 `--heavy-jobs N` 限制其中的 Git 密集或时序敏感模块。Windows 默认共 8 路，重型最多 4 路。其他系统默认共 14 路，重型上限跟随 `-j`。
   - 同一公共 Git 目录下的全量任务排队执行，获锁后再读取模块清单。门禁识别到直接调用时先排队，再开始命令计时。经 shell 包装或串联命令时，脚本仍会排队，等待时间计入外层超时。

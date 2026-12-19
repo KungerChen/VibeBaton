@@ -18,6 +18,9 @@ from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping
 
 from .git_ops import GitError, check_sealed_candidate, repair_checkout
+from .regression_lock import STUDIO_MILESTONE, has_regression_runner
+from .regression_commands import classify_regression
+from .regression_proof import verify_regression
 from .review_repair import (
     AcceptedReview, Candidate, CandidateEvidence, CommandReceipt, CriterionRef, EvidenceRef, GateSuite, IssueImpact,
     IssueStatus, NodeKey, NodeState, Review, ReviewRequest, ValidationRound, _finding, _issue_index, _review_object,
@@ -127,6 +130,12 @@ def zero_tests(output: str) -> bool:
 
 
 def _successful(payload: Mapping[str, Any]) -> bool:
+    if payload.get("regression_required"):
+        proof = payload.get("regression")
+        if (not isinstance(proof, dict) or proof.get("command") != payload["command"]
+                or not re.fullmatch("[a-f0-9]{64}", str(proof.get("sha256")))
+                or any(type(proof.get(k)) is not int or proof[k] < 1 for k in ("tests", "modules"))):
+            return False
     code = payload.get("exit_code")
     return (type(code) is int and code == 0 and payload.get("passed") is True
             and payload.get("environment_error") is None and not payload.get("zero_tests")
@@ -161,6 +170,8 @@ def record_gate_started(store: Any, validation: ValidationRound, index: int, tot
                         owner: str | None = None) -> str:
     """Use from run_gate_suite's one-based start callback. Return the live log key."""
     payload = _gate_metadata(validation, index)
+    if has_regression_runner(workdir) and classify_regression(command, workdir) == "full":
+        payload["regression_required"] = True
     if owner:
         payload["execution_owner"] = owner
     node = validation.candidate.node
@@ -198,6 +209,9 @@ def receipt_payload(scope: str, target_id: str, result: Any) -> dict[str, Any]:
         payload["environment_error"] = environment_error
     if zero_tests(output):
         payload["zero_tests"] = True
+    proof = result.get("regression") if isinstance(result, dict) else getattr(result, "regression", None)
+    if proof is not None or payload["command"] == STUDIO_MILESTONE:
+        payload.update(regression_required=True, regression=proof)
     payload["passed"] = _successful(payload)
     return payload
 
@@ -280,13 +294,14 @@ class IncompleteGateSuite(SchemaValidationError):
     """All observed receipts have valid bindings and passed, but some are still missing."""
 
 
-def _index_gate_events(validation: ValidationRound, events: Iterable[dict[str, Any]]) -> GateEvidence:
+def _index_gate_events(validation: ValidationRound, events: Iterable[dict[str, Any]], workdir: Path | None = None) -> GateEvidence:
     """Replay one run's ordered events against the caller's frozen manifest."""
     node = validation.candidate.node
     receipts = []
     refs = []
     artifacts = {}
     started = 0
+    full = {}
     source = checkout = None
     last_id = 0
     for event in events:
@@ -317,9 +332,28 @@ def _index_gate_events(validation: ValidationRound, events: Iterable[dict[str, A
         if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise SchemaValidationError("Invalid gate event binding")
         if kind == "gate_started":
+            if payload.get("regression_required") or (workdir and has_regression_runner(workdir)
+                    and classify_regression(payload["command"], workdir) == "full"):
+                full[index] = event_id
             started += 1
             continue
         key = f"G{index}"
+        if index in full:
+            proof = payload.get("regression") or {}
+            if (not payload.get("regression_required") or not isinstance(proof, dict)
+                    or proof.get("suite") != validation.gate_suite_id or proof.get("gate") != full[index]
+                    or proof.get("candidate") != validation.candidate.candidate_sha):
+                raise SchemaValidationError(f"Wrong full regression receipt {key}")
+            if workdir:
+                try:
+                    ticket = proof["report"].partition("-")[2]
+                    if not re.fullmatch("[a-f0-9]{32}", ticket) or proof != verify_regression(dict(
+                        root=workdir, sha=proof["candidate"], command=payload["command"], enabled=proof["enabled"],
+                        ticket=ticket, integrated=None, log=Path(node.run_id)/"gates"/(payload["log_key"]+".log"),
+                    )):
+                        raise ValueError("mismatch")
+                except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+                    raise SchemaValidationError(f"Invalid full regression evidence {key}: {exc}") from exc
         if (payload.get("receipt_id") != key or not _successful(payload)
                 or index > started):
             raise SchemaValidationError(f"Failed or unpaired gate receipt {key}")
@@ -338,7 +372,7 @@ def index_gate_suite(validation: ValidationRound, events: Iterable[dict[str, Any
     """Index or reuse a completed round against the current candidate and plan, never a partial batch."""
     if require_receipts and not validation.commands:
         raise SchemaValidationError("Real gate receipts required")
-    index = _index_gate_events(validation, events)
+    index = _index_gate_events(validation, events, workdir)
     source = check_gate_candidate(validation.candidate, workdir)
     if index.source and index.source != source:
         raise SchemaValidationError("Changed gate source")
@@ -360,7 +394,8 @@ def gate_receipts(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "target_id": str(payload.get("target_id") or ""),
             "command": payload["command"],
             "exit_code": payload["exit_code"],
-            "passed": _successful(payload) if "gate_suite_id" in payload else payload["exit_code"] == 0,
+            "passed": _successful(payload) if "gate_suite_id" in payload or payload.get("regression_required")
+                      else payload["exit_code"] == 0,
             "duration_sec": float(payload.get("duration_sec") or 0.0),
             "output_tail": str(payload.get("output_tail") or ""),
             "created_at": event["created_at"],

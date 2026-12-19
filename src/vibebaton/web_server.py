@@ -1602,7 +1602,7 @@ def _lineage_gate_commands(store: StateStore, chain: list[dict[str, Any]]) -> li
 
 def _gate_integrated_commit(
     repo: Path, sha: str, commands: list[str], worktree_root: Path, timeout_sec: int,
-    *, background: bool = False,
+    *, background: bool = False, credentials_path: Path | None = None,
     on_command_start: Callable[[int, int, str], Path | None] | None = None,
     worktree_settings: WorktreeSettings | None = None,
 ) -> list[dict[str, Any]]:
@@ -1634,7 +1634,7 @@ def _gate_integrated_commit(
             stack.callback(cleanup, remove_worktree)
             apply_worktree_presets(repo, worktree, worktree_settings)
             try:
-                with regression_source(integrated_sha=sha):
+                with regression_source(integrated_sha=sha, project=repo, credentials_path=credentials_path):
                     suite = asyncio.run(run_gate_suite(
                         commands, workdir=worktree, timeout_sec=timeout_sec, on_command_start=on_command_start,
                         capture_command_errors=background,
@@ -1709,7 +1709,7 @@ def _continue_lineage_approval(
     commands: list[str] | _LineageError, worktree_root: Path, gate_timeout_sec: int,
     stashed: dict[str, Any] | None, token: str, *,
     note: str, base_head: str, result_sha: str, commit_guard: AbstractContextManager[object],
-    approval_id: str | None = None,
+    approval_id: str | None = None, credentials_path: Path | None = None,
     on_command_start: Callable[[int, int, str], Path | None] | None = None,
     worktree_settings: WorktreeSettings | None = None,
 ) -> dict[str, Any]:
@@ -1732,7 +1732,7 @@ def _continue_lineage_approval(
             gates = _gate_integrated_commit(
                 repo, target, commands, worktree_root, gate_timeout_sec,
                 background=approval_id is not None, on_command_start=on_command_start,
-                worktree_settings=worktree_settings,
+                worktree_settings=worktree_settings, credentials_path=credentials_path,
             )
         except _LineageError as exc:
             _record_final_gate_receipts(store, run_id, exc.details.get("gates") or [],
@@ -7435,7 +7435,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     _continue_lineage_approval, repo, store, chain, run, commands,
                     worktree_root, gate_timeout_sec, stashed, token,
                     note=note, base_head=base_head, result_sha=result_sha,
-                    worktree_settings=config.worktree,
+                    worktree_settings=config.worktree, credentials_path=server.credentials_path,
                 )
                 if background:
                     with store._connect() as conn:

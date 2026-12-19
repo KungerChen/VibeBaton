@@ -3,7 +3,7 @@
 Run from the repo root with its src prepended to PYTHONPATH. A module that
 runs zero tests counts as a failure. Full runs queue across linked worktrees.
 Windows defaults to WSL2 plus native checks (Studio > Preferences > Advanced).
-Named modules always run locally. Native full runs schedule long modules early.
+Subsets run locally. Listing the entire suite still selects the full regression.
 
 On failure, rerun the whole module. If it passes, report FLAKY. Otherwise
 stop dispatch, drain the pool and check it once more on its own. Resume on
@@ -37,7 +37,7 @@ from pathlib import Path
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(DEFAULT_ROOT / "src"), str(Path(__file__).resolve().parent)]
 import regression_metrics as metrics
-from vibebaton.regression_lock import STUDIO_GATE, full_run_slot, regression_state_dir
+from vibebaton.regression_lock import STUDIO_GATE, full_run_slot, has_regression_runner, regression_state_dir
 
 DEFAULT_JOBS = 8 if sys.platform == "win32" else 14
 # The first two groups cover the 14 concurrency probes and modules with >=500 direct Git calls
@@ -122,9 +122,10 @@ def commit_id(root, env):
     return None
 
 
-def run_module(root, path, env, scratch, measure):
+def run_module(root, path, env, scratch, measure, collect=False):
     data_path = scratch / f"{uuid.uuid4().hex}.json"
-    command = [sys.executable, metrics.__file__, str(data_path), "metrics" if measure else "plain",
+    mode = "evidence" if collect else ("metrics" if measure else "plain")
+    command = [sys.executable, metrics.__file__, str(data_path), mode,
                "discover", "-s", "tests", "-p", path.name]
     record = {"module": path.name, "started_at": metrics.local_now(), "start_monotonic": time.monotonic()}
     try:
@@ -155,6 +156,8 @@ def run_module(root, path, env, scratch, measure):
         if measure:
             record.update(failed_ids=data["failed_ids"], git=metrics.git_stats(data["git_samples"]))
             samples = data["git_samples"]
+        if collect:
+            record["cases"] = data["cases"]
     except (OSError, ValueError, TypeError, KeyError) as exc:
         record.update(tests=0, skipped=0, ok=False, git=None, failed_ids=None, result_error=type(exc).__name__)
         if "launch_error" not in record:
@@ -179,19 +182,33 @@ def run_suite(args, root, paths, env, wait_sec):
     with ExitStack() as stack:
         scratch = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stream = None
-        if args.metrics_dir:
-            args.metrics_dir.mkdir(parents=True, exist_ok=True)
+        collect = args.evidence is not None
+        if collect:
+            args.evidence.update(rows=[], observations=[])
+        if args.metrics_dir or collect:
             run_id = uuid.uuid4().hex
-            stream = stack.enter_context((args.metrics_dir / f"{run_id}.jsonl").open("x", encoding="utf-8"))
+            if args.metrics_dir:
+                args.metrics_dir.mkdir(parents=True, exist_ok=True)
+                stream = stack.enter_context((args.metrics_dir / f"{run_id}.jsonl").open("x", encoding="utf-8"))
             common = dict(run_id=run_id, commit=commit_id(root, env), jobs=args.j,
                           heavy_jobs=args.heavy_jobs, runner_pid=os.getpid(), queue_seconds=wait_sec)
 
         def emit(event, **fields):
+            if not (stream or collect):
+                return
+            # Keep case IDs and skip reasons out of the ordinary scheduling metrics.
+            cases = fields.pop("cases", None)
+            row = dict(common, event=event, **fields)
+            if collect:
+                args.evidence["rows"].append(row)
+                if cases is not None:
+                    args.evidence["observations"].append(dict(cases=cases, **{
+                        key: fields[key] for key in ("module", "pid", "tests", "skipped")}))
             if stream:
-                print(json.dumps(dict(common, event=event, **fields)), file=stream, flush=True)
+                print(json.dumps(row), file=stream, flush=True)
 
         def run(path):
-            return run_module(root, path, env, scratch, bool(args.metrics_dir))
+            return run_module(root, path, env, scratch, bool(args.metrics_dir) or collect, collect)
 
         started = time.monotonic()
         emit("start", started_at=metrics.local_now(), start_monotonic=started, modules=len(paths),
@@ -231,7 +248,7 @@ def dispatch(args, paths, run, emit, started, heavy_modules):
             first_samples.extend(timings)
         if serial:
             serial_seconds += record["seconds"]
-        if args.metrics_dir and record["git"] is None:
+        if (args.metrics_dir or args.evidence is not None) and record["git"] is None:
             missing_metrics += 1
             print(f"Missing child metrics for {name}", file=sys.stderr, flush=True)
         samples.extend(timings)
@@ -325,8 +342,9 @@ def dispatch(args, paths, run, emit, started, heavy_modules):
     return int(bool(failed)), first_times, first_counts
 
 
-def main(argv=None, *, locked_wait=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def parse_options(argv, *, parser=None):
+    parser = parser or argparse.ArgumentParser()
+    parser.description, parser.formatter_class = __doc__, argparse.RawDescriptionHelpFormatter
     parser.add_argument("-j", type=int, default=DEFAULT_JOBS, help=f"modules to run at once (default {DEFAULT_JOBS})")
     parser.add_argument("--heavy-jobs", type=int, help="concurrent heavy modules (default 4 on Windows, otherwise -j)")
     parser.add_argument("--metrics-dir", type=Path, help="directory for one JSONL file per run")
@@ -340,19 +358,35 @@ def main(argv=None, *, locked_wait=None):
     if args.j < 1 or args.heavy_jobs < 1:
         parser.error("-j and --heavy-jobs must be positive")
     args.heavy_jobs = min(args.j, args.heavy_jobs)
+    return args
+
+
+def main(argv=None, *, locked_wait=None, evidence=None):
+    parser = argparse.ArgumentParser()
+    args = parse_options(argv, parser=parser)
+    args.evidence = evidence
     root = args.root.resolve()
     tests_dir = root / "tests"
 
-    # Dispatch before acquiring a slot. Both the guest and the Windows supplement
-    # pass named modules, so they never recurse or wait on their own parent.
-    if (not args.modules and locked_wait is None and (sys.platform == "win32" or STUDIO_GATE in os.environ)
-            and root == DEFAULT_ROOT and (root / ".git").exists()):
-        from run_wsl_regression import automatic
+    paths = list(dict.fromkeys(tests_dir / f"{Path(m).stem}.py" for m in args.modules))
+    # Only the coordinator passes locked_wait, never CLI arguments. A platform
+    # partition can include every module and must not wait on its own parent.
+    if locked_wait is None and len(paths) != 1 and (root / ".git").exists():
+        supported = has_regression_runner(root)
+        if supported and paths:
+            inventory = set(tests_dir.glob("test_*.py"))
+            if inventory and inventory.issubset(paths):
+                if len(paths) != len(inventory):
+                    parser.error("Full suite includes unexpected module names")
+                args.modules = []
+        legacy = root == DEFAULT_ROOT and (sys.platform == "win32" or STUDIO_GATE in os.environ)
+        if not args.modules and (supported or legacy):
+            from run_wsl_regression import automatic
 
-        try:
-            return automatic(root, args)
-        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
-            sys.exit(f"Regression could not complete: {exc}")
+            try:
+                return automatic(root, args)
+            except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+                sys.exit(f"Regression could not complete: {exc}")
 
     env = dict(os.environ)
     # On Windows patch.dict restores an empty value as a missing variable, and some Python builds drop
@@ -371,9 +405,7 @@ def main(argv=None, *, locked_wait=None):
             else full_run_slot(root, env, report=lambda msg: print(msg, flush=True)))
     with slot as wait_sec:
         # A queued checkout can change before this invocation receives its slot.
-        if args.modules:
-            paths = list(dict.fromkeys(tests_dir / f"{Path(m).stem}.py" for m in args.modules))
-        else:
+        if not args.modules:
             paths = list(tests_dir.glob("test_*.py"))
         if not paths:
             parser.error(f"No test_*.py modules found in {tests_dir}")

@@ -1,4 +1,5 @@
 """Cross-platform gate invariants. These tests never launch a full suite."""
+import asyncio
 from contextlib import chdir, closing, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -26,6 +27,56 @@ NAME = "test_conflict_resolver_engine.py"
 
 
 class DefaultRoutingTests(unittest.TestCase):
+    def test_host_requires_complete_fresh_proof_even_if_the_candidate_script_exits_zero(self):
+        from vibebaton import evidence, gates, regression_lock as slots, studio_settings
+        from vibebaton.regression_proof import verify_regression
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (root / "scripts").mkdir()
+        for script in ("run_tests_parallel", "run_wsl_regression", "wsl_trial_studio"):
+            (root / f"scripts/{script}.py").write_text("print('Ran 1 test')\n")
+        (root / "tests").mkdir()
+        for name in ("a", "b"):
+            (root / f"tests/test_{name}.py").write_text(
+                "import unittest\nclass Check(unittest.TestCase):\n    def test_ok(self): pass\n")
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+
+        git("init", "-q")
+        git("add", ".")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "fixture")
+        sha = git("rev-parse", "HEAD")
+        enabled = sys.platform != "win32"
+        setting = self.enterContext(patch.object(studio_settings, "regression_settings", return_value={"enabled": enabled}))
+        command = "python -m unittest discover -s tests"
+        with slots.regression_source(integrated_sha=sha, credentials_path=root / "isolated.json"):
+            result = asyncio.run(gates.run_gate_command(command, root))
+            setting.assert_called_once_with(root / "isolated.json")
+            self.assertTrue(result.passed, result.stderr)
+            proof = result.regression
+            self.assertEqual((proof["command"], proof["tests"], proof["modules"]), (command, 2, 2))
+            folder = slots.regression_state_dir(root) / "wsl-runs" / proof["report"]
+            context = dict(root=str(root), integrated=sha, sha=sha, command=command, enabled=enabled,
+                           ticket=proof["report"].split("-")[1])
+            self.assertEqual(verify_regression(context), proof)
+            with self.assertRaises(ValueError):
+                verify_regression(dict(context, command="pytest"))
+            (folder / "cases.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "changed cases"):
+                verify_regression(context)
+            fake = gates.GateCommandResult(STUDIO_MILESTONE, True, 0, "Ran 1 test", "", 0)
+            self.assertFalse(evidence.receipt_payload("milestone", "M", fake)["passed"])
+            with patch.object(gates, "_run_gate_command", return_value=fake):
+                blocked = asyncio.run(gates.run_gate_command(STUDIO_MILESTONE, root))
+                self.assertFalse(blocked.passed)
+                self.assertIn("receipt rejected", blocked.stderr)
+        with slots.regression_source(integrated_sha=sha, scope="task"), \
+                patch.object(gates, "_run_gate_command") as launch:
+            for cmd in ("pytest tests", "python -m unittest discover", "pytest tests && echo ok"):
+                self.assertFalse(asyncio.run(gates.run_gate_command(cmd, root)).passed)
+            launch.assert_not_called()
+
     def test_only_windows_full_uses_device_policy_before_acquiring_a_slot(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         (root / ".git").mkdir()
@@ -54,15 +105,18 @@ class DefaultRoutingTests(unittest.TestCase):
         probe = self.enterContext(patch.object(runner, "check_platforms"))
         pref = self.enterContext(patch.object(runner, "regression_settings", return_value={"enabled": False}))
         with patch.object(runner, "sys", platform="linux"):
-            self.assertFalse(runner.use_wsl(None))
+            self.assertEqual(runner.select_backend(None), "native")
         pref.assert_not_called()
         with patch.object(runner, "sys", platform="win32"):
-            self.assertFalse(runner.use_wsl(None))
+            self.assertEqual(runner.select_backend(None), "windows-disabled")
             probe.assert_not_called()
             pref.return_value = {"enabled": True}
-            self.assertTrue(runner.use_wsl(None))
+            self.assertEqual(runner.select_backend(None), "wsl2")
+            args = parallel.parse_options(["-j21", "--heavy-jobs", "21"])
+            self.assertEqual(runner.select_backend(args), "wsl2")
+            self.assertEqual((args.j, args.heavy_jobs), (20, 20))
             probe.side_effect = FileNotFoundError("wsl.exe")
-            self.assertFalse(runner.use_wsl(None))
+            self.assertEqual(runner.select_backend(None), "windows-fallback")
 
     def test_studio_command_must_match_an_open_registered_gate(self):
         repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -201,7 +255,7 @@ class IndependentRegressionTests(unittest.TestCase):
             return {n: {"gap": ["ok"]} for n in names}, {"exit_code": 0}
 
         self.enterContext(patch.object(runner, "current_review", side_effect=AssertionError("read live gate")))
-        self.enterContext(patch.object(runner, "use_wsl", return_value=True))
+        self.enterContext(patch.object(runner, "select_backend", return_value="wsl2"))
         self.enterContext(redirect_stdout(StringIO()))
         before = Path.cwd()
         with patch.object(runner, "run_linux", side_effect=linux), patch.object(runner, "run_native", side_effect=native):
@@ -321,15 +375,16 @@ class PlatformPlanTests(unittest.TestCase):
                 direct.mkdir(parents=True)
                 with chdir(direct), patch.object(runner, "ref", return_value=SHA), \
                         patch.object(runner, "full_run_slot", return_value=nullcontext(0.25)), \
-                        patch.object(runner, "use_wsl", return_value=True) as route, \
+                        patch.object(runner, "select_backend", return_value="wsl2") as route, \
                         patch.object(runner, "execute", return_value=0) as call:
                     self.assertEqual(runner.main(["--milestone"]), 0)
                     route.assert_called_once_with(None)
                     self.assertEqual(call.call_args.kwargs["active"]["command"], MILESTONE)
                     self.assertEqual(call.call_args.kwargs["active"]["gate"], 12)
                     self.assertEqual(call.call_args.args[1], stage.resolve() / "evidence/wsl-milestones/0-12")
-                    route.return_value = False
+                    route.return_value = "native"
                     with patch.object(runner, "git", return_value=b""), \
+                            patch.object(runner, "inventory_for", return_value={"test_example.py"}), \
                             patch.object(parallel, "main", return_value=1) as native:
                         self.assertEqual(runner.main(["--milestone"]), 1)
                         self.assertEqual(native.call_args.kwargs["locked_wait"], 0.25)

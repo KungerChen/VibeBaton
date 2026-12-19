@@ -9,6 +9,7 @@ from pathlib import Path
 
 from tests.plan_lint_fixtures import make_plan, touch_files
 from vibebaton.plan_lint import lint_plan, verify_scope
+from vibebaton.regression_commands import classify_regression
 from vibebaton.schemas import PlanDAG
 
 
@@ -19,14 +20,22 @@ class PlanLintVerifyScopeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.repo_path = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def _lint_fixture(self, filename: str) -> dict:
-        fixture = json.loads((FIXTURES / filename).read_text(encoding="utf-8"))
+    def _lint_fixture(self, *, fixed: bool) -> dict:
+        fixture = json.loads((FIXTURES / "run_26e68a.json").read_text(encoding="utf-8"))
+        additions = fixture.pop("additional_allowed_paths")
         touch_files(self.repo_path, fixture["existing_files"])
+        for milestone in fixture["milestones"]:
+            for task in milestone["tasks"]:
+                if fixed:
+                    task["allowed_paths"].extend(additions.get(task["id"], []))
+                self.assertIn(classify_regression(task["verify_cmd"], self.repo_path), ("targeted", "other"))
+            full = [cmd for cmd in milestone["gate_commands"] if classify_regression(cmd, self.repo_path) == "full"]
+            self.assertEqual(full, [] if milestone["id"] == "M1" else ["python -m unittest discover -s tests"])
         plan = PlanDAG.from_dict(fixture)
         return lint_plan(plan, rfc_text="", repo_path=self.repo_path, confirmed_bindings={}, lean=False)
 
     def test_run_26e68a_before_fix_reports_ten_tasks(self) -> None:
-        report = self._lint_fixture("run_26e68a_before_fix.json")
+        report = self._lint_fixture(fixed=False)
         findings = [row for row in report["findings"] if row["check"] == "verify_scope"]
         self.assertCountEqual([row["task_id"] for row in findings], [
             "M1-T01", "M1-T02", "M1-T03", "M1-T04", "M1-T05",
@@ -44,7 +53,7 @@ class PlanLintVerifyScopeTests(unittest.TestCase):
         ])
 
     def test_run_26e68a_after_fix_reports_only_stdlib_check(self) -> None:
-        report = self._lint_fixture("run_26e68a_after_fix.json")
+        report = self._lint_fixture(fixed=True)
 
         self.assertEqual([
             (row["task_id"], row["subjects"]) for row in report["findings"] if row["check"] == "verify_scope"

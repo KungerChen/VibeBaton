@@ -8,9 +8,9 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import tempfile
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from .git_ops import probe_git
+from .regression_commands import inspect_regression
 
 _GATE_SLOT = "_VIBEBATON_REGRESSION_GATE"
 _ACTIVE = "_VIBEBATON_REGRESSION_ACTIVE"
@@ -26,13 +27,14 @@ _POLL = 0.2
 FULL_COMMAND = "python scripts/run_tests_parallel.py"
 STUDIO_MILESTONE = "python -I -B -X utf8 scripts/run_wsl_regression.py --milestone"
 STUDIO_GATE = "_VIBEBATON_STUDIO_REGRESSION"
-_SOURCE: ContextVar[tuple[Path | None, str | None]] = ContextVar("regression_source", default=(None, None))
+_SOURCE = ContextVar("regression_source", default=(None, None, None, None, None))
 
 
 @contextmanager
-def regression_source(*, gate_db: Path | None = None, integrated_sha: str | None = None) -> Iterator[None]:
+def regression_source(*, gate_db: Path | None = None, integrated_sha: str | None = None,
+                      project: Path | None = None, scope: str | None = None, credentials_path: Path | None = None) -> Iterator[None]:
     """Keep each engine task's registration separate, including concurrent gate suites."""
-    token = _SOURCE.set((gate_db, integrated_sha))
+    token = _SOURCE.set((gate_db, integrated_sha, project, scope, credentials_path))
     try:
         yield
     finally:
@@ -50,6 +52,10 @@ def has_regression_runner(repo: Path) -> bool:
 
 def _key(path: Path) -> str:
     return hashlib.sha256(os.fsencode(os.path.normcase(path.resolve()))).hexdigest()
+
+
+def inside_full_run(root: Path) -> bool:
+    return _key(regression_state_dir(root)) in os.environ.get(_ACTIVE, "").split()
 
 
 def regression_state_dir(root: Path) -> Path:
@@ -143,55 +149,15 @@ def full_run_slot(root: Path, env: dict[str, str], report: Callable[[str], None]
 
 
 def _full_run_root(command: str, workdir: Path, *, in_studio: bool = False) -> Path | None:
-    """Recognize direct invocations only. Shell wrappers still lock in the script."""
-    if not any(name in command.lower() for name in ("run_tests_parallel.py", "run_wsl_regression.py")):
-        return None
-    if any(ch in command for ch in "&|;<>\r\n"):
-        return None
-    try:
-        # Join quotes after '=' while keeping Windows path separators literal.
-        lexer = shlex.shlex(command, posix=True)
-        lexer.whitespace_split = True
-        lexer.commenters = lexer.escape = ""
-        if os.name == "nt":
-            lexer.quotes = '"'
-        words = [word.replace("\\", "/") for word in lexer]
-    except ValueError:
-        return None
-    if len(words) < 2 or not re.fullmatch(r"(?:py|python[\d.]*)(?:\.exe)?", Path(words[0]).name, re.I):
-        return None
-    args = iter(words[1:])
-    for word in args:
-        if word in ("-X", "-W"):
-            next(args, None)
-        elif not re.fullmatch(r"-(?:[BuEsSIqOv]+|[XW].+|3(?:\.\d+)?)", word):
-            break
-    else:
-        return None
-    script = Path(word)
-    if tuple(part.lower() for part in script.parts[-2:]) == ("scripts", "run_wsl_regression.py"):
-        # The tool may be installed in another checkout. The candidate owns the lock.
-        flags = list(args)
-        if in_studio and flags[:1] == ["--standalone"] and has_regression_runner(workdir):
-            raise OSError("Independent regression cannot supply a Studio receipt. Register --milestone instead.")
-        return workdir.resolve() if flags == ["--milestone"] else None
-    if tuple(part.lower() for part in script.parts[-2:]) != ("scripts", "run_tests_parallel.py"):
-        return None
-    root = (workdir / script).resolve().parents[1]
-    for arg in args:
-        if arg in ("--keep-going", "--no-retry") or re.fullmatch(r"-j=?\d+", arg):
-            continue
-        option, sep, value = arg.partition("=")
-        if option not in ("-j", "--heavy-jobs", "--metrics-dir", "--root"):
-            return None
-        value = value if sep else next(args, "")
-        if not value or value.startswith("-"):
-            return None
-        if option in ("-j", "--heavy-jobs") and not value.isdecimal():
-            return None
-        if option == "--root":
-            root = (workdir / value).resolve()
-    return root
+    """Preserve legacy direct slots and admit additional full-suite aliases only for VibeBaton."""
+    intent, root, _ = inspect_regression(command, workdir)
+    if root is not None:
+        return root
+    if intent == "full" and has_regression_runner(workdir):
+        return workdir.resolve()
+    if in_studio and intent == "standalone" and has_regression_runner(workdir):
+        raise OSError("Independent regression cannot supply a Studio receipt. Register --milestone instead.")
+    return None
 
 
 @asynccontextmanager
@@ -199,25 +165,48 @@ async def gate_run_slot(
     command: str, workdir: Path, env: dict[str, str], report: Callable[[str], None],
     *, live_log: Path | None = None,
 ) -> AsyncIterator[None]:
-    gate_db, integrated_sha = _SOURCE.get()
+    gate_db, integrated_sha, project, scope, credentials_path = _SOURCE.get()
     registered = gate_db is not None or integrated_sha is not None
-    root = _full_run_root(command, workdir, in_studio=registered)
+    managed = registered and (has_regression_runner(workdir) or project and has_regression_runner(project))
+    if managed:
+        intent, given_root, _ = inspect_regression(command, workdir)
+        if intent in ("reject", "standalone") or given_root and given_root != workdir.resolve():
+            raise OSError("Use the registered --milestone command for a full Python gate")
+        if intent == "full" and (scope == "task" or not has_regression_runner(workdir)):
+            raise OSError("Full Python regression requires a milestone checkout with the regression tool")
+        root = workdir.resolve() if intent == "full" else None
+    else:
+        root = _full_run_root(command, workdir, in_studio=registered)
     env.pop(STUDIO_GATE, None)
     with ExitStack() as stack:
         if root is not None:
             directory = await asyncio.to_thread(regression_state_dir, root)
-            if registered and root == workdir.resolve() and has_regression_runner(root):
-                # Pin the checkout and the start notice before waiting for another worktree.
+            if managed:
+                from . import RESOURCE_ROOT
+                from .credentials import default_credentials_path
+                from .studio_settings import regression_settings
+
+                # Source and wheel hosts supply their own entry. A promoted seed
+                # without scripts uses its parent project's copy, never a path from a command.
+                runner = RESOURCE_ROOT / "scripts/run_wsl_regression.py"
+                if not runner.is_file() and project:
+                    runner = project.resolve() / "scripts/run_wsl_regression.py"
+                if not runner.is_file():
+                    raise OSError("Missing host regression runner")
+                # Pin the candidate before queuing, use the device preference at dispatch.
                 head = await asyncio.to_thread(probe_git, root, "rev-parse", "--verify", "HEAD")
                 if head is None or head.returncode or not head.stdout.strip():
                     raise OSError("Cannot resolve Studio regression candidate")
+            for elapsed in _wait_steps(stack, directory, env, report, gate=True):
+                if elapsed is None:
+                    await asyncio.sleep(_POLL)
+            if managed:
                 env[STUDIO_GATE] = json.dumps({
                     "command": command, "root": str(root), "sha": head.stdout.strip(),
+                    "ticket": uuid.uuid4().hex,
+                    "runner": str(runner), "enabled": regression_settings(default_credentials_path(credentials_path))["enabled"],
                     "integrated": integrated_sha, "db": str(gate_db) if gate_db else None,
                     "log": str(live_log.resolve()) if live_log else None,
                 })
                 stack.callback(env.pop, STUDIO_GATE, None)
-            for elapsed in _wait_steps(stack, directory, env, report, gate=True):
-                if elapsed is None:
-                    await asyncio.sleep(_POLL)
         yield

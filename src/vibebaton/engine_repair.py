@@ -556,7 +556,8 @@ class RepairMixin:
                                          payload=dict(gate_owner, index=index))
                     return self._runtime_dir(node.run_id) / "gates" / (key + ".log")
 
-                with _engine.regression_source(gate_db=self.store.db_path):
+                with _engine.regression_source(gate_db=self.store.db_path, project=self.repo_path,
+                                               scope=node.node_kind, credentials_path=self.credentials_path):
                     suite = await _engine.run_gate_suite(commands, workdir=isolated, timeout_sec=timeout,
                                                        on_command_start=start, capture_command_errors=True)
                 check()

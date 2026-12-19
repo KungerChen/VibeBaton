@@ -18,10 +18,10 @@ import time
 import uuid
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent / "src")]
+sys.path[:0] = [str(HERE), str(HERE.parents[2] if HERE.parent.name == "_assets" else HERE.parent / "src")]
 from vibebaton.regression_lock import STUDIO_GATE, STUDIO_MILESTONE, full_run_slot, regression_state_dir
 from vibebaton.studio_settings import regression_settings
-from wsl_trial import COMMAND, MILESTONE, current_review, git, ref, report_baseline
+from wsl_trial import COMMAND, MILESTONE, PARTITION, current_review, git, ref, report_baseline
 from wsl_trial_checkout import checkout, check_platforms, repository, revision
 from wsl_trial_studio import current_studio_gate
 
@@ -153,7 +153,7 @@ def run_native(sha, out, modules, options=None):
     env.update(PYTHONPATH=os.pathsep.join([str(root/"src"), str(observer)]),
                PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", VB_PILOT_REPORT=str(records),
                VB_PILOT_REPO=str(root))
-    cmd = [sys.executable, "scripts/run_tests_parallel.py", "--keep-going", "--metrics-dir", str(out),
+    cmd = [sys.executable, "-c", PARTITION, "--keep-going", "--metrics-dir", str(out),
            *worker_flags(options),
            *[n[:-3] for n in sorted(modules)]]
     print(f"Windows · {len(modules)} modules · SHA {sha}", flush=True)
@@ -203,6 +203,14 @@ def check_candidate(sha, stage, active):
         require(current == active, "Gate changed during validation")
 
 
+def inventory_for(sha):
+    inventory = {p.name for p in Path("tests").glob("test_*.py")}
+    tracked = {Path(p).name for p in git("ls-tree", "-r", "--name-only", sha, "--", "tests").decode().splitlines()
+               if re.fullmatch(r"tests/test_\w+\.py", p)}
+    require(inventory and inventory == tracked, "Working tree and committed modules differ or are empty")
+    return inventory
+
+
 def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False, source_ref=None, options=None):
     started = time.monotonic()
     standalone = stage is None
@@ -212,10 +220,7 @@ def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False
     check_candidate(sha, stage, active)
     for path in ("scripts/run_tests_parallel.py", "scripts/regression_metrics.py"):
         require(Path(path).is_file(), f"Missing required runner: {path}")
-    inventory = {p.name for p in Path("tests").glob("test_*.py")}
-    tracked = {Path(p).name for p in git("ls-tree", "-r", "--name-only", sha, "--", "tests").decode().splitlines()
-               if re.fullmatch(r"tests/test_\w+\.py", p)}
-    require(inventory == tracked, "Working tree and committed modules differ")
+    inventory = inventory_for(sha)
     full = command == COMMAND
     expected, wsl, native = selection(command, inventory, diagnostic)
     if check:
@@ -229,6 +234,7 @@ def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False
     mode = "standalone" if standalone else active.get("mode", "milestone")
     root.mkdir(parents=True, exist_ok=False)
     manifest = dict(mode=mode, gate=active, candidate=sha, source_ref=source_ref, diagnostic=diagnostic,
+                    backend="wsl2", enabled=True,
                     expected=sorted(expected),
                     linux=sorted(wsl), native={key:NATIVE[key] for key in sorted(native)},
                     executor={p.name: digest(p) for p in [Path(__file__), *sorted(HERE.glob("wsl_trial*.py"))]})
@@ -248,8 +254,6 @@ def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False
     write(root/"cases.json", matrix)
     write(root/"wsl-coverage.json", dict(not_scheduled=manifest["wsl_unavailable"],
          skipped={k:v for k,v in matrix.items() if v["wsl"] and v["wsl"][0] == "skip"}))
-    missing = {k:v for k,v in matrix.items() if v["result"] == "skipped"}
-    failures = {k:v for k,v in matrix.items() if v["result"] == "failed"}
     totals = dict(Counter(r["result"] for r in matrix.values()))
     files = [root/"plan.json", root/"native-plan.json", root/"cases.json", root/"wsl-coverage.json"]
     for side in ("linux", "windows"):
@@ -263,23 +267,33 @@ def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False
                         print(json.dumps(row), file=stream)
     if left:
         files.append(root/"linux"/"results.json")
-    elapsed = time.monotonic()-started
-    rc = int(bool(failures or lsummary.get("exit_code", 0) or rsummary.get("exit_code", 0)))
-    write(root/"report.json", dict(mode=mode, candidate=sha, source_ref=source_ref,
-                                   event=None if standalone else active["gate"], modules=len(expected), tests=len(matrix),
-                                   totals=totals, not_executed=missing, failures=failures,
-                                   wsl_modules=len(left), windows_modules=len(right),
-                                   subsystems={"wsl":lsummary, "windows":rsummary},
-                                   seconds=elapsed, exit_code=rc,
-                                   hashes={p.relative_to(root).as_posix():digest(p) for p in files}))
     print(f"{len(expected)} modules, {len(left)} WSL2, {len(right)} Windows. Actual totals: {totals}")
+    return finish(root, manifest, matrix, files, started, {"wsl":lsummary, "windows":rsummary},
+                  wsl_modules=len(left), windows_modules=len(right))
+
+
+def finish(root, manifest, matrix, files, started, summaries, **counts):
+    elapsed = time.monotonic()-started
+    missing = {k:v for k,v in matrix.items() if v["result"] == "skipped"}
+    failures = {k:v for k,v in matrix.items() if v["result"] == "failed"}
+    rc = int(bool(failures) or any(s.get("exit_code") for s in summaries.values()))
+    report = {k:manifest[k] for k in ("mode", "candidate", "source_ref", "backend", "enabled")}
+    report.update(event=(manifest["gate"] or {}).get("gate"), modules=len(manifest["expected"]), tests=len(matrix),
+                  totals=dict(Counter(r["result"] for r in matrix.values())), not_executed=missing, failures=failures,
+                  subsystems=summaries, seconds=elapsed, exit_code=rc, **counts,
+                  hashes={p.relative_to(root).as_posix():digest(p) for p in files})
+    write(root/"report.json", report)
     for key, item in failures.items():
         print("FAILED", key, item)
     for key, item in missing.items():
         print("SKIPPED", key, item)
-    print(f"Report {root/'report.json'}\nReport SHA256 {digest(root/'report.json')}")
-    print(f"Ran {len(matrix)} tests in {elapsed:.3f}s")
-    print(("FAILED" if rc else "OK") + (f" (skipped={len(missing)})" if missing else ""))
+    checksum = digest(root/"report.json")
+    print(f"Report {root/'report.json'}\nReport SHA256 {checksum}")
+    if (manifest["gate"] or {}).get("ticket"):
+        print(f"VB-REGRESSION {checksum}", file=sys.stderr, flush=True)
+    if "wsl" in summaries:  # The in-process native runner already emitted its own totals.
+        print(f"Ran {len(matrix)} tests in {elapsed:.3f}s")
+        print(("FAILED" if rc else "OK") + (f" (skipped={len(missing)})" if missing else ""))
     return rc
 
 
@@ -287,53 +301,71 @@ def announce(message):
     print(message, flush=True)
 
 
-def use_wsl(options):
+def select_backend(options):
     """Decide once, before testing. An executed failure never switches backends."""
     if sys.platform != "win32":
         announce("Native parallel regression on this platform")
-        return False
+        return "native"
     from vibebaton.credentials import default_credentials_path
 
-    if not regression_settings(default_credentials_path())["enabled"]:
+    enabled = (json.loads(os.environ[STUDIO_GATE])["enabled"] if STUDIO_GATE in os.environ
+               else regression_settings(default_credentials_path())["enabled"])
+    if not enabled:
         announce("WSL2 acceleration is off in Studio settings. Using Windows parallel regression.")
-        return False
+        return "windows-disabled"
     if options and options.j > 20:
-        announce("The requested concurrency exceeds the WSL2 limit. Using Windows parallel regression.")
-        return False
+        announce("Limiting WSL2 concurrency to 20.")
+        options.j, options.heavy_jobs = 20, min(options.heavy_jobs, 20)
     try:
         check_platforms(True, ())
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         announce(f"WSL2 preflight unavailable ({exc}). Using Windows parallel regression before testing.")
-        return False
-    return True
+        return "windows-fallback"
+    return "wsl2"
 
 
 def dispatch(sha, root, wait, *, stage=None, active=None, options=None, check=False, source_ref=None):
-    if use_wsl(options):
+    backend = select_backend(options)
+    if backend == "wsl2":
         return execute(sha, root, stage=stage, active=active, options=options, check=check, source_ref=source_ref)
 
     from run_tests_parallel import main as native_main
 
+    started = time.monotonic()
     check_candidate(sha, stage, active)
+    expected = inventory_for(sha)
     if check:
-        count = len(list(Path("tests").glob("test_*.py")))
-        require(count and Path("scripts/run_tests_parallel.py").is_file(), "Missing native runner or test modules")
-        announce(f"Preflight only: {count} native modules. No tests executed.")
+        require(Path("scripts/run_tests_parallel.py").is_file(), "Missing native runner")
+        announce(f"Preflight only: {len(expected)} native modules. No tests executed.")
         return 0
-    args = ["--root", str(Path.cwd()), *worker_flags(options)]
-    if options and options.keep_going:
-        args.append("--keep-going")
+    root.mkdir(parents=True, exist_ok=False)
+    manifest = dict(mode=active.get("mode", "milestone") if active else "standalone", gate=active,
+                    candidate=sha, source_ref=source_ref, backend=backend, enabled=backend!="windows-disabled",
+                    expected=sorted(expected), executor={Path(__file__).name: digest(Path(__file__))})
+    write(root/"plan.json", manifest)
+    args = ["--root", str(Path.cwd()), "--keep-going", *worker_flags(options)]
     metrics = options.metrics_dir if options and options.metrics_dir else root
     announce(f"Native parallel · {sha} · Metrics: {metrics}")
     # The parent already owns the shared slot. Tests must not inherit a live gate registration.
     context = os.environ.pop(STUDIO_GATE, None)
     try:
-        result = native_main([*args, "--metrics-dir", str(metrics)], locked_wait=wait)
+        evidence = {}
+        result = native_main([*args, "--metrics-dir", str(metrics)], locked_wait=wait, evidence=evidence)
     finally:
         if context is not None:
             os.environ[STUDIO_GATE] = context
     check_candidate(sha, stage, active)
-    return result
+    if result and not evidence:
+        return result
+    write(root/"measurements.json", evidence["rows"])
+    write(root/"observations.json", evidence["observations"])
+    values, summary = check_attempts(expected, sha, evidence["rows"], evidence["observations"], result,
+                                     no_retry=bool(options and options.no_retry))
+    matrix = {k:dict(native=v["windows"], result=v["result"])
+              for k,v in combine(expected, {}, values, expected).items()}
+    write(root/"cases.json", matrix)
+    files = [root/f for f in ("plan.json", "cases.json", "measurements.json", "observations.json")]
+    return finish(root, manifest, matrix, files, started, {"native":summary}, native_modules=len(expected))
 
 
 def studio(options=None):
@@ -342,10 +374,17 @@ def studio(options=None):
     require(repository(worktree) == worktree, "Expected the Studio gate checkout")
     sha = ref("HEAD")
     active = current_studio_gate(sha)
-    require((active["command"] == STUDIO_MILESTONE) == (options is None), "Wrong Studio regression entry point")
+    if options is None and active["command"] != STUDIO_MILESTONE:
+        from vibebaton.regression_commands import parallel_options
+        from run_tests_parallel import parse_options
+        flags = parallel_options(active["command"])
+        if flags is not None:
+            options = parse_options(flags)
+    ticket = json.loads(os.environ[STUDIO_GATE])["ticket"]
+    require(re.fullmatch("[a-f0-9]{32}", ticket), "Invalid Studio ticket")
     with full_run_slot(worktree, os.environ, announce) as wait:
         parent = regression_state_dir(worktree) / "wsl-runs"
-        root = parent / f"{sha[:12]}-{uuid.uuid4().hex[:12]}"
+        root = parent / f"{sha[:12]}-{ticket}"
         return dispatch(sha, root, wait, stage=worktree, active=active, options=options)
 
 

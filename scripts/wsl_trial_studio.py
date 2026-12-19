@@ -19,7 +19,7 @@ def current_studio_gate(sha):
         # Final approval checks the combined commit. It cannot sign a milestone.
         if context["integrated"] != sha or context["db"]:
             raise RuntimeError("Expected the integrated commit")
-        return dict(mode="integrated", command=command, gate=None, candidate=sha)
+        return dict(mode="integrated", command=command, gate=None, candidate=sha, ticket=context.get("ticket"))
     if not context["log"] or not context["db"]:
         raise RuntimeError("Missing Studio gate registration")
     log = Path(context["log"])
@@ -75,5 +75,7 @@ def current_studio_gate(sha):
                 raise RuntimeError("Studio gate is closed or superseded")
         if suite and not claimed:
             raise RuntimeError("Missing Studio command claim")
-    return dict(mode="milestone" if scope == "milestone" else "gate", run=run, gate=event,
+    if scope == "task":
+        raise RuntimeError("Use named tests in task verification")
+    return dict(mode="milestone" if scope == "milestone" else "gate", run=run, gate=event, ticket=context.get("ticket"),
                 milestone=mid, index=index, command=command, candidate=sha, log_key=log.stem, suite=suite)

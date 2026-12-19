@@ -64,7 +64,7 @@ def run(root, report, options):
     else:
         env.update(VB_PILOT_REPORT=str(records), VB_PILOT_REPO=str(source),
                    PYTHONPATH=f"{source}/src:{monitor}")
-        batches = [["scripts/run_tests_parallel.py", "-j", str(options["jobs"]),
+        batches = [["-c", options["partition"], "-j", str(options["jobs"]),
                     "--heavy-jobs", str(options["heavy"]), "--metrics-dir", str(measurements),
                     "--keep-going", *(["--no-retry"] if options["no_retry"] else []), *options["modules"]]]
     report["runs"] = []

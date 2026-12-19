@@ -49,7 +49,8 @@ from .db import (
 )
 from .evidence import receipt_payload, record_gate_receipts, run_snapshot_path, summarize_output_text
 from .gates import GateSuiteResult, out_of_scope_failing_tests, run_gate_suite
-from .regression_lock import FULL_COMMAND, STUDIO_MILESTONE, has_regression_runner, regression_source
+from .regression_commands import inspect_regression
+from .regression_lock import STUDIO_MILESTONE, has_regression_runner, regression_source
 from .git_ops import (
     GitError,
     MergeConflictError,
@@ -2119,7 +2120,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             )
             return gates_dir / f"{log_key}.log"
 
-        with regression_source(gate_db=self.store.db_path):
+        with regression_source(gate_db=self.store.db_path, project=self.repo_path, scope=scope,
+                               credentials_path=self.credentials_path):
             suite = await run_gate_suite(
                 commands, workdir=workdir, timeout_sec=timeout_sec, on_command_start=on_command_start,
             )
@@ -2856,26 +2858,31 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             self.store.log_event(run_id, "plan_lint_failed", actor="engine", message=str(exc)[:500])
 
     def _register_full_regression(self, run_id: str, plan: PlanDAG, rfc_text: str) -> None:
-        """Only specialize newly generated VibeBaton milestones. Preserve signed command identities."""
-        if not any(FULL_COMMAND in m.gate_commands for m in plan.milestones):
-            return
+        """Normalize only new VibeBaton plans, preserving bound identities and explicit runner flags."""
         if not has_regression_runner(self.repo_path):
             return
-        if any(FULL_COMMAND in binding.gate_commands for binding in plan.criterion_bindings):
-            return
+        bound = {cmd for binding in plan.criterion_bindings for cmd in binding.gate_commands}
         confirmed = evidence._confirmed_bindings(self.store.get_events(run_id, limit=-1))
-        if any(FULL_COMMAND in b["gate_commands"] for b in confirmed.values()):
-            return
-        if any(evidence._cites_command(ac["text"], FULL_COMMAND) for ac in evidence.acceptance_criteria(rfc_text)):
-            return
+        bound.update(cmd for b in confirmed.values() for cmd in b["gate_commands"])
+        criteria = evidence.acceptance_criteria(rfc_text)
         for milestone in plan.milestones:
+            for task in milestone.tasks:
+                if task.verify_cmd and inspect_regression(task.verify_cmd, self.repo_path)[0] in ("full", "standalone"):
+                    raise SchemaValidationError(f"{task.id}: name only relevant tests in verify_cmd; "
+                                                f"use {STUDIO_MILESTONE} in milestone gate_commands")
+            full = {cmd: flags for cmd in milestone.gate_commands
+                    for kind, _, flags in [inspect_regression(cmd, self.repo_path)] if kind == "full"}
+            preserve = {cmd for cmd, flags in full.items() if flags or cmd in bound
+                        or any(evidence._cites_command(ac["text"], cmd) for ac in criteria)}
             commands = []
             for cmd in milestone.gate_commands:
-                if cmd in (FULL_COMMAND, STUDIO_MILESTONE):
-                    if STUDIO_MILESTONE not in commands:
-                        commands.append(STUDIO_MILESTONE)
-                else:
-                    commands.append(cmd)
+                if cmd in full:
+                    if preserve and cmd not in preserve:
+                        continue
+                    cmd = cmd if preserve else STUDIO_MILESTONE
+                    if cmd in commands:
+                        continue
+                commands.append(cmd)
             milestone.gate_commands = commands
 
     async def _ensure_plan(

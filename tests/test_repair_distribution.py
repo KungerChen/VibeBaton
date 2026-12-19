@@ -94,7 +94,7 @@ class RepairDistributionTests(unittest.TestCase):
         # Keep setuptools' build and egg-info output out of both checkout and seed.
         build = tmp / "build-src"
         build.mkdir()
-        for directory in ("src", "presets", "prompts"):
+        for directory in ("src", "presets", "prompts", "scripts"):
             shutil.copytree(ROOT / directory, build / directory, ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
         for name in ("pyproject.toml", "LICENSE", "README.md", "baton.example.toml"):
             shutil.copy2(ROOT / name, build / name)
@@ -104,6 +104,8 @@ class RepairDistributionTests(unittest.TestCase):
         run("-m", "pip", "--isolated", "--disable-pip-version-check", "install", "--no-index",
             "--no-deps", "--no-cache-dir", "--no-compile", "--target", target, wheel)
 
+        self.assertIn("--standalone", run("-S", target / "vibebaton/_assets/scripts/run_wsl_regression.py",
+                                          "--standalone", "--help"))
         seed = tmp / "seed"
         run("-S", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); "
             "from vibebaton.cli import main; sys.exit(main())", ROOT / "src", "promote-seed", "--dest", seed)
