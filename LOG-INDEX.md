@@ -526,4 +526,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261219-041215-default-regression | 2026-12-19 | 全量提速默认路由与设备高级开关 | [LOG.md](LOG.md#20261219-041215-default-regression) | 已自测，待用户验收
 20261219-050817-agents-regression | 2026-12-19 | 明确 AI 全量必须走加速入口，保留定向测试与设备选择 | [LOG.md](LOG.md#20261219-050817-agents-regression) | 已自测，待用户验收
 20261219-072813-regression-policy | 2026-12-19 | 全量统一执行与门禁回执校验 | [LOG.md](LOG.md#20261219-072813-regression-policy) | 已自测，待用户验收
-20261219-075824-studio-startup | 2026-12-19 | 桌面启动本地版本校验、加速偏好和四层防护自检 | [LOG.md](LOG.md#20261219-075824-studio-startup) | 进行中
+20261219-075824-studio-startup | 2026-12-19 | 桌面启动本地版本校验、加速偏好和四层防护自检 | [LOG.md](LOG.md#20261219-075824-studio-startup) | 已自测，待用户验收

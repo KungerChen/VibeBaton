@@ -154,6 +154,10 @@
 - **任务栏图标发糊（`L0005`、`20261202-unslop-studio-pass-2`、`20261203-studio-icon-cache-bust`）**：Chromium 会直接放大 16dip favicon；必须由 SVG 按 8 个标准尺寸渲染并打包进 ICO，且图标 URL 加版本号破缓存。
 <!-- lesson: WIN-013 | 受限沙箱无法终止进程树 | taskkill 权限 Windows | tests/process_tree_probe.py -->
 - **沙箱 `taskkill` 限制（`20261209-181000-sandbox-taskkill-skip`）**：部分执行者沙箱权限无法强杀子进程树，对应 4 个用例在受限沙箱下明确跳过而非误报失败。
+<!-- lesson: WIN-014 | 快捷方式误认旧 Studio | 启动器 端口就绪 健康检查 缓存 | scripts/launch_studio.pyw, src/vibebaton/studio_launcher.py, src/vibebaton/studio_startup.py, src/vibebaton/studio_build.py -->
+- 新进程退出时旧端口仍能返回 200，启用远程认证时未登录也能收到 401。仅凭状态码可能认错实例。
+- 桌面启动器要核对存活子进程、本次启动标识、工作区与版本，前端校验同时覆盖输入和产物。保留时间戳替换文件、损坏资源以及启动子进程提前退出都要单独测。
+- 实际验证从桌面快捷方式进入，核对服务父进程、版本、运行标识和四层检查。见[桌面启动记录](../LOG.md#20261219-075824-studio-startup)。
 
 ---
 
