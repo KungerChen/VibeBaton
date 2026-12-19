@@ -195,6 +195,37 @@
 <!-- lesson: TEST-008 | 度量并减少重复的 Git 和门禁命令 | 性能 提速 metrics-dir | src/vibebaton/git_ops.py, scripts/run_tests_parallel.py -->
 - **真正有效的提速（`20261211-103532-gate-speedup`、`20261209-174000-final-gate-dedupe`）**：通过 `--metrics-dir` 度量 Git 调用次数与耗时分布，砍掉冗余 Git 子进程（每处少起一个进程）、消除终审门禁重复命令、将旧仓库目录查询减量，才真正拿到稳定提速。
 
+### 4. 拆分模块时保持测试替换生效
+<!-- lesson: TEST-009 | 拆分模块后测试替换失效 | patch patch.object mock 拆分 搬迁 重构 mixin 循环导入 转出 体量 | src/vibebaton/engine.py, src/vibebaton/engine_repair.py, src/vibebaton/engine_review.py, src/vibebaton/review_repair.py, src/vibebaton/evidence.py, src/vibebaton/repair_material.py | TEST-005 -->
+- **`patch("vibebaton.engine.X")` 只替换 `engine` 模块里的名字 `X`。** 被搬到新模块的代码如果在文件顶部直接 `from .cli_runner import X`，替换就打不到它，测试可能真去调用外部 CLI（后果见 TEST-005）。Phase 32 收口时，测试里这样替换 `engine` 名字的地方超过一百处。做法见[收口记录](../LOG.md#20261219-032000-p32-closeout)（`d4a8e4da`）：
+  - 搬出的代码凡是引用原模块的项目级名字，一律在调用时经原模块取值（`_engine.X`、`_evidence.X`），标准库则直接导入。
+  - 改写交给 AST 脚本，再做三项核对：原模块删掉的每一行都原样出现在新模块里，只多了前缀；新模块没有未定义的名字；每个 `_engine.X` 都确实存在。
+  - 新模块在文件末尾才写 `from . import engine as _engine`，模块级代码（基类、装饰器、默认参数）只用直接导入的名字。这样不论先导入哪个模块，都不会因循环导入失败。
+  - 方法放进 mixin，再让原类继承（`OrchestrationEngine(RepairMixin, ReviewMixin)`）。`patch.object(OrchestrationEngine, ...)` 和 `patch.object(engine, "_invoke_role")` 都照常生效。
+- **同一模块内部的调用也可能脱离替换。** 测试用 `patch.object(rr, "preview_repair")` 确认 `choose_repair` 不会触发预览。如果两个函数一起搬到新模块，替换只改了 `review_repair` 上的名字，新模块内部的调用照旧走原函数，测试就会假通过。所以被替换的函数和调用它的函数都要留在原模块。
+- **动手前两种写法都要搜**：`patch("mod.X")` 和 `patch.object(mod, "X")`，连同模块别名（`rr`、`engine_module`）。交接文件写着“没有替换”的 `review_repair`，实际上有 3 处。
+- **原模块末尾的 `from .new import *` 不会转出下划线开头的名字。** 外部用到的私有名（如 `rr._primary_seat`）要显式转出。
+- **先算账，再定搬哪些。** 交接文件列出的 `cli_runner` 新增函数只有 347 行，可要降到 1,500 行以内至少得减 377 行，单搬这些函数还会造成循环导入。最后整段搬走 840 行的输出解析：这一段内聚，对文件其余部分没有反向依赖，也不引用任何被替换的名字。
+- **总量预算按行计。** 新模块的文件头、导入和转出都要计入，拆分后不再用到的导入应删去。
+
+### 5. 全量回归的接续与同提交回执复用
+<!-- lesson: TEST-010 | 全量回归接续与复用同提交回执 | WSL2 提速 回执 report.json cases.json 接续 重复全量 Ctrl+C 孤儿进程 锁 FLAKY 负载 | scripts/run_tests_parallel.py, src/vibebaton/regression_lock.py, scripts/run_wsl_regression.py | TEST-003 TEST-004 -->
+- **两轮全量同时进行时，Windows 上单个模块要跑 500–2,400 秒，约一小时只完成 13 个，全量共 278 个。** 同一提交改用 WSL2 提速工具 `run_wsl_regression.py --standalone --ref <已提交的分支>`：WSL2 跑 274 个模块，Windows 专项跑 15 个，合计 278 个模块、4,139 个用例，用时约 265 秒。见[收口记录](../LOG.md#20261219-032000-p32-closeout)。
+- **复用回执，不重跑。**
+  - 同一提交已有正式回执的，核对以下几项后直接采用：`report.json` 的 `candidate`；`hashes` 里每个文件的 SHA-256；`cases.json` 的总数和逐例结果；两端退出码；`failures`。
+  - 只跑完一部分的那轮，按模块把用例数和回执逐一对照，确认没有矛盾后再停。
+- **前后对比按 `cases.json` 逐个用例编号比，不能只比总数。** 要比对的有：编号集合、每例结果、跳过原因、平台覆盖（仅 WSL、两端都跑、仅 Windows）。
+- **开跑前先问清楚三件事。**
+  - 是否已有基线回执。
+  - 挂了两轮全量的话，它们会排队串行执行。
+  - 不传 `--metrics-dir` 就不会生成逐次执行的 JSONL，事后补不回来。
+- **停掉重复的全量。**
+  - 先按命令行、子进程所属的工作树核实身份，不要拿旧 PID 直接杀。
+  - 用 Ctrl+C 事件（`AttachConsole` 加 `GenerateConsoleCtrlEvent`）让 `run_tests_parallel.py` 正常退出。
+  - Windows 上父进程退出后，正在跑的模块子进程会成为孤儿，需要单独核实后停掉。
+  - 全量锁是操作系统文件锁，进程一退出就释放。用非阻塞方式加锁再解锁即可确认，不要删锁文件。中途停止的轮次不会写入调度历史。
+- **把超时归因到负载之前，先在基线上对照。** `test_quota_parser` 有个用 5 秒 `wait_for` 的用例，高负载下并行运行和复核都超时，独跑通过，记为 `FLAKY`。同样负载下，基线提交也一样超时；而收口前后两份 WSL 回执里它都通过，这才能判定是负载所致。
+
 ---
 
 ## 五、Studio 前端架构、并发竞态与 UX 规范
