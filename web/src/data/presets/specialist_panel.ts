@@ -5,7 +5,7 @@ export const specialist_panel: WorkflowGraph = {
   id: 'specialist_panel',
   name: 'Specialist Panel',
   difficulty: 'intermediate',
-  description: 'A read-only specialist panel audits the RFC from three perspectives in parallel. A Claude Sonnet synthesizer merges their reports into one plan, isolated DSH workers implement it, and a mechanical gate plus AI review feed final human sign-off.',
+  description: 'A read-only specialist panel audits the RFC from three perspectives in parallel. A Claude Sonnet synthesizer merges their reports into one plan, isolated OpenCode Go workers implement it, and a mechanical gate plus AI review feed final human sign-off.',
   recommended_for: ['Design and content reviews', 'Security-sensitive RFC validation', 'Multi-perspective feature planning'],
   category: 'panel',
   required_providers: ['claude_sub', 'gemini_http', 'codex_sub', 'opencode_cli'],

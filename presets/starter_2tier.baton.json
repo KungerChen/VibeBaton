@@ -25,7 +25,7 @@
     {
       "id": "worker",
       "type": "worker_node",
-      "label": "Parallel Worker (DSH)",
+      "label": "Parallel Worker (OpenCode Go)",
       "role": "bulk_worker",
       "position": { "x": 380, "y": 160 },
       "config": { "provider": "opencode_cli", "model": "deepseek-v4.1-flash@max", "concurrency": 3 }

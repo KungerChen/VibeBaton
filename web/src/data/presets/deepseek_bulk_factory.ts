@@ -3,12 +3,12 @@ import type { WorkflowGraph } from '../../types/graph';
 export const deepseek_bulk_factory: WorkflowGraph = {
   schema_version: '1.0',
   id: 'deepseek_bulk_factory',
-  name: 'DSH Bulk Factory',
+  name: 'OpenCode Go Bulk Factory',
   difficulty: 'intermediate',
-  description: 'DSH plans batches and executes them across parallel workers. Automated tests check each batch before human sign-off.',
+  description: 'OpenCode Go plans batches and executes them across parallel workers. Automated tests check each batch before human sign-off.',
   recommended_for: [
-    'Repository-wide migrations with DSH',
-    'Bulk test generation with DSH',
+    'Repository-wide migrations with OpenCode Go',
+    'Bulk test generation with OpenCode Go',
   ],
   category: 'bulk_batch',
   required_providers: ['opencode_cli'],
@@ -17,7 +17,7 @@ export const deepseek_bulk_factory: WorkflowGraph = {
     {
       id: 'plan',
       type: 'planner_node',
-      label: 'Batch Planning (DSH)',
+      label: 'Batch Planning (OpenCode Go)',
       role: 'tactical_planner',
       position: { x: 80, y: 160 },
       config: { provider: 'opencode_cli', model: 'deepseek-v4.1-flash@max' },
@@ -25,7 +25,7 @@ export const deepseek_bulk_factory: WorkflowGraph = {
     {
       id: 'worker',
       type: 'worker_node',
-      label: 'Parallel Batch Workers (DSH)',
+      label: 'Parallel Batch Workers (OpenCode Go)',
       role: 'bulk_worker',
       position: { x: 380, y: 160 },
       config: { provider: 'opencode_cli', model: 'deepseek-v4.1-flash@max', concurrency: 4 },
@@ -33,14 +33,14 @@ export const deepseek_bulk_factory: WorkflowGraph = {
     {
       id: 'gate',
       type: 'gate_node',
-      label: 'Test Changes from DSH',
+      label: 'Test Changes from OpenCode Go',
       position: { x: 680, y: 160 },
       config: { commands: ['python -m unittest discover -s tests'] },
     },
     {
       id: 'human_final',
       type: 'human_gate_node',
-      label: 'DSH Batch Sign-Off',
+      label: 'OpenCode Go Batch Sign-Off',
       position: { x: 980, y: 160 },
       config: {},
     },

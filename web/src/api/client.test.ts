@@ -1114,6 +1114,7 @@ test('simulates a five-second Doctor with deterministic readiness and install hi
   try {
     const ready = client.doctorRole({ provider: 'host_native', role: 'bulk_worker', model: 'codex_sub:demo' });
     const byRole = client.doctorRole({ role: 'bulk_worker' });
+    const legacyDsh = client.doctorRole({ provider: 'dsh_opencode' });
     const byModel = client.doctorRole({ role: 'bulk_worker', model: 'codex_sub:demo' });
     const noSelection = client.doctorRole({});
     const onReady = vi.fn();
@@ -1126,9 +1127,12 @@ test('simulates a five-second Doctor with deterministic readiness and install hi
       provider: 'host_native', ok: true, detail: 'Ready in standalone demo.', latency_ms: 5000, install_hint: '',
     });
     await expect(byRole).resolves.toMatchObject({
+      provider: 'opencode_cli', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('OpenCode Go'),
+    });
+    await expect(legacyDsh).resolves.toMatchObject({
       provider: 'dsh_opencode', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('DeepSeek Harness'),
     });
-    expect((await byRole).install_hint).not.toMatch(/opencode/i);
+    expect((await legacyDsh).install_hint).not.toMatch(/opencode/i);
     await expect(byModel).resolves.toMatchObject({
       provider: 'codex_sub', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('codex login'),
     });

@@ -56,7 +56,8 @@ describe('i18n guarantees', () => {
     for (const [locale, entries] of Object.entries({ en, zh })) {
       for (const { path, text } of entries) {
         expect(text.trim(), `Empty message at ${locale}.${path}`).not.toBe('');
-        expect(text, `Unexpected provider name at ${locale}.${path}`).not.toMatch(OPENCODE_PATTERN);
+        const copy = /^root\.(quickStart|tutorialDiagrams)\./.test(path) ? text.replaceAll('OpenCode Go', '') : text;
+        expect(copy, `Unexpected provider name at ${locale}.${path}`).not.toMatch(OPENCODE_PATTERN);
       }
     }
   });
@@ -291,34 +292,33 @@ describe('i18n guarantees', () => {
       expect(en.trim()).not.toBe('');
       expect(en).not.toMatch(CJK_PATTERN);
       expect(zh, en).toMatch(HAN_PATTERN);
-      expect(en).not.toMatch(OPENCODE_PATTERN);
-      expect(zh, en).not.toMatch(OPENCODE_PATTERN);
+      expect(en.replaceAll('OpenCode Go', '')).not.toMatch(OPENCODE_PATTERN);
+      expect(zh.replaceAll('OpenCode Go', ''), en).not.toMatch(OPENCODE_PATTERN);
+      expect(zh.includes('OpenCode Go'), en).toBe(en.includes('OpenCode Go'));
     }
 
-    expect(translatePresetText(deepseekBulkPreset.name, 'en')).toBe('DSH Bulk Factory');
-    expect(translatePresetText(deepseekBulkPreset.name, 'zh')).toBe('DSH 批量工厂');
+    expect(translatePresetText(deepseekBulkPreset.name, 'en')).toBe('OpenCode Go Bulk Factory');
+    expect(translatePresetText(deepseekBulkPreset.name, 'zh')).toBe('OpenCode Go 批量工厂');
     for (const [locale, messages] of Object.entries(MESSAGES)) {
-      expect(messages.quickStart.steps.tryStarterDesc, locale).toContain('DSH');
-      expect(messages.tutorialDiagrams.l3Workers, locale).toContain('DSH');
+      expect(messages.quickStart.steps.tryStarterDesc, locale).toContain('OpenCode Go');
+      expect(messages.tutorialDiagrams.l3Workers, locale).toContain('OpenCode Go');
     }
     for (const locale of ['en', 'zh'] as const) {
-      expect(translatePresetText(deepseekBulkPreset.description, locale)).toContain('DSH');
+      expect(translatePresetText(deepseekBulkPreset.description, locale)).toContain('OpenCode Go');
       for (const node of deepseekBulkPreset.nodes) {
-        expect(translatePresetText(node.label, locale), node.id).toContain('DSH');
+        expect(translatePresetText(node.label, locale), node.id).toContain('OpenCode Go');
       }
     }
 
     for (const preset of PRESETS) {
-      expect(preset.name).not.toMatch(OPENCODE_PATTERN);
-      expect(translatePresetText(preset.name, 'zh')).not.toMatch(OPENCODE_PATTERN);
-      expect(preset.description ?? '').not.toMatch(OPENCODE_PATTERN);
-      expect(translatePresetText(preset.description ?? '', 'zh')).not.toMatch(OPENCODE_PATTERN);
-      for (const item of preset.recommended_for ?? []) {
-        expect(item).not.toMatch(OPENCODE_PATTERN);
-      }
-      for (const node of preset.nodes) {
-        expect(node.label).not.toMatch(OPENCODE_PATTERN);
-        expect(translatePresetText(node.label, 'zh')).not.toMatch(OPENCODE_PATTERN);
+      const usesGo = preset.nodes.some((node) => node.config?.provider === 'opencode_cli');
+      const labels = [preset.name, preset.description ?? '', ...(preset.recommended_for ?? []),
+        ...preset.nodes.map((node) => node.label)];
+      for (const text of labels) {
+        for (const label of [text, translatePresetText(text, 'zh')]) {
+          if (usesGo) expect(label).not.toMatch(/\bDSH\b/);
+          expect(usesGo ? label.replaceAll('OpenCode Go', '') : label).not.toMatch(OPENCODE_PATTERN);
+        }
       }
     }
 

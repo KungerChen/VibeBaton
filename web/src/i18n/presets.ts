@@ -75,6 +75,26 @@ export const EN_TO_ZH_PRESET_TEXT: Record<string, string> = {
   'Test Changes from DSH': '测试 DSH 生成的变更',
   'DSH Batch Sign-Off': '验收 DSH 批量任务',
 
+  // OpenCode Go presets. Keep the DSH translations for recipes saved before the switch.
+  'OpenCode Go Bulk Factory': 'OpenCode Go 批量工厂',
+  'Antigravity brainstorm & final sign-off -> Claude planning & milestone gate -> Codex critical execution & micro-review -> OpenCode Go parallel bulk execution. Built for commercial full-stack projects and overnight unattended runs.':
+    'Antigravity 头脑风暴与终审 → Claude 规划与里程碑把关 → Codex 核心攻坚与微审 → OpenCode Go 高并发批量执行，适合中大型商业级项目与通宵无人值守。',
+  'Claude plans tasks, OpenCode Go implements code, and Codex reviews changes before merging for final human sign-off.':
+    'Claude 拆解任务，OpenCode Go 编写代码，Codex 审校，通过测试与审校后合入分支，由用户最终验收。',
+  'OpenCode Go plans batches and executes them across parallel workers. Automated tests check each batch before human sign-off.':
+    'OpenCode Go 划分批次，再并行执行任务。自动测试逐批验证结果，再交由用户验收。',
+  'A read-only specialist panel audits the RFC from three perspectives in parallel. A Claude Sonnet synthesizer merges their reports into one plan, isolated OpenCode Go workers implement it, and a mechanical gate plus AI review feed final human sign-off.':
+    '只读专家组从三个视角并行审阅需求规格；Claude Sonnet 汇总各方报告形成统一方案，由隔离环境的 OpenCode Go 工作节点实现，再经机械门禁与 AI 审校后交由用户最终验收。',
+  'L3 Bulk Workers (OpenCode Go)': 'L3 并发批量 (OpenCode Go)',
+  'Parallel Worker (OpenCode Go)': '并发执行 (OpenCode Go)',
+  'Code Execution (OpenCode Go)': '代码实现 (OpenCode Go)',
+  'Batch Planning (OpenCode Go)': '批次规划 (OpenCode Go)',
+  'Parallel Batch Workers (OpenCode Go)': '并行批量执行 (OpenCode Go)',
+  'Test Changes from OpenCode Go': '测试 OpenCode Go 生成的变更',
+  'OpenCode Go Batch Sign-Off': '验收 OpenCode Go 批量任务',
+  'Repository-wide migrations with OpenCode Go': '使用 OpenCode Go 迁移整个仓库',
+  'Bulk test generation with OpenCode Go': '使用 OpenCode Go 批量生成测试',
+
   // specialist_panel nodes
   'UX & Copy Specialist': '体验与文案专家',
   'Visual & Structure Specialist': '视觉与结构专家',
