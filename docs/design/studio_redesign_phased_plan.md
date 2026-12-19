@@ -34,7 +34,7 @@
 | 面板宽度 | 各自负责 | 助手面板在工作台外侧（320–480px），Inspector 在工作台内侧（默认 380px）。Inspector 是否退化为底部 sheet 按**工作台容器宽度**判断，不按视口 |
 | 文案 | 各自负责 | 助手继续用 `assistant/strings.ts`，主工作台用 `i18n/messages.ts`，不合并文件，但遵循同一术语表 |
 
-> 〔决议二.1、二.3、二.7、二.10〕上表归属已调整：A1、A2 已实现并撤销重做立项；`providerQuota.ts` 归 Phase 35-M2，区分 `account_quota` / `channel_cooldown` / `assistant_local` 三域；Inspector 退化按扣除助手遮挡的有效宽度判断。以[执行计划](studio_redesign_ai_execution_plan.md) 4.2 为准。
+> 〔决议二.1、二.3、二.7、二.10〕上表归属已调整：A1、A2 已实现并撤销重做立项；`providerQuota.ts` 归 Phase 35-M2，区分 `account_quota` / `channel_cooldown` / `assistant_local` 三域；Inspector 退化改用 CSS 容器查询按工作台实际宽度判断（决议第六节第 9 条）。以[执行计划](studio_redesign_ai_execution_plan.md) 4.2 为准。
 
 **推荐时序**（已作废）：执行顺序按决议第五节 Step 0–12；A3 并入 UI-P5C。
 
@@ -79,7 +79,7 @@
 
 本章是所有后续期的验收基线，P0 负责把它落成代码。
 
-> 〔决议二.3–二.8〕本章中的 `StatusMark`、`SettingSelect`、`uiPrefs`、`drafts.ts` 已取消；`:root` `--status-*` 色板保留；浮层偏移只用 4px / 8px，不用 `backdrop-filter: blur`；施工页不用无限循环呼吸点；Inspector 退化按扣除助手遮挡的有效宽度判断。与此冲突的内容作废。
+> 〔决议二.3–二.8〕本章中的 `StatusMark`、`SettingSelect`、`uiPrefs`、`drafts.ts` 已取消；`:root` `--status-*` 色板保留；浮层偏移只用 4px / 8px，不用 `backdrop-filter: blur`；施工页不用无限循环呼吸点；Inspector 退化按工作台容器宽度判断（CSS 容器查询，决议第六节第 9 条）；每屏最多 1 个主按钮，设置干净态可以为 0（第 11 条）；新颜色变量为 `--status-*` 的别名（第 15 条）。与此冲突的内容作废。
 
 ### 3.1 尺寸与几何基线
 
@@ -156,7 +156,7 @@
 
 ### 4.1 UI-P0 — 设计系统底座
 
-> 〔决议一.2、二.3、二.4、二.7〕本期只交付 `--fs-badge: 0.75rem`、全局 `--warning/--error/--success`、`lib/topLayerHost.ts`、升级版 `lib/overlay.ts`（保留原 5 个导出）以及 `Popover / Menu / IconButton / Tooltip / Segmented`；`Sheet`、`InspectorPanel` 随首个消费页面落地；`SettingSelect`、`StatusMark`、`uiPrefs` 双写迁移、独立 `drafts.ts` 取消；保留 `:root` `--status-*` 色板。下文与此冲突的内容作废。
+> 〔决议一.2、二.3、二.4、二.7〕本期只交付 `--fs-badge: 0.75rem`、全局 `--warning/--error/--success`、`lib/topLayerHost.ts`、升级版 `lib/overlay.ts`（保留原 5 个导出）以及 `Popover / Menu / IconButton / Tooltip / Segmented`；`Sheet`、`InspectorPanel` 随首个消费页面落地；`SettingSelect`、`StatusMark`、`uiPrefs` 双写迁移、独立 `drafts.ts` 取消；保留 `:root` `--status-*` 色板。按决议第六节第 7、8 条一次建齐基元，同期替换各页面手写实现，净增不超过 0；改浮层机制前先列清单经用户确认（第 6 条）。下文与此冲突的内容作废。
 
 **目标与业务价值**
 把第 3 章落成可复用的基元和可自动检查的护栏，让后续五期只做"组装"，不再各自发明浮层、底坞和徽章。本期用户几乎无感知，只有分隔线变浅与焦点环统一。
@@ -209,7 +209,7 @@ python scripts/run_tests_parallel.py
 
 ### 4.2 UI-P1a / UI-P1b — 全局外壳与导航（页1）
 
-> 〔决议五 Step 2、Step 7〕拆为 UI-P1a（深链协议，Step 2）与 UI-P1b（44px 顶栏与设置轻量收口，Step 7）；`drafts.ts` 草稿检查取消。晨报弹窗并入 `DecisionInbox`、删除 `tour/*`、命令面板去掉 6 个重复开关按决议执行（风险审计 F4 建议执行前再找用户确认）。
+> 〔决议五 Step 2、Step 7〕拆为 UI-P1a（深链协议，Step 2）与 UI-P1b（44px 顶栏与设置轻量收口，Step 7）；`drafts.ts` 草稿检查取消。按决议第六节第 4 条：晨报弹窗并入 `DecisionInbox`、命令面板去掉 6 个重复开关照做；`tour/*` 与 `QuickStart` 保留。
 
 **目标与业务价值**
 用户在任何页面都能用同一套方式找到命令、决策、术语和设置。顶栏从多排文字按钮收敛为一行图标，窄窗口下功能不丢失。
@@ -468,7 +468,7 @@ python scripts/run_tests_parallel.py test_signoff* test_evidence* test_panel* te
 
 #### 5A · Workflow Lab
 
-> 〔决议二.5、二.9〕不清零原生 `<select>`；粒子止动已前移到 UI-P3；`tour/*` 与 `QuickStart` 在 Step 6 前删除（风险审计 F4 建议执行前再找用户确认）。
+> 〔决议二.5、二.9〕不清零原生 `<select>`；粒子止动已前移到 UI-P3；`tour/*` 与 `QuickStart` 保留（决议第六节第 4 条）。
 
 **目标与业务价值**
 编辑器回归"三栏 + 唯一浮岛"的稳定布局，回放控制与问题列表集中到底坞，画布在大图上依然流畅。

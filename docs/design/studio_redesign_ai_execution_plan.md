@@ -30,7 +30,9 @@
 
 **已取消，不得施工：** A1、A2 重做；`SettingSelect`、`StatusMark`；`uiPrefs` 双写迁移；独立 `lib/drafts.ts`；全站清零 `--status-*` 与原生 `<select>` / `<details>`；删除 `ScopeBadge.tsx`；设置中心「本机 / 项目 / 团队」三段导航、全站草稿底坞、运行中项目分区 `inert` 锁死；在 UI-P2 抢建 `providerQuota.ts`。
 
-**标记。** 正文里「〔决议二.N〕」表示该处已按决议改写；「〔审计〕」是[风险审计](TRI_REVIEW_RISK_AUDIT_20261218.md)核实过的代码实况，写明「待拍板」的条目，动工前先找用户确认。
+**标记。** 正文里「〔决议二.N〕」表示该处已按决议改写；「〔审计〕」是[风险审计](TRI_REVIEW_RISK_AUDIT_20261218.md)核实过的代码实况；「〔拍板 N〕」是用户 2026-12-19 逐条拍板的结果（决议第六节第 N 条），与决议原文冲突时以拍板为准。
+
+**2026-12-19 拍板要点。** 体量按生产加测试计，每期加一道代码量自动检查（预算由用户定，超出直接不通过）；功能期生产加测试净增不超过 0；Phase 36 按决议原方案；UI-P0 一次建齐基元并同期替换旧实现；浮层改栈前先列清单经用户确认；宽度判断改用 CSS 容器查询；每屏最多 1 个主按钮；新颜色变量为 `--status-*` 的别名；流体换肤与水声、Lab 导览与 `QuickStart` 保留；Markdown 渲染另行立项换成熟库并按需加载。
 
 ---
 
@@ -78,7 +80,7 @@
      npm run build -- --configLoader runner
      ```
 3. **零新增 npm 依赖**：
-   - `Popover`、`Menu`、`Sheet`、`Tooltip`、`InspectorPanel`、`ActionDock`、`Segmented` 等 UI 基元全部基于现有技术栈手写，禁止新增第三方 npm 包（确需新依赖必须单独在主工作区立项）。`SettingSelect`、`StatusMark` 已取消〔决议二.3〕。
+   - `Popover`、`Menu`、`Sheet`、`Tooltip`、`InspectorPanel`、`ActionDock`、`Segmented` 等 UI 基元全部基于现有技术栈手写，禁止新增第三方 npm 包（确需新依赖必须单独在主工作区立项）。`SettingSelect`、`StatusMark` 已取消〔决议二.3〕。例外：Markdown 渲染按〔拍板 13〕另行立项换成熟库并按需加载。
 4. **严格向后兼容**：
    - **后端字段只增不改**：所有新遥测/结构化字段必须为可选字段，前端对缺失字段优雅降级（如显示 `"—"` 或回退已有文案）。
    - **`messages.ts` 只追加不删除**：各期仅在各自命名空间块内追加双语键值，中英键名必须严格对称；旧键统一留到 **UI-P5C** 清零。
@@ -93,9 +95,9 @@
    - 除 `UI-P0` 外，每期保持单一完整合并提交，以便出现问题时可单期独立 `git revert`。
 7. **测试契约硬门禁不得放宽**〔决议二.8〕：
    - 浮层偏移只用 `4px` / `8px`，禁用 `6px` 与 `backdrop-filter: blur`；不用 Emoji 字符（如 `⏮ ▶ ⏭`，改用 `lucide-react` 图标）。
-   - 守住 `tokensContract.test.ts` 与 `i18n.test.ts`：英文文案 100% ASCII，不出现 `/opencode/i` 字样，新键不进 `guided.m3`；单屏可见的 `data-primary="true"` 恒为 1。
-   - 〔审计〕`i18n.test.ts:360` 只锁 `guided.m3` 顶层的 20 组，组内新增键不会被拦；`movedControlsInventory.test.ts:365` 断言设置弹窗干净态的主按钮数为 0，决议二.6 也要求干净态为 0，与「恒为 1」冲突。两条规则如何统一，待拍板。
-8. **每期五联全量门禁**〔决议二.10〕：
+   - 守住 `tokensContract.test.ts` 与 `i18n.test.ts`：英文文案 100% ASCII，不出现 `/opencode/i` 字样，新键不进 `guided.m3`；单屏可见的 `data-primary="true"` 最多 1 个（见下一条）。
+   - 主按钮：每屏最多 1 个，设置干净态可以为 0〔拍板 11〕。〔审计〕`i18n.test.ts:360` 只锁 `guided.m3` 顶层的 20 组，组内新增键不会被拦，需要时补检查。
+8. **每期全量门禁**〔决议二.10、拍板 2〕：
    ```powershell
    python scripts/gen_studio_locations.py --check
    npm.cmd --prefix web run typecheck
@@ -103,6 +105,7 @@
    npm.cmd --prefix web run build -- --configLoader runner
    python scripts/run_tests_parallel.py
    ```
+   另加第六联：代码量自动检查脚本（`scripts/size_budget.py`，待建）。生产与测试代码量、单文件长度、首屏包体积超出该期预算直接判不通过，不接受理由；预算由用户在 RFC 中确认，功能期默认生产加测试净增不超过 0〔拍板 2、10〕。
 
 ---
 
@@ -110,7 +113,7 @@
 
 > 在编写第一期 `.baton/00_RFC.md` 或修改任何代码之前，接手 AI 必须先只读检查以下 6 项仓库实况（不要凭猜测假设）：
 
-1. **浮层与落点现有 API**：读取 `web/src/lib/overlay.ts`、`web/src/lib/focusTrap.ts`、`web/src/lib/locationLanding.ts`、`web/src/lib/overlayLanding.ts`，确认是在原有导出上直接扩展还是封装适配层，并确认 `web/src/lib/locations.gen.ts` 的真实生成源脚本。〔审计〕`overlay.ts` 现在是单槽互斥：打开新浮层会先关掉上一个（`overlay.test.ts:6` 钉死这一行为）；自己处理 `Escape` 的生产文件有 16 个。决议二.3 要升级为 LIFO 栈，这会改变约 10 个调用处的现有行为（例如 `Ctrl+K` 不再顺手关掉设置），是否改栈待拍板。
+1. **浮层与落点现有 API**：读取 `web/src/lib/overlay.ts`、`web/src/lib/focusTrap.ts`、`web/src/lib/locationLanding.ts`、`web/src/lib/overlayLanding.ts`，确认是在原有导出上直接扩展还是封装适配层，并确认 `web/src/lib/locations.gen.ts` 的真实生成源脚本。〔审计〕`overlay.ts` 现在是单槽互斥：打开新浮层会先关掉上一个（`overlay.test.ts:6` 钉死这一行为）；自己处理 `Escape` 的生产文件有 16 个。决议二.3 要升级为 LIFO 栈，这会改变约 10 个调用处的现有行为（例如 `Ctrl+K` 不再顺手关掉设置）。〔拍板 6〕改栈前先列出可叠加与须互斥的浮层清单，经用户确认后再改；确认前保持现有行为。
 2. **CSS 语义变量完备度**：读取 `web/src/index.css`（及 `web/src/styles/` 相关文件），核对 `--backdrop`、`--ring`、`--warning`、`--error`、`--success` 是否齐全，规划 `--divider` 的定义位置。
 3. **路由与本地存储现状**：读取 `web/src/lib/hashRoute.ts` 并全局检索 `localStorage` 键名，记录需保留重定向兼容的旧 Hash 格式与需迁移的旧存储键名。
 4. **运行页与画布复用关系**：检查 `web/src/components/guided/GuidedWorkbench.tsx` 与 `RelaySwimlanes.tsx`，确认 Guided 运行页复用 `CanvasWorkspace.tsx` 的方式。施工页 `GuidedLiveCanvas` 直接复用 `CanvasWorkspace`，因此 `BatonEdge` 粒子止动与并发上限归 UI-P3-M1，UI-P5A 只做 Lab 拖拽计算分离与性能〔决议二.9〕。
@@ -132,18 +135,18 @@
 | 重叠能力 | 唯一归属阶段 | 另一轨的正确消费方式 |
 |---|---|---|
 | OS `prefers-reduced-motion` 动态监听（`web/src/lib/motion.ts`，`useReducedMotion` 已在 `:43`） | **UI-P0**（仅补缺） | `BatonEdge` 粒子止动在 **UI-P3-M1** 接入〔决议二.9〕 |
-| 全局 `Esc` 关闭优先级与浮层管理（`web/src/lib/overlay.ts`、`focusTrap.ts`）、`lib/topLayerHost.ts` | **UI-P0** | 保留 `overlay.ts` 原 5 个导出，接管助手私有 `Escape` 监听（`AssistantRoot.tsx`）〔决议二.3〕；改为 LIFO 栈的行为影响见第三节第 1 条，待拍板 |
+| 全局 `Esc` 关闭优先级与浮层管理（`web/src/lib/overlay.ts`、`focusTrap.ts`）、`lib/topLayerHost.ts` | **UI-P0** | 保留 `overlay.ts` 原 5 个导出，接管助手私有 `Escape` 监听（`AssistantRoot.tsx`）〔决议二.3〕；改栈前先列可叠加与须互斥清单，经用户确认后再改〔拍板 6〕 |
 | 分供应商配额与冷却后端端点 | 已实现（主工作区助手重构，Step 0 归档） | 后续各期读取同一接口，不新建第二套配额端点 |
 | 配额前端共享 store（`web/src/lib/providerQuota.ts`） | **Phase 35-M2**〔决议二.10〕 | 严格区分 `account_quota` / `channel_cooldown` / `assistant_local` 三域；`QuotaStatus`、`QuotaPopover`、`ProjectPricing` 统一订阅并删净各处自算配额；UI-P2 不抢建 |
 | 计价模型与费用格式化（`pricing.py`、`cost_source`、`billingFormat.ts`） | 已实现（主工作区助手重构）+ 共用 `billingFormat.ts` | UI-P3、UI-P5A 与设置计价复用同名字段与格式化函数 |
-| 28px 幽灵按钮、12px 护栏、`inert` 规则、`--divider` | **UI-P0** | 助手在工作台外侧（320–480px）；`InspectorPanel` 在工作台内侧（默认 380px），有效宽度 `effectiveWidth = containerWidth - (assistantOpen ? assistantDockWidth + 16 : 0) < 900` 时退化为底部 `Sheet`；Lab 双栏展开门槛 `>= 992px`；`<= 639px` 由 `MobileWorkbench` 接管〔决议二.7〕。〔审计〕助手面板没有保存宽度时，按内容右缘推算自身宽度（`AssistantRoot.tsx:118`），此公式会形成双向依赖，可能在 900px 附近来回翻转，待拍板 |
+| 28px 幽灵按钮、12px 护栏、`inert` 规则、`--divider` | **UI-P0** | 助手在工作台外侧（320–480px）；`InspectorPanel` 在工作台内侧（默认 380px），用 CSS 容器查询按工作台实际宽度判断，`< 900px` 时退化为底部 `Sheet`；Lab 双栏展开门槛 `>= 992px`；`<= 639px` 由 `MobileWorkbench` 接管〔拍板 9，取代决议二.7 的公式〕 |
 | 文案文件隔离 | **各自负责** | 助手继续使用 `assistant/strings.ts`，主工作台继续使用 `i18n/messages.ts`，不合并文件但共用同一术语词表 |
 
 ---
 
 ## 五、逐阶段可执行施工手册（Playbook）
 
-> 每期均应在 `.baton/00_RFC.md` 中落地后施工；以下每节均包含目标、真实文件清单、核心改造与验收命令。各节验收命令之外，每期一律再跑第二节第 8 条的五联全量门禁〔决议二.10〕。
+> 每期均应在 `.baton/00_RFC.md` 中落地后施工；以下每节均包含目标、真实文件清单、核心改造与验收命令。各节验收命令之外，每期一律再跑第二节第 8 条的全量门禁（含代码量自动检查）〔决议二.10、拍板 2〕。
 
 ### 阶段 1 · `[A1]` 助手后端遥测、计价、手动压缩与配额接口（已撤销）
 
@@ -169,14 +172,14 @@
 
 ### 阶段 2 · `[UI-P0]` 设计系统底座与跨页契约（Step 2，与 UI-P1a 同批）
 
-- **目标**：建设统一 UI 基元、浮层管理、语义 Token 与静态护栏测试，**本阶段不改动既有页面视觉布局**（仅 `--divider` 分隔线与焦点环统一）。生产代码净增 `<= 0`（决议四.5 第 2 条）。〔审计〕按决议清单，`Menu` 目前只有 1 个消费者，`IconButton` 与现有 `Button size=icon` 重复，`Popover` / `Tooltip` 的消费者在 Step 3/6/7 才出现，预计净增 500–900 行（推测），与净增 `<= 0` 冲突，待拍板。
+- **目标**：建设统一 UI 基元、浮层管理、语义 Token 与静态护栏测试，**本阶段不改动既有页面视觉布局**（仅 `--divider` 分隔线与焦点环统一）。生产代码净增 `<= 0`（决议四.5 第 2 条）。〔拍板 7、8〕一次建齐基元，同期用新组件替换各页面手写的弹出框、菜单、提示并删除旧代码，外观不变，本期净增不超过 0。〔审计〕只建不替换时预计净增 500–900 行（推测）；`IconButton` 与现有 `Button size=icon` 重复，合并时择一。
 - **核心文件**：
   - 修改：`web/src/index.css`、`web/src/components/ui/{ui.css,button.tsx,badge.tsx,switch.tsx,Modal.tsx,Toast.tsx}`、`web/src/lib/{overlay.ts,focusTrap.ts,motion.ts,locationLanding.ts,overlayLanding.ts}`、`web/src/components/{SplitHandle.tsx,splitPane.ts}`、`web/src/i18n/{messages.ts,index.tsx}`
   - 新建〔决议二.3，反向抽取法〕：`web/src/lib/topLayerHost.ts`（修复原生 `<dialog>` 的 `::backdrop` 遮挡 `Toast`）、`web/src/components/ui/{Popover,Menu,IconButton,Tooltip,Segmented}.tsx`。`Sheet`、`ActionDock` 在 UI-P2 首建，`InspectorPanel` 在 UI-P3 首建；`EmptyState`、`SectionHeader` 不在本期交付；`StatusMark`、`SettingSelect`、`lib/uiPrefs.ts`、`lib/drafts.ts` 已取消。
-  - Token〔决议一.2、二.3〕：`web/src/index.css` 中 `--fs-badge` 由 `0.6875rem` 改为 `0.75rem`（12px），同步 `web/src/styles/tokensContract.test.ts` 第 292 行字面量断言与第 300 行最低字号断言（11 → 12），回归标签宽度、表格高度与中英文换行；新增全局 `--warning` / `--error` / `--success`。〔审计〕改后 `--fs-badge` 与 `--fs-meta` 同为 `0.75rem`；现有 `--destructive` 定义为 `var(--status-failed)`，新色名是否同样做成 `--status-*` 的别名，待拍板。
+  - Token〔决议一.2、二.3〕：`web/src/index.css` 中 `--fs-badge` 由 `0.6875rem` 改为 `0.75rem`（12px），同步 `web/src/styles/tokensContract.test.ts` 第 292 行字面量断言与第 300 行最低字号断言（11 → 12），回归标签宽度、表格高度与中英文换行；新增全局 `--warning` / `--error` / `--success`。〔拍板 15〕新色名定义为别名：`--warning: var(--status-waiting)`、`--error: var(--status-failed)`、`--success: var(--status-passed)`，与现有 `--destructive: var(--status-failed)` 同一做法。〔审计〕改后 `--fs-badge` 与 `--fs-meta` 同为 `0.75rem`。
 - **关键规范**：
-  1. `overlay.ts` 升级为 LIFO 栈，保留原 5 个导出并接管助手私有 `Escape` 监听〔决议二.3；行为影响见第三节第 1 条，待拍板〕；实现 `closed → opening → open → closing → closed` 状态机，`closing` 即设 `inert`；记录触发器引用（卸载时回退到区域标题/容器）、是否模态、是否参与路由切换自动关闭（记忆型视图开关除外）。
-  2. 统一几何契约：`44px` 顶栏、`52px` sticky 底坞、`InspectorPanel`（UI-P3 首建；默认 `380px`，`320–480px` 可拖拽、双击复位并记忆；有效宽度按第四节 4.2 的公式 `< 900px` 时退化为带遮罩的底部 Sheet〔决议二.7〕）、`Segmented`（`radiogroup`/`radio`）。`StatusMark`、`SettingSelect` 已取消，原生 `<select>` 保留〔决议二.3、二.5〕。
+  1. `overlay.ts` 升级为 LIFO 栈，保留原 5 个导出并接管助手私有 `Escape` 监听〔决议二.3；拍板 6：先列清单经用户确认再改〕；实现 `closed → opening → open → closing → closed` 状态机，`closing` 即设 `inert`；记录触发器引用（卸载时回退到区域标题/容器）、是否模态、是否参与路由切换自动关闭（记忆型视图开关除外）。
+  2. 统一几何契约：`44px` 顶栏、`52px` sticky 底坞、`InspectorPanel`（UI-P3 首建；默认 `380px`，`320–480px` 可拖拽、双击复位并记忆；按工作台容器宽度（CSS 容器查询）`< 900px` 时退化为带遮罩的底部 Sheet〔拍板 9〕）、`Segmented`（`radiogroup`/`radio`）。`StatusMark`、`SettingSelect` 已取消，原生 `<select>` 保留〔决议二.3、二.5〕。
   3. 新增语义变量 `--divider`（`color-mix` 混合 `--border` 60%）；禁止新增 `--status-*`，现有 `:root` `--status-*` 色板保留〔决议二.4〕。
   4. **Vitest 静态护栏测试**：扫描 `web/src`，禁止新增硬编码色值、禁止 `< 12px` 字号、禁止新增 `--status-*`、校验 `messages.ts` 中英键集合完全一致（既有存量违规先列白名单并标注归属期，白名单只减不增）。
   5. （已取消〔决议二.3〕）`uiPrefs.ts` 带版本号的双写迁移。
@@ -205,9 +208,9 @@
   3. 收件箱角标、列表与「N 条新」共享单一数据源，归档清空后角标消失并展示空态。
   4. 命令面板居中定位不与动画 `transform` 冲突，匹配逻辑逐条指令独立匹配（不做跨条拼接误匹配）。
   5. Guided / Lab 切换以 Hash 路由为唯一事实来源；Inspector 开关按模式分别记忆；全局 Toast 宿主提升至 `App.tsx`。原「切换前检查 `drafts.ts`」已取消〔决议二.3、二.6〕。
-  6. 旧 Hash 经 `hashRoute.ts` 单向兼容重定向；旧顶栏样式保留至 UI-P2 开工后清理。`GuidedTourOverlay` 属于 `tour/*`，决议计划在 Step 6 前删除，见第 8 条。
+  6. `GuidedTourOverlay` 锚点切换为稳定 `data-*` 属性（导览按〔拍板 4〕保留）；旧 Hash 经 `hashRoute.ts` 单向兼容重定向；旧顶栏样式保留至 UI-P2 开工后清理。
   7. **UI-P1a 深链协议（Step 2）**〔决议四.4〕：`App.tsx:870,876` 的设置深链直达具体落点（单价 `#/settings/data?dialog=pricing`，阵容 `?group=lineups`）；`shortcut.ts:36` 改为「确认态属性存在且不是 `""` / `"false"`」就拦截 `Ctrl+K`，并给 `DesktopSettings.tsx` 的重启确认框补 `data-confirm-open="true"`（保留非模态 `GuidedDecisionDrawer` 豁免）。
-  8. **UI-P1b（Step 7）**〔决议五 Step 7、四.2〕：`HeaderBar` 44px 单行 + `OverflowMenu.tsx`；`CommandPalette` 去掉与设置重复的 6 个偏好开关；设置中心轻量收口见阶段 9。晨报弹窗 `OvernightBriefingDialog` 在 Phase 33-M2 并入 `DecisionInbox`。〔审计 F4〕去掉 6 个开关、删导览、晨报并入收件箱都属于功能删除，执行前先找用户确认。
+  8. **UI-P1b（Step 7）**〔决议五 Step 7、四.2〕：`HeaderBar` 44px 单行 + `OverflowMenu.tsx`；`CommandPalette` 去掉与设置重复的 6 个偏好开关；设置中心轻量收口见阶段 9。晨报弹窗 `OvernightBriefingDialog` 在 Phase 33-M2 并入 `DecisionInbox`。〔拍板 4〕晨报并入收件箱、命令面板去掉 6 个重复开关照做；流体换肤与水声、导览与 `QuickStart` 保留。
 - **验收**：Esc 回焦、窄屏 `⋯` 可达、切换页面浮层收起、旧 Hash 直达、任意页面可弹 Toast。
   ```powershell
   cd web
@@ -321,7 +324,7 @@
 
 ### 阶段 8 · `[UI-P5A]` Workflow Lab 布局与性能（Step 11，默认跳过）
 
-> 〔决议四.2、五 Step 11〕默认跳过，仅在实测百节点画布卡顿后启用；启用时只做三栏布局（展开门槛 `>= 992px`）、左下小地图浮岛、全 `lucide-react` 回放菜单、拖拽位置与结构计算分离。粒子止动已前移到 UI-P3。`PricingModal`、`RecipeTransferModals` 空壳与 Lab `export-case` 死分支在 Step 0.5 处理；`tour/*` 与 `QuickStart` 计划在 Step 6 前删除（〔审计 F4〕属功能删除，执行前先找用户确认）。
+> 〔决议四.2、五 Step 11〕默认跳过，仅在实测百节点画布卡顿后启用；启用时只做三栏布局（展开门槛 `>= 992px`）、左下小地图浮岛、全 `lucide-react` 回放菜单、拖拽位置与结构计算分离。粒子止动已前移到 UI-P3。`PricingModal`、`RecipeTransferModals` 空壳与 Lab `export-case` 死分支在 Step 0.5 处理；`tour/*` 与 `QuickStart` 按〔拍板 4〕保留。
 
 - **目标**：回归「左库 240px + 中央画布 + 右侧 `InspectorPanel` + 左下唯一浮岛」稳定布局，优化百节点画布性能（原生 `<select>` 保留〔决议二.5〕）。
 - **核心文件**：
@@ -331,7 +334,7 @@
   2. 底坞统一承载 4 种 Lab 模式：`编辑` / `回放`（隐藏问题 Tab，集成刻度条与速度 Chip） / `错误`（导出 `aria-disabled` + 修复首个问题） / `不支持`（传输控件 `inert`）。案例/场景/速度全部改用 `24px` Chip + Menu。
   3. 导出/分享改走锚定菜单（明确区分复制成功/失败），导入预览与定价宽表进 Inspector 节或右侧 Sheet，仅覆盖未保存内容时弹遮罩确认。
   4. **画布性能**：`BatonNode`/`BatonEdge` 记忆化，节点拖拽期间禁止重算 Inspector 内容与写入 `localStorage`（松手后一次性提交）；Inspector 开合不重置画布视口。粒子止动与并发上限已前移到 UI-P3〔决议二.9〕。
-- **验收**：折叠后按钮取消激活态且宽度记忆准确；百级节点拖拽流畅；reduced-motion 下画布与教程图（如仍保留）全静止。
+- **验收**：折叠后按钮取消激活态且宽度记忆准确；百级节点拖拽流畅；reduced-motion 下画布与教程图全静止。
 
 ---
 
@@ -365,7 +368,7 @@
 - **终审验证命令（必须全部零错误、零残留通过）**：
   ```powershell
   # 1. 契约核查〔决议二.4、二.5〕：业务组件不得新增裸 var(--status-*)，模型选择器只剩 <ModelPicker />。
-  #    检查写成 Vitest 静态护栏，随下面的全量前端单测一起运行；另跑第二节第 8 条五联门禁。
+  #    检查写成 Vitest 静态护栏，随下面的全量前端单测一起运行；另跑第二节第 8 条全量门禁。
 
   # 2. 全量前端单测与生产构建（独立干净工作树 + web/node_modules 联接）
   cd web
@@ -381,7 +384,7 @@
   - 暗色主题 / 亮色主题对比度与 `--divider` / Switch 滑块清晰度；
   - 中文 / 英文切换无截断、无括号硬拼接；
   - OS 开启 `prefers-reduced-motion` 后全局零循环动画、交互退化为 `<= 80ms` 淡入淡出或静态描边；
-  - `1280px`（同时展开助手 + Inspector）与有效宽度 `< 900px`（按 4.2 公式扣除助手遮挡）的窄工作台（Inspector 退化为底部 Sheet）无重叠与文字 `< 12px`；
+  - `1280px`（同时展开助手 + Inspector）与工作台容器宽度 `< 900px` 的窄工作台（Inspector 退化为底部 Sheet，〔拍板 9〕）无重叠与文字 `< 12px`；
   - 助手 `320/360/480px`、IME 中文输入 `Tab` 预测、手动压缩、分供应商冷却倒计时。
 - **收尾经验沉淀**：按 `AGENTS.md` 检查本次施工是否有新工程经验需写入 `docs/ENGINEERING_LESSONS.md`，并顺序运行 `python scripts/search_lessons.py --build`、`python scripts/search_lessons.py --check` 与 `python scripts/run_tests_parallel.py test_search_lessons`。
 

@@ -432,3 +432,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261216-063810-engineering-lessons | 2026-12-16 | 全局经验检索规则、标准库脚本与 VibeBaton 70 条经验索引 | [LOG.md](LOG.md#20261216-063810-engineering-lessons) | 已自测，待用户验收
 20261216-065043-lessons-integration | 2026-12-16 | 经验库与检索工具 354c9e2 已快进合入本地 main，保留并行工作，未推送 | [LOG.md](LOG.md#20261216-065043-lessons-integration) | 已自测，待用户验收
 20261219-004048-design-baseline | 2026-12-19 | 三方会审设计文档入库、执行计划按决议改写、决议事实更正，仅文档 | [LOG.md](LOG.md#20261219-004048-design-baseline) | 已自测，待用户验收
+20261219-012228-design-decisions | 2026-12-19 | 用户逐条拍板 15 项审计待定事项并写入设计文档，仅文档 | [LOG.md](LOG.md#20261219-012228-design-decisions) | 已记录，待用户验收
