@@ -757,8 +757,9 @@ export interface RepairPlanSnapshot {
 
 /**
  * `repair_snapshot` from `POST /api/runs/repair-preview`. Before planning, `plans` holds each execution role's
- * ceiling (`task:bulk_worker`, `task:critical_executor`) and the milestone repair seat (`milestone:`); a planned
- * node may narrow it. A launch submits this object unchanged.
+ * ceiling (`task:bulk_worker`, `task:critical_executor`, custom roles) and the milestone repair seat (`milestone:`),
+ * each also per task domain (`task:<role>:<domain>`, `milestone:<domain>`); a planned node is held to the plan of
+ * its own role and domain and may narrow it. A launch submits this object unchanged.
  */
 export interface RepairSnapshot {
   version: number;

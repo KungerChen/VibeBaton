@@ -61,6 +61,8 @@ import {
 } from './GuidedWorkbench';
 import { useGuidedSignOffView, type GuidedSignOffPanelProps, type SignOffRevisionHandler } from './GuidedSignOffPanel';
 import { SignoffDiffViewer, type SignoffDiffViewerProps } from './SignoffDiffViewer';
+import { summarizeRepairFailures } from './FailureRecoverySection';
+import { LEGACY_REPAIR_EVENTS, V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
 import { compileLineAnnotations, draftKey } from './signoffAnnotations';
 import { Button } from '../ui/button';
 
@@ -632,6 +634,50 @@ describe('GuidedWorkbench live interactions', () => {
     expect(banner.scrollIntoView).toHaveBeenCalledTimes(1);
     expect(banner.setAttribute).toHaveBeenCalledWith('data-location-highlight', 'true');
     expect(elements(view).some((node) => node.type === FailedRunDecisionPanel)).toBe(false);
+  });
+
+  // The repair panels read real run events, never a hand-built summary (M7 final review, AC20/AC30/AC31).
+  test('hands the run repair state from its events to the failure drawer and to sign-off', async () => {
+    const events = V1_REPAIR_EVENTS as unknown as Record<string, unknown>[];
+    setup(snapshot({ id: 'r1', status: 'FAILED' }, { events }));
+    extra.onChangeRun = vi.fn();
+    const rerender = await mount();
+    const failed = find((node) => node.type === FailedRunDecisionPanel).props.repair as ReturnType<typeof summarizeRepairFailures>;
+    expect(failed).toEqual(summarizeRepairFailures(events));
+    expect(failed.contract).toBe(1);
+    expect(failed.nodes['task:T2']).toMatchObject({ unresolved: ['B001'], stopReason: 'budget_exhausted' });
+
+    current = snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }, { events });
+    await rerender();
+    expect(find((node) => node.type === GuidedSignOffPanel).props.repair).toEqual(summarizeRepairFailures(events));
+  });
+
+  test('a legacy run hands a contract-less repair state, keeping the old retry form', async () => {
+    const events = LEGACY_REPAIR_EVENTS as unknown as Record<string, unknown>[];
+    setup(snapshot({ id: 'r1', status: 'FAILED' }, { events }));
+    extra.onChangeRun = vi.fn();
+    await mount();
+    expect(find((node) => node.type === FailedRunDecisionPanel).props.repair).toEqual({ contract: null, nodes: {} });
+  });
+
+  test('a full live window re-reads the run history before offering any retry', async () => {
+    const head = [{ id: 1, kind: 'run_created', payload_json: '{"repair_contract":1}' },
+      { id: 2, kind: 'repair_stopped', task_id: 'A', milestone_id: 'M1',
+        payload_json: '{"reason":"budget_exhausted","repairs_used":2,"repair_limit":2,"unresolved":["B001"]}' }];
+    const tail = Array.from({ length: 200 }, (_, index) => ({ id: index + 3, kind: 'role_completed', task_id: 'B' }));
+    setup(snapshot({ id: 'r1', status: 'FAILED' }, { events: tail }));
+    extra.onChangeRun = vi.fn();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    vi.mocked(api.getRun).mockImplementation(async () => { await gate; return snapshot({ id: 'r1', status: 'FAILED' }, { events: [...head, ...tail] }); });
+    await mount();
+    // Without run_created the live window cannot tell the contract, so nothing falls back to the legacy batch retry.
+    expect(find((node) => node.type === FailedRunDecisionPanel).props.repair).toBeNull();
+    await act(async () => { release(); await gate; });
+    const repair = find((node) => node.type === FailedRunDecisionPanel).props.repair as ReturnType<typeof summarizeRepairFailures>;
+    expect(repair.contract).toBe(1);
+    expect(repair.nodes['task:A']).toEqual({ unresolved: ['B001'], repairsUsed: 2, repairLimit: 2, stopReason: 'budget_exhausted' });
+    expect(api.getRun).toHaveBeenCalledWith('r1');
   });
 
   test('restores a pending gate and leaves the canvas and task inspector interactive across refresh', async () => {

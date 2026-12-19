@@ -6616,3 +6616,20 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **验证。** `python scripts/run_tests_parallel.py` 加阻断项的 16 个模块：16 模块 383 项，0 失败，跳过 1，退出码 0。`test_guided_session_api` 首跑 1 项失败、复核通过，记 FLAKY。
 - **遗留风险。** FLAKY 为 `test_duplicate_key_recovers_one_run_and_one_session_across_servers`：8 路负载下 4 个并发同键发车之一返回 500，栈为 `db.create_lineage_run` 的 `BEGIN IMMEDIATE` 报 `database is locked`。该事务持锁期间运行 `prepare` 的 Git 快照，忙等上限 10 秒。独跑 5 次全部通过。M7 未改这段锁设计，本轮不改，待宿主决定是否单独处理。
 - 前端检查、`test_repair_evidence`、`test_repair_distribution`、`test_repair_walkthrough` 等其他检查项未在本轮重跑，本轮未改源码和共享夹具。全量 Python、`npm --prefix web test`、typecheck 和 build 留给引擎门禁。状态：已定向自测，待引擎门禁。
+
+<a id="20261218-163000-m7-fix3"></a>
+
+## 20261218-163000-m7-fix3  M7 终审三项阻断：失败恢复与签收接线、v1 战报打回数、场景执行授权
+
+- 2026-12-18 16:30 PST，分支 `baton/55bd1d/ms-m7`，起点 `97bf37b2`。范围限于终审 `issue-eb1045990dac439a`、`issue-a85a1a7b6e3bdbd4`、`issue-8ec2e316821fb982`。未调整任何 `legacy_sample`，未改门禁配置。回退即撤销本轮源码、测试和本条记录。
+- **失败恢复与签收接线（AC20、AC30、AC31）。** 根因是 `FailedRunDecisionPanel` 和 `GuidedSignOffPanel` 都没有收到 repair 状态。新增 `useRepairSummary(runId, events, client)`，由 `GuidedWorkbench` 对当前运行的事件计算一次，传给失败抽屉的 `FailureRecoverySection` 和签收页的 `SignoffDiffViewer`。实时快照只保留最近 200 条事件，可能丢掉 `run_created`（契约版本），窗口满时改读 `getRun` 的完整历史；读回前返回 `null`，恢复区不显示，避免 v1 运行退回旧的整批重试。签收页没有差异查看器时也显示未结项。`summarizeRepairFailures` 对 `failure_retried` 的 `milestone_ids` 同样清空停止原因和轮次，覆盖人工交还重开里程碑的情形（终审 nitpick 3）。
+- **v1 战报打回数（AC23）。** `tasks.review_reject_count` 在 v1 是 `valid_rejects` 投影，通过后归零。v1 运行的战报改按 `review_issues_updated` 中有效结论为 `MINOR_FIX` 或 `MAJOR_REWORK` 的次数统计每个任务的打回，跨周期累加；格式补正、无效输出和 `PLAN_AMENDMENT` 不计。首过率和任务表都用该值。旧运行和 `tasks.review_reject_count` 的口径不变。
+- **场景执行授权（AC08，Phase 22 回归）。** 发车预览原只按无领域的后端样本生成 `task:bulk_worker`、`task:critical_executor`、`milestone:`，冻结时前端和文案的场景席位都被交集丢弃。预览现在为每个执行角色另生成 `task:<role>:<domain>`，为里程碑生成 `milestone:<domain>`；执行角色取配置中除规划、审核、终审外的全部角色，自定义执行角色不再得到空授权。冻结时任务按自身角色和领域、里程碑按自身领域取交集，缺对应键的旧快照仍回退到原键。授权仍只来自发车时确认并绑定的快照，未从当前配置扩权。确认区对与角色其他行相同的领域行去重，不同的行标出领域名。
+- **放弃的方案。** 未采用让 `_within_launch` 对场景席位改比 `scenes_digest`：场景起点的升档路径用户没有在确认区看到过，只比摘要会把未展示的升档也放行。
+- **验证（均为定向）。**
+  - `python scripts/run_tests_parallel.py test_repair_walkthrough`：5 项通过（新增 `test_scene`），451.7 秒，退出码 0。`test_upgrade` 断言中英文战报首过率 0.0%、打回 2，`tasks.review_reject_count` 仍为 0；`test_normal`、`test_format` 断言 100.0%、0。`test_scene` 用正式 `POST /api/runs/start` 发车，`frontend_bulk` 目标与阵容不同，首次执行即调用场景目标、没有 `scene_fallback`，冻结席位不超出确认的 `task:bulk_worker:frontend`。把 `engine.py` 临时换回 `97bf37b2` 版本重跑 `test_scene`，执行落到阵容的 `gpt-6-luna@medium`，失败，随后恢复修复版。
+  - `python scripts/run_tests_parallel.py test_repair_surface`：18 项通过。新增用例覆盖前端、后端、文案场景席位、自定义角色 `docs_writer` 的冻结和里程碑各领域计划。
+  - `python scripts/run_tests_parallel.py test_repair_evidence test_report_telemetry test_scene_mode_engine test_repair_routing`：4 模块 137 项通过。
+  - `npx vitest run`（`web/`）指定 13 个文件：`repairPreview`、`FailureRecoverySection`、`GuidedWorkbench`、`SignoffDiffViewer`、`GuidedBrainstormStep`、`GuidedSignOffPanel`、`ContextDrawer`、`GuidedLaunchBar`、`GuidedDecisionModal`、`api/client`、`api/diagnosis`、`liveRunGraph`、`liveEvents`，全部通过。新增：工作台用真实 v1/旧版事件把 repair 状态传给失败抽屉和签收页；200 条窗口时先为 `null`、读回完整历史后才给出；真实 v1 事件下出现失败任务清单、定向重试和 `handoff-rerun-*` 选项。
+  - 修复过程中误跑过一次 `tsc --noEmit`，发现并修正了本轮新增代码的一个类型错误；正式 typecheck 结果以引擎门禁为准。
+- **未验证。** 全量 Python、`npm --prefix web test`、typecheck、build 待引擎门禁。未重跑浏览器走查（按要求由宿主复验）。发车锁内预览调用次数增加（每角色 4 份、里程碑 4 份），未测并发发车时长；终审 nitpick 6 提到的锁等待风险仍在。状态：已定向自测，待引擎门禁与宿主复验。

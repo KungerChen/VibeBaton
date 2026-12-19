@@ -16,7 +16,7 @@ from .blocking import blocked_scope
 from .db import DECISION_DETAIL_KEYS, StateStore
 from .evidence import ReviewEvidence
 from .interventions import count_human_interventions
-from .review_repair import NodeKey, NodeState
+from .review_repair import Contract, NodeKey, NodeState
 
 _INVOKING_RE = re.compile(r"Invoking\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
 _COMPLETED_RE = re.compile(r"Completed\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
@@ -1694,6 +1694,25 @@ def _repair_section(
     return [*lines, "", *rows, ""]
 
 
+_REJECTING_VERDICTS = frozenset({"MINOR_FIX", "MAJOR_REWORK"})
+
+
+def _with_v1_reject_history(tasks: list[dict[str, Any]], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Report every accepted rejection of a v1 task, across cycles.
+
+    On a repair-contract run ``tasks.review_reject_count`` mirrors ``valid_rejects``: the rejections since the last
+    pass, reset to 0 when the task passes. The report counts history instead, from the accepted reviews recorded as
+    ``review_issues_updated`` with their effective verdict. Invalid outputs, corrections and amendment requests do
+    not count. The stored column keeps its meaning for other readers.
+    """
+    rejects: dict[str, int] = defaultdict(int)
+    for event in events:
+        if event["kind"] == "review_issues_updated" and event.get("task_id"):
+            if _parse_json_payload(event.get("payload_json")).get("verdict") in _REJECTING_VERDICTS:
+                rejects[event["task_id"]] += 1
+    return [{**t, "review_reject_count": rejects.get(t["id"], 0)} for t in tasks]
+
+
 def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> str:
     """Compile structured run telemetry into a shareable Markdown battle report."""
     run = store.get_run(run_id)
@@ -1710,6 +1729,8 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     telemetry = compute_run_telemetry(store, run_id)
     elapsed_sec = telemetry["elapsed_sec"]
     panel_lines = _panel_section(events, lang=locale)
+    if store.repair_contract(run_id) == Contract.V1:
+        tasks = _with_v1_reject_history(tasks, events)
 
     total_tasks = len(tasks)
     passed_tasks = sum(1 for t in tasks if t["status"] == "PASSED")

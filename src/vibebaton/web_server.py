@@ -179,6 +179,9 @@ def _export_sanitized_case_compat(
 case_export.export_sanitized_case = _export_sanitized_case_compat
 
 _DESKTOP_LOGIN_PATH = "/api/remote-auth/desktop-login"
+# Planning, review and final-gate seats never execute tasks; every other configured role may be a task assignee.
+_NON_EXECUTION_ROLES = frozenset({"tactical_planner", "micro_orchestrator", "milestone_reviewer",
+                                  "brainstorm_and_final_gate"})
 
 # Capture groups are passed to the handler as positional arguments. The full
 # request target, including the query string, remains available in self.path.
@@ -6228,17 +6231,22 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 scenes = scene_mode.validate_scene_table(normalized)
         engine = OrchestrationEngine(repo, loader, store, credentials_path=self.server.credentials_path)
         # Before planning there are no tasks, so show each execution role's ceiling. Nodes may narrow it later.
-        plans = {
-            f"task:{role}": asdict(engine.preview_repair(
-                task=TaskSpec(id=f"preview-{role}", title=role, tier=tier, assignee_role=role),
-                overrides=overrides, scenes=scenes, allow_repair_effort_step_up=allow,
+        # A role's scene seats and ranking depend on the task's domain, so each domain gets its own plan
+        # (`task:<role>:<domain>`, `milestone:<domain>`); the engine freezes a node against its own domain.
+        # `task:<role>` and `milestone:` keep the domain-less form older snapshots used.
+        roles = [role for role in loader.current.roles if role not in _NON_EXECUTION_ROLES]
+        plans = {}
+        for role in roles:
+            tier = TaskTier.CRITICAL if role == "critical_executor" else TaskTier.ROUTINE
+            for domain in (None, *scene_mode.DOMAINS):
+                plans[f"task:{role}" + (f":{domain}" if domain else "")] = asdict(engine.preview_repair(
+                    task=TaskSpec(id=f"preview-{role}", title=role, tier=tier, assignee_role=role, domain=domain),
+                    overrides=overrides, scenes=scenes, allow_repair_effort_step_up=allow,
+                ))
+        for domain in ("", *scene_mode.DOMAINS):
+            plans["milestone:" + domain] = asdict(engine.preview_repair(
+                task=None, overrides=overrides, scenes=scenes, domain=domain, allow_repair_effort_step_up=allow,
             ))
-            for role, tier in (("bulk_worker", TaskTier.ROUTINE), ("critical_executor", TaskTier.CRITICAL))
-            if role in loader.current.roles
-        }
-        plans["milestone:"] = asdict(engine.preview_repair(
-            task=None, overrides=overrides, scenes=scenes, allow_repair_effort_step_up=allow,
-        ))
         authorization = plans["milestone:"]["authorization"]
         return json.loads(json.dumps({
             "version": plans["milestone:"]["version"], "workspace": workspace,

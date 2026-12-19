@@ -35,7 +35,7 @@ export interface SignoffDiffViewerProps {
   /** Opens a changed file, or reveals it in the file manager; without it the file headers offer neither. */
   onOpenPath?: (options: { path?: string; reveal?: boolean }) => Promise<unknown>;
   /** The run's repair state (`summarizeRepairFailures`); open issues and repair stops show above the files. */
-  repair?: RepairFailureSummary;
+  repair?: RepairFailureSummary | null;
 }
 
 export interface TaskGroup { taskId: string; title: string; files: RunDiffFile[] }

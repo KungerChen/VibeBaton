@@ -3,7 +3,7 @@ import type {
   ModelCatalogResponse, RepairLaunchConfirmation, RepairPreviewRequest, RepairPreviewResponse, RepairSlot, RepairSnapshot,
   RepairTarget, SceneTable, WorkflowLineup,
 } from '../../api/client';
-import type { Locale } from '../../i18n/messages';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
 import { sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 
@@ -214,10 +214,28 @@ function slotRow(planKey: string, slot: RepairSlot, index: number, snapshot: Rep
   };
 }
 
-/** One row per execution seat, in the server's order: task roles first, then the milestone repair seat. */
+/** The domain of a per-domain plan (`task:<role>:<domain>`, `milestone:<domain>`); empty for the base plans. */
+function planDomain(planKey: string): string {
+  const [kind, role = '', domain = ''] = planKey.split(':');
+  return kind === 'milestone' ? role : domain;
+}
+
+/**
+ * One row per execution seat, in the server's order: task roles first, then the milestone repair seat. Each role
+ * also has one plan per task domain; a domain row shows only where it differs from the role's other rows (for
+ * example a scene target), and then names its domain.
+ */
 export function repairSlotRows(snapshot: RepairSnapshot, catalog: Catalog, locale: Locale): RepairSlotRow[] {
-  return Object.entries(snapshot.plans).flatMap(([planKey, plan]) =>
-    plan.slots.map((slot, index) => slotRow(planKey, slot, index, snapshot, catalog, locale)));
+  const shown = new Set<string>();
+  const domains = MESSAGES[locale].guided.m3.lineup.sceneMode.domains as Record<string, string>;
+  return Object.entries(snapshot.plans).flatMap(([planKey, plan]) => plan.slots.flatMap((slot, index) => {
+    const row = slotRow(planKey, slot, index, snapshot, catalog, locale);
+    const signature = JSON.stringify({ ...row, id: '' });
+    if (shown.has(signature)) return [];
+    shown.add(signature);
+    const domain = planDomain(planKey);
+    return [domain ? { ...row, seat: `${row.seat} · ${domains[domain] ?? domain}` } : row];
+  }));
 }
 
 /** What the launch confirmation shows for the repair path. */

@@ -19,8 +19,10 @@ from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import git_ops, model_catalog, review_repair as rr, web_server
 from vibebaton.db import StateStore, registered_candidates
 from vibebaton.engine import OrchestrationEngine
+from vibebaton.report import generate_battle_report
 from vibebaton.schemas import RunStatus, SchemaValidationError
 
+SCENE_TARGET = "codex_sub:gpt-6.1-terra@medium"
 RFC = "# Greeting\n\n## Verification & Acceptance Criteria\n1. greeting.txt must contain Hello world.\n"
 ROLES = {
     "tactical_planner": "gpt-6.2-astra",
@@ -160,6 +162,8 @@ class RepairWalkthroughTests(GuidedApiTestCase):
                     assignee_role="critical_executor" if expert else "bulk_worker",
                     reviewer_role="micro_orchestrator", allowed_paths=["greeting.txt"],
                     acceptance_criteria=["Use Hello world"], verify_cmd=gate)
+        if scenario == "scene":
+            task["domain"] = "frontend"
         plan = dict(rfc_version="1", complexity_tier="M", summary="Greeting",
                     milestones=[dict(id="M1", title="Greet", tasks=[task], gate_commands=[gate],
                                      reviewer_role="milestone_reviewer")])
@@ -169,6 +173,9 @@ class RepairWalkthroughTests(GuidedApiTestCase):
         if expert:
             lineup["model_overrides"]["critical_executor"] = "codex_sub:gpt-6.1-terra@high"
         selection = dict(lineup=lineup, allow_repair_effort_step_up=scenario in ("upgrade", "handoff"))
+        if scenario == "scene":
+            # Only the frontend bulk scene has a target, and it differs from the lineup's bulk worker.
+            selection["scenes"] = {"backend_bulk": {"execute": []}, "frontend_bulk": {"execute": [SCENE_TARGET]}}
         status, shown = self._post("/api/runs/repair-preview", selection)
         self.assertEqual(status, 200, shown)
         snap = shown["repair_snapshot"]
@@ -309,12 +316,24 @@ class RepairWalkthroughTests(GuidedApiTestCase):
         self.assertEqual(len(self.events("milestone_passed")), 1)
         return state
 
+    def assert_report_counts(self, first_pass: str, rejects: int) -> None:
+        """AC23: the battle report counts every accepted rejection, not the reset streak in tasks.review_reject_count."""
+        rows = {"en": ("| Bulk Worker First-Pass Rate | **{}** |", "| `T1` Write greeting | routine | "),
+                "zh": ("| 常规执行器首次通过率 | **{}** |", "| `T1` Write greeting | 常规 | ")}
+        for lang, (rate, task) in rows.items():
+            with self.subTest(lang=lang):
+                report = generate_battle_report(self.store, self.rid, lang)
+                self.assertIn(rate.format(first_pass), report)
+                row = next(line for line in report.splitlines() if line.startswith(task))
+                self.assertEqual(int(row.split("|")[6].strip()), rejects, row)
+
     def test_normal(self):
         self.launch("normal")
         state = self.delivered()
         self.assert_dispatch(["plan", "task_execute", "task_review", "milestone_review"])
         self.assertEqual((state.repairs_used, state.valid_rejects), (0, 0))
         self.assertFalse(self.events("task_step_up"))
+        self.assert_report_counts("100.0%", 0)
         self.archive_and_restore(state)
 
     def test_upgrade(self):
@@ -336,6 +355,30 @@ class RepairWalkthroughTests(GuidedApiTestCase):
         fixes = [e for e in self.events("role_invoked") if e.get("purpose") == "task_repair"]
         self.assertEqual(step["call_id"], fixes[-1]["call_id"])
         self.assertEqual([e["model"] for e in fixes], ["gpt-6-luna@medium", "gpt-6-luna@high"])
+        # The stored streak resets on the pass; the report must still show both rejections.
+        self.assertEqual(self.store.get_tasks(self.rid)[0]["review_reject_count"], 0)
+        self.assert_report_counts("0.0%", 2)
+
+    def test_scene(self):
+        # Phase 22 routing on a formal v1 launch: a frontend task writes with its confirmed frontend_bulk target.
+        self.launch("scene")
+        plans = self.events("guided_launch_selection")[0]["repair_snapshot"]["plans"]
+        self.assertIn("task:bulk_worker:frontend", plans)
+        self.assertIn("scene", [s["source"] for s in plans["task:bulk_worker:frontend"]["authorization"]["seats"]])
+        self.assertNotIn("scene", [s["source"] for s in plans["task:bulk_worker"]["authorization"]["seats"]])
+        self.delivered()
+        execute = [e for e in self.events("role_invoked") if e.get("purpose") == "task_execute"]
+        self.assertEqual([(e["role"], e["provider"], e["model"]) for e in execute],
+                         [("bulk_worker", "codex_sub", "gpt-6.1-terra@medium")])
+        self.assertFalse(self.events("scene_fallback"))
+        frozen = next(json.loads(e["payload_json"]) for e in self.store.get_events(self.rid, limit=-1)
+                      if e["kind"] == "repair_authorization")
+        seats = frozen["task:T1"]["authorization"]["seats"]
+        self.assertEqual([(s["source"], s["target"]["model"]) for s in seats if s["source"] == "scene"],
+                         [("scene", "gpt-6.1-terra")])
+        # Nothing beyond what the launch confirmed for this role and domain is authorized.
+        shown = plans["task:bulk_worker:frontend"]["authorization"]["seats"]
+        self.assertTrue(all(seat in shown for seat in seats), (seats, shown))
 
     def test_handoff(self):
         self.launch("handoff")
@@ -387,3 +430,5 @@ class RepairWalkthroughTests(GuidedApiTestCase):
         self.assert_dispatch(["plan", "task_execute"] + ["task_review"] * 3 + ["milestone_review"])
         self.assertEqual({c["candidate"] for c in self.calls() if c["role"] == "micro_orchestrator"},
                          {state.candidate.candidate_id})
+        # Invalid review outputs and their correction are not rejections.
+        self.assert_report_counts("100.0%", 0)

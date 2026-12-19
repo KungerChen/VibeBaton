@@ -24,7 +24,9 @@ from vibebaton.engine import OrchestrationEngine
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskTier
 
 PREVIEW = "/api/runs/repair-preview"
-PLAN_KEYS = {"task:bulk_worker", "task:critical_executor", "milestone:"}
+DOMAINS = ("backend", "frontend", "copy")
+PLAN_KEYS = {*(f"task:{role}{suffix}" for role in ("bulk_worker", "critical_executor")
+               for suffix in ("", *(f":{d}" for d in DOMAINS))), *(f"milestone:{d}" for d in ("", *DOMAINS))}
 SLOT_KEYS = {"start", "upgrades", "takeovers", "fallbacks", "highest_effort", "restriction",
              "unavailable_reason", "verified_capability"}
 
@@ -54,12 +56,14 @@ class _RepairSurfaceCase(GuidedApiTestCase):
     def _engine_plans(self, overrides: dict[str, str], allow: bool) -> dict[str, Any]:
         engine = OrchestrationEngine(self.server.repo_path, self.server.loader, self.store,
                                      credentials_path=self.server.credentials_path)
-        plans = {f"task:{role}": asdict(engine.preview_repair(
-            task=TaskSpec(id=f"preview-{role}", title=role, tier=tier, assignee_role=role),
+        plans = {f"task:{role}" + (f":{domain}" if domain else ""): asdict(engine.preview_repair(
+            task=TaskSpec(id=f"preview-{role}", title=role, tier=tier, assignee_role=role, domain=domain),
             overrides=overrides, allow_repair_effort_step_up=allow))
-            for role, tier in (("bulk_worker", TaskTier.ROUTINE), ("critical_executor", TaskTier.CRITICAL))}
-        plans["milestone:"] = asdict(engine.preview_repair(task=None, overrides=overrides,
-                                                           allow_repair_effort_step_up=allow))
+            for role, tier in (("bulk_worker", TaskTier.ROUTINE), ("critical_executor", TaskTier.CRITICAL))
+            for domain in (None, *DOMAINS)}
+        for domain in ("", *DOMAINS):
+            plans["milestone:" + domain] = asdict(engine.preview_repair(
+                task=None, overrides=overrides, domain=domain, allow_repair_effort_step_up=allow))
         return plans
 
     def assert_untouched(self) -> None:
@@ -360,6 +364,66 @@ class RepairLaunchApiTests(_RepairSurfaceCase):
                                      credentials_path=self.server.credentials_path)
         with self._catalog(efforts):
             return engine._repair_snapshots(run_id)
+
+    def test_each_node_freezes_against_its_own_role_and_domain(self) -> None:
+        """Scene seats of every domain and custom execution roles survive the freeze (Phase 22, AC08)."""
+        lineup = self._lineup()
+        bulk = lineup["model_overrides"]["bulk_worker"]
+        provider = bulk.partition(":")[0]
+        with self.config_path.open("a", encoding="utf-8") as config:
+            config.write(f'\n[roles.docs_writer]\nprovider = "{provider}"\nmodel = "{bulk.partition(":")[2]}"\n')
+        self.server.loader.reload(force=True)
+        lineup = {"roles": {**lineup["roles"], "docs_writer": provider},
+                  "model_overrides": {**lineup["model_overrides"], "docs_writer": bulk}}
+        _, info = self._get("/api/scene-mode")
+        spec = next(f"{o['provider']}:{o['model']}" + (f"@{o['default_effort']}" if o["default_effort"] else "")
+                    for o in info["options"] if f"{o['provider']}:{o['model']}" != bulk.partition("@")[0])
+        scenes = {"frontend_bulk": {"execute": [spec]}, "copy_core": {"execute": [spec]}}
+        status, body = self._preview({"lineup": lineup, "scenes": scenes})
+        self.assertEqual(status, 200, body)
+        shown = body["repair_snapshot"]
+
+        def scene_models(seats: list[dict[str, Any]]) -> list[str]:
+            return [s["target"]["model"] for s in seats if s["source"] == "scene"]
+
+        plans = shown["plans"]
+        self.assertIn("task:docs_writer", plans)
+        self.assertNotIn("task:tactical_planner", plans)
+        model = spec.partition(":")[2].partition("@")[0]
+        for key, expected in (("task:bulk_worker:frontend", [model]), ("task:bulk_worker:backend", []),
+                              ("task:bulk_worker", []), ("task:critical_executor:copy", [model]),
+                              ("task:critical_executor:frontend", [])):
+            with self.subTest(plan=key):
+                self.assertEqual(scene_models(plans[key]["authorization"]["seats"]), expected)
+        status, started = self._start(lineup, scenes=scenes, allow_repair_effort_step_up=False, repair_snapshot=shown)
+        self.assertEqual(status, 201, started)
+        run_id = started["run_id"]
+        plan = PlanDAG("v1", "S", [MilestoneSpec("M1", "Work", tasks=[
+            TaskSpec(id="T1", title="UI", tier=TaskTier.ROUTINE, assignee_role="bulk_worker", allowed_paths=["web/**"]),
+            TaskSpec(id="T2", title="API", tier=TaskTier.ROUTINE, assignee_role="bulk_worker", allowed_paths=["src/**"]),
+            TaskSpec(id="T3", title="Copy", tier=TaskTier.CRITICAL, assignee_role="critical_executor", domain="copy"),
+            TaskSpec(id="T4", title="Docs", tier=TaskTier.ROUTINE, assignee_role="docs_writer"),
+        ])])
+        self.store.register_plan(run_id, plan)
+        engine = OrchestrationEngine(self.server.repo_path, self.server.loader, self.store,
+                                     credentials_path=self.server.credentials_path)
+        frozen = json.loads(json.dumps(engine._repair_snapshots(run_id)))
+        self.assertEqual(scene_models(frozen["task:T1"]["authorization"]["seats"]), [model])
+        self.assertTrue(any(s["start"]["model"] == model for s in frozen["task:T1"]["slots"]))
+        self.assertEqual(scene_models(frozen["task:T2"]["authorization"]["seats"]), [])
+        self.assertEqual(scene_models(frozen["task:T3"]["authorization"]["seats"]), [model])
+        docs = frozen["task:T4"]["authorization"]["seats"]
+        self.assertTrue(docs)
+        self.assertEqual({s["target"]["role"] for s in docs if s["purpose"] == "execute"}, {"docs_writer"})
+        for key in ("milestone:", "milestone:frontend", "milestone:copy"):
+            with self.subTest(milestone=key):
+                self.assertEqual(frozen[key]["slots"], plans[key]["slots"])
+        # Nothing outside the confirmation of the node's own role and domain is authorized.
+        for task, key in (("T1", "task:bulk_worker:frontend"), ("T2", "task:bulk_worker:backend"),
+                          ("T3", "task:critical_executor:copy"), ("T4", "task:docs_writer:backend")):
+            with self.subTest(task=task):
+                confirmed = plans[key]["authorization"]["seats"]
+                self.assertTrue(all(s in confirmed for s in frozen["task:" + task]["authorization"]["seats"]))
 
     def test_runtime_catalog_changes_only_narrow_the_confirmed_path(self) -> None:
         lineup = self._lineup()

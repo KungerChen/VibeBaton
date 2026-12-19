@@ -24,7 +24,7 @@ import { useTermRegistry } from '../term/TermHost';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline } from '../ui/MarkdownView';
 import { FailureDiagnosisSummary, type FailureDiagnosisBinding } from './FailureDiagnosisSummary';
-import { FailureRecoverySection } from './FailureRecoverySection';
+import { FailureRecoverySection, type RepairFailureSummary } from './FailureRecoverySection';
 import { cleanHumanPrompt } from './GuidedDecisionModal';
 import { closeAllOverlays } from '../../lib/overlay';
 import { Badge } from '../ui/badge';
@@ -945,11 +945,13 @@ export interface FailedRunDecisionPanelProps {
   onLater(): void;
   /** Reads and acts on the run's failure diagnosis; without it the panel offers retry, replan and later only. */
   diagnosis?: FailureDiagnosisBinding;
+  /** The run's repair state (`useRepairSummary`); on a repair-contract run retry and hand-back act per task. */
+  repair?: RepairFailureSummary | null;
 }
 
 /** A FAILED run asks what to do next; its failure diagnosis decides which action leads. */
 export function FailedRunDecisionPanel({
-  runId, detail, locale, busy, disabled = false, primary = true, onRetry, onStopAndReplan, onLater, diagnosis,
+  runId, detail, locale, busy, disabled = false, primary = true, onRetry, onStopAndReplan, onLater, diagnosis, repair,
 }: FailedRunDecisionPanelProps) {
   const copy = MESSAGES[locale].guided.m3.failed;
   const blocked = busy || disabled;
@@ -963,7 +965,8 @@ export function FailedRunDecisionPanel({
         <FailureDiagnosisSummary runId={runId} shortId={shortRunId(runId)} locale={locale} blocked={blocked}
           primary={primary} binding={diagnosis} onRetry={() => onRetry(runId)} onStopAndReplan={onStopAndReplan}
           onLater={onLater} />
-        <FailureRecoverySection key={runId} runId={runId} locale={locale} blocked={blocked} diagnosis={diagnosis} />
+        <FailureRecoverySection key={runId} runId={runId} locale={locale} blocked={blocked} diagnosis={diagnosis}
+          repair={repair} />
         <p className="context-drawer__hint">{copy.retryHint}</p>
         {onStopAndReplan ? <p className="context-drawer__hint">{copy.replanHint}</p> : null}
         <p className="run-decision__question" data-tone="failed">{detail?.trim() || copy.noDetails}</p>

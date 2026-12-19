@@ -348,6 +348,15 @@ describe('repair facts from events', () => {
     expect(summary.nodes['task:B']).toEqual({ unresolved: ['B001'], repairsUsed: 2, repairLimit: 2, stopReason: 'budget_exhausted' });
   });
 
+  test('a hand-back that reopens a milestone clears its stop as a retry does', () => {
+    const summary = summarizeRepairFailures([
+      { kind: 'run_created', payload: { repair_contract: 1 } },
+      { kind: 'repair_stopped', milestone_id: 'M1', payload: { reason: 'budget_exhausted', unresolved: ['B004'] } },
+      { kind: 'failure_retried', payload: { task_ids: [], milestone_ids: ['M1'], mode: 'handoff' } },
+    ]);
+    expect(summary.nodes['milestone:M1']).toEqual({ unresolved: ['B004'], repairsUsed: null, repairLimit: null, stopReason: null });
+  });
+
   test('keeps only well-formed IDs and reason codes', () => {
     const summary = summarizeRepairFailures([
       { kind: 'review_issues_updated', task_id: 'A', payload: { new_finding: ['B001', '<img src=x>', 7, 'x'.repeat(40)] } },
@@ -471,6 +480,30 @@ describe('targeted retry and hand-back on repair-contract runs', () => {
     if (flag === undefined) expect(body).not.toHaveProperty('rerun_failed_tasks');
     else expect(body.rerun_failed_tasks).toBe(flag);
     expect(view.diagnosis.onRetried).toHaveBeenCalledOnce();
+  });
+
+  test('waits while the repair state is still being read and forwards it from the failed-run drawer', async () => {
+    const client = fakeClient(twoFailed());
+    const view = await mountRecovery(client, { repair: null });
+    expect(view.html()).toBe('');
+    const diagnosis = { client, refreshKey: 1, onRetried: vi.fn() };
+    const panel = elements(FailedRunDecisionPanel({
+      runId: RUN, detail: null, locale: 'en', busy: false, onRetry: vi.fn(), onLater: vi.fn(), diagnosis, repair: REPAIR,
+    }));
+    expect(panel.find((node) => node.type === FailureRecoverySection)?.props.repair).toBe(REPAIR);
+  });
+
+  test('a summary from real v1 events turns on the task list, per-task retry and the hand-back choice', async () => {
+    const repair = summarizeRepairFailures(V1_REPAIR_EVENTS as unknown as Record<string, unknown>[]);
+    const client = fakeClient(response(worktree({ failed_task_ids: ['T1', 'T2'], ahead_commits: 1, can_return: true })));
+    const view = await mountRecovery(client, { repair });
+    expect(view.html()).toContain('data-field="failed-tasks"');
+    view.field('handoff-rerun-verify');
+    view.field('handoff-rerun-rerun');
+    await view.click('open_retry_with_model');
+    await view.call(checkbox(view, 'T1'), 'onChange', { checked: false });
+    await view.click('submit_retry_with_model');
+    expect(client.retryRun.mock.calls[0][1]).toMatchObject({ retry_task_ids: ['T2'] });
   });
 
   test('a different hand-back choice after a rejection is a new request', async () => {

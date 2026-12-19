@@ -55,6 +55,7 @@ import { buildSignOffOutcome } from './signOffOutcome';
 import { LiveGate, type GateStart } from './GateActivity';
 import { lineageTargets, rollbackPreview, type LineageRevision, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
 import { SignoffDiffViewer } from './SignoffDiffViewer';
+import { RepairOpenItems, type RepairFailureSummary } from './FailureRecoverySection';
 import {
   MAX_COMPILED_CHARS,
   compileLineAnnotations,
@@ -534,6 +535,8 @@ export interface GuidedSignOffPanelProps {
   approvalLoader?: SignOffApprovalLoader;
   gateLogLoader?: SignOffGateLogLoader;
   approvalPollMs?: number;
+  /** The run's repair state (`useRepairSummary`); open review issues and repair stops show above the files. */
+  repair?: RepairFailureSummary | null;
 }
 
 /**
@@ -573,6 +576,7 @@ export function useGuidedSignOffView({
   approvalLoader,
   gateLogLoader,
   approvalPollMs = 3000,
+  repair,
 }: GuidedSignOffPanelProps) {
   const copy = MESSAGES[locale].guided.signOff;
   const m3 = MESSAGES[locale].guided.m3;
@@ -1470,9 +1474,11 @@ export function useGuidedSignOffView({
             </p>
           ) : null}
           {openError && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
+          {/* The diff viewer shows open repair items itself; without it they still show above the file list. */}
+          {!(diff && diffLoader) && <RepairOpenItems repair={repair} locale={locale} />}
           {diff && diffLoader ? (
             <SignoffDiffViewer diff={diff} locale={locale} loadFile={(path) => diffLoader(runId, path)}
-              annotations={annotations} canAnnotate={canAnnotate} onOpenPath={onOpenPath} />
+              annotations={annotations} canAnnotate={canAnnotate} onOpenPath={onOpenPath} repair={repair} />
           ) : summary.changedFiles.length > 0 ? (
             <ul className="guided-sign-off__file-list">
               {summary.changedFiles.map((file) => (

@@ -1940,15 +1940,19 @@ class OrchestrationEngine:
         table = self._run_scene_table(run_id)
         allow, shown = self._launch_repair_authorization(run_id)
         plans = {}
+        def confirmed(key: str, domain: str) -> str:
+            # Each node is held to the plan of its own domain; snapshots without one fall back to the bare key.
+            return key + ":" + domain if shown is not None and key + ":" + domain in shown else key
+
         for row in self.store.get_tasks(run_id):
             task = TaskSpec.from_dict(json.loads(row["spec_json"]))
             plans["task:" + task.id] = asdict(_within_launch(self.preview_repair(
                 task=task, overrides=overrides, scenes=table, catalog=catalog, allow_repair_effort_step_up=allow,
-            ), shown, "task:" + task.assignee_role))
+            ), shown, confirmed("task:" + task.assignee_role, self._repair_domain(task))))
         for domain in ("", *scene_mode.DOMAINS):
             plans["milestone:" + domain] = asdict(_within_launch(self.preview_repair(
                 task=None, overrides=overrides, scenes=table, domain=domain, allow_repair_effort_step_up=allow,
-            ), shown, "milestone:"))
+            ), shown, "milestone:" + domain if shown is not None and "milestone:" + domain in shown else "milestone:"))
         return self.store.freeze_repair_authorization(run_id, plans)
 
     def _launch_repair_authorization(self, run_id: str) -> tuple[bool, dict[str, rr.RepairSnapshot] | None]:

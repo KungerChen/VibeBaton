@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { RunSnapshot } from '../../api/client';
 import type { PostRunHandoffRequest, RetryModelOption, RunHandoffInfo, RunHandoffResponse } from '../../api/diagnosis';
+import { LIVE_EVENT_LIMIT } from '../../state/runStore';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
 import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
@@ -14,8 +16,9 @@ export interface FailureRecoverySectionProps {
   /**
    * The run's repair state, from `summarizeRepairFailures(events)`. On a repair-contract run it turns retry into a
    * per-task choice and lists each failed task's open issues; absent or legacy, retry and handoff keep the old form.
+   * `null` means the run history is still being read: the panel waits rather than offer the legacy batch retry.
    */
-  repair?: RepairFailureSummary;
+  repair?: RepairFailureSummary | null;
 }
 
 /** One node's repair facts from its events: open issue IDs, rounds used and why repair stopped. */
@@ -98,9 +101,13 @@ export function summarizeRepairFailures(events: readonly Record<string, unknown>
         }
         break;
       case 'failure_retried': {
-        const retried = Array.isArray(payload.task_ids) ? payload.task_ids : [];
-        for (const id of retried) {
-          const entry = typeof id === 'string' ? nodes[`task:${id}`] : undefined;
+        // A retry or a hand-back names the nodes it reopens; each starts a new cycle.
+        const reopened = [
+          ...(Array.isArray(payload.task_ids) ? payload.task_ids : []).map((id) => `task:${String(id)}`),
+          ...(Array.isArray(payload.milestone_ids) ? payload.milestone_ids : []).map((id) => `milestone:${String(id)}`),
+        ];
+        for (const nodeKey of reopened) {
+          const entry = nodes[nodeKey];
           if (entry) Object.assign(entry, { repairsUsed: null, repairLimit: null, stopReason: null });
         }
         break;
@@ -108,6 +115,32 @@ export function summarizeRepairFailures(events: readonly Record<string, unknown>
     }
   }
   return { contract, nodes };
+}
+
+type RunHistoryClient = { getRun?(id: string): Promise<Pick<RunSnapshot, 'events'>> };
+
+/**
+ * The shown run's repair state. The live snapshot keeps only the latest `LIVE_EVENT_LIMIT` events, which can drop
+ * `run_created` (the contract version) and early review events; a full window is then re-read from the run history.
+ * Until that read lands the result is `null`, so a repair-contract run never falls back to the legacy batch retry.
+ */
+export function useRepairSummary(
+  runId: string | null | undefined, events: readonly Record<string, unknown>[], client?: RunHistoryClient,
+): RepairFailureSummary | null | undefined {
+  const truncated = Boolean(runId && events.length >= LIVE_EVENT_LIMIT && typeof client?.getRun === 'function');
+  const latestEventId = events.at(-1)?.id;
+  const live = useMemo(() => (runId && !truncated ? summarizeRepairFailures(events) : undefined), [runId, truncated, events]);
+  const [history, setHistory] = useState<{ runId: string; latestEventId: unknown; summary: RepairFailureSummary }>();
+  useEffect(() => {
+    if (!truncated || !runId || !client?.getRun) return;
+    let active = true;
+    client.getRun(runId).then((snapshot) => {
+      if (active) setHistory({ runId, latestEventId, summary: summarizeRepairFailures(snapshot.events) });
+    }, () => { /* Keep the legacy-safe absence; the next event retries the read. */ });
+    return () => { active = false; };
+  }, [truncated, runId, latestEventId, client]);
+  if (!truncated) return live;
+  return history && history.runId === runId && history.latestEventId === latestEventId ? history.summary : null;
 }
 
 type HandoffRerun = 'auto' | 'verify' | 'rerun';
@@ -194,7 +227,7 @@ function listIds(ids: readonly string[], locale: Locale): string {
  * Nodes that still carry open review issues or a repair stop, for screens that must not read as all clear (sign-off).
  * Renders nothing when every node is settled.
  */
-export function RepairOpenItems({ repair, locale }: { repair?: RepairFailureSummary; locale: Locale }) {
+export function RepairOpenItems({ repair, locale }: { repair?: RepairFailureSummary | null; locale: Locale }) {
   const copy = REPAIR_COPY[locale];
   const open = Object.entries(repair?.nodes ?? {}).filter(([, node]) => node.unresolved.length || node.stopReason);
   if (!open.length) return null;
@@ -306,7 +339,7 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
   }, [enabled, refresh]);
 
   const visible = snapshot?.data.run_id === runId ? snapshot : null;
-  if (!diagnosis || !enabled || !visible) return null;
+  if (!diagnosis || !enabled || !visible || repair === null) return null;
   const { handoff, retry_models: models, failed_models: failedModels } = visible.data;
   if (!handoff && !models.length && !handoffError) return null;
 

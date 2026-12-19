@@ -41,6 +41,8 @@ import { SignOffOutcomeCard } from './SignOffOutcomeCard';
 import { LineageTimeMachine, type LineageTimeMachineProps } from './LineageTimeMachine';
 import type { RunDiffFile, RunDiffResponse } from '../../api/client';
 import { SignoffDiffViewer, type SignoffDiffViewerProps } from './SignoffDiffViewer';
+import { summarizeRepairFailures } from './FailureRecoverySection';
+import { V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
 import { MAX_COMPILED_CHARS, compileLineAnnotations, draftKey, type LineAnnotation } from './signoffAnnotations';
 
 const A = 'a'.repeat(40);
@@ -212,6 +214,15 @@ describe('sign-off summary', () => {
     expect(summarizeSignOff(summary, 'en').allPassed).toBe(true);
     expect(summarizeSignOff({ ...summary, testsPassed: 0, testsTotal: 0 }, 'en').allPassed).toBe(false);
     expect(summarizeSignOff({ ...summary, testsPassed: 9 }, 'zh').allPassed).toBe(false);
+  });
+
+  test('open review issues from the run events show on sign-off even without the diff viewer', () => {
+    const repair = summarizeRepairFailures(V1_REPAIR_EVENTS as unknown as Record<string, unknown>[]);
+    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ summary, repair, locale: 'zh' })));
+    expect(markup).toContain('data-field="repair-open-items"');
+    expect(markup).toContain('未结问题：B001');
+    expect(renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ summary }))))
+      .not.toContain('repair-open-items');
   });
 
   test('the count is worded as tasks completed and never claims that verification checks passed', () => {

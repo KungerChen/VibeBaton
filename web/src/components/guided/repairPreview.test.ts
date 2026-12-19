@@ -127,6 +127,24 @@ describe('rows', () => {
   });
 });
 
+describe('per-domain plans', () => {
+  test('a domain row shows only where it differs from the role, and then names its domain', () => {
+    const snapshot = repairSnapshot(true);
+    const base = snapshot.plans['task:critical_executor'];
+    const scene = structuredClone(base);
+    scene.slots[0].start = { ...scene.slots[0].start, model: 'gpt-scene' };
+    snapshot.plans = {
+      'task:critical_executor': base, 'task:critical_executor:backend': structuredClone(base),
+      'task:critical_executor:frontend': scene, 'task:critical_executor:copy': structuredClone(base),
+      'milestone:': snapshot.plans['milestone:'], 'milestone:frontend': structuredClone(snapshot.plans['milestone:']),
+    };
+    const rows = repairSlotRows(snapshot, { models: [] }, 'zh');
+    expect(rows.map((row) => row.id)).toEqual(['task:critical_executor#0', 'task:critical_executor:frontend#0', 'milestone:#0']);
+    expect(rows[1].seat).toBe(`${rows[0].seat} · 前端`);
+    expect(rows[1].start).toBe('gpt-scene Medium');
+  });
+});
+
 describe('useRepairPreview', () => {
   afterEach(() => vi.unstubAllGlobals());
 
