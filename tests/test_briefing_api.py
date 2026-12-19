@@ -26,6 +26,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from tests import repair_fixtures as fx
 from vibebaton.db import StateStore
 from vibebaton.report import derive_inbox
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
@@ -626,6 +627,8 @@ class TestDeriveBriefing(unittest.TestCase):
         store.log_event("run-fail-low", "task_failed", milestone_id="M1", task_id="T1", message="err")
 
         # run-wait-high: status READY_FOR_FINAL_GATE -> waiting from inbox (signoff), has_failure=False
+        # Simulated pre-contract completion with no reviewed candidate.
+        fx.legacy_sample(store, "run-wait-high")
         store.update_run_status("run-wait-high", RunStatus.READY_FOR_FINAL_GATE, summary="Ready")
         store.log_event("run-wait-high", "ready_for_final_gate", message="Ready")
 

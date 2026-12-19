@@ -395,6 +395,31 @@ def cmd_resolve(args: argparse.Namespace) -> int:
             for issue in issues:
                 print(f"[error] {workflow_recommend.format_provider_readiness_hint(issue)}", file=sys.stderr)
             return 1
+    if args.decision_id is not None:
+        # Purpose-bound decisions, including exact path requests, are settled by ID only.
+        try:
+            result = store.resolve_decision(
+                args.run_id, args.decision, args.note, decision_id=args.decision_id,
+                expected_policy_version=args.expected_policy_version, idempotency_key=args.idempotency_key,
+                repair_paths_digest=args.repair_paths_digest,
+            )
+        except ValueError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 1
+        print(f"[ok] Recorded '{args.decision}' for decision {args.decision_id} of run {args.run_id}")
+        if result["should_start_daemon"] and args.resume:
+            pid, _, error = store.launch_after_resolution(
+                args.run_id, lambda: _spawn_detached_daemon(repo, cfg_path, args.run_id),
+                idempotency_key=args.idempotency_key,
+            )
+            if error is not None:
+                print(f"[error] {error}", file=sys.stderr)
+                return 1
+            print(f"[ok] Resumed detached daemon (pid={pid})")
+        return 0
+    if args.repair_paths_digest is not None:
+        print("[error] --repair-paths-digest requires --decision-id", file=sys.stderr)
+        return 1
     store.record_human_decision(args.run_id, args.decision, args.note)
     print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
     if args.decision == "approve" and args.resume:
@@ -993,6 +1018,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_res.add_argument("--decision", choices=["approve", "reject"], required=True)
     p_res.add_argument("--note", default="")
     p_res.add_argument("--resume", action="store_true", help="Automatically spawn daemon on approve")
+    p_res.add_argument("--decision-id", default=None, help="Resolve exactly this open decision")
+    p_res.add_argument("--expected-policy-version", type=int, default=None)
+    p_res.add_argument("--idempotency-key", default=None)
+    p_res.add_argument("--repair-paths-digest", default=None,
+                       help="Digest of the exact path request being approved")
     p_res.set_defaults(func=cmd_resolve)
 
     p_rep = sub.add_parser("report", help="Generate Build-in-Public Markdown battle report")

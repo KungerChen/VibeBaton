@@ -156,7 +156,15 @@ class NavigationToolParityTests(AssistantChatCase):
 
                 self.assertEqual(self.done(events, "Here are the links.")["tier"], tier)
                 tools = transport.call_args_list[0].kwargs["tools"]
+                query_requirements = {
+                    "get_studio_config": [], "get_git_diff": [],
+                    "get_live_output": ["run_id"], "get_task_diff": ["run_id", "task_id"],
+                    "read_task_file": ["run_id", "task_id", "path"], "get_run_events": ["run_id"],
+                    "get_run_artifact": ["run_id", "kind"], "get_run_diff": ["run_id"],
+                    "get_inbox_and_briefing": [], "get_guided_blueprint": [],
+                }
                 self.assertCountEqual([tool.name for tool in tools], [
+                    *query_requirements,
                     "get_studio_context", "list_locations", "list_glossary_terms", "list_runs", "get_run_state",
                     "get_task_detail",
                     "get_gate_log", "get_plan_lint", "get_failure_diagnosis", "get_git_summary",
@@ -167,6 +175,9 @@ class NavigationToolParityTests(AssistantChatCase):
                     "propose_init_git", "propose_switch_workspace",
                 ])
                 schemas = {tool.name: tool.parameters for tool in tools}
+                for name, required in query_requirements.items():
+                    self.assertIs(schemas[name]["additionalProperties"], False, name)
+                    self.assertCountEqual(schemas[name].get("required", []), required, name)
                 self.assertEqual(schemas["list_locations"], {
                     "type": "object", "properties": {}, "additionalProperties": False,
                 })

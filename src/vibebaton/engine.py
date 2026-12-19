@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import errno
+import hashlib
 import json
 import logging
 import os
@@ -14,8 +15,8 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import asdict, replace
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
+from dataclasses import asdict, dataclass, replace
 from functools import partial
 from itertools import count, takewhile
 from pathlib import Path, PureWindowsPath
@@ -23,9 +24,14 @@ from typing import Any, Iterator, TypedDict, TypeVar
 
 from vibebaton import RESOURCE_ROOT
 from . import credentials, diagnosis, evidence, handoff, model_catalog, plan_lint, pricing, scene_mode, studio_settings
+from . import allocation, git_ops, review_repair as rr
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
-from .cli_runner import CLIResult, invoke_provider
+from .cli_runner import CLIResult, invoke_provider, review_template_error
+from .review_repair import (
+    Contract, NodeKey, Pending, ReviewContext, ReviewFailure, ReviewInvalid, ReviewRequest,
+    compatibility_projection, select_required_issues, summary_deferrals, validate_review,
+)
 from .cli_runner import run_provider_cli as _default_cli_executor
 from .config import (
     BatonConfig,
@@ -37,7 +43,10 @@ from .config import (
     _load_raw_mapping,
     build_model_catalog,
 )
-from .db import ActiveRunError, ApprovalPolicySnapshot, DecisionKind, RunTerminalError, StateStore, run_directory
+from .db import (
+    ActiveRunError, ApprovalPolicySnapshot, DecisionKind, RunTerminalError, StateStore, _is_zero_test_gate_error,
+    _get_process_creation_marker, _is_lock_token_alive, handoff_reviews, handoff_task, handoff_verification, registered_candidates, run_directory,
+)
 from .evidence import receipt_payload, record_gate_receipts, run_snapshot_path, summarize_output_text
 from .gates import GateSuiteResult, out_of_scope_failing_tests, run_gate_suite
 from .git_ops import (
@@ -75,6 +84,8 @@ from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings,
 from .report import compute_run_limit_state
 from .rfc_checker import extract_boundary_sections, extract_verification_commands
 from .schemas import (
+    BlockingIssue,
+    CriterionBinding,
     DeferredScopeItem,
     MilestoneSpec,
     PlanDAG,
@@ -120,20 +131,18 @@ def build_policy_scope_note(policy: ApprovalPolicySnapshot) -> str:
     )
 
 
-def _scope_deferral_items(verdict: ReviewVerdict, workdir: Path, allowed_paths: list[str]) -> list[DeferredScopeItem]:
+def _scope_deferral_items(
+    verdict: ReviewVerdict, workdir: Path, allowed_paths: list[str], *, v1_summary_items: bool = False,
+) -> list[DeferredScopeItem]:
     """Accept only an explicit deferral or unambiguous cross-whitelist items."""
     if verdict.blocking_issues or verdict.escalate_reason:
         return []
     items: list[DeferredScopeItem] = []
     if not verdict.deferred_items:
-        for line in verdict.summary.splitlines():
-            if line.startswith("Scope deferred: "):
-                details = [part.strip() for part in line.removeprefix("Scope deferred: ").split("|")]
-                if len(details) != 3 or not all(details):
-                    return []
-                criterion_ref, missing_behavior, verification_hint = details
-                items.append(DeferredScopeItem(criterion_ref, missing_behavior, [], verification_hint))
-        return items
+        try:
+            return list(summary_deferrals(verdict.summary))
+        except SchemaValidationError:
+            return []
 
     root = workdir.resolve()
     for item in verdict.deferred_items:
@@ -157,7 +166,13 @@ def _scope_deferral_items(verdict: ReviewVerdict, workdir: Path, allowed_paths: 
                 return []
             paths.append(relative)
         if not paths:
-            return []
+            if not v1_summary_items:
+                return []
+            try:
+                if item not in summary_deferrals(verdict.summary):
+                    return []
+            except SchemaValidationError:
+                return []
         items.append(replace(item, suggested_paths=list(dict.fromkeys(paths))))
     return items
 
@@ -308,10 +323,10 @@ _REVIEW_TIER_RULES = (
 
 
 def _current_milestone_events(events: list[dict[str, Any]], milestone_id: str) -> list[dict[str, Any]]:
-    epoch_start = diagnosis._epoch_start_id(events)
+    """The milestone's events since its own latest explicit retry. Task retries do not truncate them."""
     return [
-        event for event in events
-        if int(event["id"]) > epoch_start and event.get("milestone_id") == milestone_id
+        event for event in diagnosis.node_events(events, "milestone", milestone_id)
+        if event.get("milestone_id") == milestone_id
     ]
 
 
@@ -334,7 +349,7 @@ def _count_non_voided_repair_rounds(events: list[dict[str, Any]]) -> int:
             rounds.append((payload.get("round"), "unknown"))
         elif kind in ("milestone_fix_applied", "milestone_fix_error") and rounds and rounds[-1][1] == "unknown":
             rounds[-1] = (rounds[-1][0], "applied" if kind == "milestone_fix_applied" else "error")
-        elif kind == "milestone_fix_round_voided" and rounds and rounds[-1][1] == "unknown":
+        elif kind == "milestone_fix_round_voided" and rounds and rounds[-1][1] != "voided":
             if payload.get("round") == rounds[-1][0]:
                 rounds[-1] = (rounds[-1][0], "voided")
     return sum(1 for _, outcome in rounds if outcome != "voided")
@@ -344,7 +359,7 @@ def milestone_failure_summary(events: list[dict[str, Any]], milestone_id: str) -
     """Name the direct cause of a milestone failure from the current failure epoch.
 
     Uses the milestone's last fix error, review rejection, or gate failure after the
-    latest ``failure_retried``; without evidence it keeps the generic wording.
+    milestone's own latest retry; without evidence it keeps the generic wording.
     """
     current = _current_milestone_events(events, milestone_id)
     cause_index = next(
@@ -417,6 +432,13 @@ class _ProviderQuotaExhausted(RuntimeError):
             else f"Provider quota exhausted for {actor}"
         )
         super().__init__(prefix + (f": {detail}" if detail else ""))
+from .engine_repair import (  # noqa: E402  Phase 32 flows; also re-exported names
+    RepairGateFailed, RepairMixin, RepairStopped, _REPAIR_NOT_STARTED, _RepairCall, _ReviewCall, _ReviewWaiting,
+    _WriterChanged, _active_pin, _retained_repair_seat, _within_launch, prepare_candidate_merge, task_review_duty,
+)
+from .engine_review import ReviewMixin  # noqa: E402
+
+
 
 
 class _NodeModelReassigned(Exception):
@@ -433,6 +455,7 @@ class _ProviderAuthExpired(_ProviderQuotaExhausted):
 
     def __init__(self, provider: str, *, login_cmd: str | None, api_key_env: str | None) -> None:
         self.provider = provider
+        self.review_details: dict[str, str] = {}
         self.login_cmd = login_cmd
         self.api_key_env = api_key_env
         message = f"Provider authentication expired for {provider}."
@@ -459,7 +482,8 @@ class _ReviewerUnavailable(_ProviderQuotaExhausted):
     send unchanged work through remediation rounds.
     """
 
-    def __init__(self, actor: str, result: CLIResult) -> None:
+    def __init__(self, actor: str, result: CLIResult, *, category: str = "review_unavailable") -> None:
+        self.category = category
         detail = result.failure_excerpt(300)
         RuntimeError.__init__(self, f"Reviewer {actor} could not run ({result.status})" + (f": {detail}" if detail else ""))
 
@@ -564,7 +588,7 @@ def record_model_upgrades(
             store.log_event(run_id, "model_upgrade_available", payload={"upgrades": upgrades})
 
 
-class OrchestrationEngine:
+class OrchestrationEngine(RepairMixin, ReviewMixin):
     """Self-hosting 4-tier DAG orchestration engine with hot-reload & quota awareness."""
 
     def __init__(
@@ -714,6 +738,7 @@ class OrchestrationEngine:
             raise ValueError(f"Run {run_id} is {run['status']}, not READY_FOR_FINAL_GATE")
         if "final_merge" not in self.effective_approval_policy(run_id).gates:
             raise ValueError("Run approval policy must include final_merge")
+        self.store.require_final_delivery(run_id, run["result_sha"])
         return run
 
     async def stop_run_for_replan(self, run_id: str, *, timeout_sec: float = 30.0) -> ReplanFailureContext:
@@ -938,6 +963,7 @@ class OrchestrationEngine:
     ) -> None:
         reason = "auth_expired"
         details = {"provider": exc.provider, "login_cmd": exc.login_cmd, "api_key_env": exc.api_key_env}
+        details.update(exc.review_details)
         extra = {"reason": reason, **details}
         self.store.log_event(
             run_id, "provider_auth_expired", actor=exc.provider, milestone_id=milestone_id, task_id=task_id,
@@ -970,6 +996,17 @@ class OrchestrationEngine:
         task_id: str | None = None,
         milestone_id: str | None = None,
     ) -> dict[str, str] | None:
+        # This legacy projection is used only to build scope prompts. Never inject
+        # review, authentication or conflict decisions into a v1 worker prompt.
+        scope = None
+        if self.store.repair_contract(run_id) == Contract.V1:
+            if not (task_id or milestone_id):
+                return None
+            node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
+            current = self.store.get_repair_state(node)
+            scope = current.approval if current else None
+            if not scope or scope.purpose != rr.ApprovalPurpose.SCOPE or not self.store.read_approval(scope):
+                return None
         events = self.store.get_events(run_id, limit=-1)
         blocker_idx = -1
         decision_id = None
@@ -1000,6 +1037,8 @@ class OrchestrationEngine:
                 continue
             resolved_id = payload.get("decision_id")
             legacy = resolved_id is None and event["kind"] == "human_decision" and event["milestone_id"] is None
+            if scope and (resolved_id != scope.decision_id or decision_id != resolved_id):
+                continue
             if resolved_id != decision_id and not legacy:
                 continue
             if payload.get("decision") == "approve":
@@ -1049,7 +1088,10 @@ class OrchestrationEngine:
             or ".." in rel.parts
         ):
             raise ValueError(f"Invalid prompt_file path: {raw!r}")
-        for base in (self.repo_path.resolve(), self.package_root.resolve()):
+        roots = (self.repo_path.resolve(), self.package_root.resolve())
+        if raw == "prompts/repair_v1_worker.md" and self.package_root == RESOURCE_ROOT:
+            roots += (Path(__file__).resolve().parent,)
+        for base in roots:
             cur = base
             for part in rel.parts:
                 cur = cur / part
@@ -1091,12 +1133,13 @@ class OrchestrationEngine:
         role_name: str,
         task_id: str | None,
         milestone_id: str | None,
+        reviewing: bool = False,
     ) -> tuple[ProviderConfig, str] | None:
         events = self.store.get_events(run_id, limit=-1)
         spec: str | None = None
         if task_id:
             nm = diagnosis.node_models(events, "task", task_id)
-            spec = nm.review_model if role_name in ("micro_orchestrator", "milestone_reviewer") else nm.execute_model
+            spec = nm.review_model if reviewing or role_name in ("micro_orchestrator", "milestone_reviewer") else nm.execute_model
         elif milestone_id:
             nm = diagnosis.node_models(events, "milestone", milestone_id)
             spec = nm.fix_model if role_name in ("critical_executor", "bulk_worker") else nm.review_model
@@ -1137,20 +1180,68 @@ class OrchestrationEngine:
         record_role: bool, task_id: str | None = None, milestone_id: str | None = None,
         skip_on_cooldown: bool = False, preserve_artifacts: bool = False,
         recover_cli_startup_errors: bool = False,
+        review_call: _ReviewCall | None = None,
+        reserve_repair: Callable[[str], dict[str, Any] | None] | None = None,
+        scene_writer: bool = False,
+        milestone_wake: Callable[[str, str], None] | None = None,
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
+        metadata: dict[str, Any] = {}
+
+        def skipped_quota(reason: str) -> None:
+            if review_call:
+                self.store.log_event(
+                    run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                    payload=review_call.skipped(active_provider.name, active_model, reason),
+                )
+
+        if review_call:
+            self._check_dispatch_pause(run_id)
+            if not workdir.is_dir():
+                raise NotADirectoryError(workdir)
+            if active_provider.type != "http" and active_provider.command:
+                # Fixed command providers use the same CLI transport as type=cli.
+                flags = read_only_cli_flags(active_provider.command[0])
+                active_provider = _panel_read_only_provider(active_provider, flags)
+            artifact_key = re.sub(r"[^a-zA-Z0-9_-]", "_", artifact_key)[:36]
+            # Dispatch appends only batch-safe ASCII identifiers to this basename.
+            root = self._runtime_dir(run_id)
+            error = review_template_error(
+                active_provider, active_model, workdir=workdir, prompt=full_prompt,
+                prompt_file=root / "prompts" / f"{artifact_key}.md",
+                output_file=root / "out" / f"{artifact_key}.provider.json",
+            )
+            if error:
+                self.store.log_event(
+                    run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                    message=error, payload=review_call.skipped(active_provider.name, active_model, "template_error"),
+                )
+                return CLIResult("error", 2, "", error, 0, [], failure_kind="template_error")
         rt_dir = self._runtime_dir(run_id)
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
         async with self._provider_slot(active_provider):
             self._check_dispatch_pause(run_id)
+            if review_call and self._provider_is_billing_exhausted(active_provider.name):
+                skipped_quota("billing_exhausted")
+                return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
+                                 quota_kind="billing_exhausted", failure_kind="billing_skipped")
+            if milestone_wake and (self.store.get_provider_cooldown(active_provider.name) > 0
+                                   or self._provider_is_billing_exhausted(active_provider.name)):
+                milestone_wake(active_provider.name, active_model)
             # Another in-flight request may set or extend the cooldown while this call waits.
             if skip_on_cooldown and self.store.get_provider_cooldown(active_provider.name) > 0:
                 return None
             while not skip_on_cooldown and (cooldown := self.store.get_provider_cooldown(active_provider.name)) > 0:
+                if review_call:
+                    limits = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
+                    if limits["reached"] is not None:
+                        await self._pause_for_limit(run_id, limits, role_name=role_name, task_id=task_id,
+                                                    milestone_id=milestone_id)
                 quota_row = self._provider_quota_row(active_provider.name)
                 reset_at_val = float(quota_row.get("reset_at") or 0.0) if quota_row else 0.0
                 max_sleep = cfg.policies.max_quota_sleep_sec
                 if reset_at_val > 0.0 and cooldown > max_sleep:
+                    skipped_quota("cooldown_exceeded")
                     raise _ProviderQuotaExhausted(
                         f"{active_provider.name}:{active_model}",
                         CLIResult(
@@ -1169,7 +1260,8 @@ class OrchestrationEngine:
                             f"policies.max_quota_sleep_sec ({max_sleep}s)"
                         ),
                     )
-                if max_sleep > 0 and cooldown > max_sleep:
+                if (review_call or reserve_repair or max_sleep > 0) and cooldown > max_sleep:
+                    skipped_quota("cooldown_exceeded")
                     raise _ProviderQuotaExhausted(
                         f"{active_provider.name}:{active_model}",
                         CLIResult(
@@ -1211,13 +1303,30 @@ class OrchestrationEngine:
                 )
                 reassigned: tuple[ProviderConfig, str] | None = None
 
+                wait_start = time.monotonic()
+
                 def wake_on_reassigned() -> bool:
                     nonlocal reassigned
+                    if milestone_wake:
+                        # The effective lock may have changed before the old provider's timeout.
+                        milestone_wake(active_provider.name, active_model)
+                        return False
+                    if review_call or reserve_repair:
+                        left = self.store.get_provider_cooldown(active_provider.name)
+                        if left and time.monotonic() - wait_start + left > max_sleep + 0.01:
+                            skipped_quota("cooldown_exceeded")
+                            raise _ProviderQuotaExhausted(
+                                f"{active_provider.name}:{active_model}",
+                                CLIResult("rate_limited", 1, "", "Provider wait limit exceeded", 0, []),
+                            )
+                    if review_call:
+                        return False  # A seat override applies to the next review request.
                     reassigned = self._reassigned_ready_node_model(
                         run_id,
                         cfg,
                         active_provider.name,
                         role_name=role_name,
+                        reviewing=review_call is not None,
                         task_id=task_id,
                         milestone_id=milestone_id,
                     )
@@ -1248,7 +1357,11 @@ class OrchestrationEngine:
                 if woken_early and reassigned is not None:
                     raise _NodeModelReassigned(reassigned[0], reassigned[1])
 
-            if run_id in self._limited_runs:
+            if review_call and self._provider_is_billing_exhausted(active_provider.name):
+                skipped_quota("billing_exhausted")
+                return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
+                                 quota_kind="billing_exhausted", failure_kind="billing_skipped")
+            if not review_call and run_id in self._limited_runs:
                 state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
                 if state["reached"] is not None:
                     await self._pause_for_limit(
@@ -1258,7 +1371,44 @@ class OrchestrationEngine:
                         task_id=task_id,
                         milestone_id=milestone_id,
                     )
-            if preserve_artifacts:
+            if review_call:
+                req = review_call.request
+                call_id = uuid.uuid4().hex
+                metadata = dict(call_id=call_id, purpose=review_call.purpose, template_version=1,
+                                template=review_call.template,
+                                template_sha256=hashlib.sha256(review_call.instructions.encode()).hexdigest(),
+                                role=role_name, provider=active_provider.name, model=active_model)
+                metadata.update(context_hash=review_call.context_hash, lineup=list(review_call.lineup))
+                if resolve_ref_sha(workdir, "HEAD") != req.candidate.candidate_sha:
+                    raise SchemaValidationError("Review candidate changed before dispatch")
+                branch = self._review_workspace(workdir, req.candidate.tree_sha)
+                with self.store.review_dispatch(
+                    req, expected_attempts=sum(c["correction"] == req.correction for c in review_call.prior),
+                    actor=f"{role_name}:{active_model}", task_id=task_id, milestone_id=milestone_id,
+                    message=f"Invoking {role_name} ({active_provider.name}/{active_model})", payload=metadata,
+                ) as attempt:
+                    if attempt is not None:
+                        request_hash = hashlib.sha256(req.review_id.encode()).hexdigest()[:8]
+                        cycle = str(req.candidate.cycle)[-19:]
+                        artifact_key = (f"{artifact_key}_c{cycle}_{request_hash}_x{req.correction}"
+                                        f"_a{attempt}_{call_id}")
+                        metadata["artifact_key"] = artifact_key
+                        prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
+                        prompt_file.parent.mkdir(parents=True, exist_ok=True)
+                        if any(os.path.lexists(rt_dir / "out" / f"{artifact_key}{suffix}")
+                               for suffix in (".json", ".provider.json")):
+                            raise FileExistsError(artifact_key)
+                        with prompt_file.with_suffix(".template").open("xb") as stream:
+                            stream.write(review_call.instructions.encode())
+                        with prompt_file.open("x", encoding="utf-8") as stream:
+                            stream.write(full_prompt)
+                if attempt is None:
+                    await self._pause_for_limit(
+                        run_id, compute_run_limit_state(self.store.get_events(run_id, limit=-1)),
+                        role_name=role_name, task_id=task_id, milestone_id=milestone_id,
+                    )
+                    raise RunLimitPause()
+            elif preserve_artifacts:
                 # Keep the logical key for the first dispatch. Reserve a new prompt file
                 # for each later dispatch, including when an interrupted attempt resumes.
                 base_key = artifact_key
@@ -1274,23 +1424,63 @@ class OrchestrationEngine:
                         stream.write(full_prompt)
                     break
             output_file = rt_dir / "out" / f"{artifact_key}.json"
+            # A CLI can write a different response from the one parsed from stdout.
+            provider_output = output_file.with_suffix(".provider.json") if review_call else output_file
             transport_model = active_model
             effort: str | None = None
             if active_provider.type == "http":
                 transport_model, _, effort_suffix = active_model.partition("@")
                 effort = effort_suffix or None
                 # The CLI runner saves the prompt itself; HTTP calls need it saved here.
-                if not preserve_artifacts:
+                if not preserve_artifacts and not review_call:
                     prompt_file.parent.mkdir(parents=True, exist_ok=True)
                     prompt_file.write_text(full_prompt, encoding="utf-8")
-            self._check_dispatch_pause(run_id)
+            if not review_call:
+                self._check_dispatch_pause(run_id)
             # Output left under this key belongs to an earlier call; the new call must not inherit it.
             live_file = rt_dir / "live" / f"{artifact_key}.log"
             try:
                 live_file.unlink(missing_ok=True)
             except OSError:
                 pass
-            if record_role:
+            writer_base = None
+            if reserve_repair:
+                # Validate the *actual* prompt, paths and resolved Windows shim
+                # before reserving a billable call or claiming a repair round.
+                if not allocation.repair_command_ready(
+                    active_provider, active_model, workdir, prompt_file, provider_output, full_prompt
+                ):
+                    prompt_file.unlink(missing_ok=True)
+                    return CLIResult("error", 2, "", "Repair command rejected before dispatch", 0, [],
+                                     failure_kind="template_error")
+                try:
+                    reservation = reserve_repair(artifact_key)
+                except Exception:
+                    prompt_file.unlink(missing_ok=True)
+                    raise
+                if reservation is None:
+                    prompt_file.unlink(missing_ok=True)
+                    return None
+                metadata = reservation
+            elif record_role and not review_call:
+                if (artifact_key.startswith("merge_") and "_resolve_" in artifact_key
+                        and self.store.repair_contract(run_id) == Contract.V1):
+                    metadata = dict(call_id=uuid.uuid4().hex, purpose="merge_conflict", artifact_key=artifact_key,
+                                    role=role_name, provider=active_provider.name, model=active_model)
+                if (task_id and artifact_key.startswith(f"{task_id}_exec_")
+                        and self.store.repair_contract(run_id) == Contract.V1):
+                    if not self._task_target_allowed(run_id, task_id, role_name, active_provider, active_model, cfg):
+                        return CLIResult("error", 2, "", "Worker outside current execution authority", 0, [],
+                                         failure_kind="template_error")
+                    cycle = rr.node_cycle(self.store.get_events(run_id, limit=-1), NodeKey(run_id, "task", task_id))
+                    try:
+                        writer_base = git_ops.writer_snapshot(workdir)
+                    except (OSError, GitError) as exc:
+                        raise _WriterChanged("unverifiable_worker_input") from exc
+                    metadata = dict(call_id=uuid.uuid4().hex, purpose="task_execute", artifact_key=artifact_key,
+                                    node_kind="task", target_id=task_id, selection_source="scene" if scene_writer else "lineup",
+                                    cycle=cycle,
+                                    role=role_name, provider=active_provider.name, model=active_model)
                 self.store.log_event(
                     run_id,
                     "role_invoked",
@@ -1299,7 +1489,7 @@ class OrchestrationEngine:
                     milestone_id=milestone_id,
                     message=f"Invoking {role_name} ({active_provider.name}/{active_model})",
                     # Names this call's prompt and output files under the run directory.
-                    payload={"artifact_key": artifact_key},
+                    payload=metadata or {"artifact_key": artifact_key},
                 )
             res = await invoke_provider(
                 active_provider,
@@ -1308,7 +1498,7 @@ class OrchestrationEngine:
                 prompt=full_prompt,
                 cwd=workdir,
                 prompt_file=prompt_file,
-                output_file=output_file,
+                output_file=None if review_call and active_provider.type == "http" else provider_output,
                 credentials_path=self.credentials_path,
                 cli_executor=None if run_provider_cli is _default_cli_executor else run_provider_cli,
                 pricing_settings=cfg.pricing,
@@ -1321,14 +1511,43 @@ class OrchestrationEngine:
                     "VIBEBATON_MILESTONE_ID": milestone_id or "",
                 },
                 **({"recover_startup_errors": True} if recover_cli_startup_errors else {}),
+                **({"review_startup": True} if review_call else {}),
                 **({} if active_provider.type == "http" else {"live_file": live_file}),
             )
-            # CLIs that reply on stdout leave no output file; save the reply the run used.
-            if res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
-                output_file.parent.mkdir(parents=True, exist_ok=True)
-                output_file.write_text(res.text, encoding="utf-8")
+
+            def save_reply() -> None:
+                # Some CLIs only reply on stdout. Keep the actual reply used by the engine.
+                if review_call:
+                    output_file.parent.mkdir(parents=True, exist_ok=True)
+                    try:
+                        reply = res.text
+                        reply.encode("utf-8")
+                    except UnicodeEncodeError:
+                        # Keep the invalid transport string reversible. Validate the original below.
+                        reply = json.dumps(reply, ensure_ascii=True)
+                    output_file.write_text(reply, encoding="utf-8", newline="")
+                elif res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
+                    output_file.parent.mkdir(parents=True, exist_ok=True)
+                    output_file.write_text(res.text, encoding="utf-8")
+
+            if not review_call:
+                if metadata:
+                    res = replace(res, call_id=metadata["call_id"], artifact_key=artifact_key)
+                    if (reserve_repair or metadata.get("purpose") == "task_execute") and res.failure_kind:
+                        metadata["failure_kind"] = res.failure_kind
+                if not reserve_repair:
+                    save_reply()
+            else:
+                kind = res.failure_kind or {
+                    "error": "http_error" if active_provider.type == "http" else "cli_error",
+                    "rate_limited": res.quota_kind or "window_cooldown",
+                }.get(res.status, res.status)
+                res = replace(res, call_id=metadata["call_id"], artifact_key=artifact_key,
+                              failure_kind=kind if res.status != "ok" else "")
+                metadata["failure_kind"] = res.failure_kind
             if record_role:
                 payload: dict[str, str | int | float] = {
+                    **metadata,
                     "role": role_name,
                     "provider": active_provider.name,
                     "model": active_model,
@@ -1359,6 +1578,24 @@ class OrchestrationEngine:
                     ),
                     payload=payload,
                 )
+            if writer_base and res.status != "ok":
+                try:
+                    if res.status in ("timeout", "stalled") or git_ops.writer_snapshot(workdir) != writer_base:
+                        raise _WriterChanged("failed_worker_may_have_written")
+                except (OSError, GitError) as exc:
+                    raise _WriterChanged("unverifiable_worker_output") from exc
+            if reserve_repair:
+                save_reply()
+            if review_call:
+                save_reply()
+                try:
+                    if (resolve_ref_sha(workdir, "HEAD") != req.candidate.candidate_sha
+                            or self._review_workspace(workdir, req.candidate.tree_sha) != branch):
+                        raise SchemaValidationError("Review candidate changed during dispatch")
+                except (GitError, SchemaValidationError):
+                    self.store.log_event(run_id, "review_workspace_changed", task_id=task_id,
+                                         milestone_id=milestone_id, payload={"call_id": call_id})
+                    raise
             if res.status == "ok":
                 # The reply is in the artifacts now. A failed call keeps its live output for diagnosis.
                 try:
@@ -1382,12 +1619,22 @@ class OrchestrationEngine:
         preferred: Sequence[str] = (),
         recover_lineup_cli_errors: bool = False,
         cfg: BatonConfig | None = None,
+        review_call: _ReviewCall | None = None,
+        repair_call: _RepairCall | None = None,
+        reserve_milestone: Callable[[str, str, str], dict[str, Any]] | None = None,
+        milestone_targets: Callable[[], tuple[rr.RepairTarget, ...]] | None = None,
+        milestone_wake: Callable[[str, str], None] | None = None,
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
         Authentication failures and exhausted quota waits always advance to the next fallback.
         ``fallback_on_error`` enables fallback for other errors on the normal dispatch path.
         """
+        if repair_call:
+            # Consume preferred, primary and fallback seats exclusively through the frozen plan.
+            return await self._invoke_repair_targets(
+                repair_call, prompt, workdir, artifact_key, milestone_id, max_rate_limit_waits,
+            )
         cfg = self.cfg if cfg is None else cfg
         if role_name not in cfg.roles:
             raise KeyError(f"Unknown role '{role_name}'. Available roles: {sorted(cfg.roles)}")
@@ -1402,7 +1649,56 @@ class OrchestrationEngine:
         if provider is None and not preferred and not recover_lineup_cli_errors:
             raise RuntimeError(f"Role '{role_name}' uses 'host_native' and cannot be invoked as a CLI subprocess.")
 
-        system_prefix = self._load_prompt_template(role)
+        review_preferences = preferred if review_call else ()
+        retries: dict[tuple[str, str], int] = {}
+        last_auth = None
+        prior_failure = None
+        if review_call:
+            # Scene, primary and fallback seats share the same retry and cooldown budget.
+            seats = list(review_call.lineup)
+            for done in review_call.prior:
+                seat = (done["provider"], done["model"])
+                spec = ":".join(seat)
+                if done["correction"] != review_call.request.correction:
+                    if done["status"] == "ok" and spec in seats:
+                        seats.remove(spec)
+                        seats.insert(0, spec)
+                    continue
+                if done.get("login_approved"):
+                    continue
+                if done["status"] == "auth_failed":
+                    last_auth = seat[0]
+                else:
+                    prior_failure = CLIResult("error", 1, "", done["failure_kind"], 0, []), spec
+                if done["status"] == "rate_limited" and done["failure_kind"] != "billing_exhausted":
+                    retries[seat] = retries.get(seat, 0) + 1
+                    if retries[seat] <= max_rate_limit_waits:
+                        continue
+                if spec in seats:
+                    seats.remove(spec)
+            targets = []
+            for spec in seats:
+                name, _, model = spec.partition(":")
+                if name == "host_native" or name not in cfg.providers:
+                    self.store.log_event(
+                        run_id, "review_target_skipped", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                        payload=review_call.skipped(name, model, "provider_missing"),
+                    )
+                    continue
+                targets.append(FallbackTarget(name, model))
+            if not targets:
+                if last_auth and not prior_failure and last_auth in cfg.providers:
+                    self._raise_review_auth(cfg, last_auth, review_call)
+                raise _ReviewerUnavailable(role_name, CLIResult("error", 1, "", "No remaining reviewers", 0, []))
+            primary, *fallbacks = targets
+            role = replace(role, provider=primary.provider, model=primary.model, fallback=fallbacks)
+            provider = cfg.providers[primary.provider]
+            lineup_error = None
+            preferred = ()
+            fallback_on_error = True
+            system_prefix = review_call.instructions
+        else:
+            system_prefix = self._load_prompt_template(role)
         full_prompt = f"{system_prefix.strip()}\n\n---\n\n{prompt}" if system_prefix.strip() else prompt
 
         def scene_fallback(target: str, reason: str) -> None:
@@ -1412,6 +1708,7 @@ class OrchestrationEngine:
                 payload={"role": role_name, "target": target, "reason": reason},
             )
 
+        direct_scene = None
         for spec in preferred:
             if spec.partition(":")[0] not in cfg.providers:
                 scene_fallback(spec, "provider_missing")
@@ -1421,6 +1718,8 @@ class OrchestrationEngine:
                 scene_fallback(spec, "provider_missing")
                 continue
             if provider is not None and (target_provider.name, target_role.model) == (provider.name, role.model):
+                # The coalesced primary is still a scene selection.
+                direct_scene = (target_provider.name, target_role.model)
                 break
             target = f"{target_provider.name}:{target_role.model}"
             if self._provider_is_billing_exhausted(target_provider.name):
@@ -1433,7 +1732,8 @@ class OrchestrationEngine:
                 preferred_result = await self._dispatch_provider(
                     run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
                     record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
-                    preserve_artifacts=True, recover_cli_startup_errors=True,
+                    preserve_artifacts=True, recover_cli_startup_errors=True, review_call=review_call,
+                    scene_writer=True,
                 )
             except _NodeModelReassigned as reassigned:
                 target_provider = reassigned.provider
@@ -1441,7 +1741,7 @@ class OrchestrationEngine:
                 preferred_result = await self._dispatch_provider(
                     run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
                     record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
-                    preserve_artifacts=True, recover_cli_startup_errors=True,
+                    preserve_artifacts=True, recover_cli_startup_errors=True, review_call=review_call,
                 )
             if preferred_result is None:
                 scene_fallback(target, "cooldown")
@@ -1501,9 +1801,18 @@ class OrchestrationEngine:
         rate_limit_attempts = 0
         active_provider = provider
         active_model = role.model
-        remaining_fallbacks = list(role.fallback)
+        attempted_writers: dict[rr.RepairTarget, CLIResult] = {}
+
+        def writer_fallbacks() -> list[FallbackTarget]:
+            if milestone_targets is None:
+                return list(role.fallback)
+            current = rr.RepairTarget.from_spec(role_name, active_provider.name, active_model)
+            return [FallbackTarget(t.provider, t.spec) for t in milestone_targets()
+                    if t != current and t not in attempted_writers]
+
+        remaining_fallbacks = writer_fallbacks()
         following_auth_failure = False
-        last_non_auth: tuple[CLIResult, str] | None = None
+        last_non_auth: tuple[CLIResult, str] | None = prior_failure
 
         def _ready_fallback_available() -> bool:
             for fb in remaining_fallbacks:
@@ -1514,6 +1823,17 @@ class OrchestrationEngine:
             return False
 
         def _pop_next_fallback(skip_unavailable: bool = False) -> FallbackTarget | None:
+            if review_call:
+                # Keep cooling targets in the lineup if a ready target fails.
+                eligible = (
+                    (self.store.get_provider_cooldown(fb.provider), index)
+                    for index, fb in enumerate(remaining_fallbacks)
+                    if fb.provider in cfg.providers and not self._provider_is_billing_exhausted(fb.provider)
+                )
+                best = min(eligible, default=None)
+                if best is None or best[0] > cfg.policies.max_quota_sleep_sec:
+                    return None
+                return remaining_fallbacks.pop(best[1])
             while remaining_fallbacks:
                 fb = remaining_fallbacks.pop(0)
                 if fb.provider not in cfg.providers:
@@ -1527,13 +1847,24 @@ class OrchestrationEngine:
             return None
 
         while True:
-            if remaining_fallbacks and (
-                self.store.get_provider_cooldown(active_provider.name) > 0
-                or self._provider_is_billing_exhausted(active_provider.name)
-            ) and _ready_fallback_available():
+            if review_call:
+                rate_limit_attempts = retries.get((active_provider.name, active_model), 0)
+            switch = False
+            recheck_after_slot = False
+            if remaining_fallbacks:
+                cooldown = self.store.get_provider_cooldown(active_provider.name)
+                exhausted = self._provider_is_billing_exhausted(active_provider.name)
+                recheck_after_slot = review_call is not None and cooldown <= 0
+                over_limit = review_call and (exhausted or cooldown > cfg.policies.max_quota_sleep_sec)
+                switch = over_limit or ((cooldown > 0 or exhausted) and _ready_fallback_available())
+            if switch:
                 next_fb = _pop_next_fallback(skip_unavailable=True)
                 if next_fb is not None:
-                    reason_tag = "billing_exhausted" if self._provider_is_billing_exhausted(active_provider.name) else "cooldown"
+                    # A ready alternative can fail while the untried primary recovers.
+                    seat = (active_provider.name, active_model)
+                    if review_call and not over_limit:
+                        remaining_fallbacks.insert(0, FallbackTarget(*seat))
+                    reason_tag = "billing_exhausted" if exhausted else "cooldown"
                     target = f"{next_fb.provider}/{next_fb.model}"
                     self.store.log_event(
                         run_id,
@@ -1552,13 +1883,40 @@ class OrchestrationEngine:
             try:
                 res = await self._dispatch_provider(
                     run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
-                    record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred),
-                    recover_cli_startup_errors=recover_lineup_cli_errors,
+                    record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred or reserve_milestone),
+                    recover_cli_startup_errors=recover_lineup_cli_errors, review_call=review_call,
+                    skip_on_cooldown=recheck_after_slot,
+                    reserve_repair=(lambda key: reserve_milestone(key, active_provider.name, active_model))
+                    if reserve_milestone else None,
+                    scene_writer=direct_scene == (active_provider.name, active_model),
+                    **({"milestone_wake": milestone_wake} if milestone_wake else {}),
                 )
+            except _ProviderQuotaExhausted:
+                if not review_call:
+                    raise
+                alternative = _pop_next_fallback()
+                if alternative is None:
+                    raise
+                active_provider = cfg.providers[alternative.provider]
+                active_model = alternative.model
+                continue
             except _NodeModelReassigned as reassigned:
                 old_target = f"{active_provider.name}/{active_model}"
                 active_provider = reassigned.provider
                 active_model = reassigned.model
+                if milestone_targets is not None:
+                    # A new lock replaces the whole plan, including its remaining fallbacks.
+                    # Never turn a previous authentication failure into a second paid attempt.
+                    selected = rr.RepairTarget.from_spec(role_name, active_provider.name, active_model)
+                    previous = attempted_writers.get(selected)
+                    if previous is not None:
+                        if previous.status == "auth_failed":
+                            self._raise_review_auth(cfg, active_provider.name)
+                        return previous, f"{active_provider.name}:{active_model}"
+                    provider = active_provider
+                    remaining_fallbacks = writer_fallbacks()
+                    last_non_auth = None
+                    last_auth = None
                 rate_limit_attempts = 0
                 following_auth_failure = False
                 self.store.log_event(
@@ -1571,15 +1929,27 @@ class OrchestrationEngine:
                     payload={"reason": "node_model_updated", "model": f"{active_provider.name}:{active_model}"},
                 )
                 continue
-            assert res is not None  # The lineup waits for cooldowns.
+            if res is None:
+                # Cooling began while queued. Re-evaluate every seat before waiting.
+                continue
             actor = f"{active_provider.name}:{active_model}"
-            if res.status != "auth_failed":
+            if review_call and res.call_id:
+                review_call = replace(review_call, prior=(*review_call.prior, dict(
+                    correction=review_call.request.correction, provider=active_provider.name,
+                    model=active_model, call_id=res.call_id, status=res.status)))
+            if milestone_targets is not None and res.call_id:
+                attempted_writers[rr.RepairTarget.from_spec(role_name, active_provider.name, active_model)] = res
+            if res.status == "auth_failed":
+                last_auth = active_provider.name
+                if milestone_targets is not None:
+                    remaining_fallbacks = writer_fallbacks()
+            elif not review_call or res.failure_kind not in ("template_error", "billing_skipped"):
                 last_non_auth = res, actor
             if res.status == "ok":
                 self.store.reset_provider_backoff(active_provider.name, only_if_expired=True)
                 return res, actor
 
-            if res.status == "rate_limited":
+            if res.status == "rate_limited" and res.failure_kind != "billing_skipped":
                 is_billing = res.quota_kind == "billing_exhausted"
                 wait_sec = self.store.trigger_provider_cooldown(
                     active_provider.name,
@@ -1608,11 +1978,15 @@ class OrchestrationEngine:
                     ),
                     payload=q_payload,
                 )
-                if following_auth_failure:
+                if following_auth_failure and not review_call:
                     return res, actor
                 if is_billing:
                     # Hard balance exhaustion never enters a cooldown loop; try next fallback or escalate immediately.
                     pass
+                elif review_call:
+                    if rate_limit_attempts < max_rate_limit_waits and wait_sec <= cfg.policies.max_quota_sleep_sec:
+                        retries[active_provider.name, active_model] = rate_limit_attempts + 1
+                        remaining_fallbacks.append(FallbackTarget(active_provider.name, active_model))
                 elif res.reliable_reset and res.reset_at is not None:
                     if _ready_fallback_available():
                         # Zero-wait switch to an already-ready fallback rather than sleeping until reset.
@@ -1621,7 +1995,7 @@ class OrchestrationEngine:
                         if not remaining_fallbacks:
                             return res, actor
                     elif wait_sec <= cfg.policies.max_quota_sleep_sec:
-                        # No ready fallback: sleep until deterministic reset without burning retry budgets.
+                        # Legacy deterministic resets do not consume the wait budget.
                         continue
                     else:
                         if not any(
@@ -1642,7 +2016,7 @@ class OrchestrationEngine:
                     rate_limit_attempts += 1
                     if rate_limit_attempts <= max_rate_limit_waits:
                         continue
-            elif res.status != "auth_failed" and (following_auth_failure or not fallback_on_error):
+            elif res.status != "auth_failed" and ((following_auth_failure and not review_call) or not fallback_on_error):
                 return res, actor
 
             next_fb = _pop_next_fallback(skip_unavailable=False)
@@ -1656,10 +2030,13 @@ class OrchestrationEngine:
                     message = (f"{active_provider.name}/{active_model} failed ({res.status}); switching "
                                f"{role_name} to fallback {target}")
                     payload = {"reason": res.status}
-                self.store.log_event(
-                    run_id, "role_fallback", actor=role_name, task_id=task_id, milestone_id=milestone_id,
-                    message=message, payload=payload,
-                )
+                if actor in review_preferences:
+                    scene_fallback(actor, res.status)
+                else:
+                    self.store.log_event(
+                        run_id, "role_fallback", actor=role_name, task_id=task_id, milestone_id=milestone_id,
+                        message=message, payload=payload,
+                    )
                 active_provider = cfg.providers[fallback.provider]
                 active_model = fallback.model
                 rate_limit_attempts = 0
@@ -1669,10 +2046,10 @@ class OrchestrationEngine:
                     # A mixed chain retains the last failure the caller can handle normally.
                     return last_non_auth
                 # The responses already establish the auth state. Use the configured login recipe.
-                hint = provider_hints(
-                    ReadinessSnapshot(()), {"drivers": [], "http_api_keys_present": [], "scanned_at": 0.0}, cfg,
-                )[provider.name]
-                raise _ProviderAuthExpired(provider.name, login_cmd=hint.login_cmd, api_key_env=hint.api_key_env)
+                if not last_auth:
+                    return res, actor  # The entire lineup was skipped before dispatch.
+                login_provider = last_auth if review_call or milestone_targets is not None else provider.name
+                self._raise_review_auth(cfg, login_provider, review_call)
 
     async def _run_gates(
         self, run_id: str, scope: str, target_id: str, commands: list[str], workdir: Path,
@@ -1720,12 +2097,25 @@ class OrchestrationEngine:
         scope_id: str,
         on_merged: Callable[[], None] | None = None,
         source_sha: str | None = None,
+        legacy_scene: bool = False,
+        on_merge_base: Callable[[str], None] | None = None,
+        isolate_at: str | None = None,
+        on_resolution_attempt: Callable[[list[str]], None] | None = None,
     ) -> MergeResult:
         """Serialize integration merges and dispatch callbacks on the engine event loop."""
-        async with self._merge_lock:
+        # Isolated resolutions are called by _publish_candidate under the same lock.
+        async with (nullcontext() if isolate_at is not None else self._merge_lock):
+            if on_merge_base is not None:
+                on_merge_base(resolve_ref_sha(self.repo_path, f"refs/heads/{target_branch}"))
             policies = self.cfg.policies
             worktree_root = self._worktree_root()
             squash_merge = partial(merge_branch_into, source_sha=source_sha) if source_sha else merge_branch_into
+            if legacy_scene:
+                squash_merge = partial(merge_branch_into, source_sha=source_sha, legacy_scene=True)
+            if isolate_at is not None:
+                if not source_sha or not self._merge_lock.locked():
+                    raise GitError("Isolated resolution requires a pinned source and merge lock")
+                squash_merge = partial(merge_branch_into, source_sha=source_sha, isolate_at=isolate_at)
             if not policies.auto_resolve_merge_conflicts:
                 try:
                     result = merge_branch_with_resolver(
@@ -1773,6 +2163,8 @@ class OrchestrationEngine:
                     model_overrides=json.loads(run.get("model_overrides_json") or "{}"),
                 )
                 attempts += 1
+                if on_resolution_attempt is not None:
+                    on_resolution_attempt(files.copy())
                 return res.status == "ok"
 
             def resolver(merge_wt: Path, files: list[str], context: str) -> bool:
@@ -2095,6 +2487,10 @@ class OrchestrationEngine:
                     if outcome != "decided":
                         return RunStatus(self.store.get_run(run_id)["status"])
 
+                if self.store.repair_contract(run_id) == Contract.V1:
+                    self.store.freeze_merge_branches(run_id, base_branch, dev_branch)
+                    self._repair_snapshots(run_id, catalog)
+
                 # Stage 2: Milestones
                 for index, milestone in enumerate(plan.milestones):
                     m_rows = {m["id"]: m for m in self.store.get_milestones(run_id)}
@@ -2184,9 +2580,12 @@ class OrchestrationEngine:
         except _ProviderQuotaExhausted as exc:
             await self._request_human_decision(run_id, None, str(exc), candidate_sha=run["start_sha"])
             return RunStatus(self.store.get_run(run_id)["status"])
+        except _ReviewWaiting:
+            return RunStatus(self.store.get_run(run_id)["status"])
         except RunLimitPause:
             await self._stop_if_paused(self.store.get_run(run_id), self._run_children.get(run_id, ()))
-            return RunStatus.PAUSED
+            current = self.store.get_run(run_id)
+            return RunStatus.WAITING_HUMAN if current["status"] == RunStatus.WAITING_HUMAN else RunStatus.PAUSED
         except Exception as exc:
             current = self.store.get_run(run_id)
             if current and current["status"] == RunStatus.PAUSED and self.store.is_stop_requested(run_id):
@@ -2550,7 +2949,10 @@ class OrchestrationEngine:
         tasks_by_id: dict[str, TaskSpec] = {t.id: t for t in milestone.tasks}
         in_flight: dict[str, asyncio.Task[bool]] = {}
         halted_ids: set[str] = set()
+        resumed_reviews: set[tuple[str, str]] = set()
         cancel_on_unwind = False
+        # A targeted retry persists its selection. Pause, restart and approvals read the same set.
+        selected = diagnosis.targeted_retry(self.store.get_events(run_id, limit=-1), milestone.id)
 
         try:
             while True:
@@ -2562,9 +2964,17 @@ class OrchestrationEngine:
                 done_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.PASSED.value}
                 failed_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.FAILED.value}
                 waiting_ids = {tid for tid, r in db_tasks.items() if r["status"] == TaskStatus.WAITING_HUMAN.value}
-                # A person can approve a halted task's decision while other tasks still run. The task is
-                # PENDING again: schedule it in this pass instead of exiting once the others finish.
+                # Approval can arrive while the old coroutine unwinds. Only take a newly
+                # queued review once, even if the same held coroutine returns False again.
                 reopened = {tid for tid in halted_ids if db_tasks.get(tid, {}).get("status") == TaskStatus.PENDING.value}
+                for tid in halted_ids:
+                    if db_tasks.get(tid, {}).get("status") == TaskStatus.REVIEWING:
+                        state = self.store.get_repair_state(NodeKey(run_id, "task", tid))
+                        if state and state.pending and state.pending.kind == "review":
+                            key = (tid, state.pending.request.review_id)
+                            if key not in resumed_reviews:
+                                resumed_reviews.add(key)
+                                reopened.add(tid)
                 if reopened:
                     halted_ids -= reopened
                     current_run = self.store.get_run(run_id)
@@ -2572,7 +2982,9 @@ class OrchestrationEngine:
                             and not waiting_ids and not self.store.list_open_decisions(run_id)):
                         self.store.update_run_status(run_id, RunStatus.RUNNING)
 
-                if failed_ids:
+                # Unselected failures stay FAILED: not dispatched, and not blocking the selected tasks.
+                parked = failed_ids - set(selected) if selected is not None else set()
+                if failed_ids - parked:
                     if in_flight:
                         await asyncio.gather(*in_flight.values(), return_exceptions=True)
                     self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
@@ -2611,8 +3023,10 @@ class OrchestrationEngine:
                 for tid, spec in tasks_by_id.items():
                     if tid in done_ids or tid in in_flight or tid in waiting_ids or tid in halted_ids:
                         continue
+                    if parked and tid not in selected:
+                        continue  # Until every failure is resolved, only the selected tasks run.
                     if all(dep in done_ids or dep not in tasks_by_id for dep in spec.depends_on):
-                        if not self.store.try_dispatch_task(run_id, tid):
+                        if not self.store.try_dispatch_task(run_id, tid, resume_existing=True):
                             break
                         task = asyncio.create_task(
                             self._execute_task(
@@ -2635,6 +3049,21 @@ class OrchestrationEngine:
                     if await self._stop_if_paused(self.store.get_run(run_id)):
                         return False
                     if halted_ids:
+                        return False
+                    if parked:
+                        # No milestone review, no downstream work and no automatic retry of the rest.
+                        remaining = sorted(parked)
+                        self.store.log_event(
+                            run_id, "targeted_retry_incomplete", milestone_id=milestone.id,
+                            message=f"Selected tasks finished; still failed: {', '.join(remaining)}",
+                            payload={"task_ids": list(selected), "remaining_task_ids": remaining},
+                        )
+                        self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
+                        await self._fail_milestone(
+                            run_id, milestone.id,
+                            f"Milestone {milestone.id}: tasks still failed: {', '.join(remaining)}",
+                            title="Failed tasks remain", action_hint="Retry the remaining failed tasks in Studio.",
+                        )
                         return False
                     message = "No runnable tasks remaining before milestone completion."
                     self.store.log_event(
@@ -2696,6 +3125,7 @@ class OrchestrationEngine:
         role_name: str,
         overrides: dict[str, str],
         step_up_target: tuple[str, str] | None,
+        *, repair_v1: bool = False,
     ) -> tuple[str, str, str, bool]:
         """Resolve a worker target and indicate whether it honors the planner's pin."""
         if role_name in overrides:
@@ -2708,6 +3138,19 @@ class OrchestrationEngine:
         pin = None
         if task.pinned and task.assigned_model:
             pin = parse_model_spec(task.assigned_model, cfg.roles[task.assignee_role].provider, cfg.providers)
+            if repair_v1 and pin[0] == "claude_sub":
+                base, suffix, effort = pin[1].partition("@")
+                canonical = rr.canonical_repair_model(pin[0], base)
+                for cap in catalog:
+                    model = cap.model.partition("@")[0]
+                    if cap.provider == pin[0] and rr.canonical_repair_model(pin[0], model) == canonical:
+                        pin = pin[0], model + suffix + effort
+                        task = replace(task, assigned_model=":".join(pin))
+                        break
+        if repair_v1 and pin:
+            # Resolve a pin's inherited speed in its original execution seat.
+            pin = pin[0], allocation._with_role_speed(cfg.roles[task.assignee_role], *pin)
+            task = replace(task, assigned_model=":".join(pin))
         if role_name != task.assignee_role:
             # Reallocate for the specialist role while retaining the original provider of a pin.
             task = replace(
@@ -2723,7 +3166,12 @@ class OrchestrationEngine:
             # A model added by hot reload can become the role default before the next catalog is built.
             return role.provider, role.model, "Using the hot-reloaded role default.", False
 
-        provider, model, reason = resolve_task_allocation(task, cfg, catalog, cfg.policies.budget_profile)
+        provider, model, reason = resolve_task_allocation(
+            task, cfg, catalog, cfg.policies.budget_profile, execution_only=repair_v1,
+        )
+        if repair_v1 and pin:
+            capability = allocation._find_capability(catalog, *pin)
+            pin = (pin[0], allocation._with_role_speed(role, *pin)) if capability and capability.ready else None
         return provider, model, reason, (provider, model) == pin
 
     async def _execute_task(
@@ -2765,8 +3213,10 @@ class OrchestrationEngine:
         escalated_in_retry = False
         step_up_target: tuple[str, str] | None = None
         if overlay.retry_model:
-            # A later role escalation clears any step-up made for the previous role.
-            for event in takewhile(lambda event: event["kind"] != "failure_retried", reversed(events)):
+            # A later role escalation clears any step-up made for the previous role. Only this
+            # task's own retry starts its cycle; a sibling's retry does not truncate it.
+            cycle_start = diagnosis.node_retry(events, "task", spec.id)[0]
+            for event in takewhile(lambda event: event["id"] > cycle_start, reversed(events)):
                 if event["task_id"] != spec.id:
                     continue
                 if event["kind"] == "task_escalated":
@@ -2799,22 +3249,76 @@ class OrchestrationEngine:
         feedback_context = ""
         planned_task = replace(spec)
         tried_targets: set[tuple[str, str]] = set()
+        repair_v1 = self.store.repair_contract(run_id) == Contract.V1
+        snapshot = (rr.decode_repair_snapshot(self._repair_snapshots(run_id, catalog)["task:" + spec.id])
+                    if repair_v1 else None)
+
+        pending_step = None
+        pending_escalation = None
+        retain_failed_writer = False
+        task_key = NodeKey(run_id, "task", spec.id)
+        # Never let create_worktree reset a candidate owned by the recovery path.
+        prepared = self.store.pending_task_merge(task_key) if repair_v1 and any(
+            e["kind"] == "task_merge_prepared" and e["task_id"] == spec.id for e in events) else None
+        stored = self.store.get_repair_state(task_key) if repair_v1 else None
+        obligation = handoff_task(events, spec.id) if repair_v1 else None
+        incoming = bool(obligation and (not stored or stored.cycle != obligation["retry_event_id"]))
+        cycle = rr.node_cycle(events, task_key) if repair_v1 else 0
+        if obligation:
+            branch_name += "-handoff-" + str(obligation["retry_event_id"])
+            worktree_dir = worktree_dir.with_name(f"handoff-{spec.id.lower()}-{obligation['retry_event_id']}")
+        elif cycle:
+            # Retain the previous checkout, including any rejected worker's unsealed draft.
+            branch_name += "-retry-" + str(cycle)
+            worktree_dir = worktree_dir.with_name(worktree_dir.name + "-retry-" + str(cycle))
+        restart = bool(prepared or stored and not incoming)
+        if repair_v1 and not restart:
+            original_scene = scene_mode.scene_for(domain, spec.assignee_role) if table is not None else None
+            slot = (table[original_scene]["review"] if original_scene and (
+                spec.reviewer_role or original_scene.endswith("_core") and self._guided_project_size(run_id) != "small"
+            ) else ())
+            duty = task_review_duty(spec, manual_model=node.review_model,
+                                    scene_domain=domain if slot else None, scene_slot=slot,
+                                    takeover=rr.TakeoverReason.MANUAL if escalated else None)
 
         def schedule_step_up(feedback: str) -> bool:
-            nonlocal step_up_target, feedback_context
+            nonlocal step_up_target, feedback_context, pending_step
             # A model the user chose for this task is never stepped up, as with a lineup override.
-            if scene_id is not None or pin_honored or current_role in overrides or manual_model:
+            if (scene_id is not None or pin_honored or current_role in overrides or manual_model
+                    or (snapshot and (effective_pin or overlay.retry_model and node.execute_model))):
                 return False
-            for rung in count(1):
-                target = compute_step_up_target(*worker_target, cfg, catalog, attempt=rung)
+            if snapshot:
+                start = rr.RepairTarget.from_spec(current_role, *worker_target)
+                frozen = next((slot for slot in snapshot.slots if slot.start == start), None)
+                if not frozen or frozen.restriction == "locked":
+                    return False
+                auth = snapshot.authorization
+                live = allocation.build_repair_routing(
+                    cfg, auth, credentials_path=self.credentials_path,
+                    provider_states=self._repair_provider_states(cfg, auth.seats),
+                    domain=self._repair_domain(spec), tier=spec.tier, confirmed=snapshot)
+                # Keep the mechanical self-heal budget. Only confirmed rungs of
+                # this execution seat may precede an explicit role takeover.
+                target = next(((t.provider, t.spec) for option in frozen.upgrades
+                               if (t := option.target).role == current_role
+                               and live.availability.get(t) == "ready"
+                               and (t.provider, t.spec) not in tried_targets), None)
                 if target is None:
                     return False
-                if target not in tried_targets:
-                    break
+            else:
+                for rung in count(1):
+                    target = compute_step_up_target(*worker_target, cfg, catalog, attempt=rung)
+                    if target is None:
+                        return False
+                    if target not in tried_targets:
+                        break
 
             step_up_target = target
             feedback_context = feedback
             from_model, to_model = ":".join(worker_target), ":".join(target)
+            if snapshot:
+                pending_step = (from_model, to_model)
+                return True
             self.store.log_event(
                 run_id, "task_step_up", task_id=spec.id, milestone_id=milestone_id,
                 message=f"Stepping up from {from_model} to {to_model}",
@@ -2822,26 +3326,94 @@ class OrchestrationEngine:
             )
             return True
 
-        # Create isolated worktree from the latest milestone branch (synchronized under merge_lock)
-        async with self._merge_lock:
-            create_worktree(
-                self.repo_path, worktree_dir, branch_name, start_point=milestone_branch,
-                worktree_settings=self.cfg.worktree,
-            )
-
-        self.store.update_task(
-            run_id,
-            spec.id,
-            status=TaskStatus.RUNNING,
-            current_role=current_role,
-            worktree_path=str(worktree_dir),
-            branch_name=branch_name,
-        )
-
         candidate_sha: str | None = None
         scene_candidate_sha: str | None = None
+        attempt = int(previous.get("attempts") or 0)
+        manual_candidate = None
+        created_checkout = False
+        task_base = None
         try:
-            attempt = int(previous.get("attempts") or 0)
+            if obligation:
+                sha = obligation["handoff_sha"]
+                if (obligation["milestone_id"] != milestone_id or _run_git(self.repo_path, [
+                        "merge-base", "--is-ancestor", sha, "refs/heads/" + milestone_branch], check=False).returncode):
+                    raise RepairStopped("handoff_commit_missing")
+            if restart:
+                # Restart, limit resume and approval continuation share this entry and its error handling.
+                return await self._restart_v1_task(
+                    task_key, spec, milestone_id, branch_name, worktree_dir, start_time,
+                    plan=plan, milestone_branch=milestone_branch, overrides=overrides,
+                    actor=current_role, allowed_paths=allowed_paths)
+            async with self._merge_lock:
+                if obligation:
+                    if stored:
+                        git_ops.check_candidate_ref(self.repo_path, stored.candidate)
+                        if stored.merge_intent or rr.registered_dispatch(stored):
+                            raise RepairStopped("unsettled_handoff_input")
+                    if obligation["group"] == rr.HandoffGroup.VERIFY:
+                        key = hashlib.sha256(f"{run_id}/{spec.id}/{obligation['retry_event_id']}/{sha}".encode()).hexdigest()
+                        manual_candidate = rr.Candidate(
+                            task_key, obligation["retry_event_id"], key[:32], obligation["baseline_sha"], sha,
+                            _run_git(self.repo_path, ["rev-parse", sha + "^{tree}"]).stdout.strip())
+                        git_ops.seal_candidate_ref(self.repo_path, manual_candidate)
+                        git_ops.restore_candidate_checkout(self.repo_path, worktree_dir, branch_name, manual_candidate,
+                                                           self.cfg.worktree)
+                    else:
+                        # Rerun every selected task from the same handoff, even after a sibling merged.
+                        if worktree_dir.exists() or git_ops._branch_exists(self.repo_path, branch_name):
+                            raise RepairStopped("occupied_handoff_checkout")
+                        git_ops.create_fresh_branch(self.repo_path, branch_name, sha)
+                        git_ops.create_takeover_worktree(self.repo_path, worktree_dir, branch_name,
+                                                         worktree_settings=self.cfg.worktree)
+                elif repair_v1:
+                    # Never let the legacy checkout reset an unregistered, interrupted first writer.
+                    if os.path.lexists(worktree_dir) or git_ops._branch_exists(self.repo_path, branch_name):
+                        raise RepairStopped("unregistered_task_checkout")
+                    calls = set()
+                    completed_input = False
+                    for event in events:
+                        if event["task_id"] != spec.id or event["kind"] not in ("role_invoked", "role_completed"):
+                            continue
+                        payload = evidence._payload(event)
+                        if payload.get("purpose") != "task_execute":
+                            continue
+                        if event["kind"] == "role_invoked":
+                            calls.add(payload.get("call_id"))
+                        else:
+                            calls.discard(payload.get("call_id"))
+                            if event["id"] > cycle and payload.get("status") == "ok":
+                                completed_input = True
+                    if calls or completed_input:
+                        raise RepairStopped("unconfirmed_task_dispatch")
+                    git_ops.create_fresh_branch(self.repo_path, branch_name, milestone_branch)
+                    git_ops.create_takeover_worktree(self.repo_path, worktree_dir, branch_name,
+                                                     worktree_settings=self.cfg.worktree)
+                else:
+                    create_worktree(
+                        self.repo_path, worktree_dir, branch_name, start_point=milestone_branch,
+                        worktree_settings=self.cfg.worktree,
+                    )
+                created_checkout = True
+                task_base = resolve_ref_sha(worktree_dir, "HEAD") if repair_v1 else milestone_branch
+                if obligation and task_base != sha:
+                    raise RepairStopped("handoff_commit_missing")
+
+            self.store.update_task(run_id, spec.id, status=TaskStatus.RUNNING, current_role=current_role,
+                                   worktree_path=str(worktree_dir), branch_name=branch_name)
+            if manual_candidate:
+                if not spec.verify_cmd and not duty.sources and not (stored and stored.review_required):
+                    raise RepairStopped("no_verification_command")
+                self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
+                gates = await self._verify_handoff_task(spec, obligation, manual_candidate, worktree_dir)
+                sample = None
+                if stored:
+                    state, sample = self._queue_returned_review(stored, manual_candidate, spec, worktree_dir, gates)
+                else:
+                    state = rr.NodeState(task_key, manual_candidate.cycle, max_rejects, manual_candidate, gates.suite,
+                                         duty=duty)
+                return await self._finish_v1_task(
+                    state, gates, spec, worktree_dir, branch_name, milestone_id, milestone_branch, overrides,
+                    current_role, "Verified manual handoff", start_time, plan, allowed_paths, resume=sample)
             while True:
                 attempt += 1
                 candidate_sha = None
@@ -2857,6 +3429,12 @@ class OrchestrationEngine:
                 cfg = self.cfg
                 dispatch_overrides = overrides
                 retry_model = overlay.retry_model
+                effective_pin = (_active_pin(snapshot.authorization.seats,
+                                             self.store.get_events(run_id, limit=-1), spec.id)
+                                 if snapshot else None)
+                if snapshot and (effective_pin or node.execute_model):
+                    escalated_in_retry = False
+                    step_up_target = None
                 # The config is reread every attempt, so a removed provider drops the user's choice here.
                 manual_model = (
                     node.execute_model
@@ -2881,9 +3459,22 @@ class OrchestrationEngine:
                     dispatch_overrides = {**overrides, current_role: manual_model}
                     exec_specs = ()
                 else:
-                    provider, model, reason, pin_honored = self._resolve_task_worker_model(
-                        planned_task, cfg, catalog, current_role, overrides, step_up_target,
-                    )
+                    if snapshot:
+                        seat = effective_pin or next((s for s in rr._execution_seats(snapshot.authorization)
+                            if s.target.role == current_role and s.source != "scene" and not s.fallback), None)
+                        if not seat:
+                            self.store.update_task(run_id, spec.id, status=TaskStatus.FAILED,
+                                                   last_error="No confirmed task execution seat")
+                            return False
+                        provider, model = step_up_target or (seat.target.provider, seat.target.spec)
+                        reason = "Confirmed mechanical step" if step_up_target else "Confirmed task execution seat"
+                        pin_honored = bool(effective_pin)
+                        if pin_honored or step_up_target:
+                            exec_specs = ()
+                    else:
+                        provider, model, reason, pin_honored = self._resolve_task_worker_model(
+                            planned_task, cfg, catalog, current_role, overrides, step_up_target,
+                        )
                     role = cfg.roles[current_role]
                     if current_role not in overrides and (provider, model) != (role.provider, role.model):
                         dispatch_overrides = {**overrides, current_role: ":".join((provider, model))}
@@ -2930,6 +3521,7 @@ class OrchestrationEngine:
                     task_id=spec.id,
                     milestone_id=milestone_id,
                     preferred=exec_specs,
+                    **({"recover_lineup_cli_errors": True} if snapshot else {}),
                 )
                 # A quota fallback may have actually executed this attempt on another model.
                 actual_provider, _, actual_model = actor.partition(":")
@@ -2937,6 +3529,24 @@ class OrchestrationEngine:
                     worker_target = actual_provider, actual_model
                     tried_targets.add(worker_target)
 
+                if snapshot and res.status == "ok":
+                    if pending_step and pending_step[1] == actor:
+                        duty = duty.triggered(upgraded=True)
+                        self.store.log_event(
+                            run_id, "task_step_up", task_id=spec.id, milestone_id=milestone_id,
+                            message=f"Stepped up from {pending_step[0]} to {actor}",
+                            payload={"task_id":spec.id, "from":pending_step[0], "to":actor, "attempt":attempt})
+                    if pending_escalation:
+                        duty = replace(duty, takeover_reason={
+                            "execution_failed": rr.TakeoverReason.EXECUTION,
+                            "whitelist_violation": rr.TakeoverReason.PATH,
+                            "mechanical_gate_failure": rr.TakeoverReason.GATE,
+                        }[pending_escalation])
+                        self.store.log_event(
+                            run_id, "task_escalated", task_id=spec.id, milestone_id=milestone_id,
+                            message=f"Escalated to {current_role}",
+                            payload={"reason":pending_escalation,"to":actor,"attempt":attempt})
+                    pending_step = pending_escalation = None
                 if res.status != "ok":
                     err_msg = f"CLI execution failed ({res.status}): {res.failure_excerpt(500)}"
                     self.store.update_task(run_id, spec.id, last_error=err_msg)
@@ -2953,9 +3563,13 @@ class OrchestrationEngine:
                         escalated_in_retry = True
                         step_up_target = None
                         feedback_context = f"Previous worker failed to run cleanly:\n{err_msg}"
-                        self.store.log_event(
-                            run_id, "task_escalated", task_id=spec.id, message=f"Escalated to {current_role}"
-                        )
+                        if snapshot:
+                            pending_escalation = "execution_failed"
+                            pending_step = None
+                        else:
+                            self.store.log_event(
+                                run_id, "task_escalated", task_id=spec.id, message=f"Escalated to {current_role}"
+                            )
                         continue
                     if res.status == "rate_limited":
                         raise _ProviderQuotaExhausted(actor, res)
@@ -2965,7 +3579,7 @@ class OrchestrationEngine:
                     return False
 
                 # 1. Path Whitelist Physical Guard
-                wl = check_path_whitelist(worktree_dir, allowed_paths, base_ref=milestone_branch)
+                wl = check_path_whitelist(worktree_dir, allowed_paths, base_ref=task_base)
                 if not wl.ok:
                     restored_presets = restore_modified_preset_files(worktree_dir)
                     if restored_presets:
@@ -2974,7 +3588,7 @@ class OrchestrationEngine:
                             message=f"Restored modified preset file(s): {restored_presets}",
                             payload={"files": restored_presets},
                         )
-                    revert_disallowed_files(worktree_dir, wl.violations, base_ref=milestone_branch)
+                    revert_disallowed_files(worktree_dir, wl.violations, base_ref=task_base)
                     msg = (
                         f"Path whitelist violation! Modified forbidden file(s): {wl.violations}. "
                         f"Allowed patterns: {allowed_paths}. Forbidden files were reverted."
@@ -2992,9 +3606,13 @@ class OrchestrationEngine:
                         escalated_in_retry = True
                         step_up_target = None
                         feedback_context = msg
-                        self.store.log_event(
-                            run_id, "task_escalated", task_id=spec.id, message=f"Escalated to {current_role} after whitelist violations"
-                        )
+                        if snapshot:
+                            pending_escalation = "whitelist_violation"
+                            pending_step = None
+                        else:
+                            self.store.log_event(
+                                run_id, "task_escalated", task_id=spec.id, message=f"Escalated to {current_role} after whitelist violations"
+                            )
                         continue
                     self.store.update_task(
                         run_id,
@@ -3016,12 +3634,40 @@ class OrchestrationEngine:
                 # 2. Deterministic Mechanical Gate (Machine-First, LLM-Second)
                 gate_res: GateSuiteResult | None = None
                 gate_failure: str | None = None
-                if spec.verify_cmd and (self.cfg.policies.machine_gate_before_ai_review or approval is not None):
+                if repair_v1:
+                    self._check_repair_control(run_id)
+                    self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
+                    # Even an unchanged HEAD must run its first gate on a sealed, isolated checkout.
+                    try:
+                        commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
+                                                base_ref=task_base, allowed_paths=allowed_paths)
+                    except GitError as exc:
+                        raise _TaskCommitError(str(exc)) from exc
+                    candidate_sha = resolve_ref_sha(worktree_dir, "HEAD")
+                    candidate = rr.Candidate(task_key, rr.node_cycle(events, task_key), uuid.uuid4().hex, task_base, candidate_sha,
+                                             _run_git(worktree_dir, ["rev-parse", "HEAD^{tree}"]).stdout.strip())
+                    if git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch_name:
+                        raise GitError("Task branch changed before validation")
+                    try:
+                        gates = await self.validate_candidate(candidate, worktree_dir)
+                    except RepairGateFailed as exc:
+                        gate_res = exc.suite
+                    else:
+                        sample = None
+                        if incoming and stored:
+                            state, sample = self._queue_returned_review(stored, candidate, spec, worktree_dir, gates)
+                        else:
+                            state = rr.NodeState(task_key, candidate.cycle, max_rejects, candidate, gates.suite, duty=duty)
+                        return await self._finish_v1_task(
+                            state, gates, spec, worktree_dir, branch_name, milestone_id, milestone_branch, overrides,
+                            current_role, summarize_output_text(res.text), start_time, plan, allowed_paths, resume=sample)
+                elif spec.verify_cmd and (self.cfg.policies.machine_gate_before_ai_review or approval is not None):
                     self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
                     gate_res = await self._run_gates(
                         run_id, "task", spec.id, [spec.verify_cmd], worktree_dir,
                         task_id=spec.id, milestone_id=milestone_id, defer_pass_receipts=True,
                     )
+                if gate_res is not None:
                     if environment_error := gate_res.environment_error:
                         raise _GateEnvironmentError(gate_res.results[-1].command, environment_error)
                     if not gate_res.passed:
@@ -3072,17 +3718,21 @@ class OrchestrationEngine:
                             feedback_context = (
                                 f"Worker exhausted self-heal attempts. Escalating to {current_role}.\n\n{gate_text}"
                             )
-                            self.store.log_event(
-                                run_id,
-                                "task_escalated",
-                                task_id=spec.id,
-                                milestone_id=milestone_id,
-                                message=f"Circuit breaker escalated {spec.id} to {current_role} after gate failures",
-                                payload={"reason": "mechanical_gate_failure"},
-                            )
+                            if snapshot:
+                                pending_escalation = "mechanical_gate_failure"
+                                pending_step = None
+                            else:
+                                self.store.log_event(
+                                    run_id,
+                                    "task_escalated",
+                                    task_id=spec.id,
+                                    milestone_id=milestone_id,
+                                    message=f"Circuit breaker escalated {spec.id} to {current_role} after gate failures",
+                                    payload={"reason": "mechanical_gate_failure"},
+                                )
                             continue
                         gate_failure = scope_diagnosis + gate_text
-                        if not reviewer_role:
+                        if repair_v1 or not reviewer_role:
                             self.store.update_task(
                                 run_id, spec.id, status=TaskStatus.FAILED, last_error=gate_failure[:1000],
                                 duration_sec=time.monotonic() - start_time,
@@ -3418,13 +4068,36 @@ class OrchestrationEngine:
                     scope_id=f"task_{spec.id}",
                     on_merged=_mark_task_passed,
                     source_sha=scene_candidate_sha,
+                    legacy_scene=not repair_v1 and scene_candidate_sha is not None,
                 )
                 _mark_task_passed()
                 return True
 
+        except (RepairStopped, SchemaValidationError) as exc:
+            retain_failed_writer = isinstance(exc, _WriterChanged)
+            if repair_v1 and str(exc) in ("unconfirmed_task_dispatch", "unregistered_task_checkout",
+                                          "occupied_handoff_checkout", "unsettled_handoff_input"):
+                self.store.log_event(run_id, "repair_stopped", task_id=spec.id, milestone_id=milestone_id,
+                                     payload=dict(reason=str(exc), cycle=cycle, target_id=spec.id))
+            if obligation:
+                self.store.log_event(run_id, "handoff_verification_failed", task_id=spec.id, milestone_id=milestone_id,
+                                     payload={"reason": str(exc)[:128], "handoff_sha": obligation["handoff_sha"]})
+            if not repair_v1:
+                raise
+            if isinstance(exc, RepairGateFailed) and exc.suite.environment_error:
+                await self._request_gate_environment_decision(
+                    run_id, _GateEnvironmentError(exc.suite.results[-1].command, exc.suite.environment_error),
+                    milestone_id=milestone_id, task_id=spec.id, duration_sec=time.monotonic() - start_time)
+                return False
+            self.store.update_task(run_id, spec.id, status=TaskStatus.FAILED, last_error=str(exc)[:1000],
+                                   duration_sec=time.monotonic() - start_time)
+            return False
+        except _ReviewWaiting:
+            return False
         except RunLimitPause:
             current_run = self.store.get_run(run_id)
             if current_run and current_run["status"] not in (
+                RunStatus.WAITING_HUMAN.value,
                 RunStatus.PAUSED.value,
                 RunStatus.COMPLETED.value,
                 RunStatus.FAILED.value,
@@ -3433,8 +4106,11 @@ class OrchestrationEngine:
                 self.store.pause_run(run_id, summary="Run limit reached")
             return False
         except _ProviderAuthExpired as exc:
-            # Resume builds the whole interrupted attempt again in a fresh worktree.
-            self.store.update_task(run_id, spec.id, attempts=attempt - 1)
+            active = self.store.get_repair_state(task_key) if repair_v1 else None
+            if active:
+                candidate_sha = active.candidate.candidate_sha
+            else:
+                self.store.update_task(run_id, spec.id, attempts=attempt - 1)
             await self._request_auth_decision(
                 run_id, exc, task_id=spec.id, milestone_id=milestone_id,
                 candidate_sha=candidate_sha, duration_sec=time.monotonic() - start_time,
@@ -3514,10 +4190,26 @@ class OrchestrationEngine:
             return False
         finally:
             try:
-                remove_worktree(
-                    self.repo_path, worktree_dir, branch_name=branch_name,
-                    worktree_settings=self.cfg.worktree,
-                )
+                passed = repair_v1 and self.store.get_task(run_id, spec.id)["status"] == TaskStatus.PASSED
+                clear = not repair_v1 or passed or (
+                    created_checkout and not retain_failed_writer and not self.store.get_repair_state(task_key)
+                    and not self.store.pending_task_merge(task_key))
+                if repair_v1 and clear and created_checkout and not passed:
+                    # No ledger yet: only discard a checkout that is still the exact clean input.
+                    clear = (not obligation and task_base is not None and resolve_ref_sha(worktree_dir, "HEAD") == task_base
+                             and _run_git(worktree_dir, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
+                             == "refs/heads/" + branch_name and not git_ops._repair_dirty(worktree_dir)
+                             and _run_git(worktree_dir, ["write-tree"]).stdout.strip()
+                             == _run_git(worktree_dir, ["rev-parse", task_base + "^{tree}"]).stdout.strip())
+                if repair_v1 and obligation and passed:
+                    latest = self.store.get_repair_state(task_key)
+                    candidates = registered_candidates(latest) if latest else (manual_candidate,) if manual_candidate else ()
+                    clear = git_ops.candidate_checkout_owned(self.repo_path, worktree_dir, branch_name, candidates)
+                if clear and (created_checkout or restart):
+                    remove_worktree(
+                        self.repo_path, worktree_dir, branch_name=branch_name,
+                        worktree_settings=self.cfg.worktree,
+                    )
             except (GitError, OSError) as exc:
                 # A leftover process can hold the directory on Windows; the task outcome stands.
                 self.store.log_event(
@@ -3573,9 +4265,21 @@ class OrchestrationEngine:
     async def _apply_milestone_fix(
         self, *, run_id: str, milestone: MilestoneSpec, milestone_branch: str, fix_branch: str,
         workdir: Path, fix_round: int, feedback: str, deferrals: list[dict[str, Any]], overrides: dict[str, str],
-        amendment_remediation: bool,
-    ) -> bool:
+        amendment_remediation: bool, active: rr.NodeState | None = None,
+    ) -> bool | evidence.ReviewSample | rr.ScopeRequest:
+        if self.store.repair_contract(run_id) == Contract.V1 and (
+                not active or active.node != NodeKey(run_id, "milestone", milestone.id)
+                or self.store.get_repair_state(active.node) != active or active.merge_intent):
+            raise RepairStopped("stale_milestone_state")
+        if active and rr.repair_trigger(active):
+            return await self.run_scoped_repair(active.node, workdir, max_chars=256_000,
+                                                regression=self._task_regression(active),
+                                                integration=(fix_branch, milestone_branch))
         round_zero = fix_round == 0
+        if active and (active.unresolved or (active.pending and active.pending.kind != "amendment")
+                       or amendment_remediation != bool(active.pending)
+                       or round_zero and (active.pending or active.reviews or active.rounds or not deferrals)):
+            raise RepairStopped("invalid_milestone_fix")
         deferral_ids = [item["deferral_id"] for item in deferrals]
         label = "Scope Deferral Integration" if round_zero else "Remediation"
         deferral_section = (
@@ -3590,7 +4294,12 @@ class OrchestrationEngine:
                 retry_section = diagnosis.milestone_retry_note(events, milestone.id)
         retry_model = diagnosis.milestone_retry_model(events, milestone.id)
         fix_model = diagnosis.node_models(events, "milestone", milestone.id).fix_model
-        if retry_model and retry_model.partition(":")[0] in self.cfg.providers:
+        dispatch_config = self.cfg
+        targets = ()
+        if active:
+            targets = self._milestone_targets(active, events)
+            overrides = {**overrides, "critical_executor": targets[0].provider + ":" + targets[0].spec}
+        elif retry_model and retry_model.partition(":")[0] in self.cfg.providers:
             overrides = {**overrides, "critical_executor": retry_model}
         elif fix_model and fix_model.partition(":")[0] in self.cfg.providers:
             overrides = {**overrides, "critical_executor": fix_model}
@@ -3617,20 +4326,86 @@ class OrchestrationEngine:
             payload["deferral_ids"] = deferral_ids
         elif amendment_remediation:
             payload["decision_kind"] = "milestone_amendment"
-        self.store.log_event(
-            run_id, "scope_deferred_fix_started" if round_zero else "milestone_fix_round",
-            milestone_id=milestone.id, message=f"Started milestone {label.lower()} round {fix_round}", payload=payload,
-        )
+        if not active or round_zero:
+            self.store.log_event(
+                run_id, "scope_deferred_fix_started" if round_zero else "milestone_fix_round",
+                milestone_id=milestone.id, message=f"Started milestone {label.lower()} round {fix_round}", payload=payload,
+            )
+        item = None
+        attempt = 0
+
+        wait_deadline = None
+
+        def reselect(provider: str, model: str, *, waiting: bool) -> list[dict[str, Any]]:
+            nonlocal wait_deadline
+            self._check_repair_control(run_id)
+            fresh = self.store.get_events(run_id, limit=-1)
+            if (dispatch_config is not self.cfg
+                    or any(e["kind"] == "failure_retried" and e["id"] > events[-1]["id"] for e in fresh)):
+                raise RepairStopped("milestone_context_changed")
+            target = rr.RepairTarget.from_spec("critical_executor", provider, model)
+            eligible = self._milestone_targets(active, fresh)
+            selected = target if target in eligible else eligible[0]
+            remaining = self.store.get_provider_cooldown(selected.provider)
+            if waiting or remaining > 0:
+                now = time.monotonic()
+                if wait_deadline is None:
+                    wait_deadline = now + dispatch_config.policies.max_quota_sleep_sec
+                if remaining and now + remaining > wait_deadline + 0.01:
+                    raise RepairStopped("milestone_cooldown_exceeded")
+            if selected != target or (not waiting and remaining > 0):
+                raise _NodeModelReassigned(dispatch_config.providers[selected.provider], selected.spec)
+            return fresh
+
+        def wake(provider: str, model: str) -> None:
+            reselect(provider, model, waiting=True)
+
+        def reserve(key: str, provider: str, model: str) -> dict[str, Any]:
+            nonlocal active, item, attempt, wait_deadline
+            git_ops.check_sealed_candidate(workdir, active.candidate)
+            if resolve_ref_sha(workdir, "refs/heads/" + milestone_branch) != active.candidate.candidate_sha:
+                raise RepairStopped("milestone_moved")
+            fresh = reselect(provider, model, waiting=False)
+            proposed = item
+            if proposed is None and not round_zero:
+                proposed = rr.RepairRound(len(active.rounds) + 1, None, active.candidate, (), (),
+                                          provider + ":" + model, "charged")
+            call = dict(purpose="milestone_repair", call_id=uuid.uuid4().hex, artifact_key=key,
+                        role="critical_executor", provider=provider, model=model, attempt=attempt + 1,
+                        cycle=active.cycle, round=proposed.round if proposed else 0,
+                        candidate_id=active.candidate.candidate_id, node_kind="milestone",
+                        target_id=milestone.id, decision_kind="deferral" if round_zero else
+                        "milestone_amendment" if amendment_remediation else "gate")
+            if not self.store.register_repair_call(active, proposed, last_event=fresh[-1]["id"], payload=call,
+                                                   task_id=None, milestone_id=milestone.id):
+                # The transaction made no changes. Replan without carrying a phantom attempt or charge.
+                now = time.monotonic()
+                if wait_deadline is None:
+                    wait_deadline = now + dispatch_config.policies.max_quota_sleep_sec
+                if now > wait_deadline:
+                    raise RepairStopped("milestone_selection_timeout")
+                reselect(provider, model, waiting=False)
+                raise _NodeModelReassigned(dispatch_config.providers[provider], model)
+            item = proposed
+            attempt += 1
+            active = self.store.get_repair_state(active.node)
+            return call
+
         outcome = "interrupted"
         fix_actor = "engine"
         try:
             fix_res, fix_actor = await self._invoke_role(
                 run_id=run_id, role_name="critical_executor", prompt=prompt, workdir=workdir,
                 artifact_key=f"milestone_{milestone.id}_fix_r{fix_round}", model_overrides=overrides,
-                milestone_id=milestone.id,
+                milestone_id=milestone.id, reserve_milestone=reserve if active else None,
+                milestone_targets=(lambda: self._milestone_targets(active, self.store.get_events(run_id, limit=-1)))
+                                  if active else None,
+                milestone_wake=wake if active else None,
+                recover_lineup_cli_errors=bool(active),
             )
             if fix_res.status != "ok":
-                outcome = fix_res.status
+                outcome = (fix_res.failure_kind if active and fix_res.failure_kind in _REPAIR_NOT_STARTED
+                           else fix_res.status)
                 if outcome == "rate_limited":
                     raise _ProviderQuotaExhausted(fix_actor, fix_res)
                 details = fix_res.failure_excerpt(500)
@@ -3649,6 +4424,15 @@ class OrchestrationEngine:
                 )
             message = f"fix({milestone.id}): {label.lower()} (round {fix_round})"
             commit_worktree_changes(workdir, message, base_ref=milestone_branch)
+
+            if active:
+                output = replace(active.candidate, candidate_id=uuid.uuid4().hex,
+                                 candidate_sha=resolve_ref_sha(workdir, "HEAD"),
+                                 tree_sha=_run_git(workdir, ["rev-parse", "HEAD^{tree}"]).stdout.strip())
+                await self._integrate_milestone(active, workdir, fix_branch, milestone_branch,
+                                                active.candidate.candidate_sha, output)
+                outcome = "applied"
+                return True
 
             def mark_applied() -> None:
                 nonlocal outcome
@@ -3676,7 +4460,9 @@ class OrchestrationEngine:
                     message=f"Milestone {milestone.id} scope deferral integration {outcome}",
                     payload={"round": 0, "deferral_ids": deferral_ids, "status": outcome},
                 )
-            if outcome in ("auth_expired", "gate_environment_error"):
+            if active and attempt and item and outcome in ("auth_expired", *_REPAIR_NOT_STARTED):
+                self.store.void_unstarted_milestone(active, outcome)
+            elif (not active or round_zero) and outcome in ("auth_expired", "gate_environment_error"):
                 reason = "authentication expired" if outcome == "auth_expired" else "a gate command could not start"
                 self.store.log_event(
                     run_id, "milestone_fix_round_voided", milestone_id=milestone.id,
@@ -3725,12 +4511,16 @@ class OrchestrationEngine:
         deferral_ids = [item["deferral_id"] for item in deferrals]
         charged_fixes: list[dict[str, Any]] = []
         latest_retry: dict[str, Any] = {}
+        latest_retry_id = 0
         scope_fix_started = scope_fix_finished = False
         for event in self.store.get_events(run_id, limit=-1):
             kind = event["kind"]
-            if kind == "failure_retried":
-                charged_fixes.clear()  # An explicit retry starts a fresh budget.
+            if kind == "failure_retried" and milestone.id in (json.loads(event["payload_json"]).get("milestone_ids") or []):
+                # An explicit retry of this milestone starts a fresh budget. Reopening it so selected
+                # tasks can run, or retrying another node, keeps the rounds already used.
+                charged_fixes.clear()
                 latest_retry = json.loads(event["payload_json"])
+                latest_retry_id = event["id"]
             if event["milestone_id"] != milestone.id:
                 continue
             if kind == "milestone_fix_round":
@@ -3755,6 +4545,22 @@ class OrchestrationEngine:
         )
         if returned_by_owner and isinstance(note, str) and note.strip():
             handoff_criteria.append(f"Project owner handoff note:\n{note.strip()}")
+        if returned_by_owner and latest_retry.get("verify_task_ids") is not None:
+            record = next((evidence._payload(e).get("handoff_plan") for e in reversed(self.store.get_events(run_id, limit=-1))
+                           if e["kind"] == "manual_handoff_returned"
+                           and evidence._payload(e).get("handoff_sha") == latest_retry.get("handoff_sha")), None) or {}
+            # A handed-back commit is not reviewed per task. The milestone review owns its clauses.
+            for item in record.get("obligations") or []:
+                if item["group"] == "verify":
+                    handoff_criteria.append(
+                        f"Task {item['task_id']} passed only by its gate on handed-back commit "
+                        f"{record['handoff_sha'][:12]}"
+                        + (" with test-only changes" if item.get("test_only") else "")
+                        + f". Confirm its acceptance criteria and open issues {item['issue_ids'] or 'none'} "
+                        f"against {', '.join(item['paths'])}.")
+            for task_id in record.get("affected_passed_task_ids") or []:
+                handoff_criteria.append(f"Task {task_id} had passed before, and the handed-back commit "
+                                        f"{record['handoff_sha'][:12]} changed its files. Recheck its acceptance criteria.")
         fix_round = len(charged_fixes)
         amendment_remediation = any(fix.get("decision_kind") == "milestone_amendment" for fix in charged_fixes)
         round_zero = bool(deferrals) and not scope_fix_started and not returned_by_owner
@@ -3787,9 +4593,13 @@ class OrchestrationEngine:
                     pending_fix_feedback = self._milestone_review_feedback(existing_rev, rfc_text)
                     amendment_remediation |= kind == VerdictKind.PLAN_AMENDMENT
 
-        # Reuse this dedicated checkout path so create_worktree can clean up after a crash.
-        fix_branch = f"baton/{run_id[-6:]}/ms-{milestone.id.lower()}"
-        review_wt = self._worktree_root() / run_id[-6:] / f"_ms_{milestone.id.lower()}"
+        # An explicit retry, like a handoff, owns a new checkout. A scheduling-only
+        # reopening of the parent does not change the milestone's cycle.
+        suffix = ""
+        if latest_retry_id and self.store.repair_contract(run_id) == Contract.V1:
+            suffix = ("-h" if returned_by_owner else "-r") + str(latest_retry_id)
+        fix_branch = f"baton/{run_id[-6:]}/ms-{milestone.id.lower()}" + suffix
+        review_wt = self._worktree_root() / run_id[-6:] / (f"_ms_{milestone.id.lower()}" + suffix)
         while True:
             if await self._stop_if_paused(self.store.get_run(run_id)):
                 return False
@@ -3799,11 +4609,26 @@ class OrchestrationEngine:
                     f"Configure a mechanical gate for milestone {milestone.id} to verify its open scope deferrals.",
                 )
                 return False
-            create_worktree(
-                self.repo_path, review_wt, fix_branch, milestone_branch,
-                worktree_settings=self.cfg.worktree,
-            )
+            repair_v1 = self.store.repair_contract(run_id) == Contract.V1
+            if not repair_v1:
+                create_worktree(
+                    self.repo_path, review_wt, fix_branch, milestone_branch,
+                    worktree_settings=self.cfg.worktree,
+                )
             try:
+                if repair_v1:
+                    try:
+                        return await self._review_milestone_candidate(
+                            run_id, milestone, milestone_branch, dev_branch, overrides, review_wt, fix_branch, round_zero)
+                    except (RepairStopped, SchemaValidationError, GitError) as exc:
+                        if isinstance(exc, MergeConflictError):
+                            raise
+                        if isinstance(exc, RepairGateFailed) and exc.suite.environment_error:
+                            raise _GateEnvironmentError(exc.suite.results[-1].command, exc.suite.environment_error) from exc
+                        self.store.log_event(run_id, "milestone_blocked", milestone_id=milestone.id, message=str(exc)[:500])
+                        if not self.store.list_open_decisions(run_id):
+                            self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
+                        return False
                 if round_zero or pending_fix_feedback:
                     if not round_zero:
                         fix_round += 1
@@ -3977,10 +4802,18 @@ class OrchestrationEngine:
                 return False
             finally:
                 try:
-                    remove_worktree(
-                        self.repo_path, review_wt, branch_name=fix_branch,
-                        worktree_settings=self.cfg.worktree,
-                    )
+                    # Leave interrupted, unregistered or dirty checkouts for reconciliation.
+                    state = self.store.get_repair_state(NodeKey(run_id, "milestone", milestone.id)) if repair_v1 else None
+                    if not repair_v1 or (state and self._accepted_pass(state) and state.merge_intent
+                            and state.merge_intent.path == rr.MergePath.DELIVERY
+                            and any(m["id"] == milestone.id and m["status"] == TaskStatus.PASSED
+                                    for m in self.store.get_milestones(run_id))
+                            and git_ops.candidate_checkout_owned(self.repo_path, review_wt, fix_branch,
+                                                                (state.candidate,))):
+                        remove_worktree(
+                            self.repo_path, review_wt, branch_name=fix_branch,
+                            worktree_settings=self.cfg.worktree,
+                        )
                 except (GitError, OSError) as exc:
                     # A leftover process can hold the directory on Windows; the milestone outcome stands.
                     self.store.log_event(
@@ -4010,7 +4843,28 @@ class OrchestrationEngine:
         max_rate_limit_waits: int | None = None,
         recover_lineup_cli_errors: bool = False,
         cfg: BatonConfig | None = None,
+        review_sample: evidence.ReviewSample | None = None,
     ) -> ReviewVerdict:
+        if self.store.repair_contract(run_id) == Contract.V1:
+            if review_sample is None:
+                raise SchemaValidationError("Explicit review sample required for v1")
+            request = review_sample.request
+            node = NodeKey(run_id, "task" if task_id else "milestone", target_id)
+            kinds = (("milestone", "milestone_review") if not task_id else
+                     ("scope", "scope_review", "task_scope_review") if policy_scope_note is not None else
+                     ("task", "task_review", "scene_core", "scene_core_review"))
+            if (request.candidate.node != node or request.review_kind not in kinds
+                    or (task_id or milestone_id) != target_id):
+                raise SchemaValidationError("Incorrect review target or kind")
+            approvals = tuple(filter(None, (policy_scope_note, json.dumps(human_approval) if human_approval else None)))
+            return await self._run_v1_review(
+                review_sample, reviewer_role=reviewer_role, workdir=workdir, artifact_key=artifact_key,
+                overrides=overrides, milestone_id=milestone_id, preferred=preferred,
+                max_rate_limit_waits=max_rate_limit_waits, cfg=cfg or self.cfg, approvals=approvals,
+                pending_scope_deferrals=pending_scope_deferrals, allowed_paths=allowed_paths,
+            )
+        if review_sample is not None:
+            raise SchemaValidationError("Legacy run cannot use a v1 review sample")
         criteria_md = "\n".join(f"- {c}" for c in acceptance_criteria) or "- Ensure correctness and cleanliness"
         scope_section = ""
         if allowed_paths:

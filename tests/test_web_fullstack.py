@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from vibebaton import __version__, credentials
 from vibebaton.db import StateStore
@@ -204,6 +205,7 @@ class WebFullStackTests(unittest.TestCase):
 
         store = StateStore(self.repo / ".baton" / "state.sqlite")
         def settle(run_id: str, contents: str) -> str:
+            fx.legacy_sample(store, run_id)
             git("checkout", "-q", f"baton/runs/{run_id}")
             (self.repo / "feature.txt").write_text(contents, encoding="utf-8")
             git("add", "-f", "feature.txt")

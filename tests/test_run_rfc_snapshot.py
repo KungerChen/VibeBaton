@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
@@ -108,6 +109,7 @@ class TestSnapshotImmutability(SnapshotTestCase):
 class TestLegacySnapshotFallback(SnapshotTestCase):
     async def test_legacy_run_without_snapshot_reads_the_global_rfc(self) -> None:
         run_id = self.store.create_run(self.repo, self.rfc, plan_path=self.plan, run_id="legacy-run")
+        fx.legacy_sample(self.store, run_id)
         snapshot = self.snapshot(run_id)
         self.assertTrue(snapshot.is_file())
         # Emulate a row created before RFC snapshot support existed.

@@ -19,7 +19,9 @@ import {
   type PanelSpecialist,
   type ProjectSize,
   type ProposeBindingsResponse,
+  RepairPlanChangedError,
   type RecommendedLineup,
+  type RepairSnapshot,
   type RfcCheckHint,
   type RoleFallbackWarning,
   type SavedLineupProfile,
@@ -47,6 +49,7 @@ import { Modal } from '../ui/Modal';
 import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
+import { repairLaunchFields, repairSlotRows, useRepairPreview, type RepairPreviewFetch, type RepairPreviewView } from './repairPreview';
 import { useGuidedSession, type GuidedSessionApi, type GuidedSessionState } from './useGuidedSession';
 import {
   browserStorage,
@@ -64,6 +67,8 @@ export { browserStorage, loadTypewriterPref, saveTypewriterPref, TYPEWRITER_CHAN
 export interface GuidedBrainstormApi {
   brainstormChat(payload: BrainstormChatRequest): Promise<BrainstormTurnResult>;
   startRun(payload: LaunchPayload): Promise<{ run_id: string; warnings?: RoleFallbackWarning[] }>;
+  /** Read-only repair path for the confirmation; without it a launch keeps the conservative baseline. */
+  previewRepair?: RepairPreviewFetch;
 }
 
 export interface BrainstormScenario {
@@ -437,6 +442,9 @@ export interface LaunchRequest {
   scenes?: SceneTable;
   /** Present only when the run stops for a confirmation once its plan is ready. */
   pause_after_plan?: true;
+  /** Added at confirmation from the preview the user saw, and saved with the pending launch for replays. */
+  allow_repair_effort_step_up?: boolean;
+  repair_snapshot?: RepairSnapshot;
 }
 export type LaunchPayload = LaunchRequest & { launch_request_id: string };
 
@@ -798,6 +806,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const [leanFlow, setLeanFlow] = useState(true);
   // Off each time the launch step opens; unlike the lean switch it is not kept in the guided session.
   const [pauseAfterPlan, setPauseAfterPlan] = useState(false);
+  // Off each time the confirmation opens, never saved to the team or project; only the pending launch keeps it.
+  const [repairAllow, setRepairAllow] = useState(false);
+  const [repairChanged, setRepairChanged] = useState(false);
   const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean } | null>(null);
   // An upgrade applied in the confirmation card replaces the host's scene table for this visit.
   const [hostScenes, setHostScenes] = useState(sceneTable);
@@ -1114,6 +1125,24 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         : formatRunLimitsSummary(runLimits, locale);
   const providerBlock = ['no_team', 'tools_unavailable'].includes(launchBlockCode ?? launchBlock ?? '');
   const openBlock = providerBlock ? onOpenProviders : onOpenSetup;
+  const repairInput = confirming && !revisionLaunch && !pendingLaunch && api?.previewRepair
+    ? { workspace: guidedSession.workspace ?? null, lineup: request.lineup, scenes: request.scenes, allow: repairAllow } : null;
+  // A catalog sync can change what the server would approve, so it asks again.
+  const repair = useRepairPreview(api?.previewRepair, repairInput, catalog);
+  const repairFields = repairInput ? repairLaunchFields(repair.state, repair.key, repairAllow) : {};
+  const repairBlocked = repairFields === null;
+  const savedRepair = pendingLaunch && (pendingLaunch.repair_snapshot || pendingLaunch.allow_repair_effort_step_up !== undefined)
+    ? pendingLaunch : null;
+  const repairView: RepairPreviewView | null = !confirming ? null : savedRepair ? {
+    allow: savedRepair.allow_repair_effort_step_up === true, status: 'saved', changed: false,
+    rows: savedRepair.repair_snapshot ? repairSlotRows(savedRepair.repair_snapshot, catalog, locale) : [],
+  } : repairInput ? {
+    allow: repairAllow, changed: repairChanged,
+    status: repair.state.status === 'ready' ? 'ready' : repair.state.status === 'failed' ? 'failed' : 'loading',
+    rows: repair.state.status === 'ready' ? repairSlotRows(repair.state.snapshot, catalog, locale) : [],
+    onAllowChange: (next) => { setRepairAllow(next); setRepairChanged(false); },
+    onRetry: repair.retry,
+  } : null;
   const confirmation = confirming ? launchConfirmation(request, catalog, activeRecommendation, {
     locale, copy: m3, inherited: revisionLaunch,
     bindings: confirmationBindings,
@@ -1314,6 +1343,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   function openConfirmation() {
     if (!launchable && !pendingLaunch) return;
+    setRepairAllow(false);
+    setRepairChanged(false);
     setConfirmationState({ rfc: markdown, open: true });
   }
 
@@ -1503,7 +1534,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   function launch() {
-    if ((!launchable && !pendingLaunch) || !session || !sessionReady) return;
+    if ((!launchable && !pendingLaunch) || !session || !sessionReady || repairBlocked) return;
     void launchFlight.current(async () => {
       onBusyChange?.(true);
       setBusyAction('launch');
@@ -1522,7 +1553,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           guidedSession.save({ brainstorm: { latest_rfc_draft: request.rfc_markdown, guided_pasted_rfc: request.rfc_markdown } });
         }
         const runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
-          pending: pendingLaunch, request, onPrepared: setPendingLaunch,
+          pending: pendingLaunch, request: { ...request, ...repairFields }, onPrepared: setPendingLaunch,
           onWarnings: (next) => { warnings = next; } });
         // The lean switch is a choice for this run only.
         guidedSession.save({ workflow: { guided_pending_launch: null, guided_lean_flow: null } });
@@ -1552,7 +1583,15 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         else onLaunched(runId);
         return runId;
       } catch (failure) {
-        if (failure instanceof ApiError && failure.code === 'LAUNCH_PREFLIGHT') {
+        if (failure instanceof RepairPlanChangedError) {
+          // No run was created. Drop the stale authorization and its request ID, show the new path and ask again.
+          setPendingLaunch(null);
+          guidedSession.save({ workflow: { guided_pending_launch: null, launch_request_id: null } });
+          void guidedSession.flush().catch(() => {});
+          setRepairAllow(failure.snapshot.allow_repair_effort_step_up);
+          if (!repair.replace(failure.snapshot)) repair.retry();
+          setRepairChanged(true);
+        } else if (failure instanceof ApiError && failure.code === 'LAUNCH_PREFLIGHT') {
           const notReady = failure.data?.not_ready ?? [];
           setLaunchNotReady(notReady);
           const fallback = failure.data?.fallback;
@@ -1830,7 +1869,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             savedPanelists={restorablePanelists}
             onRestoreSavedPanelists={restorablePanelists ? () => setCustomPanelists(restorablePanelists) : undefined}
             providers={readyProviders} catalog={catalog} profiles={profiles}
-            pending={busyAction === 'launch'} disabled={!launchable && !pendingLaunch}
+            pending={busyAction === 'launch'} disabled={(!launchable && !pendingLaunch) || repairBlocked}
             locked={!!pendingLaunch || (allowReplanLaunch && hasReplanParent(session))}
             onLineupChange={changeLineup} onModeChange={changeMode}
             onSwitch={() => {
@@ -1850,6 +1889,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             confirmation={confirmation} onConfirm={launch} onCancelConfirm={closeConfirmation}
             onBindingRowChange={pendingLaunch ? undefined : changeRow}
             sceneModeOn={request.scenes !== undefined}
+            repairPreview={repairView}
             onOpenSceneSettings={onOpenSceneSettings}
             budget={budgetLabel} runLimits={limitsLabel} onOpenBudget={onOpenBudget} configIsDefault={configIsDefault} />
         ) : null}

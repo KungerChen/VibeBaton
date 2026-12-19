@@ -65,10 +65,20 @@ elif role == "critical_executor":
     path.write_text(before + chr(ord("B") + len(before.splitlines())) + "\n", encoding="utf-8")
     print("work complete")
 elif role == "milestone_reviewer":
-    print(json.dumps({"verdict": "PASS", "summary": "Verified"}))
+    # A version 1 review answers the exact request: copy its target and candidate from the material.
+    material = next(json.loads(line) for line in reversed(prompt.splitlines())
+                    if line.startswith("{") and '"candidate_id"' in line)
+    print(json.dumps({
+        "target_id": material["target_id"], "candidate_id": material["candidate_id"], "verdict": "PASS",
+        "summary": "Verified", "blocking_issues": [], "issue_checks": [], "change_checks": [],
+        "delta_result": "not_applicable", "nitpicks": [],
+    }))
 else:
     raise RuntimeError("Unexpected model role: " + role)
 '''
+
+# Version 1 reviews cite the frozen RFC acceptance clauses, so every launched RFC has them.
+_ACCEPTANCE = "\n## Verification & Acceptance Criteria\n1. work.txt records the work.\n"
 
 _ACTIVE = ("PENDING", "PLANNING", "RUNNING", "PAUSED", "WAITING_HUMAN", "READY_FOR_FINAL_GATE")
 
@@ -91,7 +101,7 @@ class TestLineageEndToEnd(GuidedApiTestCase):
         self.enterContext(all_ready_host())
         script = self.repo / ".baton" / "model_stub.py"
         script.write_text(_MODEL_SCRIPT, encoding="utf-8")
-        command = json.dumps([sys.executable, str(script)])
+        command = json.dumps([sys.executable, str(script), "--model", "{model}"])
         self.config_path.write_text(
             '[daemon]\nbase_branch = "main"\ndev_branch = "dev"\nprevent_sleep_windows = false\n'
             '[notifications]\nenabled = false\n[pricing]\nauto_sync = false\n'
@@ -130,14 +140,26 @@ class TestLineageEndToEnd(GuidedApiTestCase):
         thread = threading.Thread(target=run, daemon=True, name=f"engine-{run_id[-6:]}")
         self.threads[run_id] = thread
         thread.start()
-        self.addCleanup(self._join_engine, run_id, 30)
+        self.addCleanup(self._join_engine, run_id)
         return 4242
 
-    def _join_engine(self, run_id: str, timeout: int) -> None:
+    def _join_engine(self, run_id: str) -> None:
         thread = self.threads[run_id]
+        if not thread.is_alive():
+            return
         with self.timing.diagnose(self.store, run_id):
-            self.timing.mark(f"join engine t{thread.ident} timeout={timeout}")
-            thread.join(timeout=timeout)
+            # Multiple real Git checkpoints can exceed a minute together under contention.
+            # Fail only when the worker is still alive after a whole window without progress.
+            latest = self.store.get_events(run_id, limit=1)
+            while thread.is_alive():
+                self.timing.mark(f"join engine t{thread.ident} after event {latest[-1]['id'] if latest else 0}")
+                thread.join(timeout=60)
+                if not thread.is_alive():
+                    break
+                current = self.store.get_events(run_id, limit=1)
+                if current == latest:
+                    break
+                latest = current
             self.assertFalse(thread.is_alive(), f"Engine did not settle: {run_id}")
 
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
@@ -150,7 +172,7 @@ class TestLineageEndToEnd(GuidedApiTestCase):
                 return response.status, response.headers, json.loads(response.read())
 
     def wait_for_run(self, run_id: str, status: RunStatus = RunStatus.READY_FOR_FINAL_GATE) -> dict[str, Any]:
-        self._join_engine(run_id, 60)
+        self._join_engine(run_id)
         self.assertEqual(self.outcomes.get(run_id), status, self.store.get_run(run_id))
         row = self.store.get_run(run_id)
         self.assertEqual(row["status"], status.value)
@@ -161,7 +183,7 @@ class TestLineageEndToEnd(GuidedApiTestCase):
         runs = [row for row in self.store.list_runs() if row["status"] in _ACTIVE]
         self.assertLessEqual(len(runs), 1, runs)
 
-    def launch(self, key: str = "initial", markdown: str = "# RFC\n\nImplement work.\n") -> str:
+    def launch(self, key: str = "initial", markdown: str = "# RFC\n\nImplement work.\n" + _ACCEPTANCE) -> str:
         status, body = self._post("/api/runs/start", {"rfc_markdown": markdown, "launch_request_id": key})
         self.assertEqual(status, 201, body)
         self.assert_single_active()
@@ -292,7 +314,7 @@ class TestLineageEndToEnd(GuidedApiTestCase):
         self.assert_single_active()
 
     def test_duplicate_launch_request_id_starts_one_real_engine(self) -> None:
-        payload = {"rfc_markdown": "# RFC\n", "launch_request_id": "duplicate"}
+        payload = {"rfc_markdown": "# RFC\n" + _ACCEPTANCE, "launch_request_id": "duplicate"}
         with ThreadPoolExecutor(max_workers=4) as pool:
             replies = list(pool.map(lambda _: self._post("/api/runs/start", payload), range(4)))
         self.assertEqual(sorted(status for status, _ in replies), [200, 200, 200, 201], replies)
@@ -303,7 +325,7 @@ class TestLineageEndToEnd(GuidedApiTestCase):
         self.assertEqual(len(self.spawn_calls), 1)
         self.assertEqual(len(self.store.list_runs()), 1)
         status, blocked = self._post("/api/runs/start", {
-            "rfc_markdown": "# Another RFC\n", "launch_request_id": "another-key",
+            "rfc_markdown": "# Another RFC\n" + _ACCEPTANCE, "launch_request_id": "another-key",
         })
         self.assertEqual((status, blocked.get("code")), (409, "RUN_BUSY"), blocked)
         self.assertEqual(len(self.store.list_runs()), 1)
@@ -314,7 +336,7 @@ class TestLineageEndToEnd(GuidedApiTestCase):
 
     def test_stop_and_replan_after_real_worker_failure(self) -> None:
         a = _git(self.repo, "rev-parse", "main")
-        failed = self.launch(markdown="# RFC\n\nforce-worker-failure\n")
+        failed = self.launch(markdown="# RFC\n\nforce-worker-failure\n" + _ACCEPTANCE)
         self.wait_for_run(failed, RunStatus.FAILED)
         status, context = self._post(f"/api/runs/{failed}/stop-and-replan", {})
         self.assertEqual(status, 200, context)

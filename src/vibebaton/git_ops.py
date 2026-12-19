@@ -14,12 +14,14 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict
 
 if TYPE_CHECKING:
     from .config import BatonConfig, WorktreeSettings
+    from .review_repair import (Candidate, DeltaManifest, FileDelta, MergeIntent, MergePath,
+                                RepairBaseline, RepairReceipt, RepairScope)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -134,12 +136,16 @@ def _run_git_bytes(
     check: bool = True,
     *,
     input_bytes: bytes | None = None,
+    index_file: Path | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Run git and return raw byte streams without text newline translation."""
+    env = _sanitized_git_env()
+    if index_file is not None:
+        env["GIT_INDEX_FILE"] = str(index_file)
     proc = subprocess.run(
         ["git", *args],
         cwd=str(repo),
-        env=_sanitized_git_env(),
+        env=env,
         capture_output=True,
         input=input_bytes,
         check=False,
@@ -1610,6 +1616,125 @@ def get_diff_against(worktree_or_repo: Path, base_ref: str, head_ref: str | None
     return out
 
 
+@dataclass(frozen=True)
+class MergeFacts:
+    intent: MergeIntent
+    result_sha: str
+    target_sha: str
+    target_tree: str
+
+
+class MergeRecheckRequired(GitError):
+    """A detached result must enter a fresh validation and review cycle."""
+
+    def __init__(self, repo: Path, candidate_sha: str) -> None:
+        self.candidate_sha = candidate_sha
+        self.branch = f"baton/recheck/{candidate_sha}"
+        ref = f"refs/heads/{self.branch}"
+        if not _branch_exists(repo, self.branch):
+            _run_git(repo, ["update-ref", "--no-deref", ref, candidate_sha, ""])
+        if resolve_ref_sha(repo, ref) != candidate_sha:
+            raise GitError("Recheck branch moved")
+        super().__init__(f"Revalidate isolated candidate {self.branch} before merging")
+
+
+def _merge_delta(repo: Path, before: str, after: str) -> bytes:
+    # Include both modes and full pre/post object IDs, even for binary files and renames.
+    return _run_git_bytes(repo, ["diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff",
+                                 "-z", before, after, "--"]).stdout
+
+
+def _check_merge_source(repo: Path, candidate: Candidate, source: str) -> None:
+    if (check_sealed_candidate(repo, candidate) != source
+            or resolve_ref_sha(repo, source) != candidate.candidate_sha):
+        raise GitError("Source branch changed after verification")
+
+
+def _check_merge_refs(repo: Path, source: str, target: str) -> None:
+    for ref in (source, target):
+        if not ref.startswith("refs/heads/") or source == target:
+            raise GitError("Expected distinct local merge branches")
+        _run_git(repo, ["check-ref-format", ref])
+        if _run_git(repo, ["symbolic-ref", "-q", ref], check=False).returncode == 0:
+            raise GitError("Indirect merge branch")
+
+
+def _require_free_target(repo: Path, target: str) -> None:
+    # A source checkout cannot see another worktree's HEAD via symbolic-ref.
+    fields = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0")
+    if "branch " + target in fields:
+        raise GitError(f"Target branch '{target}' is currently checked out in a worktree")
+
+
+def prepare_merge_intent(repo: Path, candidate: Candidate, path: MergePath,
+                         source_branch: str, target_branch: str) -> MergeIntent:
+    """Call in the source checkout under the merge lock. Persist before applying."""
+    from .review_repair import MergeIntent
+
+    source, target = f"refs/heads/{source_branch}", f"refs/heads/{target_branch}"
+    _check_merge_refs(repo, source, target)
+    _require_free_target(repo, target)
+    _check_merge_source(repo, candidate, source)
+    before = resolve_ref_sha(repo, target)
+    _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, before])
+    sha = candidate.candidate_sha
+    preview = _run_git(repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages",
+                              "-z", before, sha], check=False)
+    tree, *paths = preview.stdout.rstrip("\0").split("\0")
+    if preview.returncode == 1:
+        raise MergeConflictError(source_branch, target_branch, paths, reason="requires isolated resolution")
+    if preview.returncode:
+        raise GitError(f"Cannot preview merge: {preview.stderr.strip()}")
+    _check_merge_source(repo, candidate, source)
+    if resolve_ref_sha(repo, target) != before:
+        raise GitError("Target moved during preview")
+    if _merge_delta(repo, candidate.base_sha, sha) != _merge_delta(repo, before, tree):
+        isolated = _run_git(repo, ["commit-tree", tree, "-p", before, "-m", "Candidate for recheck"])
+        raise MergeRecheckRequired(repo, isolated.stdout.strip())
+    return MergeIntent(path, candidate, source, sha, target, before, tree)
+
+
+def _merge_receipt(intent: MergeIntent) -> str:
+    encoded = json.dumps(asdict(intent), sort_keys=True, separators=(",", ":")).encode()
+    return "refs/vibebaton/merges/" + hashlib.sha256(encoded).hexdigest()
+
+
+def read_merge_facts(repo: Path, intent: MergeIntent, *, allow_descendant: bool = False) -> MergeFacts | None:
+    """None means still at the original target without a receipt. Ambiguity stops recovery."""
+    _check_merge_refs(repo, intent.source_ref, intent.target_ref)
+    receipt = _merge_receipt(intent)
+    target = resolve_ref_sha(repo, intent.target_ref)
+    recorded = _run_git(repo, ["show-ref", "--verify", "--quiet", receipt], check=False)
+    if recorded.returncode == 1 and target == intent.target_before:
+        return None
+    result = resolve_ref_sha(repo, receipt)
+    tree = _run_git(repo, ["rev-parse", result + "^{tree}"]).stdout.strip()
+    if allow_descendant and result != target:
+        # Subsequent children and milestone repairs may advance this same target.
+        _run_git(repo, ["merge-base", "--is-ancestor", result, target])
+    if ((not allow_descendant and target != result) or tree != intent.expected_tree
+            or (result != intent.target_before and
+                _run_git(repo, ["show", "-s", "--format=%P", result]).stdout.strip() != intent.target_before)
+            or resolve_ref_sha(repo, intent.target_ref) != target):
+        raise GitError("Merge receipt and current target disagree")
+    return MergeFacts(intent, result, target, tree)
+
+
+def _pinned_checkout(repo: Path, source: str, sha: str) -> Path | None:
+    """Older callers pass the main repo, with the source in a separate checkout."""
+    records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
+    for record in records:
+        root, *fields = record.split("\0")
+        if f"branch {source}" in fields:
+            checkout = Path(root.removeprefix("worktree "))
+            if (f"HEAD {sha}" not in fields or _repair_dirty(checkout)
+                    or _run_git(checkout, ["write-tree"]).stdout.strip()
+                    != _run_git(repo, ["rev-parse", sha + "^{tree}"]).stdout.strip()):
+                raise GitError("Pinned checkout changed")
+            return checkout
+    return None
+
+
 def merge_branch_into(
     repo: Path,
     source_branch: str,
@@ -1619,16 +1744,39 @@ def merge_branch_into(
     *,
     on_merge_failure: Callable[[Path, subprocess.CompletedProcess[str]], None] | None = None,
     source_sha: str | None = None,
-) -> None:
+    legacy_scene: bool = False,
+    intent: MergeIntent | None = None,
+    isolate_at: str | None = None,
+    original_source: tuple[str, str] | None = None,
+) -> MergeFacts | None:
     """Squash-merge source_branch into target_branch using a temporary detached integration worktree.
 
-    Pass a verified source SHA to keep the squash bound to that commit if the
-    named branch advances. The branch name remains available for diagnostics.
+    Supply source_sha and a persisted intent from the source checkout for
+    recoverable integration. A stale intent must never be silently rebased.
     The optional failure handler can repair a failed squash in the same worktree.
     The handler stages the repaired resolution before returning; target_branch only
     advances via compare-and-swap after validation and commit succeed. Without a
     handler, a conflicted merge raises MergeConflictError after aborting the squash.
     """
+    source, target = f"refs/heads/{source_branch}", f"refs/heads/{target_branch}"
+    if legacy_scene:
+        # Old scene reviews pin the gate commit, even if the reviewer advanced the checkout.
+        if (intent is not None or isolate_at is not None or original_source is not None
+                or not source_sha or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", source_sha)):
+            raise GitError("Legacy scene merge requires only a full gate commit ID")
+        _check_merge_refs(repo, source, target)
+    elif intent is not None:
+        if (source, source_sha, target) != (intent.source_ref, intent.source_sha, intent.target_ref):
+            raise GitError("Merge arguments do not match intent")
+        if facts := read_merge_facts(repo, intent):
+            return facts
+        _require_free_target(repo, target)
+        _check_merge_source(repo, intent.candidate, source)
+    elif source_sha is not None:
+        _check_merge_refs(repo, source, target)
+        if source_sha != resolve_ref_sha(repo, source):
+            raise GitError("Source branch moved")
+        checkout = _pinned_checkout(repo, source, source_sha)
     worktree_root = worktree_root.resolve()
     merge_wt = worktree_root / f"_merge_{target_branch.replace('/', '_')}"
     if merge_wt.parent != worktree_root or _is_link_or_reparse(merge_wt) or merge_wt.resolve() != merge_wt:
@@ -1641,10 +1789,14 @@ def merge_branch_into(
         remove_worktree(repo, merge_wt, expected_branch=target_branch, allow_detached=True)
 
     base_head = resolve_ref_sha(repo, f"refs/heads/{target_branch}")
+    if isolate_at is not None and (not source_sha or base_head != isolate_at):
+        raise GitError("Conflict target changed before isolation")
+    if intent is not None and base_head != intent.target_before:
+        raise GitError("Target changed after preview")
     _run_git(repo, ["worktree", "add", "--detach", "--", str(merge_wt), base_head])
     try:
         merge_args = ["merge", "--squash"]
-        if on_merge_failure is None:
+        if on_merge_failure is None or source_sha is not None:
             # Keep conflicted paths visible when rerere would stage its recorded resolution.
             merge_args.append("--no-rerere-autoupdate")
         merge_args += ["--", source_sha if source_sha is not None else f"refs/heads/{source_branch}"]
@@ -1673,10 +1825,44 @@ def merge_branch_into(
         for path in staged:
             if _has_symlink_or_reparse_escape(merge_wt, path):
                 raise GitError(f"Refusing to commit unsafe symlink or reparse path '{path}'")
+        new_head = base_head
         if staged:
             _run_git(merge_wt, ["commit", "-m", commit_message])
             new_head = resolve_ref_sha(merge_wt, "HEAD")
-            _run_git(repo, ["update-ref", "--no-deref", f"refs/heads/{target_branch}", new_head, base_head])
+        if source_sha is None or legacy_scene:
+            if staged:
+                _run_git(repo, ["update-ref", "--no-deref", target, new_head, base_head])
+            return None
+
+        tree = _run_git(merge_wt, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
+        if (_repair_dirty(merge_wt) or _run_git(merge_wt, ["write-tree"]).stdout.strip() != tree
+                or (staged and _run_git(merge_wt, ["show", "-s", "--format=%P", "HEAD"]).stdout.strip() != base_head)):
+            raise GitError("Integration checkout changed during commit")
+        if intent is not None:
+            baseline = intent.candidate.base_sha
+            _run_git(repo, ["merge-base", "--is-ancestor", baseline, base_head])
+            _check_merge_source(repo, intent.candidate, source)
+        else:
+            if _pinned_checkout(repo, source, source_sha) != checkout:
+                raise GitError("Pinned checkout moved")
+            baseline = _run_git(repo, ["merge-base", base_head, source_sha]).stdout.strip()
+        if (isolate_at is not None or merge_res.returncode or _merge_delta(repo, baseline, source_sha) != _merge_delta(repo, base_head, tree)):
+            raise MergeRecheckRequired(repo, new_head)
+        commands = [f"verify {source} {source_sha}", f"update {target} {new_head} {base_head}"]
+        if original_source:
+            ref, sha = original_source
+            _check_merge_refs(repo, ref, target)
+            if resolve_ref_sha(repo, ref) != sha:
+                raise GitError("Original source moved during recheck")
+            commands.append(f"verify {ref} {sha}")
+        if intent is not None:
+            if tree != intent.expected_tree:
+                raise GitError("Squash result differs from merge intent")
+            commands.append(f"create {_merge_receipt(intent)} {new_head}")
+        _require_free_target(repo, target)
+        _run_git_bytes(repo, ["update-ref", "--stdin", "--no-deref"],
+                       input_bytes=("\n".join(commands) + "\n").encode())
+        return read_merge_facts(repo, intent) if intent is not None else None
     finally:
         # Best effort: the target may already have advanced, and the next merge retries this cleanup.
         try:
@@ -1888,3 +2074,424 @@ def merge_branch_with_resolver(
 
     squash_merge(repo, source_branch, target_branch, commit_message, worktree_root, on_merge_failure=handle_failed_merge)
     return {"merged": True, "conflicts": conflicted, "resolved_by_ai": bool(conflicted)}
+
+
+def _repair_tree(repo: Path, candidate: Candidate) -> str:
+    """Only immutable full object names may enter a repair comparison."""
+    for sha in (candidate.base_sha, candidate.candidate_sha, candidate.tree_sha):
+        if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha):
+            raise GitError("Invalid repair object name")
+    tree = _run_git(repo, ["rev-parse", "--verify", candidate.candidate_sha + "^{commit}^{tree}"]).stdout.strip()
+    if tree != candidate.tree_sha:
+        raise GitError("Repair candidate tree mismatch")
+    _run_git(repo, ["merge-base", "--is-ancestor", candidate.base_sha, candidate.candidate_sha])
+    return tree
+
+
+def delivery_paths(repo: Path, candidate: Candidate) -> tuple[str, ...]:
+    """Cumulative delivery, including both rename endpoints, for outer fallback only."""
+    _repair_tree(repo, candidate)
+    return tuple(_git_paths(repo, ["diff", "--no-renames", "--name-only", "-z",
+                                   candidate.base_sha, candidate.candidate_sha, "--"]))
+
+
+def _guard_repair_paths(repo: Path, paths: Iterable[str], tree: str) -> None:
+    from .review_repair import _path
+    from .schemas import SchemaValidationError
+
+    meta = _load_preset_meta(repo)
+    protected = tuple(p.casefold() for p in (*meta["shared_dirs"], *meta["copy_files"]))
+    names: dict[str, str] = {}
+    for path in paths:
+        try:
+            folded = _path(path, "repair").casefold()
+        except SchemaValidationError as exc:
+            raise GitError(f"Invalid repair path: {path!r}") from exc
+        if _is_ephemeral_artifact(folded) or any(
+            folded == p or folded.startswith(p + "/") for p in protected
+        ):
+            raise GitError(f"Protected repair path: {path}")
+        current = repo
+        for part in path.split("/"):
+            current /= part
+            prefix = current.relative_to(repo).as_posix()
+            if names.setdefault(prefix.casefold(), prefix) != prefix:
+                raise GitError(f"Ambiguous repair path: {prefix}")
+            if _is_link_or_reparse(current):
+                raise GitError(f"Repair link or reparse point: {prefix}")
+            if current.exists() and current.resolve().name != part:
+                raise GitError(f"Non-canonical repair name: {prefix}")
+            if current.exists() and current != repo / path and not current.is_dir():
+                raise GitError(f"Invalid repair parent: {prefix}")
+        if current.is_dir():
+            raise GitError(f"Expected repair file: {path}")
+    # Also compare against unchanged siblings and deleted names on case-sensitive hosts.
+    for tracked in _git_paths(repo, ["ls-tree", "-r", "-t", "--name-only", "-z", tree]):
+        if names.get(tracked.casefold(), tracked) != tracked:
+            raise GitError(f"Case collision with {tracked}")
+
+
+def repair_checkout(repo: Path) -> tuple[Path, Path]:
+    top, common, git_dir = _run_git(repo, [
+        "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--git-dir",
+    ]).stdout.splitlines()
+    if Path(top).resolve() != repo.resolve():
+        raise GitError("Expected repair worktree root")
+    return Path(common).resolve(), Path(git_dir).resolve()
+
+
+def require_repair_worktree(repo: Path, workdir: Path) -> None:
+    common, primary = repair_checkout(repo)
+    other, linked = repair_checkout(workdir)
+    if (common != other or linked in (primary, common) or linked.parent != common / "worktrees"
+            or not (workdir / ".git").is_file()
+            or _is_link_or_reparse(workdir / ".git")
+            or Path((linked / "gitdir").read_text("utf8").strip()).resolve() != (workdir / ".git").resolve()):
+        raise GitError("Expected independent linked repair worktree")
+
+
+def check_sealed_candidate(repo: Path, candidate: Candidate) -> str:
+    """Return HEAD attachment so callers can catch branch switches at equal SHAs."""
+    repair_checkout(repo)
+    tree = _repair_tree(repo, candidate)
+    if (_repair_dirty(repo) or _run_git(repo, ["write-tree"]).stdout.strip() != tree
+            or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
+        raise GitError("Candidate changed in HEAD, index or worktree")
+    return _run_git(repo, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
+
+
+class CandidateRefError(GitError):
+    """A candidate ref is missing, moved or no longer usable. Never substitute a branch head."""
+
+    def __init__(self, ref: str, reason: Literal["missing", "moved", "unusable"]) -> None:
+        self.ref, self.reason = ref, reason
+        super().__init__(f"Candidate ref {reason}: {ref}")
+
+
+def _read_candidate_ref(repo: Path, ref: str) -> tuple[str | None, str | None]:
+    found = _run_git(repo, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"], check=False)
+    if found.returncode:
+        return None, None
+    sha = found.stdout.strip()
+    return sha, _run_git(repo, ["rev-parse", sha + "^{tree}"]).stdout.strip()
+
+
+def check_candidate_ref(repo: Path, candidate: Candidate) -> str:
+    """Verify the ref, commit, tree and baseline of a registered candidate before any recovery."""
+    from .review_repair import candidate_ref, verify_candidate_ref
+    from .schemas import SchemaValidationError
+
+    ref = candidate_ref(candidate)
+    commit, tree = _read_candidate_ref(repo, ref)
+    try:
+        verify_candidate_ref(candidate, ref, commit_sha=commit, tree_sha=tree)
+    except SchemaValidationError as exc:
+        raise CandidateRefError(ref, "missing" if commit is None else "moved") from exc
+    try:
+        _repair_tree(repo, candidate)
+    except GitError as exc:
+        raise CandidateRefError(ref, "unusable") from exc
+    return ref
+
+
+def seal_candidate_ref(repo: Path, candidate: Candidate) -> str:
+    """Create the candidate ref before any ledger names the candidate. Replays are idempotent."""
+    from .review_repair import candidate_ref
+
+    ref = candidate_ref(candidate)
+    _repair_tree(repo, candidate)
+    # An empty old value makes Git refuse to overwrite an existing ref.
+    created = _run_git(repo, ["update-ref", "--no-deref", ref, candidate.candidate_sha, ""], check=False)
+    if created.returncode:
+        check_candidate_ref(repo, candidate)
+    return ref
+
+
+def release_candidate_ref(repo: Path, candidate: Candidate) -> Literal["released", "missing", "moved"]:
+    """Delete exactly this candidate's ref, only while it still holds the expected commit."""
+    from .review_repair import candidate_ref
+
+    ref = candidate_ref(candidate)
+    if _run_git(repo, ["show-ref", "--verify", "--quiet", ref], check=False).returncode:
+        return "missing"
+    deleted = _run_git(repo, ["update-ref", "--no-deref", "-d", ref, candidate.candidate_sha], check=False)
+    return "moved" if deleted.returncode else "released"
+
+
+def candidate_checkout_owned(repo: Path, worktree_dir: Path, branch_name: str,
+                             candidates: Iterable[Candidate]) -> bool:
+    """True when the task checkout and branch hold nothing beyond sealed candidates.
+
+    Only then may create_worktree reset the branch or the task cleanup remove the checkout.
+    Unregistered, redirected, dirty or unsealed content is left for a human takeover.
+    """
+    sealed = set()
+    for candidate in candidates:
+        try:
+            check_candidate_ref(repo, candidate)
+        except CandidateRefError:
+            continue
+        sealed.add(candidate.candidate_sha)
+    ref = "refs/heads/" + branch_name
+    if _branch_exists(repo, branch_name) and resolve_ref_sha(repo, ref) not in sealed:
+        return False
+    worktree_dir = worktree_dir.absolute()
+    if not worktree_dir.exists():
+        return True
+    if worktree_dir != worktree_dir.resolve() or _is_link_or_reparse(worktree_dir):
+        return False
+    records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
+    for record in records[1:]:
+        path, *fields = record.split("\0")
+        if path.startswith("worktree ") and Path(path[9:]) == worktree_dir:
+            if "branch " + ref not in fields:
+                return False
+            break
+    else:
+        return False
+    try:
+        head = resolve_ref_sha(worktree_dir, "HEAD")
+        return (head in sealed and not _repair_dirty(worktree_dir)
+                and _run_git(worktree_dir, ["write-tree"]).stdout.strip()
+                == _run_git(worktree_dir, ["rev-parse", head + "^{tree}"]).stdout.strip())
+    except GitError:
+        return False  # hidden index entries or modified presets are not provably sealed
+
+
+def restore_candidate_checkout(repo: Path, workdir: Path, branch: str, candidate: Candidate,
+                               settings: WorktreeSettings | None = None) -> None:
+    """Reattach a verified candidate without resetting a branch or replacing an existing directory."""
+    check_candidate_ref(repo, candidate)
+    if (workdir.absolute() != workdir.resolve() or _is_link_or_reparse(workdir)
+            or not candidate_checkout_owned(repo, workdir, branch, (candidate,))):
+        raise GitError("Unowned or changed recovery checkout")
+    if not workdir.exists():
+        # Git keeps a registration after a directory disappears. Remove only this
+        # missing, unlocked checkout, preserving the branch and every other worktree.
+        records = _run_git(repo, ["worktree", "list", "--porcelain", "-z"]).stdout.split("\0\0")
+        for record in records[1:]:
+            path, *fields = record.split("\0")
+            if path.startswith("worktree ") and Path(path[9:]) == workdir.absolute():
+                if ("branch refs/heads/" + branch not in fields or "HEAD " + candidate.candidate_sha not in fields
+                        or any(s == "locked" or s.startswith("locked ") for s in fields)
+                        or not any(s.startswith("prunable ") for s in fields) or os.path.lexists(workdir)):
+                    raise GitError("Cannot verify the missing checkout registration")
+                _run_git(repo, ["worktree", "remove", "--", str(workdir)])
+                break
+        if not _branch_exists(repo, branch):
+            _run_git(repo, ["update-ref", "--no-deref", "refs/heads/" + branch, candidate.candidate_sha, ""])
+        create_takeover_worktree(repo, workdir, branch, worktree_settings=settings)
+    require_repair_worktree(repo, workdir)
+    if check_sealed_candidate(workdir, candidate) != "refs/heads/" + branch:
+        raise GitError("Unexpected recovery checkout branch")
+
+
+def validate_repair_paths(repo: Path, scope: RepairScope) -> None:
+    """Pre-dispatch physical checks supplement the pure RepairScope contract."""
+    before = scope.baseline.candidate
+    _guard_repair_paths(repo, scope.allowed_files, _repair_tree(repo, before))
+    _run_git(repo, ["merge-base", "--is-ancestor", before.candidate_sha, "HEAD"])
+    if not scope.outer.allowed_paths or before.node.node_kind == "milestone":
+        delivered = set(delivery_paths(repo, before))
+        if not set(scope.outer.delivery_files) <= delivered:
+            raise GitError("Unverified delivery fallback")
+
+
+def repair_source(repo: Path, tree: str, path: str) -> str:
+    raw = _run_git_bytes(repo, ["cat-file", "blob", f"{tree}:{path}"]).stdout
+    try:
+        return raw.decode("utf8")
+    except UnicodeDecodeError as exc:
+        raise GitError("Candidate source requires manual review") from exc
+
+
+def _repair_files(repo: Path, before: str, after: str, *, sources: bool = False) -> tuple[FileDelta, ...]:
+    """Read raw names and their patches from one diff. Never parse quoted patch names."""
+    from .review_repair import ChangeBlock, FileDelta
+
+    raw = _run_git_bytes(repo, ["diff", "--raw", "-z", "--patch", "--binary", "--full-index",
+                                "--find-renames=50%", "-l0", "--no-ext-diff", "--no-textconv",
+                                "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
+                                "--unified=3", "--inter-hunk-context=0",
+                                "--diff-algorithm=myers", before, after, "--"]).stdout
+    if not raw:
+        return ()
+    try:
+        records, separator, patch = raw.decode("utf8").partition("\0\0")
+    except UnicodeDecodeError as exc:
+        raise GitError("Incomplete repair evidence: non-UTF-8 diff requires manual review") from exc
+    fields = iter(records.split("\0"))
+    files = []
+    number = 0
+    for text in re.split(r"(?m)(?=^diff --git )", patch):
+        if not text:
+            continue
+        header = next(fields, "").split()
+        if not separator or not text.startswith("diff --git ") or len(header) != 5:
+            raise GitError("Incomplete repair diff header")
+        old, new, status = header[0][1:], header[1], header[4][0]
+        if {old, new} - {"000000", "100644", "100755"}:
+            raise GitError("Unsupported repair mode: link or submodule")
+        op = {"A": "create", "D": "delete", "M": "modify", "R": "rename"}.get(status)
+        source = next(fields, None) if status == "R" else None
+        path = next(fields, None)
+        if not op or not path or (status == "R" and not source):
+            raise GitError("Incomplete repair path or operation")
+        binary = "\nGIT binary patch\n" in text or "\nBinary files " in text
+        mode = old != new and "000000" not in (old, new)
+        hunks = re.split(r"(?m)(?=^@@ )", text)
+        # Keep each file header with its first block, including metadata-only changes.
+        parts = ["".join(hunks[:2]), *hunks[2:]]
+        blocks = []
+        for part in parts:
+            number += 1
+            reason = "binary requires manual review" if binary else "mode change" if mode else ""
+            blocks.append(ChangeBlock(f"H{number}", part, reason))
+        original = revised = ""
+        if sources and not binary:
+            if op != "create":
+                original = repair_source(repo, before, source or path)
+            if op != "delete":
+                revised = repair_source(repo, after, path)
+        files.append(FileDelta(path, op, tuple(blocks), source, binary, mode, original, revised))
+    if not files or next(fields, None) is not None:
+        raise GitError("Incomplete repair diff records")
+    return tuple(files)
+
+
+def _repair_dirty(repo: Path) -> list[str]:
+    """No eligibility filter. Exempt only verified, untouched preset mounts/copies."""
+    for entry in _git_paths(repo, ["ls-files", "-v", "-z"]):
+        if entry[0].islower() or entry.startswith("S "):
+            raise GitError(f"Cannot verify hidden repair index entry: {entry[2:]}")
+    mounted, copies, modified = _inspect_worktree_presets(repo)
+    if modified:
+        raise GitError(f"Modified repair presets: {sorted(modified)}")
+    dirty = set(_git_paths(repo, ["diff", "--no-renames", "--name-only", "-z", "--"]))
+    dirty.update(p for p in _git_paths(repo, ["ls-files", "--others", "--exclude-standard", "-z"])
+                 if p not in copies and not _is_preset_shared_path(p.rstrip("/"), mounted))
+    for path in _git_paths(repo, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]):
+        if path in copies or _is_preset_shared_path(path.rstrip("/"), mounted):
+            continue
+        if path.casefold().split("/")[0] == ".baton" or not _is_ephemeral_artifact(path):
+            dirty.add(path)
+    return sorted(dirty)
+
+
+def _repair_whitelist(repo: Path, before: Candidate) -> None:
+    # Run the existing physical guard. OuterScope.permits handles the union of
+    # plan globs and exact grants, which cannot be passed as a list of globs.
+    guard = check_path_whitelist(repo, [], base_ref=before.candidate_sha)
+    if not guard.ok:
+        raise GitError(f"Unsafe repair changes: {guard.violations}")
+
+
+def collect_repair_delta(repo: Path, baseline: RepairBaseline, candidate: Candidate) -> DeltaManifest:
+    """Re-read the sealed round. Binary patches are retained but never auto-approved."""
+    from .review_repair import DeltaManifest
+
+    before = baseline.candidate
+    if ((candidate.node, candidate.cycle, candidate.base_sha) != (before.node, before.cycle, before.base_sha)
+            or candidate.candidate_id == before.candidate_id or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
+        raise GitError("Stale repair candidate")
+    start, end = _repair_tree(repo, before), _repair_tree(repo, candidate)
+    _run_git(repo, ["merge-base", "--is-ancestor", before.candidate_sha, candidate.candidate_sha])
+    files = _repair_files(repo, start, end, sources=True)
+    _guard_repair_paths(repo, (p for f in files for p in f.paths), start)
+    _repair_whitelist(repo, before)
+    if (_repair_dirty(repo) or _run_git(repo, ["write-tree"]).stdout.strip() != end
+            or resolve_ref_sha(repo, "HEAD") != candidate.candidate_sha):
+        raise GitError("Repair HEAD, index or working tree changed")
+    return DeltaManifest(baseline, candidate, files, complete=not any(f.binary for f in files))
+
+
+def writer_snapshot(repo: Path) -> tuple[str, str, str, str, tuple[str, ...]]:
+    """Track HEAD, its attachment, index and working files independently across a failed call."""
+    head = resolve_ref_sha(repo, "HEAD")
+    branch = _run_git(repo, ["rev-parse", "--symbolic-full-name", "HEAD"]).stdout.strip()
+    index = _run_git(repo, ["write-tree"]).stdout.strip()
+    dirty = _repair_dirty(repo)
+    digest = hashlib.sha256()
+    if dirty:
+        _guard_repair_paths(repo, dirty, index)
+        for name in dirty:
+            path = repo / name
+            if not path.exists():
+                digest.update(b"deleted")
+                continue
+            if not path.is_file():
+                raise GitError("Cannot establish writer boundary")
+            digest.update(str(path.stat().st_mode).encode())
+            with path.open("rb") as stream:
+                digest.update(hashlib.file_digest(stream, "sha256").digest())
+    return head, branch, index, digest.hexdigest(), tuple(dirty)
+
+
+def _preview_repair_tree(repo: Path, index: str, dirty: list[str]) -> str:
+    if not dirty:
+        return index
+    with tempfile.TemporaryDirectory() as tmp:
+        scratch = Path(tmp) / "index"
+        _run_git_bytes(repo, ["read-tree", index], index_file=scratch)
+        _run_git_bytes(repo, ["--literal-pathspecs", "add", "-A", "-f", "--pathspec-from-file=-",
+                              "--pathspec-file-nul"], index_file=scratch,
+                       input_bytes=("\0".join(dirty) + "\0").encode())
+        return _run_git_bytes(repo, ["write-tree"], index_file=scratch).stdout.decode().strip()
+
+
+def commit_repair_changes(repo: Path, message: str, scope: RepairScope, receipt: RepairReceipt,
+                          *, candidate_id: str) -> DeltaManifest:
+    """Strict alternative to the legacy filtered commit. Never reset earlier delivery."""
+    from .review_repair import DeltaManifest, check_repair_delta
+
+    before = scope.baseline.candidate
+    validate_repair_paths(repo, scope)
+    head = resolve_ref_sha(repo, "HEAD")
+    _run_git(repo, ["merge-base", "--is-ancestor", before.candidate_sha, head])
+    _repair_whitelist(repo, before)
+    index = _run_git(repo, ["write-tree"]).stdout.strip()
+    dirty = _repair_dirty(repo)
+    _guard_repair_paths(repo, dirty, before.tree_sha)
+    if set(dirty) - set(scope.allowed_files):
+        raise GitError(f"Unauthorized repair working paths: {dirty}")
+    tree = _preview_repair_tree(repo, index, dirty)
+    # A staged reversal or a restored worktree must not conceal a worker commit.
+    commits = _run_git(repo, ["rev-list", f"{before.candidate_sha}..{head}"]).stdout.splitlines()
+    for layer in dict.fromkeys([*commits, index]):
+        if layer == tree:
+            continue
+        for f in _repair_files(repo, before.tree_sha, layer):
+            owners = set(scope.issue_ids)
+            for path in f.paths:
+                owners &= {p.issue_id for p in scope.paths if p.path == path and p.operation == f.operation}
+            if not owners:
+                raise GitError(f"Unauthorized intermediate repair {f.operation}: {f.paths}")
+            if f.binary:
+                raise GitError("Repair binary requires manual review")
+    files = _repair_files(repo, before.tree_sha, tree, sources=True)
+    if any(f.binary for f in files):
+        raise GitError("Repair binary requires manual review")
+    preview = replace(before, candidate_id=candidate_id, candidate_sha=tree, tree_sha=tree)
+    check = check_repair_delta(scope, DeltaManifest(scope.baseline, preview, files, True), receipt)
+    if not check.ok:
+        raise GitError(", ".join(check.violations))
+    if resolve_ref_sha(repo, "HEAD") != head or _run_git(repo, ["write-tree"]).stdout.strip() != index:
+        raise GitError("Repair HEAD or index changed before staging")
+    if dirty:
+        _run_git(repo, ["add", "-A", "-f"], paths=dirty)
+    if (_run_git(repo, ["write-tree"]).stdout.strip() != tree or _repair_dirty(repo)
+            or resolve_ref_sha(repo, "HEAD") != head):
+        raise GitError("Repair tree changed before commit")
+    if _run_git(repo, ["rev-parse", head + "^{tree}"]).stdout.strip() != tree:
+        _run_git(repo, ["commit", "-m", message])
+        committed = resolve_ref_sha(repo, "HEAD")
+        if _run_git(repo, ["rev-parse", committed + "^"]).stdout.strip() != head:
+            raise GitError("Repair parent changed during commit")
+    else:
+        committed = head
+    candidate = replace(preview, candidate_sha=committed)
+    result = collect_repair_delta(repo, scope.baseline, candidate)
+    check = check_repair_delta(scope, result, receipt)
+    if result.files != files or not check.ok:
+        raise GitError(f"Repair evidence changed during commit: {check.violations}")
+    return result

@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_ADAPTER,
     DESKPILOT_CASE,
@@ -71,7 +72,9 @@ class DeskPilotDeferralTests(unittest.IsolatedAsyncioTestCase):
     def start(self, plan: PlanDAG | None = None, *, preset: str | None = None) -> str:
         self.plan_path.write_text(json.dumps((plan or deskpilot_plan()).to_dict()), encoding="utf-8")
         policy = resolve_launch_policy("overnight", preset, ()) if preset is not None else None
-        return self.engine.create_run(self.rfc, plan_path=self.plan_path, approval_policy=policy)
+        # This fixture exercises the original PLAN_AMENDMENT and round-zero deferral protocol.
+        run_id = self.engine.create_run(self.rfc, plan_path=self.plan_path, approval_policy=policy)
+        return fx.legacy_sample(self.store, run_id)
 
     def events(self, run_id: str, kind: str) -> list[dict]:
         return events_of_kind(self.store, run_id, kind)
@@ -300,6 +303,14 @@ class DeskPilotDeferralTests(unittest.IsolatedAsyncioTestCase):
         status = await self.execute(run_id, _AMENDMENT, {**_SCOPED_PASS, "deferred_items": [_DEFERRED, {}]})
         self.assert_waiting_for_scope(run_id, status)
         self.assertEqual(self.reviewer.await_count, 2)
+
+    async def test_matching_summary_does_not_authorize_empty_structured_paths(self) -> None:
+        run_id = self.start()
+        item = dict(_DEFERRED, suggested_paths=[])
+        statement = f"Scope deferred: 2 | {item['missing_behavior']} | {item['verification_hint']}"
+        status = await self.execute(run_id, _AMENDMENT, dict(_SCOPED_PASS, summary=statement, deferred_items=[item]))
+        self.assert_waiting_for_scope(run_id, status)
+        self.assertEqual(self.events(run_id, "scope_deferred"), [])
 
     async def test_explicit_deferral_without_paths_closes_the_task_and_can_be_resolved(self) -> None:
         plan = deskpilot_plan()

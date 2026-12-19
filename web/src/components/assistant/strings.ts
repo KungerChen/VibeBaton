@@ -130,7 +130,7 @@ const en = {
     tool: 'Checking project records',
   },
   thinking: {
-    active: 'Thinking process…',
+    active: 'Thinking process...',
     done: 'Thinking process',
   },
   toolStatus: {
@@ -234,7 +234,7 @@ const en = {
     noClis: 'No ready CLI tool was found. Install and sign in to one under Tools and services.',
     showArgs: 'Show launch arguments',
     showThinking: 'Show thinking process',
-    showThinkingHint: 'Show the model’s reasoning in a collapsible box while answering, then collapse it automatically when finished.',
+    showThinkingHint: 'Show model reasoning in a collapsible box while answering, then collapse it automatically when finished.',
     opencodeGo: 'Use OpenCode Go',
     opencodeGoHint: 'Toggle between OpenCode Go subscription models (/inference/go) and pay-as-you-go OpenCode Models (/inference).',
     refreshModels: 'Refresh models',

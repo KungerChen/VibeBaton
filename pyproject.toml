@@ -35,4 +35,5 @@ package-dir = { vibebaton = "src/vibebaton", "vibebaton._assets" = "." }
 include-package-data = false
 
 [tool.setuptools.package-data]
+"vibebaton" = ["prompts/repair_v1_worker.md"]
 "vibebaton._assets" = ["baton.example.toml", "presets/*.json", "presets/*.yml", "prompts/*.md"]

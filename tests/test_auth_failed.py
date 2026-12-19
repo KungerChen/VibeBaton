@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.http_mock_server import MockChatCompletionsServer, MockResponse
 from tests.test_engine_poll_and_cleanup import EngineHarness
 from tests.test_web_server import WebServerTestCase
@@ -240,7 +241,9 @@ class AuthHandlingTests(EngineHarness):
         ])
         plan_path = self.repo / "plan.json"
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
+        # This sequence charges and voids legacy approval and milestone fix rounds.
         run_id = self.store.create_run(self.repo, self.rfc_path, plan_path=None if planner_case else plan_path)
+        fx.legacy_sample(self.store, run_id)
         if not planner_case:
             self.store.register_plan(run_id, plan)
             self.store.update_milestone(run_id, "M1", TaskStatus.PASSED)
@@ -473,7 +476,9 @@ class ConflictAuthHandlingTests(unittest.IsolatedAsyncioTestCase):
         plan_path = self.root / "plan.json"
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         self.store = StateStore(self.repo / ".baton" / "state.sqlite")
+        # Both paused conflict workflows use the original reviewer and resolver replies.
         self.run_id = self.store.create_run(self.repo, rfc, plan_path=plan_path)
+        fx.legacy_sample(self.store, self.run_id)
         self.store.register_plan(self.run_id, plan)
         self.store.update_task(self.run_id, "T1", status=TaskStatus.PASSED, attempts=2, self_heal_count=1)
         self._commit_features("dev", "search, alerts")

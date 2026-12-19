@@ -127,6 +127,12 @@ def run_module(root, path, env, scratch, measure):
                "discover", "-s", "tests", "-p", path.name]
     record = {"module": path.name, "started_at": metrics.local_now(), "start_monotonic": time.monotonic()}
     try:
+        # Local Studio credentials can silently add opencode_http to a fixture's providers.
+        # Give each attempt a fresh home, including subprocesses started by its tests.
+        home = data_path.with_suffix(".home")
+        home.mkdir()
+        env = dict(env, HOME=str(home), USERPROFILE=str(home))
+        env.pop("OPENCODE_API_KEY", None)
         with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             output, _ = proc.communicate()

@@ -14,6 +14,7 @@ from typing import Any
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton.schemas import RunStatus
@@ -56,7 +57,7 @@ class TestLineageSupersededApi(GuidedApiTestCase):
         return sha
 
     def superseded_run(self) -> str:
-        run_id = self.launch()
+        run_id = fx.legacy_sample(self.store, self.launch())
         self.commit_run(run_id, "feature.txt", "B\n")
         status, body = self._post(f"/api/runs/{run_id}/finalize", {
             "action": "revise", "note": "Supersede the parent.",

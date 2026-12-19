@@ -2,6 +2,7 @@ import './HandoffCard.css';
 import { useState } from 'react';
 import { ApiError, type ArtifactText, type HandoffInvocation, type RunArtifactResponse, type RunHandoff } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
+import { translateCallPurpose } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
 import { DrawerDetails } from './ContextDrawer';
@@ -115,9 +116,14 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
           <h3>{card.deliverables}</h3>
           {invocations.length ? (
             <ul className="handoff-card__list" data-field="deliverables">
-              {invocations.map((call) => (
-                <li key={call.event_id} data-field="invocation">
-                  <p><span className="context-drawer__label">{card.sides[call.side]}</span> <strong>{translateRole(call.role, locale)}</strong></p>
+              {invocations.map((call) => {
+                // A repair-contract call names its seat by purpose; the role is who actually ran it.
+                const seat = translateCallPurpose(call.purpose, locale);
+                return (
+                <li key={call.event_id} data-field="invocation" data-purpose={call.purpose}>
+                  <p><span className="context-drawer__label">{card.sides[call.side]}</span>{' '}
+                    {seat ? <><strong>{seat}</strong>{' · '}</> : null}
+                    {seat ? translateRole(call.role, locale) : <strong>{translateRole(call.role, locale)}</strong>}</p>
                   <p className="handoff-card__muted">
                     {copy.nodeDetail.model}: {call.model || relay.unknown}{' · '}
                     {card.callStatus}: {call.status ?? relay.unknown}{' · '}
@@ -131,7 +137,8 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
                   ) : <p className="handoff-card__muted">{relay.notRecorded}</p>}
                   {artifactText(call)}
                 </li>
-              ))}
+                );
+              })}
             </ul>
           ) : <p data-field="deliverables">{relay.unknown}</p>}
         </section>

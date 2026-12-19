@@ -13,6 +13,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from vibebaton import cli, git_ops, mcp_server, web_server, workflow_recommend
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
@@ -274,7 +275,9 @@ class LaunchLineageTests(unittest.TestCase):
     def test_legacy_run_merges_into_dev_and_reaches_final_gate(self) -> None:
         main_sha, dev_sha = self.advance_main_after_dev_diverges()
         store = StateStore(self.db_path)
+        # The scenario explicitly resumes an existing pre-lineage run.
         run_id = store.create_run(self.repo, self.rfc, plan_path=self.write_plan())
+        fx.legacy_sample(store, run_id)
         engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), store)
 
         async def invoke(*, role_name: str, workdir: Path, **_kwargs: object) -> tuple[CLIResult, str]:

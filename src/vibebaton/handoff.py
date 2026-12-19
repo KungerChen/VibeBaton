@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from pathlib import Path
 from typing import Any, Literal
 
@@ -347,18 +349,46 @@ def assert_takeover_worktrees_clean(store: StateStore, repo: Path, cfg: BatonCon
     _removable_takeovers(store, repo, cfg, run_id, refuse_dirty=True)
 
 
+def handoff_operations(repo: Path, branch: str, baseline: str, head: str) -> dict[str, str]:
+    """Derive the exact operations from immutable commits, including both ends of a rename."""
+    from .diagnosis import DiagnosisError
+
+    if (not all(re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", value) for value in (baseline, head))
+            or baseline == head
+            or git_ops.resolve_ref_sha(repo, "refs/heads/" + branch) != head
+            or git_ops._run_git(repo, ["merge-base", "--is-ancestor", baseline, head], check=False).returncode):
+        raise DiagnosisError("handoff_changed", "Handoff branch, base or candidate changed.")
+    raw = git_ops._run_git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--find-renames=50%", "-l0",
+                                  "--name-status", "-z", baseline, head, "--"]).stdout
+    changed = {}
+    fields = iter(raw.rstrip("\0").split("\0") if raw else ())
+    for status in fields:
+        operation = {"R": "rename", "A": "create", "M": "modify", "D": "delete"}.get(status[:1])
+        if not operation:
+            raise DiagnosisError("handoff_changed", "Unsupported handoff change type.")
+        for _ in range(2 if operation == "rename" else 1):
+            name = next(fields, "")
+            if not name or name in changed or "\\" in name or git_ops._is_ephemeral_artifact(name):
+                raise DiagnosisError("handoff_changed", "Invalid, ambiguous or protected handoff path.")
+            changed[name] = operation
+    return changed
+
+
 def changed_files_between(repo: Path, baseline_sha: str, head_sha: str) -> tuple[str, ...]:
     """Return normalized paths changed between two commits on the handoff branch."""
     if not baseline_sha or not head_sha or baseline_sha == head_sha:
         return ()
     try:
-        proc = git_ops._run_git(repo, ["diff", "--name-only", "-z", f"{baseline_sha}..{head_sha}"], check=False)
+        # A rename moves ownership of both names, so list each side.
+        proc = git_ops._run_git(
+            repo, ["diff", "--no-renames", "--name-only", "-z", f"{baseline_sha}..{head_sha}"], check=False,
+        )
     except git_ops.GitError:
         return ()
     if proc.returncode != 0:
         return ()
     return tuple(
-        part.replace("\\", "/").lstrip("./")
+        part.replace("\\", "/").removeprefix("./")
         for part in proc.stdout.split("\0")
         if part
     )

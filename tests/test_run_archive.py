@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase
 from vibebaton.db import ActiveRunError, RunTerminalError, StateStore
 from vibebaton.mcp_server import VibeBatonMCPServer
@@ -28,6 +29,8 @@ class RunArchiveTests(GuidedApiTestCase):
     def _make_run(self, run_id: str, status: RunStatus) -> str:
         rfc_path = self._write_rfc()
         self.store.create_run(self.repo, rfc_path, run_id=run_id)
+        if status == RunStatus.READY_FOR_FINAL_GATE:
+            fx.legacy_sample(self.store, run_id)
         plan = PlanDAG(
             rfc_version="v1.0",
             complexity_tier="S",

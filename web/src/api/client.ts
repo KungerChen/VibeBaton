@@ -171,12 +171,54 @@ export interface ApprovalPolicySnapshot extends ApprovalPolicySummary {
 /** The server derives the preset name when given an explicit gate list. */
 export type ApprovalPolicyInput = keyof typeof APPROVAL_PRESETS | readonly ApprovalGate[];
 
-export interface OpenDecision extends OpenDecisionDetail {
+export interface OpenDecision extends OpenDecisionDetail, RepairDecisionBinding {
   decision_id: string;
   decision_kind: DecisionKind;
   milestone_id: string | null;
   task_id: string | null;
   candidate_sha: string | null;
+}
+
+/**
+ * What one approval may continue. `review_retry` and `review_auth` only re-review the same candidate; only
+ * `repair_paths` grants new files, and only those listed in its request.
+ */
+export type ApprovalPurpose =
+  | 'review_retry' | 'review_auth' | 'scope_amendment' | 'repair_paths'
+  | 'merge_conflict' | 'plan_signoff' | 'milestone_signoff' | 'final_merge';
+
+export type RepairPathOperation = 'create' | 'modify' | 'delete' | 'rename';
+
+export interface RepairNodeKey {
+  run_id: string;
+  node_kind: 'task' | 'milestone';
+  target_id: string;
+}
+
+export interface RepairCandidate {
+  node: RepairNodeKey;
+  cycle: number;
+  candidate_id: string;
+  base_sha: string;
+  candidate_sha: string;
+  tree_sha: string;
+  repair_contract: number;
+}
+
+/** The engine-generated exact path request; a rename lists each end as its own entry. */
+export interface RepairPathRequest {
+  baseline: { candidate: RepairCandidate; round: number };
+  missing: { issue_id: string; path: string; operation: RepairPathOperation; reason: string }[];
+}
+
+/** The decision's binding on repair-contract runs; absent on older runs and ordinary decisions. */
+export interface RepairDecisionBinding {
+  purpose?: ApprovalPurpose;
+  cycle?: number;
+  candidate_id?: string;
+  /** Only with `purpose: 'repair_paths'`; approving it requires echoing `repair_paths_digest`. */
+  repair_paths?: RepairPathRequest;
+  repair_paths_digest?: string;
 }
 
 /** Absent on pre-policy servers. A null policy means the run has no recorded snapshot. */
@@ -230,6 +272,8 @@ export interface ResolveRunRequest {
   idempotency_key?: string;
   auto_approve_same_kind?: boolean;
   source?: 'human' | 'policy_apply';
+  /** The digest of the exact path request the user reviewed; required to approve a `repair_paths` decision. */
+  repair_paths_digest?: string;
 }
 
 export interface ResolveRunResult {
@@ -650,6 +694,132 @@ export class CrossReviewPlanChangedError extends ApiError {
   }
 }
 
+export type RepairEffort = '' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+
+/** One canonical execution target; `effort` and `speed` are empty when the target has none. */
+export interface RepairTarget {
+  role: string;
+  provider: string;
+  model: string;
+  effort: RepairEffort;
+  speed: string;
+}
+
+export interface RepairOption {
+  target: RepairTarget;
+  /** A different expert model took over; recorded apart from a capability step-up. */
+  role_takeover: boolean;
+  capability_upgrade: boolean;
+  availability_fallback: boolean;
+}
+
+export type RepairSlotRestriction = '' | 'locked' | 'fixed_effort' | 'unknown_effort';
+
+/** One execution seat: where repair starts, the approved targets in order and why it can go no further. */
+export interface RepairSlot {
+  start: RepairTarget;
+  upgrades: RepairOption[];
+  takeovers: RepairOption[];
+  fallbacks: RepairTarget[];
+  highest_effort: RepairEffort;
+  restriction: RepairSlotRestriction;
+  /** Empty when ready; otherwise a server reason such as `provider_removed` or `invalid_command`. */
+  unavailable_reason: string;
+  verified_capability: boolean;
+}
+
+export interface RepairSeat {
+  target: RepairTarget;
+  source: 'scene' | 'lineup' | 'default' | 'pinned' | 'node' | 'retry';
+  purpose: 'execute' | 'core' | 'expert' | 'review';
+  fallback: boolean;
+  allocated: boolean;
+  allocation_source: 'primary' | 'fallback' | 'plan';
+  shadowed_pin: boolean;
+}
+
+export interface RepairAuthorization {
+  workspace: string;
+  seats: RepairSeat[];
+  allow_repair_effort_step_up: boolean;
+  escalate_role: string;
+  lineup_digest: string;
+  scenes_digest: string;
+  exclusions: string[];
+}
+
+export interface RepairPlanSnapshot {
+  authorization: RepairAuthorization;
+  slots: RepairSlot[];
+  version: number;
+  generated_at: string;
+}
+
+/**
+ * `repair_snapshot` from `POST /api/runs/repair-preview`. Before planning, `plans` holds each execution role's
+ * ceiling (`task:bulk_worker`, `task:critical_executor`, custom roles) and the milestone repair seat (`milestone:`),
+ * each also per task domain (`task:<role>:<domain>`, `milestone:<domain>`); a planned node is held to the plan of
+ * its own role and domain and may narrow it. A launch submits this object unchanged.
+ */
+export interface RepairSnapshot {
+  version: number;
+  workspace: WorkspaceIdentity;
+  allow_repair_effort_step_up: boolean;
+  lineup_digest: string;
+  scenes_digest: string;
+  plans: Record<string, RepairPlanSnapshot>;
+}
+
+export interface RepairPreviewRequest {
+  lineup: WorkflowLineup;
+  scenes?: SceneTable;
+  /** Off unless the user ticks it; it never unlocks a pinned or node-chosen model. */
+  allow_repair_effort_step_up?: boolean;
+}
+
+export interface RepairPreviewResponse {
+  repair_snapshot: RepairSnapshot;
+}
+
+/**
+ * `purpose` on repair-contract `role_invoked` / `role_completed`. Seat placement follows the purpose and node,
+ * not the role: a `milestone_reviewer` call with `task_review` sits on the task's review seat. Older events have
+ * no purpose and keep the role-based reading.
+ */
+export type RoleCallPurpose =
+  | 'task_execute' | 'task_repair' | 'task_review' | 'task_scope_review'
+  | 'milestone_repair' | 'milestone_review' | 'merge_conflict';
+
+/** The repair state a node shows. A malformed review is `review_correction`, never a code failure or a pass. */
+export type RepairNodePhase =
+  | 'awaiting_review' | 'review_correction' | 'repairing' | 'upgrade_restricted' | 'passed' | 'human';
+
+/** Launch fields for the confirmed repair path. Without both, the run keeps today's fixed-effort behaviour. */
+export interface RepairLaunchConfirmation {
+  allow_repair_effort_step_up?: boolean;
+  /** The preview the user saw; required when the switch is on. */
+  repair_snapshot?: RepairSnapshot;
+}
+
+/** 409 from a launch whose confirmed repair path changed; show `repair_snapshot` and ask again. */
+export interface RepairPlanChangedResponse extends ApiErrorDetails {
+  code: 'REPAIR_PLAN_CHANGED';
+  repair_snapshot: RepairSnapshot;
+}
+
+export class RepairPlanChangedError extends ApiError {
+  declare readonly data: RepairPlanChangedResponse;
+
+  constructor(data: RepairPlanChangedResponse, message = 'Repair plan needs confirmation') {
+    super(409, message, data);
+    this.name = 'RepairPlanChangedError';
+  }
+
+  get snapshot(): RepairSnapshot {
+    return this.data.repair_snapshot;
+  }
+}
+
 export interface WorkflowRecommendation {
   mode: WorkflowMode;
   preset: string | null;
@@ -947,13 +1117,15 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
   lean_flow?: boolean;
   criterion_bindings?: CriterionBindingInput[];
   scenes?: SceneTable;
-} | {
+} & RepairLaunchConfirmation | {
   lineup?: never;
   role_providers?: Record<string, string>;
   model_overrides?: Record<string, string>;
   lean_flow?: never;
   criterion_bindings?: never;
   scenes?: never;
+  allow_repair_effort_step_up?: never;
+  repair_snapshot?: never;
 }) & {
   launch_request_id?: string;
   preset?: string | null;
@@ -1190,6 +1362,9 @@ export interface HandoffInvocation {
   created_at: number;
   status: string | null;
   duration_sec: number | null;
+  /** Repair-contract calls only: what the call was for. A task review by `milestone_reviewer` stays on the task's review seat. */
+  purpose?: RoleCallPurpose;
+  call_id?: string;
 }
 
 export interface RunHandoff {
@@ -1733,6 +1908,13 @@ function toPricingStatus({ cache, ...catalog }: WirePricingStatusResponse): Pric
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isRepairPlanChangedResponse(data: ApiErrorDetails | undefined): data is RepairPlanChangedResponse {
+  if (data?.code !== 'REPAIR_PLAN_CHANGED') return false;
+  const snapshot = (data as { repair_snapshot?: unknown }).repair_snapshot;
+  return isRecord(snapshot) && Number.isInteger(snapshot.version) && isRecord(snapshot.plans)
+    && typeof snapshot.allow_repair_effort_step_up === 'boolean';
 }
 
 function isCrossReviewPlanChangedResponse(data: ApiErrorDetails | undefined): data is CrossReviewPlanChangedResponse {
@@ -2299,10 +2481,18 @@ export class BatonApiClient {
       if (error instanceof ApiError && error.status === 409 && isCrossReviewPlanChangedResponse(error.data)) {
         throw new CrossReviewPlanChangedError(error.data, error.message);
       }
+      if (error instanceof ApiError && error.status === 409 && isRepairPlanChangedResponse(error.data)) {
+        throw new RepairPlanChangedError(error.data, error.message);
+      }
       throw error;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
+  }
+
+  /** Read-only: the repair path a launch with this team would confirm. Creates no run and calls no model. */
+  previewRepair(body: RepairPreviewRequest, signal?: AbortSignal): Promise<RepairPreviewResponse> {
+    return this.requestJson('/api/runs/repair-preview', { method: 'POST', body }, signal);
   }
 
   startGuidedRun(payload: GuidedLaunchRunRequest & { launch_request_id: string }, timeoutMs?: number): Promise<StartRunResult> {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import DESKPILOT_ADAPTER, events_of_kind
 from tests.test_web_server import WebServerTestCase
 from vibebaton import report
@@ -32,6 +33,7 @@ class ApprovalPolicyReportTests(WebServerTestCase):
         self.store: StateStore = self.server.store
         policy = resolve_launch_policy("overnight", "smart_guard", ())
         self.run_id = self.store.create_run(self.repo, self.repo / "RFC.md", approval_policy=policy)
+        fx.legacy_sample(self.store, self.run_id)
         self.store.register_plan(self.run_id, PlanDAG("v1", "M", [
             MilestoneSpec("M1", "Workbook", tasks=[TaskSpec(task_id, task_id) for task_id in _TASKS]),
             MilestoneSpec("M2", "Export", tasks=[TaskSpec("M2-T01", "Export workbook")]),

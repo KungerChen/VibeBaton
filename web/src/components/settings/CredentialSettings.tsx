@@ -5,7 +5,7 @@ import { notifyLandingData } from '../../lib/locationLanding';
 import type { CredentialStatus, CredentialVerifyResult } from '../../types/graph';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { OpenCodeApiSettings } from './OpenCodeApiSettings';
+import { OpenCodeApiSettings, type OpenCodeKeyEditorProps } from './OpenCodeApiSettings';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
 export interface CredentialSettingsProps {
@@ -27,6 +27,43 @@ export function useCredentialStatuses(client: CredentialSettingsProps['client'] 
   return [statuses, setStatuses] as const;
 }
 
+function OpenCodeKeyEditor({ client, busy, copy, onSave }: OpenCodeKeyEditorProps) {
+  const id = useId();
+  const [keyInput, setKeyInput] = useState('');
+
+  async function save() {
+    const updated = await client.updateSettings({ api_key: keyInput.trim() });
+    setKeyInput('');
+    return updated;
+  }
+
+  return (
+    <div className="opencode-settings__key-row">
+      <Input
+        id={`${id}-key`}
+        aria-label={copy.apiKey}
+        type="password"
+        autoComplete="off"
+        spellCheck={false}
+        data-opencode-key-input="true"
+        value={keyInput}
+        disabled={busy}
+        placeholder={copy.apiKeyPlaceholder}
+        onChange={(event) => setKeyInput(event.currentTarget.value)}
+      />
+      <Button
+        size="sm"
+        variant="outline"
+        data-opencode-save-key="true"
+        disabled={busy || !keyInput.trim()}
+        onClick={() => void onSave(save)}
+      >
+        {copy.saveKey}
+      </Button>
+    </div>
+  );
+}
+
 /** Enter, replace or clear the keys Studio keeps in the local credentials file. Values are write-only here. */
 export function CredentialSettings({ client, onToast, onModelsChanged }: CredentialSettingsProps) {
   const { messages } = useI18n();
@@ -40,7 +77,7 @@ export function CredentialSettings({ client, onToast, onModelsChanged }: Credent
   return (
     <SettingsGroup id="settings-credentials" title={copy.title} scope="device" note={copy.help}>
       <CredentialRows client={client} onToast={onToast} statuses={statuses} onStatuses={setStatuses} />
-      <OpenCodeApiSettings onToast={onToast} onModelsChanged={onModelsChanged} />
+      <OpenCodeApiSettings KeyEditor={OpenCodeKeyEditor} onToast={onToast} onModelsChanged={onModelsChanged} />
     </SettingsGroup>
   );
 }

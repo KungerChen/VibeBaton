@@ -15,6 +15,7 @@ from unittest.mock import patch
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from vibebaton import signoff_diff
 from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec, TaskStatus, TaskTier
@@ -169,7 +170,9 @@ class RunDiffTestCase(unittest.TestCase):
         self.fx = self.enterContext(LineageFixture())
         self.start = commit(self.fx, "Ignore Baton state", {".gitignore": b".baton/\n"})
         self.store = self.fx.open_db()
+        # These ranking inputs are historical review logs without binding to calls or sealed candidates.
         self.run_id = self.store.create_run(self.fx.repo, self.fx.repo / "RFC.md")
+        fx.legacy_sample(self.store, self.run_id)
         self.store.set_run_lineage(self.run_id, parent_run_id=None, base_ref="main", start_sha=self.start)
 
     def plan(self, **milestones: list[TaskSpec]) -> None:

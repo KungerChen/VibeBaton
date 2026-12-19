@@ -1,6 +1,8 @@
-import { expect, test, vi } from 'vitest';
+import { expect, expectTypeOf, test, vi } from 'vitest';
 import { ApiError, BatonApiClient } from './client';
-import type { RunDiagnosisResponse } from './diagnosis';
+import type {
+  HandoffImpact, PostRunHandoffRequest, PostRunHandoffResult, RetryRunRequest, RunDiagnosisResponse,
+} from './diagnosis';
 
 function healthyFetch() {
   return vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ status: 'ok', version: 'test' }));
@@ -68,4 +70,46 @@ test('a conflict keeps its code for the Studio to explain', async () => {
   const failure = await client.sendDiagnosisChat('r1', { diagnosis_id: 'd1', message: 'Hi', locale: 'en' }).catch((error: unknown) => error);
   expect(failure).toBeInstanceOf(ApiError);
   expect((failure as ApiError).code).toBe('DIAGNOSIS_STALE');
+});
+
+test('a targeted retry names only the selected failed tasks and their one-off model', async () => {
+  const fetchImpl = healthyFetch()
+    .mockResolvedValueOnce(Response.json({ run_id: 'r1', status: 'RUNNING', retried_tasks: ['A'], daemon_pid: 5 }))
+    .mockResolvedValueOnce(Response.json({ run_id: 'r1', status: 'RUNNING', retried_tasks: ['A'], replayed: true }));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const body = { idempotency_key: 'retry-A', retry_task_ids: ['A'], retry_model: 'codex_sub:gpt-6.2-sol@high' } satisfies RetryRunRequest;
+  await expect(client.retryRun('r1', body)).resolves.toMatchObject({ retried_tasks: ['A'], daemon_pid: 5 });
+  // The same key replays: one registration, no second daemon.
+  await expect(client.retryRun('r1', body)).resolves.toMatchObject({ replayed: true });
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    ['/api/runs/r1/retry', jsonRequest('POST', body)],
+    ['/api/runs/r1/retry', jsonRequest('POST', body)],
+  ]);
+  expectTypeOf<RetryRunRequest['retry_task_ids']>().toEqualTypeOf<string[] | undefined>();
+});
+
+test('a handoff return states whether failed tasks are reimplemented and reads the frozen impact', async () => {
+  const returned = {
+    run_id: 'r1', status: 'RUNNING', milestone_id: 'M1', handoff_sha: 'f'.repeat(40), retried_tasks: ['A'], daemon_pid: 8,
+    applied: { handoff_sha: 'f'.repeat(40), note: null, rerun_failed_tasks: false },
+  } satisfies PostRunHandoffResult;
+  const fetchImpl = healthyFetch().mockResolvedValueOnce(Response.json(returned));
+  const client = new BatonApiClient('', fetchImpl);
+  await client.init();
+  const body = { action: 'return', idempotency_key: 'handoff-1', rerun_failed_tasks: false } satisfies PostRunHandoffRequest;
+  await expect(client.postRunHandoff('r1', body)).resolves.toEqual(returned);
+  expect(fetchImpl.mock.calls[1]).toEqual(['/api/runs/r1/handoff', jsonRequest('POST', body)]);
+
+  // A changes only A's file: A is verified on the handed-back commit, B stays failed and is listed as untouched.
+  const impact = {
+    baseline_sha: 'b'.repeat(40), handoff_sha: 'f'.repeat(40), changed_paths: ['src/a.py'], operations: { 'src/a.py': 'modify' },
+    affected_paths: { A: ['src/a.py'] }, integration: [],
+    obligations: [
+      { task_id: 'A', group: 'verify', paths: ['src/a.py'], issue_ids: ['B001'], test_only: false },
+      { task_id: 'B', group: 'untouched', paths: [], issue_ids: ['B001'], test_only: false },
+    ],
+    rerun_task_ids: [], verify_task_ids: ['A'], untouched_task_ids: ['B'], affected_passed_task_ids: [],
+  } satisfies HandoffImpact;
+  expect(impact.obligations.map((o) => [o.task_id, o.group])).toEqual([['A', 'verify'], ['B', 'untouched']]);
 });

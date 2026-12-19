@@ -4,12 +4,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type BlueprintCard, type BrainstormTurnResult, type ChecklistItem, type GuidedSession,
   type BatonApiClient, type LaunchNotReadyEntry, type ProposeBindingsResponse, type RecommendedLineup,
-  type RoleFallbackWarning } from '../../api/client';
+  RepairPlanChangedError, type RepairPreviewRequest, type RepairSnapshot, type RoleFallbackWarning } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { BudgetProfile, RfcReadinessResult } from '../../types/graph';
 import * as rfcStepModule from '../inspector/wizard/RfcStep';
 import * as launchBarModule from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
+import { REPAIR_COPY, type RepairPreviewFetch } from './repairPreview';
 import {
   appendTurn,
   applyExample,
@@ -1498,6 +1499,195 @@ describe('paste RFC fast lane', () => {
       renderBar.mockRestore();
       await act(async () => lane.root.unmount());
     }
+  });
+
+  describe('repair escalation on the confirmation', () => {
+    const repairCopy = REPAIR_COPY.en;
+    const team = { roles: LINEUP.roles, model_overrides: {}, size: 'small' as const };
+    const start = { role: 'planner', provider: 'claude_sub', model: 'opus-x', effort: 'medium', speed: '' } as const;
+
+    function snapshotFor(allow: boolean, highest: 'high' | 'xhigh' = 'high', version = 1): RepairSnapshot {
+      const plan = (slots: RepairSnapshot['plans'][string]['slots']) => ({ slots, version, generated_at: 'now', authorization: {
+        workspace: '/repo', seats: [], allow_repair_effort_step_up: allow, escalate_role: '', lineup_digest: 'l',
+        scenes_digest: 's', exclusions: [] } });
+      return { version, workspace: { path: '/repo', generation: 1 }, allow_repair_effort_step_up: allow,
+        lineup_digest: 'l', scenes_digest: 's', plans: {
+          'task:critical_executor': plan([{ start, takeovers: [], fallbacks: [{ ...start, provider: 'claude_api' }],
+            upgrades: allow ? [{ target: { ...start, effort: highest }, role_takeover: false, capability_upgrade: true,
+              availability_fallback: false }] : [],
+            highest_effort: allow ? highest : 'medium', restriction: '', unavailable_reason: '', verified_capability: true }]),
+          'milestone:': plan([{ start: { ...start, model: 'sonnet-x', effort: '' }, upgrades: [], fallbacks: [],
+            takeovers: [{ target: { ...start, role: 'critical_executor', model: 'gpt-y', effort: 'high' }, role_takeover: true,
+              capability_upgrade: false, availability_fallback: false }],
+            highest_effort: '', restriction: 'locked', unavailable_reason: '', verified_capability: true }]),
+        } };
+    }
+
+    function repairApi(preview: RepairPreviewFetch) {
+      return { brainstormChat: vi.fn(), previewRepair: vi.fn(preview),
+        startRun: vi.fn(async (_payload: unknown): Promise<{ run_id: string }> => ({ run_id: 'run-42' })) };
+    }
+
+    type Lane = Awaited<ReturnType<typeof mount>>;
+    const repairSwitch = (lane: Lane) => findNode(lane.byClass('guided-launch-bar__repair'), (node) => node.nodeName === 'INPUT')!;
+    const toggle = (lane: Lane, checked: boolean) => act(async () => {
+      (reactProps(repairSwitch(lane)).onChange as (event: object) => void)({ currentTarget: { checked } });
+    });
+    const repairText = (lane: Lane) => lane.byClass('guided-launch-bar__repair').textContent;
+    const status = (lane: Lane) => reactProps(lane.byClass('guided-launch-bar__repair'))['data-repair-status'];
+    const confirmDisabled = (lane: Lane) => reactProps(lane.byClass('guided-launch-bar__confirm-start')).disabled;
+    async function open(lane: Lane) {
+      await lane.type(RFC);
+      await lane.settle();
+      await lane.settle();
+      await lane.call('guided-launch-bar__launch', 'onClick');
+      await lane.settle();
+    }
+
+    test('starts off, shows the server path, and sends the snapshot the user saw without changing the team', async () => {
+      const api = repairApi(async (body) => ({ repair_snapshot: snapshotFor(body.allow_repair_effort_step_up === true) }));
+      const lane = await mount(blankSession(), { api });
+      await open(lane);
+      expect(api.previewRepair).toHaveBeenCalledExactlyOnceWith({ lineup: team, allow_repair_effort_step_up: false },
+        expect.any(AbortSignal));
+      expect(reactProps(repairSwitch(lane)).checked).toBe(false);
+      expect(status(lane)).toBe('ready');
+      for (const shown of [repairCopy.stepUpOff, repairCopy.restrictions.locked, `${repairCopy.handTo} `, repairCopy.milestone,
+        'opus-x Medium', 'gpt-y High']) expect(repairText(lane)).toContain(shown);
+
+      const workflow = structuredClone(lane.state.session.workflow);
+      const saves = lane.services.saveGuidedSession.mock.calls.length;
+      await toggle(lane, true);
+      await lane.settle();
+      expect(api.previewRepair).toHaveBeenLastCalledWith({ lineup: team, allow_repair_effort_step_up: true }, expect.any(AbortSignal));
+      expect(repairText(lane)).toContain('opus-x Medium → opus-x High');
+      // Ticking the switch is not a team or project preference.
+      expect(lane.services.saveGuidedSession).toHaveBeenCalledTimes(saves);
+      expect(lane.state.session.workflow).toEqual(workflow);
+
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(api.startRun).toHaveBeenCalledExactlyOnceWith({ rfc_markdown: RFC, mode: 'overnight', lineup: team, preset: null,
+        launch_request_id: 'paste-key', allow_repair_effort_step_up: true, repair_snapshot: snapshotFor(true) });
+      const persisted = lane.services.saveGuidedSession.mock.calls
+        .map(([patch]) => (patch.workflow as Record<string, unknown> | undefined)?.guided_pending_launch)
+        .find((value) => typeof value === 'string');
+      expect(JSON.parse(persisted as string)).toMatchObject({ launch_request_id: 'paste-key', allow_repair_effort_step_up: true,
+        repair_snapshot: snapshotFor(true) });
+      expect(lane.services.saveLastUsedLineup).toHaveBeenCalledOnce();
+      expect(JSON.stringify(lane.services.saveLastUsedLineup.mock.calls)).not.toContain('repair');
+      await act(async () => lane.root.unmount());
+    });
+
+    test('late and stale previews are dropped; a failed preview blocks only the switched-on launch', async () => {
+      const calls: { body: RepairPreviewRequest; signal: AbortSignal; resolve(value: { repair_snapshot: RepairSnapshot }): void;
+        reject(error: unknown): void }[] = [];
+      const api = repairApi((body, signal) => new Promise((resolve, reject) => { calls.push({ body, signal, resolve, reject }); }));
+      const lane = await mount(blankSession(), { api });
+      await open(lane);
+      await toggle(lane, true);
+      expect(calls.map((call) => call.body.allow_repair_effort_step_up)).toEqual([false, true]);
+      expect(calls[0].signal.aborted).toBe(true);
+      expect(status(lane)).toBe('loading');
+      expect(confirmDisabled(lane)).toBe(true);
+      await act(async () => calls[1].resolve({ repair_snapshot: snapshotFor(true) }));
+      await act(async () => calls[0].resolve({ repair_snapshot: snapshotFor(false) }));
+      expect(status(lane)).toBe('ready');
+      expect(repairText(lane)).toContain('opus-x Medium → opus-x High');
+      expect(repairText(lane)).not.toContain(repairCopy.stepUpOff);
+      expect(reactProps(repairSwitch(lane)).checked).toBe(true);
+      expect(confirmDisabled(lane)).toBe(false);
+
+      // A replaced model makes the shown authorization stale before it can be sent.
+      const nextTeam = { ...team, model_overrides: { planner: 'opus-z@high' } };
+      const renderBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+      try {
+        await lane.rerender({});
+        await act(async () => { renderBar.mock.lastCall![0].onUpgradesApplied!({ lineup: nextTeam }); });
+      } finally {
+        renderBar.mockRestore();
+      }
+      expect(calls[2].body).toEqual({ lineup: expect.objectContaining({ model_overrides: nextTeam.model_overrides }),
+        allow_repair_effort_step_up: true });
+      expect(status(lane)).toBe('loading');
+      expect(confirmDisabled(lane)).toBe(true);
+      await act(async () => calls[2].reject(new ApiError(500, 'offline')));
+      expect(status(lane)).toBe('failed');
+      expect(repairText(lane)).toContain(repairCopy.failed);
+      expect(confirmDisabled(lane)).toBe(true);
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(api.startRun).not.toHaveBeenCalled();
+
+      // Turning the switch off continues on the current team even when the preview fails again.
+      await toggle(lane, false);
+      await act(async () => calls[3].reject(new ApiError(500, 'offline')));
+      expect(repairText(lane)).toContain(repairCopy.failedOff);
+      expect(confirmDisabled(lane)).toBe(false);
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(api.startRun).toHaveBeenCalledOnce();
+      const [sent] = api.startRun.mock.calls[0];
+      expect(sent).toMatchObject({ launch_request_id: 'paste-key', lineup: { model_overrides: nextTeam.model_overrides } });
+      expect(sent).not.toHaveProperty('repair_snapshot');
+      expect(sent).not.toHaveProperty('allow_repair_effort_step_up');
+      await act(async () => lane.root.unmount());
+    });
+
+    test('a 409 REPAIR_PLAN_CHANGED drops the stale authorization and needs a fresh confirmation', async () => {
+      let server = snapshotFor(true);
+      const api = repairApi(async () => ({ repair_snapshot: server }));
+      api.startRun.mockImplementationOnce(async () => {
+        server = snapshotFor(true, 'xhigh', 2);
+        throw new RepairPlanChangedError({ code: 'REPAIR_PLAN_CHANGED', repair_snapshot: server });
+      });
+      const lane = await mount(blankSession(), { api });
+      await open(lane);
+      await toggle(lane, true);
+      await lane.settle();
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(api.startRun).toHaveBeenCalledOnce();
+      expect(lane.onLaunched).not.toHaveBeenCalled();
+      expect(lane.state.session.workflow).toMatchObject({ guided_pending_launch: null, launch_request_id: null });
+      expect(repairText(lane)).toContain(repairCopy.changed);
+      expect(repairText(lane)).toContain('opus-x Medium → opus-x XHigh');
+      expect(reactProps(repairSwitch(lane)).checked).toBe(true);
+
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(api.startRun).toHaveBeenCalledTimes(2);
+      expect(api.startRun).toHaveBeenLastCalledWith(expect.objectContaining({ allow_repair_effort_step_up: true,
+        repair_snapshot: snapshotFor(true, 'xhigh', 2) }));
+      expect(lane.onLaunched).toHaveBeenCalledWith('run-42');
+      await act(async () => lane.root.unmount());
+    });
+
+    test('a replay after an uncertain start shows the saved choice and sends it unchanged without a new preview', async () => {
+      const pending = { rfc_markdown: RFC, mode: 'overnight' as const, lineup: team, preset: null, launch_request_id: 'saved-key',
+        allow_repair_effort_step_up: true, repair_snapshot: snapshotFor(true) };
+      const saved = blankSession();
+      saved.brainstorm.guided_entry = 'paste';
+      saved.brainstorm.guided_pasted_rfc = RFC;
+      saved.workflow = { ...saved.workflow, mode: 'overnight', launch_request_id: 'saved-key',
+        guided_pending_launch: JSON.stringify(pending), lineup: team };
+      const api = repairApi(async () => ({ repair_snapshot: snapshotFor(false) }));
+      api.startRun.mockRejectedValueOnce(new ApiError(0, 'timed out'));
+      const lane = await mount(saved, { api });
+      await lane.settle();
+      await lane.settle();
+      await lane.call('guided-launch-bar__launch', 'onClick');
+      expect(status(lane)).toBe('saved');
+      expect(reactProps(repairSwitch(lane))).toMatchObject({ checked: true, disabled: true });
+      expect(repairText(lane)).toContain('opus-x Medium → opus-x High');
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await lane.call('guided-launch-bar__confirm-start', 'onClick');
+        await lane.settle();
+      }
+      expect(api.startRun.mock.calls).toEqual([[pending], [pending]]);
+      expect(api.previewRepair).not.toHaveBeenCalled();
+      await act(async () => lane.root.unmount());
+    });
   });
 });
 

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.assistant_fixtures import ScriptedModel
 from tests.http_mock_server import MockChatCompletionsServer
 from tests.test_assistant_chat_integration import CHAT, RUN_B, AssistantChatCase
@@ -26,6 +27,8 @@ class StudioDirectoryTests(unittest.TestCase):
 
     def add_run(self, run_id: str, status: RunStatus, summary: str | None = None) -> None:
         self.store.create_run(self.repo, self.repo / "rfc.md", run_id=run_id)
+        if status == RunStatus.READY_FOR_FINAL_GATE:
+            fx.legacy_sample(self.store, run_id)
         self.store.update_run_status(run_id, status, summary=summary)
 
     def test_locations_are_compact_and_use_allowed_templates(self) -> None:

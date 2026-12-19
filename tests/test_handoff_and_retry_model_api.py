@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import make_readiness_snapshot
 from tests.test_failure_diagnosis import FailedRun
 from tests.test_failure_diagnosis_web import CONFIG_TOML, _ServerCase
@@ -105,7 +106,7 @@ api_key_env = "DEEPSEEK_API_KEY"
         )
 
     def make_planning_failure(self) -> None:
-        self.run_id = self.store.create_run(self.failed.repo, self.failed.fixture.root / "rfc.md")
+        self.run_id = fx.legacy_sample(self.store, self.store.create_run(self.failed.repo, self.failed.fixture.root / "rfc.md"))
         self.store.update_run_status(self.run_id, RunStatus.FAILED, summary="Planning failed")
 
     def test_get_handoff_is_read_only_and_uses_scene_options(self) -> None:

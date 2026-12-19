@@ -8,12 +8,15 @@ import re
 import time
 from collections import defaultdict, deque
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
 from . import pricing
 from .blocking import blocked_scope
 from .db import DECISION_DETAIL_KEYS, StateStore
+from .evidence import ReviewEvidence
 from .interventions import count_human_interventions
+from .review_repair import Contract, NodeKey, NodeState
 
 _INVOKING_RE = re.compile(r"Invoking\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
 _COMPLETED_RE = re.compile(r"Completed\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
@@ -302,6 +305,85 @@ def _parse_duration_sec(value: Any) -> float:
     return duration if duration >= 0.0 and math.isfinite(duration) else 0.0
 
 
+_REVIEW_PURPOSES = ("task_review", "task_scope_review", "milestone_review")
+_REPAIR_PURPOSES = ("task_repair", "milestone_repair")
+
+
+def unstarted_call(start: dict[str, Any], result: dict[str, Any], *, allow_auth: bool = False) -> bool:
+    """Only a fully bound, proven non-start can release a dispatch reservation."""
+    identity = ("call_id", "purpose", "role", "provider", "model", "target_id", "artifact_key", "cycle")
+    purpose = start.get("purpose")
+    if purpose in _REVIEW_PURPOSES:
+        identity += ("node_kind", "candidate_id", "review_id", "review_kind", "correction", "attempt",
+                     "candidate_sha", "tree_sha", "base_sha", "context_hash", "template_sha256")
+    elif purpose in _REPAIR_PURPOSES:
+        identity += ("candidate_id", "round", "attempt")
+    elif purpose != "task_execute":
+        return False
+    identity += tuple(k for k in ("node_kind", "review_id", "self_heal") if k in start or k in result)
+    return bool(((result.get("status") == "error" and result.get("failure_kind") in ("startup_error", "template_error"))
+                 or (allow_auth and result.get("status") == "auth_failed"))
+                and not any(result.get(k) for k in ("prompt_tokens", "completion_tokens", "cached_tokens", "cost_usd"))
+                and all(k in start and k in result and type(start[k]) is type(result[k])
+                        and start[k] == result[k] for k in identity))
+
+
+def _meter_usage(
+    events: list[dict[str, Any]], after_event_id: int,
+) -> tuple[dict[str, Any], float, Decimal, list[dict[str, Any]]]:
+    """Meter calls after ``after_event_id``; also return the counted ``role_invoked`` payloads."""
+    calls: list[dict[str, Any]] = []
+    pending_calls: dict[str, dict[str, Any]] = {}
+    raw_duration_sec = 0.0
+    raw_cost_usd = Decimal(0)
+    unreported_cost_invocations = 0
+    for event in events:
+        if int(event["id"]) <= after_event_id:
+            continue
+        kind = str(event.get("kind") or "")
+        payload = _parse_json_payload(event.get("payload_json"))
+        if kind == "role_invoked":
+            calls.append(payload)
+            if (payload.get("purpose") in ("task_execute", *_REPAIR_PURPOSES, *_REVIEW_PURPOSES)
+                    and isinstance(payload.get("call_id"), str) and payload["call_id"]):
+                pending_calls[payload["call_id"]] = payload
+        elif kind == "role_completed":
+            # A reservation counts immediately, including while the call is in
+            # flight. Release it once only on a matching, proven non-start.
+            call_id = payload.get("call_id")
+            start = pending_calls.pop(call_id, None) if isinstance(call_id, str) else None
+            if start and unstarted_call(start, payload):
+                calls.remove(start)
+                continue
+            duration = payload.get("duration_sec")
+            if isinstance(duration, (int, float)) and not isinstance(duration, bool):
+                try:
+                    parsed_duration = float(duration)
+                except (OverflowError, ValueError):
+                    pass
+                else:
+                    if math.isfinite(parsed_duration):
+                        raw_duration_sec += max(0.0, parsed_duration)
+
+        if kind in ("role_completed", "panel_member_completed", "panel_synthesized"):
+            if kind != "role_completed" and payload.get("metered_dispatch") is True:
+                continue
+            cost_val = _parse_cost_usd(payload.get("cost_usd"))
+            if cost_val is not None:
+                raw_cost_usd += Decimal(str(cost_val))
+            else:
+                unreported_cost_invocations += 1
+
+    usage = {
+        "invocations": len(calls),
+        "model_duration_sec": round(raw_duration_sec, 3),
+        "model_minutes": round(raw_duration_sec / 60.0, 4),
+        "reported_cost_usd": round(float(raw_cost_usd), 6),
+        "unreported_cost_invocations": unreported_cost_invocations,
+    }
+    return usage, raw_duration_sec, raw_cost_usd, calls
+
+
 def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
     """Derive active run limits, metered usage, and limit-pause state from events."""
     had_limits_event = False
@@ -352,44 +434,8 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
         else None
     )
 
-    invocations = 0
-    raw_duration_sec = 0.0
-    raw_cost_usd = Decimal(0)
-    unreported_cost_invocations = 0
-    for event in events:
-        if int(event["id"]) <= baseline_event_id:
-            continue
-        kind = str(event.get("kind") or "")
-        payload = _parse_json_payload(event.get("payload_json"))
-        if kind == "role_invoked":
-            invocations += 1
-        elif kind == "role_completed":
-            duration = payload.get("duration_sec")
-            if isinstance(duration, (int, float)) and not isinstance(duration, bool):
-                try:
-                    parsed_duration = float(duration)
-                except (OverflowError, ValueError):
-                    pass
-                else:
-                    if math.isfinite(parsed_duration):
-                        raw_duration_sec += max(0.0, parsed_duration)
-
-        if kind in ("role_completed", "panel_member_completed", "panel_synthesized"):
-            if kind != "role_completed" and payload.get("metered_dispatch") is True:
-                continue
-            cost_val = _parse_cost_usd(payload.get("cost_usd"))
-            if cost_val is not None:
-                raw_cost_usd += Decimal(str(cost_val))
-            else:
-                unreported_cost_invocations += 1
-
-    usage = {
-        "invocations": invocations,
-        "model_duration_sec": round(raw_duration_sec, 3),
-        "model_minutes": round(raw_duration_sec / 60.0, 4),
-        "reported_cost_usd": round(float(raw_cost_usd), 6),
-        "unreported_cost_invocations": unreported_cost_invocations,
-    }
+    usage, raw_duration_sec, raw_cost_usd, _ = _meter_usage(events, baseline_event_id)
+    invocations = usage["invocations"]
 
     reached: dict[str, Any] | None = None
     if limits is not None:
@@ -449,6 +495,75 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
         "usage": usage,
         "reached": reached,
         "limit_pause": limit_pause,
+    }
+
+
+def compute_repair_usage(
+    events: list[dict[str, Any]], *, node: NodeKey | None = None, state: NodeState | None = None,
+) -> dict[str, Any]:
+    """Three independent readings: run-wide usage, the current metering period and the node budget.
+
+    ``cumulative`` meters every call since the run started with the same rules as
+    ``compute_run_limit_state``, so limit pauses, resumes and retries never remove
+    history. ``period`` is that function's unchanged ``usage``. ``calls`` splits the
+    counted calls by kind, for one node when ``node`` is given. ``node`` holds the
+    ledger counters from ``state``; they are never derived from the call counts.
+    """
+    if state is not None and node is not None and state.node != node:
+        raise ValueError("Repair state belongs to another node")
+    limit_state = compute_run_limit_state(events)
+    cumulative, _, _, calls = _meter_usage(events, 0)
+    if node is not None:
+        calls = [c for c in calls if (c.get("node_kind", "task" if c.get("purpose") == "task_execute" else None),
+                                      c.get("target_id")) == (node.node_kind, node.target_id)]
+    routed = {c["call_id"]: c for c in calls if c.get("purpose") in _REPAIR_PURPOSES and c.get("call_id")}
+    escalated, takeovers = set(), set()
+    for event in events:
+        if event.get("kind") != "repair_routing":
+            continue
+        payload = _parse_json_payload(event.get("payload_json"))
+        call_id = payload.get("call_id")
+        call = routed.get(call_id) if isinstance(call_id, str) else None
+        if (not call or payload.get("phase") != "result" or payload.get("routing_id") != call_id
+                or not payload.get("actual_target") or payload.get("status") in
+                ("auth_failed", "rate_limited", "startup_error", "template_error", "interrupted")
+                or any(k not in call or call[k] != payload.get(k) for k in
+                       ("node_kind", "target_id", "candidate_id", "cycle", "round", "attempt"))):
+            continue
+        if payload.get("capability_upgrade") is True:
+            escalated.add(call_id)
+        if payload.get("role_takeover") is True:
+            takeovers.add(call_id)
+    call_ids = {c.get("call_id") for c in calls if isinstance(c.get("call_id"), str)}
+    unreported = sum(
+        1 for event in events if event.get("kind") == "role_completed"
+        and (payload := _parse_json_payload(event.get("payload_json"))).get("call_id") in call_ids
+        and _parse_cost_usd(payload.get("cost_usd")) is None
+    )
+    reviews = [c for c in calls if c.get("purpose") in _REVIEW_PURPOSES]
+    repairs = [c for c in calls if c.get("purpose") in _REPAIR_PURPOSES]
+    return {
+        "cumulative": cumulative,
+        "period": limit_state["usage"],
+        "period_baseline_event_id": limit_state["baseline_event_id"],
+        "limits": limit_state["limits"],
+        "calls": {
+            "invocations": len(calls),
+            "reviews": len(reviews),
+            "review_fallbacks": sum(1 for c in reviews if type(c.get("attempt")) is int and c["attempt"] > 1),
+            "corrections": sum(1 for c in reviews if type(c.get("correction")) is int and c["correction"] > 0),
+            "repairs": len(repairs),
+            "repair_fallbacks": sum(1 for c in repairs if type(c.get("attempt")) is int and c["attempt"] > 1
+                                    and not c.get("self_heal")),
+            "escalations": len(escalated), "role_takeovers": len(takeovers),
+            "unreported_cost": unreported,
+        },
+        "node": None if state is None else {
+            "cycle": state.cycle,
+            "valid_rejects": state.valid_rejects,
+            "repairs_used": state.repairs_used,
+            "repair_limit": state.repair_limit,
+        },
     }
 
 
@@ -518,6 +633,7 @@ def _estimate_invocation_timing(
     task_id = ev.get("task_id")
     milestone_id = ev.get("milestone_id")
     actor = str(ev.get("actor") or "")
+    purpose = _parse_json_payload(ev.get("payload_json")).get("purpose")
 
     for candidate in events[index + 1 :]:
         kind = candidate.get("kind")
@@ -536,8 +652,9 @@ def _estimate_invocation_timing(
         if task_id:
             if c_task != task_id:
                 continue
-            if role == "micro_orchestrator":
-                if kind in ("task_review_passed", "task_review_rejected", "task_escalated", "task_passed"):
+            if purpose in _REVIEW_PURPOSES or not purpose and role == "micro_orchestrator":
+                if kind in ("task_review_passed", "task_review_rejected", "task_escalated", "task_passed",
+                            "review_invalid", "review_unavailable", "review_issues_updated"):
                     return max(0.0, t1 - t0), None
             elif kind in (
                 "task_exec_error",
@@ -706,7 +823,7 @@ def compute_run_telemetry(
         )
 
     # Events are in insertion order even when the wall clock adjusts between receipts.
-    pending_invocations: dict[tuple[str, str, str], deque[int]] = defaultdict(deque)
+    pending_invocations: dict[tuple[str, ...], deque[int]] = defaultdict(deque)
     matched_completions: dict[int, dict[str, Any]] = {}
     unpaired_completed: set[int] = set()
     for idx, event in enumerate(events):
@@ -717,6 +834,7 @@ def compute_run_telemetry(
             str(event.get("actor") or ""),
             str(event.get("task_id") or ""),
             str(event.get("milestone_id") or ""),
+            str(_parse_json_payload(event.get("payload_json")).get("call_id") or ""),
         )
         if kind == "role_invoked":
             pending_invocations[key].append(idx)
@@ -799,6 +917,10 @@ def compute_run_telemetry(
                 "cost_usd": None,
             }
             model_buckets[bucket_key] = entry
+        purpose = _parse_json_payload(event.get("payload_json")).get("purpose")
+        if purpose in ("task_execute", "merge_conflict", *_REPAIR_PURPOSES, *_REVIEW_PURPOSES):
+            counts = entry.setdefault("calls_by_purpose", {})
+            counts[purpose] = counts.get(purpose, 0) + 1
         entry["calls"] += 1
         entry["duration_sec"] += dur
         entry["estimated"] = bool(entry["estimated"] or estimated)
@@ -1499,6 +1621,98 @@ def _localized_summary(summary: str, lang: str) -> str:
     return summary
 
 
+def repair_event_summary(kind: str, data: dict[str, Any]) -> str | None:
+    """Portable metadata only. Never copy messages, paths, prompts or reviewer text."""
+    if kind in ("role_invoked", "role_completed"):
+        if data.get("purpose") not in ("task_execute", "merge_conflict", *_REPAIR_PURPOSES, *_REVIEW_PURPOSES):
+            return None
+    elif not kind.startswith(("review_", "repair_")):
+        return None
+    fields = [kind]
+    operation = data.get("operation_id")
+    if (kind in ("review_invalid", "review_issues_updated") and isinstance(operation, str)
+            and operation.startswith("review-result/")):
+        data = dict(data, call_id=operation.removeprefix("review-result/"))
+    for key in ("purpose", "review_id", "call_id", "role", "provider", "model", "status", "phase",
+                "verdict", "action", "reason"):
+        value = data.get(key)
+        if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_@.+:-]{0,159}", value):
+            fields.append(f"{key}={value}")
+    for key in ("cycle", "round", "attempt", "correction", "valid_rejects", "repairs_used", "repair_limit"):
+        if type(data.get(key)) is int:
+            fields.append(f"{key}={data[key]}")
+    if kind == "role_completed":
+        cost = _parse_cost_usd(data.get("cost_usd"))
+        fields.append(f"cost_usd={cost if cost is not None else 'unknown'}")
+    return " ".join(fields)
+
+
+def _repair_section(
+    store: StateStore, run: dict[str, Any], events: list[dict[str, Any]], tasks: list[dict[str, Any]], lang: str,
+) -> list[str]:
+    run_id = run["id"]
+    rows = []
+    nodes = set()
+    for event in events:
+        data = _parse_json_payload(event.get("payload_json"))
+        summary = repair_event_summary(event["kind"], data)
+        if not summary or event["kind"] == "repair_authorization":
+            continue
+        tid, mid = event.get("task_id"), event.get("milestone_id")
+        if tid or mid:
+            nodes.add(("task", tid) if tid else ("milestone", mid))
+        rows.append(f"- {_inline_code_text(tid or mid or run_id)} {_inline_code_text(summary)}")
+    if not rows:
+        return []
+    zh = lang == "zh"
+    usage = compute_repair_usage(events)
+    lines = ["", "## 审核与修复" if zh else "## Review and repair", ""]
+    for key, label in (("cumulative", "运行累计" if zh else "Run total"),
+                       ("period", "当前计量周期" if zh else "Current period")):
+        meter = usage[key]
+        missing = meter["unreported_cost_invocations"]
+        cost = _format_cost_usd(meter["reported_cost_usd"]) if meter["invocations"] > missing else "—"
+        lines.append(f"- {label} · {meter['invocations']} {'次调用' if zh else 'calls'} · "
+                     f"{meter['model_minutes']} min · "
+                     f"{'已上报费用' if zh else 'reported cost'} "
+                     f"{cost} · {missing} {'次未上报' if zh else 'unreported'}")
+    lines.append("- " + " · ".join(f"{k}={v}" for k, v in usage["calls"].items() if k != "invocations"))
+    index = ReviewEvidence(Path(run["repo_path"]), run_id, events)
+    parents = {t["id"]: t["milestone_id"] for t in tasks}
+    for kind, target in sorted(nodes):
+        state = store.get_repair_state(NodeKey(run_id, kind, target))
+        if state:
+            lines.append(f"- {_inline_code_text(target)} · cycle={state.cycle} · valid_rejects={state.valid_rejects}"
+                         f" · {'修复预算' if zh else 'repair budget'} {state.repairs_used}/{state.repair_limit}")
+            mid = parents.get(target) if kind == "task" else target
+            for accepted in state.reviews:
+                record = index.lookup(accepted, state.node, mid)
+                if record["status"] != "available":
+                    label = "审核证据缺口" if zh else "Review evidence gap"
+                    lines.append(f"- {label} · {_inline_code_text(target)} · "
+                                 f"{_inline_code_text(record['review_id'])} · {record['status']}")
+    return [*lines, "", *rows, ""]
+
+
+_REJECTING_VERDICTS = frozenset({"MINOR_FIX", "MAJOR_REWORK"})
+
+
+def _with_v1_reject_history(tasks: list[dict[str, Any]], events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Report every accepted rejection of a v1 task, across cycles.
+
+    On a repair-contract run ``tasks.review_reject_count`` mirrors ``valid_rejects``: the rejections since the last
+    pass, reset to 0 when the task passes. The report counts history instead, from the accepted reviews recorded as
+    ``review_issues_updated`` with their effective verdict. Invalid outputs, corrections and amendment requests do
+    not count. The stored column keeps its meaning for other readers.
+    """
+    rejects: dict[str, int] = defaultdict(int)
+    for event in events:
+        if event["kind"] == "review_issues_updated" and event.get("task_id"):
+            if _parse_json_payload(event.get("payload_json")).get("verdict") in _REJECTING_VERDICTS:
+                rejects[event["task_id"]] += 1
+    return [{**t, "review_reject_count": rejects.get(t["id"], 0)} for t in tasks]
+
+
 def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> str:
     """Compile structured run telemetry into a shareable Markdown battle report."""
     run = store.get_run(run_id)
@@ -1515,6 +1729,8 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
     telemetry = compute_run_telemetry(store, run_id)
     elapsed_sec = telemetry["elapsed_sec"]
     panel_lines = _panel_section(events, lang=locale)
+    if store.repair_contract(run_id) == Contract.V1:
+        tasks = _with_v1_reject_history(tasks, events)
 
     total_tasks = len(tasks)
     passed_tasks = sum(1 for t in tasks if t["status"] == "PASSED")
@@ -1571,6 +1787,7 @@ def generate_battle_report(store: StateStore, run_id: str, lang: str = "en") -> 
         )
 
     summary_index = len(lines) - 1 if run.get("summary") else None
+    lines.extend(_repair_section(store, run, events, tasks, locale))
     lines.extend(_human_interventions_section(events, lang=locale))
     lines.extend(_known_limitations_section(events, lang=locale))
     lines.extend(_smart_allocation_summary(events, lang=locale))

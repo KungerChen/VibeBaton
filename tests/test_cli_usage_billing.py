@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.process_tree_probe import require_process_tree_kill
 from tests.timing_diagnostics import Timeline
 from vibebaton import cli_runner, pricing
@@ -494,7 +495,9 @@ model = "deepseek-v4-pro@high"
         rfc_path = self.root / "rfc.md"
         rfc_path.write_text("# CLI billing integration\n", encoding="utf-8")
         store = StateStore(self.root / "state.sqlite")
+        # The recorded billing transcripts contain a fixed pre-contract PASS response.
         run_id = store.create_run(repo, rfc_path)
+        fx.legacy_sample(store, run_id)
         engine = OrchestrationEngine(repo, HotReloadConfig(config_path), store)
         sync_results = []
         trigger_sync = pricing.trigger_background_pricing_sync

@@ -1,5 +1,5 @@
 import './OpenCodeApiSettings.css';
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, type ComponentType, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -118,7 +118,15 @@ export const defaultOpenCodeApiClient: OpenCodeApiClient = {
   getUsage: (range = '30d') => fetchJson(`/api/opencode/usage?range=${range}`),
 };
 
+export interface OpenCodeKeyEditorProps {
+  client: OpenCodeApiClient;
+  busy: boolean;
+  copy: { apiKey: string; apiKeyPlaceholder: string; saveKey: string };
+  onSave(save: () => Promise<OpenCodeStatusResponse>): Promise<void>;
+}
+
 export interface OpenCodeApiSettingsProps {
+  KeyEditor?: ComponentType<OpenCodeKeyEditorProps>;
   client?: OpenCodeApiClient;
   onToast?(message: string, kind?: 'ok' | 'err'): void;
   onModelsChanged?(): void;
@@ -255,16 +263,14 @@ function formatBudgetSummary(policy: Record<string, unknown>): string {
  * Collapsible OpenCode API panel embedded inside CredentialSettings, with collapsible
  * secondary sub-menus for key entry, workspace scopes, live model catalog, and usage/budgets.
  */
-export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, onToast, onModelsChanged }: OpenCodeApiSettingsProps) {
+export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEditor, onToast, onModelsChanged }: OpenCodeApiSettingsProps) {
   const { locale } = useI18n();
   const copy = COPY[locale];
-  const id = useId();
   const [status, setStatus] = useState<OpenCodeStatusResponse | null>(null);
   const [modelsData, setModelsData] = useState<OpenCodeModelsResponse | null>(null);
   const [usageData, setUsageData] = useState<OpenCodeUsageResponse | null>(null);
   const [range, setRange] = useState<'7d' | '30d' | '90d'>('30d');
   const [filter, setFilter] = useState('');
-  const [keyInput, setKeyInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -325,14 +331,13 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, onToast
     }
   }
 
-  async function handleSaveKey() {
-    if (busy || !keyInput.trim()) return;
+  async function handleSaveKey(save: () => Promise<OpenCodeStatusResponse>) {
+    if (busy) return;
     setBusy(true);
     setError('');
     try {
-      const updated = await client.updateSettings({ api_key: keyInput.trim() });
+      const updated = await save();
       setStatus(updated);
-      setKeyInput('');
       await loadModels(updated.use_go, true);
       if (updated.configured) await loadUsage(range);
       onModelsChanged?.();
@@ -409,26 +414,7 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, onToast
             </span>
           </summary>
           <div className="opencode-settings__sub-body">
-            <div className="opencode-settings__key-row">
-              <Input
-                id={`${id}-key`}
-                type="password"
-                spellCheck={false}
-                data-opencode-key-input="true"
-                value={keyInput}
-                placeholder={copy.apiKeyPlaceholder}
-                onChange={(event) => setKeyInput(event.currentTarget.value)}
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                data-opencode-save-key="true"
-                disabled={busy || !keyInput.trim()}
-                onClick={() => void handleSaveKey()}
-              >
-                {copy.saveKey}
-              </Button>
-            </div>
+            {KeyEditor && <KeyEditor client={client} busy={busy} copy={copy} onSave={handleSaveKey} />}
           </div>
         </details>
 

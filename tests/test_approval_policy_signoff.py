@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_CASE,
     events_of_kind,
@@ -61,10 +62,12 @@ class MilestoneSignoffTests(unittest.IsolatedAsyncioTestCase):
         plan = PlanDAG("v1", "M", [_case_milestone("M1", DESKPILOT_CASE), _case_milestone("M2", _SECOND_CASE)])
         plan_path = self.repo / ".baton" / "plan.json"
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
-        return self.engine.create_run(
+        # This signoff fixture stubs the pre-contract reviewer without a delivery receipt.
+        run_id = self.engine.create_run(
             self.repo / ".baton" / "00_RFC.md", plan_path=plan_path,
             approval_policy=resolve_launch_policy("overnight", preset, ()),
         )
+        return fx.legacy_sample(self.store, run_id)
 
     async def execute(self, run_id: str, *, resume: bool = False) -> RunStatus:
         async def invoke(*, role_name: str, **kwargs: object) -> tuple[CLIResult, str]:

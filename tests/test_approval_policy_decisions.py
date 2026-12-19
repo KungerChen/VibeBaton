@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_CASE,
     deskpilot_plan,
@@ -58,6 +59,13 @@ class DecisionTransactionsTests(unittest.TestCase):
         return [task["status"] for task in self.store.get_tasks(self.run_id)]
 
     def test_approve_same_kind_keeps_merge_conflict_and_general_waiting(self) -> None:
+        self._check_same_kind_approval(legacy=False)
+
+    def test_legacy_same_kind_approval_keeps_original_event_order(self) -> None:
+        fx.legacy_sample(self.store, self.run_id)
+        self._check_same_kind_approval(legacy=True)
+
+    def _check_same_kind_approval(self, *, legacy: bool) -> None:
         chosen = self.open("task_scope_amendment")
         conflict = self.open("merge_conflict", _TASKS[1], sha="b" * 40)
         sibling = self.open("task_scope_amendment", _TASKS[2], sha="c" * 40)
@@ -88,8 +96,13 @@ class DecisionTransactionsTests(unittest.TestCase):
         self.assertEqual(updated["payload"]["scope"], "run_ephemeral")
         self.assertEqual(updated["payload"]["version"], initial["payload"]["version"] + 1)
         self.assertEqual(updated["payload"]["gates"], ["milestone_amendment", "milestone_signoff", "final_merge"])
-        self.assertLess(human["id"], updated["id"])
-        self.assertLess(updated["id"], automatic["id"])
+        if legacy:
+            self.assertLess(human["id"], updated["id"])
+            self.assertLess(updated["id"], automatic["id"])
+        else:
+            # Version 1 binds pending decisions to the revised policy before consuming either one.
+            self.assertLess(updated["id"], human["id"])
+            self.assertLess(human["id"], automatic["id"])
         self.assertEqual((automatic["actor"], automatic["task_id"]), ("engine", _TASKS[2]))
         self.assertEqual(automatic["payload"]["decision_id"], sibling)
         self.assertEqual(automatic["payload"]["source"], "policy")
@@ -305,7 +318,9 @@ class DecisionEngineTests(unittest.IsolatedAsyncioTestCase):
         plan_path = self.repo / ".baton" / "plan.json"
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         policy = resolve_launch_policy("overnight", "step_by_step", ())
-        return self.engine.create_run(self.repo / ".baton" / "00_RFC.md", plan_path=plan_path, approval_policy=policy)
+        # This scenario supplies pre-contract amendments and replays the existing approval.
+        run_id = self.engine.create_run(self.repo / ".baton" / "00_RFC.md", plan_path=plan_path, approval_policy=policy)
+        return fx.legacy_sample(self.store, run_id)
 
     def task_receipts(self, run_id: str) -> list[dict]:
         return [event for event in events_of_kind(self.store, run_id, "gate_receipt") if event["payload"]["scope"] == "task"]

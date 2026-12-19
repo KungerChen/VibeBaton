@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from vibebaton.config import HotReloadConfig, build_model_catalog
 from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
@@ -262,7 +263,9 @@ class TestEndToEndPipeline(unittest.TestCase):
 
             loader = HotReloadConfig(cfg_path)
             store = StateStore(repo / ".baton" / "state.sqlite")
+            # Replay the original four-tier MINOR_FIX worker contract. test_lineage_e2e exercises version 1.
             run_id = store.create_run(repo_path=repo, rfc_path=rfc_file, mode="overnight")
+            fx.legacy_sample(store, run_id)
 
             engine = OrchestrationEngine(repo_path=repo, config_loader=loader, store=store)
             with patch("vibebaton.engine.build_model_catalog", wraps=build_model_catalog) as build_catalog:

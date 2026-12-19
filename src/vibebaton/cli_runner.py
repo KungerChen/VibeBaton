@@ -17,15 +17,19 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import BinaryIO, Literal, cast
+from typing import BinaryIO, Literal
 
 from vibebaton import RESOURCE_ROOT
 from . import live_output, pricing, quota_parser
 from ._windows_job import _CREATE_SUSPENDED, _WindowsJob, _resume_job_child
+from .cli_output import (  # output parsing moved out; names re-exported for existing importers
+    ParsedCLIOutput, _DSH_USAGE_KEYS, _encode_stdin_prompt, _event_error_excerpt, _json_object, _plain_diagnostics,
+    _rate_limit_haystack, parse_cli_output_and_usage, unique_transport_object,
+)
 from .config import PricingSettings, ProviderConfig
 from .gate_log_io import open_gate_log
 from .live_output import MAX_LIVE_OUTPUT_BYTES
@@ -54,6 +58,11 @@ class CLIResult:
     reset_at: float | None = None
     quota_summary: str = ""
     reliable_reset: bool = False
+    failure_kind: str = ""
+    call_id: str = ""
+    artifact_key: str = ""
+    invalid_utf8: bool = False
+    output_truncated: bool = False
 
     @property
     def text(self) -> str:
@@ -65,7 +74,8 @@ class CLIResult:
     def failure_excerpt(self, limit: int | None = 500) -> str:
         """Return a readable diagnostic excerpt from stderr or structured stdout."""
         def clip(value: str) -> str:
-            return value if limit is None else value[:limit]
+            excerpt = value if limit is None else value[:limit]
+            return excerpt.encode("utf-8", "backslashreplace").decode("utf-8")
 
         if self.stderr and self.stderr.strip():
             return clip(self.stderr.strip())
@@ -104,510 +114,6 @@ class CLIResult:
         return clip(f"CLI exited with status {self.status} (code {self.exit_code}) before producing a result")
 
 
-@dataclass(frozen=True)
-class ParsedCLIOutput:
-    """A CLI response with usage normalized to cached tokens within the prompt."""
-
-    text: str
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    cached_tokens: int = 0
-    structured: bool = False
-    error: str | None = None
-
-
-_CLIFormat = Literal["claude", "codex", "dsh", "gemini", "agy"]
-_JSONEvent = dict[str, object]
-_DSH_USAGE_KEYS = ("usage", "token_usage", "metrics")
-_DSH_RESPONSE_TYPES = ("assistant", "assistant_message", "message", "result", "text", "final", "done")
-
-
-def _json_object(text: str) -> _JSONEvent | None:
-    if not text.lstrip().startswith("{"):
-        return None
-    try:
-        event = json.loads(text)
-    except (ValueError, RecursionError):
-        return None
-    return event if isinstance(event, dict) else None
-
-
-def _usage_blocks(events: list[_JSONEvent], *keys: str) -> Iterator[_JSONEvent]:
-    for event in events:
-        for key in keys:
-            usage = event.get(key)
-            if isinstance(usage, dict):
-                yield usage
-
-
-def _token_count(usage: _JSONEvent, *keys: str) -> int:
-    for key in keys:
-        value = usage.get(key)
-        if type(value) is int and value >= 0:
-            return value
-    return 0
-
-
-def _dsh_message_role(event: _JSONEvent) -> object:
-    role = event.get("role")
-    message = event.get("message")
-    if role is None and isinstance(message, dict):
-        return message.get("role")
-    return role
-
-
-def _detect_cli_format(
-    events: list[_JSONEvent], provider_type: str, command: list[str], provider_name: str,
-) -> _CLIFormat | None:
-    provider_type = provider_type.lower()
-    if provider_type in ("claude", "codex", "dsh", "gemini", "agy"):
-        return cast(_CLIFormat, provider_type)
-
-    binary = PureWindowsPath(command[0]).stem.lower() if command else ""
-    name = provider_name.lower().replace("-", "_").split("_", 1)[0]
-    hints = {binary, name}
-    if "gemini" in hints:
-        return "gemini"
-    if "agy" in hints:
-        return "agy"
-    arg_pairs = list(zip(command, command[1:]))
-    if any(
-        ("--output-format", mode) in arg_pairs or f"--output-format={mode}" in command
-        for mode in ("json", "stream-json")
-    ):
-        return "claude"
-    if "--json" in command:
-        for hint in (binary, name):
-            if hint in ("codex", "dsh"):
-                return cast(_CLIFormat, hint)
-        if ("--profile", "headless") in arg_pairs or "--profile=headless" in command:
-            return "dsh"
-        if "exec" in command:
-            return "codex"
-
-    for event in events:
-        kind = event.get("type")
-        item = event.get("item")
-        if isinstance(kind, str) and kind.startswith(("thread.", "turn.", "item.")):
-            return "codex"
-        if isinstance(item, dict) and item.get("type") == "agent_message":
-            return "codex"
-
-    usage_blocks = list(_usage_blocks(events, "usage"))
-    if usage_blocks and "codex" in hints:
-        return "codex"
-    if any(isinstance(event.get(key), dict) for event in events for key in ("token_usage", "metrics")) or any(
-        {
-            "prompt_tokens",
-            "completion_tokens",
-            "cached_tokens",
-            "cached_input_tokens",
-            "inputTokens",
-            "outputTokens",
-            "promptTokens",
-            "completionTokens",
-            "cachedTokens",
-            "cachedInputTokens",
-            "cacheReadInputTokens",
-        }
-        & usage.keys()
-        for usage in usage_blocks
-    ):
-        return "dsh"
-    if "dsh" not in hints and any(
-        event.get("type") == "stream_event"
-        or (isinstance(event.get("result"), str)
-            and (event.get("type") == "result" or isinstance(event.get("usage"), dict)))
-        for event in events
-    ):
-        return "claude"
-    if usage_blocks:
-        return "claude" if "claude" in hints else "dsh"
-    if any(
-        event.get("type") in _DSH_RESPONSE_TYPES or _dsh_message_role(event) == "assistant"
-        or ("dsh" in hints and _dsh_response_text(event))
-        for event in events
-    ):
-        return "dsh"
-    return None
-
-
-def _parse_claude_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
-    result = next((
-        event for event in reversed(events)
-        if event.get("type") == "result" or isinstance(event.get("result"), str)
-    ), {})
-    final_usage = result.get("usage")
-    if isinstance(final_usage, dict):
-        # The result includes usage already reported by earlier stream events.
-        blocks = [final_usage]
-    else:
-        blocks = []
-        for event in events:
-            usage = event.get("usage")
-            message = event.get("message")
-            if not isinstance(usage, dict) and isinstance(message, dict):
-                usage = message.get("usage")
-            if isinstance(usage, dict):
-                blocks.append(usage)
-
-    cached = sum(_token_count(usage, "cache_read_input_tokens") for usage in blocks)
-    prompt = cached + sum(
-        _token_count(usage, "input_tokens") + _token_count(usage, "cache_creation_input_tokens")
-        for usage in blocks
-    )
-    completion = sum(_token_count(usage, "output_tokens") for usage in blocks)
-    result_text = result.get("result")
-    text = file_text or (result_text if isinstance(result_text, str) else "") or stdout
-    claude_error: str | None = None
-    if result.get("is_error") is True:
-        errors_val = result.get("errors")
-        joined_errors = (
-            "; ".join(item.strip() for item in errors_val if isinstance(item, str) and item.strip())
-            if isinstance(errors_val, list)
-            else ""
-        )
-        claude_error = (
-            (result_text.strip() if isinstance(result_text, str) and result_text.strip() else "")
-            or joined_errors
-            or (str(result.get("error")).strip() if isinstance(result.get("error"), str) else "")
-            or "claude reported an error"
-        )
-    return ParsedCLIOutput(text, prompt, completion, cached, structured=True, error=claude_error)
-
-
-def _parse_codex_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
-    prompt = completion = cached = 0
-    for usage in _usage_blocks(events, "usage"):
-        prompt += _token_count(usage, "input_tokens")
-        completion += _token_count(usage, "output_tokens")
-        cached += _token_count(usage, "cached_input_tokens")
-
-    if file_text is None:
-        for event in reversed(events):
-            item = event.get("item")
-            if isinstance(item, dict) and item.get("type") == "agent_message":
-                text = item.get("text")
-                if isinstance(text, str) and text.strip():
-                    return ParsedCLIOutput(text, prompt, completion, cached, structured=True)
-    return ParsedCLIOutput(file_text or stdout, prompt, completion, cached, structured=True)
-
-
-def _text_from_parts(value: object) -> str:
-    if isinstance(value, str):
-        return value
-    if not isinstance(value, list):
-        return ""
-    parts: list[str] = []
-    for part in value:
-        if isinstance(part, dict) and part.get("type", "text") == "text":
-            part = part.get("text")
-        if isinstance(part, str):
-            parts.append(part)
-    return "".join(parts)
-
-
-def _dsh_response_text(event: _JSONEvent) -> str:
-    role = _dsh_message_role(event)
-    if role is not None and role != "assistant":
-        return ""
-    if role is None and event.get("type") not in (None, *_DSH_RESPONSE_TYPES):
-        return ""
-    for key in ("result", "message", "text", "content"):
-        value = event.get(key)
-        if isinstance(value, dict):
-            value = value.get("content", value.get("text"))
-        text = _text_from_parts(value)
-        if text.strip():
-            return text
-    return ""
-
-
-def _parse_dsh_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
-    prompt = completion = cached = 0
-    for usage in _usage_blocks(events, *_DSH_USAGE_KEYS):
-        prompt += _token_count(usage, "prompt_tokens", "input_tokens", "inputTokens", "promptTokens")
-        completion += _token_count(usage, "completion_tokens", "output_tokens", "outputTokens", "completionTokens")
-        cached += _token_count(
-            usage,
-            "cached_tokens",
-            "cached_input_tokens",
-            "cache_read_input_tokens",
-            "cachedTokens",
-            "cachedInputTokens",
-            "cacheReadInputTokens",
-        )
-
-    text = next((text for event in reversed(events) if (text := _dsh_response_text(event))), "")
-    return ParsedCLIOutput(text or file_text or stdout, prompt, completion, cached, structured=True)
-
-
-def _parse_gemini_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
-    prompt = completion = cached = 0
-    for event in events:
-        stats = event.get("stats")
-        models = stats.get("models") if isinstance(stats, dict) else None
-        if isinstance(models, dict):
-            for entry in models.values():
-                tokens = entry.get("tokens") if isinstance(entry, dict) else None
-                if isinstance(tokens, dict):
-                    prompt += _token_count(tokens, "prompt", "input", "prompt_tokens")
-                    completion += _token_count(tokens, "candidates", "output", "completion_tokens")
-                    cached += _token_count(tokens, "cached", "cached_tokens")
-    text = next(
-        (
-            val for event in reversed(events)
-            for key in ("response", "result")
-            if isinstance(val := event.get(key), str) and val.strip()
-        ),
-        "",
-    )
-    return ParsedCLIOutput(text or file_text or stdout, prompt, completion, cached, structured=True)
-
-
-def _is_agy_stream_json_input(command: list[str], provider_name: str) -> bool:
-    binary = PureWindowsPath(command[0]).stem.lower() if command else ""
-    name = provider_name.lower().replace("-", "_").split("_", 1)[0]
-    if "agy" not in {binary, name}:
-        return False
-    arg_pairs = list(zip(command, command[1:]))
-    return ("--input-format", "stream-json") in arg_pairs or "--input-format=stream-json" in command
-
-
-def _encode_stdin_prompt(command: list[str], provider_name: str, prompt: str) -> str:
-    if not _is_agy_stream_json_input(command, provider_name):
-        return prompt
-    stripped = prompt.strip()
-    if stripped.startswith("{"):
-        parsed = _json_object(stripped)
-        if parsed is not None and parsed.get("event") == "user" and isinstance(parsed.get("message"), dict):
-            return prompt if prompt.endswith("\n") else prompt + "\n"
-    return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
-
-
-def _parse_agy_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
-    stream_payloads = [
-        res for event in events
-        if event.get("event") == "result" and isinstance(res := event.get("result"), dict)
-    ]
-    payload: _JSONEvent | None = stream_payloads[-1] if stream_payloads else None
-    if payload is None:
-        for event in reversed(events):
-            if any(key in event for key in ("response", "status", "denied_actions", "usage")):
-                payload = event
-                break
-
-    usage_block = payload.get("usage") if isinstance(payload, dict) else None
-    if isinstance(usage_block, dict):
-        prompt = _token_count(usage_block, "input_tokens", "prompt_tokens")
-        completion = _token_count(usage_block, "output_tokens", "completion_tokens")
-        cached = _token_count(usage_block, "cache_read_tokens", "cache_read_input_tokens", "cached_tokens")
-    else:
-        prompt = completion = cached = 0
-        for usage in _usage_blocks(events, "usage"):
-            prompt += _token_count(usage, "input_tokens", "prompt_tokens")
-            completion += _token_count(usage, "output_tokens", "completion_tokens")
-            cached += _token_count(usage, "cache_read_tokens", "cache_read_input_tokens", "cached_tokens")
-
-    text = ""
-    if isinstance(payload, dict):
-        resp = payload.get("response")
-        if isinstance(resp, str) and resp.strip():
-            text = resp
-    if not text:
-        text = next(
-            (
-                val for event in reversed(events)
-                for key in ("response", "result")
-                if isinstance(val := event.get(key), str) and val.strip()
-            ),
-            "",
-        )
-
-    error: str | None = None
-    has_envelope = isinstance(payload, dict) and any(
-        key in payload for key in ("response", "status", "denied_actions")
-    )
-    if isinstance(payload, dict):
-        status_val = payload.get("status")
-        if isinstance(status_val, str) and status_val.upper() == "ERROR":
-            error = str(payload.get("error") or "agy returned ERROR status")
-        else:
-            denied = payload.get("denied_actions")
-            if isinstance(denied, list) and denied and not text.strip():
-                names: list[str] = []
-                for item in denied:
-                    if isinstance(item, dict):
-                        label = item.get("action") or item.get("display_name") or "unknown"
-                        names.append(str(label))
-                    else:
-                        names.append(str(item))
-                error = f"agy denied actions: {', '.join(names)}"
-
-    out_text = (text or file_text or "") if has_envelope else (text or file_text or stdout)
-    return ParsedCLIOutput(out_text, prompt, completion, cached, structured=True, error=error)
-
-
-def parse_cli_output_and_usage(
-    stdout: str,
-    stderr: str,
-    output_file_text: str | None,
-    *,
-    provider_type: str,
-    command: list[str],
-    provider_name: str,
-) -> ParsedCLIOutput:
-    """Extract response text and usage from CLI JSON or JSONL stdout.
-
-    Malformed records are skipped. Claude and Codex prefer a nonblank output
-    file. DSH prefers its final assistant message. Plain stdout is returned
-    verbatim with zero usage. The caller retains stderr for diagnostics.
-    """
-    event = _json_object(stdout)
-    events = [event] if event is not None else [
-        event for line in stdout.split("\n") if (event := _json_object(line)) is not None
-    ]
-    if not events:
-        return ParsedCLIOutput(stdout)
-
-    file_text = output_file_text if output_file_text and output_file_text.strip() else None
-    output_format = _detect_cli_format(events, provider_type, command, provider_name)
-    if output_format == "claude":
-        return _parse_claude_output(events, file_text, stdout)
-    if output_format == "codex":
-        return _parse_codex_output(events, file_text, stdout)
-    if output_format == "dsh":
-        return _parse_dsh_output(events, file_text, stdout)
-    if output_format == "gemini":
-        return _parse_gemini_output(events, file_text, stdout)
-    if output_format == "agy":
-        return _parse_agy_output(events, file_text, stdout)
-    return ParsedCLIOutput(stdout)
-
-
-def _extract_error_strings(value: object) -> list[str]:
-    if isinstance(value, str) and value.strip():
-        return [value.strip()]
-    if isinstance(value, dict):
-        parts: list[str] = []
-        for key in ("message", "error", "detail", "reason", "status"):
-            if isinstance(v := value.get(key), str) and v.strip():
-                parts.append(v.strip())
-        return parts
-    if isinstance(value, list):
-        parts = []
-        for item in value:
-            parts.extend(_extract_error_strings(item))
-        return parts
-    return []
-
-
-def _event_error_excerpt(event: _JSONEvent) -> str:
-    kind = event.get("type")
-    name = event.get("event")
-
-    if kind == "result" and (
-        event.get("is_error") is True
-        or str(event.get("subtype", "")).startswith("error")
-        or isinstance(event.get("error"), str)
-    ):
-        parts = _extract_error_strings(event.get("result")) + _extract_error_strings(event.get("errors")) + _extract_error_strings(event.get("error"))
-        return "; ".join(dict.fromkeys(parts))
-    if kind == "assistant" and (event.get("error") or event.get("isApiErrorMessage")):
-        parts = _extract_error_strings(event.get("error"))
-        message = event.get("message")
-        content = message.get("content") if isinstance(message, dict) else None
-        if isinstance(content, list):
-            for block in content:
-                if isinstance(block, dict) and block.get("type") == "text" and isinstance(t := block.get("text"), str) and t.strip():
-                    parts.append(t.strip())
-        return "; ".join(dict.fromkeys(parts))
-    if kind == "rate_limit_event":
-        info = event.get("rate_limit_info")
-        if isinstance(info, dict) and str(info.get("status", "")).lower() not in ("allowed", "allowed_warning", "ok", ""):
-            return json.dumps(info, ensure_ascii=False)
-        return ""
-
-    if name == "result" or ("status" in event and any(k in event for k in ("response", "error", "denied_actions"))):
-        body = event.get("result") if name == "result" else event
-        if isinstance(body, dict):
-            if str(body.get("status", "")).upper() != "SUCCESS":
-                parts = _extract_error_strings(body.get("error")) or _extract_error_strings(body.get("status"))
-                return "; ".join(parts)
-            denied = body.get("denied_actions")
-            if isinstance(denied, list) and denied:
-                return f"agy denied actions: {len(denied)}"
-        return ""
-
-    if kind in ("turn.failed", "error"):
-        parts = _extract_error_strings(event.get("message")) + _extract_error_strings(event.get("error"))
-        return "; ".join(dict.fromkeys(parts))
-    if kind == "status" and str(event.get("status", "")).lower() in ("error", "failed"):
-        parts = _extract_error_strings(event.get("message")) + _extract_error_strings(event.get("error"))
-        return "; ".join(dict.fromkeys(parts))
-    if kind == "item.completed" and isinstance(item := event.get("item"), dict) and item.get("type") == "error":
-        return "; ".join(_extract_error_strings(item.get("message")) + _extract_error_strings(item.get("error")))
-
-    if "error" in event or "errors" in event:
-        parts = _extract_error_strings(event.get("error")) + _extract_error_strings(event.get("errors"))
-        return "; ".join(dict.fromkeys(parts))
-    return ""
-
-
-_KNOWN_STREAM_BENIGN_TYPES = frozenset((
-    "system", "user", "assistant", "result", "rate_limit_event",
-    "thread.started", "turn.started", "turn.completed", "turn.failed",
-    "item.started", "item.updated", "item.completed", "error",
-    "session", "status", "tool_call", "tool_result", "step_start", "step_finish",
-    "text", "message", "assistant_message", "final", "done",
-))
-_KNOWN_AGY_EVENTS = frozenset(("init", "step_update", "result"))
-
-
-def _rate_limit_haystack(stdout_text: str, stderr_text: str) -> str:
-    """Filter benign JSONL stream events from rate-limit matching while preserving errors and plain text."""
-    pieces: list[str] = []
-    if stderr_text:
-        pieces.append(stderr_text)
-    if not stdout_text:
-        return "\n".join(pieces)
-
-    doc = _json_object(stdout_text)
-    if doc is not None:
-        err = _event_error_excerpt(doc)
-        if err:
-            pieces.append(err)
-        elif doc.get("type") not in _KNOWN_STREAM_BENIGN_TYPES and doc.get("event") not in _KNOWN_AGY_EVENTS and "status" not in doc:
-            pieces.append(stdout_text)
-        return "\n".join(pieces)
-
-    lines = stdout_text.splitlines()
-    for index, line in enumerate(lines):
-        event = _json_object(line)
-        if event is None:
-            # When 16 MiB capture trimmed the head of a JSONL stream, skip a truncated partial first JSON line.
-            if (
-                index == 0
-                and len(lines) > 1
-                and line.rstrip().endswith("}")
-                and any(_json_object(candidate) is not None for candidate in lines[1:5])
-            ):
-                continue
-            if line:
-                pieces.append(line)
-            continue
-        err = _event_error_excerpt(event)
-        if err:
-            pieces.append(err)
-        elif (
-            event.get("type") not in _KNOWN_STREAM_BENIGN_TYPES
-            and event.get("event") not in _KNOWN_AGY_EVENTS
-            and not ("status" in event and any(k in event for k in ("response", "error", "denied_actions")))
-        ):
-            pieces.append(line)
-    return "\n".join(pieces)
-
-
 class _TailBuffer:
     """Bounded byte buffer keeping the newest ``limit`` bytes cleanly aligned on UTF-8 lead bytes."""
 
@@ -639,7 +145,7 @@ class _TailBuffer:
                 self._size -= excess
             self.truncated = True
 
-    def decode(self) -> str:
+    def decode(self, *, errors: str = "replace") -> str:
         if not self._chunks:
             return ""
         data = b"".join(self._chunks)
@@ -649,7 +155,7 @@ class _TailBuffer:
                 drop += 1
             if drop:
                 data = data[drop:]
-        text = data.decode("utf-8", errors="replace")
+        text = data.decode("utf-8", errors=errors)
         while len(text.encode("utf-8")) > self._limit and text:
             text = text[1:]
         return text
@@ -665,6 +171,8 @@ _RETRY_AFTER_RE = re.compile(
 def parse_retry_after_seconds(text: str) -> float | None:
     match = _RETRY_AFTER_RE.search(text)
     if not match:
+        return None
+    if len(match.group(1)) > 18:  # Not representable as a practical reset time.
         return None
     amount = int(match.group(1))
     unit = match.group(2).lower()
@@ -838,6 +346,7 @@ def format_command_template(
     prompt_file: Path,
     output_file: Path,
     prompt: str = "",
+    require_review_target: bool = False,
 ) -> list[str]:
     model, speed = split_speed(model)
     if speed and not _SAFE_EFFORT_RE.fullmatch(speed):
@@ -873,13 +382,109 @@ def format_command_template(
     }
     placeholder_re = re.compile(r"\{(" + "|".join(re.escape(k) for k in mapping) + r")\}")
     rendered: list[str] = []
+    retained: list[str] = []
     for token in template:
         if (not effort and "{effort}" in token) or (not speed and "{speed}" in token):
             if rendered and rendered[-1] in ("--effort", "-c", "--config"):
                 rendered.pop()
+                retained.pop()
             continue
+        retained.append(token)
         rendered.append(placeholder_re.sub(lambda match: mapping[match.group(1)], token))
+    if require_review_target:
+        fields = {field for token in retained for field in placeholder_re.findall(token)}
+        if not fields.intersection({"model", "model_name"}):
+            raise ValueError("Command template cannot carry model")
+        if effort and not fields.intersection({"effort", "model"}):
+            raise ValueError("Command template cannot carry effort")
+        if speed and "speed" not in fields:
+            raise ValueError("Command template cannot carry speed")
     return rendered
+
+
+def review_template_error(
+    provider: ProviderConfig, model: str, *, workdir: Path, prompt_file: Path, output_file: Path, prompt: str,
+) -> str | None:
+    """Check target-specific arguments before reserving a metered review call."""
+    base, speed = split_speed(model)
+    name, at, effort = base.partition("@")
+    if (not _SAFE_MODEL_NAME_RE.fullmatch(name)
+            or at and (not _SAFE_EFFORT_RE.fullmatch(effort) or model.endswith("+"))
+            or speed and not _SAFE_EFFORT_RE.fullmatch(speed)):
+        return "Invalid review model spec"
+    if provider.type == "http":
+        if speed:
+            return "HTTP review transport cannot carry speed"
+        return None
+    template = provider.command
+    # A reviewer must never inherit tool auto-approval from a worker template.
+    write_options = {"--yolo", "-y", "--allow-all-tools", "--allow-all", "--yes", "--yes-always",
+                     "--full-auto", "--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox"}
+    write_options.update({"--no-sandbox", "--auto-approve", "--auto-edit", "--allow-all-paths"})
+    if any(token.partition("=")[0] in write_options for token in template):
+        return "Review target enables unattended writes"
+    # Both shipped DSH patches read model and effort from VIBEBATON_MODEL.
+    dsh_env = bool(template and PureWindowsPath(template[0]).stem.lower() == "dsh" and any(
+        token == "--patch" and path.replace("\\", "/") in (
+            "{package_root}/presets/dsh-headless-opencode-go.patch.yml",
+            "{package_root}/presets/dsh-headless-deepseek.patch.yml",
+        ) for token, path in zip(template, template[1:])
+    ))
+    if dsh_env and speed:
+        return "DSH patch cannot carry speed"
+    if dsh_env and effort and any(t.endswith("dsh-headless-deepseek.patch.yml") for t in template):
+        from .model_catalog import _DSH_DEEPSEEK_EFFORTS
+
+        supported = _DSH_DEEPSEEK_EFFORTS.get(name)
+        if supported is not None and effort not in supported:
+            return "Unsupported DeepSeek review effort"
+    allowed = {"model", "model_name", "speed", "effort", "prompt", "prompt_file",
+               "output_file", "package_root", "workdir"}
+    for token in template:
+        value = token.partition("=")[2] if token.startswith("-") and "=" in token else token
+        if (token.count("{") != token.count("}") or
+                (re.fullmatch(r"\{\s*\}", value) and (token != value or token != "{}"))):
+            return "Invalid command placeholder"
+        # Nested placeholders would leave a literal pair of braces after rendering.
+        if re.search(r"\{\s*\{", token) or re.search(r"\{[a-zA-Z_]+\}\}", token):
+            return "Invalid command placeholder"
+        # JSON object keys are quoted. Bare fields must close and match exactly.
+        for match in re.finditer(r"\{(?=\s*[^{}\s\"'])([^{}]*)(\}?)", token):
+            if not match[2] or match[1] not in allowed:
+                return "Invalid command placeholder"
+    try:
+        cmd = format_command_template(template, model=model, workdir=workdir, prompt=prompt,
+                                      prompt_file=prompt_file, output_file=output_file, require_review_target=not dsh_env)
+    except ValueError as exc:
+        return str(exc)
+    if not cmd or not cmd[0].strip():
+        return "Empty command template"
+    read_modes = {
+        "--sandbox": {"read-only"}, "-s": {"read-only"},
+        "--permission-mode": {"plan", "read-only"}, "--approval-mode": {"plan", "read-only"},
+        "--mode": {"plan", "read-only"},
+    }
+    for i, token in enumerate(cmd):
+        option, eq, value = token.partition("=")
+        if option in write_options:
+            return "Review target enables unattended writes"
+        if token.startswith(("-s", "-c")) and len(token) > 2:
+            option, eq, value = token[:2], "=", token[2:].lstrip("=")
+        if option in ("-c", "--config"):
+            cfg = value if eq else (cmd[i + 1] if i + 1 < len(cmd) else "")
+            key, _, policy = cfg.partition("=")
+            if key.strip().casefold() == "sandbox_mode" and policy.strip(" \"'") != "read-only":
+                return "Review target requests write access"
+        if option not in read_modes:
+            continue
+        if not eq:
+            value = cmd[i + 1] if i + 1 < len(cmd) else ""
+        if option == "--sandbox" and "--mode" in cmd and (not value or value.startswith("-")):
+            continue  # AGY uses a standalone --sandbox with --mode plan.
+        if value.casefold() not in read_modes[option]:
+            return "Review target requests write access"
+    cmd[0] = resolve_cli_binary(cmd[0]) or cmd[0]
+    return _windows_batch_arg_error(cmd) or dsh_effort_error(provider, model)
 
 
 def resolve_cli_binary(binary: str) -> str | None:
@@ -999,6 +604,7 @@ async def run_provider_cli(
     extra_env: dict[str, str] | None = None,
     pricing_settings: PricingSettings | None = None,
     recover_startup_errors: bool = False,
+    review_startup: bool = False,
     live_file: Path | None = None,
     on_stdout_chunk: Callable[[bytes], None] | None = None,
     _managed_job: _WindowsJob | None = None,
@@ -1054,7 +660,7 @@ async def run_provider_cli(
             status="error",
             exit_code=2,
             stdout="",
-            stderr=batch_err,
+            stderr=batch_err, failure_kind="template_error",
             duration_sec=0.0,
             command=cmd,
         )
@@ -1083,6 +689,10 @@ async def run_provider_cli(
         ):
             raise
         winerror = getattr(exc, "winerror", None)
+        if (review_startup and not isinstance(exc, (FileNotFoundError, PermissionError, IsADirectoryError))
+                and exc.errno not in (errno.E2BIG, errno.ENAMETOOLONG, errno.ENOEXEC, errno.ENOTDIR, errno.ETXTBSY)
+                and winerror not in (2, 3, 5, 193, 206, 216, 740)):
+            raise
         if exc.errno in (errno.E2BIG, errno.ENAMETOOLONG) or winerror == 206:
             exit_code = 126
             detail = f'CLI command line or filename is too long (recommend prompt_via = "stdin"): {exc}'
@@ -1098,18 +708,20 @@ async def run_provider_cli(
             status="error",
             exit_code=exit_code,
             stdout="",
-            stderr=detail,
+            stderr=detail, failure_kind="startup_error",
             duration_sec=time.monotonic() - start,
             command=cmd,
         )
     except ValueError as exc:
-        if not recover_startup_errors:
+        if not recover_startup_errors or (review_startup and not any(
+            marker in str(exc).lower() for marker in ("illegal environment", "embedded nul")
+        )):
             raise
         return CLIResult(
             status="error",
             exit_code=126,
             stdout="",
-            stderr=f"CLI executable could not start: {cmd[0]} ({exc})",
+            stderr=f"CLI executable could not start: {cmd[0]} ({exc})", failure_kind="startup_error",
             duration_sec=time.monotonic() - start,
             command=cmd,
         )
@@ -1220,37 +832,62 @@ async def run_provider_cli(
             job.release()
 
     duration = time.monotonic() - start
-    stdout_text = stdout_chunks.decode()
+    invalid_utf8 = False
+    errors = "strict" if review_startup else "replace"
+    try:
+        stdout_text = stdout_chunks.decode(errors=errors)
+        out_file_text = output_file.read_text(encoding="utf-8", errors=errors) if output_file.exists() else None
+    except UnicodeDecodeError:
+        # Preserve the distinction between corrupt transport and a real U+FFFD in user text.
+        invalid_utf8 = True
+        stdout_text = stdout_chunks.decode()
+        out_file_text = output_file.read_text(encoding="utf-8", errors="replace") if output_file.exists() else None
     stderr_text = stderr_chunks.decode()
     exit_code = proc.returncode if proc.returncode is not None else -1
-    out_file_text = output_file.read_text(encoding="utf-8", errors="replace") if output_file.exists() else None
 
+    parsed = parse_cli_output_and_usage(
+        stdout_text, stderr_text, out_file_text, truncated=review_startup and stdout_chunks.truncated,
+        provider_type=provider.type, command=cmd, provider_name=provider.name, review=review_startup,
+    )
     status: CLIStatus = "ok" if exit_code == 0 else "error"
     retry_after_sec = None
     quota_kind = ""
     reset_at: float | None = None
     quota_summary = ""
     reliable_reset = False
+    plain = ""
+    quota_text = ""
     if timed_out:
         status = "timeout"
     elif stalled:
         status = "stalled"
-    elif exit_code != 0:
-        haystack = _rate_limit_haystack(stdout_text, stderr_text)
+    elif exit_code != 0 or (review_startup and parsed.error):
+        if review_startup:
+            # Do not rescan tool logs, review text or model-authored usage fields.
+            plain, quota_text = _plain_diagnostics(stdout_text) if not parsed.structured else ("", "")
+            haystack = "\n".join(filter(None, (stderr_text, parsed.error, plain)))
+        else:
+            haystack = _rate_limit_haystack(stdout_text, stderr_text)
         billing_signal = quota_parser.has_billing_exhaustion_signal(haystack)
         rate_matched = bool(provider.rate_limit_regex and re.search(provider.rate_limit_regex, haystack, re.IGNORECASE))
+        if review_startup and any(key in haystack for key in (
+            "usage_limit_exceeded", "retry_after_timestamp", "rate_limit_info", "RetryInfo", "RESOURCE_EXHAUSTED"
+        )):
+            rate_matched = True
         if billing_signal or rate_matched:
             status = "rate_limited"
             quota_info = quota_parser.parse_quota_signal(
                 provider.name,
                 provider_type=provider.type,
                 base_url=provider.base_url,
-                stdout=stdout_text,
-                stderr=stderr_text,
+                stdout=("\n".join(filter(None, (stderr_text, parsed.error, quota_text)))
+                        if review_startup else stdout_text),
+                stderr="" if review_startup else stderr_text,
             )
-            quota_kind = quota_info.quota_kind or "window_cooldown"
+            quota_kind = ("billing_exhausted" if review_startup and billing_signal
+                          else quota_info.quota_kind or "window_cooldown")
             reset_at = quota_info.reset_at
-            quota_summary = quota_info.summary
+            quota_summary = quota_info.summary.encode("utf-8", "backslashreplace").decode("utf-8")
             reliable_reset = quota_info.reliable_reset
             retry_after_sec = (
                 quota_info.retry_after_sec
@@ -1258,18 +895,14 @@ async def run_provider_cli(
                 else parse_retry_after_seconds(haystack)
             )
 
-    parsed = parse_cli_output_and_usage(
-        stdout_text, stderr_text, out_file_text,
-        provider_type=provider.type, command=cmd, provider_name=provider.name,
-    )
-    if status == "error" and provider.auth_error_regex:
-        auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error)))
-        if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
-            status = "auth_failed"
-    elif status == "ok" and parsed.error:
+    if status == "ok" and parsed.error:
         status = "error"
         if parsed.error not in stderr_text:
             stderr_text = f"{stderr_text}\n{parsed.error}" if stderr_text else parsed.error
+    if status == "error" and provider.auth_error_regex and (exit_code != 0 or review_startup):
+        auth_text = "\n".join(filter(None, (stderr_text[-4096:], parsed.error, plain[-4096:] if review_startup else "")))
+        if re.search(provider.auth_error_regex, auth_text, re.IGNORECASE):
+            status = "auth_failed"
     cost_usd = None
     if parsed.prompt_tokens + parsed.completion_tokens > 0:
         try:
@@ -1298,6 +931,8 @@ async def run_provider_cli(
         cached_tokens=parsed.cached_tokens,
         cost_usd=cost_usd,
         parsed_text=parsed.text if parsed.structured else None,
+        invalid_utf8=invalid_utf8,
+        output_truncated=review_startup and stdout_chunks.truncated,
         quota_kind=quota_kind,
         reset_at=reset_at,
         quota_summary=quota_summary,
@@ -1346,6 +981,8 @@ async def invoke_provider(
         # Legacy transports/mocks receive the original arguments when pricing overrides are absent.
         if pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
             http_kwargs["pricing_settings"] = pricing_settings
+        if kwargs.get("review_startup"):
+            http_kwargs["review"] = True
         return await http_provider.run_http_provider(provider, **http_kwargs)
 
     if output_file is None:
@@ -1353,6 +990,7 @@ async def invoke_provider(
     execute_cli = run_provider_cli if cli_executor is None else cli_executor
     if execute_cli is not run_provider_cli:
         kwargs.pop("recover_startup_errors", None)
+        kwargs.pop("review_startup", None)
     from .credentials import (  # credentials imports this module
         DSH_CREDENTIAL_PROVIDERS, optional_env_for_provider, read_dsh_credential_refs, resolve_env_for_provider,
     )

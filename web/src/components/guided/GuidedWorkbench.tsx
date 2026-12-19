@@ -2,7 +2,7 @@ import './GuidedWorkbench.css';
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
-  ApiError, cliEntryReady, CrossReviewPlanChangedError, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
+  ApiError, cliEntryReady, CrossReviewPlanChangedError, type RepairPreviewRequest, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
   type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunLineageFields,
   type RunPanelTraceResponse, type RunSnapshot, type SceneModeResponse, type SceneTable, type StopAndReplanResult, type UpdateRunApprovalPolicyResult,
@@ -59,6 +59,7 @@ import { GuidedFailedBanner } from './GuidedFailedBanner';
 import { fallbackWarningText, LaunchApprovalContext, type LaunchApprovalFields } from './GuidedLaunchBar';
 import { GuidedSetupStep, workspaceReadiness, type SetupReadinessInput, type SetupReadinessReport } from './GuidedSetupStep';
 import { GuidedSignOffPanel, loadSignOffLineage, type SignOffDeliverable, type SignOffSummary } from './GuidedSignOffPanel';
+import { useRepairSummary } from './FailureRecoverySection';
 import { isCompletedTask } from './signOffOutcome';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
@@ -86,6 +87,7 @@ const STAGE_TERMS = {
 
 /** Sign-off is only actionable once the backend accepts `/finalize` (or the run already landed). */
 const SIGNOFF_RUN_STATUSES = new Set(['READY_FOR_FINAL_GATE', 'COMPLETED']);
+const NO_EVENTS: readonly Record<string, unknown>[] = [];
 /** Matches the task node ids produced by `buildLiveRunGraph`. */
 const LIVE_TASK_NODE_PREFIX = 'live-task-';
 const LIVE_MILESTONE_NODE_PREFIX = 'live-ms-';
@@ -1021,6 +1023,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
 
   // Only the shown run's own snapshot is shown; another run's snapshot never stands in for it.
   const snapshot = shownRunId && runIdOf(liveSnapshot) === shownRunId ? liveSnapshot : null;
+  const repairSummary = useRepairSummary(shownRunId, snapshot?.events ?? NO_EVENTS, runClient);
   const topQuotas = snapshot ? snapshot.quotas : healthQuotas;
   const hasActiveTopQuotas = activeProviderQuotas(topQuotas, Math.floor(Date.now() / 1000)).length > 0;
   const localQuotaClock = useLiveClock(liveNowSec === undefined && hasActiveTopQuotas, snapshot?.telemetry?.server_now);
@@ -1656,6 +1659,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
         (next) => { warnings = next; });
       return warnings.length ? { run_id: runId, warnings: [...warnings] } : { run_id: runId };
     },
+    // A revision inherits its parent's choices and has no repair confirmation of its own.
+    ...(replanContext ? {} : {
+      previewRepair: (body: RepairPreviewRequest, signal: AbortSignal) =>
+        (loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client).previewRepair(body, signal),
+    }),
   }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale,
     loadedWorkspace]);
 
@@ -2399,6 +2407,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined}
                         onLater={() => setResolvedDecisionKey(failedDecisionKey)}
                         diagnosis={{ client: runClient, refreshKey: lastEventId, onRetried: () => refreshShownRun(shownRunId) }}
+                        repair={repairSummary}
                       />
                     ) : null}
                   </DrawerPanel>
@@ -2521,6 +2530,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 runId={shownRunId}
                 archived={isArchived}
                 primary={primaryTarget === 'signoff'}
+                repair={repairSummary}
                 runStatus={typeof snapshot.run?.status === 'string' ? snapshot.run.status : undefined}
                 summary={{
                   ...signOffSummaryFromSnapshot(snapshot),

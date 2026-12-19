@@ -24,6 +24,7 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.request import Request, urlopen
 
+from tests import repair_fixtures as fx
 from tests.http_mock_server import MockChatCompletionsServer, MockResponse
 from tests.readiness_fixtures import all_ready_host
 from vibebaton import cli, panel
@@ -41,7 +42,7 @@ from vibebaton.case_export import export_sanitized_case
 from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.report import compute_run_telemetry, generate_battle_report
-from vibebaton.schemas import TaskSpec
+from vibebaton.schemas import RunStatus, TaskSpec
 from vibebaton.web_server import create_server
 
 
@@ -604,7 +605,14 @@ class TestPanelEndToEnd(unittest.TestCase):
         }, delay_sec=_E2E_HTTP_DELAY_SEC)]))
         self.http.requests = _SignalingRequests(self.state_dir / "http_seen")
         self._write_config(self.http.base_url)
-        # Milestone execution is covered by test_e2e_pipeline; this suite stops after 01_PLAN.
+        # The CLI and REST launches are real, but this sample stops after 01_PLAN.
+        execute_run = OrchestrationEngine.execute_run
+
+        async def execute_sample(engine: OrchestrationEngine, run_id: str) -> RunStatus:
+            fx.legacy_sample(engine.store, run_id)
+            return await execute_run(engine, run_id)
+
+        self.enterContext(patch.object(OrchestrationEngine, "execute_run", execute_sample))
         self.enterContext(patch.object(OrchestrationEngine, "_execute_milestone", AsyncMock(return_value=True)))
 
     def _write_config(self, base_url: str) -> None:
@@ -638,6 +646,8 @@ class TestPanelEndToEnd(unittest.TestCase):
             },
             "panel": {
                 "enabled": True,
+                # all_ready_host also advertises catalog models. Keep both specialists local.
+                "auto_team": False,
                 "max_concurrency": 3,
                 "synthesizer_provider": "cli_mock",
                 "synthesizer_model": "sonnet@high",
@@ -718,6 +728,8 @@ class TestPanelEndToEnd(unittest.TestCase):
         store = StateStore(self.repo / ".baton" / "state.sqlite")
         run_id = store.get_latest_run()["id"]
         self.assertEqual(code, 0, out)
+        self.assertIn("[panel] source=config UX & Copy=cli_mock:sonnet@high, "
+                      "Source & Safety=http_mock:mock-reasoner@high", out)
         self.assertIn(f"run_id={run_id} final_status=READY_FOR_FINAL_GATE", out)
         self._assert_panel_run(store, run_id)
 

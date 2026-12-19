@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { formatLiveEventMessage, localizeFinalGateSummary, translateEventKind, translateTier } from './liveEvents';
+import { LEGACY_REPAIR_EVENTS, V1_REPAIR_EVENTS, type RepairFixtureEvent } from '../engine/repairEvents.fixture';
+import { formatLiveEventMessage, localizeFinalGateSummary, translateCallPurpose, translateEventKind, translateTier } from './liveEvents';
 
 const CJK_REGEX = /[\u4e00-\u9fff]/;
 
@@ -461,5 +462,363 @@ describe('node model events', () => {
       summary: '已手动调整任务或里程碑的模型', rawDetail: message,
     });
     expect(formatLiveEventMessage('node_model_updated', 'M2 models reset to defaults', 'zh').summary).toBe('已手动调整任务或里程碑的模型');
+  });
+});
+
+describe('repair contract events', () => {
+  const payload = (event: RepairFixtureEvent) => JSON.parse(event.payload_json) as Record<string, unknown>;
+  const format = (event: RepairFixtureEvent, locale: 'en' | 'zh') => (
+    formatLiveEventMessage(event.kind, event.message, locale, event.payload_json)
+  );
+  const byId = new Map(V1_REPAIR_EVENTS.map((event) => [event.id, event]));
+  const event = (id: number) => byId.get(id)!;
+  const TARGET_MEDIUM = { role: 'bulk_worker', provider: 'codex_sub', model: 'gpt-6.2-sol', effort: 'medium', speed: '' };
+  const TARGET_HIGH = { role: 'bulk_worker', provider: 'codex_sub', model: 'gpt-6.2-sol', effort: 'high', speed: '' };
+
+  test.each([
+    ['review_invalid', 'Review Output Invalid', '审核结果无效'],
+    ['review_issues_updated', 'Review Issues Updated', '审核问题已更新'],
+    ['repair_routing', 'Repair Routing', '修复路由'],
+    ['repair_scope_checked', 'Repair Scope Checked', '修复范围已核对'],
+    ['repair_stopped', 'Repair Stopped', '修复已停止'],
+  ] as const)('labels %s in both languages', (kind, en, zh) => {
+    expect(translateEventKind(kind, 'en')).toBe(en);
+    expect(translateEventKind(kind, 'zh')).toBe(zh);
+  });
+
+  test('golden v1 events produce localized summaries in both languages without raw keys', () => {
+    for (const item of V1_REPAIR_EVENTS) {
+      const en = format(item, 'en');
+      const zh = format(item, 'zh');
+      expect(translateEventKind(item.kind, 'en'), item.kind).not.toMatch(CJK_REGEX);
+      expect(translateEventKind(item.kind, 'zh'), item.kind).toMatch(CJK_REGEX);
+      expect(en.summary, `${item.kind}: ${en.summary}`).not.toMatch(CJK_REGEX);
+      expect(zh.summary, `${item.kind}: ${zh.summary}`).toMatch(CJK_REGEX);
+      expect(en.summary).not.toContain(item.kind);
+      expect(zh.summary).not.toContain(item.kind);
+      expect(en.summary).not.toMatch(/\$0(?:\.00)?\b/);
+      expect(zh.summary).not.toMatch(/\$0(?:\.00)?\b/);
+    }
+  });
+
+  test('review_invalid explains the format error and states that no repair round was consumed', () => {
+    const invalid = event(42);
+    const en = format(invalid, 'en');
+    const zh = format(invalid, 'zh');
+    expect(en.summary).toContain('rv-t1-2');
+    expect(en.summary).toContain('No repair round was consumed');
+    expect(en.summary).toMatch(/re-reviewing/i);
+    expect(en.rawDetail).toBeUndefined();
+    expect(zh.summary).toContain('rv-t1-2');
+    expect(zh.summary).toContain('未消耗修复轮次');
+    expect(zh.summary).toMatch(/重新审核/);
+    expect(zh.summary).toMatch(/补正/);
+
+    const waiting = formatLiveEventMessage('review_invalid', '', 'en', {
+      review_id: 'rv-9', action: 'wait', correction: 1, error: "Missing issue_checks: ['B002']",
+    });
+    const waitingZh = formatLiveEventMessage('review_invalid', '', 'zh', {
+      review_id: 'rv-9', action: 'wait', correction: 1, error: "Missing issue_checks: ['B002']",
+    });
+    expect(waiting.summary).toContain('B002');
+    expect(waiting.summary).toContain('waiting for human decision');
+    expect(waiting.summary).toContain('No repair round was consumed');
+    expect(waitingZh.summary).toContain('B002');
+    expect(waitingZh.summary).toContain('等待人工处理');
+    expect(waitingZh.summary).toContain('未消耗修复轮次');
+  });
+
+  test('review_issues_updated lists verdict and issue IDs for new, open, regression and resolved groups', () => {
+    const created = format(event(22), 'en');
+    expect(created.summary).toContain('rv-t1-1');
+    expect(created.summary).toContain('rejected');
+    expect(created.summary).toContain('1 new (B001)');
+    expect(format(event(22), 'zh').summary).toBe('审核 rv-t1-1 打回 · 新增 1 项（B001）');
+
+    const resolved = format(event(45), 'en');
+    expect(resolved.summary).toContain('rv-t1-2');
+    expect(resolved.summary).toContain('passed');
+    expect(resolved.summary).toContain('1 resolved (B001)');
+    expect(format(event(45), 'zh').summary).toBe('审核 rv-t1-2 通过 · 已解决 1 项（B001）');
+
+    const persistent = format(event(59), 'zh');
+    expect(persistent.summary).toBe('审核 rv-t2-2 打回 · 仍未解决 1 项（B001）');
+
+    const mixed = formatLiveEventMessage('review_issues_updated', '', 'en', {
+      review_id: 'rv-3', verdict: 'MAJOR_REWORK',
+      new_finding: ['B004'], persistent: ['B001'], regression: ['B002'], resolved: ['B003'],
+    });
+    expect(mixed.summary).toContain('major rework');
+    expect(mixed.summary).toContain('1 new (B004)');
+    expect(mixed.summary).toContain('1 still open (B001)');
+    expect(mixed.summary).toContain('1 regression (B002)');
+    expect(mixed.summary).toContain('1 resolved (B003)');
+  });
+
+  test('repair_routing keeps planned targets distinct from actual calls and separates fallback from step-up', () => {
+    const planEn = format(event(30), 'en').summary;
+    const planZh = format(event(30), 'zh').summary;
+    expect(planEn).toContain('Repair round 1 plan');
+    expect(planEn).toContain('planned target');
+    expect(planEn).toContain('gpt-6.2-sol@medium');
+    expect(planEn).toContain('1 rejection');
+    expect(planEn).toContain('repair rounds 0/2');
+    expect(planEn).toContain('first rejection');
+    expect(planEn).not.toMatch(/actual call/i);
+    expect(planZh).toContain('修复第 1 轮计划');
+    expect(planZh).toContain('计划目标');
+    expect(planZh).toContain('gpt-6.2-sol@medium');
+    expect(planZh).toContain('1 次打回');
+    expect(planZh).toContain('修复轮次 0/2');
+    expect(planZh).toContain('首次打回');
+    expect(planZh).not.toContain('实际调用');
+
+    const fallbackEn = format(event(35), 'en').summary;
+    const fallbackZh = format(event(35), 'zh').summary;
+    expect(fallbackEn).toContain('Repair round 1 actual call');
+    expect(fallbackEn).toContain('OpenAI API/gpt-6.2-sol@high');
+    expect(fallbackEn).toContain('availability fallback');
+    expect(fallbackEn).not.toMatch(/step.?up/i);
+    expect(fallbackEn).not.toMatch(/role takeover/i);
+    expect(fallbackZh).toContain('修复第 1 轮实际调用');
+    expect(fallbackZh).toContain('OpenAI API/gpt-6.2-sol@high');
+    expect(fallbackZh).toContain('可用性回退');
+    expect(fallbackZh).not.toContain('升档');
+    expect(fallbackZh).not.toContain('角色接管');
+
+    const stepPlanEn = format(event(60), 'en').summary;
+    const stepPlanZh = format(event(60), 'zh').summary;
+    expect(stepPlanEn).toContain('planned target');
+    expect(stepPlanEn).toContain('@medium');
+    expect(stepPlanEn).toContain('@high');
+    expect(stepPlanEn).toContain('2 rejections');
+    expect(stepPlanEn).not.toMatch(/actual call/i);
+    expect(stepPlanZh).toContain('计划目标');
+    expect(stepPlanZh).toContain('原目标');
+    expect(stepPlanZh).toContain('@medium');
+    expect(stepPlanZh).toContain('@high');
+    expect(stepPlanZh).not.toContain('实际调用');
+
+    const stepEn = format(event(63), 'en').summary;
+    const stepZh = format(event(63), 'zh').summary;
+    expect(stepEn).toContain('Repair round 2 actual call');
+    expect(stepEn).toContain('OpenAI Codex/gpt-6.2-sol@high');
+    expect(stepEn).toContain('capability step-up');
+    expect(stepEn).toContain('second rejection');
+    expect(stepZh).toContain('修复第 2 轮实际调用');
+    expect(stepZh).toContain('OpenAI Codex/gpt-6.2-sol@high');
+    expect(stepZh).toContain('能力升档');
+    expect(stepZh).toContain('第二次打回');
+
+    const takeover = formatLiveEventMessage('repair_routing', '', 'en', {
+      phase: 'result', round: 1, status: 'ok', role_takeover: true,
+      capability_upgrade: false, availability_fallback: false,
+      actual_target: { ...TARGET_MEDIUM, role: 'critical_executor' },
+    });
+    expect(takeover.summary).toContain('role takeover');
+    expect(takeover.summary).not.toMatch(/step.?up/i);
+    expect(takeover.summary).not.toContain('availability fallback');
+  });
+
+  test('repair_routing reports stops, waits and restricted upgrades as plans without an actual call', () => {
+    const stopped = formatLiveEventMessage('repair_routing', '', 'en', {
+      phase: 'plan', round: 2, status: 'stop', reason: 'locked',
+      valid_rejects: 2, repairs_used: 1, repair_limit: 2, planned_target: TARGET_HIGH,
+    });
+    const stoppedZh = formatLiveEventMessage('repair_routing', '', 'zh', {
+      phase: 'plan', round: 2, status: 'stop', reason: 'locked',
+      valid_rejects: 2, repairs_used: 1, repair_limit: 2, planned_target: TARGET_HIGH,
+    });
+    expect(stopped.summary).toContain('stopped before dispatch');
+    expect(stopped.summary).toContain('no model was called');
+    expect(stopped.summary).toContain('Upgrade restricted: automatic upgrade is locked');
+    expect(stopped.summary).toContain('planned target');
+    expect(stopped.summary).not.toMatch(/actual call/i);
+    expect(stoppedZh.summary).toContain('派发前停止，未调用模型');
+    expect(stoppedZh.summary).toContain('升档受限：自动升档已锁定');
+    expect(stoppedZh.summary).toContain('计划目标');
+    expect(stoppedZh.summary).not.toContain('实际调用');
+
+    const waiting = formatLiveEventMessage('repair_routing', '', 'zh', {
+      phase: 'plan', round: 1, status: 'wait', reason: 'cooldown', planned_target: TARGET_MEDIUM,
+    });
+    expect(waiting.summary).toContain('等待可用目标');
+    expect(waiting.summary).toContain('计划目标');
+    expect(waiting.summary).toContain('提供方冷却中');
+    expect(waiting.summary).not.toContain('实际调用');
+
+    const resultWithoutCall = formatLiveEventMessage('repair_routing', '', 'en', {
+      phase: 'result', round: 1, status: 'error', reason: 'unavailable', planned_target: TARGET_MEDIUM,
+    });
+    expect(resultWithoutCall.summary).toContain('no model was called');
+    expect(resultWithoutCall.summary).toContain('planned target');
+    expect(resultWithoutCall.summary).toContain('Upgrade restricted: no target is available');
+    expect(resultWithoutCall.summary).not.toMatch(/actual call/i);
+  });
+
+  test('repair_stopped reports budget, rejections, rounds, unresolved IDs and restricted upgrades', () => {
+    const en = format(event(67), 'en');
+    const zh = format(event(67), 'zh');
+    expect(en.summary).toContain('Repair stopped');
+    expect(en.summary).toContain('repair budget exhausted');
+    expect(en.summary).toContain('3 rejections');
+    expect(en.summary).toContain('repair rounds 2/2');
+    expect(en.summary).toContain('unresolved B001');
+    expect(zh.summary).toContain('修复已停止');
+    expect(zh.summary).toContain('修复预算已用尽');
+    expect(zh.summary).toContain('3 次打回');
+    expect(zh.summary).toContain('修复轮次 2/2');
+    expect(zh.summary).toContain('未解决 B001');
+
+    const restricted = formatLiveEventMessage('repair_stopped', '', 'zh', {
+      reason: 'locked', valid_rejects: 2, repairs_used: 1, repair_limit: 2, unresolved: ['B002'],
+    });
+    expect(restricted.summary).toContain('升档受限：自动升档已锁定');
+    expect(restricted.summary).toContain('2 次打回');
+    expect(restricted.summary).toContain('修复轮次 1/2');
+    expect(restricted.summary).toContain('未解决 B002');
+
+    expect(formatLiveEventMessage('repair_stopped', '', 'en', { reason: 'pending_task_decision' }).summary)
+      .toContain('waiting for human decision');
+    expect(formatLiveEventMessage('repair_stopped', '', 'zh', { reason: 'pending_task_decision' }).summary)
+      .toContain('等待人工处理');
+    expect(formatLiveEventMessage('repair_stopped', '', 'en', { reason: 'pending_milestone_review' }).summary)
+      .toContain('waiting for milestone review');
+  });
+
+  test('repair_scope_checked shows review and human states with counts, IDs and no paths or evidence keys', () => {
+    const scope = {
+      result: 'pending_review', issue_ids: ['B001', 'B002'], file_count: 2, block_count: 3,
+      repairs_used: 1, evidence_key: 'repair/secret-key', missing: [{ path: 'D:\\secret\\file.ts' }],
+    };
+    const en = formatLiveEventMessage('repair_scope_checked', '', 'en', scope);
+    const zh = formatLiveEventMessage('repair_scope_checked', '', 'zh', JSON.stringify(scope));
+    expect(en).toEqual({
+      summary: 'Repair scope check: awaiting review · issues B001, B002 · 2 files, 3 blocks · repair rounds used 1',
+    });
+    expect(zh).toEqual({
+      summary: '修复范围核对：等待审核 · 问题 B001、B002 · 2 个文件、3 个变更块 · 已用修复轮次 1',
+    });
+    for (const summary of [en.summary, zh.summary]) {
+      expect(summary).not.toContain('secret');
+      expect(summary).not.toContain('D:\\');
+      expect(summary).not.toContain('repair/');
+    }
+
+    const auth = formatLiveEventMessage('repair_scope_checked', '', 'en', { result: 'authorization_required', file_count: 1 });
+    expect(auth.summary).toBe('Repair scope check: waiting for human file approval · 1 file');
+    expect(formatLiveEventMessage('repair_scope_checked', '', 'zh', { result: 'authorization_required', file_count: 1 }).summary)
+      .toBe('修复范围核对：等待人工批准文件范围 · 1 个文件');
+    const failed = formatLiveEventMessage('repair_scope_checked', '', 'en', {
+      result: 'gate_failed', environment_error: true, file_count: 1, block_count: 1, violation: 'GitError',
+    });
+    expect(failed.summary).toContain('mechanical gate failed');
+    expect(failed.summary).toContain('gate environment error');
+    expect(failed.summary).toContain('Git check failed');
+    expect(formatLiveEventMessage('repair_scope_checked', '', 'zh', { result: 'blocked' }).summary)
+      .toContain('被写入方标记为阻塞');
+  });
+
+  test('role calls with purpose distinguish delegated review, same-model calls and format corrections', () => {
+    const delegated = format(event(43), 'en');
+    const delegatedZh = format(event(43), 'zh');
+    expect(delegated.summary).toContain('Task Review');
+    expect(delegated.summary).toContain('Format Correction 1');
+    expect(delegated.summary).toContain('L1 Milestone Reviewer');
+    expect(delegated.summary).toContain('OpenAI Codex/gpt-6.2-astra@xhigh');
+    expect(delegated.summary).not.toMatch(/\bMilestone Review\b/);
+    expect(delegatedZh.summary).toContain('任务审核');
+    expect(delegatedZh.summary).toContain('格式补正 1');
+    expect(delegatedZh.summary).toContain('L1 里程碑审校');
+    expect(delegatedZh.summary).toContain('OpenAI Codex/gpt-6.2-astra@xhigh');
+    expect(delegatedZh.summary).not.toContain('里程碑审核');
+
+    const completed = format(event(44), 'en').summary;
+    expect(completed).toContain('Task Review');
+    expect(completed).toContain('Format Correction 1');
+    expect(completed).toContain('Completed L1 Milestone Reviewer (OpenAI Codex/gpt-6.2-astra@xhigh) in 30.0s');
+    expect(completed).toContain('30.0s');
+    expect(format(event(44), 'zh').summary).toContain('完成 L1 里程碑审校（OpenAI Codex/gpt-6.2-astra@xhigh），用时 30.0 秒');
+
+    const executor = format(event(10), 'en').summary;
+    const reviewer = format(event(20), 'en').summary;
+    expect(executor).toContain('Task Execution');
+    expect(reviewer).toContain('Task Review');
+    expect(executor).toContain('OpenAI Codex/gpt-6.2-sol@medium');
+    expect(reviewer).toContain('OpenAI Codex/gpt-6.2-sol@high');
+    expect(format(event(10), 'zh').summary).toContain('任务执行');
+    expect(format(event(20), 'zh').summary).toContain('任务审核');
+
+    const repairCall = format(event(55), 'en').summary;
+    expect(repairCall).toContain('Task Repair');
+    expect(repairCall).toContain('Round 1');
+    expect(repairCall).toContain('gpt-6.2-sol@medium');
+    expect(format(event(55), 'zh').summary).toContain('第 1 轮');
+  });
+
+  test('legacy role calls without purpose keep their existing wording', () => {
+    for (const item of LEGACY_REPAIR_EVENTS) {
+      if (item.kind !== 'role_invoked' && item.kind !== 'role_completed') continue;
+      expect(format(item, 'en')).toEqual(formatLiveEventMessage(item.kind, item.message, 'en'));
+      expect(format(item, 'zh')).toEqual(formatLiveEventMessage(item.kind, item.message, 'zh'));
+    }
+    expect(formatLiveEventMessage('role_invoked', 'Invoking bulk_worker (codex_sub/gpt-6.2-sol)', 'en', {
+      artifact_key: 'T1_exec_1',
+    })).toEqual({ summary: 'Invoking L3 Bulk Worker (codex_sub/gpt-6.2-sol)' });
+    expect(formatLiveEventMessage('role_completed', 'Completed bulk_worker (codex_sub/gpt-6.2-sol) in 30.0s (ok)', 'en', {
+      role: 'bulk_worker', provider: 'codex_sub', model: 'gpt-6.2-sol', duration_sec: 30, status: 'ok',
+    })).toEqual({ summary: 'Completed L3 Bulk Worker (codex_sub/gpt-6.2-sol) in 30.0s · ok' });
+  });
+
+  test('new events ignore untrusted message text and only use allowlisted metadata', () => {
+    const malicious = '[click](javascript:alert(1)) D:\\secret\\file.ts https://evil.example/x';
+    const samples: [string, Record<string, unknown>][] = [
+      ['review_invalid', payload(event(42))],
+      ['review_issues_updated', payload(event(22))],
+      ['repair_routing', payload(event(30))],
+      ['repair_stopped', payload(event(67))],
+      ['repair_scope_checked', { result: 'pending_review', issue_ids: ['B001'], file_count: 1, block_count: 2 }],
+    ];
+    for (const [kind, data] of samples) {
+      for (const locale of ['en', 'zh'] as const) {
+        const formatted = formatLiveEventMessage(kind, malicious, locale, data);
+        expect(formatted.summary).not.toContain('javascript:');
+        expect(formatted.summary).not.toContain('secret');
+        expect(formatted.summary).not.toContain('D:\\');
+        expect(formatted.summary).not.toContain('https://');
+        expect(formatted.rawDetail).toBeUndefined();
+      }
+    }
+    for (const locale of ['en', 'zh'] as const) {
+      const withoutPayload = formatLiveEventMessage('repair_stopped', malicious, locale);
+      expect(withoutPayload.summary).not.toContain('javascript:');
+      expect(withoutPayload.summary).toBe(locale === 'en' ? 'Repair stopped' : '修复已停止');
+      expect(withoutPayload.rawDetail).toBe(malicious);
+      const badReason = formatLiveEventMessage('repair_stopped', '', locale, {
+        reason: '[click](javascript:alert(1))', unresolved: ['[x](javascript:alert(1))', 'B001'],
+      });
+      expect(badReason.summary).not.toContain('javascript:');
+      expect(badReason.summary).toContain('B001');
+    }
+  });
+});
+
+describe('translateCallPurpose', () => {
+  test('names the seat of every repair-contract purpose in both locales and ignores older calls', () => {
+    const purposes = ['task_execute', 'task_repair', 'task_review', 'task_scope_review',
+      'milestone_repair', 'milestone_review', 'merge_conflict'] as const;
+    for (const purpose of purposes) {
+      const en = translateCallPurpose(purpose, 'en');
+      const zh = translateCallPurpose(purpose, 'zh');
+      expect(en).toMatch(/^[A-Z][A-Za-z ]+$/);
+      expect(zh).toMatch(CJK_REGEX);
+    }
+    // A task review by the milestone reviewer is still the task's review seat.
+    expect(translateCallPurpose('task_review', 'en')).toBe('Task Review');
+    expect(translateCallPurpose('task_review', 'zh')).toBe('任务审核');
+    for (const value of [undefined, null, '', 'milestone_reviewer', 'toString', '__proto__', 3]) {
+      expect(translateCallPurpose(value, 'en')).toBeNull();
+      expect(translateCallPurpose(value, 'zh')).toBeNull();
+    }
   });
 });

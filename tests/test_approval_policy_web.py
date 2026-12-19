@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import events_of_kind, make_repo_with_policy, stub_executor, stub_reviewer
 from tests.test_guided_api import _git
 from tests.test_web_server import WebServerTestCase, _fake_provider_probe
@@ -128,7 +129,11 @@ class ApprovalPolicyLaunchTests(_ApprovalPolicyWebCase):
                         }
                         if mode == "panel":
                             expected_selection["panel"] = panel
-                        self.assertEqual(selection["payload"], expected_selection)
+                        # A lineup launch without a repair confirmation saves the server's fixed-effort baseline.
+                        payload = dict(selection["payload"])
+                        self.assertIs(payload.pop("allow_repair_effort_step_up"), False)
+                        self.assertIs(payload.pop("repair_snapshot")["allow_repair_effort_step_up"], False)
+                        self.assertEqual(payload, expected_selection)
                         self.store.update_run_status(run_id, RunStatus.COMPLETED)
 
     def test_invalid_policy_leaves_no_run_branch_or_dispatch(self) -> None:
@@ -227,6 +232,8 @@ class ApprovalPolicyEngineTests(_ApprovalPolicyWebCase):
         plan = PlanDAG("v1.0", "M", [MilestoneSpec(
             "M1", "Verify the output", gate_commands=[integration_gate or command], tasks=tasks,
         )])
+        # This scripted policy runner supplies original amendment verdicts and deferral rounds.
+        fx.legacy_sample(self.store, run_id)
         path = self.repo / ".baton" / "test-plan.json"
         path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         self.store.update_run_status(run_id, RunStatus.PENDING, plan_path=str(path))

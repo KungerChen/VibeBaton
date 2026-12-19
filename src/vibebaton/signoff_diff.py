@@ -11,11 +11,11 @@ import fnmatch
 import json
 import os
 import re
-import stat
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
-from . import git_ops
+from . import evidence, git_ops
+from .review_repair import Contract, NodeKey
 from .db import StateStore
 from .schemas import SchemaValidationError, extract_json_object
 
@@ -344,7 +344,8 @@ def _rank(
     file_tasks: dict[str, list[str]] = {}
     change_events: dict[str, int] = {}
     reworked_tasks: set[str] = set()
-    for event in store.get_events(run_id, limit=-1):
+    events = store.get_events(run_id, limit=-1)
+    for event in events:
         task_id = event["task_id"]
         if not task_id:
             continue
@@ -365,39 +366,53 @@ def _rank(
 
     # Every review verdict of the run: the stored ones and each round's raw artifact.
     verdicts: list[tuple[str, str, Any]] = []
-    for source, owner, raw in (
-        *(("milestone", milestone["id"], milestone["review_json"]) for milestone in milestones),
-        *(("task", task["id"], task["last_review_json"]) for task in tasks),
-    ):
-        try:
-            verdicts.append((source, owner, json.loads(raw) if raw else None))
-        except ValueError:
-            continue
-    patterns = [
-        ("task", task["id"],
-         re.compile(rf"{re.escape(task['id'])}_(review|scene_review|scope_review)_\d+(_call_\d+)?\.json"))
-        for task in tasks
-    ] + [
-        ("milestone", milestone["id"],
-         re.compile(rf"milestone_{re.escape(milestone['id'])}_review_r\d+(_call_\d+)?\.json"))
-        for milestone in milestones
-    ]
-    out_dir = repo / ".baton" / "runs" / run_id / "out"
-    try:
-        names = sorted(child.name for child in out_dir.iterdir())
-    except OSError:
-        names = []
-    for name in names:
-        owner = next(((source, owner) for source, owner, pattern in patterns if pattern.fullmatch(name)), None)
-        if owner is None:
-            continue
-        try:
-            info = (out_dir / name).stat()
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REVIEW_BYTES:
+    if store.repair_contract(run_id) == Contract.V1:
+        index = evidence.ReviewEvidence(repo, run_id, events)
+        for source, owner in order:
+            node = NodeKey(run_id, source, owner)
+            state = store.get_repair_state(node)
+            if not state:
                 continue
-            verdicts.append((*owner, extract_json_object((out_dir / name).read_text(encoding="utf-8"))))
-        except (OSError, UnicodeError, SchemaValidationError, ValueError):
-            continue
+            mid = task_rows[owner]["milestone_id"] if source == "task" else owner
+            registered = {a.review.request.review_id for a in state.reviews
+                          if index.lookup(a, node, mid)["status"] != "unregistered"}
+            # Even if a file has been lost, its registered blocker remains historical risk.
+            issues = [{"file": issue.finding.file} for issue in state.issues if issue.first_review_id in registered]
+            verdicts.append((source, owner, {"blocking_issues": issues}))
+    else:
+        for source, owner, raw in (
+            *(("milestone", milestone["id"], milestone["review_json"]) for milestone in milestones),
+            *(("task", task["id"], task["last_review_json"]) for task in tasks),
+        ):
+            try:
+                verdicts.append((source, owner, json.loads(raw) if raw else None))
+            except ValueError:
+                continue
+        patterns = [
+            ("task", task["id"],
+             re.compile(rf"{re.escape(task['id'])}_(review|scene_review|scope_review)_\d+(_call_\d+)?\.json"))
+            for task in tasks
+        ] + [
+            ("milestone", milestone["id"],
+             re.compile(rf"milestone_{re.escape(milestone['id'])}_review_r\d+(_call_\d+)?\.json"))
+            for milestone in milestones
+        ]
+        out_dir = repo / ".baton" / "runs" / run_id / "out"
+        try:
+            names = sorted(child.name for child in out_dir.iterdir()) if out_dir.resolve() == out_dir.absolute() else []
+        except (OSError, RuntimeError):
+            names = []
+        for name in names:
+            owner = next(((source, owner) for source, owner, pattern in patterns if pattern.fullmatch(name)), None)
+            if owner is None:
+                continue
+            blob = evidence._read_bounded(out_dir / name, limit=MAX_REVIEW_BYTES, strict=True)
+            if not blob or blob["truncated"]:
+                continue
+            try:
+                verdicts.append((*owner, extract_json_object(blob["text"])))
+            except (SchemaValidationError, ValueError, RecursionError):
+                continue
 
     # Reviewers run in temporary worktrees, so an absolute path starts with the worktree the review came from:
     # a task's own, or the milestone review worktree beside the task worktrees. The repository root also counts.

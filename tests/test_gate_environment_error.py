@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_engine_poll_and_cleanup import EngineHarness
 from tests.test_guided_api import GuidedApiTestCase, _git
@@ -224,6 +225,8 @@ class GateEnvironmentEngineTests(EngineHarness):
         plan_path = self.repo / "plan.json"
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         run_id = self.store.create_run(self.repo, self.rfc_path, plan_path=plan_path)
+        # The harness fabricates task results, review verdicts and merge outcomes.
+        fx.legacy_sample(self.store, run_id)
         self.store.register_plan(run_id, plan)
         self.store.update_task(
             run_id, "T1", status=TaskStatus.PENDING if task_id else TaskStatus.PASSED,
@@ -314,7 +317,7 @@ class FinalGateEnvironmentTests(GuidedApiTestCase):
         with all_ready_host():
             status, body = self._post("/api/runs/start", {"rfc_markdown": RFC})
         self.assertEqual(status, 201, body)
-        run_id = body["run_id"]
+        run_id = fx.legacy_sample(self.store, body["run_id"])
         self.store.register_plan(run_id, PlanDAG("v1", "S", [
             MilestoneSpec("M1", "Checks", tasks=[TaskSpec("T1", "Check", verify_cmd=CHECK)]),
         ]))

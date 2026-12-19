@@ -6,19 +6,20 @@ import asyncio
 import json
 import tempfile
 import threading
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_CASE,
     deskpilot_plan,
     events_of_kind,
     make_deskpilot_repo,
     stub_executor,
-    stub_reviewer,
 )
 from tests.test_web_server import WebServerTestCase
 from vibebaton.approval_policy import ALLOWED_APPROVAL_GATES, resolve_launch_policy
@@ -26,8 +27,9 @@ from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import DecisionKind, ResolveDecisionResult, RunDecision, StateStore
 from vibebaton.engine import OrchestrationEngine
+from vibebaton.review_repair import ApprovalPurpose, NodeKey
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
-from vibebaton.web_server import create_server
+from vibebaton.web_server import _set_toml_table_literals, create_server
 
 _A, _B, _C = "M1-T01", "M1-T06", "M1-T03"
 _DECISION_FIELDS = ("decision_id", "decision_kind", "milestone_id", "task_id", "candidate_sha")
@@ -71,6 +73,14 @@ class ApprovalPolicyResolveApiTests(WebServerTestCase):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         repo = make_deskpilot_repo(tmp, auto_resolve_merge_conflicts=False)
         config_path = repo / ".baton" / "baton.toml"
+        # Both writers must hold a slot while synchronizing their real conflict.
+        config = config_path.read_text(encoding="utf-8")
+        command = tomllib.loads(config)["providers"]["stub"]["command"]
+        if "{model}" not in command:
+            command.append("{model}")
+        config_path.write_text(_set_toml_table_literals(config, "providers.stub", {
+            "command": json.dumps(command), "max_concurrency": "2",
+        }), encoding="utf-8")
         server = create_server(repo, port=0, daemon_spawner=self.fake_spawner, credentials_path=self.credentials_path)
         self.store = server.store
         self.base = self.start_server(server)
@@ -93,8 +103,6 @@ class ApprovalPolicyResolveApiTests(WebServerTestCase):
             second_checked_out = asyncio.Event()
             first_merged = asyncio.Event()
             complete_task = self.store.complete_task
-            passed = {"verdict": "PASS", "summary": "The JSON case passes the gate."}
-            reviewer = stub_reviewer(passed, passed)
             first_worker = stub_executor({DESKPILOT_CASE: '{"worksheet_names": ["Summary"], "calculation_mode": "auto"}'})
             second_worker = stub_executor({DESKPILOT_CASE: '{"worksheet_names": ["Data"], "calculation_mode": "auto"}'})
 
@@ -103,19 +111,24 @@ class ApprovalPolicyResolveApiTests(WebServerTestCase):
                 if task_id == first.id:
                     first_merged.set()
 
-            async def invoke(*, role_name: str, task_id: str, **kwargs: Any) -> tuple[CLIResult, str]:
+            async def invoke(
+                provider: object, *, extra_env: dict[str, str], prompt: str, **kwargs: Any,
+            ) -> CLIResult:
+                role_name = extra_env["VIBEBATON_ROLE"]
+                task_id = extra_env["VIBEBATON_TASK_ID"]
                 if role_name == "micro_orchestrator":
-                    return await reviewer(**kwargs)
+                    output = fx.pass_review(prompt, "The JSON case passes the gate.")
+                    return CLIResult("ok", 0, output, "", 0, ["stub"])
                 self.assertEqual(role_name, "bulk_worker")
                 if task_id == first.id:
                     await asyncio.wait_for(second_checked_out.wait(), timeout=20)
-                    return await first_worker(**kwargs)
+                    return (await first_worker(**kwargs))[0]
                 self.assertEqual(task_id, _B)
                 second_checked_out.set()
                 await asyncio.wait_for(first_merged.wait(), timeout=20)
-                return await second_worker(**kwargs)
+                return (await second_worker(**kwargs))[0]
 
-            with patch.object(engine, "_invoke_role", side_effect=invoke), patch.object(
+            with patch("vibebaton.engine.run_provider_cli", side_effect=invoke), patch.object(
                 self.store, "complete_task", side_effect=complete,
             ):
                 return await engine.execute_run(run_id)
@@ -151,7 +164,17 @@ class ApprovalPolicyResolveApiTests(WebServerTestCase):
         self.assertEqual((tasks[_A], tasks[_B], tasks[_C]),
                          (TaskStatus.PENDING, TaskStatus.WAITING_HUMAN, TaskStatus.PENDING))
         self.assertEqual(after["run"]["status"], RunStatus.WAITING_HUMAN)
-        self.assertEqual(after["open_decisions"], [_decision_body(conflict)])
+        state = self.store.get_repair_state(NodeKey(run_id, "task", _B))
+        self.assertIsNotNone(state)
+        self.assertIsNotNone(state.approval)
+        self.assertTrue(state.candidate.candidate_id)
+        self.assertEqual(state.candidate.candidate_sha, conflict["candidate_sha"])
+        self.assertEqual(state.approval.decision_id, conflict["decision_id"])
+        self.assertEqual(state.approval.purpose, ApprovalPurpose.CONFLICT)
+        self.assertEqual(after["open_decisions"], [{
+            **_decision_body(conflict), "purpose": ApprovalPurpose.CONFLICT,
+            "cycle": 0, "candidate_id": state.candidate.candidate_id,
+        }])
         self.assertEqual(after["approval_policy"], {
             "version": 2, "preset": "custom", "gates": list(ALLOWED_APPROVAL_GATES[1:]),
         })

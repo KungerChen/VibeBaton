@@ -1,7 +1,8 @@
 import { act, Children, createElement, isValidElement, useCallback, useEffect, useState, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { ApiError, BatonApiClient, type BrainstormTurnResult, type GuidedSession, type GuidedSessionPatch } from '../../api/client';
+import { ApiError, BatonApiClient, type BrainstormTurnResult, type GuidedSession, type GuidedSessionPatch,
+  type RepairPreviewRequest, type RepairPreviewResponse } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { dispatchWorkspaceChanged, type WorkspaceIdentity } from '../../lib/workspaceEvents';
@@ -206,14 +207,25 @@ function snap(run: Record<string, unknown> | null, tasks: Record<string, unknown
   return { run, tasks, milestones: [], events: [], quotas: [] };
 }
 
+function repairPreview(workspace: WorkspaceIdentity, request: RepairPreviewRequest): RepairPreviewResponse {
+  return { repair_snapshot: {
+    version: 1, workspace, allow_repair_effort_step_up: request.allow_repair_effort_step_up ?? false,
+    lineup_digest: 'lineup', scenes_digest: 'scenes', plans: {},
+  } };
+}
+
 function fakeServer(initial: GuidedSession) {
   let saved = structuredClone(initial);
   const runs = new Map<string, LiveRunSnapshot>();
   const launchedKeys = new Map<string, string>();
   let childNumber = 1;
   let releaseStart: (() => void) | null = null;
+  const previewFor = (workspace: WorkspaceIdentity) =>
+    vi.fn(async (body: RepairPreviewRequest) => repairPreview(workspace, body));
   const client = {
-    withRunWorkspace: vi.fn((_workspace: WorkspaceIdentity): BatonApiClient => client as unknown as BatonApiClient),
+    previewRepair: previewFor({ path: initial.workspace_path ?? '/repo', generation: 1 }),
+    withRunWorkspace: vi.fn((workspace: WorkspaceIdentity): BatonApiClient =>
+      ({ ...client, previewRepair: previewFor(workspace) }) as unknown as BatonApiClient),
     getGuidedSession: vi.fn(async () => structuredClone(saved)),
     saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch, _workspace?: WorkspaceIdentity) => {
       saved = merge(saved, patch as Record<string, unknown>) as unknown as GuidedSession;
@@ -598,10 +610,16 @@ describe('mounted four-stage loop', () => {
       return saved;
     });
     const started: string[] = [];
-    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-      const expected = new URL(String(input), 'http://studio.test').searchParams.get('expected_workspace');
-      if (expected && expected !== JSON.stringify(workspace)) {
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input), 'http://studio.test');
+      if (init?.method !== 'POST' || !['/api/runs/repair-preview', '/api/runs/start'].includes(url.pathname)) {
+        throw new Error('Unexpected launch request');
+      }
+      if (url.searchParams.get('expected_workspace') !== JSON.stringify(workspace)) {
         return Response.json({ code: 'WORKSPACE_CHANGED', error: 'Workspace changed' }, { status: 409 });
+      }
+      if (url.pathname === '/api/runs/repair-preview') {
+        return Response.json(repairPreview(workspace, JSON.parse(String(init.body))));
       }
       started.push(workspace.path);
       return Response.json({ run_id: 'wrong-project-run', daemon_pid: 1, status: 'STARTED' }, { status: 201 });
@@ -615,10 +633,11 @@ describe('mounted four-stage loop', () => {
     await launchAndConfirm();
 
     expect(workspace).toBe(target);
-    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
-      `/api/runs/start?${new URLSearchParams({ expected_workspace: JSON.stringify(source) })}`,
-      expect.objectContaining({ method: 'POST' }),
-    );
+    const query = new URLSearchParams({ expected_workspace: JSON.stringify(source) });
+    const post = expect.objectContaining({ method: 'POST' });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenNthCalledWith(1, `/api/runs/repair-preview?${query}`, post);
+    expect(fetchImpl).toHaveBeenNthCalledWith(2, `/api/runs/start?${query}`, post);
     expect(started).toEqual([]);
     expect(container.textContent).toContain('Workspace changed');
   });

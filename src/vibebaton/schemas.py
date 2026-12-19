@@ -55,14 +55,18 @@ class RunLimitPause(Exception):
     """Stop dispatch and leave the run paused for another allowance."""
 
 
+def is_reserved_filename(value: str) -> bool:
+    return bool(re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3]",
+                             value.partition(".")[0].rstrip(), re.IGNORECASE))
+
+
 def is_worktree_id(value: str) -> bool:
     """Whether the ID can name one file and one Git ref component on supported hosts."""
     return bool(
         value and not value.startswith((".", "-")) and not value.lower().endswith((".", ".lock"))
         and ".." not in value and "@{" not in value
         and not re.search(r'[\x00-\x20\x7f/\\:*?"<>|~^\[]', value)
-        and not re.fullmatch(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]",
-                             value.partition(".")[0], re.IGNORECASE)
+        and not is_reserved_filename(value)
     )
 
 

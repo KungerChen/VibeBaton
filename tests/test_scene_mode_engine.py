@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from tests.test_engine_lean_flow import PLANNER_HEADER, ROLES
 from tests.test_engine_poll_and_cleanup import EngineHarness
@@ -96,7 +97,9 @@ class SceneEngineHarness(EngineHarness):
             "size": size, "model_overrides": overrides,
             "roles": {role: target.partition(":")[0] for role, target in overrides.items()},
         }
+        # These scripted replies cover the original scene handoff. Version 1 blocks it in test_repair_engine.
         run_id = self.store.create_run(self.repo, self.rfc_path, plan_path=plan_path, model_overrides=overrides)
+        fx.legacy_sample(self.store, run_id)
         self.store.log_event(run_id, "guided_launch_selection", payload={"lineup": lineup, **selection})
         return run_id
 
@@ -1192,7 +1195,9 @@ class CoreReviewMergeTests(unittest.IsolatedAsyncioTestCase):
                 engine = OrchestrationEngine(fixture.repo, HotReloadConfig(config), store)
                 rfc = fixture.root / "rfc.md"
                 rfc.write_text("# Build\n", encoding="utf-8")
+                # The worker callback emits the original scene verdict and transfers an unresolved review.
                 run_id = store.create_run(fixture.repo, rfc)
+                fx.legacy_sample(store, run_id)
                 store.log_event(run_id, "guided_launch_selection", payload={
                     "lineup": {"size": "medium"},
                     "scenes": {"version": 1, "table": {"backend_core": {"review": ["reviewer:scene-model"]}}},

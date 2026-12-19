@@ -17,6 +17,7 @@ from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
 from tests.test_workflow_recommend import example_scan
 from vibebaton import brainstorm, guided_session, web_server
@@ -100,6 +101,8 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         sha = _git(self.repo, "rev-parse", "HEAD")
         _git(self.repo, "checkout", "-q", "main")
         self.store.set_run_result_sha(run_id, sha)
+        # The delivery is committed by hand rather than by the engine, so this is a legacy-contract run.
+        fx.legacy_sample(self.store, run_id)
         self.store.update_run_status(run_id, RunStatus.READY_FOR_FINAL_GATE)
 
     def test_session_partial_update_restart_reset_and_workspace_scope(self) -> None:
@@ -712,10 +715,16 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         })
         self.assertEqual(status, 201, body)
         (default_selection,) = self.selections(body["run_id"])
+        # Without a confirmation the server saves the fixed-effort repair baseline it rebuilt itself.
+        baseline = default_selection.get("repair_snapshot")
         self.assertEqual(default_selection, {
             "lineup": selection["lineup"], "preset": "starter_2tier",
             "approval_policy": {"gates": ["milestone_amendment", "final_merge"], "preset": "smart_guard"},
+            "allow_repair_effort_step_up": False, "repair_snapshot": baseline,
         })
+        self.assertIsInstance(baseline, dict)
+        self.assertIs(baseline["allow_repair_effort_step_up"], False)
+        self.assertEqual(baseline["workspace"], selection["repair_snapshot"]["workspace"])
 
     def test_revision_child_inherits_the_lean_flow_choice(self) -> None:
         lineup = {**self.lineup(), "size": "small"}
@@ -730,7 +739,13 @@ class TestGuidedSessionApi(GuidedApiTestCase):
                 status, body = self._post(f"/api/runs/{parent}/finalize", {"action": "revise", "note": "Fix it"})
                 self.assertEqual(status, 200, body)
                 child = body["revision_run_id"]
-                self.assertEqual(self.selections(child), self.selections(parent))
+                # The child keeps the parent's choices but not its repair confirmation (RFC section 3).
+                (parent_selection,) = self.selections(parent)
+                self.assertIs(parent_selection["allow_repair_effort_step_up"], False)
+                self.assertIn("repair_snapshot", parent_selection)
+                inherited = {k: v for k, v in parent_selection.items()
+                             if k not in ("allow_repair_effort_step_up", "repair_snapshot")}
+                self.assertEqual(self.selections(child), [inherited])
                 self.store.update_run_status(child, RunStatus.FAILED)  # free the repository for the next case
 
     def test_recommendation_reports_the_flow_the_launch_will_use(self) -> None:

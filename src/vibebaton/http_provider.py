@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import Literal
 
 from . import anthropic_messages, openai_responses, opencode_api, pricing, quota_parser, studio_settings
-from .cli_runner import CLIResult, parse_retry_after_seconds
+from .cli_runner import CLIResult, parse_retry_after_seconds, unique_transport_object
 from .config import PricingSettings, ProviderConfig
 from .credentials import (
     _read_local_credentials,
@@ -150,6 +150,32 @@ def _sanitize(message: str, provider: ProviderConfig, api_key: str | None) -> st
     return pattern.sub(_REDACTED, message)
 
 
+def _service_diagnostics(value: object) -> list[str]:
+    """Keep provider error structure for quota_parser, with raw strings for configured patterns."""
+    parts: list[str] = []
+
+    def transport(item: object) -> object:
+        if isinstance(item, dict):
+            if "role" in item or "content" in item:
+                return None
+            # Keep the exact hierarchy, including nested reset timestamps. A false
+            # boolean must not become a billing signal via its serialized key.
+            return {k: transport(v) for k, v in item.items()
+                    if k not in ("choices", "output", "output_text", "response", "usage", "prompt", "messages",
+                                 "request_id", "requestId", "trace_id", "traceId", "id")
+                    and (k != "spend_control_reached" or v is True)}
+        if isinstance(item, list):
+            return [transport(v) for v in item]
+        if isinstance(item, str) and item:
+            parts.append(item)
+        return item
+
+    data = transport(value)
+    if isinstance(data, (list, dict)) and data:
+        parts.append(json.dumps(data, ensure_ascii=False))
+    return parts
+
+
 def _is_rate_limited(provider: ProviderConfig, status: int, body_text: str) -> bool:
     if status in (402, 429) or quota_parser.has_billing_exhaustion_signal(body_text, http_status=status):
         return True
@@ -242,9 +268,12 @@ def _parse_completion_with_usage(body: bytes) -> tuple[str, int, int, int, bool]
     if not isinstance(text, str):
         raise ValueError("Chat Completions message content must be text.")
 
-    usage = data.get("usage")
+    return text, *_chat_usage(data.get("usage"))
+
+
+def _chat_usage(usage: object) -> tuple[int, int, int, bool]:
     if usage is None:
-        return text, 0, 0, 0, False
+        return 0, 0, 0, False
     if not isinstance(usage, dict):
         raise ValueError("Chat Completions usage must be an object.")
     details = usage.get("prompt_tokens_details")
@@ -261,7 +290,7 @@ def _parse_completion_with_usage(body: bytes) -> tuple[str, int, int, int, bool]
     if cached_tokens > prompt_tokens:
         raise ValueError("Chat Completions cached tokens exceed prompt tokens.")
     reported = "prompt_tokens" in usage or "completion_tokens" in usage
-    return text, prompt_tokens, completion_tokens, cached_tokens, reported
+    return prompt_tokens, completion_tokens, cached_tokens, reported
 
 
 async def run_http_provider(
@@ -275,11 +304,37 @@ async def run_http_provider(
     credentials_path: Path | None = None,
     hard_timeout_sec: float | None = None,
     pricing_settings: PricingSettings | None = None,
+    review: bool = False,
 ) -> CLIResult:
     """Run blocking urllib transport via asyncio.to_thread and return a CLIResult."""
     started = time.monotonic()
     api_key = resolve_http_api_key(provider, credentials_path)
     command: list[str] = []
+
+    def cost(prompt_tokens: int, completion_tokens: int, cached_tokens: int, reported: bool) -> float | None:
+        if not reported:
+            return None
+        elif pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
+            return pricing.compute_token_cost_usd(
+                model,
+                prompt_tokens,
+                completion_tokens,
+                cached_tokens,
+                pricing_table=provider.model_pricing or None,
+                custom_pricing=pricing_settings.custom,
+                cache_path=pricing_settings.cache_path,
+                custom_path=pricing_settings.custom_path,
+            )
+        else:
+            return compute_token_cost_usd(
+                model,
+                prompt_tokens,
+                completion_tokens,
+                cached_tokens,
+                pricing_table=provider.model_pricing or None,
+            )
+
+    error_usage = (0, 0, 0, False)
 
     def failure(
         status: Literal["error", "rate_limited", "timeout", "auth_failed"],
@@ -292,8 +347,15 @@ async def run_http_provider(
         quota_summary: str = "",
         reliable_reset: bool = False,
     ) -> CLIResult:
+        tokens_in, tokens_out, cached, reported = error_usage
+        try:
+            billed = cost(tokens_in, tokens_out, cached, reported)
+        except (ValueError, OverflowError):
+            tokens_in = tokens_out = cached = 0
+            billed = None
         return CLIResult(
             status=status,
+            prompt_tokens=tokens_in, completion_tokens=tokens_out, cached_tokens=cached, cost_usd=billed,
             exit_code=exit_code,
             stdout="",
             stderr=_sanitize(message, provider, api_key)[:500],
@@ -302,7 +364,8 @@ async def run_http_provider(
             retry_after_sec=retry_after_sec,
             quota_kind=quota_kind,
             reset_at=reset_at,
-            quota_summary=_sanitize(quota_summary, provider, api_key)[:300] if quota_summary else "",
+            quota_summary=_sanitize(quota_summary, provider, api_key)[:300].encode(
+                "utf-8", "backslashreplace").decode("utf-8") if quota_summary else "",
             reliable_reset=reliable_reset,
         )
 
@@ -368,12 +431,63 @@ async def run_http_provider(
 
     completion = None
     message = f"HTTP {http_status}"
-    if http_status == 200:
+    error_detail = ""
+    diagnostics: list[str] = []
+    if review:
+        # Only a transport envelope can supply a service error or usage.
+        # Keep partial model output out of quota/authentication matching.
+        try:
+            doc = json.loads(raw, object_pairs_hook=unique_transport_object)
+            if not isinstance(doc, dict):
+                raise ValueError("Invalid review response")
+            incomplete = doc.get("status") not in (None, "completed", "success", "ok")
+            diagnostics.extend(_service_diagnostics(doc.get("error")))
+            if http_status != 200 or incomplete or doc.get("error"):
+                diagnostics.extend(_service_diagnostics(doc.get("message")))
+                diagnostics.extend(_service_diagnostics(doc.get("detail")))
+            error_detail = "\n".join(diagnostics)
+            if doc.get("error") and not error_detail:
+                error_detail = "Provider error"
+            if use_responses:
+                error_usage = openai_responses._parse_usage(doc.get("usage"))
+            elif anthropic:
+                error_usage = anthropic_messages._parse_messages_usage(doc.get("usage"))
+                if (doc.get("role", "assistant") != "assistant"
+                        or doc.get("stop_reason", "end_turn") not in ("end_turn", "stop_sequence")):
+                    error_detail = error_detail or "Messages generation incomplete"
+            else:
+                choices = doc.get("choices")
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                    choice = choices[0]
+                    content = choice.get("message")
+                    # Keep all explicit service diagnostics. Neither a generic outer
+                    # status nor a generic inner error may hide a more specific signal.
+                    nested = [choice.get("error")]
+                    if isinstance(content, dict):
+                        nested.append(content.get("error"))
+                    for problem in nested:
+                        diagnostics.extend(_service_diagnostics(problem))
+                    error_detail = "\n".join(diagnostics) or error_detail
+                    if (any(nested) or choice.get("finish_reason", "stop") != "stop"
+                            or isinstance(content, dict) and (content.get("role", "assistant") != "assistant"
+                                                             or content.get("refusal"))):
+                        error_detail = error_detail or "Chat completion did not finish"
+                error_usage = _chat_usage(doc.get("usage"))
+            if incomplete and not error_detail:
+                error_detail = "Provider did not complete the review"
+            if error_usage[2] > error_usage[0]:
+                error_usage = (0, 0, 0, False)
+                error_detail = error_detail or "Invalid cached token count"
+        except (ValueError, TypeError, IndexError, OverflowError, RecursionError):
+            if http_status != 200 and not raw.lstrip().startswith((b"{", b"[")):
+                error_detail = raw.decode("utf-8", errors="replace").strip()
+            error_detail = error_detail or "Malformed provider response"
+    if http_status == 200 and not error_detail:
         try:
             if anthropic:
                 completion = anthropic_messages.parse_messages_completion_for_provider(raw)
             elif use_responses:
-                completion = openai_responses.parse_responses_completion_for_http(raw)
+                completion = openai_responses.parse_responses_completion_for_http(raw, review=review)
             else:
                 completion = _parse_completion_with_usage(raw)
         except (ValueError, RecursionError) as exc:
@@ -382,12 +496,16 @@ async def run_http_provider(
 
     # Valid completions can mention rate limits or contain 429 in their usage.
     if completion is None:
-        body_text = raw.decode("utf-8", errors="replace").strip()
+        body_text = error_detail if review else raw.decode("utf-8", errors="replace").strip()
+        if review:
+            body_text = body_text.encode("utf-8", "backslashreplace").decode("utf-8")
         if body_text:
             message = f"{message}: {body_text}"
-        if http_status == 401:
+        signals = (body_text, *diagnostics)
+        if http_status == 401 or (review and provider.auth_error_regex and any(
+                re.search(provider.auth_error_regex, signal, re.IGNORECASE) for signal in signals)):
             return failure("auth_failed", message, http_status)
-        if http_status != 403 and _is_rate_limited(provider, http_status, body_text):
+        if http_status != 403 and any(_is_rate_limited(provider, http_status, signal) for signal in signals):
             quota_info = quota_parser.parse_quota_signal(
                 provider.name,
                 provider_type="http",
@@ -415,27 +533,12 @@ async def run_http_provider(
 
     text, prompt_tokens, completion_tokens, cached_tokens, reported = completion
     text = _sanitize(text, provider, api_key)
-    if not reported:
-        cost_usd = None
-    elif pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
-        cost_usd = pricing.compute_token_cost_usd(
-            model,
-            prompt_tokens,
-            completion_tokens,
-            cached_tokens,
-            pricing_table=provider.model_pricing or None,
-            custom_pricing=pricing_settings.custom,
-            cache_path=pricing_settings.cache_path,
-            custom_path=pricing_settings.custom_path,
-        )
-    else:
-        cost_usd = compute_token_cost_usd(
-            model,
-            prompt_tokens,
-            completion_tokens,
-            cached_tokens,
-            pricing_table=provider.model_pricing or None,
-        )
+    try:
+        cost_usd = cost(prompt_tokens, completion_tokens, cached_tokens, reported)
+    except (ValueError, OverflowError):
+        if not review:
+            raise
+        return failure("error", "Invalid review token counts", http_status)
 
     if output_file is not None:
         try:

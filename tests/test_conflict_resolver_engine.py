@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.timing_diagnostics import Timeline
 from vibebaton.approval_policy import APPROVAL_PRESETS
 from vibebaton.cli_runner import CLIResult
@@ -21,6 +23,7 @@ from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.evidence import gate_receipts
 from vibebaton.gates import run_gate_suite
+from vibebaton.git_ops import list_changed_files
 from vibebaton.report import compute_run_telemetry
 from vibebaton.schemas import RunStatus, TaskStatus
 
@@ -48,7 +51,7 @@ class TestConflictResolverEngine(unittest.TestCase):
         }))
         self.git("init", "-b", "main")
         (self.repo / "features.txt").write_text(self.base, encoding="utf-8")
-        (self.repo / ".gitignore").write_text("/.baton/\n/web/node_modules/\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text("/.baton/\n/web/node_modules\n", encoding="utf-8")
         dependency_dir = self.repo / "web" / "node_modules"
         dependency_dir.mkdir(parents=True)
         (dependency_dir / "test-dependency.txt").write_text("prewarmed\n", encoding="utf-8")
@@ -66,7 +69,7 @@ class TestConflictResolverEngine(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-m", "Seed features and their verification gate")
         self.rfc = self.root / "rfc.md"
-        self.rfc.write_text("Add export and alerts in parallel.\n", encoding="utf-8")
+        self.rfc.write_text("Add export and alerts in parallel.\n\n## Verification & Acceptance Criteria\n1. Both features are in features.txt.\n", encoding="utf-8")
         self.store = StateStore(self.repo / ".baton" / "state.sqlite")
         self.run_id = self.store.create_run(self.repo, self.rfc)
         self.timing.mark("repository and run created")
@@ -111,7 +114,7 @@ class TestConflictResolverEngine(unittest.TestCase):
                 "require_human_approval_at": APPROVAL_PRESETS[approval_preset],
             },
             "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
-            "providers": {"test": {"max_concurrency": 2}},
+            "providers": {"test": {"max_concurrency": 2, "command": ["test-cli", "--model", "{model}"]}},
             "roles": {
                 role: {"provider": "test", "model": role}
                 for role in ("tactical_planner", "critical_executor", "conflict_resolver", "milestone_reviewer")
@@ -139,7 +142,7 @@ class TestConflictResolverEngine(unittest.TestCase):
                 if not leave_markers:
                     (cwd / "features.txt").write_text(self.merged, encoding="utf-8")
             elif role == "milestone_reviewer":
-                output = json.dumps({"verdict": "PASS", "summary": "Feature coverage passed"})
+                output = fx.pass_review(prompt, "Feature coverage passed")
             else:
                 self.fail(f"Unexpected role {role}")
             return CLIResult(status="ok", exit_code=0, stdout=output, stderr="", duration_sec=0, command=[])
@@ -149,14 +152,40 @@ class TestConflictResolverEngine(unittest.TestCase):
             patch("vibebaton.engine.invoke_provider", side_effect=invoke_provider),
             patch("vibebaton.engine.run_gate_suite", wraps=run_gate_suite) as gates,
         ):
-            status = await asyncio.wait_for(engine.execute_run(self.run_id), timeout=30)
-        self.merge_gate_calls = [
-            (call.args[0], call.kwargs["workdir"]) for call in gates.await_args_list
-            if call.kwargs["workdir"].name.startswith("_merge_")
-        ]
+            status = await engine.execute_run(self.run_id)
+        self.gate_calls = [(call.args[0], call.kwargs["workdir"]) for call in gates.await_args_list]
+        self.merge_gate_calls = [(cmds, path) for cmds, path in self.gate_calls if path.name.startswith("_merge_")]
+        self.assertTrue(all(path.name.startswith("gate-") for _, path in self.gate_calls))
         self.assertEqual(list(self.worktrees.glob("_merge_*")), [])
         registered = self.git("worktree", "list", "--porcelain").splitlines()
-        self.assertEqual(sum(line.startswith("worktree ") for line in registered), 1)
+        # A V1 conflict keeps exactly the clean candidate awaiting the owner's decision.
+        # A successful sibling and every temporary resolver checkout must already be gone.
+        expected = {self.repo.resolve()}
+        for decision in self.store.list_open_decisions(self.run_id):
+            if decision["decision_kind"] != "merge_conflict":
+                continue
+            task = self.store.get_task(self.run_id, decision["task_id"])
+            self.assertEqual(task["status"], TaskStatus.WAITING_HUMAN)
+            checkout = Path(task["worktree_path"]).resolve()
+            ref = "refs/heads/" + task["branch_name"]
+            self.assertEqual(self.git("-C", str(checkout), "symbolic-ref", "HEAD").strip(), ref)
+            self.assertEqual(self.git("rev-parse", "--verify", ref).strip(), decision["candidate_sha"])
+            # Git treats the POSIX dependency symlink as a file. Verify the ignored mount itself.
+            mounted = checkout / "web" / "node_modules"
+            if sys.platform == "win32":
+                self.assertEqual(mounted.lstat().st_reparse_tag, stat.IO_REPARSE_TAG_MOUNT_POINT)
+            else:
+                self.assertTrue(mounted.is_symlink())
+            self.assertEqual(mounted.resolve(strict=True), (self.repo / "web/node_modules").resolve(strict=True))
+            dependency = mounted / "test-dependency.txt"
+            self.assertEqual(list(mounted.iterdir()), [dependency])
+            self.assertTrue(stat.S_ISREG(dependency.lstat().st_mode))
+            self.assertEqual(dependency.read_bytes(), ("prewarmed" + os.linesep).encode("utf-8"))
+            self.assertEqual(list_changed_files(checkout), [])
+            self.assertEqual(self.git("-C", str(checkout), "status", "--porcelain"), "")
+            expected.add(checkout)
+        self.assertCountEqual([Path(line[9:]).resolve() for line in registered if line.startswith("worktree ")],
+                              expected)
         self.assertEqual(self.git("branch", "--show-current"), "main\n")
         self.assertEqual(self.git("status", "--porcelain"), "")
         return status
@@ -174,6 +203,38 @@ class TestConflictResolverEngine(unittest.TestCase):
         merges = [r for r in receipts if r["scope"] == "merge"]
         self.assertTrue(all(r["target_id"] in {f"task_{task_id}" for task_id in self.task_edits} for r in merges))
         return [(r["target_id"][:5], r["command"], r["passed"]) for r in merges]
+
+    def assert_resolution_rechecked(self, command: str, *, passed: bool) -> None:
+        """A resolver edit must be checked again on its own sealed tree before publication."""
+        self.assertEqual(self.merge_gate_calls, [])
+        self.assertEqual(self.merge_receipts(), [])
+        events = self.store.get_events(self.run_id, limit=-1)
+        detected, outcome = [e for e in events if e["kind"].startswith("merge_conflict_")]
+        self.assertEqual(detected["kind"], "merge_conflict_detected")
+        source = json.loads(detected["payload_json"])["source_branch"]
+        task, = [t for t in self.store.get_tasks(self.run_id) if t["branch_name"] == source]
+        recheck, = [e for e in events if e["kind"] == "gate_receipt" and e["task_id"] == task["id"]
+                    and e["id"] > detected["id"]]
+        self.assertLess(recheck["id"], outcome["id"])
+        payload = json.loads(recheck["payload_json"])
+        self.assertEqual((payload["scope"], payload["target_id"], payload["command"], payload["passed"]),
+                         ("task", task["id"], command, passed))
+        isolated, = [(cmds, path) for cmds, path in self.gate_calls if path.name == "gate-" + payload["gate_suite_id"]]
+        self.assertEqual(isolated[0], [command])
+        self.assertFalse(isolated[1].exists())
+        candidate = payload["candidate"]
+        sha = candidate["candidate_sha"]
+        self.assertEqual(self.git("show", "-s", "--format=%P", sha).strip(), candidate["base_sha"])
+        self.assertEqual(self.git("rev-parse", sha + "^{tree}").strip(), candidate["tree_sha"])
+        self.assertEqual(self.git("show", f"{sha}:features.txt"), self.merged)
+        if passed:
+            for ref in (self.milestone_branch, "dev"):
+                self.assertEqual(self.git("rev-parse", ref + "^{tree}").strip(), candidate["tree_sha"])
+        else:
+            self.assertEqual(self.git("rev-parse", self.milestone_branch).strip(), candidate["base_sha"])
+            decision, = self.store.list_open_decisions(self.run_id)
+            self.assertEqual((decision["decision_kind"], decision["task_id"]), ("merge_conflict", task["id"]))
+            self.assertNotEqual(decision["candidate_sha"], sha)
 
     def assert_conflict_stopped_before_commit(self) -> None:
         self.assertEqual(self.git("show", "dev:features.txt"), self.base)
@@ -204,8 +265,7 @@ class TestConflictResolverEngine(unittest.TestCase):
             self.assertIn(text, prompt)
         for content in (self.base, *self.task_edits.values()):
             self.assertIn(content.strip(), prompt)
-        self.assertEqual(self.merge_gate_calls, [([f'"{sys.executable}" verify.py'], resolver_cwd)])
-        self.assertEqual(self.merge_receipts(), [("task_", f'"{sys.executable}" verify.py', True)])
+        self.assert_resolution_rechecked(f'"{sys.executable}" verify.py', passed=True)
 
     def test_remaining_markers_exhaust_attempts_and_wait_for_human(self) -> None:
         status = asyncio.run(self.execute_pipeline(leave_markers=True))
@@ -228,9 +288,8 @@ class TestConflictResolverEngine(unittest.TestCase):
         status = asyncio.run(self.execute_pipeline(reject_merged=True))
 
         self.assertEqual(status, RunStatus.WAITING_HUMAN)
-        [(resolver_cwd, _)] = self.resolver_calls
-        self.assertEqual(self.merge_gate_calls, [([f'"{sys.executable}" verify.py --single-edit'], resolver_cwd)])
-        self.assertEqual(self.merge_receipts(), [("task_", f'"{sys.executable}" verify.py --single-edit', False)])
+        self.assertEqual(len(self.resolver_calls), 1)
+        self.assert_resolution_rechecked(f'"{sys.executable}" verify.py --single-edit', passed=False)
         self.assertEqual(self.conflict_events()[-1], ("merge_conflict_failed", {
             "conflicted_files": ["features.txt"], "reason": "gate rejected resolution",
         }))

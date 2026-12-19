@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+from tests import repair_fixtures as fx
 from tests.test_engine_poll_and_cleanup import EngineHarness
 from unittest.mock import patch
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
@@ -17,6 +18,7 @@ class ApproveWhileInFlightTests(EngineHarness):
         ])])
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         run_id = self.store.create_run(self.repo, self.rfc_path, plan_path=plan_path)
+        fx.legacy_sample(self.store, run_id)
         calls: list[str] = []
         b_started = asyncio.Event()
         approved = asyncio.Event()

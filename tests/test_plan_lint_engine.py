@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from tests.test_engine_lean_flow import PLANNED, RFC, ROLES, ok
 from vibebaton import plan_lint
@@ -36,7 +37,7 @@ class PlanLintEngineTests(unittest.IsolatedAsyncioTestCase):
         config.write_text(json.dumps({
             "daemon": {"base_branch": "main", "dev_branch": "dev", "prevent_sleep_windows": False},
             "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
-            "providers": {"fake": {"command": [sys.executable, "-c", "pass"]}},
+            "providers": {"fake": {"command": [sys.executable, "-c", "pass", "--model", "{model}"]}},
             "roles": {role: {"provider": "fake", "model": "fake-model"} for role in ROLES},
         }), encoding="utf-8")
         self.store = StateStore(baton / "state.sqlite")
@@ -53,7 +54,7 @@ class PlanLintEngineTests(unittest.IsolatedAsyncioTestCase):
         if role in ("critical_executor", "bulk_worker"):
             (workdir / "greeting.txt").write_text("Hello!\n", encoding="utf-8")
             return ok("done")
-        return ok(json.dumps({"verdict": "PASS", "summary": "OK"}))
+        return ok(fx.pass_review(_kwargs["prompt"], "OK"))
 
     def _write_plan(self, plan: PlanDAG) -> Path:
         path = self.fixture.root / "plan.json"

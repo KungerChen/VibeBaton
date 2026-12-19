@@ -20,6 +20,7 @@ from urllib.parse import quote
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import db
 from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
@@ -140,7 +141,8 @@ class SignoffDiffApiTests(GuidedApiTestCase):
         self.assertEqual(single["totals"], body["totals"])
 
     def test_reading_the_diff_changes_no_ref_worktree_event_or_row(self) -> None:
-        run_id = self.new_run()
+        # A hand-written history with an unregistered pre-contract review file: a legacy run.
+        run_id = fx.legacy_sample(self.store, self.new_run())
         self.store.register_plan(run_id, PlanDAG(rfc_version="v1", complexity_tier="S", milestones=[
             MilestoneSpec(id="M1", title="One", tasks=[TaskSpec(id="M1-T1", title="Task")]),
         ]))

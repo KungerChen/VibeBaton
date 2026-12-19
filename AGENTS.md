@@ -1,7 +1,7 @@
 # 项目协作入口
 
 - 现状、运行方式与结构：[README.md](README.md)。
-- 现行规范：[.baton/00_RFC.md](.baton/00_RFC.md)，Studio Workbench Phase 31「默认模型机制」：产品线与后继型号纯函数（`model_line` / `successor_of` / `latest_in_line`）、随产品发布默认值按产品线解析、首次使用确认阵容、发车确认卡新型号提醒与后台刷新扫描。使用 VibeBaton 自举运行施工。验收以 RFC 中「Verification & Acceptance Criteria」为准。
+- 现行规范见 [.baton/00_RFC.md](.baton/00_RFC.md)。Phase 32「自动升级与专精修复」按七个里程碑自举施工，覆盖问题清单、审核纠错、受权升档、修复范围、强制复审、恢复与 Studio 证据。验收以 RFC 的 AC01–AC38 为准。
 - 整体设计：[Studio 总体方案书](docs/STUDIO_MASTER_PLAN.md)（后续各期的蓝本）、[路线图](docs/ROADMAP.md)、[Guided Lineage 契约](docs/guided2/lineage_contract.md)。
 - 历史各期 RFC 与简介：[docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
 - 施工记录：先查 [LOG-INDEX.md](LOG-INDEX.md)，再按 ID 查 [LOG.md](LOG.md)。

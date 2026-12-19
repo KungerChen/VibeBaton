@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from tests.readiness_fixtures import all_ready_host
 from tests.test_failure_diagnosis import LINEUP, FailedRun, FakeDiagnostician, ready_probe, verdict
@@ -25,7 +26,7 @@ from tests.test_failure_diagnosis_web import _RunServerCase
 from vibebaton import diagnosis
 from vibebaton.cli_runner import CLIResult
 from vibebaton.diagnosis import DiagnosisError
-from vibebaton.gates import GateCommandResult, GateSuiteResult
+from vibebaton.gates import GateCommandResult
 from vibebaton.git_ops import _run_git
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
@@ -298,7 +299,7 @@ class PinnedKeysCli:
         if role == diagnosis.ROLE:
             text = self.reply
         elif role == "milestone_reviewer":
-            text = json.dumps({"verdict": "PASS", "summary": "OK"})
+            text = fx.pass_review(kwargs["prompt"], "OK")
         elif role == "critical_executor":
             prompt = kwargs["prompt"]
             self.prompts.append(prompt)
@@ -321,7 +322,7 @@ class PinnedKeysCase(unittest.TestCase):
         self.repo = fixture.repo.resolve()
         baton = self.repo / ".baton"
         baton.mkdir()
-        (baton / "00_RFC.md").write_text("# Add the policies key\n", encoding="utf-8")
+        (baton / "00_RFC.md").write_text("# Add the policies key\n\n## Verification & Acceptance Criteria\n1. The API keys include policies.\n", encoding="utf-8")
         self.plan_path = baton / "plan.json"
         self.write_plan(pinned_plan())
         self.config_path = baton / "config.json"
@@ -335,7 +336,12 @@ class PinnedKeysCase(unittest.TestCase):
         self.plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
 
     def write_config(self, approval_gates: list[str] | None = None, **diagnosis_table: bool) -> None:
-        config = {**LINEUP, "notifications": {"enabled": False}, "pricing": {"auto_sync": False}}
+        # The original 26e68a data is also used to test legacy diagnostics. Only these new
+        # executions need command templates that can carry the selected effort.
+        providers = {name: {**item, "command": list(item["command"])}
+                     for name, item in LINEUP["providers"].items()}
+        providers["codex_sub"]["command"][5:5] = ["-c", 'model_reasoning_effort="{effort}"']
+        config = {**LINEUP, "providers": providers, "notifications": {"enabled": False}, "pricing": {"auto_sync": False}}
         if diagnosis_table:
             config["diagnosis"] = diagnosis_table
         if approval_gates is not None:
@@ -456,14 +462,16 @@ class GateTimeoutRetryTests(PinnedKeysCase):
                                                "gate_timeout_sec": 3600, "note": ""})
         timeouts: list[int] = []
 
-        async def gate(commands: list[str], workdir: Path, timeout_sec: int = 1800,
-                       on_command_start: object = None) -> GateSuiteResult:
+        async def gate(command: str, workdir: Path, timeout_sec: int = 1800,
+                       live_log: Path | None = None) -> GateCommandResult:
+            self.assertEqual(command, "slow-suite")
+            self.assertIsNotNone(live_log)
             timeouts.append(timeout_sec)
             exit_code = 124 if len(timeouts) == 1 else 0
-            result = GateCommandResult(commands[0], exit_code == 0, exit_code, "", "", 1.0)
-            return GateSuiteResult(exit_code == 0, [result])
+            return GateCommandResult(command, exit_code == 0, exit_code, "", "", 1.0)
 
-        with patch("vibebaton.engine.run_gate_suite", new=gate):
+        # Keep the real suite's start callback and candidate-bound receipts.
+        with patch("vibebaton.gates.run_gate_command", new=gate):
             code, run_id = self.cli_run()
             self.assertEqual((code, timeouts), (1, [1800]))
             [completed] = self.payloads(run_id, "failure_diagnosis_completed")

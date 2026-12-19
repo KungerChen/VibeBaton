@@ -17,6 +17,7 @@ import { hasBlockMarkdown, MarkdownInline, MarkdownView } from '../ui/MarkdownVi
 import { Switch } from '../ui/switch';
 import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
+import { REPAIR_COPY, type RepairPreviewView } from './repairPreview';
 import {
   applySavedLineup, assignRoleModelSpec, assignRoleProvider, coerceEffort,
   effortDisplayName, effortOptionsFor, effortSourceFor, FAST_SPEED, matchSavedProfile, modelsForProvider, offersFastSpeed, parseRoleSpec,
@@ -448,6 +449,8 @@ export interface GuidedLaunchBarProps {
   onOpenBudget?(): void;
   sceneModeOn?: boolean;
   onOpenSceneSettings?: () => void;
+  /** The repair path for this launch, from the read-only server preview; shown inside the confirmation. */
+  repairPreview?: RepairPreviewView | null;
 }
 
 type UpgradeCopy = GuidedM3Messages['launch']['upgrades'];
@@ -731,6 +734,54 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
 }
 
 /** The parent owns readiness, persisted launch choices and launch idempotency. */
+/** The repair path on the confirmation card: the switch, each seat's reachable path and why it stops there. */
+function RepairPreviewSection({ view, locale, disabled, scope }: {
+  view: RepairPreviewView; locale: Locale; disabled: boolean; scope: React.ReactNode;
+}) {
+  const copy = REPAIR_COPY[locale];
+  const labelId = useId();
+  const helpId = useId();
+  const status = view.status === 'loading' ? copy.loading
+    : view.status === 'failed' ? view.allow ? copy.failed : copy.failedOff
+      : view.status === 'saved' ? copy.saved : null;
+  return (
+    <section className="guided-launch-bar__bindings guided-launch-bar__repair" aria-label={copy.title}
+      data-repair-status={view.status}>
+      <h4>{copy.title}</h4>
+      <label className="guided-launch-bar__panel-switch">
+        <input type="checkbox" role="switch" checked={view.allow} disabled={disabled || !view.onAllowChange}
+          aria-labelledby={labelId} aria-describedby={helpId}
+          onChange={(event) => view.onAllowChange?.(event.currentTarget.checked)} />
+        <span id={labelId} className="guided-launch-bar__panel-title">{copy.switchLabel}</span>
+        {scope}
+      </label>
+      <p id={helpId} className="guided-launch-bar__panel-help">{copy.help}</p>
+      {view.changed ? <p role="alert" className="guided-launch-bar__confirm-warning">{copy.changed}</p> : null}
+      {status ? <p role="status">{status}</p> : null}
+      {view.status === 'failed' && view.onRetry ? (
+        <button type="button" className="guided-launch-bar__link" disabled={disabled} onClick={view.onRetry}>{copy.retry}</button>
+      ) : null}
+      {view.rows.length ? (
+        <table aria-label={copy.title}>
+          <thead><tr>
+            <th scope="col">{copy.seat}</th><th scope="col">{copy.start}</th><th scope="col">{copy.next}</th>
+            <th scope="col">{copy.highest}</th><th scope="col">{copy.fixed}</th><th scope="col">{copy.fallbacks}</th>
+            <th scope="col">{copy.limit}</th>
+          </tr></thead>
+          <tbody>
+            {view.rows.map((row) => (
+              <tr key={row.id} data-repair-seat={row.id}>
+                <th scope="row">{row.seat}</th><td>{row.start}</td><td>{row.next}</td><td>{row.highest}</td>
+                <td>{row.fixed ?? copy.none}</td><td>{row.fallbacks}</td><td>{row.limit ?? copy.none}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+    </section>
+  );
+}
+
 export function GuidedLaunchBar({
   upgradeContext: suppliedUpgradeContext, upgradeSession, onSceneModeUpdated, onCatalogUpdated, onUpgradesApplied, lineupEditorRequested, onLineupEditorOpened,
   recommendation, lineup, mode, previousSize, showSwitch, panelFailure, notReady, authUnverified = [],
@@ -741,7 +792,7 @@ export function GuidedLaunchBar({
   flow, leanFlow, leanTeam = false, confirmation: confirmationView, onConfirm, onCancelConfirm, budget, runLimits,
   configIsDefault, onOpenBudget, sceneModeOn, onOpenSceneSettings,
   onBindingRowChange, approvalPolicy: suppliedPolicy, approvalPolicyInherited: suppliedInheritance, savedLaunch: suppliedLaunch,
-  pauseAfterPlan,
+  pauseAfterPlan, repairPreview,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3;
@@ -1437,6 +1488,8 @@ export function GuidedLaunchBar({
               onClearUpgradeError={() => setUpgradeError(null)} onReplace={runReplace} refreshRequested={refreshRequested}
               onCatalogUpdated={onCatalogUpdated} onTargets={syncMissingTargets} />
           ) : null}
+          {repairPreview ? <RepairPreviewSection view={repairPreview} locale={locale} disabled={pending || applying}
+            scope={thisRunOnly} /> : null}
           {bindings ? (
             <section className="guided-launch-bar__bindings" aria-label={copy.launch.bindingsTitle}>
               <h4>{copy.launch.bindingsTitle}</h4>

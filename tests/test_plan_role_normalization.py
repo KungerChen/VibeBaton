@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
@@ -15,7 +16,7 @@ from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.schemas import PlanDAG, RunStatus
 
-RFC = "# Tiny\n\n## Goals\n\nAdd two files.\n\n## Verification & Acceptance Criteria\n\n```bash\ngit status --short\n```\n"
+RFC = "# Tiny\n\n## Goals\n\nAdd two files.\n\n## Verification & Acceptance Criteria\n1. The planned files exist.\n\n```bash\ngit status --short\n```\n"
 ROLES = (
     "tactical_planner", "bulk_worker", "critical_executor", "micro_orchestrator",
     "milestone_reviewer", "brainstorm_and_final_gate",
@@ -108,7 +109,7 @@ class PlanRoleNormalizationEngineTests(unittest.IsolatedAsyncioTestCase):
             "daemon": {"base_branch": "main", "dev_branch": "dev", "prevent_sleep_windows": False},
             "notifications": {"enabled": False}, "pricing": {"auto_sync": False},
             "policies": {"auto_resolve_merge_conflicts": False},
-            "providers": {"fake": {"command": [sys.executable, "-c", "pass"]}},
+            "providers": {"fake": {"command": [sys.executable, "-c", "pass", "--model", "{model}"]}},
             "roles": {role: {"provider": "fake", "model": "fake-model"} for role in ROLES},
         }), encoding="utf-8")
         self.store = StateStore(baton / "state.sqlite")
@@ -117,22 +118,25 @@ class PlanRoleNormalizationEngineTests(unittest.IsolatedAsyncioTestCase):
         self.roles: list[str] = []
         self.planned = plan(unknown=True)
 
-    async def invoke(self, **kwargs: object) -> tuple[CLIResult, str]:
-        role = str(kwargs["role_name"])
-        if role not in self.engine.cfg.roles:  # what the real _invoke_role does first
+    async def invoke(
+        self, provider: object, *, prompt_file: Path, workdir: Path, prompt: str,
+        extra_env: dict[str, str], **kwargs: object,
+    ) -> CLIResult:
+        role = extra_env["VIBEBATON_ROLE"]
+        if role not in self.engine.cfg.roles:
             raise KeyError(f"Unknown role '{role}'. Available roles: {sorted(self.engine.cfg.roles)}")
         self.roles.append(role)
         if role == "tactical_planner":
-            return ok(json.dumps(self.planned)), "fake:fake-model"
+            return ok(json.dumps(self.planned))
         if role in WORKERS:
-            key = str(kwargs.get("artifact_key", ""))
+            key = prompt_file.stem
             name = "one.txt" if "T1" in key else "two.txt"
-            (Path(str(kwargs["workdir"])) / name).write_text(f"{role}\n", encoding="utf-8")
-            return ok("done"), "fake:fake-model"
-        return ok(json.dumps({"verdict": "PASS", "summary": "OK"})), "fake:fake-model"
+            (workdir / name).write_text(f"{role}\n", encoding="utf-8")
+            return ok("done")
+        return ok(fx.pass_review(prompt, "OK"))
 
     async def execute(self, run_id: str) -> None:
-        with patch.object(self.engine, "_invoke_role", side_effect=self.invoke):
+        with patch("vibebaton.engine.run_provider_cli", side_effect=self.invoke):
             status = await self.engine.execute_run(run_id)
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE, self.store.get_run(run_id)["summary"])
 

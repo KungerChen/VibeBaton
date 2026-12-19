@@ -316,10 +316,11 @@ class EngineWorktreePresetTests(unittest.TestCase):
             rfc_path = repo / ".baton" / "00_RFC.md"
             rfc_path.write_text("# Test RFC\n", encoding="utf-8")
             store.create_run(repo, rfc_path, run_id=run_id)
+            store.freeze_merge_branches(run_id, "main", "dev")
             store.register_plan(run_id, plan)
             git_ops.ensure_git_ready(repo, "main", "dev")
             subprocess.run(["git", "branch", "-f", "dev", "main"], cwd=repo, check=True, capture_output=True)
-            milestone_branch = "baton/run-preset-guard/m-M1"
+            milestone_branch = next(m["branch_name"] for m in store.get_milestones(run_id) if m["id"] == "M1")
             subprocess.run(["git", "branch", "-f", milestone_branch, "dev"], cwd=repo, check=True, capture_output=True)
 
             prompts_seen: list[str] = []

@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import ctypes
+import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
-from dataclasses import replace
+from contextlib import contextmanager, nullcontext
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Literal, NamedTuple, TypedDict, cast, get_args
 
@@ -20,7 +22,25 @@ from .approval_policy import (
     ALLOWED_APPROVAL_GATES, ApprovalPolicy, derive_preset, normalize_gates, validate_idempotency_key,
 )
 from .config import BatonConfig
-from .schemas import PlanDAG, RunStatus, TaskStatus, is_worktree_id
+from .review_repair import (
+    ApprovalBinding, ApprovalPurpose, Candidate, ExactGrant, MergeIntent, MergePath, ProgressFacts, prepare_merge, require_completion, require_progress, ValidationRound,
+    Contract, NodeKey, NodeState, Pending, RepairRound, ScopeRequest, Review, ReviewDispatch, ReviewFailure, ReviewRequest, apply_review,
+    TakeoverReason, apply_round, compatibility_projection, decode_state, queue_review, require_contract,
+    CycleOpening, RecoveryView, RepairBudget, RetryScope, Usage, node_cycle, open_cycle, recovery_point, repair_trigger,
+    candidate_ref, HandoffGroup, HandoffObligation, HandoffPlan, registered_dispatch, VoidCredential, RepairAttempt,
+    REPAIR_CONTRACT,
+)
+from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
+
+
+def registered_candidates(state: NodeState) -> tuple[Candidate, ...]:
+    """Every candidate a ledger names. Each keeps its ref until permanent release."""
+    named = [state.candidate, *state.superseded_candidates]
+    for item in state.rounds:
+        named += [item.input_candidate, item.output_candidate]
+    if state.merge_intent:
+        named.append(state.merge_intent.candidate)
+    return tuple(dict.fromkeys(c for c in named if c))
 
 
 class ApprovalPolicySnapshot(NamedTuple):
@@ -35,8 +55,18 @@ DecisionKind = Literal[
     "task_scope_amendment", "milestone_amendment", "milestone_signoff", "merge_conflict", "general", "plan_signoff",
 ]
 DecisionSource = Literal["human", "policy_apply"]
-DECISION_DETAIL_KEYS = ("provider", "login_cmd", "api_key_env", "command", "environment_error")
+DECISION_DETAIL_KEYS = ("provider", "login_cmd", "api_key_env", "command", "environment_error", "review_id", "call_id", "model")
 _POLICY_DECISION_KINDS = frozenset(ALLOWED_APPROVAL_GATES) - {"final_merge"}
+
+
+def _validate_policy_version(version: int | None) -> None:
+    if version is not None and (type(version) is not int or version < 0):
+        raise ValueError("expected_policy_version must be a nonnegative integer")
+
+
+def _repair_paths_digest(data: Mapping[str, Any]) -> str:
+    """Canonical digest of the engine-generated (issue_id, operation, path, reason) request."""
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 class RunDecision(TypedDict):
@@ -137,6 +167,27 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at REAL NOT NULL,
     PRIMARY KEY (run_id, id),
     FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS review_repair_state (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    node_kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    state_json TEXT NOT NULL,
+    PRIMARY KEY (run_id, node_kind, target_id)
+);
+
+CREATE TABLE IF NOT EXISTS review_repair_operations (
+    run_id TEXT NOT NULL,
+    node_kind TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    applied INTEGER NOT NULL,
+    PRIMARY KEY (run_id, node_kind, target_id, operation_id),
+    FOREIGN KEY (run_id, node_kind, target_id)
+        REFERENCES review_repair_state(run_id, node_kind, target_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS provider_quotas (
@@ -429,6 +480,162 @@ def _should_rerun_after_handoff(task_row: Mapping[str, Any], changed_files: Sequ
     )
 
 
+_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]*$|_test\.[^/]+$|\.(test|spec)\.[^/]+$")
+
+
+def _plan_handoff(
+    run_id: str, milestone_id: str, baseline_sha: str, handoff_sha: str, tasks: Sequence[Mapping[str, Any]],
+    events: list[dict[str, Any]], states: Mapping[str, NodeState | None], changed_files: Sequence[str] | None,
+    rerun_failed_tasks: bool | None, *, operations: Mapping[str, str] | None = None,
+    grants: Mapping[str, tuple[ExactGrant, ...]] | None = None,
+    deliveries: Mapping[str, tuple[str, ...]] | None = None,
+    milestone_state: NodeState | None = None, milestone_grants: tuple[ExactGrant, ...] = (),
+) -> tuple[HandoffPlan, dict[str, Any]]:
+    """Split a repair_contract=1 handoff into reimplement, verify-only and untouched failed tasks.
+
+    A change belongs to every task whose effective scope or open issue names it, so a shared file
+    is verified once per task. A change no task of the milestone may own stops the handoff.
+    """
+    from . import diagnosis, git_ops  # diagnosis imports this module
+
+    changed = tuple(dict.fromkeys(p.replace("\\", "/") for p in changed_files or ()))
+    if not changed:
+        raise diagnosis.DiagnosisError("handoff_paths_unknown", "The handed-back commit has no readable changed paths.")
+    # Authorization and impact are separate. An issue or dependency adds verification,
+    # never write permission. Empty legacy scopes cover only proven delivery paths.
+    owned: set[str] = set()
+    impacts: dict[str, set[str]] = {}
+    specs = {task["id"]: json.loads(task["spec_json"] or "{}") for task in tasks}
+    for tid, spec in specs.items():
+        allowed = diagnosis.effective_allowed_paths(spec.get("allowed_paths") or [], events, tid)
+        state = states.get(tid)
+        prior = set((deliveries or {}).get(tid, ()))
+        exact = {
+            g.path for g in (grants or {}).get(tid, ()) if state and g.node == NodeKey(run_id, "task", tid)
+            and g.cycle == state.cycle and g.operation == (operations or {}).get(g.path)
+            and g.issue_id in {i.id for i in state.unresolved}
+        }
+        permitted = {p for p in changed if p in exact or (p in prior if not allowed else
+                     p in allowed or git_ops._matches_any_glob(p, allowed))}
+        owned.update(permitted)
+        relevant = {p for i in state.unresolved for p in
+                    (i.finding.file, *(a.path for a in i.finding.related_paths))} if state else set()
+        impacts[tid] = permitted | set(changed).intersection(prior | relevant)
+    for _ in range(len(specs)):
+        if not any(impacts.values()):
+            break
+        previous = {tid: paths.copy() for tid, paths in impacts.items()}
+        for tid, spec in specs.items():
+            for dep in spec.get("depends_on") or []:
+                impacts[tid].update(previous.get(dep, ()))
+        if previous == impacts:
+            break
+    hits = {tid: tuple(p for p in changed if p in paths) for tid, paths in impacts.items()}
+    integration = []
+    if milestone_state and milestone_state.node == NodeKey(run_id, "milestone", milestone_id):
+        unresolved = {i.id for i in milestone_state.unresolved}
+        for grant in milestone_grants:
+            if (grant.node == milestone_state.node and grant.cycle == milestone_state.cycle
+                    and grant.issue_id in unresolved and grant.path in changed
+                    and grant.operation == (operations or {}).get(grant.path)):
+                owned.add(grant.path)
+                integration.append(dict(path=grant.path, issue_id=grant.issue_id, operation=grant.operation))
+    unattributed = [p for p in changed if p not in owned]
+    if unattributed:
+        raise diagnosis.DiagnosisError(
+            "handoff_unattributed",
+            f"No task of {milestone_id} may own these handed-back changes: {', '.join(unattributed)}")
+
+    obligations: list[HandoffObligation] = []
+    for task in tasks:
+        if task["status"] != TaskStatus.FAILED.value:
+            continue
+        task_id, paths = task["id"], hits[task["id"]]
+        if rerun_failed_tasks is True or (
+                rerun_failed_tasks is None and not paths and _should_rerun_after_handoff(task, changed)):
+            group = HandoffGroup.RERUN
+        else:
+            group = HandoffGroup.VERIFY if paths else HandoffGroup.UNTOUCHED
+        state = states.get(task_id)
+        obligations.append(HandoffObligation(
+            NodeKey(run_id, "task", task_id), group, paths if group != HandoffGroup.UNTOUCHED else (),
+            tuple(issue.id for issue in state.unresolved) if state else ()))
+    plan = HandoffPlan(run_id, milestone_id, baseline_sha, handoff_sha, tuple(obligations))
+    if obligations and not plan.outstanding:
+        raise diagnosis.DiagnosisError(
+            "handoff_no_target",
+            f"The handed-back changes touch none of the failed tasks of {milestone_id}. "
+            "Choose rerun_failed_tasks=true to reimplement them.")
+    groups = {g: [o.node.target_id for o in obligations if o.group == g] for g in HandoffGroup}
+    record = {
+        "baseline_sha": baseline_sha, "handoff_sha": handoff_sha, "changed_paths": list(changed),
+        "operations": dict(operations or {}), "affected_paths": {k: list(v) for k, v in hits.items() if v},
+        "integration": integration,
+        "obligations": [{"task_id": o.node.target_id, "group": o.group.value, "paths": list(o.paths),
+                         "issue_ids": list(o.issue_ids),
+                         "test_only": bool(o.paths) and all(_TEST_PATH.search(p) for p in o.paths)}
+                        for o in obligations],
+        "rerun_task_ids": groups[HandoffGroup.RERUN], "verify_task_ids": groups[HandoffGroup.VERIFY],
+        "untouched_task_ids": groups[HandoffGroup.UNTOUCHED],
+        # Already passed work the commit changed. The milestone review must recheck its clauses.
+        "affected_passed_task_ids": [t["id"] for t in tasks
+                                     if t["status"] == TaskStatus.PASSED.value and hits[t["id"]]],
+    }
+    return plan, record
+
+
+def handoff_reviews(events: Sequence[Mapping[str, Any]], mid: str) -> list[dict[str, Any]]:
+    """Freeze each affected task as an independent review obligation, including earlier deliveries."""
+    checks = []
+    for event in events:
+        if event["kind"] != "manual_handoff_returned" or event["milestone_id"] != mid:
+            continue
+        record = json.loads(event["payload_json"]).get("handoff_plan")
+        if not record:
+            continue
+        obligations = [o for o in record["obligations"] if o["group"] != HandoffGroup.UNTOUCHED]
+        obligations.extend(dict(task_id=tid, group="previously_passed", paths=record["affected_paths"][tid])
+                           for tid in record["affected_passed_task_ids"])
+        if record.get("integration"):
+            rows = record["integration"]
+            checks.append(dict(id=f"handoff/{event['id']}/milestone/{mid}", group="integration",
+                               issue_ids=sorted({r["issue_id"] for r in rows}),
+                               paths=sorted({r["path"] for r in rows}), operations=rows,
+                               baseline_sha=record["baseline_sha"], handoff_sha=record["handoff_sha"]))
+        for task in obligations:
+            checks.append(dict(**task, id=f"handoff/{event['id']}/{task['task_id']}",
+                               baseline_sha=record["baseline_sha"], handoff_sha=record["handoff_sha"]))
+    return checks
+
+
+def handoff_verification(events: Sequence[Mapping[str, Any]], task_id: str) -> dict[str, Any] | None:
+    task = handoff_task(events, task_id)
+    return task if task and task["group"] == HandoffGroup.VERIFY else None
+
+
+def handoff_task(events: Sequence[Mapping[str, Any]], task_id: str) -> dict[str, Any] | None:
+    """Return this task's exact commit and next step for the active handoff cycle."""
+    from . import diagnosis  # diagnosis imports this module
+
+    retry_id, retry = diagnosis.node_retry(events, "task", task_id)
+    if (retry.get("mode") != "handoff" or "verify_task_ids" not in retry or task_id not in
+            [*(retry.get("verify_task_ids") or []), *(retry.get("rerun_task_ids") or [])]):
+        return None
+    returned = next((e for e in reversed(events) if e["id"] < retry_id and e["kind"] == "manual_handoff_returned"
+                     and json.loads(e["payload_json"]).get("handoff_sha") == retry.get("handoff_sha")), None)
+    record = json.loads(returned["payload_json"]).get("handoff_plan") if returned else None
+    if not isinstance(record, dict) or record.get("handoff_sha") != retry.get("handoff_sha"):
+        raise SchemaValidationError("Handoff plan missing for a verify-only task")
+    matches = [o for o in record["obligations"] if o["task_id"] == task_id]
+    expected = HandoffGroup.VERIFY if task_id in retry["verify_task_ids"] else HandoffGroup.RERUN
+    if (len(matches) != 1 or matches[0]["group"] != expected
+            or record.get("baseline_sha") != retry.get("baseline_sha")):
+        raise SchemaValidationError("Changed handoff obligation")
+    obligation = matches[0]
+    return {**obligation, "milestone_id": returned["milestone_id"], "baseline_sha": record["baseline_sha"],
+            "handoff_sha": record["handoff_sha"], "retry_event_id": retry_id}
+
+
 class StateStore:
     """Cross-process safe SQLite WAL store shared by MCP Server and background Daemon."""
 
@@ -488,6 +695,855 @@ class StateStore:
             ):
                 if col_name not in quota_columns:
                     conn.execute(f"ALTER TABLE provider_quotas ADD COLUMN {col_name} {col_def}")
+
+    @staticmethod
+    def _repair_contract(conn: sqlite3.Connection, run_id: str) -> Contract:
+        event = conn.execute(
+            "SELECT payload_json FROM events WHERE run_id=? AND kind='run_created' ORDER BY id LIMIT 1",
+            (run_id,),
+        ).fetchone()
+        has_state = conn.execute("SELECT 1 FROM review_repair_state WHERE run_id=? LIMIT 1",
+                                 (run_id,)).fetchone() is not None
+        return require_contract(json.loads(event[0]) if event else {}, has_state=has_state)
+
+    @staticmethod
+    def _repair_state(conn: sqlite3.Connection, node: NodeKey) -> NodeState | None:
+        row = conn.execute(
+            "SELECT revision,state_json FROM review_repair_state WHERE run_id=? AND node_kind=? AND target_id=?",
+            (node.run_id, node.node_kind, node.target_id),
+        ).fetchone()
+        if row is None:
+            return None
+        state = decode_state(row["state_json"])
+        if state.node != node or state.revision != row["revision"]:
+            raise SchemaValidationError("Inconsistent repair state")
+        return state
+
+    @staticmethod
+    def _cycle_superseded(conn: sqlite3.Connection, candidate: Candidate) -> bool:
+        """The accepted retry revokes the old input in the same transaction, before Git checkout.
+
+        Keep the old ledger for exact recovery. Only a CycleOpening backed by this node's
+        latest event can replace it. An interrupted retry or a sibling retry has no effect.
+        """
+        rows = conn.execute(
+            "SELECT id, run_id, kind, payload_json FROM events WHERE run_id=? AND id>? "
+            "AND kind='failure_retried' ORDER BY id", (candidate.node.run_id, candidate.cycle))
+        return bool(node_cycle((dict(row) for row in rows), candidate.node))
+
+    def repair_contract(self, run_id: str) -> Contract:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            return self._repair_contract(conn, run_id)
+
+    @contextmanager
+    def review_dispatch(
+        self, request: ReviewRequest, *, actor: str, message: str, task_id: str | None,
+        milestone_id: str | None, payload: dict[str, Any], expected_attempts: int,
+    ) -> Iterator[int | None]:
+        """Reserve one metered invocation. Only prepare files inside this transaction.
+
+        None means a hard limit was reached. A failed file reservation rolls back.
+        The caller supplies artifact_key in payload before exiting the context.
+        """
+        from .report import compute_run_limit_state
+
+        node = request.candidate.node
+        rid = node.run_id
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_contract(conn, rid) != Contract.V1:
+                raise SchemaValidationError("Review dispatch requires repair_contract=1")
+            state = self._repair_state(conn, node)
+            if (not state or state.candidate != request.candidate or not state.pending
+                    or self._cycle_superseded(conn, state.candidate)
+                    or state.pending.kind != "review" or state.pending.request != request):
+                raise SchemaValidationError("Stale review request")
+            if (conn.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()[0]
+                    not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
+                    or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
+                raise RunLimitPause()
+            events = [dict(row) for row in conn.execute(
+                "SELECT id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (rid,)
+            )]
+            if compute_run_limit_state(events)["reached"] is not None:
+                yield None
+                return
+            binding = dict(node_kind=node.node_kind, target_id=node.target_id, cycle=state.cycle,
+                           candidate_id=state.candidate.candidate_id, review_id=request.review_id,
+                           review_kind=request.review_kind, correction=request.correction)
+            if not all(isinstance(payload.get(k), str) and re.fullmatch("[0-9a-f]{64}", payload[k])
+                       for k in ("context_hash", "template_sha256")):
+                raise SchemaValidationError("Missing review context binding")
+            attempt = 1
+            outstanding = set()
+            for event in events:
+                if event["kind"] not in ("role_invoked", "role_completed"):
+                    continue
+                previous = json.loads(event["payload_json"])
+                if any(previous.get(k) != v for k, v in binding.items() if k != "correction"):
+                    continue
+                if any(
+                    previous.get(field) != payload.get(field) for field in ("context_hash", "template_sha256", "lineup", "role")
+                ):
+                    raise SchemaValidationError("Review context changed")
+                if previous.get("correction") != request.correction:
+                    continue
+                if event["kind"] == "role_invoked":
+                    attempt += 1
+                    outstanding.add(previous["call_id"])
+                elif previous.get("status") in ("error", "timeout", "stalled", "auth_failed", "rate_limited"):
+                    outstanding.discard(previous["call_id"])
+            if outstanding:
+                raise SchemaValidationError("Review already dispatched or awaiting result processing")
+            if attempt != expected_attempts + 1:
+                raise SchemaValidationError("Stale review attempt history")
+            payload.update(binding, attempt=attempt, candidate_sha=state.candidate.candidate_sha,
+                           tree_sha=state.candidate.tree_sha, base_sha=state.candidate.base_sha)
+            yield attempt
+            self._log_event_in_conn(conn, rid, "role_invoked", actor=actor, message=message,
+                                    task_id=task_id, milestone_id=milestone_id, payload=payload)
+
+    def read_recovery(self, node: NodeKey) -> RecoveryView:
+        """One consistent read of the node cycle, ledger, resume point and budget readings.
+
+        Read-only for every contract version. Unknown or inconsistent versions raise.
+        """
+        from .report import compute_run_limit_state
+
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            if not conn.execute("SELECT 1 FROM runs WHERE id=?", (node.run_id,)).fetchone():
+                raise ValueError(f"Run '{node.run_id}' not found")
+            contract = self._repair_contract(conn, node.run_id)
+            state = self._repair_state(conn, node)
+            events = [dict(row) for row in conn.execute(
+                "SELECT id,run_id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (node.run_id,),
+            )]
+        period = compute_run_limit_state(events)
+        # Without limit events there is no baseline, so the same metering covers the whole run.
+        cumulative = compute_run_limit_state(
+            [e for e in events if e["kind"] not in ("limit_reached", "limits_in_force")])["usage"]
+        cycle = node_cycle(events, node)
+        current = state if state and state.cycle == cycle else None
+        budget = RepairBudget(
+            Usage.from_usage(cumulative), Usage.from_usage(period["usage"]), period["baseline_event_id"],
+            cycle, current.valid_rejects if current else 0, current.repairs_used if current else 0,
+            state.repair_limit if state else None,
+        )
+        return RecoveryView(node, contract, cycle, state, recovery_point(state), budget)
+
+    def pending_task_merge(self, node: NodeKey) -> NodeState | None:
+        """Ordinary tasks without a review persist their only merge intent in the event stream."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT kind,payload_json FROM events WHERE run_id=? AND task_id=? "
+                "AND kind IN ('task_merge_prepared','task_passed') ORDER BY id DESC LIMIT 1",
+                (node.run_id, node.target_id)).fetchone()
+            if not row or row["kind"] != "task_merge_prepared":
+                return None
+            prepared = decode_state(row["payload_json"])
+            if (prepared.node != node or prepared.review_required or not prepared.merge_intent
+                    or prepared.merge_intent.path != MergePath.TASK
+                    or prepared.merge_intent.candidate != prepared.candidate):
+                raise SchemaValidationError("Invalid pending task merge")
+            return prepared
+
+    def get_repair_state(self, node: NodeKey) -> NodeState | None:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            self._repair_contract(conn, node.run_id)
+            return self._repair_state(conn, node)
+
+    def freeze_repair_authorization(self, run_id: str, plans: dict[str, Any]) -> dict[str, Any]:
+        """Concurrent first readers must all use the same server-computed authorization."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_contract(conn, run_id) != Contract.V1:
+                raise SchemaValidationError("Repair authorization requires repair_contract=1")
+            row = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='repair_authorization' "
+                               "ORDER BY id LIMIT 1", (run_id,)).fetchone()
+            if row:
+                return json.loads(row[0])
+            self._log_event_in_conn(conn, run_id, "repair_authorization", payload=plans)
+            return plans
+
+    def register_repair_call(
+        self, state: NodeState, item: RepairRound | None, *, last_event: int, payload: dict[str, Any],
+        task_id: str | None, milestone_id: str | None,
+    ) -> bool:
+        """Reserve one invocation and (only on attempt one) its round under the same writer lock."""
+        from .report import compute_run_limit_state
+
+        node = state.node
+        rid = node.run_id
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if (self._repair_contract(conn, rid) != Contract.V1 or self._repair_state(conn, node) != state
+                    or self._cycle_superseded(conn, state.candidate)):
+                raise SchemaValidationError("Stale repair dispatch")
+            if (conn.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()[0]
+                    not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
+                    or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
+                raise RunLimitPause()
+            events = [dict(row) for row in conn.execute(
+                "SELECT id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (rid,)
+            )]
+            if compute_run_limit_state(events)["reached"] is not None:
+                raise RunLimitPause()
+            if any(e["id"] > last_event and e["kind"] in ("failure_retried", "node_model_updated")
+                   for e in events):
+                return False
+            # A quota change need not emit a run event. Check it under the same
+            # writer lock as the call, the attempt and the optional round charge.
+            if node.node_kind == "milestone" and conn.execute(
+                "SELECT 1 FROM provider_quotas WHERE provider=? AND "
+                "(quota_kind='billing_exhausted' OR cooldown_until>?)",
+                (payload["provider"], time.time()),
+            ).fetchone():
+                return False
+            if item is None:
+                # Round zero integrates existing deferrals. The call is metered, the repair budget is not.
+                if (node.node_kind != "milestone" or state.current_rounds or state.pending or state.current_reviews
+                        or node.target_id != milestone_id or task_id or payload.get("round") != 0
+                        or payload.get("purpose") != "milestone_repair"
+                        or payload.get("decision_kind") != "deferral"
+                        or not self._open_scope_deferrals_in_conn(conn, rid, milestone_id)):
+                    raise SchemaValidationError("Invalid uncharged scope integration")
+            elif payload["attempt"] == 1:
+                amendment = bool(state.pending and state.pending.kind == "amendment")
+                if node.node_kind == "milestone" and amendment != (payload.get("decision_kind") == "milestone_amendment"):
+                    raise SchemaValidationError("Wrong milestone repair purpose")
+                if node.node_kind == "milestone" and amendment:
+                    if (state.unresolved
+                            or not state.approval or state.approval.purpose != ApprovalPurpose.SCOPE
+                            or not self.read_approval(state.approval)):
+                        raise SchemaValidationError("Missing milestone amendment approval")
+                    state = replace(state, pending=None, approval=None)
+                    conn.execute("UPDATE review_repair_state SET state_json=? WHERE run_id=? AND node_kind=? AND target_id=?",
+                                 (json.dumps(asdict(state)), rid, node.node_kind, node.target_id))
+                registered = self.commit_repair(
+                    node, item, operation_id=payload["call_id"], expected_revision=state.revision,
+                    request_id=item.trigger_review_id, _conn=conn,
+                )
+                if not registered or registered.rounds[-1] != item:
+                    raise SchemaValidationError("Stale repair registration")
+                if node.node_kind == "milestone":
+                    self._log_event_in_conn(conn, rid, "milestone_fix_round", milestone_id=milestone_id,
+                                            payload={"round": registered.repairs_used, "call_id": payload["call_id"],
+                                                     "decision_kind": payload.get("decision_kind", "review")})
+            elif not state.rounds or state.rounds[-1] != item:
+                raise SchemaValidationError("Missing active repair round")
+            elif payload.get("self_heal"):
+                if item.output_candidate or item.billing_status != "charged":
+                    raise SchemaValidationError("Closed repair round")
+                if node.node_kind == "task":
+                    updated = conn.execute(
+                        "UPDATE tasks SET self_heal_count=self_heal_count+1 "
+                        "WHERE run_id=? AND id=? AND self_heal_count<?", (rid, node.target_id, payload["heal_limit"]))
+                    if updated.rowcount != 1:
+                        raise SchemaValidationError("Task self-heal budget exhausted")
+                else:
+                    if state.repairs_used >= state.repair_limit:
+                        raise SchemaValidationError("Milestone repair budget exhausted")
+                    billed = replace(state, repairs_used=state.repairs_used + 1, revision=state.revision + 1)
+                    conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                                 "WHERE run_id=? AND node_kind=? AND target_id=?",
+                                 (billed.revision, json.dumps(asdict(billed), ensure_ascii=False),
+                                  rid, node.node_kind, node.target_id))
+                    self._log_event_in_conn(conn, rid, "milestone_fix_round", milestone_id=milestone_id,
+                                            payload={"round": billed.repairs_used, "call_id": payload["call_id"]})
+            self._log_event_in_conn(
+                conn, rid, "role_invoked", actor=f"{payload['role']}:{payload['model']}",
+                task_id=task_id, milestone_id=milestone_id, payload=payload,
+                message=f"Invoking {payload['role']} ({payload['provider']}/{payload['model']})",
+            )
+            return True
+
+    @staticmethod
+    def _task_void_credential(conn: sqlite3.Connection, state: NodeState) -> VoidCredential | None:
+        """Bind a refund to the registered task call. A fallback that ran or is unknown vetoes it."""
+        from .report import unstarted_call
+
+        item = registered_dispatch(state)
+        node = state.node
+        if not item or node.node_kind != "task":
+            return None
+        binding = dict(node_kind="task", target_id=node.target_id, cycle=state.cycle,
+                       round=item.round, candidate_id=item.input_candidate.candidate_id)
+        first = None
+        calls, done = {}, {}
+        for row in conn.execute(
+            "SELECT kind,payload_json FROM events WHERE run_id=? AND task_id=? AND "
+            "kind IN ('repair_round_registered','role_invoked','role_completed') ORDER BY id",
+            (node.run_id, node.target_id),
+        ):
+            data = json.loads(row["payload_json"])
+            if any(data.get(k) != v for k, v in binding.items()):
+                continue
+            if row["kind"] == "repair_round_registered":
+                if first:
+                    return None
+                first = data.get("operation_id")
+                continue
+            if data.get("purpose") != "task_repair":
+                continue
+            key = data.get("call_id")
+            if not key or not first or data.get("self_heal") or data.get("review_id") != item.trigger_review_id:
+                return None
+            if row["kind"] == "role_invoked":
+                if key in calls or data.get("attempt") != len(calls) + 1:
+                    return None
+                calls[key] = data
+            elif (key not in calls or key in done or not unstarted_call(calls[key], data, allow_auth=True)):
+                return None
+            else:
+                done[key] = "auth_failed" if data["status"] == "auth_failed" else data["failure_kind"]
+        if not calls or next(iter(calls)) != first or calls.keys() != done.keys():
+            return None
+        return VoidCredential(node, state.cycle, item.round, first, done[next(reversed(calls))])
+
+    def finish_failed_repair(self, expected: NodeState, mid: str, evidence: dict[str, Any]) -> bool:
+        """Close a rejected, completed output without refunding it or accepting its files."""
+        node = expected.node
+        tid = node.target_id if node.node_kind == "task" else None
+        item = registered_dispatch(expected)
+        if (not item or expected.merge_intent or evidence.get("result") not in ("blocked", "rejected", "gate_failed")
+                or evidence.get("baseline", {}).get("candidate") != asdict(item.input_candidate)
+                or evidence.get("baseline", {}).get("round") != item.round
+                or evidence.get("node_kind") != node.node_kind or evidence.get("target_id") != node.target_id
+                or evidence.get("cycle") != expected.cycle or evidence.get("issue_ids") != list(item.issue_ids)
+                or not re.fullmatch("repair/[0-9a-f]{32}", evidence.get("evidence_key", ""))
+                or evidence["evidence_key"] != "repair/" + str(evidence.get("operation_id"))
+                or not re.fullmatch("[0-9a-f]{64}", evidence.get("details_digest", ""))):
+            return False
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if (self._repair_state(conn, node) != expected or self._cycle_superseded(conn, expected.candidate)
+                    or self._repair_contract(conn, node.run_id) != Contract.V1):
+                return False
+            root = run_directory(Path(self._find_run_row(conn, node.run_id)["repo_path"]), node.run_id)
+            path = root / (evidence["evidence_key"] + ".json")
+            if (path.resolve().parent != root.resolve() / "repair" or path.is_symlink() or not path.is_file()
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != evidence["details_digest"]):
+                return False
+            # Unknown or only partially paired calls remain in flight. A receipt is not
+            # evidence of completion unless it belongs to the actual final writer.
+            calls, done = {}, {}
+            for row in conn.execute(
+                "SELECT kind,payload_json FROM events WHERE run_id=? AND task_id IS ? AND milestone_id=? "
+                "AND kind IN ('role_invoked','role_completed') ORDER BY id", (node.run_id, tid, mid)):
+                data = json.loads(row["payload_json"])
+                if (data.get("purpose") != node.node_kind + "_repair" or data.get("target_id") != node.target_id
+                        or data.get("cycle") != expected.cycle or data.get("round") != item.round
+                        or data.get("candidate_id") != item.input_candidate.candidate_id):
+                    continue
+                key = data.get("call_id")
+                if not key or key in done:
+                    return False
+                if row["kind"] == "role_invoked":
+                    if key in calls or data.get("attempt") != len(calls) + 1:
+                        return False
+                    calls[key] = data
+                elif key not in calls or any(data.get(k) != v for k, v in calls[key].items()):
+                    return False
+                else:
+                    done[key] = data
+            if not calls or calls.keys() != done.keys() or done[next(reversed(calls))].get("status") != "ok":
+                return False
+            attempts = tuple(RepairAttempt(c["attempt"], c["provider"] + ":" + c["model"], c["artifact_key"])
+                             for c in calls.values())
+            failed = replace(item, attempts=attempts, failure_key=evidence["evidence_key"])
+            state = expected
+            if node.node_kind == "milestone" and evidence["candidate"] != asdict(expected.candidate):
+                # A scoped integration can be committed in Git before its gate fails.
+                # Rebind only to the exact squash proved by the same integration receipt.
+                from . import git_ops
+
+                applied = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND milestone_id=? "
+                                       "AND kind='milestone_fix_applied' ORDER BY id DESC LIMIT 1",
+                                       (node.run_id, mid)).fetchone()
+                row = json.loads(applied[0]) if applied else {}
+                if not row.get("scoped") or row.get("integrated_candidate") != evidence["candidate"]:
+                    return False
+                raw = row["intent"]
+                source = Candidate(**{**raw["candidate"], "node": node})
+                intent = MergeIntent(**{**raw, "candidate": source, "path": MergePath.INTERNAL})
+                candidate = Candidate(**{**evidence["candidate"], "node": node})
+                repo = Path(self._find_run_row(conn, node.run_id)["repo_path"])
+                git_ops.check_candidate_ref(repo, candidate)
+                proof = git_ops.read_merge_facts(repo, intent)
+                if (not proof or raw != asdict(intent) or candidate.cycle != expected.cycle
+                        or asdict(candidate) != row["integrated_candidate"] or candidate.tree_sha != intent.expected_tree
+                        or candidate.candidate_sha != proof.result_sha or candidate.base_sha != item.input_candidate.base_sha
+                        or row["source_candidate"] != asdict(source) or source.cycle != expected.cycle):
+                    return False
+                failed = replace(failed, output_candidate=candidate)
+                state = replace(expected, candidate=candidate, pending=None, approval=None, gate_suite=None,
+                                superseded_candidates=(*expected.superseded_candidates, expected.candidate))
+            state = replace(state, rounds=(*expected.rounds[:-1], failed), revision=expected.revision + 1)
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (state.revision, json.dumps(asdict(state)), node.run_id, node.node_kind, node.target_id))
+            self._log_event_in_conn(conn, node.run_id, "repair_scope_checked", task_id=tid,
+                                    milestone_id=mid, payload=evidence)
+            self._log_event_in_conn(conn, node.run_id, "repair_attempt_failed", task_id=tid, milestone_id=mid,
+                                    payload=dict(node_kind=node.node_kind, target_id=node.target_id, cycle=state.cycle,
+                                                 round=item.round, call_id=next(reversed(calls)), revision=state.revision,
+                                                 candidate_id=state.candidate.candidate_id, repairs_used=state.repairs_used,
+                                                 input_candidate_id=item.input_candidate.candidate_id,
+                                                 result=evidence["result"], evidence_key=failed.failure_key))
+            return True
+
+    def void_unstarted_task(self, state: NodeState) -> bool:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_state(conn, state.node) != state:
+                return False
+            proof = self._task_void_credential(conn, state)
+            if not proof:
+                return False
+            item = replace(state.rounds[-1], billing_status="voided", void_reason=proof.reason)
+            return self.commit_repair(state.node, item, expected_revision=state.revision,
+                                      request_id=item.trigger_review_id, operation_id=proof.operation_id,
+                                      _conn=conn) is not None
+
+    @staticmethod
+    def _milestone_void_evidence(conn: sqlite3.Connection, state: NodeState, reason: str) -> str:
+        """Bind a refund to this registration and its actual provider or gate failure."""
+        node = state.node
+        item = state.rounds[-1]
+        calls, invoked = {}, {}
+        started = failed = None
+        environment = False
+        for row in conn.execute(
+            "SELECT kind,payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id IS NULL "
+            "AND kind IN ('role_invoked','role_completed','repair_scope_checked','gate_started','gate_receipt') "
+            "ORDER BY id", (node.run_id, node.target_id),
+        ):
+            data = json.loads(row["payload_json"])
+            if row["kind"] == "gate_started":
+                started, failed, environment = data, None, False
+                continue
+            if row["kind"] == "gate_receipt":
+                if (started and started.get("gate_suite_id") and data.get("environment_error")
+                        and all(started.get(k) == data.get(k) for k in
+                                ("gate_suite_id", "candidate", "index", "commands", "command", "checkout"))):
+                    failed = data.get("candidate")
+                    environment = bool(item.output_candidate and failed == asdict(item.output_candidate))
+                continue
+            if row["kind"] == "repair_scope_checked":
+                if (failed and data.get("candidate") == failed and data.get("charge_id") in calls
+                        and data.get("environment_error") is True):
+                    environment = True
+                continue
+            if (data.get("purpose") != "milestone_repair" or data.get("cycle") != state.cycle
+                    or data.get("round") != item.round or data.get("candidate_id") != item.input_candidate.candidate_id):
+                continue
+            key = data["call_id"]
+            if row["kind"] == "role_invoked":
+                if data.get("self_heal"):
+                    raise SchemaValidationError("Heal has a separate charge")
+                if not key or key in calls or data.get("attempt") != len(calls) + 1:
+                    raise SchemaValidationError("Ambiguous milestone void evidence")
+                calls[key] = None
+                invoked[key] = data
+            elif key in calls:
+                if calls[key] is not None or any(k not in data or data[k] != v for k, v in invoked[key].items()):
+                    raise SchemaValidationError("Mismatched milestone void evidence")
+                failure = data.get("failure_kind")
+                if any(data.get(k) for k in ("prompt_tokens", "completion_tokens", "cached_tokens", "cost_usd")):
+                    calls[key] = "metered"
+                elif data.get("status") == "error" and failure in ("startup_error", "template_error"):
+                    calls[key] = failure
+                else:
+                    calls[key] = data.get("status", "unknown")
+        refundable = ("startup_error", "template_error", "auth_failed")
+        if not calls or not (reason == "gate_environment" and environment
+                             or reason in (*refundable, "auth_expired") and all(v in refundable for v in calls.values())
+                             and calls[next(reversed(calls))] == ("auth_failed" if reason == "auth_expired" else reason)):
+            raise SchemaValidationError("Missing milestone void evidence")
+        return next(iter(calls))
+
+    def void_unstarted_milestone(self, state: NodeState, reason: str | None = None) -> bool:
+        """Never refund a fallback chain that already contains a real execution."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if state.node.node_kind != "milestone" or self._repair_state(conn, state.node) != state:
+                raise SchemaValidationError("Stale milestone charge")
+            item = registered_dispatch(state)
+            if not item or state.merge_intent:
+                return False
+            reasons = (reason,) if reason else ("startup_error", "template_error", "auth_failed", "gate_environment")
+            for cause in reasons:
+                try:
+                    key = self._milestone_void_evidence(conn, state, cause)
+                except SchemaValidationError:
+                    continue
+                change = replace(item, billing_status="voided", void_reason=cause)
+                return self.commit_repair(state.node, change, expected_revision=state.revision,
+                                          request_id=item.trigger_review_id, operation_id="void/" + key,
+                                          _conn=conn) is not None
+            return False
+
+    def void_repair_heal(self, state: NodeState, call_id: str, reason: str | None = None) -> bool:
+        """Refund only the latest independently charged mechanical attempt, once."""
+        from .report import unstarted_call
+
+        node = state.node
+        task = node.node_kind == "task"
+        item = state.rounds[-1]
+        key = (node.run_id, node.node_kind, node.target_id)
+        if not registered_dispatch(state) or state.merge_intent:
+            return False
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_state(conn, node) != state:
+                return False
+            calls, starts = {}, {}
+            environment = False
+            for row in conn.execute(
+                "SELECT kind,payload_json FROM events WHERE run_id=? AND kind IN "
+                "('role_invoked','role_completed','repair_scope_checked','repair_heal_voided') ORDER BY id",
+                (node.run_id,),
+            ):
+                data = json.loads(row["payload_json"])
+                if (data.get("node_kind"), data.get("target_id"), data.get("cycle")) != (*key[1:], state.cycle):
+                    continue
+                if row["kind"] == "repair_heal_voided" and data["call_id"] == call_id:
+                    return False
+                if row["kind"] == "repair_scope_checked":
+                    environment |= data.get("charge_id") == call_id and data.get("environment_error") is True
+                    continue
+                if data.get("round") != item.round or data.get("purpose") != node.node_kind + "_repair":
+                    continue
+                if data.get("candidate_id") != item.input_candidate.candidate_id:
+                    return False
+                cid = data["call_id"]
+                if row["kind"] == "role_invoked":
+                    if data.get("self_heal"):
+                        calls.clear()
+                        starts.clear()
+                        if cid != call_id:
+                            continue
+                    if calls or cid == call_id and data.get("self_heal"):
+                        if cid in starts or (starts and data.get("attempt") != starts[next(reversed(starts))]["attempt"] + 1):
+                            return False
+                        starts[cid], calls[cid] = data, None
+                elif cid in starts:
+                    if calls[cid] is not None or any(data.get(k) != v for k, v in starts[cid].items()):
+                        return False
+                    if unstarted_call(starts[cid], data, allow_auth=True):
+                        calls[cid] = "auth_failed" if data["status"] == "auth_failed" else data["failure_kind"]
+                    else:
+                        calls[cid] = "executed"
+            if not calls or any(value is None for value in calls.values()):
+                return False
+            if reason == "gate_environment":
+                if task or not environment:
+                    return False
+            else:
+                if "executed" in calls.values():
+                    return False
+                actual = calls[next(reversed(calls))]
+                if reason is not None and actual != reason:
+                    return False
+                reason = actual
+            if task:
+                updated = conn.execute("UPDATE tasks SET self_heal_count=self_heal_count-1 "
+                                       "WHERE run_id=? AND id=? AND self_heal_count>0", (node.run_id, node.target_id))
+                if not updated.rowcount:
+                    raise SchemaValidationError("Missing mechanical charge")
+            refunded = replace(state, revision=state.revision + 1, repairs_used=state.repairs_used - int(not task))
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (refunded.revision, json.dumps(asdict(refunded), ensure_ascii=False), *key))
+            payload = dict(operation_id="void-" + call_id, call_id=call_id, call_ids=list(calls), cycle=state.cycle,
+                           node_kind=node.node_kind, target_id=node.target_id, void_reason=reason,
+                           round=item.round if task else state.repairs_used, repairs_used=refunded.repairs_used)
+            self._log_event_in_conn(conn, node.run_id, "repair_heal_voided", payload=payload,
+                                    task_id=node.target_id if task else None,
+                                    milestone_id=None if task else node.target_id)
+            if not task:
+                self._log_event_in_conn(conn, node.run_id, "milestone_fix_round_voided",
+                                        milestone_id=node.target_id, payload=payload)
+            return True
+
+    def commit_repair(
+        self, node: NodeKey, change: NodeState | ReviewDispatch | Review | ReviewFailure | RepairRound | CycleOpening, *,
+        operation_id: str, expected_revision: int | None, request_id: str | None,
+        children: tuple[NodeState, ...] = (), deferral_ids: tuple[str, ...] | None = None,
+        entry: Literal["review", "takeover", "milestone_repair"] = "review",
+        _conn: sqlite3.Connection | None = None,
+    ) -> NodeState | None:
+        """NodeState is insert-only. Pass the previous pending ID and revision for updates.
+
+        Replay returns the current snapshot. A stale operation records one discard and
+        returns None. Only prepared, normalized values enter this transaction.
+        """
+        if not operation_id.strip():
+            raise SchemaValidationError("Missing repair operation ID")
+        if expected_revision is not None and (type(expected_revision) is not int or expected_revision < 0):
+            raise SchemaValidationError("Invalid expected revision")
+        key = (node.run_id, node.node_kind, node.target_id)
+        fingerprint = hashlib.sha256(json.dumps(
+            [type(change).__name__, entry, request_id, asdict(change)], sort_keys=True,
+        ).encode()).hexdigest()
+        with (nullcontext(_conn) if _conn is not None else self._connect()) as conn:
+            if _conn is None:
+                conn.execute("BEGIN IMMEDIATE")
+            if self._repair_contract(conn, node.run_id) != Contract.V1:
+                raise SchemaValidationError("Legacy run cannot acquire repair state")
+            current = self._repair_state(conn, node)
+            if isinstance(change, (ReviewDispatch, Review)) and change.request.no_commands:
+                if node.node_kind == "task":
+                    row = conn.execute("SELECT spec_json FROM tasks WHERE run_id=? AND id=?",
+                                       (node.run_id, node.target_id)).fetchone()
+                    required = json.loads(row[0]).get("verify_cmd") if row else True
+                else:
+                    row = conn.execute("SELECT gate_commands_json FROM milestones WHERE run_id=? AND id=?",
+                                       (node.run_id, node.target_id)).fetchone()
+                    required = json.loads(row[0]) if row else True
+                    if self._open_scope_deferrals_in_conn(conn, node.run_id, node.target_id):
+                        required = True
+                if required:
+                    raise SchemaValidationError("Registered plan requires real gate receipts")
+            prior = conn.execute(
+                "SELECT fingerprint,applied FROM review_repair_operations "
+                "WHERE run_id=? AND node_kind=? AND target_id=? AND operation_id=?", (*key, operation_id),
+            ).fetchone()
+            if prior:
+                if prior["fingerprint"] != fingerprint:
+                    raise SchemaValidationError("Conflicting repair operation ID")
+                return current if prior["applied"] else None
+
+            event: dict[str, Any] = {"operation_id": operation_id, "node_kind": node.node_kind,
+                                     "target_id": node.target_id, "request_id": request_id}
+            if current is None:
+                if isinstance(change, NodeState) and self._cycle_superseded(conn, change.candidate):
+                    raise SchemaValidationError("Stale initial repair cycle")
+                if (not isinstance(change, NodeState) or change.node != node or expected_revision is not None
+                        or request_id is not None or change.issues or change.reviews or change.rounds
+                        or change.revision or change.valid_rejects or change.repairs_used
+                        or change.superseded_candidates):
+                    raise SchemaValidationError("Expected initial repair state")
+                if change.pending:
+                    valid = (entry == "review" and change.pending.kind == "review"
+                             and not change.pending.request.correction)
+                else:
+                    valid = entry == ("takeover" if node.node_kind == "task" else "milestone_repair")
+                if not valid:
+                    raise SchemaValidationError("Invalid repair entry")
+                if change.approval or change.merge_intent:
+                    raise SchemaValidationError("Cannot seed decisions or merge intents")
+                state = change
+                if entry == "takeover":
+                    state = replace(change, duty=change.duty.triggered(takeover=True))
+                kind = "repair_started"
+                event["entry"] = entry
+                # Pin the server-selected snapshot at the first v1 state transition.
+                # Review request IDs can change on a retry, but the run input cannot.
+                original = conn.execute(
+                    "SELECT repo_path, rfc_snapshot_path FROM runs WHERE id=?", (node.run_id,)
+                ).fetchone()
+                directory = run_directory(Path(original["repo_path"]), node.run_id)
+                if original["rfc_snapshot_path"] or (directory / "00_RFC.md").is_file():
+                    from .evidence import run_snapshot_path
+                    snapshot = run_snapshot_path(directory, original["rfc_snapshot_path"])
+                    if snapshot is None or not snapshot.is_file():
+                        raise SchemaValidationError("Missing or unsafe RFC snapshot")
+                    event["rfc_sha256"] = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+                conn.execute(
+                    "INSERT INTO review_repair_state(run_id,node_kind,target_id,revision,state_json) VALUES (?,?,?,?,?)",
+                    (*key, state.revision, json.dumps(asdict(state), ensure_ascii=False)),
+                )
+            else:
+                if not isinstance(change, CycleOpening) and self._cycle_superseded(conn, current.candidate):
+                    raise SchemaValidationError("Repair belongs to a superseded retry cycle")
+                pending = current.pending.request if current.pending else None
+                if pending is None and isinstance(change, RepairRound):
+                    pending = repair_trigger(current)
+                if isinstance(change, (Review, ReviewFailure)):
+                    event.update(review_id=change.request.review_id,
+                                 review_kind=change.request.review_kind, correction=change.request.correction,
+                                 artifact_key=change.artifact_key,
+                                 reviewed_candidate_id=change.request.candidate.candidate_id)
+                replayed_review = isinstance(change, Review) and any(a.review == change for a in current.reviews)
+                replayed_round = (
+                    isinstance(change, RepairRound)
+                    and (change.output_candidate is not None or change.billing_status == "voided")
+                    and change.trigger_review_id == request_id
+                    and change in current.rounds
+                )
+                if replayed_review or replayed_round:
+                    # A second delivery of the same terminal result only binds its new ID.
+                    conn.execute("INSERT INTO review_repair_operations VALUES (?,?,?,?,?,1)",
+                                 (*key, operation_id, fingerprint))
+                    return current
+                if expected_revision != current.revision:
+                    reason = "stale_revision"
+                elif request_id != (pending.review_id if pending else None):
+                    reason = "stale_request"
+                elif isinstance(change, (Review, ReviewFailure)) and current.pending != Pending("review", change.request):
+                    reason = "stale_review"
+                elif any(self._repair_state(conn, child.node) != child for child in children):
+                    reason = "stale_child"
+                elif deferral_ids is not None and tuple(self._open_scope_deferrals_in_conn(
+                        conn, node.run_id, node.target_id)) != deferral_ids:
+                    reason = "stale_deferrals"
+                else:
+                    reason = ""
+                if reason:
+                    state = current
+                    kind = "repair_result_discarded"
+                    event["reason"] = reason
+                elif isinstance(change, ReviewFailure):
+                    kind = "review_unavailable" if change.unavailable else "review_invalid"
+                    event["error"] = change.error
+                    request = change.request
+                    if not request.correction and not change.unavailable:
+                        dispatch = ReviewDispatch(replace(request, correction=1), current.gate_suite)
+                        state = replace(queue_review(current, dispatch), correction_error=change.error)
+                        event["action"] = "correct"
+                    else:
+                        task_id = node.target_id if node.node_kind == "task" else None
+                        milestone_id = node.target_id if not task_id else conn.execute(
+                            "SELECT milestone_id FROM tasks WHERE run_id=? AND id=?", (node.run_id, task_id)
+                        ).fetchone()[0]
+                        decision_id = self._open_decision_in_conn(
+                            conn, node.run_id, "general", milestone_id, task_id, current.candidate.candidate_sha,
+                            prompt=("审核材料超出容量，请先人工拆分。批准仅重审原候选，拒绝将保持暂停。"
+                                    if change.needs_split else
+                                    (f"审核未完成。{change.error}。" if change.unavailable else
+                                     f"审核补正仍无效。{change.diagnostic}。")
+                                    + "批准仅对原候选重新审核，拒绝将保持暂停。"),
+                            reason="review_only",
+                        )
+                        state = self._repair_state(conn, node)
+                        event.update(action="wait", decision_id=decision_id)
+                elif isinstance(change, Review):
+                    state = apply_review(current, change)
+                    kind = "review_issues_updated"
+                    event.update(artifact_key=change.artifact_key,
+                                 verdict=state.reviews[-1].effective_verdict.value)
+                    for disposition in ("new_finding", "persistent", "regression", "resolved"):
+                        event[disposition] = [i.id for i in state.issues if i.last_review_id == change.request.review_id
+                                              and i.history[-1].disposition == disposition]
+                elif isinstance(change, ReviewDispatch):
+                    state = queue_review(current, change)
+                    kind = "review_requested"
+                elif isinstance(change, RepairRound):
+                    if node.node_kind == "task" and change.billing_status == "voided":
+                        proof = self._task_void_credential(conn, current)
+                        if (not proof or operation_id != proof.operation_id or change.void_reason != proof.reason
+                                or not proof.applies_to(current, call_id=operation_id.rsplit("/", 1)[-1])):
+                            raise SchemaValidationError("Missing or mismatched task void evidence")
+                        event["call_id"] = proof.call_id
+                    refund = node.node_kind == "milestone" and change.billing_status == "voided"
+                    if refund:
+                        if not current.rounds:
+                            raise SchemaValidationError("Missing milestone charge")
+                        event["call_id"] = self._milestone_void_evidence(conn, current, change.void_reason)
+                    if refund and change.output_candidate:
+                        # Ordinary fixes are already integrated when their first gate fails to start.
+                        last = current.rounds[-1]
+                        if (last.billing_status != "charged" or last.issue_ids or current.pending
+                                or current.gate_suite or current.candidate != last.output_candidate
+                                or change != replace(last, billing_status="voided", void_reason="gate_environment")):
+                            raise SchemaValidationError("Cannot refund a closed milestone round")
+                        state = replace(current, rounds=(*current.rounds[:-1], change),
+                                        repairs_used=current.repairs_used - 1, revision=current.revision + 1)
+                    else:
+                        state = apply_round(current, change)
+                    if change.output_candidate and node.node_kind == "task":
+                        routes = conn.execute(
+                            "SELECT payload_json FROM events WHERE run_id=? AND task_id=? AND kind='repair_routing' ORDER BY id",
+                            (node.run_id, node.target_id))
+                        for row in routes:
+                            route = json.loads(row[0])
+                            if (route.get("phase") == "result" and route.get("actual_target")
+                                    and route.get("cycle") == current.cycle and route.get("round") == change.round
+                                    and route.get("candidate_id") == current.candidate.candidate_id):
+                                takeover = route.get("role_takeover") is True
+                                duty = state.duty.triggered(takeover=takeover,
+                                                            upgraded=route.get("capability_upgrade") is True)
+                                if takeover and route.get("reason") in ("major_rework", "repeated_rejection"):
+                                    cause = (TakeoverReason.MAJOR if route["reason"] == "major_rework"
+                                             else TakeoverReason.SECOND_MINOR)
+                                    duty = replace(duty, takeover_reason=cause)
+                                state = replace(state, duty=duty)
+                                if route.get("status") == "ok":
+                                    conn.execute(
+                                        "UPDATE tasks SET current_role=?, escalated=MAX(escalated, ?) "
+                                        "WHERE run_id=? AND id=?",
+                                        (route["actual_target"]["role"], int(takeover), node.run_id, node.target_id),
+                                    )
+                    kind = ("repair_round_voided" if change.billing_status == "voided" else
+                            "repair_round_finished" if change.output_candidate else "repair_round_registered")
+                    event.update(round=change.round, void_reason=change.void_reason, receipt_key=change.receipt_key)
+                elif isinstance(change, CycleOpening):
+                    # Only the stored event can name the retried nodes; a caller cannot widen it.
+                    retries = [dict(row) for row in conn.execute(
+                        "SELECT id,run_id,kind,payload_json FROM events WHERE run_id=? AND kind='failure_retried' "
+                        "ORDER BY id", (node.run_id,))]
+                    stored = next((e for e in retries if e["id"] == change.scope.event_id), None)
+                    if (not stored or RetryScope.from_event(stored) != change.scope
+                            or node_cycle(retries, node) != change.scope.event_id):
+                        raise SchemaValidationError("Retry event does not open this node's cycle")
+                    state = open_cycle(current, change)
+                    kind = "repair_cycle_opened"
+                    event.update(previous_cycle=current.cycle, retry_event_id=change.scope.event_id)
+                else:
+                    raise SchemaValidationError("Cannot overwrite repair state")
+                # Opening a review wait has already committed this revision inside the transaction.
+                if not reason and event.get("action") != "wait":
+                    updated = conn.execute(
+                        "UPDATE review_repair_state SET revision=?,state_json=? "
+                        "WHERE run_id=? AND node_kind=? AND target_id=? AND revision=?",
+                        (state.revision, json.dumps(asdict(state), ensure_ascii=False), *key, expected_revision),
+                    )
+                    if updated.rowcount != 1:
+                        raise SchemaValidationError("Repair revision update failed")
+            applied = kind != "repair_result_discarded"
+            if applied:
+                projection = compatibility_projection(state)
+                raw = json.dumps(projection, ensure_ascii=False) if projection else None
+                if node.node_kind == "task":
+                    cursor = conn.execute(
+                        "UPDATE tasks SET last_review_json=?, review_reject_count=?, updated_at=? WHERE run_id=? AND id=?",
+                        (raw, state.valid_rejects, time.time(), node.run_id, node.target_id),
+                    )
+                else:
+                    cursor = conn.execute("UPDATE milestones SET review_json=?, updated_at=? WHERE run_id=? AND id=?",
+                                          (raw, time.time(), node.run_id, node.target_id))
+                if cursor.rowcount != 1:
+                    raise SchemaValidationError("Missing repair target")
+            conn.execute("INSERT INTO review_repair_operations VALUES (?,?,?,?,?,?)",
+                         (*key, operation_id, fingerprint, applied))
+            event.update(review_required=state.review_required, review_sources=state.duty.sources,
+                         cycle=state.cycle, revision=state.revision, candidate_id=state.candidate.candidate_id,
+                         valid_rejects=state.valid_rejects, repairs_used=state.repairs_used,
+                         pending_id=state.pending.request.review_id if state.pending else None,
+                         unresolved=[i.id for i in state.unresolved])
+            self._log_event_in_conn(conn, node.run_id, kind, payload=event,
+                                    task_id=node.target_id if node.node_kind == "task" else None,
+                                    milestone_id=node.target_id if node.node_kind == "milestone" else None)
+            if applied and isinstance(change, Review) and node.node_kind == "task" and (
+                    not state.pending or state.pending.kind == "repair"):
+                self._log_event_in_conn(
+                    conn, node.run_id, "task_review_rejected" if state.pending else "task_review_passed",
+                    task_id=node.target_id, actor=change.reviewer, payload=event,
+                    message=state.reviews[-1].effective_verdict.value,
+                )
+            if (applied and isinstance(change, Review) and node.node_kind == "milestone"
+                    and state.pending and state.pending.kind == "repair"):
+                self._log_event_in_conn(conn, node.run_id, "milestone_rejected", milestone_id=node.target_id,
+                                        actor=change.reviewer, payload=event,
+                                        message=state.reviews[-1].effective_verdict.value)
+            if kind == "repair_round_voided" and node.node_kind == "milestone":
+                self._log_event_in_conn(conn, node.run_id, "milestone_fix_round_voided",
+                                        milestone_id=node.target_id, payload={**event, "round": current.repairs_used})
+            return state if applied else None
 
     # ------------------------------------------------------------------
     # Runs
@@ -714,7 +1770,10 @@ class StateStore:
         self, conn: sqlite3.Connection, run_id: str, mode: str,
         approval_policy: ApprovalPolicy | None, guided_launch_selection: dict[str, Any] | None,
     ) -> None:
-        self._log_event_in_conn(conn, run_id, "run_created", message=f"Run created in {mode} mode")
+        # Every new run, including a lineage child, starts on the current repair contract. A child
+        # carries no counts, authorization or closures from its parent (RFC section 7).
+        self._log_event_in_conn(conn, run_id, "run_created", message=f"Run created in {mode} mode",
+                                payload={"repair_contract": REPAIR_CONTRACT})
         if approval_policy is not None:
             self._log_approval_policy_in_conn(conn, run_id, approval_policy)
         if guided_launch_selection is not None:
@@ -734,6 +1793,9 @@ class StateStore:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
+            self._repair_contract(conn, run_id)
+            if row["archived_at"] is not None:
+                raise RunTerminalError(run_id, "ARCHIVED")
             if row["status"] in _TERMINAL_RUN_STATUSES:
                 self._ensure_no_background_approval(conn, run_id)
                 raise RunTerminalError(run_id, row["status"])
@@ -744,6 +1806,8 @@ class StateStore:
             conflict = self._conflicting_run(conn, row)
             if conflict:
                 raise ActiveRunError(f"Repository already has active run {conflict}")
+            if row["status"] == RunStatus.READY_FOR_FINAL_GATE:
+                self._require_final_delivery(conn, run_id, row["result_sha"])
             conn.execute("INSERT INTO run_execution_locks (run_id, token) VALUES (?, ?)", (run_id, token))
         return token
 
@@ -793,7 +1857,15 @@ class StateStore:
         if self._live_background_approvals(conn, run_id):
             raise ActiveRunError(f"Run {run_id} is running a background final approval")
 
-    def try_dispatch_task(self, run_id: str, task_id: str) -> bool:
+    @staticmethod
+    def _task_waiting(conn: sqlite3.Connection, run_id: str, task_id: str) -> bool:
+        return bool(conn.execute(
+            "SELECT 1 FROM run_decisions d JOIN tasks t ON t.run_id=d.run_id "
+            "WHERE d.run_id=? AND t.id=? AND d.status='open' AND "
+            "(d.task_id=t.id OR (d.task_id IS NULL AND (d.milestone_id IS NULL OR d.milestone_id=t.milestone_id)))",
+            (run_id, task_id)).fetchone())
+
+    def try_dispatch_task(self, run_id: str, task_id: str, *, resume_existing: bool = False) -> bool:
         """Order task dispatch against a cross-process stop request."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -802,6 +1874,17 @@ class StateStore:
                 or row["status"] in _TERMINAL_RUN_STATUSES
                 or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()):
                 return False
+            # Approval to re-review never grants a fresh worker invocation.
+            if self._repair_contract(conn, run_id) == Contract.V1:
+                task = conn.execute("SELECT status FROM tasks WHERE run_id=? AND id=?", (run_id, task_id)).fetchone()
+                if (not task or task["status"] in (TaskStatus.PASSED, TaskStatus.FAILED, TaskStatus.WAITING_HUMAN)
+                        or self._task_waiting(conn, run_id, task_id)):
+                    return False
+                repair = self._repair_state(conn, NodeKey(run_id, "task", task_id))
+                if not resume_existing and (task["status"] != TaskStatus.PENDING or repair):
+                    return False
+                if repair and repair.pending and repair.pending.kind not in ("repair", "review"):
+                    return False
             updated = conn.execute("UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ?",
                                    (TaskStatus.RUNNING.value, time.time(), run_id, task_id))
             return updated.rowcount == 1
@@ -905,8 +1988,239 @@ class StateStore:
                 (RunStatus.FAILED.value, reason, now, now, run_id, RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value),
             )
 
+    @staticmethod
+    def _require_gate_events(conn: sqlite3.Connection, facts: ProgressFacts) -> None:
+        from . import evidence
+
+        if not facts.gates:
+            return
+        node = facts.candidate.node
+        validation = ValidationRound(facts.candidate, facts.gates.gate_suite_id, facts.commands)
+        rows = conn.execute("SELECT * FROM events WHERE run_id=? AND kind IN ('gate_started','gate_receipt') "
+                            "AND (task_id=? OR milestone_id=?) ORDER BY id",
+                            (node.run_id, node.target_id, node.target_id))
+        if evidence._index_gate_events(validation, map(dict, rows)).suite != facts.gates:
+            raise SchemaValidationError("Gate receipts changed")
+
+    @staticmethod
+    def _require_review_call(conn: sqlite3.Connection, state: NodeState, mid: str) -> None:
+        """Join the accepted PASS to its own metered, independently dispatched review."""
+        if not state.review_required and not state.reviews:
+            return
+        review = state.reviews[-1].review
+        request = review.request
+        node = state.node
+        task = node.node_kind == "task"
+        purpose = ("milestone_review" if not task else
+                   "task_scope_review" if request.review_kind == "task_scope_review" else "task_review")
+        wanted = dict(node_kind=node.node_kind, target_id=node.target_id, cycle=state.cycle,
+                      candidate_id=state.candidate.candidate_id, review_id=request.review_id,
+                      review_kind=request.review_kind, correction=request.correction, artifact_key=review.artifact_key)
+        records = []
+        for row in conn.execute(
+                "SELECT kind, milestone_id, task_id, payload_json FROM events WHERE run_id=? "
+                "AND kind IN ('role_invoked','role_completed','review_issues_updated') "
+                "AND task_id IS ? ORDER BY id", (node.run_id, node.target_id if task else None)):
+            payload = json.loads(row["payload_json"])
+            if not all(payload.get(k) == v for k, v in wanted.items()):
+                continue
+            if row["milestone_id"] != (None if task and row["kind"] == "review_issues_updated" else mid):
+                raise SchemaValidationError("Review call belongs to another milestone")
+            records.append((row["kind"], payload))
+        if not task:
+            events = [dict(row) for row in conn.execute(
+                "SELECT * FROM events WHERE run_id=? AND milestone_id=? AND kind='manual_handoff_returned' ORDER BY id",
+                (node.run_id, mid))]
+            required = {o["id"] for o in handoff_reviews(events, mid)}
+            if required != {check.id for check in review.handoff_checks} or len(required) != len(review.handoff_checks):
+                raise SchemaValidationError("Missing handoff review evidence")
+            refs = {r.id for r in request.evidence}
+            for check in review.handoff_checks:
+                if check.result != "resolved" or not check.evidence.strip() or not check.refs or not refs.issuperset(check.refs):
+                    raise SchemaValidationError("Unconfirmed handoff criterion")
+        if not review.artifact_key or [kind for kind, _ in records] != [
+                "role_invoked", "role_completed", "review_issues_updated"]:
+            raise SchemaValidationError("Missing or ambiguous review evidence")
+        start, end, accepted = (p for _, p in records)
+        role = start.get("role")
+        call_id = start.get("call_id")
+        if (not role or role in ("critical_executor", "bulk_worker", "tactical_planner")
+                or state.duty.original_role and role != state.duty.original_role
+                or not call_id or start.get("purpose") != purpose
+                or start.get("candidate_sha") != state.candidate.candidate_sha
+                or start.get("tree_sha") != state.candidate.tree_sha
+                or start.get("base_sha") != state.candidate.base_sha
+                or f"{start.get('provider')}:{start.get('model')}" != review.reviewer
+                or any(end.get(k) != v for k, v in start.items())
+                or end.get("status") != "ok" or end.get("exit_code") != 0
+                or accepted.get("operation_id") != "review-result/" + call_id
+                or accepted.get("verdict") != "PASS"):
+            raise SchemaValidationError("Review call and accepted result disagree")
+
+    def _scope_policy_event(self, conn: sqlite3.Connection, state: NodeState, mid: str) -> int | None:
+        if not state.reviews or state.reviews[-1].review.request.review_kind != "task_scope_review":
+            return None
+        rid, task = state.node.run_id, state.node.target_id
+        policy = self._latest_approval_policy_in_conn(conn, rid)
+        row = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND task_id=? AND milestone_id=? "
+                           "AND kind='task_scope_review_requested' ORDER BY id DESC LIMIT 1", (rid, task, mid)).fetchone()
+        payload = json.loads(row[0]) if row else {}
+        gate = conn.execute("SELECT gate_commands_json FROM milestones WHERE run_id=? AND id=?", (rid, mid)).fetchone()
+        children = conn.execute("SELECT spec_json FROM tasks WHERE run_id=? AND milestone_id=? AND id<>?",
+                                (rid, mid, task))
+        if (not policy or policy.event_id != payload.get("policy_event_id")
+                or "task_scope_amendment" in policy.policy.gates
+                or payload.get("candidate") != asdict(state.candidate)
+                or payload.get("review_id") != state.reviews[-1].review.request.review_id
+                or not any(command.strip() for command in json.loads(gate[0]))
+                or any(task in json.loads(child[0]).get("depends_on", []) for child in children)):
+            raise SchemaValidationError("Stale or unverified scope policy")
+        return policy.event_id
+
+    @staticmethod
+    def _require_handoff_proof(conn: sqlite3.Connection, repo: Path, task: sqlite3.Row, state: NodeState,
+                               obligation: dict, command: str) -> None:
+        from . import git_ops
+
+        rid, tid, mid = task["run_id"], task["id"], task["milestone_id"]
+        spec = json.loads(task["spec_json"])
+        persisted = StateStore._repair_state(conn, NodeKey(rid, "task", tid))
+        needs_review = bool(spec.get("reviewer_role") or task["escalated"] or obligation["issue_ids"]
+                            or task["last_review_json"])
+        candidate = state.candidate
+        if (state.node != NodeKey(rid, "task", tid) or state.merge_intent
+                or (not command and not state.review_required) or (command or "") != (spec.get("verify_cmd") or "") or mid != obligation["milestone_id"]
+                or state.cycle != obligation["retry_event_id"] or candidate.candidate_sha != obligation["handoff_sha"]
+                or candidate.base_sha != obligation["baseline_sha"] or StateStore._cycle_superseded(conn, candidate)
+                or (needs_review and not state.review_required)
+                or persisted != (state if state.review_required else None)):
+            raise SchemaValidationError("Changed handoff identity or missing review duty")
+        branch = conn.execute("SELECT branch_name FROM milestones WHERE run_id=? AND id=?", (rid, mid)).fetchone()
+        if (not branch or not branch[0] or git_ops._run_git(repo, [
+                "merge-base", "--is-ancestor", candidate.candidate_sha, "refs/heads/" + branch[0]], check=False).returncode):
+            raise SchemaValidationError("Handed-back commit is no longer in the milestone")
+        git_ops.check_candidate_ref(repo, candidate)
+        facts = ProgressFacts(candidate, (command,) if command else (), state.gate_suite, (), ())
+        require_progress(state, MergePath.TASK, facts)
+        StateStore._require_gate_events(conn, facts)
+        StateStore._require_review_call(conn, state, mid)
+
+    @staticmethod
+    def _handoff_verified(conn: sqlite3.Connection, rid: str, mid: str, task_id: str, repo: Path) -> bool:
+        """Revalidate the original, candidate-bound handoff proof whenever delivery advances."""
+        passed = conn.execute("SELECT id,payload_json FROM events WHERE run_id=? AND milestone_id=? AND task_id=? "
+                              "AND kind='task_passed' ORDER BY id DESC LIMIT 1", (rid, mid, task_id)).fetchone()
+        receipt = json.loads(passed["payload_json"]) if passed else {}
+        if not receipt.get("handoff_verified"):
+            return False
+        events = [dict(r) for r in conn.execute("SELECT * FROM events WHERE run_id=? AND id<? ORDER BY id",
+                                                (rid, passed["id"]))]
+        obligation = handoff_verification(events, task_id)
+        task = conn.execute("SELECT * FROM tasks WHERE run_id=? AND id=?", (rid, task_id)).fetchone()
+        state = StateStore._repair_state(conn, NodeKey(rid, "task", task_id))
+        if not state and receipt.get("lean_proof"):
+            state = decode_state(json.dumps(receipt["lean_proof"]))
+        if (not obligation or not task or not state or state.candidate.candidate_id != receipt.get("candidate_id")
+                or task["status"] != TaskStatus.PASSED or obligation["handoff_sha"] != receipt.get("handoff_sha")
+                or obligation["retry_event_id"] != receipt.get("retry_event_id")
+                or obligation["baseline_sha"] != receipt.get("baseline_sha") or obligation["paths"] != receipt.get("paths")):
+            raise SchemaValidationError("Invalid handoff verification evidence")
+        StateStore._require_handoff_proof(conn, repo, task, state, obligation, receipt.get("verify_cmd"))
+        return True
+
+    def _require_completed_tasks(self, conn: sqlite3.Connection, rid: str, mid: str) -> None:
+        from . import git_ops
+
+        repo = Path(self._find_run_row(conn, rid)["repo_path"])
+        rows = conn.execute("SELECT id,status,spec_json,escalated FROM tasks WHERE run_id=? AND milestone_id=?",
+                            (rid, mid))
+        for task in rows:
+            child = self._repair_state(conn, NodeKey(rid, "task", task["id"]))
+            spec = json.loads(task["spec_json"])
+            if task["status"] != TaskStatus.PASSED:
+                raise SchemaValidationError("Unfinished milestone tasks")
+            if self._handoff_verified(conn, rid, mid, task["id"], repo):
+                continue
+            prepared = None
+            if not child:
+                if task["escalated"] or spec.get("reviewer_role"):
+                    raise SchemaValidationError("Missing required child review")
+                prepared = conn.execute("SELECT payload_json,id FROM events WHERE run_id=? AND milestone_id=? "
+                                        "AND task_id=? AND kind='task_merge_prepared' ORDER BY id DESC LIMIT 1",
+                                        (rid, mid, task["id"])).fetchone()
+                if not prepared:
+                    raise SchemaValidationError("Missing child merge preparation")
+                child = decode_state(prepared[0])
+                if child.node != NodeKey(rid, "task", task["id"]) or child.review_required:
+                    raise SchemaValidationError("Invalid child merge preparation")
+            if (not child.merge_intent or child.merge_intent.path != MergePath.TASK
+                    or child.merge_intent.candidate != child.candidate):
+                raise SchemaValidationError("Missing child delivery")
+            command = spec.get("verify_cmd")
+            facts = ProgressFacts(child.candidate, (command,) if command else (), child.gate_suite,
+                                  (), (), child.candidate)
+            require_progress(child, MergePath.TASK, facts)
+            self._require_gate_events(conn, facts)
+            self._require_review_call(conn, child, mid)
+            self._require_merge_destination(conn, rid, mid, child.merge_intent)
+            passed = conn.execute("SELECT id,payload_json FROM events WHERE run_id=? AND milestone_id=? "
+                                  "AND task_id=? AND kind='task_passed' ORDER BY id DESC LIMIT 1",
+                                  (rid, mid, task["id"])).fetchone()
+            if not passed or prepared and prepared["id"] >= passed["id"]:
+                raise SchemaValidationError("Missing task completion")
+            completion = json.loads(passed["payload_json"])
+            proof = git_ops.read_merge_facts(repo, child.merge_intent, allow_descendant=True)
+            if (not proof or completion.get("cycle") != child.cycle or completion.get("commit_sha") != proof.result_sha
+                    or completion.get("merge_base_sha") != child.merge_intent.target_before
+                    or completion.get("candidate_id") != child.candidate.candidate_id):
+                raise SchemaValidationError("Invalid child merge evidence")
+
+    def _require_final_delivery(self, conn: sqlite3.Connection, run_id: str, sha: str | None) -> None:
+        from . import git_ops
+
+        if self._repair_contract(conn, run_id) != Contract.V1:
+            return
+        if not sha or self._list_open_decisions_in_conn(conn, run_id):
+            raise SchemaValidationError("Missing result or outstanding decisions")
+        rows = conn.execute("SELECT id,status,gate_commands_json FROM milestones WHERE run_id=?", (run_id,))
+        deliveries = {}
+        for row in rows:
+            mid = row["id"]
+            state = self._repair_state(conn, NodeKey(run_id, "milestone", mid))
+            if (row["status"] != TaskStatus.PASSED or self._open_scope_deferrals_in_conn(conn, run_id, mid)
+                    or not state or not state.merge_intent or state.merge_intent.path != MergePath.DELIVERY
+                    or state.merge_intent.candidate != state.candidate):
+                raise SchemaValidationError("Incomplete milestone delivery")
+            confirmed = state.reviews[-1].review.resolved_deferral_ids if state.reviews else ()
+            facts = ProgressFacts(state.candidate, tuple(json.loads(row["gate_commands_json"])),
+                                  state.gate_suite, (), confirmed, state.candidate)
+            require_progress(state, MergePath.DELIVERY, facts)
+            self._require_gate_events(conn, facts)
+            self._require_review_call(conn, state, mid)
+            self._require_completed_tasks(conn, run_id, mid)
+            self._require_merge_destination(conn, run_id, mid, state.merge_intent)
+            deliveries[mid] = state.merge_intent
+        last = conn.execute("SELECT milestone_id,payload_json FROM events WHERE run_id=? AND kind='milestone_passed' "
+                            "ORDER BY id DESC LIMIT 1", (run_id,)).fetchone()
+        if not last or last["milestone_id"] not in deliveries or json.loads(last["payload_json"]).get("result_sha") != sha:
+            raise SchemaValidationError("Missing final delivery checkpoint")
+        run = self._find_run_row(conn, run_id)
+        intent = deliveries[last["milestone_id"]]
+        if run["start_sha"] and intent.target_ref != "refs/heads/baton/runs/" + run_id:
+            raise SchemaValidationError("Wrong run branch")
+        proof = git_ops.read_merge_facts(Path(run["repo_path"]), intent)
+        if not proof or proof.target_sha != sha:
+            raise SchemaValidationError("Final result changed")
+
+    def require_final_delivery(self, run_id: str, sha: str | None) -> None:
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            self._require_final_delivery(conn, run_id, sha)
+
     def mark_run_ready(self, run_id: str, sha: str | None, summary: str) -> bool:
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._require_final_delivery(conn, run_id, sha)
             updated = conn.execute(
                 "UPDATE runs SET status = ?, result_sha = ?, summary = ?, updated_at = ? "
                 "WHERE id = ? AND status NOT IN (?, ?, ?, ?) "
@@ -985,8 +2299,39 @@ class StateStore:
             assert updated is not None
             return dict(updated)
 
+    @staticmethod
+    def _run_repair_states(conn: sqlite3.Connection, run_id: str) -> list[NodeState]:
+        rows = conn.execute("SELECT node_kind,target_id FROM review_repair_state WHERE run_id=? "
+                            "ORDER BY node_kind,target_id", (run_id,)).fetchall()
+        states = [StateStore._repair_state(conn, NodeKey(run_id, kind, target)) for kind, target in rows]
+        for event in conn.execute("SELECT task_id,payload_json FROM events "
+                                  "WHERE run_id=? AND kind='task_merge_prepared' ORDER BY id", (run_id,)):
+            prepared = decode_state(event["payload_json"])
+            if prepared.node != NodeKey(run_id, "task", event["task_id"]) or prepared.review_required:
+                raise SchemaValidationError("Invalid archived task preparation")
+            states.append(prepared)
+        for event in conn.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='task_passed'", (run_id,)):
+            raw = json.loads(event[0])
+            if raw.get("handoff_verified") and raw.get("lean_proof"):
+                states.append(decode_state(json.dumps(raw["lean_proof"])))
+        return states
+
     def unarchive_run(self, run_id: str, *, actor: str = "human") -> dict[str, Any]:
-        """Restore a previously archived run if doing so does not conflict with an active run."""
+        """Restore visibility if no active run conflicts. Recovery stays a separate explicit action.
+
+        Every current candidate must still be reachable through its exact ref. A missing or
+        moved ref keeps the run archived and is reported; no branch head stands in for it.
+        """
+        from . import git_ops
+
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            row = self._find_run_row(conn, run_id)
+            states = self._run_repair_states(conn, run_id) if row and row["archived_at"] is not None else []
+        for state in states:
+            current = (state.candidate, state.merge_intent.candidate if state.merge_intent else None)
+            for candidate in dict.fromkeys(c for c in current if c):
+                git_ops.check_candidate_ref(Path(row["repo_path"]), candidate)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._reap_stale_locks_in_conn(conn)
@@ -995,7 +2340,10 @@ class StateStore:
                 raise ValueError(f"Run '{run_id}' not found")
             if row["archived_at"] is None:
                 return dict(row)
-            if row["status"] in (s.value for s in _ACTIVE_RUN_STATUSES):
+            if self._run_repair_states(conn, run_id) != states:
+                raise ActiveRunError(f"Repair state of run {run_id} changed while unarchiving")
+            self._repair_contract(conn, run_id)
+            if row["status"] == RunStatus.FAILED or row["status"] in _ACTIVE_RUN_STATUSES:
                 conflict = self._conflicting_run(conn, row)
                 if conflict:
                     raise ActiveRunError(f"Repository already has active run {conflict}")
@@ -1010,6 +2358,40 @@ class StateStore:
             updated = self._find_run_row(conn, run_id)
             assert updated is not None
             return dict(updated)
+
+    def release_candidate_refs(self, run_id: str, *, purge: bool = False) -> dict[str, list[str]]:
+        """Permanently release this run's candidate refs by exact name and expected commit.
+
+        Without ``purge`` only a COMPLETED or SUPERSEDED run without an unfinished child run
+        qualifies. FAILED stays retryable and archived runs stay recoverable. Missing or
+        moved refs are only reported, never deleted or replaced.
+        """
+        from . import git_ops
+
+        settled = (RunStatus.COMPLETED.value, RunStatus.SUPERSEDED.value)
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            run = self._find_run_row(conn, run_id)
+            if run is None:
+                raise ValueError(f"Run '{run_id}' not found")
+            if self._executor_or_stop_pending(conn, run_id):
+                raise ActiveRunError(f"Run {run_id} still has an executor or a pending stop")
+            if not purge:
+                if run["status"] not in settled:
+                    raise ActiveRunError(f"Run {run_id} is {run['status']} and may still be recovered")
+                child = conn.execute(
+                    "SELECT id FROM runs WHERE parent_run_id=? AND status NOT IN (?, ?) ORDER BY id LIMIT 1",
+                    (run_id, *settled)).fetchone()
+                if child:
+                    raise ActiveRunError(f"Child run {child[0]} still depends on run {run_id}")
+            candidates = {candidate_ref(c): c for state in self._run_repair_states(conn, run_id)
+                          for c in registered_candidates(state)}
+        report: dict[str, list[str]] = {"released": [], "missing": [], "moved": []}
+        for ref, candidate in candidates.items():
+            report[git_ops.release_candidate_ref(Path(run["repo_path"]), candidate)].append(ref)
+        self.log_event(run_id, "candidate_refs_released", actor="human" if purge else "engine",
+                       payload={"purge": purge, **{k: len(v) for k, v in report.items()}})
+        return report
 
     def get_run_by_launch_request_id(self, request_id: str) -> dict[str, Any] | None:
         """Look up the run claimed by a non-null launch request ID."""
@@ -1092,6 +2474,8 @@ class StateStore:
             values.append(finished_at)
         values.append(run_id)
         with self._connect() as conn:
+            if status == RunStatus.READY_FOR_FINAL_GATE and self._repair_contract(conn, run_id) == Contract.V1:
+                raise SchemaValidationError("Use mark_run_ready for verified delivery")
             if status in (RunStatus.RUNNING, RunStatus.SUPERSEDED):
                 conn.execute("BEGIN IMMEDIATE")
                 self._reap_stale_locks_in_conn(conn)
@@ -1196,6 +2580,9 @@ class StateStore:
     def _ensure_resume_admission(self, conn: sqlite3.Connection, row: sqlite3.Row) -> None:
         """Check blockers shared by normal resumption and resumption from FAILED."""
         run_id = row["id"]
+        if row["archived_at"] is not None:
+            raise RunTerminalError(run_id, "ARCHIVED")
+        self._repair_contract(conn, run_id)
         self._ensure_no_background_approval(conn, run_id)
         self._reap_stale_locks_in_conn(conn)
         if self._executor_or_stop_pending(conn, run_id):
@@ -1241,13 +2628,16 @@ class StateStore:
         source: str = "human",
         setting: str | None = None,
         retry_model: str | None = None,
+        retry_task_ids: Sequence[str] | None = None,
         cfg: BatonConfig | None = None,
         before_retry: Callable[[], None] | None = None,
         resume_message: str | None = None,
     ) -> RetriedTasks:
         """Reopen a FAILED run: failed tasks and milestones go back to PENDING with fresh retry budgets.
 
-        Returns the reset task IDs. By default the run is left PAUSED. With ``resume_message`` it
+        With ``retry_task_ids`` (repair_contract=1 only) just those failed tasks are reset. Their
+        milestone is reopened for scheduling without a fresh repair budget, and the other failed
+        tasks stay FAILED. Returns the reset task IDs. By default the run is left PAUSED. With ``resume_message`` it
         becomes RUNNING and records ``run_resumed`` in the same transaction. The optional parts (a
         note for the next prompt, a scope extension, a longer gate timeout, a model override) are validated and
         recorded as events in the same transaction; a known ``idempotency_key`` returns the earlier
@@ -1256,7 +2646,8 @@ class StateStore:
         """
         from . import diagnosis  # diagnosis imports this module
 
-        options = (note, note_source, diagnosis_id, scope_extension, gate_timeout_sec, idempotency_key, retry_model)
+        options = (note, note_source, diagnosis_id, scope_extension, gate_timeout_sec, idempotency_key, retry_model,
+                   retry_task_ids)
         extended = source != "human" or any(option is not None for option in options)
         now = time.time()
         with self._connect() as conn:
@@ -1267,6 +2658,7 @@ class StateStore:
                 raise ValueError(f"Run '{run_id}' not found")
             if row["archived_at"] is not None:
                 raise RunTerminalError(run_id, "ARCHIVED")
+            contract = self._repair_contract(conn, run_id)
             events = [dict(r) for r in conn.execute(
                 "SELECT * FROM events WHERE run_id = ? ORDER BY id", (run_id,),
             )] if extended else []
@@ -1277,10 +2669,15 @@ class StateStore:
                         raise diagnosis.DiagnosisError(
                             "idempotency_key_conflict", "idempotency_key was already used for a handoff.",
                         )
+                    diagnosis.check_retry_replay(replay, retry_task_ids, retry_model)
                     return RetriedTasks(replay.get("task_ids") or [], applied=replay.get("applied"), replayed=True)
             if row["status"] != RunStatus.FAILED.value:
                 raise RunNotFailedError(f"Run {run_id} is {row['status']}, not FAILED")
             self._ensure_resume_admission(conn, row)
+            if source == "auto_apply" and diagnosis.parked_failures(events, {
+                r["id"] for r in conn.execute("SELECT id FROM tasks WHERE run_id=? AND status='FAILED'", (run_id,))
+            }):
+                raise diagnosis.DiagnosisError("parked_failures", "Select remaining failed tasks explicitly.")
             plan = None
             if extended:
                 plan = diagnosis.plan_retry(
@@ -1289,24 +2686,40 @@ class StateStore:
                     [dict(r) for r in conn.execute("SELECT * FROM milestones WHERE run_id = ?", (run_id,))],
                     note=note, note_source=note_source, diagnosis_id=diagnosis_id, scope_extension=scope_extension,
                     gate_timeout_sec=gate_timeout_sec, idempotency_key=idempotency_key,
-                    retry_model=retry_model, cfg=cfg,
+                    retry_model=retry_model, retry_task_ids=retry_task_ids, cfg=cfg,
+                    contract=contract,
                 )
-            task_ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM tasks WHERE run_id = ? AND status = ? ORDER BY id", (run_id, TaskStatus.FAILED.value),
-            )]
-            milestone_ids = [r["id"] for r in conn.execute(
-                "SELECT id FROM milestones WHERE run_id = ? AND status = ? ORDER BY idx",
-                (run_id, TaskStatus.FAILED.value),
-            )]
+            selection = plan.pop("selection", None) if plan is not None else None
+            if selection is None:
+                task_ids = [r["id"] for r in conn.execute(
+                    "SELECT id FROM tasks WHERE run_id = ? AND status = ? ORDER BY id",
+                    (run_id, TaskStatus.FAILED.value),
+                )]
+                milestone_ids = [r["id"] for r in conn.execute(
+                    "SELECT id FROM milestones WHERE run_id = ? AND status = ? ORDER BY idx",
+                    (run_id, TaskStatus.FAILED.value),
+                )]
+            else:
+                task_ids, milestone_ids = selection["task_ids"], []
             if before_retry is not None:
                 before_retry()
-            conn.execute(
+            # Only the reset tasks start a new cycle. Unselected failures keep their status and counters.
+            if self._repair_contract(conn, run_id) == Contract.V1:
+                conn.executemany(
+                    "UPDATE tasks SET escalated=0, current_role=assignee_role "
+                    "WHERE run_id=? AND id=? AND status=?",
+                    [(run_id, task_id, TaskStatus.FAILED.value) for task_id in task_ids],
+                )
+            conn.executemany(
                 "UPDATE tasks SET status = ?, self_heal_count = 0, review_reject_count = 0, updated_at = ? "
-                "WHERE run_id = ? AND status = ?",
-                (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value),
+                "WHERE run_id = ? AND id = ? AND status = ?",
+                [(TaskStatus.PENDING.value, now, run_id, task_id, TaskStatus.FAILED.value) for task_id in task_ids],
             )
-            conn.execute("UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND status = ?",
-                         (TaskStatus.PENDING.value, now, run_id, TaskStatus.FAILED.value))
+            conn.executemany(
+                "UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ?",
+                [(TaskStatus.PENDING.value, now, run_id, milestone_id, TaskStatus.FAILED.value)
+                 for milestone_id in (milestone_ids if selection is None else [selection["milestone_id"]])],
+            )
             status = RunStatus.RUNNING if resume_message is not None else RunStatus.PAUSED
             conn.execute("UPDATE runs SET status = ?, finished_at = NULL, updated_at = ? WHERE id = ?",
                          (status.value, now, run_id))
@@ -1320,6 +2733,12 @@ class StateStore:
                 return int(cursor.lastrowid)
 
             payload: dict[str, Any] = {"task_ids": task_ids, "milestone_ids": milestone_ids}
+            if contract == Contract.V1:
+                payload["repair_contract"] = 1
+            if selection is not None:
+                # The parent is reopened only so the selected tasks can run: its cycle and used rounds stay.
+                payload.update(reopened_milestone_ids=[selection["milestone_id"]], retry_task_ids=task_ids,
+                               remaining_task_ids=selection["remaining_task_ids"])
             applied = None
             if plan is not None:
                 # The approval policy in force, so a briefing can set the action beside it.
@@ -1349,7 +2768,10 @@ class StateStore:
                 )
                 if retry_model is not None:
                     applied["retry_model"] = payload["retry_model"] = plan["retry_model"]
-            insert("failure_retried", f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})", payload)
+            message = f"Retrying failed run ({', '.join(task_ids) or 'no failed tasks'})"
+            if selection is not None and selection["remaining_task_ids"]:
+                message += f"; still failed: {', '.join(selection['remaining_task_ids'])}"
+            insert("failure_retried", message, payload)
             if resume_message is not None:
                 self._log_event_in_conn(conn, run_id, "run_resumed", actor=actor, message=resume_message)
         return RetriedTasks(task_ids, applied=applied)
@@ -1372,7 +2794,8 @@ class StateStore:
             if retry is None:
                 return False
             payload = json.loads(retry["payload_json"])
-            if payload.get("mode") == "handoff" or not payload.get("milestone_ids"):
+            reopened = [*(payload.get("milestone_ids") or []), *(payload.get("reopened_milestone_ids") or [])]
+            if payload.get("mode") == "handoff" or not reopened:
                 return False
             # A milestone that already started in this retry must keep the progress it made.
             milestones = {
@@ -1380,10 +2803,10 @@ class StateStore:
                     "SELECT id, status FROM milestones WHERE run_id = ?", (run_id,),
                 )
             }
-            if any(milestones.get(mid) != TaskStatus.PENDING.value for mid in payload["milestone_ids"]):
+            if any(milestones.get(mid) != TaskStatus.PENDING.value for mid in reopened):
                 return False
             now = time.time()
-            for table, ids in (("milestones", payload["milestone_ids"]), ("tasks", payload.get("task_ids", []))):
+            for table, ids in (("milestones", reopened), ("tasks", payload.get("task_ids", []))):
                 conn.executemany(
                     f"UPDATE {table} SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ?",
                     [(TaskStatus.FAILED.value, now, run_id, item, TaskStatus.PENDING.value) for item in ids],
@@ -1432,6 +2855,8 @@ class StateStore:
         """
         from . import diagnosis  # diagnosis imports this module
 
+        if rerun_failed_tasks is not None and type(rerun_failed_tasks) is not bool:
+            raise diagnosis.DiagnosisError("invalid_handoff_option", "rerun_failed_tasks must be a boolean.")
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if idempotency_key is not None:
@@ -1448,6 +2873,9 @@ class StateStore:
             row = self._find_run_row(conn, run_id)
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
+            if row["archived_at"] is not None:
+                raise RunTerminalError(run_id, "ARCHIVED")
+            self._repair_contract(conn, run_id)
             if idempotency_key is not None:
                 events = [dict(r) for r in conn.execute(
                     "SELECT * FROM events WHERE run_id = ? AND kind = 'failure_retried' ORDER BY id", (run_id,),
@@ -1458,11 +2886,21 @@ class StateStore:
                         raise diagnosis.DiagnosisError(
                             "idempotency_key_conflict", "idempotency_key was already used for a non-handoff retry.",
                         )
+                    diagnosis.check_handoff_replay(replay, rerun_failed_tasks, receipt={
+                        "handoff_sha": handoff_sha, "baseline_sha": baseline_sha, "branch_name": branch_name,
+                        "handoff_milestone_id": milestone_id,
+                    })
                     return RetriedTasks(replay.get("task_ids") or [], applied=replay.get("applied"), replayed=True)
 
             if row["status"] != RunStatus.FAILED.value:
                 raise RunNotFailedError(f"Run {run_id} is {row['status']}, not FAILED")
             self._ensure_resume_admission(conn, row)
+            if self._repair_contract(conn, run_id) == Contract.V1:
+                return self._return_handoff_v1(
+                    conn, run_id, milestone_id=milestone_id, branch_name=branch_name, baseline_sha=baseline_sha,
+                    handoff_sha=handoff_sha, note=clean_note, idempotency_key=idempotency_key,
+                    rerun_failed_tasks=rerun_failed_tasks, changed_files=changed_files,
+                    before_return=before_return, resume_message=resume_message)
 
             now = time.time()
             milestone = conn.execute(
@@ -1541,6 +2979,471 @@ class StateStore:
                 self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=resume_message)
         return RetriedTasks(all_task_ids, applied=applied)
 
+    def _return_handoff_v1(
+        self, conn: sqlite3.Connection, run_id: str, *, milestone_id: str, branch_name: str, baseline_sha: str,
+        handoff_sha: str, note: str | None, idempotency_key: str | None, rerun_failed_tasks: bool | None,
+        changed_files: Sequence[str] | None, before_return: Callable[[], None] | None, resume_message: str | None,
+    ) -> RetriedTasks:
+        """Freeze the per-task handoff plan. Nothing passes here: verification runs on the fixed commit later."""
+        from . import diagnosis, git_ops, handoff
+
+        milestone = conn.execute("SELECT status,branch_name FROM milestones WHERE run_id = ? AND id = ?",
+                                 (run_id, milestone_id)).fetchone()
+        if milestone is None:
+            raise ValueError(f"Run {run_id} has no milestone {milestone_id!r}")
+        events = [dict(r) for r in conn.execute("SELECT * FROM events WHERE run_id = ? ORDER BY id", (run_id,))]
+        if any(e["kind"] == "manual_handoff_returned" and json.loads(e["payload_json"]).get("handoff_sha") == handoff_sha
+               for e in events):
+            # A second request with another key must not apply the same manual commit again.
+            raise diagnosis.DiagnosisError("handoff_already_returned",
+                                           f"Manual commit {handoff_sha[:7]} was already handed back.")
+        tasks = [dict(r) for r in conn.execute(
+            "SELECT id, status, spec_json, last_error FROM tasks WHERE run_id = ? AND milestone_id = ? ORDER BY id",
+            (run_id, milestone_id))]
+        states = {t["id"]: self._repair_state(conn, NodeKey(run_id, "task", t["id"])) for t in tasks}
+        if milestone["branch_name"] != branch_name or milestone["status"] != TaskStatus.FAILED:
+            raise diagnosis.DiagnosisError("handoff_changed", "Wrong handoff branch or milestone.")
+        repo = Path(self._find_run_row(conn, run_id)["repo_path"])
+        operations = handoff.handoff_operations(repo, branch_name, baseline_sha, handoff_sha)
+        if set(operations) != set(changed_files or ()):
+            raise diagnosis.DiagnosisError("handoff_changed", "The handoff change list does not match Git.")
+        grants = {tid: self._grants_in_conn(conn, s.node) for tid, s in states.items() if s}
+        deliveries = {}
+        for task in tasks:
+            tid = task["id"]
+            prior = states[tid]
+            if prior:
+                git_ops.check_candidate_ref(repo, prior.candidate)
+                deliveries[tid] = git_ops.delivery_paths(repo, prior.candidate)
+            elif not json.loads(task["spec_json"]).get("allowed_paths"):
+                prepared = next((e for e in reversed(events) if e["kind"] == "task_merge_prepared"
+                                 and e["task_id"] == tid), None)
+                if prepared:
+                    delivery = decode_state(prepared["payload_json"]).candidate
+                    git_ops.check_candidate_ref(repo, delivery)
+                    deliveries[tid] = git_ops.delivery_paths(repo, delivery)
+        parent = self._repair_state(conn, NodeKey(run_id, "milestone", milestone_id))
+        parent_grants = self._grants_in_conn(conn, parent.node) if parent else ()
+        plan, record = _plan_handoff(run_id, milestone_id, baseline_sha, handoff_sha, tasks, events, states,
+                                     changed_files, rerun_failed_tasks, operations=operations, grants=grants,
+                                     deliveries=deliveries, milestone_state=parent, milestone_grants=parent_grants)
+        rerun_ids, verify_ids = record["rerun_task_ids"], record["verify_task_ids"]
+        untouched_ids = record["untouched_task_ids"]
+        if before_return is not None:
+            before_return()
+
+        now = time.time()
+        conn.execute("UPDATE milestones SET status = ?, review_json = NULL, updated_at = ? WHERE run_id = ? AND id = ?",
+                     (TaskStatus.PENDING.value, now, run_id, milestone_id))
+        # Verify-only tasks keep their cycle counters: a handoff grants no free rounds.
+        conn.executemany(
+            "UPDATE tasks SET status = ?, last_error = NULL, worktree_path = NULL, updated_at = ? "
+            "WHERE run_id = ? AND id = ? AND status = ?",
+            [(TaskStatus.PENDING.value, now, run_id, tid, TaskStatus.FAILED.value) for tid in verify_ids])
+        conn.executemany(
+            "UPDATE tasks SET status = ?, attempts = 0, self_heal_count = 0, review_reject_count = 0, escalated = 0, "
+            "last_error = NULL, worktree_path = NULL, updated_at = ? WHERE run_id = ? AND id = ? AND status = ?",
+            [(TaskStatus.PENDING.value, now, run_id, tid, TaskStatus.FAILED.value) for tid in rerun_ids])
+        status = RunStatus.RUNNING if resume_message is not None else RunStatus.PAUSED
+        conn.execute("UPDATE runs SET status = ?, finished_at = NULL, updated_at = ? WHERE id = ?",
+                     (status.value, now, run_id))
+
+        targets = sorted([*rerun_ids, *verify_ids])
+        receipt = {"branch_name": branch_name, "baseline_sha": baseline_sha, "handoff_sha": handoff_sha}
+        applied: dict[str, Any] = {"handoff_sha": handoff_sha, "note": note}
+        if rerun_failed_tasks is not None:
+            applied["rerun_failed_tasks"] = rerun_failed_tasks
+        groups = {"rerun_task_ids": rerun_ids, "verify_task_ids": verify_ids, "remaining_task_ids": untouched_ids}
+        self._log_event_in_conn(
+            conn, run_id, "manual_handoff_returned", actor="human", milestone_id=milestone_id,
+            message=f"Handed back manual commit {handoff_sha[:7]} on {branch_name}",
+            payload={"milestone_id": milestone_id, **receipt, "resolved_task_ids": [], **groups,
+                     "handoff_plan": record, **({"note": note} if note else {})},
+        )
+        message = f"Resumed {milestone_id} after manual handoff ({handoff_sha[:7]})"
+        if untouched_ids:
+            message += f"; still failed: {', '.join(untouched_ids)}"
+        self._log_event_in_conn(
+            conn, run_id, "failure_retried", actor="human", message=message,
+            payload={
+                "task_ids": targets, "milestone_ids": [] if targets else [milestone_id],
+            "source": "human", "mode": "handoff", "repair_contract": 1, "handoff_milestone_id": milestone_id,
+            **({"reopened_milestone_ids": [milestone_id]} if targets else {}),
+            **({"retry_task_ids": targets} if untouched_ids else {}),
+            **groups, **receipt, "note": note, "note_source": "human" if note else None,
+                "diagnosis_id": None, "idempotency_key": idempotency_key, "applied": applied,
+            },
+        )
+        if resume_message is not None:
+            self._log_event_in_conn(conn, run_id, "run_resumed", actor="human", message=resume_message)
+        return RetriedTasks(targets, applied=applied)
+
+    def complete_handoff_verification(
+        self, run_id: str, task_id: str, *, handoff_sha: str, verify_cmd: str, duration_sec: float,
+        verified_state: NodeState | None = None,
+    ) -> bool:
+        """Only a verified, unchanged manual candidate can complete without a second merge."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._repair_contract(conn, run_id) != Contract.V1:
+                raise SchemaValidationError("Handoff verification requires repair_contract=1")
+            run = self._find_run_row(conn, run_id)
+            events = [dict(r) for r in conn.execute("SELECT * FROM events WHERE run_id=? ORDER BY id", (run_id,))]
+            obligation = handoff_verification(events, task_id)
+            task = conn.execute("SELECT * FROM tasks WHERE run_id=? AND id=?", (run_id, task_id)).fetchone()
+            if (not run or run["archived_at"] is not None or run["status"] != RunStatus.RUNNING
+                    or not verified_state or not obligation or obligation["handoff_sha"] != handoff_sha or not task
+                    or task["status"] not in (TaskStatus.RUNNING, TaskStatus.GATE_CHECKING, TaskStatus.REVIEWING)
+                    or self._task_waiting(conn, run_id, task_id)
+                    or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (run_id,)).fetchone()):
+                return False
+            self._require_handoff_proof(conn, Path(run["repo_path"]), task, verified_state, obligation, verify_cmd)
+            self._update_task_in_conn(conn, run_id, task_id, status=TaskStatus.PASSED, duration_sec=duration_sec,
+                                      last_error=None)
+            self._log_event_in_conn(
+                conn, run_id, "task_passed", actor="engine", task_id=task_id, milestone_id=obligation["milestone_id"],
+                message=f"Task {task_id} verified on handed-back commit {handoff_sha[:7]}",
+                payload={"handoff_sha": handoff_sha, "baseline_sha": obligation["baseline_sha"],
+                         "source": "manual_handoff", "handoff_verified": True, "verify_cmd": verify_cmd,
+                         "paths": obligation["paths"], "retry_event_id": obligation["retry_event_id"],
+                         "candidate_id": verified_state.candidate.candidate_id, "cycle": verified_state.cycle,
+                         **({} if verified_state.review_required else {"lean_proof": asdict(verified_state)})},
+            )
+            return True
+
+    def freeze_merge_branches(self, run_id: str, base: str, result: str) -> None:
+        """Freeze the branches actually selected at startup, including non-lineage runs."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            run = self._find_run_row(conn, run_id)
+            if (self._repair_contract(conn, run_id) != Contract.V1 or not base or not result or base == result
+                    or run["base_ref"] and base != run["base_ref"]
+                    or run["start_sha"] and result != "baton/runs/" + run_id):
+                raise SchemaValidationError("Invalid merge branches")
+            row = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='merge_branches' "
+                               "ORDER BY id LIMIT 1", (run_id,)).fetchone()
+            branches = {"base": base, "result": result}
+            if not row:
+                self._log_event_in_conn(conn, run_id, "merge_branches", payload=branches)
+            elif json.loads(row[0]) != branches:
+                raise SchemaValidationError("Merge branches changed")
+
+    def _require_merge_destination(self, conn: sqlite3.Connection, rid: str, mid: str,
+                                   intent: MergeIntent) -> None:
+        run = self._find_run_row(conn, rid)
+        row = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND kind='merge_branches' "
+                           "ORDER BY id LIMIT 1", (rid,)).fetchone()
+        branches = json.loads(row[0]) if row else {}
+        base = run["base_ref"] or branches.get("base")
+        result = "baton/runs/" + rid if run["start_sha"] else branches.get("result")
+        branch = conn.execute("SELECT branch_name FROM milestones WHERE run_id=? AND id=?", (rid, mid)).fetchone()[0]
+        if not base or not result or not branch or len({base, result, branch}) != 3:
+            raise SchemaValidationError("Missing or overlapping merge branches")
+        destination = result if intent.path == MergePath.DELIVERY else branch
+        if intent.target_ref != "refs/heads/" + destination:
+            raise SchemaValidationError("Wrong merge target for this node")
+
+    def _merge_inputs(self, conn: sqlite3.Connection, state: NodeState, path: MergePath,
+                      facts: ProgressFacts) -> str:
+        """Read the plan, obligations and outstanding work inside the write transaction."""
+        node = state.node
+        rid = node.run_id
+        task = path == MergePath.TASK
+        run = self._find_run_row(conn, rid)
+        if (not run or run["archived_at"] is not None or self._cycle_superseded(conn, state.candidate)
+                or run["status"] not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
+                or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
+            raise SchemaValidationError("Run cannot advance")
+        if task:
+            row = conn.execute("SELECT milestone_id, spec_json, status, escalated FROM tasks WHERE run_id=? AND id=?",
+                               (rid, node.target_id)).fetchone()
+            mid = row["milestone_id"]
+            spec = json.loads(row["spec_json"])
+            command = spec.get("verify_cmd")
+            commands = (command,) if command else ()
+            self._scope_policy_event(conn, state, mid)
+            if (spec.get("reviewer_role") or row["escalated"]) and not state.review_required:
+                raise SchemaValidationError("Planned task review missing")
+        else:
+            mid = node.target_id
+            row = conn.execute("SELECT gate_commands_json, status FROM milestones WHERE run_id=? AND id=?",
+                               (rid, mid)).fetchone()
+            commands = tuple(json.loads(row["gate_commands_json"]))
+            if tuple(self._open_scope_deferrals_in_conn(conn, rid, mid)) != facts.open_deferrals:
+                raise SchemaValidationError("Scope deferrals changed")
+            self._require_completed_tasks(conn, rid, mid)
+        if row["status"] == TaskStatus.PASSED:
+            raise SchemaValidationError("Node already completed")
+        if path != MergePath.INTERNAL and commands != facts.commands:
+            raise SchemaValidationError("Gate commands changed")
+        if any(d["milestone_id"] in (None, mid) and (not task or d["task_id"] in (None, node.target_id))
+               for d in self._list_open_decisions_in_conn(conn, rid)):
+            raise SchemaValidationError("Pending decision prevents merge")
+        require_progress(state, path, facts)
+        self._require_gate_events(conn, facts)
+        if path != MergePath.INTERNAL:
+            self._require_review_call(conn, state, mid)
+        return mid
+
+    def _verify_merge_result(self, conn: sqlite3.Connection, state: NodeState, facts: ProgressFacts,
+                             mid: str, expected_sha: str | None = None) -> str:
+        from . import git_ops
+
+        intent = state.merge_intent
+        if not intent or self._merge_inputs(conn, state, intent.path, facts) != mid:
+            raise SchemaValidationError("Invalid merge destination")
+        rid = state.node.run_id
+        self._require_merge_destination(conn, rid, mid, intent)
+        repo = Path(self._find_run_row(conn, rid)["repo_path"])
+        proof = git_ops.read_merge_facts(repo, intent)
+        source_sha = proof.result_sha if proof and intent.path == MergePath.INTERNAL else intent.source_sha
+        if (not proof or (expected_sha is not None and proof.result_sha != expected_sha)
+                or git_ops.resolve_ref_sha(repo, intent.source_ref) != source_sha):
+            raise SchemaValidationError("Missing or mismatched merge receipt")
+        require_completion(state, facts, intent=intent, result_sha=proof.result_sha,
+                           target_sha=proof.target_sha, target_tree=proof.target_tree)
+        return proof.result_sha
+
+    def finish_internal_merge(self, active: NodeState, integrated: Candidate, *, scoped: bool,
+                              preview: NodeState, facts: ProgressFacts) -> NodeState:
+        """A scoped round stays open across integrated gate failures and its bounded heals."""
+        node = active.node
+        intent = active.merge_intent
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if (not intent or intent.path != MergePath.INTERNAL or integrated.tree_sha != intent.expected_tree
+                    or self._repair_state(conn, node) != active):
+                raise SchemaValidationError("Stale internal merge")
+            if (preview.merge_intent != intent or preview.node != node or integrated.node != node
+                    or integrated.cycle != active.cycle or integrated.candidate_id == intent.candidate.candidate_id
+                    or integrated.base_sha != active.candidate.base_sha):
+                raise SchemaValidationError("Integration preview changed")
+            self._verify_merge_result(conn, preview, facts, node.target_id, integrated.candidate_sha)
+            state = replace(active, merge_intent=None, revision=active.revision + 1)
+            if not scoped:
+                if state.current_rounds:
+                    item = replace(state.current_rounds[-1], output_candidate=integrated)
+                    state = apply_round(state, item)
+                else:
+                    state = replace(state, candidate=integrated, gate_suite=None)
+            conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (state.revision, json.dumps(asdict(state)), node.run_id, node.node_kind, node.target_id))
+            self._log_event_in_conn(conn, node.run_id, "milestone_fix_applied", milestone_id=node.target_id,
+                                    payload=dict(round=state.repairs_used, commit_sha=integrated.candidate_sha,
+                                                 candidate_id=integrated.candidate_id, scoped=scoped,
+                                                 source_candidate=asdict(intent.candidate), intent=asdict(intent),
+                                                 integrated_candidate=asdict(integrated)))
+            return state
+
+    def record_merge_intent(self, state: NodeState, facts: ProgressFacts, intent: MergeIntent,
+                            *, active: NodeState | None = None) -> NodeState:
+        """Persist once before touching the target ref. A retry must reconcile the existing intent."""
+        node = state.node
+        task = node.node_kind == "task"
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            lean = task and not state.review_required
+            expected_state = None if lean else (active or state)
+            if self._repair_contract(conn, node.run_id) != Contract.V1 or self._repair_state(conn, node) != expected_state:
+                raise SchemaValidationError("Stale merge state")
+            if (intent.path == MergePath.INTERNAL) != bool(active):
+                raise SchemaValidationError("Internal integration needs active state")
+            if active:
+                if intent.path != MergePath.INTERNAL or active.merge_intent or active.node != node:
+                    raise SchemaValidationError("Invalid active integration")
+                expected = (apply_round(active, state.current_rounds[-1]) if active.current_rounds else
+                            replace(active, candidate=intent.candidate, gate_suite=None))
+                if expected != state:
+                    raise SchemaValidationError("Integration does not match active round")
+            milestone_id = self._merge_inputs(conn, state, intent.path, facts)
+            self._require_merge_destination(conn, node.run_id, milestone_id, intent)
+            updated = prepare_merge(state, facts, intent)
+            if lean:
+                # No repair ledger for ordinary unreviewed work. Keep its intent in the event log.
+                if conn.execute("SELECT 1 FROM events WHERE run_id=? AND task_id=? AND kind='task_merge_prepared'",
+                                (node.run_id, node.target_id)).fetchone():
+                    raise SchemaValidationError("Outstanding task merge intent")
+                self._log_event_in_conn(conn, node.run_id, "task_merge_prepared", task_id=node.target_id,
+                                        milestone_id=milestone_id, payload=asdict(updated))
+                return updated
+            if active:
+                updated = replace(active, merge_intent=intent, revision=active.revision + 1)
+            conn.execute("UPDATE review_repair_state SET revision=?, state_json=? "
+                         "WHERE run_id=? AND node_kind=? AND target_id=?",
+                         (updated.revision, json.dumps(asdict(updated)), node.run_id, node.node_kind, node.target_id))
+            self._log_event_in_conn(conn, node.run_id, "merge_intent", payload=asdict(intent),
+                                    task_id=node.target_id if task else None, milestone_id=milestone_id)
+            return updated
+
+    def read_approval(self, binding: ApprovalBinding) -> ApprovalBinding | None:
+        """Return only the current, purpose-bound authority. Retry is spent by the resume transaction."""
+        node = binding.candidate.node
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            if self._repair_contract(conn, node.run_id) != Contract.V1:
+                return None
+            current = self._repair_state(conn, node)
+            policy = self._latest_approval_policy_in_conn(conn, node.run_id)
+            if (not current or self._cycle_superseded(conn, current.candidate)
+                    or current.approval != binding or current.candidate != binding.candidate
+                    or current.revision != binding.revision
+                    or binding.policy_version != (policy.policy.version if policy else 0)):
+                return None
+            row = conn.execute(
+                "SELECT * FROM run_decisions WHERE decision_id=? AND run_id=? AND decision_kind=? "
+                "AND candidate_sha=? AND policy_version=? AND status IN ('consumed','auto_approved')",
+                (binding.decision_id, node.run_id, binding.decision_kind,
+                 binding.candidate.candidate_sha, binding.policy_version)).fetchone()
+            if not row or (row["task_id"] or row["milestone_id"]) != node.target_id or (
+                    bool(row["task_id"]) != (node.node_kind == "task")):
+                return None
+            for event in conn.execute(
+                "SELECT payload_json FROM events WHERE run_id=? AND kind IN ('human_decision','auto_approved') "
+                "ORDER BY id DESC", (node.run_id,)):
+                payload = json.loads(event[0])
+                if payload.get("decision_id") != binding.decision_id:
+                    continue
+                if (payload.get("decision") != "approve" or payload.get("purpose") != binding.purpose
+                        or payload.get("source") != "human" and binding.purpose != ApprovalPurpose.SCOPE
+                        or payload.get("repair_paths_digest", "") != binding.repair_paths_digest):
+                    return None
+                return binding
+            return None
+
+    def request_repair_paths(self, request: ScopeRequest, mid: str) -> str:
+        """Persist the exact missing operations. Ordinary amendment approval cannot authorize them."""
+        candidate = request.baseline.candidate
+        node = candidate.node
+        task = node.node_kind == "task"
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if self._cycle_superseded(conn, candidate):
+                raise SchemaValidationError("Superseded scope request")
+            current = self._repair_state(conn, node)
+            if (any(d["task_id"] == (node.target_id if task else None) and d["milestone_id"] == mid
+                    for d in self._list_open_decisions_in_conn(conn, node.run_id))
+                    or not current or current.candidate != candidate or not repair_trigger(current) or not request.missing
+                    or request.baseline.round != len(current.rounds) + 1
+                    or not task and mid != node.target_id
+                    or task and not conn.execute("SELECT 1 FROM tasks WHERE run_id=? AND milestone_id=? AND id=?",
+                                                (node.run_id, mid, node.target_id)).fetchone()):
+                raise SchemaValidationError("Stale repair path request")
+            prompt = "Repair requires exact path authorization:\n" + "\n".join(
+                f"{p.issue_id} {p.operation} {p.path} — {p.reason}" for p in request.missing)
+            return self._open_decision_in_conn(
+                conn, node.run_id, "task_scope_amendment" if task else "milestone_amendment", mid,
+                node.target_id if task else None, candidate.candidate_sha, prompt=prompt,
+                reason="repair_paths", path_request=request,
+            )
+
+    def _paths_binding_in_conn(self, conn: sqlite3.Connection, waiting: RunDecision) -> ApprovalBinding | None:
+        """The live exact-path binding owned by this decision, if any."""
+        if not waiting["candidate_sha"] or not (waiting["task_id"] or waiting["milestone_id"]):
+            return None
+        node = NodeKey(waiting["run_id"], "task" if waiting["task_id"] else "milestone",
+                       waiting["task_id"] or waiting["milestone_id"])
+        state = self._repair_state(conn, node)
+        binding = state.approval if state else None
+        if binding and binding.decision_id == waiting["decision_id"] and binding.purpose == ApprovalPurpose.PATHS:
+            return binding
+        return None
+
+    @staticmethod
+    def _paths_request_in_conn(conn: sqlite3.Connection, run_id: str, decision_id: str,
+                               binding: ApprovalBinding) -> dict[str, Any] | None:
+        """Read the original request from its opening event. Never accept paths from a client."""
+        node = binding.candidate.node
+        for row in conn.execute("SELECT task_id, milestone_id, payload_json FROM events WHERE run_id=? "
+                                "AND kind='waiting_human_decision' ORDER BY id DESC", (run_id,)):
+            payload = json.loads(row["payload_json"])
+            if payload.get("decision_id") != decision_id:
+                continue
+            data = payload.get("repair_paths")
+            owner = row["task_id"] if node.node_kind == "task" else row["milestone_id"]
+            if (not isinstance(data, dict) or owner != node.target_id
+                    or node.node_kind == "milestone" and row["task_id"]
+                    or payload.get("purpose") != ApprovalPurpose.PATHS
+                    or payload.get("cycle") != binding.candidate.cycle
+                    or payload.get("candidate_id") != binding.candidate.candidate_id
+                    or payload.get("repair_paths_digest") != binding.repair_paths_digest
+                    or _repair_paths_digest(data) != binding.repair_paths_digest
+                    or data.get("baseline", {}).get("candidate") != asdict(binding.candidate)):
+                return None
+            return data
+        return None
+
+    def repair_grants(self, node: NodeKey) -> tuple[ExactGrant, ...]:
+        """Exact grants a human confirmed for this node's current cycle, re-verified against stored requests."""
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            return self._grants_in_conn(conn, node)
+
+    def _grants_in_conn(self, conn: sqlite3.Connection, node: NodeKey) -> tuple[ExactGrant, ...]:
+        state = self._repair_state(conn, node)
+        if (self._repair_contract(conn, node.run_id) != Contract.V1 or not state
+                or self._cycle_superseded(conn, state.candidate)):
+            return ()
+        policy = self._latest_approval_policy_in_conn(conn, node.run_id)
+        version = policy.policy.version if policy else 0
+        task = node.node_kind == "task"
+        grants: list[ExactGrant] = []
+        for event in conn.execute(
+            "SELECT e.task_id, e.milestone_id, e.payload_json, d.status, d.decision_kind FROM events e "
+            "JOIN run_decisions d ON d.decision_id = json_extract(e.payload_json, '$.decision_id') "
+            "WHERE e.run_id=? AND e.kind='human_decision' AND d.run_id=e.run_id "
+            "AND d.task_id IS e.task_id AND d.milestone_id IS e.milestone_id "
+            "AND d.policy_version=? ORDER BY e.id", (node.run_id, version)).fetchall():
+            payload = json.loads(event["payload_json"])
+            owner = event["task_id"] if task else event["milestone_id"]
+            if (owner != node.target_id or not task and event["task_id"]
+                    or event["status"] != "consumed" or payload.get("purpose") != ApprovalPurpose.PATHS
+                    or payload.get("decision") != "approve" or payload.get("source") != "human"
+                    or payload.get("cycle") != state.cycle
+                    or not re.fullmatch("[a-f0-9]{64}", str(payload.get("repair_paths_digest", "")))
+                    or event["decision_kind"] != ("task_scope_amendment" if task else "milestone_amendment")):
+                continue
+            candidate = payload.get("candidate_id")
+            data = None
+            for prior in (state.candidate, *state.superseded_candidates,
+                          *(r.input_candidate for r in state.rounds)):
+                if prior.candidate_id == candidate and prior.cycle == state.cycle:
+                    binding = ApprovalBinding(payload["decision_id"], prior, event["decision_kind"],
+                                              ApprovalPurpose.PATHS, 0, 0, payload["repair_paths_digest"])
+                    data = self._paths_request_in_conn(conn, node.run_id, payload["decision_id"], binding)
+                    break
+            if data is None:
+                continue
+            grants.extend(ExactGrant(node, state.cycle, item["path"], item["operation"], item["issue_id"])
+                          for item in data["missing"])
+        return tuple(dict.fromkeys(grants))
+
+    def milestone_amendment(self, state: NodeState, prompt: str) -> bool:
+        """Return True only for a policy-authorized, ordinary amendment of this candidate."""
+        rid, mid = state.node.run_id, state.node.target_id
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            run = self._require_decision_run(conn, rid)
+            if (state.node.node_kind != "milestone" or self._repair_state(conn, state.node) != state
+                    or not state.pending or state.pending.kind != "amendment"
+                    or self._list_open_decisions_in_conn(conn, rid)):
+                raise SchemaValidationError("Stale milestone amendment")
+            policy = self._latest_approval_policy_in_conn(conn, rid)
+            previous = conn.execute("SELECT status FROM milestones WHERE run_id=? AND id=?", (rid, mid)).fetchone()
+            key = self._open_decision_in_conn(conn, rid, "milestone_amendment", mid, None,
+                                             state.candidate.candidate_sha, prompt=prompt)
+            if (not policy or "milestone_amendment" in policy.policy.gates or state.unresolved
+                    or state.repairs_used >= state.repair_limit or run["status"] == RunStatus.PAUSED):
+                return False
+            decision, = self._list_open_decisions_in_conn(conn, rid)
+            if decision["decision_id"] != key:
+                raise SchemaValidationError("Unexpected amendment decision")
+            self._consume_decision_in_conn(conn, decision, "approve", "", source="policy", now=time.time(),
+                                           policy_event_id=policy.event_id)
+            conn.execute("UPDATE runs SET status=?, human_prompt=? WHERE id=?", (run["status"], run["human_prompt"], rid))
+            conn.execute("UPDATE milestones SET status=? WHERE run_id=? AND id=?", (previous[0], rid, mid))
+            return True
+
     def open_decision(
         self, run_id: str, kind: DecisionKind, milestone_id: str | None, task_id: str | None,
         candidate_sha: str | None, *, prompt: str | None = None, duration_sec: float | None = None,
@@ -1561,6 +3464,7 @@ class StateStore:
         self, conn: sqlite3.Connection, run_id: str, kind: DecisionKind, milestone_id: str | None,
         task_id: str | None, candidate_sha: str | None, *, prompt: str | None,
         duration_sec: float | None = None, reason: str | None = None, details: dict[str, Any] | None = None,
+        path_request: ScopeRequest | None = None,
     ) -> str:
         if kind not in get_args(DecisionKind):
             raise ValueError(f"Unknown decision kind: {kind!r}")
@@ -1600,6 +3504,49 @@ class StateStore:
             (RunStatus.WAITING_HUMAN.value, prompt, run_id, RunStatus.PAUSED.value),
         )
         payload = self._waiting_decision_payload(waiting)
+        if (task_id or milestone_id) and candidate_sha:
+            node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
+            current = self._repair_state(conn, node)
+            if current and current.candidate.candidate_sha == candidate_sha:
+                if (current.approval and current.approval.purpose == ApprovalPurpose.PATHS
+                        and conn.execute("SELECT 1 FROM run_decisions WHERE decision_id=? AND status='open'",
+                                         (current.approval.decision_id,)).fetchone()):
+                    raise ValueError("Resolve pending path request first")
+                purpose = {
+                    "task_scope_amendment": ApprovalPurpose.SCOPE, "milestone_amendment": ApprovalPurpose.SCOPE,
+                    "merge_conflict": ApprovalPurpose.CONFLICT, "milestone_signoff": ApprovalPurpose.MILESTONE,
+                }.get(kind)
+                if kind == "general" and reason == "review_only":
+                    purpose = ApprovalPurpose.REVIEW_RETRY
+                if (kind == "general" and reason == "auth_expired" and details and current.pending
+                        and details.get("review_id") == current.pending.request.review_id):
+                    purpose = ApprovalPurpose.REVIEW_AUTH
+                if (current.pending and current.pending.kind == "review_wait"
+                        and purpose != ApprovalPurpose.REVIEW_RETRY):
+                    raise ValueError("Resolve pending review decision first")
+                if purpose:
+                    digest = ""
+                    if path_request:
+                        purpose = ApprovalPurpose.PATHS
+                        data = asdict(path_request)
+                        digest = _repair_paths_digest(data)
+                        payload.update(repair_paths=data, repair_paths_digest=digest)
+                    binding = ApprovalBinding(waiting["decision_id"], current.candidate, kind, purpose,
+                                              waiting["policy_version"], current.revision + 1, digest)
+                    payload.update(purpose=purpose, cycle=current.cycle, candidate_id=current.candidate.candidate_id)
+                    if purpose == ApprovalPurpose.REVIEW_RETRY:
+                        # Publish the pending request together with its decision.
+                        if not current.pending:
+                            raise SchemaValidationError("Missing review request")
+                        current = replace(current, pending=Pending("review_wait", current.pending.request,
+                                                                   binding.decision_id))
+                    updated = replace(current, approval=binding, revision=binding.revision)
+                    cursor = conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                                          "WHERE run_id=? AND node_kind=? AND target_id=? AND revision=?",
+                                          (updated.revision, json.dumps(asdict(updated)), run_id, node.node_kind,
+                                           node.target_id, current.revision))
+                    if cursor.rowcount != 1:
+                        raise SchemaValidationError("Repair revision update failed")
         if reason:
             payload["reason"] = reason
             if details:
@@ -1724,13 +3671,54 @@ class StateStore:
                 (run_id, key, json.dumps(response, ensure_ascii=False)),
             )
 
+    def _refresh_policy_binding(self, conn: sqlite3.Connection, waiting: RunDecision, version: int) -> bool:
+        """Rebind an unchanged wait or live ordinary approval. Return eligibility for same-kind approval."""
+        if not waiting["candidate_sha"] or not (waiting["task_id"] or waiting["milestone_id"]):
+            return True
+        node = NodeKey(waiting["run_id"], "task" if waiting["task_id"] else "milestone",
+                       waiting["task_id"] or waiting["milestone_id"])
+        state = self._repair_state(conn, node)
+        if not state:
+            return True
+        binding = state.approval
+        if (self._cycle_superseded(conn, state.candidate)
+                or not binding or binding.decision_id != waiting["decision_id"]
+                or waiting["status"] != "open" and binding.purpose != ApprovalPurpose.SCOPE
+                or state.candidate != binding.candidate or state.revision != binding.revision
+                or waiting["candidate_sha"] != binding.candidate.candidate_sha
+                or waiting["decision_kind"] != binding.decision_kind
+                or binding.policy_version != waiting["policy_version"] or binding.policy_version != version):
+            return False
+        revised = replace(binding, policy_version=version + 1, revision=state.revision + 1)
+        state = replace(state, revision=revised.revision, approval=revised)
+        conn.execute("UPDATE review_repair_state SET revision=?,state_json=? "
+                     "WHERE run_id=? AND node_kind=? AND target_id=?",
+                     (state.revision, json.dumps(asdict(state)), node.run_id, node.node_kind, node.target_id))
+        conn.execute("UPDATE run_decisions SET policy_version=? WHERE decision_id=? AND policy_version=?",
+                     (version + 1, waiting["decision_id"], version))
+        waiting["policy_version"] = version + 1
+        self._log_event_in_conn(conn, node.run_id, "decision_policy_refreshed",
+                                task_id=waiting["task_id"], milestone_id=waiting["milestone_id"],
+                                payload=dict(decision_id=binding.decision_id, purpose=binding.purpose,
+                                             cycle=state.cycle, candidate_id=state.candidate.candidate_id,
+                                             previous_version=version, policy_version=version + 1,
+                                             status=waiting["status"]))
+        # A file request remains open. Only its owning node can authorize that exact digest.
+        return binding.purpose != ApprovalPurpose.PATHS
+
     def resolve_decision(
         self, run_id: str, decision: str, note: str = "", *, decision_id: str | None = None,
         expected_policy_version: int | None = None, idempotency_key: str | None = None,
         auto_approve_same_kind: bool = False, source: DecisionSource = "human", task_id: str | None = None,
-        require_idle_executor: bool = False,
+        require_idle_executor: bool = False, repair_paths_digest: str | None = None,
     ) -> ResolveDecisionResult:
-        """Settle a decision against the current policy and cache the transaction's response."""
+        """Settle a decision against the current policy and cache the transaction's response.
+
+        An exact path request is approved only by a human who names the decision, the policy
+        version, an idempotency key and the digest of the stored request.
+        """
+        _validate_policy_version(expected_policy_version)
+        named = decision_id is not None
         if idempotency_key is not None:
             validate_idempotency_key(idempotency_key)
         with self._connect() as conn:
@@ -1775,18 +3763,44 @@ class StateStore:
                 raise ValueError(f"Current policy does not allow applying automatic approval to {kind!r}")
             if require_idle_executor and self._executor_or_stop_pending(conn, run_id):
                 raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
+            if self._paths_binding_in_conn(conn, target) and decision == "approve" and (
+                    not named or expected_policy_version is None or idempotency_key is None
+                    or source != "human" or auto_approve_same_kind or repair_paths_digest is None):
+                raise ValueError("Exact path approval requires a human, decision_id, expected_policy_version, "
+                                 "idempotency_key and repair_paths_digest")
 
             now = time.time()
-            payload = self._consume_decision_in_conn(
-                conn, target, decision, note, source=source, now=now,
-                policy_event_id=snapshot.event_id if source == "policy_apply" and snapshot else None,
-            )
+            v1_update = auto_approve_same_kind and self._repair_contract(conn, run_id) == Contract.V1
             if auto_approve_same_kind:
                 new_gates = tuple(gate for gate in gates if gate != kind)
                 policy = ApprovalPolicy(new_gates, derive_preset(new_gates), version + 1, "run_ephemeral", "explicit")
-                policy_event_id = self._log_approval_policy_in_conn(conn, run_id, policy)
+                if v1_update:
+                    # A policy revision applies to the whole run. Refresh other waits without
+                    # consuming them, including review-only decisions and exact-path requests.
+                    eligible = {d["decision_id"] for d in open_decisions
+                                if self._refresh_policy_binding(conn, d, version)}
+                    if decision_id not in eligible:
+                        raise ValueError("Cannot automatically approve paths or stale scope")
+                    settled = conn.execute(
+                        "SELECT * FROM run_decisions WHERE run_id=? AND policy_version=? "
+                        "AND status IN ('consumed','auto_approved') "
+                        "AND decision_kind IN ('task_scope_amendment','milestone_amendment')",
+                        (run_id, version)).fetchall()
+                    for row in settled:
+                        self._refresh_policy_binding(conn, cast(RunDecision, dict(row)), version)
+                    policy_event_id = self._log_approval_policy_in_conn(conn, run_id, policy)
+            payload = self._consume_decision_in_conn(
+                conn, target, decision, note, source=source, now=now,
+                policy_event_id=snapshot.event_id if source == "policy_apply" and snapshot else None,
+                repair_paths_digest=repair_paths_digest,
+            )
+            if auto_approve_same_kind:
+                if not v1_update:
+                    policy_event_id = self._log_approval_policy_in_conn(conn, run_id, policy)
                 for sibling in open_decisions:
                     if sibling["decision_id"] != decision_id and sibling["decision_kind"] == kind:
+                        if v1_update and sibling["decision_id"] not in eligible:
+                            continue
                         self._consume_decision_in_conn(
                             conn, sibling, "approve", "", source="policy", now=now, policy_event_id=policy_event_id,
                         )
@@ -1852,14 +3866,84 @@ class StateStore:
     def _consume_decision_in_conn(
         self, conn: sqlite3.Connection, waiting: RunDecision, decision: str, note: str, *,
         source: DecisionSource | Literal["policy"], now: float, policy_event_id: int | None = None,
+        repair_paths_digest: str | None = None,
     ) -> dict[str, Any]:
         run_id, task_id, milestone_id = waiting["run_id"], waiting["task_id"], waiting["milestone_id"]
+        next_status = TaskStatus.PENDING
+        reconsider = None
+        binding = None
+        confirmed: dict[str, Any] | None = None
+        if repair_paths_digest is not None and not self._paths_binding_in_conn(conn, waiting):
+            raise ValueError("repair_paths_digest only confirms an exact path request")
+        if (task_id or milestone_id) and waiting["candidate_sha"]:
+            node = NodeKey(run_id, "task" if task_id else "milestone", task_id or milestone_id)
+            current = self._repair_state(conn, node)
+            if (current and decision == "approve" and waiting["decision_kind"] in (
+                    "task_scope_amendment", "milestone_amendment", "merge_conflict")
+                    and (not current.approval or current.approval.decision_id != waiting["decision_id"])):
+                raise ValueError("Stale decision does not own this candidate")
+            if current and current.approval and current.approval.decision_id == waiting["decision_id"]:
+                binding = current.approval
+                policy = self._latest_approval_policy_in_conn(conn, run_id)
+                if decision == "approve" and (
+                    self._cycle_superseded(conn, current.candidate)
+                    or binding.revision != current.revision or binding.candidate != current.candidate
+                    or binding.decision_kind != waiting["decision_kind"]
+                    or binding.candidate.candidate_sha != waiting["candidate_sha"]
+                    or binding.policy_version != (policy.policy.version if policy else 0)
+                ):
+                    raise ValueError("Stale or unconfirmed repair decision")
+                if decision == "approve" and binding.purpose == ApprovalPurpose.PATHS:
+                    # The digest must match the stored request for this candidate and its repair step.
+                    if (source != "human" or repair_paths_digest != binding.repair_paths_digest
+                            or not current.pending or current.pending.kind != "repair"):
+                        raise ValueError("Exact path approval needs the confirmed repair_paths_digest")
+                    confirmed = self._paths_request_in_conn(conn, run_id, waiting["decision_id"], binding)
+                    if confirmed is None:
+                        raise ValueError("Stored repair path request does not match this decision")
+            scope_review = (task_id and current and current.pending and current.pending.kind == "amendment"
+                            and binding and binding.purpose == ApprovalPurpose.SCOPE and decision == "approve")
+            review_wait = (waiting["decision_kind"] == "general" and current and current.pending
+                           and current.pending.kind == "review_wait")
+            if review_wait:
+                if (not binding or binding.purpose != ApprovalPurpose.REVIEW_RETRY
+                        or current.pending.decision_id != waiting["decision_id"] or source != "human"
+                        or decision not in ("approve", "reject")
+                        or current.candidate.candidate_sha != waiting["candidate_sha"]):
+                    raise ValueError("Only a human can approve re-review of this candidate or pause")
+            if review_wait or scope_review:
+                if decision == "approve":
+                    next_status = TaskStatus.REVIEWING
+                    kind = current.pending.request.review_kind
+                    if scope_review:
+                        # The same candidate is checked against the approved scope. A scope
+                        # decision authorizes neither a new worker nor additional paths.
+                        kind = "scene_core_review" if current.duty.scene_slot and not current.duty.original_role else "task"
+                    request = replace(current.pending.request, review_id=uuid.uuid4().hex, correction=0, review_kind=kind)
+                    resumed = replace(current, pending=Pending("review", request), correction_error="",
+                                      approval=replace(binding, revision=current.revision + 1) if scope_review else binding,
+                                      revision=current.revision + 1)
+                    conn.execute("UPDATE review_repair_state SET revision=?, state_json=? "
+                                 "WHERE run_id=? AND node_kind=? AND target_id=?",
+                                 (resumed.revision, json.dumps(asdict(resumed)), run_id, node.node_kind, node.target_id))
+                    self._log_event_in_conn(conn, run_id, "review_requested", task_id=task_id,
+                                            milestone_id=milestone_id, payload=dict(review_id=request.review_id,
+                                            candidate_id=current.candidate.candidate_id, review_kind=request.review_kind,
+                                            decision_id=waiting["decision_id"]))
+                else:
+                    reconsider = current
         status = "auto_approved" if source == "policy" else "consumed"
         conn.execute(
             "UPDATE run_decisions SET status = ?, consumed_at = ? WHERE decision_id = ?",
             (status, now, waiting["decision_id"]),
         )
         payload = self._waiting_decision_payload(waiting)
+        if binding:
+            payload.update(purpose=binding.purpose, candidate_id=binding.candidate.candidate_id,
+                           cycle=binding.candidate.cycle)
+        if confirmed is not None:
+            payload.update(repair_paths_digest=binding.repair_paths_digest, repair_grants=[
+                dict(issue_id=p["issue_id"], operation=p["operation"], path=p["path"]) for p in confirmed["missing"]])
         payload.update(decision=decision, note=note, at=now, source=source, status=status, consumed_at=now)
         if policy_event_id is not None:
             payload["policy_event_id"] = policy_event_id
@@ -1868,6 +3952,14 @@ class StateStore:
             conn, run_id, "auto_approved" if source == "policy" else "human_decision", actor=actor,
             task_id=task_id, milestone_id=milestone_id, message=f"Resolved with '{decision}': {note}", payload=payload,
         )
+        if reconsider is not None:
+            # A refusal pauses the run. Only a fresh decision for this exact
+            # candidate can subsequently start a new review request.
+            self._open_decision_in_conn(
+                conn, run_id, "general", milestone_id, task_id, reconsider.candidate.candidate_sha,
+                prompt="审核已暂停。批准后只重新审核原候选，拒绝将保持暂停。", reason="review_only",
+            )
+
         if decision != "approve":
             return payload
 
@@ -1876,7 +3968,7 @@ class StateStore:
                 "UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ? "
                 "AND NOT EXISTS (SELECT 1 FROM run_decisions WHERE run_id = tasks.run_id AND task_id = tasks.id "
                 "AND status = 'open')",
-                (TaskStatus.PENDING.value, now, run_id, task_id, TaskStatus.WAITING_HUMAN.value),
+                (next_status.value, now, run_id, task_id, TaskStatus.WAITING_HUMAN.value),
             )
         elif waiting["decision_kind"] == "milestone_signoff":
             self._log_event_in_conn(
@@ -1888,7 +3980,7 @@ class StateStore:
                 "UPDATE milestones SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ? "
                 "AND NOT EXISTS (SELECT 1 FROM run_decisions WHERE run_id = milestones.run_id "
                 "AND milestone_id = milestones.id AND task_id IS NULL AND status = 'open')",
-                (TaskStatus.PENDING.value, now, run_id, milestone_id, TaskStatus.WAITING_HUMAN.value),
+                (next_status.value, now, run_id, milestone_id, TaskStatus.WAITING_HUMAN.value),
             )
         return payload
 
@@ -1897,6 +3989,7 @@ class StateStore:
         idempotency_key: str | None, *, include_decisions: bool = False,
     ) -> dict[str, object]:
         """Append a baseline and optionally return its snapshot of decisions and new exemptions."""
+        _validate_policy_version(expected_policy_version)
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             current = self._require_decision_run(conn, run_id)
@@ -1912,12 +4005,16 @@ class StateStore:
                 if current["status"] in _TERMINAL_RUN_STATUSES:
                     raise RunTerminalError(run_id, current["status"])
                 policy = ApprovalPolicy(normalized, derive_preset(normalized), version + 1, "run_baseline", "explicit")
+                if self._repair_contract(conn, run_id) == Contract.V1:
+                    for pending in decisions:
+                        self._refresh_policy_binding(conn, pending, version)
                 self._log_approval_policy_in_conn(conn, run_id, policy)
                 previous_gates = snapshot.policy.gates if snapshot else ALLOWED_APPROVAL_GATES
                 removed_gates = set(previous_gates).difference(normalized)
                 replay = {
                     **policy.to_dict(), "open_decisions": decisions,
-                    "newly_exempt_decision_ids": [row["decision_id"] for row in decisions if row["decision_kind"] in removed_gates],
+                    "newly_exempt_decision_ids": [row["decision_id"] for row in decisions if row["decision_kind"] in removed_gates
+                                                  and not self._paths_binding_in_conn(conn, row)],
                 }
                 self._save_idempotent_response(conn, run_id, idempotency_key, replay)
             if include_decisions:
@@ -2168,11 +4265,22 @@ class StateStore:
     def complete_milestone(
         self, run_id: str, milestone_id: str, *, review: dict[str, Any], reviewer: str, message: str,
         deferral_ids: Sequence[str], milestone_commit_sha: str | None,
+        verified_state: NodeState | None = None, facts: ProgressFacts | None = None,
     ) -> None:
         """Finish a merged milestone and close its confirmed deferrals atomically."""
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            result_sha = None
             open_deferrals = self._open_scope_deferrals_in_conn(conn, run_id, milestone_id)
+            if self._repair_contract(conn, run_id) == Contract.V1:
+                node = NodeKey(run_id, "milestone", milestone_id)
+                if (not verified_state or not facts or review.get("verdict") != "PASS"
+                        or self._repair_state(conn, node) != verified_state
+                        or not verified_state.merge_intent or verified_state.merge_intent.path != MergePath.DELIVERY
+                        or verified_state.candidate.candidate_sha != milestone_commit_sha
+                        or any(d["milestone_id"] == milestone_id for d in self._list_open_decisions_in_conn(conn, run_id))):
+                    raise SchemaValidationError("Missing verified milestone delivery")
+                result_sha = self._verify_merge_result(conn, verified_state, facts, milestone_id)
             if set(open_deferrals) != set(deferral_ids) or (deferral_ids and not milestone_commit_sha):
                 raise ValueError(f"Milestone {milestone_id} has unconfirmed scope deferrals")
             if deferral_ids:
@@ -2187,7 +4295,8 @@ class StateStore:
             )
             self._log_event_in_conn(
                 conn, run_id, "milestone_passed", actor=reviewer, milestone_id=milestone_id, message=message,
-                payload={"commit_sha": milestone_commit_sha} if milestone_commit_sha else None,
+                payload=({"commit_sha": milestone_commit_sha, "result_sha": result_sha} if result_sha else
+                         {"commit_sha": milestone_commit_sha} if milestone_commit_sha else None),
             )
 
     def get_tasks(self, run_id: str, milestone_id: str | None = None) -> list[dict[str, Any]]:
@@ -2235,15 +4344,49 @@ class StateStore:
     def complete_task(
         self, run_id: str, milestone_id: str, task_id: str, *, actor: str, message: str,
         duration_sec: float, self_heals: int, rejects: int, escalated: bool, summary: str,
-        scope_deferral: dict[str, Any] | None = None,
+        scope_deferral: dict[str, Any] | None = None, commit_sha: str | None = None,
+        merge_base_sha: str | None = None, verified_state: NodeState | None = None,
+        facts: ProgressFacts | None = None,
     ) -> None:
         """Record a merged task and any scope deferral in the same transaction."""
         payload: dict[str, Any] = {"escalated": escalated, "self_heals": self_heals, "rejects": rejects}
+        if commit_sha:
+            payload["commit_sha"] = commit_sha
+            if merge_base_sha:
+                payload["merge_base_sha"] = merge_base_sha
         if summary:
             payload["summary"] = summary
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            node = NodeKey(run_id, "task", task_id)
+            current = self._repair_state(conn, node)
+            if self._repair_contract(conn, run_id) == Contract.V1 or current or verified_state:
+                intent = verified_state.merge_intent if verified_state else None
+                if (not facts or not intent or verified_state.node != node or intent.path != MergePath.TASK
+                        or not commit_sha or merge_base_sha != intent.target_before
+                        or current != (verified_state if verified_state.review_required else None)
+                        or any(d["task_id"] == task_id for d in self._list_open_decisions_in_conn(conn, run_id))):
+                    raise SchemaValidationError("Unverified or stale task completion")
+                if not current:
+                    prepared = conn.execute("SELECT payload_json FROM events WHERE run_id=? AND task_id=? "
+                                            "AND kind='task_merge_prepared' ORDER BY id DESC LIMIT 1",
+                                            (run_id, task_id)).fetchone()
+                    if not prepared or decode_state(prepared[0]) != verified_state:
+                        raise SchemaValidationError("Missing task merge preparation")
+                self._verify_merge_result(conn, verified_state, facts, milestone_id, commit_sha)
+                payload.update(candidate_id=verified_state.candidate.candidate_id, cycle=verified_state.cycle)
+                if scope_deferral is not None:
+                    raise SchemaValidationError("V1 deferrals must come from an accepted scope review")
+                policy_id = self._scope_policy_event(conn, verified_state, milestone_id)
+                if policy_id is not None:
+                    review = verified_state.reviews[-1].review
+                    scope_deferral = dict(deferral_id=uuid.uuid4().hex, milestone_id=milestone_id,
+                                          source_task_id=task_id, commit_sha=commit_sha, policy_event_id=policy_id,
+                                          candidate_id=verified_state.candidate.candidate_id,
+                                          review_id=review.request.review_id,
+                                          items=[item.to_dict() for item in review.deferred_items])
             self._update_task_in_conn(
-                conn, run_id, task_id, status=TaskStatus.PASSED, self_heal_count=self_heals,
+                conn, run_id, task_id, status=TaskStatus.PASSED, last_error=None, self_heal_count=self_heals,
                 review_reject_count=rejects, escalated=int(escalated), duration_sec=duration_sec,
             )
             self._log_event_in_conn(
@@ -2276,6 +4419,10 @@ class StateStore:
                 raise ValueError(f"Task '{task_id}' not found in run '{run_id}'")
             if task["status"] not in (TaskStatus.PENDING, TaskStatus.WAITING_HUMAN, TaskStatus.FAILED):
                 raise ValueError(f"Cannot escalate task {task_id} while it is {task['status']}")
+            if self._repair_contract(conn, run_id) == Contract.V1:
+                state = self._repair_state(conn, NodeKey(run_id, "task", task_id))
+                if self._task_waiting(conn, run_id, task_id) or state and (state.pending or state.merge_intent):
+                    raise ValueError("Cannot escalate while a decision, review or merge is pending")
             role = json.loads(task["spec_json"]).get("escalate_role") or "critical_executor"
             now = time.time()
             conn.execute("UPDATE tasks SET current_role = ?, escalated = 1, status = ?, updated_at = ? "

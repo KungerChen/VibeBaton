@@ -112,7 +112,10 @@ from .notifier import AttentionEvent, AttentionNotifier
 from . import report as _report_module
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
-from .schemas import CriterionBinding, PlanDAG, RunStatus, TaskStatus, is_worktree_id
+from .schemas import (
+    CriterionBinding, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus, TaskTier, is_worktree_id,
+)
+from . import review_repair as rr
 from .workflow_recommend import (
     LaunchSelectionError, ReadinessSnapshot, RoleFallbackWarning, RoleReadiness, _ready_providers,
     build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
@@ -176,6 +179,9 @@ def _export_sanitized_case_compat(
 case_export.export_sanitized_case = _export_sanitized_case_compat
 
 _DESKTOP_LOGIN_PATH = "/api/remote-auth/desktop-login"
+# Planning, review and final-gate seats never execute tasks; every other configured role may be a task assignee.
+_NON_EXECUTION_ROLES = frozenset({"tactical_planner", "micro_orchestrator", "milestone_reviewer",
+                                  "brainstorm_and_final_gate"})
 
 # Capture groups are passed to the handler as positional arguments. The full
 # request target, including the query string, remains available in self.path.
@@ -305,6 +311,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis/chat"), "_post_run_diagnosis_chat"),
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
     ("POST", re.compile(r"/api/runs/start"), "_post_run_start"),
+    ("POST", re.compile(r"/api/runs/repair-preview"), "_post_run_repair_preview"),
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
     ("POST", re.compile(r"/api/runs/([^/]+)/retry"), "_post_run_retry"),
     ("POST", re.compile(r"/api/runs/([^/]+)/resolve"), "_post_run_resolve"),
@@ -885,6 +892,7 @@ def _expected_workspace(payload: Mapping[str, Any]) -> tuple[str, int] | None:
 # These handlers check the expected workspace inside their own lock.
 _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
     "_post_run_control", "_post_run_approval_policy", "_post_run_translations", "_post_run_start",
+    "_post_run_repair_preview",
     "_post_run_diagnosis", "_post_run_diagnosis_chat", "_post_workspace_open", "_get_run_case_export",
 })
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
@@ -1152,6 +1160,11 @@ class _OpenDecision(TypedDict):
     api_key_env: NotRequired[str | None]
     command: NotRequired[str]
     environment_error: NotRequired[str]
+    purpose: NotRequired[str]
+    cycle: NotRequired[int]
+    candidate_id: NotRequired[str]
+    repair_paths: NotRequired[dict[str, Any]]
+    repair_paths_digest: NotRequired[str]
 
 
 class _RunApprovalState(TypedDict):
@@ -1258,6 +1271,43 @@ class _LineageError(Exception):
     def __init__(self, code: str, message: str, **details: Any) -> None:
         super().__init__(message)
         self.code, self.details = code, details
+
+
+_REPAIR_SNAPSHOT_KEYS = frozenset({
+    "version", "workspace", "allow_repair_effort_step_up", "lineup_digest", "scenes_digest", "plans",
+})
+
+
+def _confirmed_repair_snapshot(value: object) -> dict[str, Any]:
+    """Check the shape of a repair_snapshot echoed by a launch. Its content is compared after a rebuild."""
+    try:
+        if not isinstance(value, dict) or value.keys() != _REPAIR_SNAPSHOT_KEYS:
+            raise ValueError("fields")
+        workspace, plans = value["workspace"], value["plans"]
+        if (type(value["version"]) is not int or type(value["allow_repair_effort_step_up"]) is not bool
+                or not isinstance(value["lineup_digest"], str) or not isinstance(value["scenes_digest"], str)
+                or not isinstance(workspace, dict) or workspace.keys() != {"path", "generation"}
+                or not isinstance(workspace["path"], str) or type(workspace["generation"]) is not int
+                or not isinstance(plans, dict) or not plans):
+            raise ValueError("types")
+        for key, plan in plans.items():
+            if not isinstance(key, str) or not isinstance(plan, dict):
+                raise ValueError("plans")
+            rr.decode_repair_snapshot(plan)
+    except (AttributeError, KeyError, TypeError, ValueError, SchemaValidationError) as exc:
+        raise _BadRequest("repair_snapshot is malformed") from exc
+    return value
+
+
+def _same_repair_snapshot(confirmed: dict[str, Any], current: dict[str, Any]) -> bool:
+    """Compare every authorizing field of two typed previews. Timestamps carry no authority."""
+    if any(confirmed[key] != current[key] for key in _REPAIR_SNAPSHOT_KEYS - {"plans"}):
+        return False
+    if confirmed["plans"].keys() != current["plans"].keys():
+        return False
+    return not any(rr.repair_snapshot_changed(rr.decode_repair_snapshot(confirmed["plans"][key]),
+                                              rr.decode_repair_snapshot(current["plans"][key]))
+                   for key in current["plans"])
 
 
 class _KeyedLaunchStore(StateStore):
@@ -2553,6 +2603,10 @@ def apply_role_model_upgrades(server: _CanvasHTTPServer, payload: Mapping[str, A
             return 500, {"error": f"Cannot save role models ({exc})"}
 
 
+# Purpose-bound decisions expose their binding so a client can confirm an exact path request.
+_DECISION_BINDING_KEYS = ("purpose", "cycle", "candidate_id", "repair_paths", "repair_paths_digest")
+
+
 def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> list[_OpenDecision]:
     if not decisions:
         return []
@@ -2563,7 +2617,7 @@ def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> 
         payload = {
             "decision_id": row["decision_id"], "decision_kind": row["decision_kind"],
             "milestone_id": row["milestone_id"], "task_id": row["task_id"], "candidate_sha": row["candidate_sha"],
-            **{key: event[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in event},
+            **{key: event[key] for key in ("reason", *DECISION_DETAIL_KEYS, *_DECISION_BINDING_KEYS) if key in event},
         }
         payloads.append(cast(_OpenDecision, payload))
     return payloads
@@ -5827,7 +5881,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         )
         if not facts["failed_tasks"] and run["status"] == RunStatus.FAILED.value:
             events = store.get_events(run_id, limit=-1)
-            epoch_start = diagnosis._epoch_start_id(events)
+            # A milestone's history starts at its own retry; a planner failure at the latest one.
+            epoch_start = (diagnosis.node_retry(events, "milestone", failed_milestone)[0]
+                           if failed_milestone is not None else diagnosis._epoch_start_id(events))
             role = "critical_executor" if failed_milestone is not None else "tactical_planner"
             for event in events:
                 if event["kind"] != "role_completed" or event["id"] <= epoch_start:
@@ -6130,6 +6186,74 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._check_run_workspace(self._run_expected)
             self._start_run(payload)
 
+    def _post_run_repair_preview(self) -> None:
+        """Read-only repair authorization for the launch confirmation: no run, no model call, no secret."""
+        payload = self._read_json_body()
+        unknown = sorted(payload.keys() - {"lineup", "scenes", "allow_repair_effort_step_up"})
+        if unknown:
+            raise _BadRequest(f"Unknown repair preview field(s): {', '.join(unknown)}")
+        if "lineup" not in payload:
+            raise _BadRequest("lineup is required")
+        allow = payload.get("allow_repair_effort_step_up", False)
+        if type(allow) is not bool:
+            raise _BadRequest("allow_repair_effort_step_up must be a boolean")
+        with self.server._launch_lock:
+            # The same workspace guard, lineup and scene normalization and readiness check as a launch.
+            self._check_run_workspace(self._run_expected)
+            with self.server.config_lock:
+                repo, loader, store = self.server.repo_path, self.server.loader, self.server.store
+                workspace = {"path": str(repo), "generation": self.server.workspace_generation}
+            lineup = self._structured_lineup(payload["lineup"], loader.current)
+            validated_scenes = None
+            if "scenes" in payload:
+                try:
+                    validated_scenes = scene_mode.validate_scene_table(payload["scenes"])
+                except ValueError as exc:
+                    raise _BadRequest(str(exc)) from exc
+            self._preflight("overnight", lineup, model_overrides=lineup["model_overrides"])
+            snapshot = self._repair_snapshot(lineup, validated_scenes, allow, repo, loader, store, workspace)
+        self._send_json(200, {"repair_snapshot": snapshot})
+
+    def _repair_snapshot(
+        self, lineup: dict[str, Any], validated_scenes: scene_mode.SceneTable | None, allow: bool,
+        repo: Path, loader: HotReloadConfig, store: StateStore, workspace: dict[str, Any],
+    ) -> dict[str, Any]:
+        """What a launch with this lineup authorizes for repair, in the JSON form the client echoes.
+
+        The caller holds the launch lock and ran the launch preflight. Reads the workspace catalog only.
+        """
+        overrides = lineup["model_overrides"]
+        scenes = None
+        if validated_scenes is not None:
+            normalized, _ = scene_mode.normalize_scene_table(validated_scenes, self._readiness())
+            # A launch saves a table only when some slot has a target; the engine then reads None.
+            if any(specs for slots in normalized.values() for specs in slots.values()):
+                scenes = scene_mode.validate_scene_table(normalized)
+        engine = OrchestrationEngine(repo, loader, store, credentials_path=self.server.credentials_path)
+        # Before planning there are no tasks, so show each execution role's ceiling. Nodes may narrow it later.
+        # A role's scene seats and ranking depend on the task's domain, so each domain gets its own plan
+        # (`task:<role>:<domain>`, `milestone:<domain>`); the engine freezes a node against its own domain.
+        # `task:<role>` and `milestone:` keep the domain-less form older snapshots used.
+        roles = [role for role in loader.current.roles if role not in _NON_EXECUTION_ROLES]
+        plans = {}
+        for role in roles:
+            tier = TaskTier.CRITICAL if role == "critical_executor" else TaskTier.ROUTINE
+            for domain in (None, *scene_mode.DOMAINS):
+                plans[f"task:{role}" + (f":{domain}" if domain else "")] = asdict(engine.preview_repair(
+                    task=TaskSpec(id=f"preview-{role}", title=role, tier=tier, assignee_role=role, domain=domain),
+                    overrides=overrides, scenes=scenes, allow_repair_effort_step_up=allow,
+                ))
+        for domain in ("", *scene_mode.DOMAINS):
+            plans["milestone:" + domain] = asdict(engine.preview_repair(
+                task=None, overrides=overrides, scenes=scenes, domain=domain, allow_repair_effort_step_up=allow,
+            ))
+        authorization = plans["milestone:"]["authorization"]
+        return json.loads(json.dumps({
+            "version": plans["milestone:"]["version"], "workspace": workspace,
+            "allow_repair_effort_step_up": allow, "lineup_digest": authorization["lineup_digest"],
+            "scenes_digest": authorization["scenes_digest"], "plans": plans,
+        }))
+
     def _effective_lineup(self, overrides: dict[str, str], config: BatonConfig | None = None) -> dict[str, Any]:
         if config is None:
             with self.server.config_lock:
@@ -6421,6 +6545,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest(str(exc)) from exc
         if "criterion_bindings" in payload and selected_lineup is None:
             raise _BadRequest("criterion_bindings requires a lineup")
+        repair_allow = payload.get("allow_repair_effort_step_up", False)
+        if type(repair_allow) is not bool:
+            raise _BadRequest("allow_repair_effort_step_up must be a boolean")
+        if selected_lineup is None and {"allow_repair_effort_step_up", "repair_snapshot"} & payload.keys():
+            raise _BadRequest("allow_repair_effort_step_up and repair_snapshot require a lineup")
+        confirmed_repair = _confirmed_repair_snapshot(payload["repair_snapshot"]) if "repair_snapshot" in payload else None
+        if repair_allow and confirmed_repair is None:
+            raise _BadRequest("allow_repair_effort_step_up requires the repair_snapshot that was shown")
         overrides = selected_lineup["model_overrides"] if selected_lineup is not None else self._lineup_overrides(payload)
         if "panelists" in payload and mode != "panel":
             raise _BadRequest("panelists requires panel mode")
@@ -6483,6 +6615,18 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             selection["criterion_bindings"] = bindings
         if panel is not None:
             selection["panel"] = panel  # the specialists shown on the card are the ones the engine runs
+        if selected_lineup is not None:
+            # Rebuild the authorization from the same inputs and never trust the echoed copy. Without a
+            # confirmation the run keeps today's fixed-effort baseline, which the server saves itself.
+            with self.server.config_lock:
+                loader, workspace = self.server.loader, {"path": str(repo), "generation": self.server.workspace_generation}
+            repair = self._repair_snapshot(selected_lineup, validated_scenes, repair_allow, repo, loader,
+                                           self.server.store, workspace)
+            if confirmed_repair is not None and not _same_repair_snapshot(confirmed_repair, repair):
+                raise _LineageError("REPAIR_PLAN_CHANGED", "The repair path changed after it was shown. Confirm it again.",
+                                    repair_snapshot=repair)
+            selection["allow_repair_effort_step_up"] = repair_allow
+            selection["repair_snapshot"] = repair
         info = _workspace_info(repo)
         if info["is_git_repo"] and not info["has_commits"]:
             # The engine branches off the base branch's head; without a commit it would fail right away.
@@ -6647,12 +6791,18 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True)
 
             changed_files = handoff.changed_files_between(repo, baseline_sha, head_sha)
-            retried = store.return_handoff_run(
-                run_id, milestone_id=info["milestone_id"], branch_name=branch_name,
-                baseline_sha=baseline_sha, handoff_sha=head_sha, note=note, idempotency_key=key,
-                rerun_failed_tasks=rerun_failed_tasks, changed_files=changed_files,
-                before_return=release_takeover, resume_message="Run resumed after manual handoff",
-            )
+            try:
+                retried = store.return_handoff_run(
+                    run_id, milestone_id=info["milestone_id"], branch_name=branch_name,
+                    baseline_sha=baseline_sha, handoff_sha=head_sha, note=note, idempotency_key=key,
+                    rerun_failed_tasks=rerun_failed_tasks, changed_files=changed_files,
+                    before_return=release_takeover, resume_message="Run resumed after manual handoff",
+                )
+            except diagnosis.DiagnosisError as exc:
+                if not exc.code.startswith("handoff_"):
+                    raise
+                # The handed-back commit cannot be attributed. Nothing was written or released.
+                raise _LineageError(exc.code.upper(), str(exc), changed_files=list(changed_files)) from exc
         if retried.replayed:
             self._send_json(200, web_diagnosis.retry_replay(store, run_id, payload, handoff_mode=True) or {})
             return
@@ -6750,8 +6900,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         source = payload.get("source", "human")
         if source not in ("human", "policy_apply"):
             raise _BadRequest("source must be human or policy_apply")
+        paths_digest = payload.get("repair_paths_digest")
+        if paths_digest is not None and (not isinstance(paths_digest, str) or not paths_digest):
+            raise _BadRequest("repair_paths_digest must be a non-empty string")
 
-        legacy = decision_id is None and version is None and idempotency_key is None and not auto_approve and source == "human"
+        legacy = (decision_id is None and version is None and idempotency_key is None and not auto_approve
+                  and source == "human" and paths_digest is None)
         if legacy:
             if store.is_stop_requested(run_id):
                 raise ActiveRunError(f"Run {run_id} is stopping for replan")
@@ -6779,7 +6933,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 result = store.resolve_decision(
                     run_id, decision, note, decision_id=decision_id, expected_policy_version=version,
                     idempotency_key=idempotency_key, auto_approve_same_kind=auto_approve, source=source, task_id=task_id,
-                    require_idle_executor=auth_target is not None,
+                    require_idle_executor=auth_target is not None, repair_paths_digest=paths_digest,
                 )
             except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise

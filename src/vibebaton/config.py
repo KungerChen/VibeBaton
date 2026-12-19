@@ -65,6 +65,8 @@ class PolicySettings:
     max_conflict_resolve_attempts: int = 1
     gate_timeout_sec: int = 1800
     max_quota_sleep_sec: int = 21600
+    # Legacy runs still use the int-coerced value. V1 also checks its original type.
+    review_limit_coerced: bool = field(default=False, repr=False)
 
 
 class ApprovalPolicySummary(TypedDict):
@@ -592,10 +594,12 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     raw_max_quota_sleep = p_raw.get("max_quota_sleep_sec", PolicySettings.max_quota_sleep_sec)
     if type(raw_max_quota_sleep) is not int or raw_max_quota_sleep < 0:
         raise ValueError("Invalid policies.max_quota_sleep_sec. Expected a whole number >= 0.")
+    raw_review_limit = p_raw.get("max_review_rejects", PolicySettings.max_review_rejects)
     policies = PolicySettings(
         machine_gate_before_ai_review=bool(p_raw.get("machine_gate_before_ai_review", True)),
         max_self_heal_attempts=int(p_raw.get("max_self_heal_attempts", 2)),
-        max_review_rejects=int(p_raw.get("max_review_rejects", 2)),
+        max_review_rejects=int(raw_review_limit),
+        review_limit_coerced=type(raw_review_limit) is not int,
         require_human_approval_at=list(approval_gates),
         budget_profile=_validate_budget_profile(p_raw.get("budget_profile", PolicySettings.budget_profile)),
         auto_resolve_merge_conflicts=bool(

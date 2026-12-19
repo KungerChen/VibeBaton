@@ -14,6 +14,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from tests import repair_fixtures as fx
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import credentials, qr_svg, web_auth, web_server
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
@@ -242,6 +243,7 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         head = _git(self.repo, "rev-parse", "HEAD")
         base_ref = _git(self.repo, "rev-parse", "--abbrev-ref", "HEAD")
         self.server.store.create_run(self.repo, self.repo / ".baton" / "00_RFC.md", run_id=run_id)
+        fx.legacy_sample(self.server.store, run_id)
         plan = PlanDAG(
             rfc_version="v1",
             complexity_tier="small",

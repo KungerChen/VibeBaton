@@ -22,6 +22,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.process_tree_probe import process_tree_kill_blocked
 from tests.readiness_fixtures import all_ready_host
 from tests.timing_diagnostics import Timeline
@@ -126,7 +127,8 @@ while not sentinel.exists():
             "launch_request_id": key,
         })
         self.assertEqual(status, 201, body)
-        return body["run_id"]
+        # This fixture delivers one or more hand-written commits on the same legacy run.
+        return fx.legacy_sample(self.store, body["run_id"])
 
     def commit_run(self, run_id: str, filename: str, content: str) -> str:
         _git(self.repo, "checkout", "-q", f"baton/runs/{run_id}")

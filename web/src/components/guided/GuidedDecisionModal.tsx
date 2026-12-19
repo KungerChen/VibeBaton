@@ -4,6 +4,7 @@ import {
   BatonApiClient,
   isProviderStillNotReadyError,
   type ApprovalPolicySnapshot,
+  type ApprovalPurpose,
   type BlockedScope,
   type OpenDecision,
   type OpenDecisionDetail,
@@ -37,6 +38,8 @@ export interface GuidedResolveMetadata {
   idempotencyKey?: string;
   autoApproveSameKind?: boolean;
   source?: ResolveRunRequest['source'];
+  /** The digest of the exact path request shown; sent only when approving a `repair_paths` decision. */
+  repairPathsDigest?: string;
 }
 
 interface GuidedResolveTarget {
@@ -332,7 +335,50 @@ export function toResolveRunRequest(payload: GuidedResolvePayload): ResolveRunRe
     idempotency_key: payload.idempotencyKey,
     auto_approve_same_kind: payload.autoApproveSameKind,
     ...(payload.source ? { source: payload.source } : {}),
+    ...(payload.repairPathsDigest ? { repair_paths_digest: payload.repairPathsDigest } : {}),
   };
+}
+
+// Moves to the shared message resources when the Studio wiring lands; kept here so the form stays self-contained.
+const PURPOSE_COPY = {
+  en: {
+    label: 'What this approval allows',
+    purposes: {
+      review_retry: 'Review again. The same candidate is reviewed again; no files are added and nothing is rewritten. The reviewer may still ask for changes.',
+      review_auth: 'Resume the review after signing in. The same candidate is reviewed again; no files are added.',
+      scope_amendment: 'Scope change under the current policy. Work stays inside the scope it already has; approving adds no files.',
+      repair_paths: 'Allow these exact files for the listed issues, on this candidate only. Other tasks and later cycles do not get them.',
+      merge_conflict: 'Resolve this merge conflict only. It does not pass a review or widen any scope.',
+      plan_signoff: 'Sign off the plan only.',
+      milestone_signoff: 'Sign off this milestone only.',
+      final_merge: 'Merge the result into the main branch only.',
+    } satisfies Record<ApprovalPurpose, string>,
+    pathsLabel: (n: number) => `Requested files (${n})`,
+    operations: { create: 'create', modify: 'modify', delete: 'delete', rename: 'rename' } as Record<string, string>,
+    missing: 'This request lacks the file list or its confirmation digest, so it cannot be approved here. Reject it or handle it by hand.',
+  },
+  zh: {
+    label: '本次批准的用途',
+    purposes: {
+      review_retry: '重新审核。只对同一候选再审一次，不增加文件，不重写代码，审核者仍可提出修改。',
+      review_auth: '登录后继续审核。只对同一候选再审一次，不增加文件。',
+      scope_amendment: '按现有策略处理范围修订。只在已有范围内继续，批准本身不增加文件。',
+      repair_paths: '为下列问题放行这些文件，仅限本次候选。其他任务和后续周期不能沿用。',
+      merge_conflict: '只用于解决这次合并冲突，不代替审核，也不扩大范围。',
+      plan_signoff: '只用于签收计划。',
+      milestone_signoff: '只用于签收这个里程碑。',
+      final_merge: '只用于把结果合入主分支。',
+    } satisfies Record<ApprovalPurpose, string>,
+    pathsLabel: (n: number) => `申请的文件（${n}）`,
+    operations: { create: '新建', modify: '修改', delete: '删除', rename: '重命名' } as Record<string, string>,
+    missing: '这条申请缺少文件清单或确认摘要，不能在这里批准。可以拒绝，或转人工处理。',
+  },
+} satisfies Record<Locale, unknown>;
+
+/** A `repair_paths` decision can only be approved with its listed files and the digest to echo back. */
+function exactPathsReady(decision: OpenDecision | undefined): boolean {
+  return decision?.purpose !== 'repair_paths'
+    || (!!decision.repair_paths_digest && !!decision.repair_paths?.missing?.length);
 }
 
 let fallbackClient: Promise<BatonApiClient> | undefined;
@@ -416,7 +462,11 @@ export function useGuidedDecisionContent({
     || (decisionId !== undefined && conflictMatches
     && (!refreshed || !decisions.some((decision) => decision.decision_id === decisionId)))
     || (decisionId === undefined && conflict?.decisionId !== undefined);
-  const policyGate = isPolicyGateKind(openDecision?.decision_kind);
+  const exactPaths = openDecision?.purpose === 'repair_paths';
+  const pathsReady = exactPathsReady(openDecision);
+  // An exact path grant is never approved for the same kind in bulk.
+  const policyGate = isPolicyGateKind(openDecision?.decision_kind) && !exactPaths;
+  const purposeCopy = PURPOSE_COPY[locale];
   const autoApproveSameKind = autoApproveVersion === policyVersion;
 
   const gates: readonly string[] | undefined = policy?.gates;
@@ -424,14 +474,16 @@ export function useGuidedDecisionContent({
   const exemptDecisions = gates && !decisionUnavailable ? decisions.filter(({ decision_id, decision_kind }) => (
     isPolicyGateKind(decision_kind) && !gates.includes(decision_kind)
       && (decision_id === decisionId || !preview || preview.includes(decision_id))
-  )) : [];
+  // Applying a policy never approves an exact path grant.
+  )).filter((decision) => decision.purpose !== 'repair_paths') : [];
   const exempt = exemptDecisions.some((decision) => decision.decision_id === decisionId);
   const effects = new Set(exemptDecisions.map((decision) => decision.decision_kind));
   const fallbackOptions = context?.kind === 'plan_amendment'
     ? PLAN_AMENDMENT_OPTIONS.map((option) => ({ ...option }))
     : defaultOptions();
   const visibleOptions = planSignoff ? planSignoffOptions() : options.length > 0 ? options : fallbackOptions;
-  const canSubmit = !disabled && !decisionUnavailable && (exempt || visibleOptions.some((option) => option.id === choice));
+  const canSubmit = !disabled && !decisionUnavailable && (exempt || visibleOptions.some((option) => option.id === choice))
+    && (choice !== 'approve' || pathsReady);
   const cleanedQuestion = cleanHumanPrompt(question, taskId);
   const kindLabel = openDecision ? openDecision.decision_kind === 'plan_signoff'
     ? copy.planSignoff.title : policyCopy.kindLabels[openDecision.decision_kind] : context
@@ -486,7 +538,9 @@ export function useGuidedDecisionContent({
         const targetNote = target?.decision_id === decisionId ? note.trim() : '';
         let metadata: GuidedResolveMetadata | undefined;
         if (target) {
-          const request = JSON.stringify([target.decision_id, policyVersion, submittedChoice, targetNote, applySameKind, source]);
+          // Echo the digest of the request the person saw; it binds the approval to that exact file list.
+          const digest = submittedChoice === 'approve' && target.purpose === 'repair_paths' ? target.repair_paths_digest : undefined;
+          const request = JSON.stringify([target.decision_id, policyVersion, submittedChoice, targetNote, applySameKind, source, digest]);
           const key = keys.get(request) ?? generateIdempotencyKey();
           keys.set(request, key);
           metadata = {
@@ -495,6 +549,7 @@ export function useGuidedDecisionContent({
             idempotencyKey: key,
             autoApproveSameKind: applySameKind,
             source,
+            ...(digest ? { repairPathsDigest: digest } : {}),
           };
         }
         await resolver(buildResolvePayload(runId, target ? target.task_id ?? '' : taskId, submittedChoice, targetNote, metadata));
@@ -643,6 +698,30 @@ export function useGuidedDecisionContent({
         ) : null}
 
         {holdsUp ? <p className="guided-decision__blocked" data-field="blocked">{holdsUp}</p> : null}
+
+        {openDecision?.purpose && Object.hasOwn(purposeCopy.purposes, openDecision.purpose) ? (
+          <div className="guided-decision__block" data-field="purpose" data-purpose={openDecision.purpose}>
+            <span className="guided-decision__block-label">{purposeCopy.label}</span>
+            <p className="guided-decision__effect">{purposeCopy.purposes[openDecision.purpose]}</p>
+            {exactPaths && openDecision.repair_paths?.missing?.length ? (
+              <details className="guided-decision__details" open>
+                <summary>{purposeCopy.pathsLabel(openDecision.repair_paths.missing.length)}</summary>
+                <ul className="guided-decision__issues" data-field="repair-paths">
+                  {openDecision.repair_paths.missing.map((entry, index) => (
+                    <li key={index} className="guided-decision__issue" data-operation={entry.operation}>
+                      <code data-term-skip="true">{entry.issue_id}</code>{' '}
+                      <span>{Object.hasOwn(purposeCopy.operations, entry.operation)
+                        ? purposeCopy.operations[entry.operation] : entry.operation}</span>{' '}
+                      <code data-term-skip="true">{entry.path}</code>
+                      {entry.reason ? <p className="guided-decision__option-hint">{entry.reason}</p> : null}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+            {!pathsReady ? <p className="guided-decision__error" data-field="repair-paths-missing">{purposeCopy.missing}</p> : null}
+          </div>
+        ) : null}
 
         {exempt ? (
           <div className="guided-decision__policy">
