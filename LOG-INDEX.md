@@ -525,4 +525,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261219-035905-p32-local-main | 2026-12-19 | 先引入含收口和双平台工具的候选，再合入经验库，核验 73 条索引与 20 个保留文件 | [LOG.md](LOG.md#20261219-035905-p32-local-main) | 本地已合入，未推送
 20261219-041215-default-regression | 2026-12-19 | 全量提速默认路由与设备高级开关 | [LOG.md](LOG.md#20261219-041215-default-regression) | 已自测，待用户验收
 20261219-050817-agents-regression | 2026-12-19 | 明确 AI 全量必须走加速入口，保留定向测试与设备选择 | [LOG.md](LOG.md#20261219-050817-agents-regression) | 已自测，待用户验收
-20261219-072813-regression-policy | 2026-12-19 | 全量统一执行与门禁回执校验 | [LOG.md](LOG.md#20261219-072813-regression-policy) | 进行中
+20261219-072813-regression-policy | 2026-12-19 | 全量统一执行与门禁回执校验 | [LOG.md](LOG.md#20261219-072813-regression-policy) | 已自测，待用户验收
