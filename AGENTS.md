@@ -28,3 +28,4 @@
   - `--metrics-dir <目录>` 每轮写一个 JSONL 文件，记录排队、各次执行、失败用例 ID 和模块进程内 `subprocess.run` 直接调用 Git 的类别、次数与耗时分布。指标不含命令参数、环境或原始输出。分享终端或门禁日志前先检查并脱敏。
 - 串行全量可用 `python -m unittest discover -s tests`，需自行错开其他全量任务。串行跑（含单独跑某个模块）前先把 `$env:VIBEBATON_DSH_CREDENTIALS` 设成一个不存在的路径，避免本机的 `~/.dsh/.credentials.yaml` 影响结果；`run_tests_parallel.py` 会自动设置。
 - 前端构建：在 `web/` 运行 `npm run build`。若 `node_modules` 是只读共享链接，用 `npm run build -- --configLoader runner`，避免默认配置加载器向链接目标写临时文件。
+- 每期验收（最后一个里程碑或终审）运行 `python scripts/size_budget.py`：默认以与 `main` 的分叉点为基准，生产加测试净增不超过 0，不再出现新的超过 1,500 行的生产文件，`web_server.py`、`engine.py` 各净增不超过 200 行。预算只由用户在 RFC 里改，依据见[三方会审决议第六节](docs/design/TRI_REVIEW_DECISIONS_20261218.md)。

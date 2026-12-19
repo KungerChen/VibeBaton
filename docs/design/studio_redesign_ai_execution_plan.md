@@ -105,7 +105,7 @@
    npm.cmd --prefix web run build -- --configLoader runner
    python scripts/run_tests_parallel.py
    ```
-   另加第六联：代码量自动检查脚本（`scripts/size_budget.py`，待建）。生产与测试代码量、单文件长度、首屏包体积超出该期预算直接判不通过，不接受理由；预算由用户在 RFC 中确认，功能期默认生产加测试净增不超过 0〔拍板 2、10〕。
+   另加第六联：`python scripts/size_budget.py`，放在每期最后一个里程碑或终审的验收里（一期之内先加后删很正常，不要每个任务都跑）。默认以当前分支与 `main` 的分叉点为基准，要求生产加测试净增不超过 0、不再出现新的超过 1,500 行的生产文件、`web_server.py` 与 `engine.py` 各净增不超过 200 行；UI 期加 `--max-net-production 0`，首屏主包预算用 `--max-bundle-gzip <字节>`（需先构建）。超出直接判不通过，不接受理由；预算数字只由用户在 RFC 里改〔拍板 2、10〕。
 
 ---
 

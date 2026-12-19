@@ -6046,3 +6046,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 ### [20261219-012652-budget-confirmed] 用户知悉更正后确认功能期预算保持净增不超过 0
 
 - 2026-12-19 01:26 PST，[上一条](#20261219-012228-design-decisions)更正了第 10 条的选项说明：净增不超过 0 只能止住增长，按现有路线到不了减半。用户知悉后确认保持该预算，决议第六节补记一句。只改文档，提交在分支 `docs/design-baseline-20261219`，主工作区副本同步。
+
+<a id="20261219-013517-size-budget-gate"></a>
+### [20261219-013517-size-budget-gate] 代码量自动检查脚本 size_budget.py
+
+- 2026-12-19 01:35 PST，按[拍板第 2、10 条](docs/design/TRI_REVIEW_DECISIONS_20261218.md)新增 `scripts/size_budget.py`（标准库，162 行）和 `tests/test_size_budget.py`（9 项）。脚本比较基准提交与当前工作区的行数。生产代码指 `src/vibebaton` 与 `web/src` 的非测试文件，测试代码指 `tests/` 与 `web/src` 下的 `*.test.ts(x)`、`testSupport`；文档、`scripts/` 等不计，未跟踪但未被忽略的文件计入，二进制文件不计。默认基准是 HEAD 与 `main` 的分叉点。默认规则：生产加测试净增不超过 0；不新增超过 1,500 行的生产文件（基准时已超出的不受此限）；`web_server.py` 与 `engine.py` 各净增不超过 200 行。`--max-net-production`、`--max-bundle-gzip` 按需加。超预算退出码 1；取不到基准等错误退出码 2，不会误判通过。
+- 预算全部走命令行参数、不放仓库文件：执行模型改不到 RFC 里的门禁命令，只有用户能改数字。脚本入口把输出设为 UTF-8（经验 WIN-007）。一期之内先加后删是正常的，所以建议放在每期最后一个里程碑或终审，已写进 `AGENTS.md` 验证一节和执行计划第二节第 8 条。
+- 验证：先写测试，确认脚本不存在时失败，再实现到 9 项全过（`python scripts/run_tests_parallel.py --no-retry test_size_budget`）。逐一改坏 8 处关键判断（净增比较、基准豁免、测试归类、默认基准、单文件增长、主包比较、未跟踪文件、生产预算），测试全部抓到。实测：主工作区相对 `main` 生产 139,544 → 146,583、测试 178,502 → 181,827，净增 +10,364，并查出 `assistant.py` 已到 1,556 行，用时约 0.55 秒；Phase 32 M7（`47a6d9dd`）相对 `6185cf0d` 净增 +36,798，3 个生产文件新超过 1,500 行，`engine.py` 净增 +3,516，都会判不通过。未跑全量回归。
+- 分支 `feat/size-budget-gate` 叠在 `docs/design-baseline-20261219` 之上，未合入 main、未推送。已自测，待用户验收。
