@@ -7001,3 +7001,8 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 
 - 2026-12-19 PST。用户要求在 Phase 33 期间记录类似多失败入口的设计问题。按 6c65379a 和本次运行核实[首批七项](docs/design/STUDIO_USABILITY_FINDINGS_20261219.md)。每项给出现场、方案、插入点、验收与回退。
 - 已对照界面、服务端和已有测试，检查 27 个相对链接及七项必备内容。静态核对，尚未做各项交互复现或产品改动。候选建议待评审，原施工范围和排期不变。基于 8474777 的独立文档分支。
+
+<a id="20261219-112050-studio-recovery-count"></a>
+## 20261219-112050-studio-recovery-count  人工交还后的累计派修次数
+
+- 2026-12-19 PST。已从 cfc096 的真实交还事件核实周期重置现象，给[第八项](docs/design/STUDIO_USABILITY_FINDINGS_20261219.md)补充跨周期计数、验收、回退。宿主专用派发保护已通过真实事件回放、重复记录、第 0 轮和跨里程碑测试，尚未作为正式产品功能发布。检查全部相对链接，基于 95ecae7。
