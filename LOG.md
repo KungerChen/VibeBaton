@@ -6782,3 +6782,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 2026-12-19 02:03 PST，用户决定 Phase 32 合入前先收口：`engine.py` 只搬新增的方法，净增上限 +1,000；测试不动，总量预算维持约 +36,800，交接写为 +37,000；收口交给其他会话施工，终审与合入交回 Phase 32 的宿主会话。用户要求本会话不施工，只写交接文件和提示词。
 - 只读核实：Phase 32 运行的 7 个里程碑全部通过，01:30 进入 `READY_FOR_FINAL_GATE`。`engine.py` 新增 45 个方法和 11 个模块级定义，约 2,500 行；原有方法里新增 832 行。新增测试逐字重复只有 1.6%–3.9%，因此撤回此前「合并样板能少约 3,800 行」的估计。测试按 `vibebaton.engine.X` 替换函数 124 处、按 `vibebaton.cli_runner.X` 替换 53 处，代码搬走后替换可能失效，作为头号风险写入交接。交接里的两条命令已在 PowerShell 实测。
 - 新增 [收口交接](docs/design/P32_CLOSEOUT_HANDOFF_20261219.md)，决议第六节加第 16 条、Step 0 加注。提交在 `feat/size-budget-gate`，主工作区副本同步。只改文档。
+
+<a id="20261219-033303-p32-host-review"></a>
+
+## 20261219-033303-p32-host-review  Phase 32 宿主终审与收口集成
+
+- 2026-12-19 PST。用户授权终审、本地合入，明确不重跑全量。主线起点 `8199a137`，运行 `47a6d9dd`，收口 `d4a8e4da`，报告 `dcc05550`，后补记录 `5f6c65a7`。在 `codex/p32-step0-20261219` 用 `7843dfd0` 一次引入已收口的 Phase 32，保留原运行与审核记录，同步两份 README 的 Phase 32 说明。M6 有用户授权的门禁例外，M7 独立审核和七项门禁均通过。
+- 核验 M7 的 `platform-47a6d9dd/3-1712` 与 `.git/vibebaton-regression/wsl-runs/d4a8e4da4e79-f204d0ee4424/report.json`（SHA-256 `4e6b3983913c5d3f9635b5f327646448524fe4ed0ada08ded0963e937cda0521`）及其文件散列。278 模块、4,132 通过、7 跳过、0 失败，全部用例及平台结果一致。Windows 一项跳过原因只有临时目录随机名不同。保留收口记录中的配额测试负载波动。回执覆盖对应提交。
+- 对照拆分前后四组定义的语法树和替换点。首导 repair_routing、repair_recovery 会报错，首导 repair_scope 会漏导出。经 Opus 5.5 High 复核，`477b3275` 将三个模块的反向导入移到定义之后，清理 cli_runner 末尾多余空行。11 种首导顺序在独立进程验证通过，8 个修复模块 258 例、2 个打包与依赖模块 4 例通过。位置注册表检查通过。相对 `6185cf0d`，只计 Phase 32 与收口修复合计净增 36,948 行，engine.py 净增 854 行，测试文件相对 `47a6d9dd` 未变。
+- 备份和验证材料位于本机 `vb-p32/evidence/20261219-phase32-step0/`。核对并移走 8 份同名未跟踪文档到 `moved-design/` 后，在 `e4cf1cde` 合入 `feat/size-budget-gate`（包含设计基准）。已删除指定的 detached 基线工作树，保留依赖实际目录。继续助手归档、提速工具及经验库按序合入。回退参考为主线起点与独立集成分支各次提交，未推送。

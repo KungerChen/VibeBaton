@@ -139,6 +139,7 @@ What goes wrong when several agents share one repository, and what VibeBaton doe
 
 ### Failure Recovery & Quota Scheduling
 
+- **[Focused review repair](.baton/00_RFC.md)** tracks unresolved findings across rounds, limits changes to approved paths and requires a fresh review of the repaired candidate. At launch you can let the same model use a higher reasoning effort for repairs in this run. This option defaults to off. Already authorized specialist takeovers and fallback models remain available.
 - **Read-only failure diagnosis**: When a run fails, an isolated diagnosis runs (preferring a ready model other than the one that just failed), a wide read-only dialog takes follow-up questions, and one concrete next step is highlighted: plain retry, note-guided retry, `allowed_paths` expansion, or a longer gate timeout. A retry can also use a different model once (`retry_model`).
 - **Takeover worktree (`takeover-<milestone>`)**: When a run fails after planning, VibeBaton checks out the failing milestone branch so you can fix it and `git commit` locally, then click **Hand back & continue**. Uncommitted edits are protected with `409 WORKTREE_DIRTY`.
 - **Quota and environment handling**:
