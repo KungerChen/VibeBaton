@@ -556,8 +556,9 @@ class RepairMixin:
                                          payload=dict(gate_owner, index=index))
                     return self._runtime_dir(node.run_id) / "gates" / (key + ".log")
 
-                suite = await _engine.run_gate_suite(commands, workdir=isolated, timeout_sec=timeout,
-                                             on_command_start=start, capture_command_errors=True)
+                with _engine.regression_source(gate_db=self.store.db_path):
+                    suite = await _engine.run_gate_suite(commands, workdir=isolated, timeout_sec=timeout,
+                                                       on_command_start=start, capture_command_errors=True)
                 check()
                 self.store.log_event(node.run_id, "gate_commands_finished", task_id=task_id, milestone_id=mid,
                                      payload=dict(gate_owner, passed=bool(suite.passed and len(suite.results) == len(commands)

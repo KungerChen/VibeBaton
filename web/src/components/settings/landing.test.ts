@@ -26,7 +26,7 @@ const PRICING: PricingStatusResponse = {
 };
 
 const DOM_IDS: Readonly<Record<SettingsSection, readonly string[]>> = {
-  preferences: ['settings-expression', 'settings-appearance', 'settings-sound', 'settings-reading'],
+  preferences: ['settings-expression', 'settings-appearance', 'settings-sound', 'settings-reading', 'settings-advanced'],
   notifications: ['settings-permission', 'settings-channels'],
   providers: ['settings-scan', 'settings-credentials', 'settings-tools'],
   assistant: ['settings-persona'],
@@ -86,6 +86,7 @@ function setup({ roles = Promise.resolve(ROLES) }: { roles?: Promise<RolesConfig
   const client = new BatonApiClient();
   client.mode = 'local';
   vi.spyOn(client, 'getStudioSettings').mockResolvedValue({ cli_scan_cache_minutes: 60 });
+  vi.spyOn(client, 'getRegressionSettings').mockResolvedValue({ platform: 'linux', enabled: true, can_disable: false });
   vi.spyOn(client, 'getRolesConfig').mockReturnValue(roles);
   vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
   vi.spyOn(client, 'getLineupProfiles').mockResolvedValue({ profiles: [], last_used: null });
@@ -151,7 +152,7 @@ test('landing ids cover exactly the routable settings sub-locations', () => {
   const expected = STUDIO_LOCATIONS
     .filter(({ id, route, kind }) => id.startsWith('settings.') && route !== null && kind !== 'page')
     .map(({ id }) => id);
-  expect(expected).toHaveLength(18);
+  expect(expected).toHaveLength(19);
   expect([...LANDING_IDS]).toEqual(expected);
   expect(LANDING_IDS.filter((id) => id !== 'settings.data.pricing').map(landingElementId))
     .toEqual(Object.values(DOM_IDS).flat());

@@ -49,6 +49,7 @@ from .db import (
 )
 from .evidence import receipt_payload, record_gate_receipts, run_snapshot_path, summarize_output_text
 from .gates import GateSuiteResult, out_of_scope_failing_tests, run_gate_suite
+from .regression_lock import FULL_COMMAND, STUDIO_MILESTONE, has_regression_runner, regression_source
 from .git_ops import (
     GitError,
     MergeConflictError,
@@ -2118,9 +2119,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             )
             return gates_dir / f"{log_key}.log"
 
-        suite = await run_gate_suite(
-            commands, workdir=workdir, timeout_sec=timeout_sec, on_command_start=on_command_start,
-        )
+        with regression_source(gate_db=self.store.db_path):
+            suite = await run_gate_suite(
+                commands, workdir=workdir, timeout_sec=timeout_sec, on_command_start=on_command_start,
+            )
         if not (defer_pass_receipts and suite.passed):
             record_gate_receipts(self.store, run_id, scope, target_id, suite.results,
                                  task_id=task_id, milestone_id=milestone_id)
@@ -2853,6 +2855,29 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         except Exception as exc:
             self.store.log_event(run_id, "plan_lint_failed", actor="engine", message=str(exc)[:500])
 
+    def _register_full_regression(self, run_id: str, plan: PlanDAG, rfc_text: str) -> None:
+        """Only specialize newly generated VibeBaton milestones. Preserve signed command identities."""
+        if not any(FULL_COMMAND in m.gate_commands for m in plan.milestones):
+            return
+        if not has_regression_runner(self.repo_path):
+            return
+        if any(FULL_COMMAND in binding.gate_commands for binding in plan.criterion_bindings):
+            return
+        confirmed = evidence._confirmed_bindings(self.store.get_events(run_id, limit=-1))
+        if any(FULL_COMMAND in b["gate_commands"] for b in confirmed.values()):
+            return
+        if any(evidence._cites_command(ac["text"], FULL_COMMAND) for ac in evidence.acceptance_criteria(rfc_text)):
+            return
+        for milestone in plan.milestones:
+            commands = []
+            for cmd in milestone.gate_commands:
+                if cmd in (FULL_COMMAND, STUDIO_MILESTONE):
+                    if STUDIO_MILESTONE not in commands:
+                        commands.append(STUDIO_MILESTONE)
+                else:
+                    commands.append(cmd)
+            milestone.gate_commands = commands
+
     async def _ensure_plan(
         self,
         run_id: str,
@@ -2904,6 +2929,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                                  payload={"flow": flow, "reason": reason})
             if flow == "lean":
                 plan = _lean_flow_plan(rfc_text)
+                self._register_full_regression(run_id, plan, rfc_text)
                 if scene_table is not None:
                     self._resolve_scene_domains(run_id, plan)
                 plan_out.write_text(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
@@ -2951,6 +2977,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                     self._normalize_plan_roles(run_id, plan)
                     if size == "small":
                         self._lean_small_plan(run_id, plan, actor)
+                    self._register_full_regression(run_id, plan, rfc_text)
                     if scene_table is not None:
                         self._resolve_scene_domains(run_id, plan)
                     plan_out.write_text(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")

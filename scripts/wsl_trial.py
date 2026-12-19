@@ -87,7 +87,7 @@ def current_review(stage, sha):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["cases", "modules", "cancel", "full", "group", "standalone"])
+    parser.add_argument("mode", choices=["cases", "modules", "cancel", "full", "group", "studio", "standalone"])
     parser.add_argument("candidate")
     parser.add_argument("stage", type=Path, nargs="?")
     parser.add_argument("out", type=Path)
@@ -95,6 +95,7 @@ def main():
     parser.add_argument("--modules", nargs="+", default=[])
     parser.add_argument("-j", type=int, default=8)
     parser.add_argument("--heavy-jobs", type=int, default=4)
+    parser.add_argument("--no-retry", action="store_true")
     args = parser.parse_args()
     if (args.stage is None) != (args.mode == "standalone"):
         parser.error("Only standalone runs omit the gate stage")
@@ -114,12 +115,20 @@ def main():
     elif args.mode in ("modules", "cancel"):
         if not (1 <= len(args.modules) <= 14 and all(re.fullmatch(r"test_\w+", m) for m in args.modules)):
             parser.error("Require limited named modules")
-    elif args.mode in ("group", "standalone"):
+    elif args.mode in ("group", "studio", "standalone"):
         if not args.modules or not all(re.fullmatch(r"test_\w+", m) for m in args.modules):
             parser.error("No valid module list")
     elif args.modules or args.cases:
         parser.error("Full pilot has no filters")
-    gate = current_review(args.stage, sha) if args.mode in ("full", "group") else None
+    if args.mode == "studio":
+        here = Path(__file__).resolve().parent
+        sys.path[:0] = [str(here), str(here.parent / "src")]
+        from wsl_trial_studio import current_studio_gate
+
+    def read_gate():
+        return current_studio_gate(sha) if args.mode == "studio" else current_review(args.stage, sha)
+
+    gate = read_gate() if args.mode in ("full", "group", "studio") else None
     if args.mode == "group":
         validate_group(gate["command"], args.modules)
     if args.mode == "full" and gate["command"] != COMMAND:
@@ -133,7 +142,7 @@ def main():
     guest = Path(__file__).with_name("wsl_trial_guest.py").read_bytes()
     observer = Path(__file__).with_name("wsl_trial_observer.py").read_text(encoding="utf-8")
     config = dict(mode=args.mode, candidate=sha, baseline=old, tree=tree, cases=batches,
-                  report_blob=report_blob, modules=args.modules,
+                  report_blob=report_blob, modules=args.modules, no_retry=args.no_retry,
                   jobs=args.j, heavy=args.heavy_jobs, observer=observer, pack_size=len(payload))
     args.out.mkdir(parents=True, exist_ok=False)
     command = ["wsl.exe", "--distribution", DISTRO, "--cd", "/", "--exec",
@@ -143,7 +152,7 @@ def main():
     blob = guest + encode(config) + b"\n" + payload
     sent = time.monotonic()
     if gate:
-        if current_review(args.stage, sha) != gate:
+        if read_gate() != gate:
             raise RuntimeError("Gate moved while preparing candidate")
     # The guest watches this pipe. A cancelled Windows owner closes it even on forced exit.
     with (args.out / "guest.err").open("wb") as errors, subprocess.Popen(

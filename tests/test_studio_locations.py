@@ -208,12 +208,13 @@ class StudioLocationTests(unittest.TestCase):
 
     def test_registry_integrity_labels_and_assistant_access(self) -> None:
         ids = {entry["id"] for entry in LOCATIONS}
-        self.assertEqual(len(LOCATIONS), 73)
-        self.assertEqual(len(ids), 73)
+        self.assertEqual(len(LOCATIONS), 74)
+        self.assertEqual(len(ids), 74)
+        self.assertEqual(list(location("settings.preferences.advanced")["requires"]), ["local"])
         self.assertEqual(sum(entry["kind"] == "page" for entry in LOCATIONS), 11)
         self.assertEqual(sum(entry["assistant"] == "never" for entry in LOCATIONS), 12)
         self.assertEqual([entry["id"] for entry in LOCATIONS if entry["assistant"] == "link_only"], ["page.lab.recipe"])
-        self.assertEqual(len(assistant_locations()), 60)
+        self.assertEqual(len(assistant_locations()), 61)
         self.assertTrue(all(entry["assistant"] == "allowed" for entry in assistant_locations()))
         for entry in LOCATIONS:
             location_id = entry["id"]

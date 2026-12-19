@@ -66,7 +66,7 @@ def run(root, report, options):
                    PYTHONPATH=f"{source}/src:{monitor}")
         batches = [["scripts/run_tests_parallel.py", "-j", str(options["jobs"]),
                     "--heavy-jobs", str(options["heavy"]), "--metrics-dir", str(measurements),
-                    "--keep-going", *options["modules"]]]
+                    "--keep-going", *(["--no-retry"] if options["no_retry"] else []), *options["modules"]]]
     report["runs"] = []
     start = time.monotonic()
     for i, args in enumerate(batches):

@@ -21,6 +21,7 @@ from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
 from vibebaton.engine import _SMALL_PROJECT_PLAN_RULES, OrchestrationEngine
+from vibebaton.regression_lock import FULL_COMMAND, STUDIO_MILESTONE
 from vibebaton.report import compute_run_telemetry, generate_battle_report
 from vibebaton.schemas import PlanDAG, RunStatus
 
@@ -138,6 +139,28 @@ class LeanFlowTests(unittest.IsolatedAsyncioTestCase):
     def flows(self, run_id: str) -> list[dict]:
         return [json.loads(event["payload_json"]) for event in self.store.get_events(run_id, limit=-1)
                 if event["kind"] == "plan_flow_selected"]
+
+    async def test_only_new_unbound_project_full_gates_use_the_milestone_entry(self) -> None:
+        target = FULL_COMMAND + " test_gates"
+        text = RFC.replace(COMMANDS[0], FULL_COMMAND).replace(COMMANDS[1], target)
+        old = self.launch()
+        self.assertEqual((await self.plan(old, text)).milestones[0].gate_commands, [FULL_COMMAND, target])
+        scripts = self.repo / "scripts"
+        scripts.mkdir(exist_ok=True)
+        for name in ("run_tests_parallel.py", "run_wsl_regression.py", "wsl_trial_studio.py"):
+            (scripts / name).touch()
+        self.assertEqual((await self.plan(old, text)).milestones[0].gate_commands, [FULL_COMMAND, target])
+        new = self.launch()
+        self.assertEqual((await self.plan(new, text)).milestones[0].gate_commands, [STUDIO_MILESTONE, target])
+        recorded = json.loads(self.store.get_milestones(new)[0]["gate_commands_json"])
+        self.assertEqual(recorded, [STUDIO_MILESTONE, target])
+        bound = text.replace("greeting.txt is committed.", f"`{FULL_COMMAND}` must pass.")
+        self.assertEqual((await self.plan(self.launch(), bound)).milestones[0].gate_commands, [FULL_COMMAND, target])
+        planned = {"gate_commands": [STUDIO_MILESTONE, target, FULL_COMMAND],
+                   "tasks": [dict(PLANNED["milestones"][0]["tasks"][0], verify_cmd=target)]}
+        with patch.dict(PLANNED["milestones"][0], planned):
+            m = (await self.plan(self.launch(size=None))).milestones[0]
+        self.assertEqual((m.gate_commands, m.tasks[0].verify_cmd), ([STUDIO_MILESTONE, target], target))
 
     async def test_plan_is_synthesized_from_the_run_rfc_snapshot(self) -> None:
         run_id = self.launch()

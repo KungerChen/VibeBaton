@@ -17,15 +17,20 @@
 ## 验证
 
 - 在仓库根目录跑 Python 前，先用 PowerShell 设置 `$env:PYTHONPATH = Join-Path (Get-Location) 'src'`，让当前工作树的 `src` 优先。
-- 全量回归只在干净的独立工作树里跑，避免主工作区的改动和本机配置影响结果。运行前先为 `web/node_modules` 建好目录联接。参见[本机配置干扰案例](LOG.md#20261211-192111-scene-test-hermetic)和[并发实测记录](LOG.md#20261212-215557-windows-regression-perf)。
-- 优先运行 `python scripts/run_tests_parallel.py`，里程碑门禁也直接用这条命令。每个模块单独启动一个进程。
+- 日常开发和各任务只运行相关模块，例如 `python scripts/run_tests_parallel.py test_gates test_regression_lock`。指定模块保持本机执行，不排全量队列，不读取加速开关。
+- 需要 Python 全量时，Studio、宿主与其他 AI 使用项目入口，每个里程碑在审核节点运行一次。不要再并行启动 `unittest discover`、`pytest` 或第二轮全量。先查同一提交是否已有有效回执，独立回归不能替代门禁签收。
+  - 新建 VibeBaton 里程碑用 `python -I -B -X utf8 scripts/run_wsl_regression.py --milestone`。只在 Studio 登记的门禁中执行，保留已确认的命令与历史计划。
+  - 独立回归用 `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone`，默认要求干净的 HEAD。测试其他已提交分支加 `--ref 分支名`，指定 `--ref HEAD` 只验证已提交内容，必须说明未提交改动未覆盖。加 `--check` 只做预检。工具自动创建并清理隔离工作树，按需联接匹配的 `web/node_modules`。
+  - 原命令 `python scripts/run_tests_parallel.py` 仍可用。Windows 默认用 WSL2（Ubuntu-24.04）和 Windows 专项，补验 WSL 跳过的模块。Studio → 设置 → 偏好设置 → 高级可关闭，下次全量改用 Windows 本机并行。仅在执行前环境不满足时提示并切回原生并行，已执行的失败不会换平台重跑。Linux 始终用原生并行。
+  - 双平台模式在公共 Git 目录的 `vibebaton-regression/wsl-runs/` 下保存计划、用例和 `report.json`。直接在 Linux 跑原命令时仍需干净的独立工作树和本地前端依赖。参见[本机配置干扰案例](LOG.md#20261211-192111-scene-test-hermetic)。
+- 并行执行器每个模块单独启动一个进程。以下是本机调度规则。
   - 用 `-j N` 设置总并发，用 `--heavy-jobs N` 限制其中的 Git 密集或时序敏感模块。Windows 默认共 8 路，重型最多 4 路。其他系统默认共 14 路，重型上限跟随 `-j`。
   - 同一公共 Git 目录下的全量任务排队执行，获锁后再读取模块清单。门禁识别到直接调用时先排队，再开始命令计时。经 shell 包装或串联命令时，脚本仍会排队，等待时间计入外层超时。
   - 全量按本机同平台最近 5 轮完整回归中各模块的首跑耗时中位数从长到短派发。没有耗时记录的模块排在其后，先派发基准实测耗时最长的 4 个模块，再按重型、轻型分组，组内按文件大小降序。命令末尾指定模块（如 `test_gates`）可定向运行，跳过排队和历史读写。
   - 除固定的 Git 密集和时序敏感模块外，若某模块在本机同平台最近 5 轮有完整度量的全量回归中，首跑 Git 调用次数中位数达到 500，也占用重型名额。未采集的轮次不计入。
   - 每次失败都显示原始输出。默认立即重跑整个模块。连续两次失败就暂停派发，等在跑的模块结束后逐个独跑确认。复核通过记 `FLAKY` 并继续，独跑仍失败则提前结束，列出 `NOT RUN`。启动异常直接判失败，零测试不能通过。
-  - `--keep-going` 跑完全部模块，轻型模块仍立即复核，重型模块等并行阶段结束后再复核。每个模块最多跑 3 次，汇总只计最后一次。`--no-retry` 以首跑为准，可与 `--keep-going` 合用。
-  - `--metrics-dir <目录>` 每轮写一个 JSONL 文件，记录排队、各次执行、失败用例 ID 和模块进程内 `subprocess.run` 直接调用 Git 的类别、次数与耗时分布。指标不含命令参数、环境或原始输出。分享终端或门禁日志前先检查并脱敏。
-- 串行全量可用 `python -m unittest discover -s tests`，需自行错开其他全量任务。串行跑（含单独跑某个模块）前先把 `$env:VIBEBATON_DSH_CREDENTIALS` 设成一个不存在的路径，避免本机的 `~/.dsh/.credentials.yaml` 影响结果；`run_tests_parallel.py` 会自动设置。
+  - `--keep-going` 跑完全部模块，轻型模块仍立即复核，重型模块等并行阶段结束后再复核。双平台模式始终采用此策略。每个模块最多跑 3 次，汇总只计最后一次。`--no-retry` 以首跑为准，可与 `--keep-going` 合用。
+  - `--metrics-dir <目录>` 每个执行平台写一个 JSONL 文件，记录各次执行、失败用例 ID 和模块进程内 `subprocess.run` 直接调用 Git 的类别、次数与耗时分布。指标不含命令参数、环境或原始输出。分享终端或门禁日志前先检查并脱敏。
+  - 绕过项目入口单独运行 `unittest` 前，先把 `$env:VIBEBATON_DSH_CREDENTIALS` 设成不存在的路径，避免本机的 `~/.dsh/.credentials.yaml` 影响结果。项目入口会自动设置。
 - 前端构建：在 `web/` 运行 `npm run build`。若 `node_modules` 是只读共享链接，用 `npm run build -- --configLoader runner`，避免默认配置加载器向链接目标写临时文件。
 - 每期验收（最后一个里程碑或终审）运行 `python scripts/size_budget.py`：默认以与 `main` 的分叉点为基准，生产加测试净增不超过 0，不再出现新的超过 1,500 行的生产文件，`web_server.py`、`engine.py` 各净增不超过 200 行。预算只由用户在 RFC 里改，依据见[三方会审决议第六节](docs/design/TRI_REVIEW_DECISIONS_20261218.md)。

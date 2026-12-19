@@ -6,6 +6,8 @@ import json
 import re
 from typing import TypedDict
 
+from .regression_lock import FULL_COMMAND, STUDIO_MILESTONE
+
 PLACEHOLDER_PREFIXES = ("【这里填", "[Fill in:")
 
 _SECTION_ORDER = ("goal", "constraints", "acceptance")
@@ -214,6 +216,10 @@ def _is_data_block(language: str, lines: list[str]) -> bool:
 
 
 def _detect_commands(text: str) -> list[str]:
+    # Keep module names intact in multi-command acceptance blocks.
+    line = text.strip()
+    if line in (FULL_COMMAND, STUDIO_MILESTONE) or line.startswith(FULL_COMMAND + " "):
+        return [line]
     matches: list[tuple[int, int, str]] = []
     for name, pattern in _COMMAND_PATTERNS:
         for match in pattern.finditer(text):

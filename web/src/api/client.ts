@@ -292,6 +292,12 @@ export interface RolesConfigUpdateResult {
 }
 
 /** Host-level Studio settings (`~/.vibebaton/studio_settings.json`). */
+export interface RegressionSettings {
+  platform: 'windows' | 'linux' | 'other';
+  enabled: boolean;
+  can_disable: boolean;
+}
+
 export interface StudioSettings {
   cli_scan_cache_minutes: number;
   show_console_on_launch?: boolean;
@@ -2580,6 +2586,14 @@ export class BatonApiClient {
 
   getStudioSettings(): Promise<StudioSettings> {
     return this.requestJson('/api/studio-settings');
+  }
+
+  getRegressionSettings(): Promise<RegressionSettings> {
+    return this.requestJson('/api/studio-settings/regression');
+  }
+
+  setRegressionAcceleration(enabled: boolean): Promise<RegressionSettings> {
+    return this.requestJson('/api/studio-settings/regression', { method: 'PUT', body: { enabled } });
   }
 
   updateStudioSettings(settings: Partial<StudioSettings>): Promise<StudioSettings> {

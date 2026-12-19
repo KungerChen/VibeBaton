@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -12,6 +13,7 @@ import tempfile
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -21,6 +23,29 @@ from .git_ops import probe_git
 _GATE_SLOT = "_VIBEBATON_REGRESSION_GATE"
 _ACTIVE = "_VIBEBATON_REGRESSION_ACTIVE"
 _POLL = 0.2
+FULL_COMMAND = "python scripts/run_tests_parallel.py"
+STUDIO_MILESTONE = "python -I -B -X utf8 scripts/run_wsl_regression.py --milestone"
+STUDIO_GATE = "_VIBEBATON_STUDIO_REGRESSION"
+_SOURCE: ContextVar[tuple[Path | None, str | None]] = ContextVar("regression_source", default=(None, None))
+
+
+@contextmanager
+def regression_source(*, gate_db: Path | None = None, integrated_sha: str | None = None) -> Iterator[None]:
+    """Keep each engine task's registration separate, including concurrent gate suites."""
+    token = _SOURCE.set((gate_db, integrated_sha))
+    try:
+        yield
+    finally:
+        _SOURCE.reset(token)
+
+
+def has_regression_runner(repo: Path) -> bool:
+    """Opt in only where the project supplies both the runner and its Studio adapter."""
+    root = repo.resolve()
+    scripts = root / "scripts"
+    return all(path.is_file() and path.resolve().is_relative_to(root) for path in (
+        scripts / "run_tests_parallel.py", scripts / "run_wsl_regression.py", scripts / "wsl_trial_studio.py",
+    ))
 
 
 def _key(path: Path) -> str:
@@ -117,9 +142,11 @@ def full_run_slot(root: Path, env: dict[str, str], report: Callable[[str], None]
                 yield elapsed
 
 
-def _full_run_root(command: str, workdir: Path) -> Path | None:
+def _full_run_root(command: str, workdir: Path, *, in_studio: bool = False) -> Path | None:
     """Recognize direct invocations only. Shell wrappers still lock in the script."""
-    if "run_tests_parallel.py" not in command.lower() or any(ch in command for ch in "&|;<>\r\n"):
+    if not any(name in command.lower() for name in ("run_tests_parallel.py", "run_wsl_regression.py")):
+        return None
+    if any(ch in command for ch in "&|;<>\r\n"):
         return None
     try:
         # Join quotes after '=' while keeping Windows path separators literal.
@@ -142,6 +169,12 @@ def _full_run_root(command: str, workdir: Path) -> Path | None:
     else:
         return None
     script = Path(word)
+    if tuple(part.lower() for part in script.parts[-2:]) == ("scripts", "run_wsl_regression.py"):
+        # The tool may be installed in another checkout. The candidate owns the lock.
+        flags = list(args)
+        if in_studio and flags[:1] == ["--standalone"] and has_regression_runner(workdir):
+            raise OSError("Independent regression cannot supply a Studio receipt. Register --milestone instead.")
+        return workdir.resolve() if flags == ["--milestone"] else None
     if tuple(part.lower() for part in script.parts[-2:]) != ("scripts", "run_tests_parallel.py"):
         return None
     root = (workdir / script).resolve().parents[1]
@@ -164,11 +197,26 @@ def _full_run_root(command: str, workdir: Path) -> Path | None:
 @asynccontextmanager
 async def gate_run_slot(
     command: str, workdir: Path, env: dict[str, str], report: Callable[[str], None],
+    *, live_log: Path | None = None,
 ) -> AsyncIterator[None]:
-    root = _full_run_root(command, workdir)
+    gate_db, integrated_sha = _SOURCE.get()
+    registered = gate_db is not None or integrated_sha is not None
+    root = _full_run_root(command, workdir, in_studio=registered)
+    env.pop(STUDIO_GATE, None)
     with ExitStack() as stack:
         if root is not None:
             directory = await asyncio.to_thread(regression_state_dir, root)
+            if registered and root == workdir.resolve() and has_regression_runner(root):
+                # Pin the checkout and the start notice before waiting for another worktree.
+                head = await asyncio.to_thread(probe_git, root, "rev-parse", "--verify", "HEAD")
+                if head is None or head.returncode or not head.stdout.strip():
+                    raise OSError("Cannot resolve Studio regression candidate")
+                env[STUDIO_GATE] = json.dumps({
+                    "command": command, "root": str(root), "sha": head.stdout.strip(),
+                    "integrated": integrated_sha, "db": str(gate_db) if gate_db else None,
+                    "log": str(live_log.resolve()) if live_log else None,
+                })
+                stack.callback(env.pop, STUDIO_GATE, None)
             for elapsed in _wait_steps(stack, directory, env, report, gate=True):
                 if elapsed is None:
                     await asyncio.sleep(_POLL)

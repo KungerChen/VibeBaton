@@ -102,6 +102,9 @@ function parseHeading(line: string): Heading | undefined {
 }
 
 function detectCommands(text: string): string[] {
+  const line = text.trim();
+  if (/^python scripts\/run_tests_parallel\.py(?: |$)/.test(line)
+    || line === 'python -I -B -X utf8 scripts/run_wsl_regression.py --milestone') return [line];
   const matches = COMMAND_PATTERNS.flatMap(({ name, regex }) =>
     Array.from(text.matchAll(regex), (match) => ({
       name,

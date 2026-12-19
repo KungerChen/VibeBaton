@@ -14,6 +14,7 @@ import { GuidedSetupStep } from '../guided/GuidedSetupStep';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { LANDING_IDS, landingElementId } from './SettingsLayout';
 import { Preferences } from './Preferences';
+import { RegressionSetting } from './RegressionSetting';
 import { Notifications } from './Notifications';
 import { ProjectDefaults } from './ProjectDefaults';
 import { DiagnosisDefaults } from './DiagnosisDefaults';
@@ -124,7 +125,10 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
             </div>
           ) : <h2>{copy[section]}</h2>
         )}
-        {section === 'preferences' && <Preferences />}
+        {section === 'preferences' && <>
+          <Preferences />
+          {local && <RegressionSetting client={client} onToast={onToast} />}
+        </>}
         {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
         {section === 'providers' && local && <>
           {/* Most-used first: the tools and their checks, then keys, then the scan cache. */}

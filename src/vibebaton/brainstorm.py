@@ -20,6 +20,7 @@ from typing import Any, Literal, NotRequired, TypedDict, cast
 
 from .config import BatonConfig, FallbackTarget, ProviderConfig
 from .evidence import acceptance_criteria
+from .regression_lock import FULL_COMMAND, has_regression_runner
 from .model_catalog import (
     BUNDLED_MODELS, TIER_RECOMMENDATIONS, ModelCatalogEntry, is_auto_adoptable, latest_in_line, normalize_spec,
     recommend_role_assignment,
@@ -390,7 +391,9 @@ def _detected_commands(repo: Path, folders: list[Path]) -> list[RfcCheckHint]:
         manifest = (repo / "pyproject.toml").resolve()
         if manifest.is_relative_to(repo_root):
             pyproject = manifest.read_text(encoding="utf-8")
-            if "pytest" in pyproject:
+            if has_regression_runner(repo):
+                commands.insert(0, {"command": FULL_COMMAND, "source": "scripts/run_tests_parallel.py"})
+            elif "pytest" in pyproject:
                 commands.append({"command": "python -m pytest", "source": "pyproject.toml"})
             elif (repo / "tests").is_dir():
                 commands.append({

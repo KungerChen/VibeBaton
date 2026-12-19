@@ -100,6 +100,8 @@ LOCATIONS: tuple[StudioLocation, ...] = (
            path=_PREFERENCES, query={"group": "sound"}),
     _entry("settings.preferences.reading", "settings.preferences", "group", "阅读辅助", "Reading aids",
            path=_PREFERENCES, query={"group": "reading"}),
+    _entry("settings.preferences.advanced", "settings.preferences", "group", "高级", "Advanced",
+           path=_PREFERENCES, query={"group": "advanced"}, requires=("local",)),
     _entry("settings.notifications.permission", "settings.notifications", "group", "通知权限", "Notification permission",
            path=_NOTIFICATIONS, query={"group": "permission"}),
     _entry("settings.notifications.channels", "settings.notifications", "group", "通知通道", "Notification channels",

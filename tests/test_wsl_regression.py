@@ -11,8 +11,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from vibebaton.regression_lock import STUDIO_GATE, STUDIO_MILESTONE
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
+    import run_tests_parallel as parallel
     import run_wsl_regression as runner
     import wsl_trial_checkout as independent
     from run_wsl_regression import COMMAND, NATIVE, check_attempts, combine, run_native, selection
@@ -20,6 +23,78 @@ with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
 
 SHA = "4" * 40
 NAME = "test_conflict_resolver_engine.py"
+
+
+class DefaultRoutingTests(unittest.TestCase):
+    def test_only_windows_full_uses_device_policy_before_acquiring_a_slot(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (root / ".git").mkdir()
+        (root / "tests").mkdir()
+        (root / "tests/test_a.py").touch()
+        self.enterContext(patch.object(parallel, "DEFAULT_ROOT", root))
+        auto = self.enterContext(patch.object(runner, "automatic", return_value=5))
+        slot = self.enterContext(patch.object(parallel, "full_run_slot", return_value=nullcontext(0)))
+        native = self.enterContext(patch.object(parallel, "run_suite", return_value=0))
+        with patch.object(sys, "platform", "win32"):
+            self.assertEqual(parallel.main(["test_a"]), 0)
+            auto.assert_not_called()
+            self.assertEqual(parallel.main(["-j2", "--heavy-jobs", "1", "--no-retry"]), 5)
+            self.assertEqual(runner.worker_flags(auto.call_args.args[1]),
+                             ["-j", "2", "--heavy-jobs", "1", "--no-retry"])
+            self.assertEqual(parallel.main([], locked_wait=1.5), 0)
+            self.assertEqual(native.call_args.args[-1], 1.5)
+            slot.assert_not_called()
+        with patch.object(sys, "platform", "linux"):
+            self.assertEqual(parallel.main([]), 0)
+        slot.assert_called_once()
+        auto.assert_called_once()
+
+    def test_preflight_runs_only_when_enabled(self):
+        self.enterContext(redirect_stdout(StringIO()))
+        probe = self.enterContext(patch.object(runner, "check_platforms"))
+        pref = self.enterContext(patch.object(runner, "regression_settings", return_value={"enabled": False}))
+        with patch.object(sys, "platform", "linux"):
+            self.assertFalse(runner.use_wsl(None))
+        pref.assert_not_called()
+        with patch.object(sys, "platform", "win32"):
+            self.assertFalse(runner.use_wsl(None))
+            probe.assert_not_called()
+            pref.return_value = {"enabled": True}
+            self.assertTrue(runner.use_wsl(None))
+            probe.side_effect = FileNotFoundError("wsl.exe")
+            self.assertFalse(runner.use_wsl(None))
+
+    def test_studio_command_must_match_an_open_registered_gate(self):
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(chdir(repo))
+        db = repo / ".baton/state.sqlite"
+        db.parent.mkdir()
+        context = dict(command=STUDIO_MILESTONE, root=str(repo), sha=SHA, integrated=None, db=str(db),
+                       log=str(db.parent / "runs/run/gates/key.log"))
+        self.enterContext(patch.dict(os.environ, {STUDIO_GATE: json.dumps(context)}))
+        gate = dict(log_key="key", scope="milestone", target_id="M1", index=2, total=2, command=STUDIO_MILESTONE)
+        with closing(sqlite3.connect(db)) as conn:
+            conn.executescript("""
+                CREATE TABLE runs(id,status,repo_path);
+                CREATE TABLE milestones(run_id,id,gate_commands_json);
+                CREATE TABLE events(id,run_id,milestone_id,kind,payload_json);
+            """)
+            conn.execute("INSERT INTO runs VALUES ('run','RUNNING',?)", (str(repo),))
+            conn.execute("INSERT INTO milestones VALUES ('run','M1',?)", (json.dumps(["first", STUDIO_MILESTONE]),))
+            conn.execute("INSERT INTO events VALUES (7,'run','M1','gate_started',?)", (json.dumps(gate),))
+            conn.commit()
+            self.assertEqual(runner.current_studio_gate(SHA)["gate"], 7)
+            with self.assertRaisesRegex(RuntimeError, "candidate"):
+                runner.current_studio_gate("2"*40)
+            conn.execute("UPDATE milestones SET gate_commands_json=?", (json.dumps(["first", COMMAND]),))
+            conn.commit()
+            with self.assertRaisesRegex(RuntimeError, "registration"):
+                runner.current_studio_gate(SHA)
+            conn.execute("UPDATE milestones SET gate_commands_json=?", (json.dumps(["first", STUDIO_MILESTONE]),))
+            conn.execute("INSERT INTO events VALUES (8,'run','M1','gate_receipt',?)", (json.dumps(gate),))
+            conn.commit()
+            with self.assertRaisesRegex(RuntimeError, "closed"):
+                runner.current_studio_gate(SHA)
 
 
 class IndependentRegressionTests(unittest.TestCase):
@@ -98,7 +173,7 @@ class IndependentRegressionTests(unittest.TestCase):
             for name in ("measurements.json", "observations.json", "run-0.log"):
                 (out / name).write_text("[]", encoding="utf8")
 
-        def linux(candidate, stage, out, names, diagnostic, active):
+        def linux(candidate, stage, out, names, diagnostic, active, options):
             self.assertEqual((candidate, stage, names, diagnostic, active),
                              (sha, None, {"test_dual.py"}, False, None))
             self.assertNotEqual(Path.cwd(), repo)
@@ -108,12 +183,13 @@ class IndependentRegressionTests(unittest.TestCase):
             (out / "results.json").write_text("{}", encoding="utf8")
             return {"test_dual.py": {"gap": ["skip", "Windows only"]}}, {"exit_code": 0}
 
-        def native(candidate, out, names):
+        def native(candidate, out, names, options):
             self.assertEqual((candidate, names), (sha, {"test_dual.py", "test_web_fullstack.py"}))
             side(out)
             return {n: {"gap": ["ok"]} for n in names}, {"exit_code": 0}
 
         self.enterContext(patch.object(runner, "current_review", side_effect=AssertionError("read live gate")))
+        self.enterContext(patch.object(runner, "use_wsl", return_value=True))
         self.enterContext(redirect_stdout(StringIO()))
         before = Path.cwd()
         with patch.object(runner, "run_linux", side_effect=linux), patch.object(runner, "run_native", side_effect=native):

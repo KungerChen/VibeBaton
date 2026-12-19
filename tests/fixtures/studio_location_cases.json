@@ -79,6 +79,12 @@
       "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.expression", "params": { "group": "expression" } }
     },
     {
+      "id": "settings-preferences-advanced",
+      "route": "#/settings/preferences?group=advanced",
+      "py": { "page": "settings.preferences", "params": {}, "subs": [["settings.preferences.advanced", {}]], "workspace": null },
+      "ts": { "view": "settings", "section": "preferences", "location": "settings.preferences.advanced", "params": { "group": "advanced" } }
+    },
+    {
       "id": "settings-preferences-expression-invalid-group",
       "route": "#/settings/preferences?group=missing",
       "py": { "error": "Invalid Studio route" },

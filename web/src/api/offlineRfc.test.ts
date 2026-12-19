@@ -114,6 +114,13 @@ test('floors penalties at zero and applies the inclusive overnight threshold', (
   });
 });
 
+test('preserves the full and targeted project commands in a multi-line fence', () => {
+  const commands = ['python scripts/run_tests_parallel.py', 'python scripts/run_tests_parallel.py test_gates',
+    'python -I -B -X utf8 scripts/run_wsl_regression.py --milestone', 'npm test'];
+  const text = rfc({ acceptance: '1. Check the suite.\n\n```\n' + commands.join('\n') + '\n```' });
+  expect(checkRfcReadiness(text).detected_commands).toEqual(commands);
+});
+
 test.each([
   ['python3.11 -m unittest discover', ['python -m unittest']],
   ['unittest discover', ['unittest']],

@@ -352,7 +352,7 @@ async def run_gate_command(
             logging.getLogger(__name__).info("%s", message)
 
     try:
-        async with gate_run_slot(command, workdir, env, report):
+        async with gate_run_slot(command, workdir, env, report, live_log=live_log):
             start = time.monotonic()
             result = await _run_gate_command(command, workdir, timeout_sec, live, start, env)
     except BaseException as exc:

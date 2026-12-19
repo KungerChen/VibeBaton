@@ -1,8 +1,9 @@
 """Run each tests/test_*.py module in its own process, several at a time.
 
 Run from the repo root with its src prepended to PYTHONPATH. A module that
-runs zero tests counts as a failure. Full runs queue across linked worktrees,
-then use recent first-run durations to schedule long modules early.
+runs zero tests counts as a failure. Full runs queue across linked worktrees.
+Windows defaults to WSL2 plus native checks (Studio > Preferences > Advanced).
+Named modules always run locally. Native full runs schedule long modules early.
 
 On failure, rerun the whole module. If it passes, report FLAKY. Otherwise
 stop dispatch, drain the pool and check it once more on its own. Resume on
@@ -36,7 +37,7 @@ from pathlib import Path
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(DEFAULT_ROOT / "src"), str(Path(__file__).resolve().parent)]
 import regression_metrics as metrics
-from vibebaton.regression_lock import full_run_slot, regression_state_dir
+from vibebaton.regression_lock import STUDIO_GATE, full_run_slot, regression_state_dir
 
 DEFAULT_JOBS = 8 if sys.platform == "win32" else 14
 # The first two groups cover the 14 concurrency probes and modules with >=500 direct Git calls
@@ -324,7 +325,7 @@ def dispatch(args, paths, run, emit, started, heavy_modules):
     return int(bool(failed)), first_times, first_counts
 
 
-def main():
+def main(argv=None, *, locked_wait=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("-j", type=int, default=DEFAULT_JOBS, help=f"modules to run at once (default {DEFAULT_JOBS})")
     parser.add_argument("--heavy-jobs", type=int, help="concurrent heavy modules (default 4 on Windows, otherwise -j)")
@@ -333,7 +334,7 @@ def main():
     parser.add_argument("--no-retry", action="store_true", help="do not rerun failed modules")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help=argparse.SUPPRESS)
     parser.add_argument("modules", nargs="*", help="restrict to these modules, e.g. test_engine or tests/test_engine.py")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.heavy_jobs is None:
         args.heavy_jobs = 4 if sys.platform == "win32" else args.j
     if args.j < 1 or args.heavy_jobs < 1:
@@ -341,6 +342,17 @@ def main():
     args.heavy_jobs = min(args.j, args.heavy_jobs)
     root = args.root.resolve()
     tests_dir = root / "tests"
+
+    # Dispatch before acquiring a slot. Both the guest and the Windows supplement
+    # pass named modules, so they never recurse or wait on their own parent.
+    if (not args.modules and locked_wait is None and (sys.platform == "win32" or STUDIO_GATE in os.environ)
+            and root == DEFAULT_ROOT and (root / ".git").exists()):
+        from run_wsl_regression import automatic
+
+        try:
+            return automatic(root, args)
+        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
+            sys.exit(f"Regression could not complete: {exc}")
 
     env = dict(os.environ)
     # On Windows patch.dict restores an empty value as a missing variable, and some Python builds drop
@@ -355,7 +367,8 @@ def main():
     # Results must not depend on this host's ~/.dsh/.credentials.yaml: point DSH key lookups at a missing file.
     env["VIBEBATON_DSH_CREDENTIALS"] = str(root / ".no-dsh-credentials" / ".credentials.yaml")
 
-    slot = nullcontext(0.0) if args.modules else full_run_slot(root, env, report=lambda msg: print(msg, flush=True))
+    slot = (nullcontext(locked_wait or 0.0) if args.modules or locked_wait is not None
+            else full_run_slot(root, env, report=lambda msg: print(msg, flush=True)))
     with slot as wait_sec:
         # A queued checkout can change before this invocation receives its slot.
         if args.modules:

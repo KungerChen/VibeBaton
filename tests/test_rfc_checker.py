@@ -145,6 +145,13 @@ class TestRFCReadiness(unittest.TestCase):
         self.assertEqual(report["detected_commands"], ["pytest"])
         self.assertFalse(report["safe_for_overnight"])
 
+    def test_full_and_targeted_project_commands_survive_a_plain_multiline_fence(self) -> None:
+        commands = ["python scripts/run_tests_parallel.py", "python scripts/run_tests_parallel.py test_gates",
+                    "python -I -B -X utf8 scripts/run_wsl_regression.py --milestone", "npm test"]
+        text = _rfc(acceptance="1. Check the suite.\n\n```\n" + "\n".join(commands) + "\n```")
+        self.assertEqual(extract_verification_commands(text), commands)
+        self.assertEqual(check_rfc_readiness(text)["detected_commands"], commands)
+
     def test_detects_each_supported_command_family(self) -> None:
         cases = (
             ("pytest -q", "pytest"),

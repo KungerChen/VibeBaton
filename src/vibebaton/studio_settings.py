@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -62,6 +63,24 @@ def _write(credentials_path: Path, document: dict[str, object]) -> None:
 def load_show_console_on_launch(credentials_path: Path) -> bool:
     """Return whether launching Studio opens a visible console window on Windows."""
     return _show_console(_document(credentials_path).get("show_console_on_launch"))
+
+
+def regression_settings(credentials_path: Path) -> dict[str, str | bool]:
+    """Use the execution host's platform, even when the browser runs elsewhere."""
+    if sys.platform == "win32":
+        enabled = _document(credentials_path).get("regression_acceleration") is not False
+        return {"platform": "windows", "enabled": enabled, "can_disable": True}
+    platform = "linux" if sys.platform.startswith("linux") else "other"
+    return {"platform": platform, "enabled": True, "can_disable": False}
+
+
+def save_regression_settings(credentials_path: Path, enabled: object) -> dict[str, str | bool]:
+    if sys.platform != "win32":
+        raise ValueError("Native parallel regression is always enabled on this platform")
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled must be a boolean")
+    _write(credentials_path, {**_document(credentials_path), "regression_acceleration": enabled})
+    return regression_settings(credentials_path)
 
 
 def load_motion_preference(credentials_path: Path) -> str:

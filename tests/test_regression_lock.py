@@ -36,7 +36,14 @@ class RegressionSlotTests(unittest.IsolatedAsyncioTestCase):
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
 
     def test_only_direct_full_runs_reserve_admission(self) -> None:
+        with patch.object(slots, "has_regression_runner", return_value=True), self.assertRaisesRegex(
+            OSError, "cannot supply a Studio receipt",
+        ):
+            slots._full_run_root(slots.STUDIO_MILESTONE.replace("--milestone", "--standalone --ref other"),
+                                 self.repo, in_studio=True)
         for command in (
+            slots.STUDIO_MILESTONE,
+            'python -I -B -X utf8 "D:/other branch/scripts/run_wsl_regression.py" --milestone',
             _COMMAND, r'py -3.11 .\Scripts\RUN_TESTS_PARALLEL.py -j8 --no-retry',
             f'"{sys.executable}" -X utf8 -B scripts/run_tests_parallel.py -j 8 --heavy-jobs=2',
             'python scripts/run_tests_parallel.py --heavy-jobs 4 --metrics-dir "a b"',
@@ -44,6 +51,8 @@ class RegressionSlotTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual(slots._full_run_root(command, self.repo), self.repo.resolve(), command)
         for command in (
+            slots.STUDIO_MILESTONE + " test_one", slots.STUDIO_MILESTONE + " && echo done",
+            slots.STUDIO_MILESTONE.replace("--milestone", "--standalone"),
             _COMMAND + " test_one", _COMMAND + " tests/test_a.py", "echo " + _COMMAND,
             'python -c "print(\'scripts/run_tests_parallel.py\')"', _COMMAND + " && echo done",
             r'python scripts\run_tests_parallel.py --metrics-dir="C:\my logs" test_one',

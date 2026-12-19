@@ -77,6 +77,7 @@ from .db import (
 )
 from .engine import OrchestrationEngine, StopRunTimeoutError, record_model_upgrades
 from .gates import detect_editable_venv_warnings, read_gate_live_log, run_gate_suite
+from .regression_lock import regression_source
 from .panel import customize_panel_plan, panel_settings_from_plan
 from .panel_cross_review import build_confirmation_snapshot, validate_snapshot
 from .git_ops import (
@@ -264,6 +265,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/cli-registry/scan"), "_post_cli_registry_scan"),
     ("GET", re.compile(r"/api/studio-settings"), "_get_studio_settings"),
     ("PUT", re.compile(r"/api/studio-settings"), "_put_studio_settings"),
+    ("GET", re.compile(r"/api/studio-settings/regression"), "_get_regression_settings"),
+    ("PUT", re.compile(r"/api/studio-settings/regression"), "_put_regression_settings"),
     ("POST", re.compile(r"/api/studio/restart"), "_post_studio_restart"),
     ("GET", re.compile(r"/api/scene-mode"), "_get_scene_mode"),
     ("PUT", re.compile(r"/api/scene-mode"), "_put_scene_mode"),
@@ -916,6 +919,8 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_put_assistant_config",
     "_post_assistant_probe",
     "_post_studio_restart",
+    "_get_regression_settings",
+    "_put_regression_settings",
 })
 
 
@@ -1629,10 +1634,11 @@ def _gate_integrated_commit(
             stack.callback(cleanup, remove_worktree)
             apply_worktree_presets(repo, worktree, worktree_settings)
             try:
-                suite = asyncio.run(run_gate_suite(
-                    commands, workdir=worktree, timeout_sec=timeout_sec, on_command_start=on_command_start,
-                    capture_command_errors=background,
-                ))
+                with regression_source(integrated_sha=sha):
+                    suite = asyncio.run(run_gate_suite(
+                        commands, workdir=worktree, timeout_sec=timeout_sec, on_command_start=on_command_start,
+                        capture_command_errors=background,
+                    ))
             except (OSError, subprocess.SubprocessError) as exc:
                 raise _LineageError("GATE_EXECUTION_FAILED", f"Could not run configured gates: {exc}") from exc
             results = [asdict(result) for result in suite.results]
@@ -4683,6 +4689,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_studio_settings(self) -> None:
         self._send_json(200, studio_settings.load(self.server.credentials_path))
+
+    def _get_regression_settings(self) -> None:
+        self._send_json(200, studio_settings.regression_settings(self.server.credentials_path))
+
+    def _put_regression_settings(self) -> None:
+        payload = self._read_json_body()
+        if set(payload) != {"enabled"}:
+            raise _BadRequest("Expected only enabled")
+        try:
+            with self.server.config_lock:
+                settings = studio_settings.save_regression_settings(self.server.credentials_path, payload["enabled"])
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        except OSError:
+            self._send_json(500, {"error": "Regression setting could not be saved"})
+            return
+        self._send_json(200, settings)
 
     def _put_studio_settings(self) -> None:
         payload = self._read_json_body()

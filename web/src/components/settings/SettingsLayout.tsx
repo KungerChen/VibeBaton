@@ -1,27 +1,11 @@
 import { useId, type ReactNode } from 'react';
+import { STUDIO_LOCATIONS } from '../../lib/locations.gen';
 import { ScopeBadge } from './ScopeBadge';
 
 /** Every routable settings sub-location, in registry order. */
-export const LANDING_IDS = [
-  'settings.preferences.expression',
-  'settings.preferences.appearance',
-  'settings.preferences.sound',
-  'settings.preferences.reading',
-  'settings.notifications.permission',
-  'settings.notifications.channels',
-  'settings.providers.scan',
-  'settings.providers.credentials',
-  'settings.providers.tools',
-  'settings.assistant.persona',
-  'settings.project.run-policy',
-  'settings.project.roles',
-  'settings.project.diagnosis',
-  'settings.data.lineups',
-  'settings.data.cases',
-  'settings.data.session',
-  'settings.data.about',
-  'settings.data.pricing',
-] as const;
+export const LANDING_IDS = STUDIO_LOCATIONS
+  .filter(({ id, route, kind }) => id.startsWith('settings.') && route !== null && kind !== 'page')
+  .map(({ id }) => id);
 
 /** The element a group landing scrolls to, e.g. settings.preferences.sound -> settings-sound. */
 export function landingElementId(locationId: string): string {

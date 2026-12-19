@@ -301,8 +301,9 @@ describe('mounted Settings Centre', () => {
   }
   afterEach(async () => { await act(async () => root?.unmount()); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-  test.each(['en', 'zh'] as const)('renders all eight device preference groups and all section destinations in %s', async (locale) => {
+  test.each(['en', 'zh'] as const)('renders all device preference groups and section destinations in %s', async (locale) => {
     setup(locale);
+    vi.spyOn(client, 'getRegressionSettings').mockResolvedValue({ platform: 'windows', enabled: true, can_disable: true });
     const msg = MESSAGES[locale];
     storage.setItem('vibebaton.theme', 'light');
     storage.setItem('vibebaton.soundEnabled', 'true');
@@ -323,10 +324,12 @@ describe('mounted Settings Centre', () => {
     const groups = collectElements(container, (el) => el.tagName === 'SECTION' && (el.attributes.class ?? '').split(/\s+/).includes('settings-group'));
     expect(groups.map((group) => collectElements(group, (el) => el.tagName === 'H3')[0]?.textContent)).toEqual([
       msg.settings.layout.appearance, msg.settings.expression.title, msg.settings.layout.sound, msg.settings.layout.reading,
+      msg.settings.regression.title,
     ]);
     expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(1);
     for (const text of [msg.settings.theme, msg.settings.language, msg.header.soundTitle, msg.settings.motion,
-      msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords]) expect(container.textContent).toContain(text);
+      msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords, msg.settings.regression.label])
+      expect(container.textContent).toContain(text);
     const styleFields = collectElements(dialog, (el) => el.tagName === 'SELECT' && 'data-pref-expression' in el.attributes);
     expect(styleFields.map((el) => el.attributes['data-pref-expression'])).toEqual(['tone', 'clarity', 'structure']);
     expect(styleFields.map((el) => propsOf(el).value)).toEqual(['direct', 'plain', 'bullets']);

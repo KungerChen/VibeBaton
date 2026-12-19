@@ -42,15 +42,32 @@ export interface StudioLocation {
   readonly requires: readonly LocationRequirement[];
   readonly assistant: AssistantAccess;
 }
+
+type LocationRow = Pick<StudioLocation, 'id' | 'kind' | 'label_zh' | 'label_en' | 'route'> & Partial<StudioLocation>;
 """
 
 
+DEFAULTS = {"parent": None, "params": {}, "requires": [], "assistant": "allowed"}
+
+
+def location_row(entry) -> str:
+    """Emit one field per line, omitting only values restored by the shared defaults."""
+    fields = [
+        f'    "{key}": {json.dumps(value, ensure_ascii=False)}' for key, value in entry.items()
+        if key not in DEFAULTS or value != DEFAULTS[key]
+    ]
+    return "  {\n" + ",\n".join(fields) + "\n  }"
+
+
 def render() -> str:
-    locations = json.dumps(LOCATIONS, ensure_ascii=False, indent=2)
+    locations = ",\n".join(location_row(entry) for entry in LOCATIONS)
+    defaults = json.dumps(DEFAULTS)
     terms = json.dumps(LOCATION_TERM_IDS, ensure_ascii=False, indent=2)
     return (
         f"{HEADER}\n"
-        f"export const STUDIO_LOCATIONS: readonly StudioLocation[] = {locations};\n\n"
+        f"const LOCATION_ROWS: readonly LocationRow[] = [\n{locations}\n];\n\n"
+        f"export const STUDIO_LOCATIONS: readonly StudioLocation[] = LOCATION_ROWS.map((row): StudioLocation => ({{\n"
+        f"  ...{defaults},\n  ...row,\n}}));\n\n"
         f"export const LOCATION_TERM_IDS: readonly string[] = {terms};\n"
     )
 

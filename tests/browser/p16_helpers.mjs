@@ -60,7 +60,7 @@ export function hasPositionParams(hash) {
 
 /** Extract the generator's JSON array without evaluating TypeScript. @param {string} source */
 export function extractLocationRegistry(source) {
-  const match = /^export const STUDIO_LOCATIONS:[^=\n]+=[ \t]*(\[[\s\S]*?^\]);/m.exec(source);
-  if (!match) throw new Error('Missing STUDIO_LOCATIONS JSON in locations.gen.ts');
+  const match = /^const LOCATION_ROWS:[^=\n]+=[ \t]*(\[[\s\S]*?^\]);/m.exec(source);
+  if (!match) throw new Error('Missing LOCATION_ROWS JSON in locations.gen.ts');
   return /** @type {{id: string, kind: string, route: object | null}[]} */ (JSON.parse(match[1]));
 }

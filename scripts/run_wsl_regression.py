@@ -1,7 +1,7 @@
 """Run a reviewed milestone gate, or independently test a committed VibeBaton branch.
 
 Standalone: run_wsl_regression.py --standalone [--repo DIR] [--ref BRANCH] [--check]
-Registered bootstrap milestone: run_wsl_regression.py --milestone
+Registered Studio or bootstrap milestone: run_wsl_regression.py --milestone
 Legacy host: run_wsl_regression.py STAGE DESTINATION CANDIDATE "python scripts/run_tests_parallel.py"
 """
 import argparse
@@ -19,9 +19,11 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "src")]
-from vibebaton.regression_lock import full_run_slot, regression_state_dir
+from vibebaton.regression_lock import STUDIO_GATE, STUDIO_MILESTONE, full_run_slot, regression_state_dir
+from vibebaton.studio_settings import regression_settings
 from wsl_trial import COMMAND, MILESTONE, current_review, git, ref, report_baseline
 from wsl_trial_checkout import checkout, check_platforms, repository, revision
+from wsl_trial_studio import current_studio_gate
 
 # Ownership is determined before execution. Neither side can overrule a nonzero exit.
 NATIVE = {
@@ -62,14 +64,14 @@ def selection(command, inventory, diagnostic=False):
     return expected, linux, windows
 
 
-def check_attempts(requested, sha, rows, observations, rc):
+def check_attempts(requested, sha, rows, observations, rc, *, no_retry=False):
     require(requested and len(rows) >= 3, "No modules or results")
     start, end = rows[0], rows[-1]
     require(start["event"] == "start" and end["event"] == "summary" and start["modules"] == len(requested),
             "Missing runner summary or module count")
     require(all(r["commit"] == sha and r["run_id"] == start["run_id"] for r in rows),
             "Different Git version or runner")
-    require(start["keep_going"] and not start["no_retry"] and not end["not_run"] and not end["missing_metrics"],
+    require(start["keep_going"] and start["no_retry"] is no_retry and not end["not_run"] and not end["missing_metrics"],
             "Incomplete execution or missing metrics")
     require(rc == end["exit_code"] == int(bool(end["failed"])), "Process exit and summary differ")
     observed = {(o["module"], o["pid"]): o for o in observations}
@@ -78,7 +80,7 @@ def check_attempts(requested, sha, rows, observations, rc):
     for r in rows[1:-1]:
         name, attempt = r["module"], r["attempt"]
         prev = last.get(name)
-        require(r["event"] == "attempt" and name in requested and 1 <= attempt <= 3
+        require(r["event"] == "attempt" and name in requested and 1 <= attempt <= (1 if no_retry else 3)
                 and (not prev or not prev["ok"]) and attempt == (prev["attempt"]+1 if prev else 1),
                 f"Unexpected attempt for {name}")
         probe = observed.pop((name, r["pid"]), None)
@@ -100,17 +102,28 @@ def check_attempts(requested, sha, rows, observations, rc):
     require(sum(r["tests"] for r in last.values()) == end["tests"] and
             sum(r["skipped"] for r in last.values()) == end["skipped"], "Mismatched test totals")
     require(set(end["failed"]) == {n for n,r in last.items() if not r["ok"]}, "Final failures differ")
-    require(all(r["ok"] or (r["attempt"] == 3 and r["serial"]) for r in last.values()),
-            "A failure was not confirmed individually")
+    if not no_retry:
+        require(all(r["ok"] or (r["attempt"] == 3 and r["serial"]) for r in last.values()),
+                "A failure was not confirmed individually")
     return values, end
 
 
-def run_linux(sha, stage, out, modules, diagnostic, active):
+def worker_flags(options):
+    if not options:
+        return []
+    flags = ["-j", str(options.j), "--heavy-jobs", str(options.heavy_jobs)]
+    return flags + (["--no-retry"] if options.no_retry else [])
+
+
+def run_linux(sha, stage, out, modules, diagnostic, active, options=None):
     mode = ("full" if diagnostic else "group") if stage else "standalone"
+    if active and "mode" in active:
+        mode = "studio"
     cmd = [sys.executable, "-I", "-B", "-X", "utf8", str(HERE/"wsl_trial.py"), mode, sha]
     if stage:
         cmd.append(str(stage))
     cmd.append(str(out))
+    cmd.extend(worker_flags(options))
     if not diagnostic:
         cmd += ["--modules", *[n[:-3] for n in sorted(modules)]]
     print(f"WSL2 · {len(modules)} modules · {mode} · SHA {sha}", flush=True)
@@ -122,10 +135,11 @@ def run_linux(sha, stage, out, modules, diagnostic, active):
     require(len(data["runs"]) == 1 and data["runs"][0]["rc"] == rc
             and not data["runs"][0]["remaining"] and not data["runs"][0]["lingering"],
             "WSL2 process, cleanup or exit mismatch")
-    return check_attempts(modules, sha, load(out/"measurements.json"), load(out/"observations.json"), rc)
+    return check_attempts(modules, sha, load(out/"measurements.json"), load(out/"observations.json"), rc,
+                          no_retry=bool(options and options.no_retry))
 
 
-def run_native(sha, out, modules):
+def run_native(sha, out, modules, options=None):
     require(modules, "Empty native plan could launch a second full regression")
     out.mkdir()
     observer = out / "observer"
@@ -134,11 +148,13 @@ def run_native(sha, out, modules):
     records.mkdir()
     (observer / "sitecustomize.py").write_bytes((HERE/"wsl_trial_observer.py").read_bytes())
     env = os.environ.copy()
+    env.pop(STUDIO_GATE, None)
     root = Path.cwd()
     env.update(PYTHONPATH=os.pathsep.join([str(root/"src"), str(observer)]),
                PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", VB_PILOT_REPORT=str(records),
                VB_PILOT_REPO=str(root))
     cmd = [sys.executable, "scripts/run_tests_parallel.py", "--keep-going", "--metrics-dir", str(out),
+           *worker_flags(options),
            *[n[:-3] for n in sorted(modules)]]
     print(f"Windows · {len(modules)} modules · SHA {sha}", flush=True)
     with (out/"run-0.log").open("xb") as log:
@@ -153,7 +169,7 @@ def run_native(sha, out, modules):
     observed = [load(f) for f in records.glob("test_*.json")]
     write(out/"measurements.json", rows)
     write(out/"observations.json", observed)
-    return check_attempts(modules, sha, rows, observed, rc)
+    return check_attempts(modules, sha, rows, observed, rc, no_retry=bool(options and options.no_retry))
 
 
 def combine(expected, linux, windows, required):
@@ -183,15 +199,16 @@ def check_candidate(sha, stage, active):
     require(ref("HEAD") == sha and not git("status", "--porcelain", "--untracked-files=normal"),
             "Requires a clean checkout of the selected commit")
     if stage is not None:
-        require(current_review(stage, sha) == active, "Gate changed during validation")
+        current = current_studio_gate(sha) if "mode" in active else current_review(stage, sha)
+        require(current == active, "Gate changed during validation")
 
 
-def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False, source_ref=None):
+def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False, source_ref=None, options=None):
     started = time.monotonic()
     standalone = stage is None
     require(standalone == (active is None) and not (standalone and diagnostic) and not (check and not standalone),
             "Independent results cannot be used for gate validation")
-    command = COMMAND if standalone or active["command"] == MILESTONE else active["command"]
+    command = COMMAND if standalone or "mode" in active or active["command"] == MILESTONE else active["command"]
     check_candidate(sha, stage, active)
     for path in ("scripts/run_tests_parallel.py", "scripts/regression_metrics.py"):
         require(Path(path).is_file(), f"Missing required runner: {path}")
@@ -204,11 +221,12 @@ def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False
     if check:
         if wsl:
             report_baseline()
-        check_platforms(wsl, native)
+        # The WSL environment was already probed before selecting this backend.
+        check_platforms(False, native)
         print(f"Preflight only: {len(expected)} modules, {len(wsl)} WSL2, {len(native)} Windows "
               "before supplemental checks. No tests executed.")
         return 0
-    mode = "standalone" if standalone else "milestone"
+    mode = "standalone" if standalone else active.get("mode", "milestone")
     root.mkdir(parents=True, exist_ok=False)
     manifest = dict(mode=mode, gate=active, candidate=sha, source_ref=source_ref, diagnostic=diagnostic,
                     expected=sorted(expected),
@@ -216,15 +234,15 @@ def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False
                     executor={p.name: digest(p) for p in [Path(__file__), *sorted(HERE.glob("wsl_trial*.py"))]})
     manifest["wsl_unavailable"] = {k: v for k, v in manifest["native"].items() if k not in wsl}
     write(root/"plan.json", manifest)
-    print(f"{mode}: {command}\nEvidence: {root}", flush=True)
-    left, lsummary = run_linux(sha, stage, root/"linux", wsl, diagnostic, active) if wsl else ({}, {})
+    print(f"{mode}: {active['command'] if active else command}\nEvidence: {root}", flush=True)
+    left, lsummary = run_linux(sha, stage, root/"linux", wsl, diagnostic, active, options) if wsl else ({}, {})
     supplemental = {m for m, rows in left.items() if any(v[0] == "skip" for v in rows.values())}
     if full and "test_conflict_resolver_engine.py" in expected:
         supplemental.add("test_conflict_resolver_engine.py")
     native |= supplemental
     write(root/"native-plan.json", dict(modules=sorted(native), supplemental=sorted(supplemental)))
     check_candidate(sha, stage, active)
-    right, rsummary = run_native(sha, root/"windows", native) if native else ({}, {})
+    right, rsummary = run_native(sha, root/"windows", native, options) if native else ({}, {})
     check_candidate(sha, stage, active)
     matrix = combine(expected, left, right, native)
     write(root/"cases.json", matrix)
@@ -237,6 +255,12 @@ def execute(sha, root, *, stage=None, active=None, diagnostic=False, check=False
     for side in ("linux", "windows"):
         if (root/side).is_dir():
             files.extend(root/side/f for f in ("measurements.json", "observations.json", "run-0.log"))
+            if options and options.metrics_dir:
+                options.metrics_dir.mkdir(parents=True, exist_ok=True)
+                destination = options.metrics_dir / f"{root.name}-{side}.jsonl"
+                with destination.open("x", encoding="utf-8") as stream:
+                    for row in load(root/side/"measurements.json"):
+                        print(json.dumps(row), file=stream)
     if left:
         files.append(root/"linux"/"results.json")
     elapsed = time.monotonic()-started
@@ -263,22 +287,95 @@ def announce(message):
     print(message, flush=True)
 
 
-def independent(argv):
+def use_wsl(options):
+    """Decide once, before testing. An executed failure never switches backends."""
+    if sys.platform != "win32":
+        announce("Native parallel regression on this platform")
+        return False
+    from vibebaton.credentials import default_credentials_path
+
+    if not regression_settings(default_credentials_path())["enabled"]:
+        announce("WSL2 acceleration is off in Studio settings. Using Windows parallel regression.")
+        return False
+    if options and options.j > 20:
+        announce("The requested concurrency exceeds the WSL2 limit. Using Windows parallel regression.")
+        return False
+    try:
+        check_platforms(True, ())
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+        announce(f"WSL2 preflight unavailable ({exc}). Using Windows parallel regression before testing.")
+        return False
+    return True
+
+
+def dispatch(sha, root, wait, *, stage=None, active=None, options=None, check=False, source_ref=None):
+    if use_wsl(options):
+        return execute(sha, root, stage=stage, active=active, options=options, check=check, source_ref=source_ref)
+
+    from run_tests_parallel import main as native_main
+
+    check_candidate(sha, stage, active)
+    if check:
+        count = len(list(Path("tests").glob("test_*.py")))
+        require(count and Path("scripts/run_tests_parallel.py").is_file(), "Missing native runner or test modules")
+        announce(f"Preflight only: {count} native modules. No tests executed.")
+        return 0
+    args = ["--root", str(Path.cwd()), *worker_flags(options)]
+    if options and options.keep_going:
+        args.append("--keep-going")
+    metrics = options.metrics_dir if options and options.metrics_dir else root
+    announce(f"Native parallel · {sha} · Metrics: {metrics}")
+    # The parent already owns the shared slot. Tests must not inherit a live gate registration.
+    context = os.environ.pop(STUDIO_GATE, None)
+    try:
+        result = native_main([*args, "--metrics-dir", str(metrics)], locked_wait=wait)
+    finally:
+        if context is not None:
+            os.environ[STUDIO_GATE] = context
+    check_candidate(sha, stage, active)
+    return result
+
+
+def studio(options=None):
+    require("_VIBEBATON_REGRESSION_GATE" in os.environ, "Studio gate has no reservation")
+    worktree = Path.cwd().resolve()
+    require(repository(worktree) == worktree, "Expected the Studio gate checkout")
+    sha = ref("HEAD")
+    active = current_studio_gate(sha)
+    require((active["command"] == STUDIO_MILESTONE) == (options is None), "Wrong Studio regression entry point")
+    with full_run_slot(worktree, os.environ, announce) as wait:
+        parent = regression_state_dir(worktree) / "wsl-runs"
+        root = parent / f"{sha[:12]}-{uuid.uuid4().hex[:12]}"
+        return dispatch(sha, root, wait, stage=worktree, active=active, options=options)
+
+
+def automatic(root, options):
+    if options.metrics_dir:
+        options.metrics_dir = options.metrics_dir.resolve()
+    if STUDIO_GATE in os.environ:
+        return studio(options)
+    if "_VIBEBATON_REGRESSION_GATE" in os.environ:
+        return bootstrap(COMMAND)
+    return independent(["--repo", str(root)], options)
+
+
+def independent(argv, options=None):
     parser = argparse.ArgumentParser(prog="run_wsl_regression.py --standalone", allow_abbrev=False)
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="VibeBaton checkout (default: current)")
     parser.add_argument("--ref", help="Committed branch, tag or SHA. Omit to use a clean HEAD")
     parser.add_argument("--output-dir", type=Path, help="Parent of a new, separate evidence directory")
-    parser.add_argument("--check", action="store_true", help="Verify checkout, dependencies and WSL without running tests")
+    parser.add_argument("--check", action="store_true", help="Verify checkout, dependencies and backend without running tests")
     args = parser.parse_args(argv)
-    require("_VIBEBATON_REGRESSION_GATE" not in os.environ, "A reserved gate must use the milestone interface")
+    require("_VIBEBATON_REGRESSION_GATE" not in os.environ and STUDIO_GATE not in os.environ,
+            "A reserved gate must use the milestone interface")
     repo = repository(args.repo)
-    with full_run_slot(repo, os.environ, announce) if not args.check else nullcontext():
+    with full_run_slot(repo, os.environ, announce) if not args.check else nullcontext() as wait:
         sha = revision(repo, args.ref)
         announce(f"Standalone · {repo} · {args.ref or 'HEAD'} · {sha} · committed files only")
         parent = args.output_dir.resolve() if args.output_dir else regression_state_dir(repo) / "wsl-runs"
         root = parent / f"{sha[:12]}-{uuid.uuid4().hex[:12]}"
         with checkout(repo, sha):
-            return execute(sha, root, check=args.check, source_ref=args.ref or "HEAD")
+            return dispatch(sha, root, wait, check=args.check, source_ref=args.ref or "HEAD", options=options)
 
 
 def milestone(stage, destination, sha, command, diagnostic=False):
@@ -291,17 +388,21 @@ def milestone(stage, destination, sha, command, diagnostic=False):
         return execute(sha, root, stage=stage, active=active, diagnostic=diagnostic and command == COMMAND)
 
 
+def bootstrap(command):
+    worktree = Path.cwd().resolve()
+    baton = worktree.parent.parent.parent
+    require(baton.name == ".baton" and baton.parent.name == "VibeBaton" and worktree.name.startswith("_ms_"),
+            "Run --milestone inside an active bootstrap milestone checkout")
+    stage = baton.parent.parent
+    return milestone(stage, stage / "evidence/wsl-milestones", ref("HEAD"), command)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["--standalone"]:
         return independent(argv[1:])
     if argv == ["--milestone"]:
-        worktree = Path.cwd().resolve()
-        baton = worktree.parent.parent.parent
-        require(baton.name == ".baton" and baton.parent.name == "VibeBaton" and worktree.name.startswith("_ms_"),
-                "Run --milestone inside an active bootstrap milestone checkout")
-        stage = baton.parent.parent
-        return milestone(stage, stage / "evidence/wsl-milestones", ref("HEAD"), MILESTONE)
+        return studio() if STUDIO_GATE in os.environ else bootstrap(MILESTONE)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                                      allow_abbrev=False, epilog=f"Register this exact command:\n{MILESTONE}")
     parser.add_argument("stage", type=Path)
