@@ -1,0 +1,2206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VibeBaton 助手界面定稿对比</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    [hidden] {
+      display: none !important;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    *:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+    }
+    .ring-track {
+      stroke: var(--muted-foreground);
+      opacity: 0.28;
+    }
+    .ring-arc {
+      transition: stroke-dashoffset 480ms cubic-bezier(0.22, 1, 0.36, 1), stroke 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease;
+    }
+    .ring-breathing {
+      animation: breathe 1.3s ease-in-out infinite;
+    }
+    #quota-gauge-wrap {
+      background: color-mix(in srgb, var(--muted-foreground) 28%, transparent);
+    }
+    .gauge-fill {
+      transition: height 320ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .seg-bar {
+      contain: layout paint;
+    }
+    .seg-part {
+      transition: width 480ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+    }
+    .seg-part:not(#bar-msgs) {
+      min-width: 3px;
+    }
+    .quota-bar-fill {
+      transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .pill-half, .ui-btn, .icon-btn, .nav-chevron, .chip-btn, .pre-copy-btn {
+      transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1), border-color 140ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .pill-half:hover {
+      background: var(--secondary);
+    }
+    .pill-half:active, .ui-btn:active, .icon-btn:active, .nav-chevron:active, .chip-btn:active, .pre-copy-btn:active {
+      transform: scale(0.95);
+    }
+    .ui-btn:disabled {
+      cursor: not-allowed;
+      transform: none;
+    }
+    #temp-toggle-btn[aria-pressed="true"] {
+      background: var(--secondary);
+      color: var(--foreground);
+    }
+    #composer-box {
+      transition: border-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #composer-box:has(textarea:focus) {
+      border-color: var(--primary);
+    }
+    .nav-chevron[data-visible="true"] {
+      opacity: 1;
+      transform: scale(1);
+      pointer-events: auto;
+    }
+    .nav-chevron[data-visible="true"]:active {
+      transform: scale(0.9);
+    }
+    .nav-chevron[data-visible="false"] {
+      opacity: 0;
+      transform: scale(0.9);
+      pointer-events: none;
+    }
+    .floating-menu {
+      position: absolute;
+      z-index: 30;
+      will-change: opacity, transform;
+    }
+    .floating-menu:focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: -2px;
+    }
+    .floating-menu[data-align="start"] { transform-origin: bottom left; }
+    .floating-menu[data-align="end"] { transform-origin: bottom right; }
+    .floating-menu[data-state="open"] {
+      opacity: 1;
+      visibility: visible;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+      transition: opacity 160ms cubic-bezier(0.22, 1, 0.36, 1), transform 160ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+    }
+    .floating-menu[data-state="closed"] {
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(4px) scale(0.98);
+      pointer-events: none;
+      transition: opacity 120ms cubic-bezier(0.22, 1, 0.36, 1), transform 120ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 120ms;
+    }
+    .thinking-chevron {
+      transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .thinking-wrap[data-open="true"] .thinking-chevron {
+      transform: rotate(90deg);
+    }
+    .thinking-body-grid, .collapse-grid {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .thinking-wrap[data-open="true"] .thinking-body-grid, .collapse-grid[data-open="true"] {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    .thinking-body-inner, .collapse-inner {
+      overflow: hidden;
+      visibility: hidden;
+      transition: visibility 0s linear 240ms;
+    }
+    .thinking-wrap[data-open="true"] .thinking-body-inner,
+    .collapse-grid[data-open="true"] > .collapse-inner {
+      visibility: visible;
+      transition-delay: 0s;
+    }
+    #compact-divider-wrap {
+      margin-top: 0;
+    }
+    #compact-divider-wrap .collapse-inner > div {
+      padding-top: 1.5rem;
+    }
+    #after-body {
+      scrollbar-width: thin;
+      scrollbar-color: var(--border) transparent;
+      scrollbar-gutter: stable;
+      overflow-anchor: none;
+    }
+    #after-textarea {
+      overflow-y: hidden;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+    }
+    #after-textarea::-webkit-scrollbar {
+      display: none;
+    }
+    .pre-wrap {
+      position: relative;
+    }
+    .pre-copy-btn {
+      opacity: 0;
+      background: var(--background);
+    }
+    @media (hover: none) {
+      .pre-copy-btn {
+        opacity: 1;
+      }
+    }
+    .pre-wrap:hover .pre-copy-btn,
+    .pre-wrap:focus-within .pre-copy-btn,
+    .pre-copy-btn[data-copied="true"] {
+      opacity: 1;
+    }
+    .resize-rail {
+      position: absolute;
+      inset-block: 0;
+      left: 0;
+      width: 8px;
+      cursor: col-resize;
+      z-index: 15;
+      touch-action: none;
+    }
+    .resize-rail::before {
+      content: "";
+      position: absolute;
+      inset-block: 0;
+      left: 1px;
+      width: 2px;
+      background: var(--primary);
+      opacity: 0;
+      transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .resize-rail:hover::before,
+    .resize-rail[data-dragging="true"]::before,
+    .resize-rail:focus-visible::before {
+      opacity: 0.85;
+    }
+    .resize-rail:focus-visible {
+      outline: none;
+    }
+    .threshold-tick {
+      box-shadow: 0 0 0 1px var(--card);
+    }
+    .compact-btn {
+      min-width: 5.5rem;
+    }
+    #composer-alert-action {
+      min-width: 3.5rem;
+    }
+    .turn-end-anchor {
+      scroll-margin-bottom: 64px;
+    }
+    .shimmer-track {
+      position: relative;
+      height: 2px;
+      overflow: hidden;
+      background: var(--card-border);
+    }
+    .shimmer-bar {
+      position: absolute;
+      inset-block: 0;
+      width: 38%;
+      background: var(--primary);
+      animation: shimmer-slide 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+    /* ============ VibeBaton · Empty Stage (by claude-fable-5-2) ============ */
+    .empty-stage {
+      --es-fg: var(--foreground);
+      --es-muted: var(--muted-foreground);
+      --es-primary: var(--primary);
+      --es-card: var(--card);
+      --es-secondary: var(--secondary);
+      --es-border: var(--border);
+      --es-card-border: var(--card-border);
+      --es-cycle: 7s;
+      --es-ease: cubic-bezier(.6, 0, .3, 1);
+
+      width: 260px;
+      max-width: 100%;
+      aspect-ratio: 260 / 148;
+      margin-inline: auto;
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      transition: opacity .45s ease, transform .45s ease;
+      pointer-events: none;
+      user-select: none;
+    }
+    .empty-stage svg { display: block; width: 100%; height: 100%; overflow: visible; }
+    .empty-stage .es-track { fill: none; stroke: var(--es-border); stroke-width: 1.25; stroke-linecap: round; }
+    .empty-stage .es-cap { fill: none; stroke: var(--es-muted); stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; opacity: .5; }
+    .empty-stage .es-node { fill: var(--es-card); stroke: var(--es-card-border); stroke-width: 1.25; stroke-linejoin: round; }
+    .empty-stage .es-glyph { fill: none; stroke: var(--es-muted); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: .75; }
+    .empty-stage .es-halo {
+      fill: none; stroke: var(--es-border); stroke-width: 1; stroke-dasharray: 1.5 4; stroke-linecap: round;
+      transform-box: fill-box; transform-origin: center;
+      animation: es-breathe var(--es-cycle) ease-in-out infinite;
+    }
+    .empty-stage .es-baton-body { fill: var(--es-secondary); stroke: var(--es-fg); stroke-width: 1.25; stroke-opacity: .55; }
+    .empty-stage .es-baton {
+      transform-box: fill-box; transform-origin: center;
+      animation: es-tilt var(--es-cycle) var(--es-ease) infinite;
+    }
+    .empty-stage .es-relay { transition: opacity .45s ease; }
+    .empty-stage .es-runner {
+      fill: none; stroke: var(--es-primary); stroke-width: 2; stroke-linecap: round;
+      stroke-dasharray: 6 200; stroke-dashoffset: 6; opacity: 0;
+      animation: es-run var(--es-cycle) var(--es-ease) infinite;
+    }
+    .empty-stage .es-accent { opacity: .3; }
+    .empty-stage .es-accent-stroke { fill: none; stroke: var(--es-primary); stroke-width: 1.75; stroke-linecap: round; }
+    .empty-stage .es-accent-fill { fill: var(--es-primary); }
+    .empty-stage .es-step { stroke: var(--es-muted); stroke-width: 1.5; stroke-linecap: round; opacity: .28; }
+    .empty-stage .es-step-on { stroke: var(--es-primary); stroke-width: 1.5; stroke-linecap: round; opacity: 0; }
+    .empty-stage .es-a { animation: es-on-a var(--es-cycle) ease-in-out infinite; }
+    .empty-stage .es-b { animation: es-on-b var(--es-cycle) ease-in-out infinite; }
+    .empty-stage .es-c { animation: es-on-c var(--es-cycle) ease-in-out infinite; }
+    .empty-stage .es-d2 { animation-delay: .14s; }
+    .empty-stage .es-d3 { animation-delay: .28s; }
+    .empty-stage .es-step-on.es-a { animation-name: es-step-a; }
+    .empty-stage .es-step-on.es-b { animation-name: es-step-b; }
+    .empty-stage .es-step-on.es-c { animation-name: es-step-c; }
+
+    @keyframes es-run {
+      0% { stroke-dashoffset: 6; opacity: 0; }
+      5% { opacity: 1; }
+      14%, 22% { stroke-dashoffset: -10.6; }
+      44%, 52% { stroke-dashoffset: -47; }
+      74%, 82% { stroke-dashoffset: -83.4; opacity: 1; }
+      94% { stroke-dashoffset: -100; opacity: 0; }
+      100% { stroke-dashoffset: -100; opacity: 0; }
+    }
+    @keyframes es-on-a { 0%, 10% { opacity: .3; } 14%, 22% { opacity: 1; } 32%, 100% { opacity: .3; } }
+    @keyframes es-on-b { 0%, 40% { opacity: .3; } 44%, 52% { opacity: 1; } 62%, 100% { opacity: .3; } }
+    @keyframes es-on-c { 0%, 70% { opacity: .3; } 74%, 82% { opacity: 1; } 92%, 100% { opacity: .3; } }
+    @keyframes es-step-a { 0%, 10% { opacity: 0; } 14%, 36% { opacity: .9; } 44%, 100% { opacity: 0; } }
+    @keyframes es-step-b { 0%, 40% { opacity: 0; } 44%, 66% { opacity: .9; } 74%, 100% { opacity: 0; } }
+    @keyframes es-step-c { 0%, 70% { opacity: 0; } 74%, 88% { opacity: .9; } 96%, 100% { opacity: 0; } }
+    @keyframes es-breathe { 0%, 100% { transform: scale(1); opacity: .6; } 48% { transform: scale(1.07); opacity: 1; } }
+    @keyframes es-tilt { 0%, 40% { transform: rotate(0deg); } 46%, 52% { transform: rotate(7deg); } 62%, 100% { transform: rotate(0deg); } }
+
+    .empty-stage.is-temporary { opacity: .72; }
+    .empty-stage.is-temporary .es-track { stroke-dasharray: 2 5; }
+    .empty-stage.is-temporary .es-node { stroke-dasharray: 3 3; }
+    .empty-stage.is-temporary .es-runner { stroke-dasharray: 1.2 1.8 1.2 1.8 1.2 200; stroke-width: 1.75; }
+    .empty-stage.is-temporary .es-relay { opacity: .7; }
+    .empty-stage.is-temporary .es-halo { stroke-dasharray: 1 6; }
+    .empty-stage.is-temporary .es-baton-body { stroke-dasharray: 3 2.5; }
+    .empty-stage.is-dimmed { opacity: .38; transform: translateY(2px) scale(.985); }
+    .empty-stage.is-dimmed .es-relay { opacity: .35; }
+    .empty-stage.is-temporary.is-dimmed { opacity: .28; }
+
+    .followup-chip {
+      animation: chip-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    }
+    .followup-chip:nth-child(2) { animation-delay: 60ms; }
+    .followup-chip:nth-child(3) { animation-delay: 120ms; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes breathe { 0%, 100% { opacity: 0.4; } 50% { opacity: 1; } }
+    @keyframes pulse-dot { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+    @keyframes blink-cursor { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    @keyframes shimmer-slide { 0% { left: -38%; } 100% { left: 100%; } }
+    @keyframes chip-in {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: none; }
+    }
+    @keyframes fade-in {
+      from { opacity: 0; }
+    }
+    @keyframes rise-in {
+      from { opacity: 0; transform: translateY(4px); }
+    }
+    #temp-toast {
+      transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+    }
+    #temp-toast[data-open="false"] {
+      opacity: 0;
+      visibility: hidden;
+      transform: translateY(-6px);
+      pointer-events: none;
+      transition-delay: 0s, 0s, 180ms;
+    }
+    .send-ico {
+      grid-area: 1 / 1;
+      transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #after-send-btn[data-mode="send"] .send-ico-stop,
+    #after-send-btn[data-mode="stop"] .send-ico-arrow {
+      opacity: 0;
+      transform: scale(0.4);
+    }
+    #after-empty:not([hidden]), #after-chat:not([hidden]) {
+      animation: fade-in 220ms ease-out;
+    }
+    #turn-5-settled:not([hidden]), #turn-5-streaming:not([hidden]) {
+      animation: rise-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #effort-bars-icon rect {
+      transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .spinner { animation: spin 700ms linear infinite; }
+    .dot-pulse-1 { animation: pulse-dot 1.2s ease-in-out infinite; }
+    .dot-pulse-2 { animation: pulse-dot 1.2s ease-in-out 0.2s infinite; }
+    .dot-pulse-3 { animation: pulse-dot 1.2s ease-in-out 0.4s infinite; }
+    .stream-cursor { animation: blink-cursor 900ms steps(1) infinite; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ring-arc, .gauge-fill, .seg-part, .quota-bar-fill, .pill-half, .ui-btn, .icon-btn, .nav-chevron, .chip-btn, .pre-copy-btn, .floating-menu, .thinking-chevron, .thinking-body-grid, .collapse-grid, .resize-rail::before, #temp-toast, .send-ico, #effort-bars-icon rect {
+        transition-duration: 0.01ms !important;
+      }
+      .spinner, .ring-breathing, .dot-pulse-1, .dot-pulse-2, .dot-pulse-3, .stream-cursor, .shimmer-bar, .followup-chip, .empty-stage *, .empty-stage .es-runner, #after-empty, #after-chat, #turn-5-settled, #turn-5-streaming {
+        animation: none !important;
+      }
+      .empty-stage, .empty-stage .es-relay { transition: none; }
+      .empty-stage .es-runner { stroke-dashoffset: -29; opacity: 1; }
+      .empty-stage .es-accent { opacity: .45; }
+      .empty-stage .es-accent.es-b { opacity: 1; }
+      .empty-stage .es-step-on.es-b { opacity: .9; }
+      .empty-stage .es-halo { opacity: .8; }
+      .empty-stage.is-dimmed { transform: none; }
+      .spinner { display: none !important; }
+      #after-panel,
+      #after-panel *,
+      #after-panel *::before,
+      #after-panel *::after,
+      .ui-btn {
+        transition: none !important;
+        animation: none !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased p-4 sm:p-6 m-0 min-h-screen">
+  <div class="max-w-7xl mx-auto space-y-5 min-w-0">
+
+    <!-- Top Interactive Demo Controls -->
+    <header class="flex flex-col gap-3 pb-4 border-b border-[var(--card-border)]">
+      <h1 class="text-lg font-semibold text-[var(--foreground)] m-0">
+        VibeBaton 助手界面定稿对比
+      </h1>
+
+      <div class="flex flex-wrap items-center gap-3 text-xs">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[var(--muted-foreground)] mr-1">场景：</span>
+          <button type="button" data-scene-btn="empty" class="ui-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer">
+            空会话 12%
+          </button>
+          <button type="button" data-scene-btn="history" class="ui-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer">
+            历史浏览（⌃⌄同显）
+          </button>
+          <button type="button" data-scene-btn="followup" class="ui-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer">
+            回合后建议（Tab预测）
+          </button>
+          <button type="button" data-scene-btn="high" class="ui-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer">
+            高占用 76%（压缩流）
+          </button>
+          <button type="button" data-scene-btn="generating" class="ui-btn px-2.5 py-1 rounded-md border font-medium cursor-pointer">
+            生成中
+          </button>
+        </div>
+
+        <span class="hidden sm:inline text-[var(--border)]">|</span>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[var(--muted-foreground)] mr-1">宽度：</span>
+          <button type="button" data-width-btn="480" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer tabular-nums">480</button>
+          <button type="button" data-width-btn="360" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer tabular-nums">360</button>
+          <button type="button" data-width-btn="320" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer tabular-nums">320</button>
+        </div>
+
+        <span class="hidden sm:inline text-[var(--border)]">|</span>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[var(--muted-foreground)] mr-1">浮层：</span>
+          <button type="button" data-float-btn="none" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer">收起</button>
+          <button type="button" data-float-btn="model" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer">模型</button>
+          <button type="button" data-float-btn="thinking" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer">思考</button>
+          <button type="button" data-float-btn="context" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer">Context</button>
+          <button type="button" data-float-btn="quota" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer">额度</button>
+        </div>
+
+        <span class="hidden sm:inline text-[var(--border)]">|</span>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-[var(--muted-foreground)] mr-1">额度：</span>
+          <button type="button" data-quota-btn="ok" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer">72%</button>
+          <button type="button" data-quota-btn="low" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer">22%</button>
+          <button type="button" data-quota-btn="cooldown" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer">冷却</button>
+          <button type="button" data-quota-btn="nobudget" class="ui-btn px-2 py-1 rounded-md border font-medium cursor-pointer">无上限</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Before / After Side-by-Side Comparison -->
+    <main class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+
+      <!-- ==================== LEFT: BEFORE ==================== -->
+      <section class="space-y-2 min-w-0">
+        <div class="px-1">
+          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--card-border)]">
+            改造前
+          </span>
+        </div>
+
+        <div class="rounded-xl border border-[var(--card-border)] bg-[var(--card)] overflow-hidden flex flex-col h-[700px]">
+          <div class="px-4 py-3 border-b border-[var(--card-border)] space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 space-y-0.5">
+                <div class="flex items-center gap-2">
+                  <span class="inline-flex items-center justify-center w-7 h-7 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] text-xs font-semibold border border-[var(--card-border)] shrink-0">
+                    助
+                  </span>
+                  <span class="text-sm font-semibold text-[var(--foreground)]">助手</span>
+                </div>
+                <p class="text-xs text-[var(--muted-foreground)] m-0">VibeBaton</p>
+              </div>
+              <div class="flex flex-wrap justify-end gap-1">
+                <button type="button" class="px-2 py-1 rounded-md text-xs text-[var(--muted-foreground)] cursor-default">记忆与日志</button>
+                <button type="button" class="px-2 py-1 rounded-md text-xs text-[var(--muted-foreground)] cursor-default">新对话</button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="inline-flex gap-1 text-xs">
+                <span class="px-2.5 py-1 rounded-md border border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">项目</span>
+                <span class="px-2.5 py-1 rounded-md border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)]">临时</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+                <span class="px-2 py-0.5 rounded bg-[var(--secondary)] text-[var(--foreground)]">
+                  opencode.ai · kimi-k2.5 · 思考强度 默认
+                </span>
+                <span class="px-2 py-0.5 rounded-full border border-[var(--card-border)]">可按需查询项目</span>
+              </div>
+            </div>
+
+            <p id="before-mode-hint" class="hidden m-0 text-xs text-[var(--muted-foreground)] leading-relaxed">
+              项目对话会结合当前工作区和本地记忆；切换模式会开启新会话。
+            </p>
+            <p class="m-0 text-xs text-[var(--muted-foreground)]">数据发送至：opencode.ai</p>
+          </div>
+
+          <div class="flex-1 p-4 overflow-y-auto space-y-3 text-xs">
+            <div id="before-empty" class="hidden h-full"></div>
+
+            <div id="before-chat" class="space-y-3">
+              <div class="flex justify-end">
+                <div class="max-w-[85%] rounded-xl border border-[var(--card-border)] bg-[var(--secondary)] px-3 py-2 text-[var(--secondary-foreground)] leading-relaxed">
+                  上一轮 M2 构建通过了吗？
+                </div>
+              </div>
+              <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2.5 leading-relaxed">
+                已通过，门禁耗时 14.2s。
+              </div>
+
+              <div class="flex justify-end">
+                <div class="max-w-[85%] rounded-xl border border-[var(--card-border)] bg-[var(--secondary)] px-3 py-2 text-[var(--secondary-foreground)] leading-relaxed">
+                  查一下 M3 为什么在审查阶段被退回？
+                </div>
+              </div>
+
+              <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] px-3 py-2.5 space-y-2.5 leading-relaxed">
+                <div class="rounded-lg border border-[var(--card-border)] bg-[var(--secondary)] px-2.5 py-2 text-[var(--foreground)] font-medium">
+                  ▸ 思考过程
+                </div>
+                <p class="m-0">
+                  <code class="px-1 py-0.5 rounded bg-[var(--secondary)] font-mono">run-71d30b</code> 的
+                  <code class="px-1 py-0.5 rounded bg-[var(--secondary)] font-mono">M3</code>
+                  被判定为 <code class="px-1 py-0.5 rounded bg-[var(--secondary)] font-mono">MAJOR_REWORK</code>：
+                </p>
+                <pre class="m-0 rounded-lg border border-[var(--card-border)] bg-[var(--card)] p-2.5 font-mono overflow-x-auto">pytest tests/test_gates.py -k timeout</pre>
+                <div id="before-gen-row" class="hidden pt-1 text-[var(--muted-foreground)]">正在思考…</div>
+              </div>
+
+              <div class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-semibold text-[var(--foreground)]">切换助手模型配置</span>
+                  <span class="px-2 py-0.5 rounded-full border border-[var(--card-border)] text-[var(--muted-foreground)]">待确认</span>
+                </div>
+                <p class="m-0 text-[var(--muted-foreground)]">切换为 OpenCode Go · kimi-k2.5</p>
+                <div class="flex items-center gap-2 pt-1">
+                  <span class="px-2.5 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">确认执行</span>
+                  <span class="px-2.5 py-1 rounded border border-[var(--card-border)] text-[var(--muted-foreground)]">取消</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="p-3.5 border-t border-[var(--card-border)] bg-[var(--card)] space-y-2.5">
+            <div class="min-h-[84px] rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--placeholder)]">
+              输入问题…
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span id="before-status-text" class="text-xs text-[var(--muted-foreground)] tabular-nums"></span>
+              <button id="before-send-btn" type="button"
+                class="px-3 py-1.5 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium cursor-default">
+                发送
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== RIGHT: AFTER ==================== -->
+      <section class="space-y-2 min-w-0 flex flex-col items-end">
+        <div class="px-1 flex items-center gap-2 self-start">
+          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">
+            改造后
+          </span>
+          <span id="after-width-badge" class="text-xs text-[var(--muted-foreground)] tabular-nums">480px</span>
+        </div>
+
+        <!-- Resizable Panel Frame -->
+        <div id="after-panel" style="width: 480px; max-width: 100%;"
+          class="relative rounded-xl border border-[var(--card-border)] bg-[var(--card)] overflow-hidden flex flex-col h-[700px] transition-[width] duration-200">
+          <div id="resize-rail" class="resize-rail" role="separator" aria-orientation="vertical" tabindex="0"
+            aria-label="调整面板宽度" aria-valuemin="320" aria-valuemax="480" aria-valuenow="480"
+            title="拖拽或 ←/→ 调宽（双击恢复 480px）"></div>
+
+          <!-- Header -->
+          <div class="px-4 py-2.5 border-b border-[var(--card-border)] flex items-center justify-between gap-2 min-w-0">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-[var(--secondary)] text-[var(--secondary-foreground)] text-xs font-semibold border border-[var(--card-border)] shrink-0">
+                V
+              </span>
+              <span class="text-sm font-semibold text-[var(--foreground)] truncate">VibeBaton</span>
+              <span id="header-temp-badge" class="hidden px-2 py-0.5 rounded-full border border-dashed border-[var(--border)] text-xs text-[var(--muted-foreground)] shrink-0">
+                临时
+              </span>
+            </div>
+
+            <div class="flex items-center gap-1 shrink-0">
+              <button id="temp-toggle-btn" type="button" aria-pressed="false" title="开启临时对话" aria-label="开启临时对话"
+                class="icon-btn inline-flex items-center justify-center w-7 h-7 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M8 2.5c3.3 0 5.5 2 5.5 4.8 0 2.7-2.2 4.7-5.5 4.7-.7 0-1.4-.1-2-.3L3.2 13l.6-2.3C3 9.8 2.5 8.6 2.5 7.3 2.5 4.5 4.7 2.5 8 2.5Z"
+                    stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.3 1.7" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <button type="button" title="记忆与日志" aria-label="记忆与日志"
+                class="icon-btn inline-flex items-center justify-center w-7 h-7 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M3 8a5 5 0 1 0 1.46-3.54L3 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                  <path d="M3 3.2V6h2.8M8 5.2V8l2 1.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <button type="button" title="新对话" aria-label="新对话"
+                class="icon-btn inline-flex items-center justify-center w-7 h-7 rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M9.5 2.5H4a1.5 1.5 0 0 0-1.5 1.5v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V6.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                  <path d="M12.75 2.25a1.06 1.06 0 0 1 1.5 1.5L9 9l-2 .5.5-2 5.25-5.25Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Transcript Area + Floating Toast + Ghost Chevrons -->
+          <div class="relative flex-1 min-h-0 flex flex-col">
+            <!-- Floating Temporary Mode Toast (doesn't push transcript down) -->
+            <div id="temp-toast" data-open="false" role="status"
+              class="absolute top-2.5 inset-x-3 z-20 px-3 py-1.5 rounded-lg border border-[var(--card-border)] bg-[var(--secondary)] shadow-md text-xs flex items-center justify-between gap-2">
+              <span class="text-[var(--foreground)]">已开启临时对话</span>
+              <button id="temp-undo-btn" type="button" class="ui-btn text-[var(--primary)] font-medium cursor-pointer hover:underline">撤销</button>
+            </div>
+
+            <div id="after-body" class="flex-1 p-4 overflow-y-auto text-[13px] leading-[1.65]">
+
+              <!-- Empty State -->
+              <div id="after-empty" hidden class="h-full flex flex-col justify-between">
+                <div class="flex-1 flex items-center justify-center px-2">
+                  <div id="empty-stage" class="empty-stage" aria-hidden="true">
+                    <svg viewBox="0 0 260 148" fill="none" xmlns="http://www.w3.org/2000/svg" focusable="false">
+                      <path class="es-track" d="M10 86 L44 86 C84 86 90 62 130 62 C170 62 176 86 216 86 L250 86"/>
+                      <circle class="es-cap" cx="10" cy="86" r="2"/>
+                      <polyline class="es-cap" points="247,83 250,86 247,89"/>
+
+                      <g class="es-relay">
+                        <path class="es-runner" pathLength="100"
+                              d="M10 86 L44 86 C84 86 90 62 130 62 C170 62 176 86 216 86 L250 86"/>
+                      </g>
+
+                      <g>
+                        <rect class="es-node" x="26" y="72" width="36" height="28" rx="6"/>
+                        <polyline class="es-glyph" points="35,81 40,86 35,91"/>
+                        <line class="es-accent es-accent-stroke es-a" x1="44" y1="91" x2="52" y2="91"/>
+                      </g>
+
+                      <g>
+                        <circle class="es-halo" cx="130" cy="62" r="23"/>
+                        <circle class="es-node" cx="130" cy="62" r="17"/>
+                        <g transform="translate(130 62) rotate(-35)">
+                          <g class="es-baton">
+                            <rect class="es-baton-body" x="-13" y="-3.5" width="26" height="7" rx="3.5"/>
+                            <rect class="es-accent es-accent-fill es-b" x="4.5" y="-3.5" width="3.5" height="7"/>
+                          </g>
+                        </g>
+                      </g>
+
+                      <g>
+                        <path class="es-node"
+                              d="M204 74 h24 a6 6 0 0 1 6 6 v12 a6 6 0 0 1 -6 6 h-14 l-6 5 v-5 h-4 a6 6 0 0 1 -6 -6 v-12 a6 6 0 0 1 6 -6 z"/>
+                        <circle class="es-accent es-accent-fill es-c" cx="209" cy="86" r="1.6"/>
+                        <circle class="es-accent es-accent-fill es-c es-d2" cx="216" cy="86" r="1.6"/>
+                        <circle class="es-accent es-accent-fill es-c es-d3" cx="223" cy="86" r="1.6"/>
+                      </g>
+
+                      <g>
+                        <line class="es-step" x1="111" y1="124" x2="121" y2="124"/>
+                        <line class="es-step" x1="125" y1="124" x2="135" y2="124"/>
+                        <line class="es-step" x1="139" y1="124" x2="149" y2="124"/>
+                        <line class="es-step-on es-a" x1="111" y1="124" x2="121" y2="124"/>
+                        <line class="es-step-on es-b" x1="125" y1="124" x2="135" y2="124"/>
+                        <line class="es-step-on es-c" x1="139" y1="124" x2="149" y2="124"/>
+                      </g>
+                    </svg>
+                  </div>
+                </div>
+
+                <div class="space-y-3 pb-1 text-xs">
+                  <div class="space-y-0.5">
+                    <div id="empty-heading" class="text-[13px] font-medium text-[var(--foreground)]">继续推进 VibeBaton？</div>
+                    <p id="empty-sub" class="m-0 text-xs text-[var(--muted-foreground)] tabular-nums">
+                      run-71d30b · M3 已退回 · 2 小时前
+                    </p>
+                  </div>
+                  <div id="empty-quick-chips" class="flex flex-wrap gap-1.5">
+                    <button type="button" data-quick-chip="M3 为何被退回？" class="chip-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--border)] cursor-pointer">
+                      <span aria-hidden="true">↳</span> M3 为何被退回
+                    </button>
+                    <button type="button" data-quick-chip="总结最近一次运行" class="chip-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--border)] cursor-pointer">
+                      <span aria-hidden="true">↳</span> 总结最近一次运行
+                    </button>
+                    <button type="button" data-quick-chip="检查门禁失败原因" class="chip-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--border)] cursor-pointer">
+                      <span aria-hidden="true">↳</span> 检查门禁失败原因
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Multi-Turn Chat Stream (Grouped by turn, pb-16 clearance for ⌃⌄) -->
+              <div id="after-chat" hidden class="space-y-6 pb-16">
+                <!-- Turn 1 -->
+                <section class="space-y-2.5 compactable transition-opacity duration-200">
+                  <div class="flex justify-end">
+                    <div class="max-w-[85%] rounded-2xl rounded-br-sm border border-[var(--card-border)] bg-[var(--secondary)] px-3.5 py-2 text-[var(--secondary-foreground)]">
+                      M1 阶段哪些文件有改动？
+                    </div>
+                  </div>
+                  <div data-turn-end="1" class="turn-end-anchor text-[var(--foreground)]">
+                    主要改动集中在 <code class="px-1 py-0.5 rounded bg-[var(--secondary)] font-mono text-xs">src/vibebaton/gates.py</code> 与 <code class="px-1 py-0.5 rounded bg-[var(--secondary)] font-mono text-xs">tests/test_gates.py</code>。
+                  </div>
+                </section>
+
+                <!-- Turn 2 -->
+                <section class="space-y-2.5 compactable transition-opacity duration-200">
+                  <div class="flex justify-end">
+                    <div class="max-w-[85%] rounded-2xl rounded-br-sm border border-[var(--card-border)] bg-[var(--secondary)] px-3.5 py-2 text-[var(--secondary-foreground)]">
+                      上一轮 M2 构建通过了吗？
+                    </div>
+                  </div>
+                  <div data-turn-end="2" class="turn-end-anchor text-[var(--foreground)]">
+                    已通过，全部 21 项单元测试耗时 <span class="tabular-nums">14.2s</span>。
+                  </div>
+                </section>
+
+                <!-- Turn 3 -->
+                <section class="space-y-2.5 compactable transition-opacity duration-200">
+                  <div class="flex justify-end">
+                    <div class="max-w-[85%] rounded-2xl rounded-br-sm border border-[var(--card-border)] bg-[var(--secondary)] px-3.5 py-2 text-[var(--secondary-foreground)]">
+                      前端这次构建有没有用到只读链接参数？
+                    </div>
+                  </div>
+                  <div data-turn-end="3" class="turn-end-anchor text-[var(--foreground)]">
+                    使用了 <code class="px-1 py-0.5 rounded bg-[var(--secondary)] font-mono text-xs">--configLoader runner</code>，dist 产物已就绪。
+                  </div>
+                </section>
+
+                <!-- Compact Divider (zero margin when collapsed) -->
+                <div id="compact-divider-wrap" class="collapse-grid" data-open="false">
+                  <div class="collapse-inner">
+                    <div class="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+                      <span class="flex-1 h-px bg-[var(--card-border)]"></span>
+                      <span id="compact-divider-text" class="tabular-nums">已压缩早期对话 · 释放 115.2K</span>
+                      <span class="flex-1 h-px bg-[var(--card-border)]"></span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Turn 4 -->
+                <section class="space-y-2.5">
+                  <div class="flex justify-end">
+                    <div class="max-w-[85%] rounded-2xl rounded-br-sm border border-[var(--card-border)] bg-[var(--secondary)] px-3.5 py-2 text-[var(--secondary-foreground)]">
+                      对比一下 M3 两轮评审的差异。
+                    </div>
+                  </div>
+                  <div data-turn-end="4" class="turn-end-anchor text-[var(--foreground)]">
+                    第 1 轮阻塞项为环境变量透传，第 2 轮修复后只剩下超时分支断言未覆盖。
+                  </div>
+                </section>
+
+                <!-- Turn 5 (Latest) -->
+                <section class="space-y-2.5">
+                  <div class="flex justify-end">
+                    <div class="max-w-[85%] rounded-2xl rounded-br-sm border border-[var(--card-border)] bg-[var(--secondary)] px-3.5 py-2 text-[var(--secondary-foreground)]">
+                      查一下 M3 为什么在审查阶段被退回？
+                    </div>
+                  </div>
+
+                  <div class="space-y-2">
+                    <div id="after-thinking" class="thinking-wrap" data-open="false">
+                      <button id="after-thinking-toggle" type="button" aria-expanded="false"
+                        class="inline-flex items-center gap-1.5 py-0.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">
+                        <svg class="thinking-chevron w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                          <path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                        <span id="thinking-label" class="tabular-nums">已思考 12s</span>
+                        <span id="thinking-dots" class="hidden items-center gap-1 ml-0.5" aria-hidden="true">
+                          <span class="dot-pulse-1 w-1.5 h-1.5 rounded-full bg-[var(--muted-foreground)]"></span>
+                          <span class="dot-pulse-2 w-1.5 h-1.5 rounded-full bg-[var(--muted-foreground)]"></span>
+                          <span class="dot-pulse-3 w-1.5 h-1.5 rounded-full bg-[var(--muted-foreground)]"></span>
+                        </span>
+                      </button>
+                      <div class="thinking-body-grid">
+                        <div class="thinking-body-inner">
+                          <div class="mt-1.5 pl-3 border-l-2 border-[var(--border)] text-xs text-[var(--muted-foreground)] space-y-1">
+                            <p class="m-0">1. 读取 run-71d30b 事件流，定位 milestone_M3_review_r1。</p>
+                            <p class="m-0">2. 提取 blocking_issues 中的回归单测与锁释放问题。</p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Settled Turn 5 -->
+                    <div id="turn-5-settled" class="space-y-2.5">
+                      <p class="m-0 text-[var(--foreground)]">
+                        <code class="px-1 py-0.5 rounded bg-[var(--secondary)] font-mono text-xs">run-71d30b</code> 的
+                        <code class="px-1 py-0.5 rounded bg-[var(--secondary)] font-mono text-xs">M3</code>
+                        被判定为 <code class="px-1 py-0.5 rounded bg-[var(--secondary)] font-mono text-xs">MAJOR_REWORK</code>：
+                      </p>
+
+                      <!-- Pre with hover copy button -->
+                      <div class="pre-wrap">
+                        <pre class="m-0 rounded-lg border border-[var(--card-border)] bg-[var(--background)] p-2.5 pr-9 font-mono text-xs overflow-x-auto">pytest tests/test_gates.py -k timeout</pre>
+                        <button type="button" data-copy-cmd="pytest tests/test_gates.py -k timeout" title="复制命令" aria-label="复制命令"
+                          class="pre-copy-btn absolute top-1.5 right-1.5 inline-flex items-center justify-center w-6 h-6 rounded-md text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                          <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                            <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.2" stroke="currentColor" stroke-width="1.3" />
+                            <path d="M10.5 5.5V4.2A1.2 1.2 0 0 0 9.3 3H4.2A1.2 1.2 0 0 0 3 4.2v5.1a1.2 1.2 0 0 0 1.2 1.2h1.3" stroke="currentColor" stroke-width="1.3" />
+                          </svg>
+                        </button>
+                      </div>
+
+                      <div id="demo-confirm-card" class="rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3 space-y-2 text-xs">
+                        <div class="font-semibold text-[var(--foreground)]">切换助手模型配置</div>
+                        <p class="m-0 text-[var(--muted-foreground)] font-mono">kimi-k2.5 → claude-opus-5-5</p>
+                        <div class="flex items-center gap-2 pt-1">
+                          <button type="button" class="ui-btn px-2.5 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-default">确认执行</button>
+                          <button type="button" class="ui-btn px-2.5 py-1 rounded-md border border-[var(--card-border)] text-[var(--muted-foreground)] cursor-default">取消</button>
+                        </div>
+                      </div>
+
+                      <!-- Post-Turn Follow-up Suggestion Chips -->
+                      <div id="post-turn-followups" hidden class="flex flex-wrap gap-1.5 pt-1 pr-10 text-xs">
+                        <button type="button" data-quick-chip="帮我修复 tests/test_gates.py 的超时断言"
+                          class="followup-chip chip-btn max-w-full truncate px-2.5 py-1 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--border)] cursor-pointer"
+                          title="帮我修复 tests/test_gates.py 的超时断言">
+                          ↳ 帮我修复 tests/test_gates.py 的超时断言
+                        </button>
+                        <button type="button" data-quick-chip="只重跑 test_gates 模块验证一下"
+                          class="followup-chip chip-btn max-w-full truncate px-2.5 py-1 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--border)] cursor-pointer"
+                          title="只重跑 test_gates 模块验证一下">
+                          ↳ 只重跑 test_gates 模块验证一下
+                        </button>
+                        <button type="button" data-quick-chip="查看完整 Blocking Feedback"
+                          class="followup-chip chip-btn max-w-full truncate px-2.5 py-1 rounded-full border border-[var(--card-border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:border-[var(--border)] cursor-pointer"
+                          title="查看完整 Blocking Feedback">
+                          ↳ 查看完整 Blocking Feedback
+                        </button>
+                      </div>
+                    </div>
+
+                    <!-- Active Streaming Turn 5 -->
+                    <div id="turn-5-streaming" hidden class="space-y-2">
+                      <p class="m-0 text-[var(--foreground)]">
+                        正在检索 <code class="px-1 py-0.5 rounded bg-[var(--secondary)] font-mono text-xs">run-71d30b</code> 的门禁回执与评审意见<span class="stream-cursor inline-block w-1.5 h-3.5 align-middle ml-0.5 bg-[var(--foreground)]"></span>
+                      </p>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+
+            <!-- Fixed-Slot 24px Pure Ghost Chevron Navigation -->
+            <div id="after-nav-arrows" class="pointer-events-none absolute right-3 bottom-2.5 flex flex-col gap-1 z-10">
+              <button id="nav-prev-turn" type="button" data-visible="false" tabindex="-1" title="上一轮结尾 (Alt+↑)" aria-label="跳到上一轮回复结尾"
+                class="nav-chevron inline-flex items-center justify-center w-6 h-6 rounded-full bg-transparent text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4.5 9.5L8 6l3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+              <button id="nav-bottom" type="button" data-visible="false" tabindex="-1" title="最新位置 (Alt+↓)" aria-label="跳到最新位置"
+                class="nav-chevron relative inline-flex items-center justify-center w-6 h-6 rounded-full bg-transparent text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] cursor-pointer">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span id="nav-bottom-dot" class="hidden absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[var(--primary)]"></span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Composer Zone (Consistent px-3 alignment) -->
+          <div class="px-3 py-2.5 border-t border-[var(--card-border)] bg-[var(--card)]">
+            <!-- Smooth Collapsible Alert / Compacting Progress Strip -->
+            <div id="composer-alert-wrap" class="collapse-grid" data-open="false">
+              <div class="collapse-inner">
+                <div id="composer-alert-bar" class="mb-2 rounded-lg border border-[var(--card-border)] bg-[var(--background)] overflow-hidden text-xs">
+                  <div class="px-3 py-1.5 flex items-center justify-between gap-2">
+                    <span id="composer-alert-text" class="inline-flex items-center gap-1.5 min-w-0 truncate text-[var(--foreground)]">
+                      <span id="composer-alert-dot" class="w-1.5 h-1.5 rounded-full shrink-0" style="background: var(--warning)"></span>
+                      <span id="composer-alert-label" class="truncate">上下文已达 76%，即将自动压缩</span>
+                    </span>
+                    <button id="composer-alert-action" type="button"
+                      class="compact-btn ui-btn inline-flex items-center justify-end gap-1.5 font-medium text-[var(--foreground)] hover:underline cursor-pointer shrink-0">
+                      <svg id="alert-spinner" class="spinner hidden w-3 h-3 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.25" stroke-width="2" />
+                        <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                      </svg>
+                      <span id="alert-action-text">立即压缩</span>
+                    </button>
+                  </div>
+                  <div id="alert-shimmer" class="shimmer-track hidden">
+                    <div class="shimmer-bar"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Composer Card -->
+            <div id="composer-box" class="rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2 space-y-1.5">
+              <!-- Textarea + Aligned Ghost Text Prediction Overlay -->
+              <div class="relative min-h-[22px]">
+                <div id="ghost-overlay" aria-hidden="true"
+                  class="hidden pointer-events-none absolute inset-0 text-[13px] leading-[1.65] text-[var(--muted-foreground)] opacity-70 pr-2 flex items-start gap-1.5 overflow-hidden">
+                  <span class="truncate"><span id="ghost-prefix" class="invisible whitespace-pre"></span><span id="ghost-suffix"></span></span>
+                  <kbd class="self-center inline-flex items-center h-4 px-1 rounded border border-[var(--card-border)] bg-[var(--card)] text-xs leading-none text-[var(--muted-foreground)] shrink-0">Tab</kbd>
+                </div>
+                <textarea id="after-textarea" rows="1" placeholder="输入问题…" aria-label="输入消息"
+                  class="block relative w-full resize-none bg-transparent border-0 p-0 text-[13px] text-[var(--foreground)] placeholder:text-[var(--placeholder)] focus:outline-none leading-[1.65]"></textarea>
+                <span id="ghost-hint" class="sr-only">按 Tab 采纳预测建议，Esc 忽略</span>
+              </div>
+
+              <!-- Unified Bottom Bar: Uniform h-6 triggers + 28px Send -->
+              <div class="flex items-center gap-1.5">
+                <div class="flex items-center gap-1 min-w-0">
+                  <button id="model-chip-btn" type="button" aria-haspopup="menu" aria-expanded="false"
+                    class="chip-btn inline-flex items-center justify-center gap-1 h-6 px-1.5 rounded-md text-xs text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] min-w-[3rem] max-w-[130px] cursor-pointer">
+                    <span id="model-chip-text" class="truncate">kimi-k2.5</span>
+                    <svg class="w-3 h-3 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+
+                  <button id="effort-chip-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="思考强度：默认" aria-label="思考强度：默认"
+                    class="chip-btn inline-flex items-center justify-center gap-1 h-6 min-w-6 px-1.5 rounded-md text-xs text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] shrink-0 cursor-pointer">
+                    <svg id="effort-bars-icon" class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <rect x="2.5" y="10" width="2.2" height="3.5" rx="0.6" fill="currentColor" opacity="0.9" />
+                      <rect id="bar-lvl-2" x="6.9" y="6.5" width="2.2" height="7" rx="0.6" fill="currentColor" opacity="0.55" />
+                      <rect id="bar-lvl-3" x="11.3" y="3" width="2.2" height="10.5" rx="0.6" fill="currentColor" opacity="0.55" />
+                    </svg>
+                    <span id="effort-chip-text">思考</span>
+                    <svg class="w-3 h-3 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M4.5 6.5L8 10l3.5-3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
+                </div>
+
+                <div class="flex-1"></div>
+
+                <!-- Context & Quota (Left of Send, uniform h-6 min-w-6, no "余") -->
+                <div class="flex items-center gap-0.5 shrink-0">
+                  <button id="ctx-pill-btn" type="button" aria-expanded="false"
+                    class="pill-half inline-flex items-center justify-center gap-1 h-6 min-w-6 px-1.5 rounded-md text-xs font-medium tabular-nums cursor-pointer">
+                    <svg class="w-3.5 h-3.5 -rotate-90 shrink-0" viewBox="0 0 20 20" aria-hidden="true">
+                      <circle class="ring-track" cx="10" cy="10" r="7" fill="none" stroke-width="2.5" />
+                      <circle id="ctx-pill-arc" class="ring-arc" cx="10" cy="10" r="7" fill="none" stroke-width="2.5"
+                        stroke-linecap="round" stroke-dasharray="43.98" stroke-dashoffset="16.27" />
+                    </svg>
+                    <span id="ctx-pill-label">12%</span>
+                  </button>
+
+                  <button id="quota-pill-btn" type="button" aria-expanded="false"
+                    class="pill-half inline-flex items-center justify-center gap-1 h-6 min-w-6 px-1.5 rounded-md text-xs font-medium tabular-nums cursor-pointer">
+                    <span id="quota-gauge-wrap" class="inline-flex items-end w-1.5 h-3 rounded-full overflow-hidden shrink-0" aria-hidden="true">
+                      <span id="quota-gauge-fill" class="gauge-fill w-full" style="height: 72%"></span>
+                    </span>
+                    <svg id="quota-clock-icon" class="hidden w-3.5 h-3.5 shrink-0 text-[var(--error)]" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4" />
+                      <path d="M8 4.5V8l2.5 1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                    </svg>
+                    <span id="quota-pill-label">72%</span>
+                  </button>
+                </div>
+
+                <!-- 28x28px Send / Neutral Stop -->
+                <button id="after-send-btn" type="button" data-mode="send" aria-label="发送" title="发送"
+                  class="ui-btn inline-grid place-items-center w-7 h-7 rounded-full shrink-0 cursor-pointer">
+                  <svg class="send-ico send-ico-arrow w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M8 12.5V3.5M4.25 7.25L8 3.5l3.75 3.75" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span class="send-ico send-ico-stop w-2.5 h-2.5 rounded-[2px] bg-current"></span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- ==================== UNIFIED FLOATING POPOVERS (Composer-Box Anchored) ==================== -->
+
+          <!-- 1. Model Menu -->
+          <div id="model-menu" data-state="closed" data-align="start" role="menu" aria-label="选择模型" tabindex="-1"
+            class="floating-menu rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-lg p-2 text-xs overflow-y-auto">
+            <div class="px-2 pb-1.5 text-[var(--muted-foreground)] border-b border-[var(--card-border)] flex items-center justify-between">
+              <span id="menu-privacy">数据发送至 opencode.ai</span>
+            </div>
+            <div id="model-menu-list" class="py-1.5 space-y-0.5"></div>
+            <div class="px-2 pt-1.5 text-[var(--muted-foreground)] border-t border-[var(--card-border)]">
+              切换模型会使当前缓存失效
+            </div>
+          </div>
+
+          <!-- 2. Thinking Menu -->
+          <div id="thinking-menu" data-state="closed" data-align="start" role="menu" aria-label="思考强度" tabindex="-1"
+            class="floating-menu rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-lg p-2 text-xs overflow-y-auto">
+            <div id="thinking-menu-list" class="pb-1.5 space-y-0.5"></div>
+            <div class="px-2 pt-1.5 text-[var(--muted-foreground)] border-t border-[var(--card-border)] flex items-center justify-between gap-3">
+              <span>循环切换</span>
+              <kbd id="effort-shortcut-kbd" class="px-1.5 py-0.5 rounded border border-[var(--card-border)] bg-[var(--background)]">⌘⇧.</kbd>
+            </div>
+          </div>
+
+          <!-- 3. Context Popover -->
+          <div id="context-popover" data-state="closed" data-align="end" role="dialog" aria-label="上下文与费用详情" tabindex="-1"
+            class="floating-menu rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-lg overflow-y-auto overscroll-contain text-xs">
+            <div class="p-4 space-y-4">
+              <div class="space-y-2.5">
+                <div class="flex items-baseline justify-between gap-2">
+                  <span class="inline-flex items-baseline gap-1.5">
+                    <span class="text-[var(--muted-foreground)]">上下文</span>
+                    <span id="ctx-pct-hero" class="text-xl font-semibold tabular-nums text-[var(--foreground)]">12%</span>
+                  </span>
+                  <span id="ctx-tok-hero" class="tabular-nums text-[var(--muted-foreground)]">31.6K / 256K</span>
+                </div>
+                <!-- Threshold tick sits outside overflow-hidden track so it stays crisp -->
+                <div class="relative py-0.5">
+                  <div class="seg-bar h-1.5 w-full rounded-full bg-[var(--background)] border border-[var(--card-border)] overflow-hidden flex gap-px">
+                    <div id="bar-msgs" class="seg-part h-full bg-[var(--primary)]" style="width: 0%"></div>
+                    <div id="bar-tools" class="seg-part h-full bg-[var(--chart-4)]" style="width: 9.6%"></div>
+                    <div id="bar-system" class="seg-part h-full bg-[var(--muted-foreground)]" style="width: 1.6%"></div>
+                    <div id="bar-memory" class="seg-part h-full bg-[var(--chart-2)]" style="width: 1.1%"></div>
+                  </div>
+                  <div class="threshold-tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]" style="left: 80%" title="80% 自动压缩"></div>
+                </div>
+                <div class="space-y-0.5 pt-0.5 text-[var(--muted-foreground)]">
+                  <div class="flex items-center justify-between h-6">
+                    <span class="inline-flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-[var(--primary)]"></span>对话消息</span>
+                    <span id="val-msgs" class="tabular-nums text-[var(--foreground)]">0.0K</span>
+                  </div>
+                  <div class="flex items-center justify-between h-6">
+                    <span class="inline-flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-[var(--chart-4)]"></span>工具定义</span>
+                    <span class="tabular-nums text-[var(--foreground)]">24.6K</span>
+                  </div>
+                  <div class="flex items-center justify-between h-6">
+                    <span class="inline-flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-[var(--muted-foreground)]"></span>系统提示词</span>
+                    <span class="tabular-nums text-[var(--foreground)]">4.2K</span>
+                  </div>
+                  <div class="flex items-center justify-between h-6">
+                    <span class="inline-flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-[var(--chart-2)]"></span>记忆与人设</span>
+                    <span class="tabular-nums text-[var(--foreground)]">2.8K</span>
+                  </div>
+                </div>
+                <div class="flex items-center justify-between gap-2 pt-1 text-[var(--muted-foreground)]">
+                  <span id="compact-status" aria-live="polite">达 80% 自动压缩</span>
+                  <button id="compact-btn" type="button"
+                    class="compact-btn ui-btn inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--card-border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] hover:opacity-90 font-medium cursor-pointer whitespace-nowrap shrink-0">
+                    <svg id="compact-spinner" class="spinner hidden w-3 h-3 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.25" stroke-width="2" />
+                      <path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                    </svg>
+                    <span id="compact-btn-text">立即压缩</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="pt-3.5 border-t border-[var(--card-border)] space-y-2">
+                <div class="grid grid-cols-3 gap-2">
+                  <div>
+                    <div class="text-[var(--muted-foreground)]">本次</div>
+                    <div id="cost-turn" class="text-sm font-semibold tabular-nums text-[var(--foreground)] mt-0.5">—</div>
+                  </div>
+                  <div>
+                    <div class="text-[var(--muted-foreground)]">本会话</div>
+                    <div id="cost-session" class="text-sm font-semibold tabular-nums text-[var(--foreground)] mt-0.5">$0.00</div>
+                  </div>
+                  <div>
+                    <div class="text-[var(--muted-foreground)]">总费用</div>
+                    <div id="cost-total" class="text-sm font-semibold tabular-nums text-[var(--foreground)] mt-0.5">$2.46</div>
+                  </div>
+                </div>
+                <div id="cost-footnote" class="text-[var(--muted-foreground)] tabular-nums">
+                  暂无本会话消耗
+                </div>
+              </div>
+
+              <div class="pt-3.5 border-t border-[var(--card-border)]">
+                <button id="details-toggle-btn" type="button" aria-expanded="false"
+                  class="w-full flex items-center justify-between gap-2 text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">
+                  <span class="inline-flex items-center gap-1.5">
+                    <svg id="details-chevron" class="thinking-chevron w-3 h-3 shrink-0" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                      <path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <span>用量明细</span>
+                  </span>
+                  <span id="details-summary" class="tabular-nums text-[var(--foreground)]">0 tok</span>
+                </button>
+                <div id="details-body" class="collapse-grid" data-open="false">
+                  <div class="collapse-inner">
+                    <div class="pt-2.5 space-y-1.5 text-[var(--muted-foreground)] tabular-nums">
+                      <div class="grid grid-cols-3 gap-2">
+                        <div>输入 <span id="tok-in" class="text-[var(--foreground)]">0</span></div>
+                        <div>缓存 <span id="tok-cache" class="text-[var(--foreground)]">0</span></div>
+                        <div>输出 <span id="tok-out" class="text-[var(--foreground)]">0</span></div>
+                      </div>
+                      <div id="perf-strip" class="flex flex-wrap gap-x-2 gap-y-0.5">
+                        <span>暂无调用统计</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. Quota Popover -->
+          <div id="quota-popover" data-state="closed" data-align="end" role="dialog" aria-label="订阅额度" tabindex="-1"
+            class="floating-menu rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-lg p-3.5 space-y-3 text-xs overflow-y-auto">
+            <div class="flex items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)]">
+              <div id="quota-provider" class="font-semibold text-[var(--foreground)]">OpenCode Go</div>
+              <span id="quota-head-right" class="tabular-nums text-[var(--muted-foreground)]">剩余 $36 · 共 $50</span>
+            </div>
+
+            <div class="space-y-2">
+              <div id="quota-bar-track" class="h-2 w-full rounded-full bg-[var(--background)] border border-[var(--card-border)] overflow-hidden">
+                <div id="quota-bar" class="quota-bar-fill h-full rounded-full" style="width: 72%"></div>
+              </div>
+              <div class="text-[var(--muted-foreground)] flex items-center justify-between gap-2 tabular-nums">
+                <span id="quota-sub-left">12 天后重置</span>
+                <span id="quota-sub-right">已用 428 次请求</span>
+              </div>
+              <div id="quota-action-row" class="hidden pt-1">
+                <button id="quota-switch-model" type="button"
+                  class="ui-btn w-full px-2.5 py-1.5 rounded-md border border-[var(--card-border)] bg-[var(--secondary)] text-[var(--foreground)] font-medium cursor-pointer">
+                  切换模型
+                </button>
+              </div>
+            </div>
+
+            <div class="pt-2 border-t border-[var(--card-border)] text-[var(--muted-foreground)] flex items-center justify-between gap-2">
+              <span id="quota-privacy">数据发送至 opencode.ai</span>
+              <button id="quota-refresh-btn" type="button"
+                class="ui-btn inline-flex items-center gap-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">
+                <span id="quota-sync">刚刚同步</span>
+                <svg id="quota-refresh-icon" class="w-3 h-3" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.7M13.5 2.5v3.2h-3.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    const $id = (id) => document.getElementById(id);
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const CIRC = 2 * Math.PI * 7;
+    const IS_MAC = /Mac|iPhone|iPad/i.test(navigator.platform || '');
+    $id('effort-shortcut-kbd').textContent = IS_MAC ? '⌘⇧.' : 'Ctrl+Shift+.';
+
+    let activeScene = 'empty';
+    let panelWidth = 480;
+    let actualWidth = 480;
+    let activeFloat = 'none';
+    let quotaState = 'ok';
+    let compactPhase = 'idle';
+    let temporaryMode = false;
+    let modelIdx = 0;
+    let effortIdx = 0;
+    let isComposing = false;
+    let composerFocused = false;
+    let pinnedToBottom = true;
+    let ghostAccepted = false;
+    let ghostDismissed = false;
+    let detailsOpen = false;
+    let lastTrigger = null;
+    let alertHovering = false;
+    let compactTimer = null;
+    let autoHideTimer = null;
+    let toastTimer = null;
+    let cooldownTimer = null;
+    let cooldownText = '14 分 20 秒后恢复';
+    let refreshTimer = null;
+    let bannerDismissed = false;
+    let releasedK = 0;
+    const providerQuotas = new Map();
+
+    const GHOST_PREDICTION = '帮我修复 tests/test_gates.py 的超时断言';
+    const EMPTY_CHIPS = {
+      project: [
+        { q: 'M3 为何被退回？', label: 'M3 为何被退回' },
+        { q: '总结最近一次运行', label: '总结最近一次运行' },
+        { q: '检查门禁失败原因', label: '检查门禁失败原因' },
+      ],
+      temp: [
+        { q: '解释一段报错信息', label: '解释一段报错信息' },
+        { q: '起草一条提交说明', label: '起草一条提交说明' },
+        { q: '梳理一个方案思路', label: '梳理一个方案思路' },
+      ],
+    };
+
+    const MODELS = [
+      { id: 'kimi-k2.5', provider: 'OpenCode Go', host: 'opencode.ai', windowK: 256 },
+      { id: 'claude-opus-5-5', provider: 'Anthropic', host: 'api.anthropic.com', windowK: 200 },
+      { id: 'gpt-6.3-astra', provider: 'OpenAI', host: 'api.openai.com', windowK: 400 },
+    ];
+    const EFFORTS = [
+      { id: 'default', label: '默认', chip: '思考', desc: '由模型决定' },
+      { id: 'low', label: '低', chip: '思考·低', desc: '更快，适合简单查询' },
+      { id: 'medium', label: '中', chip: '思考·中', desc: '均衡' },
+      { id: 'high', label: '高', chip: '思考·高', desc: '更深入，耗时与费用更高' },
+    ];
+
+    const afterPanel = document.getElementById('after-panel');
+    const afterBody = document.getElementById('after-body');
+    const composerBox = document.getElementById('composer-box');
+    const textarea = document.getElementById('after-textarea');
+    const modelChipBtn = document.getElementById('model-chip-btn');
+    const effortChipBtn = document.getElementById('effort-chip-btn');
+    const ctxPillBtn = document.getElementById('ctx-pill-btn');
+    const quotaPillBtn = document.getElementById('quota-pill-btn');
+    const navPrevBtn = document.getElementById('nav-prev-turn');
+    const navBottomBtn = document.getElementById('nav-bottom');
+
+    const FLOATS = {
+      model: { el: $id('model-menu'), trigger: modelChipBtn, align: 'start', maxW: 320, anchor: 'trigger' },
+      thinking: { el: $id('thinking-menu'), trigger: effortChipBtn, align: 'start', maxW: 260, anchor: 'trigger' },
+      context: { el: $id('context-popover'), trigger: ctxPillBtn, align: 'end', maxW: 356 },
+      quota: { el: $id('quota-popover'), trigger: quotaPillBtn, align: 'end', maxW: 320 },
+    };
+    Object.values(FLOATS).forEach(({ el, trigger }) => {
+      el.inert = true;
+      trigger.setAttribute('aria-controls', el.id);
+      trigger.setAttribute('aria-haspopup', el.getAttribute('role'));
+    });
+
+    const QUOTA_PRESETS = {
+      ok: {
+        mode: 'gauge', pct: 72, barPct: 72, showBar: true, color: 'var(--muted-foreground)',
+        pillText: '72%', title: '订阅剩余 72% · 剩余 $36 / 共 $50',
+        headRight: '剩余 $36 · 共 $50', subLeft: '12 天后重置', subRight: '已用 428 次请求', showAction: false,
+      },
+      low: {
+        mode: 'gauge', pct: 22, barPct: 22, showBar: true, color: 'var(--warning)',
+        pillText: '22%', title: '订阅剩余 22% · 约 4 天用完',
+        headRight: '剩余 $11 · 共 $50', subLeft: '约 4 天用完 · 12 天后重置', subRight: '已用 1,192 次请求', showAction: false,
+      },
+      cooldown: {
+        mode: 'clock', pct: 0, barPct: 0, showBar: false, color: 'var(--error)',
+        pillText: '14:20', title: '限流冷却中 · 14 分 20 秒后恢复',
+        headRight: '冷却中 · 14 分 20 秒后恢复', subLeft: '当前窗口已达上限', subRight: '可切换模型继续', showAction: true,
+      },
+      nobudget: {
+        mode: 'none', pct: 100, barPct: 0, showBar: false, color: 'var(--muted-foreground)',
+        pillText: '$14', title: '近 30 天已用 $14.00（未设预算上限）',
+        headRight: '近 30 天已用 $14.00', subLeft: '未配置预算上限', subRight: '已用 428 次请求', showAction: false,
+      },
+    };
+
+    function styleToggleGroup(selector, attr, activeVal) {
+      document.querySelectorAll(selector).forEach((btn) => {
+        const on = String(btn.dataset[attr]) === String(activeVal);
+        btn.setAttribute('aria-pressed', String(on));
+        btn.style.background = on ? 'var(--primary)' : 'var(--card)';
+        btn.style.color = on ? 'var(--primary-foreground)' : 'var(--foreground)';
+        btn.style.borderColor = on ? 'var(--primary)' : 'var(--card-border)';
+      });
+    }
+
+    function currentUsageK() {
+      if (activeScene === 'empty') return { usedK: 31.6, msgsK: 0 };
+      if (compactPhase === 'compacted') return { usedK: 79.4, msgsK: 47.8 };
+      if (activeScene === 'high') return { usedK: 194.6, msgsK: 163.0 };
+      return { usedK: 161.0, msgsK: 129.4 };
+    }
+
+    function pctOf(k) {
+      return Math.min(99, Math.round((k / MODELS[modelIdx].windowK) * 100));
+    }
+
+    const tweenRaf = new WeakMap();
+    function tweenPct(el, to) {
+      cancelAnimationFrame(tweenRaf.get(el));
+      const from = parseInt(el.textContent, 10);
+      if (motion.matches || Number.isNaN(from) || from === to) {
+        tweenRaf.delete(el);
+        el.textContent = `${to}%`;
+        return;
+      }
+      const t0 = performance.now();
+      const step = (now) => {
+        const p = motion.matches ? 1 : Math.max(0, Math.min(1, (now - t0) / 480));
+        el.textContent = `${Math.round(from + (to - from) * (1 - Math.pow(1 - p, 3)))}%`;
+        if (p < 1) tweenRaf.set(el, requestAnimationFrame(step));
+        else tweenRaf.delete(el);
+      };
+      tweenRaf.set(el, requestAnimationFrame(step));
+    }
+
+    function autoGrow() {
+      textarea.style.height = 'auto';
+      const sh = textarea.scrollHeight;
+      textarea.style.height = `${Math.min(120, sh)}px`;
+      textarea.style.overflowY = sh > 120 ? 'auto' : 'hidden';
+    }
+
+    function setDraft(v) {
+      textarea.value = v;
+      ghostAccepted = true;
+      autoGrow();
+      renderGhostText();
+      renderSendButton();
+      textarea.focus();
+      textarea.setSelectionRange(v.length, v.length);
+      if (activeFloat !== 'none') placeFloat(activeFloat);
+    }
+
+    function setNav(btn, on) {
+      btn.dataset.visible = String(on);
+      btn.tabIndex = on ? 0 : -1;
+      btn.inert = !on;
+      btn.setAttribute('aria-hidden', String(!on));
+    }
+
+    function maybeCompact() {
+      if (compactPhase !== 'idle' || activeScene === 'empty' || activeScene === 'generating') return;
+      if (currentUsageK().usedK >= MODELS[modelIdx].windowK * 0.8) {
+        triggerCompact();
+      }
+    }
+
+    function finishRefresh() {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+      $id('quota-refresh-icon').classList.remove('spinner');
+      $id('quota-sync').textContent = '刚刚同步';
+      $id('quota-refresh-btn').removeAttribute('aria-busy');
+    }
+
+    function selectQuota(state) {
+      const provider = MODELS[modelIdx].provider;
+      providerQuotas.set(provider, {
+        state,
+        until: state === 'cooldown' ? Date.now() + 860000 : 0,
+      });
+      syncProviderQuota();
+    }
+
+    function syncProviderQuota() {
+      clearTimeout(cooldownTimer);
+      cooldownTimer = null;
+      const provider = MODELS[modelIdx].provider;
+      const record = providerQuotas.get(provider);
+      quotaState = record?.state ?? 'ok';
+
+      if (quotaState === 'cooldown') {
+        const left = Math.ceil((record.until - Date.now()) / 1000);
+        if (left <= 0) {
+          providerQuotas.delete(provider);
+          quotaState = 'ok';
+        } else {
+          const m = Math.floor(left / 60);
+          const s = left % 60;
+          cooldownText = `${m} 分 ${s} 秒后恢复`;
+          Object.assign(QUOTA_PRESETS.cooldown, {
+            pillText: `${m}:${String(s).padStart(2, '0')}`,
+            title: `限流冷却中 · ${cooldownText}`,
+            headRight: `冷却中 · ${cooldownText}`,
+          });
+          cooldownTimer = window.setTimeout(syncProviderQuota, 1000);
+        }
+      }
+      renderQuota();
+    }
+
+    /* Composer / Trigger anchored popover placement */
+    function placeFloat(name) {
+      const cfg = FLOATS[name];
+      if (!cfg) return;
+      const p = afterPanel.getBoundingClientRect();
+      const b = (cfg.anchor === 'trigger' ? cfg.trigger : composerBox).getBoundingClientRect();
+      const bw = afterPanel.clientLeft;
+      const innerW = afterPanel.clientWidth;
+      const innerTop = p.top + afterPanel.clientTop;
+      const innerBottom = innerTop + afterPanel.clientHeight;
+      const available = Math.max(0, b.top - innerTop - 14);
+      const width = Math.min(cfg.maxW, innerW - 16);
+      let left = (cfg.align === 'start' ? b.left : b.right - width) - p.left - bw;
+      left = Math.max(8, Math.min(left, innerW - 8 - width));
+      Object.assign(cfg.el.style, {
+        width: `${width}px`,
+        left: `${left}px`,
+        bottom: `${innerBottom - b.top + 6}px`,
+        maxHeight: `${Math.min(480, available)}px`,
+      });
+    }
+
+    function setFloat(name, moveFocus = false, toggle = true) {
+      activeFloat = toggle && activeFloat === name ? 'none' : name;
+      Object.entries(FLOATS).forEach(([key, cfg]) => {
+        const open = key === activeFloat;
+        if (open) placeFloat(key);
+        cfg.el.dataset.state = open ? 'open' : 'closed';
+        cfg.el.inert = !open;
+        cfg.trigger.setAttribute('aria-expanded', String(open));
+        if (key === 'context' || key === 'quota') {
+          cfg.trigger.style.background = open ? 'var(--secondary)' : '';
+        }
+      });
+      if (activeFloat === 'none') {
+        const restore = lastTrigger;
+        lastTrigger = null;
+        if (moveFocus && restore?.isConnected) {
+          restore.focus({ preventScroll: true });
+        }
+      } else if (moveFocus) {
+        const el = FLOATS[activeFloat].el;
+        (el.querySelector('[aria-checked="true"]') || el).focus({ preventScroll: true });
+      }
+      renderGhostText();
+      styleToggleGroup('[data-float-btn]', 'floatBtn', activeFloat);
+    }
+
+    function renderMenus() {
+      const focusedMenu = FLOATS[activeFloat]?.el;
+      const focusIndex = focusedMenu
+        ? [...focusedMenu.querySelectorAll('[role="menuitemradio"]')].indexOf(document.activeElement)
+        : -1;
+      const { usedK } = currentUsageK();
+      const curModel = MODELS[modelIdx];
+      document.getElementById('model-chip-text').textContent = curModel.id;
+      modelChipBtn.title = `模型：${curModel.id}`;
+      document.getElementById('menu-privacy').textContent = `数据发送至 ${curModel.host}`;
+
+      const modelList = document.getElementById('model-menu-list');
+      modelList.innerHTML = MODELS.map((m, i) => {
+        const pctAfter = Math.min(99, Math.round((usedK / m.windowK) * 100));
+        const willCompact = usedK >= m.windowK * 0.8
+          && activeScene !== 'empty'
+          && activeScene !== 'generating'
+          && compactPhase === 'idle';
+        const preview = willCompact
+          ? `<span style="color: var(--warning)">≈${pctAfter}% · 将触发压缩</span>`
+          : `<span class="opacity-75">${m.windowK}K · ${pctAfter}%</span>`;
+        const check = i === modelIdx
+          ? '<svg class="w-3.5 h-3.5 text-[var(--primary)] shrink-0" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+          : '<span class="w-3.5 shrink-0"></span>';
+        return `
+          <button type="button" data-pick-model="${i}" role="menuitemradio" aria-checked="${i === modelIdx}" tabindex="-1"
+            class="ui-btn w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left cursor-pointer ${i === modelIdx ? 'bg-[var(--secondary)] text-[var(--foreground)] font-medium' : 'text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]'}">
+            <span class="inline-flex items-center gap-1.5 min-w-0">${check}<span class="truncate">${m.id}</span></span>
+            <span class="tabular-nums shrink-0">${preview}</span>
+          </button>`;
+      }).join('');
+      modelList.querySelectorAll('[data-pick-model]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          finishRefresh();
+          modelIdx = Number(btn.dataset.pickModel);
+          renderMenus();
+          renderContext();
+          syncProviderQuota();
+          setFloat('none', true);
+          maybeCompact();
+        });
+      });
+
+      const curEffort = EFFORTS[effortIdx];
+      const effortText = document.getElementById('effort-chip-text');
+      effortText.textContent = curEffort.chip;
+      effortText.classList.toggle('hidden', actualWidth <= 360);
+      effortChipBtn.title = `思考强度：${curEffort.label}`;
+      effortChipBtn.setAttribute('aria-label', `思考强度：${curEffort.label}`);
+      document.getElementById('bar-lvl-2').setAttribute('opacity', effortIdx >= 2 ? '0.9' : effortIdx === 0 ? '0.55' : '0.25');
+      document.getElementById('bar-lvl-3').setAttribute('opacity', effortIdx === 3 ? '0.9' : effortIdx === 0 ? '0.55' : '0.25');
+
+      const thinkList = document.getElementById('thinking-menu-list');
+      thinkList.innerHTML = EFFORTS.map((ef, i) => {
+        const check = i === effortIdx
+          ? '<svg class="w-3.5 h-3.5 text-[var(--primary)] shrink-0" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+          : '<span class="w-3.5 shrink-0"></span>';
+        return `
+          <button type="button" data-pick-effort="${i}" role="menuitemradio" aria-checked="${i === effortIdx}" tabindex="-1"
+            class="ui-btn w-full px-2 py-1.5 rounded-md flex items-center justify-between gap-2 text-left cursor-pointer ${i === effortIdx ? 'bg-[var(--secondary)] text-[var(--foreground)] font-medium' : 'text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]'}">
+            <span class="inline-flex items-center gap-1.5">${check}<span>${ef.label}</span></span>
+            <span class="opacity-70">${ef.desc}</span>
+          </button>`;
+      }).join('');
+      thinkList.querySelectorAll('[data-pick-effort]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          effortIdx = Number(btn.dataset.pickEffort);
+          renderMenus();
+          setFloat('none', true);
+        });
+      });
+
+      if (focusIndex >= 0) {
+        focusedMenu.querySelectorAll('[role="menuitemradio"]')[focusIndex]?.focus({ preventScroll: true });
+      }
+    }
+
+    function renderGhostText() {
+      const overlay = document.getElementById('ghost-overlay');
+      const prefixEl = document.getElementById('ghost-prefix');
+      const suffixEl = document.getElementById('ghost-suffix');
+      const val = textarea.value;
+      const show = composerFocused && activeScene === 'followup' && !isComposing && !ghostAccepted && !ghostDismissed
+        && (val === '' || GHOST_PREDICTION.startsWith(val)) && val.length < GHOST_PREDICTION.length
+        && textarea.selectionStart === val.length && textarea.selectionEnd === val.length
+        && activeFloat === 'none';
+
+      if (show) {
+        prefixEl.textContent = val;
+        suffixEl.textContent = GHOST_PREDICTION.slice(val.length);
+        textarea.placeholder = '';
+        $id('ghost-hint').textContent = `预测建议：${GHOST_PREDICTION}。按 Tab 采纳，Esc 忽略。`;
+        textarea.setAttribute('aria-describedby', 'ghost-hint');
+        overlay.classList.remove('hidden');
+      } else {
+        textarea.placeholder = temporaryMode ? '临时对话 · 不写入记忆' : '输入问题…';
+        textarea.removeAttribute('aria-describedby');
+        overlay.classList.add('hidden');
+      }
+    }
+
+    function renderSendButton() {
+      const btn = document.getElementById('after-send-btn');
+      const isGen = activeScene === 'generating';
+      const isCooldown = quotaState === 'cooldown';
+      const hasText = textarea.value.trim().length > 0;
+
+      if (isGen) {
+        btn.disabled = false;
+        btn.style.opacity = '1';
+        btn.style.background = 'var(--foreground)';
+        btn.style.color = 'var(--background)';
+        btn.title = '停止';
+        btn.setAttribute('aria-label', '停止');
+        btn.dataset.mode = 'stop';
+      } else {
+        const busy = compactPhase === 'compacting';
+        const disabled = !hasText || isCooldown || busy;
+        btn.disabled = disabled;
+        btn.style.opacity = disabled ? '0.4' : '1';
+        btn.style.background = disabled ? 'var(--secondary)' : 'var(--primary)';
+        btn.style.color = disabled ? 'var(--muted-foreground)' : 'var(--primary-foreground)';
+        btn.title = isCooldown ? '冷却期间暂不可发送' : busy ? '正在压缩上下文' : '发送';
+        btn.setAttribute('aria-label', btn.title);
+        btn.dataset.mode = 'send';
+      }
+    }
+
+    function scheduleBannerHide() {
+      clearTimeout(autoHideTimer);
+      autoHideTimer = null;
+
+      if (compactPhase !== 'compacted' || bannerDismissed ||
+          quotaState === 'cooldown' || alertHovering ||
+          $id('composer-alert-bar').matches(':focus-within')) return;
+
+      autoHideTimer = window.setTimeout(() => {
+        autoHideTimer = null;
+        bannerDismissed = true;
+        renderAlertBar();
+      }, 2500);
+    }
+
+    function renderAlertBar() {
+      const wrap = document.getElementById('composer-alert-wrap');
+      const dot = document.getElementById('composer-alert-dot');
+      const label = document.getElementById('composer-alert-label');
+      const actBtn = document.getElementById('composer-alert-action');
+      const actText = document.getElementById('alert-action-text');
+      const spinner = document.getElementById('alert-spinner');
+      const shimmer = document.getElementById('alert-shimmer');
+
+      const { usedK } = currentUsageK();
+      const curPct = pctOf(usedK);
+      const showHigh = activeScene !== 'empty' && activeScene !== 'generating' && curPct >= 70 && compactPhase !== 'compacted';
+      const showCompactedBanner = compactPhase === 'compacted' && !bannerDismissed && activeScene !== 'empty';
+      actBtn.onclick = null;
+
+      if (quotaState === 'cooldown') {
+        wrap.dataset.open = 'true';
+        dot.style.background = 'var(--error)';
+        dot.classList.remove('hidden');
+        label.textContent = `限流中 · ${cooldownText}`;
+        spinner.classList.add('hidden');
+        shimmer.classList.add('hidden');
+        actBtn.disabled = false;
+        actText.textContent = '切换模型';
+        actBtn.onclick = (e) => { e.stopPropagation(); lastTrigger = modelChipBtn; setFloat('model', true, false); };
+      } else if (compactPhase === 'compacting' && activeScene !== 'empty') {
+        wrap.dataset.open = 'true';
+        dot.style.background = 'var(--muted-foreground)';
+        dot.classList.remove('hidden');
+        label.textContent = '正在整理早期对话…';
+        spinner.classList.remove('hidden');
+        shimmer.classList.remove('hidden');
+        actBtn.disabled = true;
+        actText.textContent = '压缩中';
+      } else if (showCompactedBanner) {
+        const beforePct = pctOf(usedK + releasedK);
+        wrap.dataset.open = 'true';
+        dot.style.background = 'var(--success)';
+        dot.classList.remove('hidden');
+        label.textContent = `已释放 ${releasedK.toFixed(1)}K · ${beforePct}% → ${curPct}%`;
+        spinner.classList.add('hidden');
+        shimmer.classList.add('hidden');
+        actBtn.disabled = false;
+        actText.textContent = '查看';
+        actBtn.onclick = () => {
+          const divider = $id('compact-divider-wrap');
+          const r = divider.getBoundingClientRect();
+          const body = afterBody.getBoundingClientRect();
+          pinnedToBottom = false;
+          afterBody.scrollTo({
+            top: afterBody.scrollTop + r.top - body.top - (afterBody.clientHeight - r.height) / 2,
+            behavior: motion.matches ? 'instant' : 'smooth',
+          });
+        };
+      } else if (showHigh) {
+        wrap.dataset.open = 'true';
+        dot.style.background = 'var(--warning)';
+        dot.classList.remove('hidden');
+        label.textContent = `上下文已达 ${curPct}%，即将自动压缩`;
+        spinner.classList.add('hidden');
+        shimmer.classList.add('hidden');
+        actBtn.disabled = false;
+        actText.textContent = '立即压缩';
+        actBtn.onclick = () => triggerCompact();
+      } else {
+        wrap.dataset.open = 'false';
+      }
+
+      wrap.inert = wrap.dataset.open !== 'true';
+      if (quotaState === 'cooldown') {
+        clearTimeout(autoHideTimer);
+        autoHideTimer = null;
+      } else if (showCompactedBanner && autoHideTimer === null) {
+        scheduleBannerHide();
+      }
+
+      if (activeFloat !== 'none') requestAnimationFrame(() => placeFloat(activeFloat));
+    }
+
+    function updateNavVisibility() {
+      if (activeScene === 'empty') {
+        setNav(navPrevBtn, false);
+        setNav(navBottomBtn, false);
+        return;
+      }
+      const top = afterBody.scrollTop;
+      const awayFromBottom = afterBody.scrollHeight - top - afterBody.clientHeight > 28;
+      const hasPrevTurn = top > 24;
+      setNav(navPrevBtn, hasPrevTurn);
+      setNav(navBottomBtn, awayFromBottom);
+    }
+
+    function renderContext() {
+      const m = MODELS[modelIdx];
+      const { usedK, msgsK } = currentUsageK();
+      const isEmpty = activeScene === 'empty';
+      const isGen = activeScene === 'generating';
+      const isCompacted = compactPhase === 'compacted';
+      const isCompacting = compactPhase === 'compacting';
+      const pct = pctOf(usedK);
+      const abnormal = pct >= 70;
+      const color = abnormal ? 'var(--warning)' : 'var(--muted-foreground)';
+
+      const arc = document.getElementById('ctx-pill-arc');
+      arc.style.stroke = color;
+      arc.style.strokeDashoffset = String(CIRC * (1 - pct / 100));
+      arc.classList.toggle('ring-breathing', isCompacting);
+
+      const pillLabel = document.getElementById('ctx-pill-label');
+      tweenPct(pillLabel, pct);
+      pillLabel.classList.toggle('hidden', actualWidth <= 320 && !abnormal);
+      pillLabel.style.color = abnormal ? 'var(--warning)' : 'var(--muted-foreground)';
+
+      const desc = `上下文已用 ${pct}% · ${usedK.toFixed(1)}K / ${m.windowK}K`;
+      ctxPillBtn.title = desc;
+      ctxPillBtn.setAttribute('aria-label', desc);
+
+      tweenPct(document.getElementById('ctx-pct-hero'), pct);
+      document.getElementById('ctx-tok-hero').textContent = `${usedK.toFixed(1)}K / ${m.windowK}K`;
+
+      const msgPct = Math.max(0, (msgsK / m.windowK) * 100);
+      const toolPct = (24.6 / m.windowK) * 100;
+      const sysPct = (4.2 / m.windowK) * 100;
+      const memPct = (2.8 / m.windowK) * 100;
+      const barMsgs = document.getElementById('bar-msgs');
+      barMsgs.style.width = `${msgPct.toFixed(1)}%`;
+      barMsgs.style.opacity = isCompacting ? '0.55' : '1';
+      document.getElementById('bar-tools').style.width = `${toolPct.toFixed(1)}%`;
+      document.getElementById('bar-system').style.width = `${sysPct.toFixed(1)}%`;
+      document.getElementById('bar-memory').style.width = `${memPct.toFixed(1)}%`;
+      document.getElementById('val-msgs').textContent = `${msgsK.toFixed(1)}K`;
+
+      document.getElementById('cost-turn').textContent = isEmpty ? '—' : '$0.041';
+      document.getElementById('cost-session').textContent = isEmpty ? '$0.00' : '$0.184';
+      document.getElementById('cost-total').textContent = '$2.46';
+      document.getElementById('cost-footnote').textContent = isEmpty ? '暂无本会话消耗' : 'API 等效估算 · 缓存省 ~$0.31';
+      document.getElementById('details-summary').textContent = isEmpty ? '0 tok' : '412.9K tok · 命中 94%';
+      document.getElementById('tok-in').textContent = isEmpty ? '0' : '21.4K';
+      document.getElementById('tok-cache').textContent = isEmpty ? '0' : '378.2K';
+      document.getElementById('tok-out').textContent = isEmpty ? '0' : '13.3K';
+      document.getElementById('perf-strip').innerHTML = isEmpty
+        ? '<span>暂无调用统计</span>'
+        : '<span>3 轮 14 步</span><span>·</span><span>模型 42.6s</span><span>·</span><span>工具 18.3s</span><span>·</span><span>TTFT 0.8s</span><span>·</span><span>118 tok/s</span>';
+
+      const btn = document.getElementById('compact-btn');
+      const btnText = document.getElementById('compact-btn-text');
+      const spinner = document.getElementById('compact-spinner');
+      const status = document.getElementById('compact-status');
+
+      if (isGen) {
+        btn.disabled = true; btn.style.opacity = '0.45'; spinner.classList.add('hidden');
+        btnText.textContent = '立即压缩'; status.textContent = '生成中暂不可压缩';
+      } else if (isEmpty) {
+        btn.disabled = true; btn.style.opacity = '0.45'; spinner.classList.add('hidden');
+        btnText.textContent = '立即压缩'; status.textContent = '达 80% 自动压缩';
+      } else if (isCompacting) {
+        btn.disabled = true; btn.style.opacity = '1'; spinner.classList.remove('hidden');
+        btnText.textContent = '压缩中…'; status.textContent = '正在整理早期对话…';
+      } else if (isCompacted) {
+        btn.disabled = true; btn.style.opacity = '0.45'; spinner.classList.add('hidden');
+        btnText.textContent = '已压缩'; status.textContent = `已释放 ${releasedK.toFixed(1)}K`;
+      } else {
+        btn.disabled = false; btn.style.opacity = '1'; spinner.classList.add('hidden');
+        btnText.textContent = '立即压缩';
+        status.textContent = '达 80% 自动压缩';
+      }
+
+      document.getElementById('compact-divider-text').textContent = `已压缩早期对话 · 释放 ${releasedK.toFixed(1)}K`;
+      document.getElementById('compact-divider-wrap').dataset.open = String(isCompacted && !isEmpty);
+      document.querySelectorAll('.compactable').forEach((el) => {
+        el.style.opacity = isCompacted && !isEmpty ? '0.5' : '1';
+      });
+    }
+
+    function renderQuota() {
+      const q = QUOTA_PRESETS[quotaState];
+      const gaugeWrap = document.getElementById('quota-gauge-wrap');
+      const gaugeFill = document.getElementById('quota-gauge-fill');
+      const clockIcon = document.getElementById('quota-clock-icon');
+      const label = document.getElementById('quota-pill-label');
+
+      gaugeWrap.classList.toggle('hidden', q.mode !== 'gauge');
+      clockIcon.classList.toggle('hidden', q.mode !== 'clock');
+      gaugeFill.style.height = `${q.pct}%`;
+      gaugeFill.style.background = q.color;
+
+      const abnormal = quotaState === 'low' || quotaState === 'cooldown';
+      label.textContent = q.pillText;
+      label.classList.toggle('hidden', actualWidth <= 320 && !abnormal && quotaState !== 'nobudget');
+      label.style.color = quotaState === 'cooldown' ? 'var(--error)' : quotaState === 'low' ? 'var(--warning)' : 'var(--muted-foreground)';
+
+      quotaPillBtn.title = q.title;
+      quotaPillBtn.setAttribute('aria-label', q.title);
+
+      document.getElementById('quota-head-right').textContent = q.headRight;
+      document.getElementById('quota-bar-track').classList.toggle('hidden', !q.showBar);
+      const bar = document.getElementById('quota-bar');
+      bar.style.width = `${q.barPct}%`;
+      bar.style.background = q.color;
+      document.getElementById('quota-sub-left').textContent = q.subLeft;
+      document.getElementById('quota-sub-right').textContent = q.subRight;
+      document.getElementById('quota-action-row').classList.toggle('hidden', !q.showAction);
+      document.getElementById('quota-provider').textContent = MODELS[modelIdx].provider;
+      document.getElementById('quota-privacy').textContent = `数据发送至 ${MODELS[modelIdx].host}`;
+
+      renderSendButton();
+      renderAlertBar();
+      styleToggleGroup('[data-quota-btn]', 'quotaBtn', quotaState);
+    }
+
+    function renderScene() {
+      const isEmpty = activeScene === 'empty';
+      const isGen = activeScene === 'generating';
+      const isFollowup = activeScene === 'followup';
+      pinnedToBottom = activeScene !== 'history';
+
+      document.getElementById('before-empty').classList.toggle('hidden', !isEmpty);
+      document.getElementById('before-chat').classList.toggle('hidden', isEmpty);
+      document.getElementById('before-mode-hint').classList.toggle('hidden', !isEmpty);
+      document.getElementById('before-gen-row').classList.toggle('hidden', !isGen);
+      document.getElementById('before-status-text').textContent = isGen ? '正在思考 · 12 秒' : '';
+      document.getElementById('before-send-btn').textContent = isGen ? '停止' : '发送';
+
+      document.getElementById('after-empty').hidden = !isEmpty;
+      document.getElementById('after-chat').hidden = isEmpty;
+      document.getElementById('turn-5-settled').hidden = isGen;
+      document.getElementById('turn-5-streaming').hidden = !isGen;
+
+      document.getElementById('post-turn-followups').hidden = !isFollowup;
+      document.getElementById('demo-confirm-card').hidden = isFollowup;
+
+      document.getElementById('thinking-label').textContent = isGen ? '思考中 · 12s' : '已思考 12s';
+      const dots = document.getElementById('thinking-dots');
+      dots.classList.toggle('hidden', !isGen);
+      dots.classList.toggle('inline-flex', isGen);
+      document.getElementById('nav-bottom-dot').classList.toggle('hidden', !isGen);
+
+      renderMenus();
+      renderContext();
+      renderQuota();
+      renderSendButton();
+      renderAlertBar();
+      if (isFollowup) {
+        textarea.focus({ preventScroll: true });
+        composerFocused = document.activeElement === textarea;
+      }
+      renderGhostText();
+      styleToggleGroup('[data-scene-btn]', 'sceneBtn', activeScene);
+      maybeCompact();
+
+      requestAnimationFrame(() => {
+        if (activeScene === 'history') {
+          afterBody.scrollTop = 140;
+        } else if (!isEmpty) {
+          afterBody.scrollTop = afterBody.scrollHeight;
+        }
+        updateNavVisibility();
+      });
+    }
+
+    function triggerCompact() {
+      if (compactPhase !== 'idle' || activeScene === 'generating' || activeScene === 'empty') return;
+      clearTimeout(compactTimer);
+      clearTimeout(autoHideTimer);
+      autoHideTimer = null;
+      const before = currentUsageK().usedK;
+      bannerDismissed = false;
+      compactPhase = 'compacting';
+      renderContext();
+      renderSendButton();
+      renderAlertBar();
+      compactTimer = window.setTimeout(() => {
+        compactTimer = null;
+        compactPhase = 'compacted';
+        releasedK = Math.max(0, before - currentUsageK().usedK);
+        renderContext();
+        renderSendButton();
+        renderAlertBar();
+        renderMenus();
+        scheduleBannerHide();
+      }, 900);
+    }
+
+    function scheduleToastHide() {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+      const toast = $id('temp-toast');
+      if (toast.dataset.open !== 'true' || toast.matches(':focus-within, :hover')) return;
+      toastTimer = window.setTimeout(() => {
+        toastTimer = null;
+        toast.inert = true;
+        toast.dataset.open = 'false';
+      }, 4000);
+    }
+
+    function applyTemporaryMode(on, showToast = false) {
+      temporaryMode = on;
+      const btn = document.getElementById('temp-toggle-btn');
+      btn.setAttribute('aria-pressed', String(on));
+      btn.title = on ? '关闭临时对话' : '开启临时对话';
+      btn.setAttribute('aria-label', '临时对话');
+      document.getElementById('header-temp-badge').classList.toggle('hidden', !on);
+      composerBox.style.borderStyle = on ? 'dashed' : 'solid';
+      document.getElementById('empty-stage').classList.toggle('is-temporary', on);
+      document.getElementById('empty-heading').textContent = on ? '临时对话' : '继续推进 VibeBaton？';
+      document.getElementById('empty-sub').textContent = on ? '不读取、不写入项目记忆' : 'run-71d30b · M3 已退回 · 2 小时前';
+      document.querySelectorAll('#empty-quick-chips [data-quick-chip]').forEach((chip, i) => {
+        const item = EMPTY_CHIPS[on ? 'temp' : 'project'][i];
+        chip.dataset.quickChip = item.q;
+        chip.lastChild.textContent = ` ${item.label}`;
+      });
+      renderGhostText();
+
+      clearTimeout(toastTimer);
+      toastTimer = null;
+      const toast = document.getElementById('temp-toast');
+      if (!showToast && toast.contains(document.activeElement)) {
+        btn.focus({ preventScroll: true });
+      }
+      toast.dataset.open = String(showToast);
+      toast.inert = !showToast;
+      if (showToast) scheduleToastHide();
+    }
+
+    function syncLayout() {
+      const w = Math.round(afterPanel.getBoundingClientRect().width);
+      if (!w) return;
+      actualWidth = w;
+      $id('after-width-badge').textContent = `${w}px`;
+      $id('effort-chip-text').classList.toggle('hidden', w <= 360);
+      const abnormalCtx = pctOf(currentUsageK().usedK) >= 70;
+      $id('ctx-pill-label').classList.toggle('hidden', w <= 320 && !abnormalCtx);
+      const abnormalQuota = quotaState === 'low' || quotaState === 'cooldown';
+      $id('quota-pill-label').classList.toggle('hidden', w <= 320 && !abnormalQuota && quotaState !== 'nobudget');
+      autoGrow();
+      renderGhostText();
+      if (activeFloat !== 'none') placeFloat(activeFloat);
+    }
+
+    function setPanelWidth(w) {
+      panelWidth = Math.max(320, Math.min(480, Math.round(w)));
+      afterPanel.style.width = `${panelWidth}px`;
+      document.getElementById('resize-rail').setAttribute('aria-valuenow', String(panelWidth));
+      styleToggleGroup('[data-width-btn]', 'widthBtn', panelWidth);
+      if (afterPanel.style.transition === 'none') syncLayout();
+    }
+
+    /* ==================== Event Bindings ==================== */
+    document.querySelectorAll('[data-scene-btn]').forEach((btn) => btn.addEventListener('click', () => {
+      clearTimeout(compactTimer);
+      compactTimer = null;
+      clearTimeout(autoHideTimer);
+      autoHideTimer = null;
+      bannerDismissed = false;
+      compactPhase = 'idle';
+      ghostAccepted = false;
+      ghostDismissed = false;
+      activeScene = btn.dataset.sceneBtn;
+      renderScene();
+    }));
+
+    document.querySelectorAll('[data-width-btn]').forEach((btn) => btn.addEventListener('click', () => {
+      setPanelWidth(Number(btn.dataset.widthBtn));
+    }));
+
+    document.querySelectorAll('[data-float-btn]').forEach((btn) => btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const target = btn.dataset.floatBtn;
+      if (target === 'none') setFloat('none', false);
+      else {
+        lastTrigger = btn;
+        setFloat(target, true);
+      }
+    }));
+
+    document.querySelectorAll('[data-quota-btn]').forEach((btn) => btn.addEventListener('click', () => {
+      selectQuota(btn.dataset.quotaBtn);
+    }));
+
+    modelChipBtn.addEventListener('click', (e) => { e.stopPropagation(); lastTrigger = modelChipBtn; setFloat('model', true); });
+    effortChipBtn.addEventListener('click', (e) => { e.stopPropagation(); lastTrigger = effortChipBtn; setFloat('thinking', true); });
+    ctxPillBtn.addEventListener('click', (e) => { e.stopPropagation(); lastTrigger = ctxPillBtn; setFloat('context', true); });
+    quotaPillBtn.addEventListener('click', (e) => { e.stopPropagation(); lastTrigger = quotaPillBtn; setFloat('quota', true); });
+
+    document.getElementById('quota-switch-model').addEventListener('click', (e) => {
+      e.stopPropagation();
+      lastTrigger = modelChipBtn;
+      setFloat('model', true, false);
+    });
+
+    /* Arrow-key / Home / End navigation inside menus */
+    ['model', 'thinking'].forEach((key) => {
+      FLOATS[key].el.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Tab') {
+          setFloat('none', true);
+          return;
+        }
+        if (e.altKey || e.ctrlKey || e.metaKey) return;
+        if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const items = [...e.currentTarget.querySelectorAll('[role="menuitemradio"]')];
+        if (!items.length) return;
+        const i = items.indexOf(document.activeElement);
+        const n = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+          : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        items[n].focus();
+      });
+    });
+
+    document.getElementById('temp-toggle-btn').addEventListener('click', () => {
+      applyTemporaryMode(!temporaryMode, !temporaryMode && activeScene !== 'empty');
+    });
+    document.getElementById('temp-undo-btn').addEventListener('click', () => applyTemporaryMode(false, false));
+
+    document.getElementById('after-thinking-toggle').addEventListener('click', () => {
+      pinnedToBottom = false;
+      const wrap = document.getElementById('after-thinking');
+      const next = wrap.dataset.open !== 'true';
+      wrap.dataset.open = String(next);
+      document.getElementById('after-thinking-toggle').setAttribute('aria-expanded', String(next));
+    });
+
+    document.getElementById('details-toggle-btn').addEventListener('click', () => {
+      detailsOpen = !detailsOpen;
+      document.getElementById('details-body').dataset.open = String(detailsOpen);
+      document.getElementById('details-toggle-btn').setAttribute('aria-expanded', String(detailsOpen));
+      document.getElementById('details-chevron').style.transform = detailsOpen ? 'rotate(90deg)' : '';
+    });
+
+    document.getElementById('compact-btn').addEventListener('click', triggerCompact);
+
+    document.querySelectorAll('[data-quick-chip]').forEach((chip) => {
+      chip.addEventListener('click', () => setDraft(chip.dataset.quickChip));
+    });
+
+    /* Copy button inside pre blocks */
+    document.querySelectorAll('[data-copy-cmd]').forEach((btn) => {
+      const original = btn.innerHTML;
+      let timer;
+      let version = 0;
+
+      btn.addEventListener('click', async () => {
+        const id = ++version;
+        clearTimeout(timer);
+
+        let ok = false;
+        try {
+          await navigator.clipboard.writeText(btn.dataset.copyCmd);
+          ok = true;
+        } catch {}
+
+        if (id !== version) return;
+
+        btn.dataset.copied = 'true';
+        btn.textContent = ok ? '✓' : '!';
+        btn.style.color = ok ? 'var(--success)' : 'var(--error)';
+        btn.title = ok ? '已复制' : '复制失败，请手动复制';
+        btn.setAttribute('aria-label', btn.title);
+
+        timer = window.setTimeout(() => {
+          delete btn.dataset.copied;
+          btn.innerHTML = original;
+          btn.style.color = '';
+          btn.title = '复制命令';
+          btn.setAttribute('aria-label', btn.title);
+        }, 1400);
+      });
+    });
+
+    $id('quota-refresh-btn').addEventListener('click', () => {
+      clearTimeout(refreshTimer);
+      $id('quota-refresh-icon').classList.add('spinner');
+      $id('quota-sync').textContent = '同步中…';
+      $id('quota-refresh-btn').setAttribute('aria-busy', 'true');
+      refreshTimer = window.setTimeout(finishRefresh, 600);
+    });
+
+    /* Reading-line based step-up navigation ⌃ & smooth bottom ⌄ */
+    afterBody.addEventListener('scroll', () => {
+      if (activeScene !== 'empty') {
+        pinnedToBottom = afterBody.scrollHeight - afterBody.scrollTop - afterBody.clientHeight <= 28;
+      }
+      updateNavVisibility();
+    }, { passive: true });
+    navPrevBtn.addEventListener('click', () => {
+      pinnedToBottom = false;
+      const base = afterBody.getBoundingClientRect().top - afterBody.scrollTop;
+      const line = afterBody.scrollTop + afterBody.clientHeight - 64;
+      const ends = [...afterBody.querySelectorAll('[data-turn-end]')].map((el) => el.getBoundingClientRect().bottom - base);
+      const target = ends.filter((y) => y < line - 4).pop();
+      afterBody.scrollTo({ top: target == null ? 0 : Math.max(0, target - afterBody.clientHeight + 64), behavior: motion.matches ? 'instant' : 'smooth' });
+    });
+    navBottomBtn.addEventListener('click', () => {
+      pinnedToBottom = true;
+      afterBody.scrollTo({ top: afterBody.scrollHeight, behavior: motion.matches ? 'instant' : 'smooth' });
+    });
+
+    /* Click empty space in composer box focuses textarea */
+    composerBox.addEventListener('mousedown', (e) => {
+      if (!e.target.closest('button, textarea')) {
+        e.preventDefault();
+        textarea.focus();
+      }
+    });
+
+    /* IME-safe Ghost Text + Enter Send + autoGrow */
+    textarea.addEventListener('compositionstart', () => { isComposing = true; renderGhostText(); });
+    textarea.addEventListener('compositionend', () => { isComposing = false; renderGhostText(); });
+    textarea.addEventListener('focus', () => {
+      composerFocused = true;
+      document.getElementById('empty-stage').classList.add('is-dimmed');
+      renderGhostText();
+    });
+    textarea.addEventListener('blur', () => {
+      composerFocused = false;
+      document.getElementById('empty-stage').classList.remove('is-dimmed');
+      renderGhostText();
+    });
+    textarea.addEventListener('input', () => {
+      if (!textarea.value) ghostAccepted = false;
+      autoGrow();
+      renderGhostText();
+      renderSendButton();
+      if (activeFloat !== 'none') placeFloat(activeFloat);
+    });
+    textarea.addEventListener('keydown', (e) => {
+      if (e.isComposing || isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      const ghostVisible = !document.getElementById('ghost-overlay').classList.contains('hidden');
+      if (e.key === 'Tab' && ghostVisible && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setDraft(GHOST_PREDICTION);
+      } else if (e.key === 'Escape' && activeFloat === 'none' && ghostVisible) {
+        e.preventDefault();
+        e.stopPropagation();
+        ghostDismissed = true;
+        renderGhostText();
+      } else if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        const sendBtn = document.getElementById('after-send-btn');
+        if (activeScene !== 'generating' && !sendBtn.disabled) sendBtn.click();
+      }
+    });
+
+    document.getElementById('after-send-btn').addEventListener('click', () => {
+      if (activeScene === 'generating') {
+        activeScene = 'followup';
+        renderScene();
+      } else if (textarea.value.trim() && quotaState !== 'cooldown' && compactPhase !== 'compacting') {
+        textarea.value = '';
+        ghostAccepted = false;
+        ghostDismissed = false;
+        autoGrow();
+        activeScene = 'generating';
+        renderScene();
+        textarea.focus();
+      }
+    });
+
+    /* Hover / focus pause + resume on alert bar and temp toast */
+    const alertBarEl = document.getElementById('composer-alert-bar');
+    alertBarEl.addEventListener('mouseenter', () => { alertHovering = true; scheduleBannerHide(); });
+    alertBarEl.addEventListener('mouseleave', () => { alertHovering = false; scheduleBannerHide(); });
+    alertBarEl.addEventListener('focusin', scheduleBannerHide);
+    alertBarEl.addEventListener('focusout', () => queueMicrotask(scheduleBannerHide));
+
+    const tempToastEl = $id('temp-toast');
+    tempToastEl.inert = true;
+    for (const type of ['mouseenter', 'mouseleave', 'focusin', 'focusout']) {
+      tempToastEl.addEventListener(type, () => queueMicrotask(scheduleToastHide));
+    }
+
+    document.addEventListener('selectionchange', () => {
+      if (document.activeElement === textarea) renderGhostText();
+    });
+
+    /* Pointer-captured drag resize handle (320-480px) + double-click reset */
+    const rail = document.getElementById('resize-rail');
+    rail.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      rail.setPointerCapture(e.pointerId);
+      rail.dataset.dragging = 'true';
+      afterPanel.style.transition = 'none';
+      const startX = e.clientX;
+      const startW = afterPanel.getBoundingClientRect().width;
+      const onMove = (ev) => setPanelWidth(startW + (startX - ev.clientX));
+      const cleanup = () => {
+        delete rail.dataset.dragging;
+        afterPanel.style.transition = '';
+        rail.removeEventListener('pointermove', onMove);
+        rail.removeEventListener('pointerup', cleanup);
+        rail.removeEventListener('pointercancel', cleanup);
+      };
+      rail.addEventListener('pointermove', onMove);
+      rail.addEventListener('pointerup', cleanup);
+      rail.addEventListener('pointercancel', cleanup);
+    });
+    rail.addEventListener('dblclick', () => setPanelWidth(480));
+    rail.addEventListener('keydown', (e) => {
+      const d = { ArrowLeft: 16, ArrowRight: -16 }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      setPanelWidth(actualWidth + d);
+    });
+
+    const panelRO = new ResizeObserver(syncLayout);
+    panelRO.observe(afterPanel);
+
+    const bodyRO = new ResizeObserver(() => {
+      if (activeScene !== 'empty' && pinnedToBottom) afterBody.scrollTop = afterBody.scrollHeight;
+      updateNavVisibility();
+      if (activeFloat !== 'none') placeFloat(activeFloat);
+    });
+    bodyRO.observe(afterBody);
+    bodyRO.observe(document.getElementById('after-chat'));
+    bodyRO.observe(composerBox);
+    bodyRO.observe($id('composer-alert-wrap'));
+
+    document.addEventListener('click', (event) => {
+      if (activeFloat === 'none') return;
+      const cfg = FLOATS[activeFloat];
+      if (cfg.el.contains(event.target) || cfg.trigger.contains(event.target)) return;
+      if (event.target.closest('[data-float-btn]')) return;
+      setFloat('none', false);
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing || isComposing || event.keyCode === 229) return;
+      if (activeFloat !== 'none' && event.altKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      if (event.key === 'Escape' && activeFloat !== 'none') {
+        event.preventDefault();
+        event.stopPropagation();
+        setFloat('none', true);
+      } else if (event.altKey && event.key === 'ArrowUp' && activeScene !== 'empty') {
+        event.preventDefault();
+        navPrevBtn.click();
+      } else if (event.altKey && event.key === 'ArrowDown' && activeScene !== 'empty') {
+        event.preventDefault();
+        navBottomBtn.click();
+      } else if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.code === 'Period') {
+        event.preventDefault();
+        effortIdx = (effortIdx + 1) % EFFORTS.length;
+        renderMenus();
+      }
+    });
+
+    styleToggleGroup('[data-width-btn]', 'widthBtn', panelWidth);
+    styleToggleGroup('[data-float-btn]', 'floatBtn', activeFloat);
+    renderScene();
+    syncLayout();
+  </script>
+</body>
+</html>
