@@ -7006,3 +7006,9 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 ## 20261219-112050-studio-recovery-count  人工交还后的累计派修次数
 
 - 2026-12-19 PST。已从 cfc096 的真实交还事件核实周期重置现象，给[第八项](docs/design/STUDIO_USABILITY_FINDINGS_20261219.md)补充跨周期计数、验收、回退。宿主专用派发保护已通过真实事件回放、重复记录、第 0 轮和跨里程碑测试，尚未作为正式产品功能发布。检查全部相对链接，基于 95ecae7。
+
+<a id="20261219-112905-studio-ux-acceptance"></a>
+## 20261219-112905-studio-ux-acceptance  首批七项易用性问题的交付和回退检查
+
+- 2026-12-19 PST。按用户要求给[首批七项](docs/design/STUDIO_USABILITY_FINDINGS_20261219.md)补齐执行顺序、具体界面、定向测试入口、可量化放行标准与回退顺序。第八项独立保留。
+- 核对 7 行映射、全部所列测试文件名与链接。尚未实施代码，未执行拟定的功能验收。草案待评审，基于 e760846。
