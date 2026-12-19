@@ -35,7 +35,7 @@ class DefaultRoutingTests(unittest.TestCase):
         auto = self.enterContext(patch.object(runner, "automatic", return_value=5))
         slot = self.enterContext(patch.object(parallel, "full_run_slot", return_value=nullcontext(0)))
         native = self.enterContext(patch.object(parallel, "run_suite", return_value=0))
-        with patch.object(sys, "platform", "win32"):
+        with patch.object(parallel, "sys", platform="win32"):
             self.assertEqual(parallel.main(["test_a"]), 0)
             auto.assert_not_called()
             self.assertEqual(parallel.main(["-j2", "--heavy-jobs", "1", "--no-retry"]), 5)
@@ -44,7 +44,7 @@ class DefaultRoutingTests(unittest.TestCase):
             self.assertEqual(parallel.main([], locked_wait=1.5), 0)
             self.assertEqual(native.call_args.args[-1], 1.5)
             slot.assert_not_called()
-        with patch.object(sys, "platform", "linux"):
+        with patch.object(parallel, "sys", platform="linux"):
             self.assertEqual(parallel.main([]), 0)
         slot.assert_called_once()
         auto.assert_called_once()
@@ -53,10 +53,10 @@ class DefaultRoutingTests(unittest.TestCase):
         self.enterContext(redirect_stdout(StringIO()))
         probe = self.enterContext(patch.object(runner, "check_platforms"))
         pref = self.enterContext(patch.object(runner, "regression_settings", return_value={"enabled": False}))
-        with patch.object(sys, "platform", "linux"):
+        with patch.object(runner, "sys", platform="linux"):
             self.assertFalse(runner.use_wsl(None))
         pref.assert_not_called()
-        with patch.object(sys, "platform", "win32"):
+        with patch.object(runner, "sys", platform="win32"):
             self.assertFalse(runner.use_wsl(None))
             probe.assert_not_called()
             pref.return_value = {"enabled": True}

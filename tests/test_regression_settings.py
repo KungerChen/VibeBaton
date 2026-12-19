@@ -13,7 +13,7 @@ PATH = "/api/studio-settings/regression"
 
 class RegressionSettingTests(WebServerTestCase):
     def test_windows_device_default_persistence_and_validation(self):
-        with patch.object(studio_settings.sys, "platform", "win32"):
+        with patch.object(studio_settings, "sys", platform="win32"):
             self.assertEqual(self.get(PATH)[2], {"platform": "windows", "enabled": True, "can_disable": True})
             studio_settings.save(self.credentials_path, 45, show_console_on_launch=True)
             for value in (False, True, False):
@@ -35,7 +35,7 @@ class RegressionSettingTests(WebServerTestCase):
         path = studio_settings.settings_path(self.credentials_path)
         path.write_text('{"regression_acceleration":false}', encoding="utf8")
         before = path.read_bytes()
-        with patch.object(studio_settings.sys, "platform", "linux"):
+        with patch.object(studio_settings, "sys", platform="linux"):
             self.assertEqual(self.get(PATH)[2], {"platform": "linux", "enabled": True, "can_disable": False})
             self.assertEqual(self.send_json(PATH, {"enabled": False}, method="PUT")[0], 400)
         self.assertEqual(path.read_bytes(), before)
