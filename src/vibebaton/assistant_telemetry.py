@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Lock
 from typing import Literal, TypedDict
 
 from .assistant_transport import ChatMessage, TokenUsage, ToolSpec
@@ -116,3 +121,91 @@ class TurnTelemetry:
             "ttft_ms": round(self.ttft * 1000) if self.ttft is not None else None,
             "tps": round(self.timed_tokens / self.generation_time, 2) if self.generation_time else None,
         }
+
+
+USAGE_ROTATE_BYTES = 5 * 1024 * 1024
+_usage_lock = Lock()
+
+
+class UsageLedger:
+    """Append usage metadata to a caller-selected JSONL file.
+
+    Rotation retains one ``.1`` backup. Appends and rotation are serialized
+    across ledger instances in the current process.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path).resolve()
+
+    def append(
+        self,
+        *,
+        channel: str,
+        provider: str,
+        model: str,
+        workspace_path: str | Path,
+        tokens: TokenUsage | None = None,
+        reported_cost_usd: float | None = None,
+        api_estimated_cost_usd: float | None = None,
+        stopped: bool = False,
+    ) -> None:
+        """Record one model call using identifiers, counts and reported cost."""
+        workspace = os.path.normcase(str(Path(workspace_path).resolve()))
+        counts = None if tokens is None else {
+            key: value for key, value in tokens.items()
+            if key in ("prompt_tokens", "completion_tokens", "cached_tokens", "cache_creation_tokens")
+        }
+        row = {
+            "time": datetime.now(timezone.utc).isoformat(),
+            "channel": channel,
+            "provider": provider,
+            "model": model,
+            "tokens": counts,
+            "reported_cost_usd": reported_cost_usd,
+            "stopped": stopped,
+            "workspace_hash": hashlib.sha256(os.fsencode(workspace)).hexdigest(),
+        }
+        if api_estimated_cost_usd is not None:
+            row["api_estimated_cost_usd"] = api_estimated_cost_usd
+        line = (json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+        if len(line) > USAGE_ROTATE_BYTES:
+            raise ValueError("Usage row exceeds the ledger rotation size.")
+
+        with _usage_lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                size = self.path.stat().st_size
+            except FileNotFoundError:
+                size = 0
+            if size + len(line) > USAGE_ROTATE_BYTES:
+                self.path.replace(self.path.with_name(self.path.name + ".1"))
+            with self.path.open("ab") as ledger:
+                ledger.write(line)
+
+    def total_cost(self) -> CostTotal:
+        """Sum recorded charges and estimates in the retained usage history."""
+        total = CostTotal()
+        with _usage_lock:
+            for path in (self.path.with_name(self.path.name + ".1"), self.path):
+                try:
+                    with path.open(encoding="utf-8", errors="replace") as stream:
+                        for line in stream:
+                            try:
+                                row = json.loads(line)
+                            except (ValueError, RecursionError):
+                                continue
+                            if not isinstance(row, dict):
+                                continue
+                            amount = row.get("reported_cost_usd")
+                            source: CostSource = "billed" if row.get("channel") == "api" else "api_estimate"
+                            if amount is None:
+                                amount = row.get("api_estimated_cost_usd")
+                                source = "api_estimate"
+                            if type(amount) in (int, float) and 0 <= amount < float("inf"):
+                                try:
+                                    total.add(float(amount), source)
+                                except OverflowError:
+                                    continue
+                except OSError:
+                    continue
+        return total

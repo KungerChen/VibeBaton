@@ -918,6 +918,8 @@ class AssistantModelsRouteTests(AssistantChatCase):
         self.assertEqual(body["models"], [])
         self.assertTrue(body["allow_manual"])
 
+    # HTTP discovery must not start the developer's installed CLI tools.
+    @patch.object(cli_registry, "resolve_cli_binary", new=lambda binary: None)
     def test_auto_discovers_builtin_http_providers_from_credentials_and_env(self) -> None:
         secret_openai = "sk-openai-fixture-secret-value-123"
         secret_deepseek = "sk-deepseek-fixture-secret-value-456"
@@ -962,6 +964,7 @@ class AssistantModelsRouteTests(AssistantChatCase):
         ):
             self.assertNotIn(forbidden, serialized)
 
+    @patch.object(cli_registry, "resolve_cli_binary", new=lambda binary: None)
     def test_builtin_http_provider_respects_baton_toml_override(self) -> None:
         self.project_config.write_text(
             '[providers.openai_http]\n'

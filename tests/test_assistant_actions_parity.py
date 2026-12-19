@@ -166,9 +166,7 @@ class NavigationToolParityTests(AssistantChatCase):
                 self.assertCountEqual([tool.name for tool in tools], [
                     *query_requirements,
                     "get_studio_context", "list_locations", "list_glossary_terms", "list_runs", "get_run_state",
-                    "get_task_detail", "get_studio_config", "get_git_diff", "get_live_output", "get_task_diff",
-                    "read_task_file", "get_run_events", "get_run_artifact", "get_run_diff",
-                    "get_inbox_and_briefing", "get_guided_blueprint",
+                    "get_task_detail",
                     "get_gate_log", "get_plan_lint", "get_failure_diagnosis", "get_git_summary",
                     "list_repo_files", "search_repo_code", "read_repo_file", "open_view", "report_boundary",
                     "propose_set_budget_profile", "propose_set_project_approval_policy", "propose_set_project_limits",
