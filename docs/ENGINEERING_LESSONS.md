@@ -234,6 +234,12 @@
 - M7 两次正式检查各覆盖 278 模块、4,139 例，4,132 通过、7 跳过。原先 3 个 POSIX 冲突失败在 Windows 均通过，仍按失败处理并修复临时仓库。见 `20261219-014110-wsl-milestone`。
 - 一个分支在跑、另一个分支排队时，先核对工作树、提交和实际完成的模块。独立全量固定提交，结果标明 `standalone`，只作为测试证据。里程碑还要验证当前审核、命令、未关闭的事件及对应工作树。两个入口共用原全量锁。见 `20261219-030726-wsl-independent`。
 
+### 7. 在测试里模拟操作系统
+<!-- lesson: TEST-012 | 平台模拟只替换被测模块引用 | sys.platform msvcrt enum_certificates Windows Linux WSL2 mock patch | tests/test_wsl_regression.py, tests/test_regression_settings.py | TEST-009 TEST-011 -->
+- 两个在 Windows 通过的模块到 Ubuntu 后分别报找不到 `msvcrt` 和 `enum_certificates`。测试修改了全进程共享的 `sys.platform`，让临时导入的标准库走到 Windows 分支。
+- 被测代码只读取平台名时，在它使用名字的位置替换引用，例如 `patch.object(studio_settings, "sys", platform="win32")`。保留标准库的真实平台判断。
+- 分别在两个系统复核。修正后 Windows 两个模块 18 例通过，WSL2 相关 13 个模块 143 例通过，唯一跳过的 Windows 专项已在 Windows 通过。见 `107ddd2a` 和 [20261219-041215-default-regression](../LOG.md#20261219-041215-default-regression)。
+
 ---
 
 ## 五、Studio 前端架构、并发竞态与 UX 规范
