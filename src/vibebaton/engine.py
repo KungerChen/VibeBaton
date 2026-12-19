@@ -11,6 +11,7 @@ import logging
 import os
 import posixpath
 import re
+import sqlite3
 import sys
 import time
 import uuid
@@ -716,7 +717,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             created_run_id = self.store.create_lineage_run(
                 self.repo_path, rid, parent_run_id=parent_run_id, mode=mode, plan_path=plan_path,
                 model_overrides=model_overrides, prepare=prepare, base_ref=configured_base,
-                approval_policy=approval_policy, guided_launch_selection=guided_launch_selection,
+                approval_policy=approval_policy, guided_launch_selection=guided_launch_selection, cfg=config,
             )
         except BaseException:
             if branch_target is not None:
@@ -2317,17 +2318,25 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         same retry transaction as a human's and the run executes once more in this process.
         Never raises. Returns the status after that continuation, or ``None`` when the run stays FAILED.
         """
+        try:
+            marker = self.store.unattended_snapshot(run_id)
+        except (ValueError, sqlite3.Error):
+            _LOGGER.exception("Cannot read unattended snapshot for run %s", run_id)
+            return None
         result = None
         try:
+            cfg = self.cfg
+            if marker:
+                cfg = replace(cfg, diagnosis=replace(cfg.diagnosis, auto_on_failure=True, auto_apply=marker.auto_apply))
             result = await diagnosis.auto_diagnose_failed_run(
-                self.store, self.cfg, self.repo_path, run_id,
+                self.store, cfg, self.repo_path, run_id,
                 credentials_path=self.credentials_path,
                 # Late-bound so the engine's CLI hook also serves the diagnosis call.
                 cli_executor=lambda provider, **kwargs: run_provider_cli(provider, **kwargs),
             )
         except Exception:  # noqa: BLE001 - a diagnosis problem must not surface as a run error
             _LOGGER.exception("Failure diagnosis of run %s did not complete", run_id)
-        if not self.cfg.diagnosis.auto_apply:
+        if not marker and not self.cfg.diagnosis.auto_apply:
             return None
         try:
             return await self._auto_apply(run_id, result)
@@ -2383,7 +2392,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             if run["status"] == RunStatus.WAITING_HUMAN:
                 return RunStatus.WAITING_HUMAN
 
-            cfg = self.config_loader.reload(force=True)
+            marker = self.store.unattended_snapshot(run_id)
+            cfg = self.cfg if marker else self.config_loader.reload(force=True)
             try:
                 handoff.cleanup_takeover_worktrees(self.store, self.repo_path, cfg, run_id)
             except (GitError, OSError, handoff.HandoffConflictError) as exc:
@@ -2407,7 +2417,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                 )
             )
             reason = "resume" if is_resume else "start"
-            if cfg.limits.has_any_limit or prior_state["had_limits_event"]:
+            if not marker and (cfg.limits.has_any_limit or prior_state["had_limits_event"]):
                 self.store.log_event(
                     run_id,
                     "limits_in_force",
@@ -2425,7 +2435,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                         "reason": reason,
                     },
                 )
-            if cfg.limits.has_any_limit:
+            if not marker and cfg.limits.has_any_limit:
                 self._limited_runs.add(run_id)
             else:
                 self._limited_runs.discard(run_id)
@@ -2513,7 +2523,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                     return RunStatus.PAUSED
 
                 # A launch may ask to stop here once per run, so nodes can be adjusted before the first task.
-                if self._guided_launch_selection(run_id).get("pause_after_plan") is True:
+                pause_after_plan = marker.pause_after_plan if marker else self._guided_launch_selection(run_id).get(
+                    "pause_after_plan"
+                )
+                if pause_after_plan is True:
                     tasks = sum(len(milestone.tasks) for milestone in plan.milestones)
                     milestones = len(plan.milestones)
                     prompt = (

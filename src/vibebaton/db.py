@@ -31,6 +31,7 @@ from .review_repair import (
     REPAIR_CONTRACT,
 )
 from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
+from .unattended import SNAPSHOT_EVENT, UnattendedSnapshot, inherit_snapshot, read_snapshot, root_snapshot
 
 
 def registered_candidates(state: NodeState) -> tuple[Candidate, ...]:
@@ -1626,6 +1627,7 @@ class StateStore:
         *,
         approval_policy: ApprovalPolicy | None = None,
         guided_launch_selection: dict[str, Any] | None = None,
+        cfg: BatonConfig | None = None,
     ) -> str:
         if plan_path is not None:
             plan_path = resolve_plan_file(repo_path, plan_path)
@@ -1672,7 +1674,8 @@ class StateStore:
                         json.dumps(model_overrides or {}, ensure_ascii=False), now, now, snapshot_path,
                     ),
                 )
-                self._log_run_creation(conn, rid, mode, approval_policy, guided_launch_selection)
+                marker = root_snapshot(conn, repo_path, rid, cfg, approval_policy, guided_launch_selection or {})
+                self._log_run_creation(conn, rid, mode, approval_policy, guided_launch_selection, marker)
         except BaseException:
             if made_snapshot:
                 snapshot.unlink(missing_ok=True)
@@ -1690,12 +1693,13 @@ class StateStore:
         base_ref: str = "main",
         approval_policy: ApprovalPolicy | None = None,
         guided_launch_selection: dict[str, Any] | None = None,
+        cfg: BatonConfig | None = None,
     ) -> str:
         """Reserve one repository run and supersede its settled parent atomically.
 
         ``prepare`` writes the immutable snapshot and branch under the same
         reservation; the caller cleans up its own artifacts if this fails.
-        A revision inherits its parent's baseline unless the launch policy is explicit.
+        Only unmarked revisions can replace the parent's baseline with an explicit policy.
         """
         repo = str(repo_path.resolve())
         if plan_path is not None:
@@ -1747,7 +1751,15 @@ class StateStore:
                     raise ActiveRunError(f"Run {parent_run_id} still has work in flight")
                 if not parent["result_sha"]:
                     raise ValueError(f"Parent run {parent_run_id} has no result SHA")
-                if approval_policy is None or approval_policy.source != "explicit":
+                marker = read_snapshot(conn, parent_run_id)
+                if marker:
+                    approval_policy = self._inherited_approval_policy_in_conn(conn, parent_run_id)
+                    if approval_policy is None:
+                        raise ValueError("Missing parent approval baseline")
+                    marker = inherit_snapshot(marker, approval_policy)
+                    if guided_launch_selection and "pause_after_plan" in guided_launch_selection:
+                        marker = replace(marker, pause_after_plan=guided_launch_selection["pause_after_plan"])
+                elif approval_policy is None or approval_policy.source != "explicit":
                     approval_policy = self._inherited_approval_policy_in_conn(conn, parent_run_id) or approval_policy
             effective_base_ref = (parent["base_ref"] if parent and parent.get("base_ref") else base_ref)
             snapshot, start_sha = prepare(parent)
@@ -1763,17 +1775,29 @@ class StateStore:
                  RunStatus.PENDING.value, json.dumps(model_overrides or {}, ensure_ascii=False), now, now,
                  parent_run_id, effective_base_ref, start_sha, str(snapshot)),
             )
-            self._log_run_creation(conn, run_id, mode, approval_policy, guided_launch_selection)
+            if parent_run_id is None:
+                marker = root_snapshot(conn, repo_path, run_id, cfg, approval_policy, guided_launch_selection or {})
+            self._log_run_creation(conn, run_id, mode, approval_policy, guided_launch_selection, marker)
         return run_id
+
+    def unattended_snapshot(self, run_id: str) -> UnattendedSnapshot | None:
+        with self._connect() as conn:
+            if self.workspace and self._find_run_row(conn, run_id) is None:
+                return None
+            return read_snapshot(conn, run_id)
 
     def _log_run_creation(
         self, conn: sqlite3.Connection, run_id: str, mode: str,
         approval_policy: ApprovalPolicy | None, guided_launch_selection: dict[str, Any] | None,
+        marker: UnattendedSnapshot | None,
     ) -> None:
         # Every new run, including a lineage child, starts on the current repair contract. A child
         # carries no counts, authorization or closures from its parent (RFC section 7).
         self._log_event_in_conn(conn, run_id, "run_created", message=f"Run created in {mode} mode",
                                 payload={"repair_contract": REPAIR_CONTRACT})
+        if marker:
+            approval_policy = marker.approval_policy
+            self._log_event_in_conn(conn, run_id, SNAPSHOT_EVENT, payload=marker.to_dict())
         if approval_policy is not None:
             self._log_approval_policy_in_conn(conn, run_id, approval_policy)
         if guided_launch_selection is not None:
@@ -2411,13 +2435,16 @@ class StateStore:
             ).fetchone()
             return dict(row) if row else None
 
-    def get_run_lineage_chain(self, run_id: str) -> list[dict[str, Any]]:
+    def get_run_lineage_chain(
+        self, run_id: str, *, conn: sqlite3.Connection | None = None,
+    ) -> list[dict[str, Any]]:
         """Return root-to-run rows; report broken parent links or cycles rather than truncating."""
         chain: list[dict[str, Any]] = []
         visited: set[str] = set()
         current = run_id
-        with self._connect() as conn:
-            conn.execute("BEGIN")  # Keep the chain in one consistent read snapshot.
+        with self._connect() if conn is None else nullcontext(conn) as conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN")  # Keep the chain in one consistent read snapshot.
             while current is not None:
                 if current in visited:
                     raise ValueError(f"Run lineage cycle at {current}")
@@ -4635,6 +4662,8 @@ class StateStore:
         milestone_id: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> None:
+        if kind == SNAPSHOT_EVENT:
+            raise ValueError("unattended_snapshot can only be recorded at launch")
         with self._connect() as conn:
             self._log_event_in_conn(
                 conn, run_id, kind, message=message, actor=actor, task_id=task_id,

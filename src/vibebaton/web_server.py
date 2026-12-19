@@ -41,6 +41,7 @@ from . import (
     studio_settings,
     studio_startup,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
+    web_workspace_create,
 )
 from .approval_policy import (
     ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
@@ -277,6 +278,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/cli-registry/login"), "_post_cli_registry_login"),
     ("GET", re.compile(r"/api/workspace/info"), "_get_workspace_info"),
     ("POST", re.compile(r"/api/workspace/select"), "_post_workspace_select"),
+    ("POST", re.compile(r"/api/workspace/create"), "_post_workspace_create"),
     ("POST", re.compile(r"/api/workspace/browse"), "_post_workspace_browse"),
     ("POST", re.compile(r"/api/workspace/open"), "_post_workspace_open"),
     ("POST", re.compile(r"/api/workspace/init-git"), "_post_workspace_init_git"),
@@ -914,6 +916,7 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_post_cli_registry_login",
     "_post_workspace_browse",
     "_post_workspace_select",
+    "_post_workspace_create",
     "_post_workspace_open",
     "_post_workspace_init_git",
     # The assistant configuration stores the API key and names the endpoint the server will call.
@@ -3354,7 +3357,7 @@ def _validate_workspace_path(raw: str) -> Path:
 
 
 def _switch_workspace_locked(
-    server: _CanvasHTTPServer, target: Path, *, include_config_default: bool = False,
+    server: _CanvasHTTPServer, target: Path, *, include_config_default: bool = False, create: bool = False,
 ) -> _JsonResponse:
     """Rebind the workspace under the caller's launch and configuration locks."""
     with server._background_approvals_lock:
@@ -3363,21 +3366,24 @@ def _switch_workspace_locked(
     with server.store._connect() as conn:
         if server.store._live_background_approvals(conn):
             raise ActiveRunError("A final approval is running in the background for this repository")
-    explicit = getattr(server, "explicit_config_path", None)
+    explicit = web_workspace_create.initialize(target) if create else getattr(server, "explicit_config_path", None)
     try:
         loader = HotReloadConfig(find_config_path(target, explicit))
         # Runs live in the workspace's own state DB, so the store and config follow the target.
         store = StateStore(target / loader.current.daemon.db_path, workspace=target)
     except (FileNotFoundError, OSError, sqlite3.Error, ValueError) as exc:
         raise _BadRequest(f"Workspace state could not be opened: {exc}") from exc
+    config_path = loader.path if include_config_default else None
+    info = _workspace_info(target, config_path=config_path)
+    if create and not info["has_commits"]:
+        raise OSError("Could not verify the first commit")
+    if info["is_git_repo"]:
+        ensure_runtime_excluded(target, loader.current)
     server.repo_path = target
     server.loader = loader
     server.store = store
-    if is_git_repository(target):
-        ensure_runtime_excluded(target, loader.current)
     server.workspace_generation += 1
-    config_path = loader.path if include_config_default else None
-    return 200, {**_workspace_info(server.repo_path, config_path=config_path), "generation": server.workspace_generation}
+    return 200, {**info, "generation": server.workspace_generation}
 
 
 def _current_workspace_info(server: _CanvasHTTPServer) -> dict[str, Any]:
@@ -5294,6 +5300,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         raw = _text_field(self._read_json_body(), "path")
         self._send_json(*self._switch_workspace(raw))
 
+    def _post_workspace_create(self) -> None:
+        self._send_json(*web_workspace_create.post_workspace_create(self, self._read_json_body()))
+
     def _post_workspace_browse(self) -> None:
         self._read_json_body(optional=True)
         picker = getattr(self.server, "folder_picker", None) or _pick_workspace_directory
@@ -6731,6 +6740,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 run_id = creation_store.create_run(
                     repo_path=repo, rfc_path=rfc_path, mode=mode, plan_path=None, model_overrides=overrides,
                     run_id=deterministic_id, approval_policy=approval_policy, guided_launch_selection=selection,
+                    cfg=self.server.loader.current,
                 )
                 record_model_upgrades(
                     creation_store, run_id, self.server.loader.current, mode, overrides,

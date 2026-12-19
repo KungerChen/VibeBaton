@@ -17,6 +17,7 @@ from .db import DECISION_DETAIL_KEYS, StateStore
 from .evidence import ReviewEvidence
 from .interventions import count_human_interventions
 from .review_repair import Contract, NodeKey, NodeState
+from .unattended import SNAPSHOT_EVENT
 
 _INVOKING_RE = re.compile(r"Invoking\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
 _COMPLETED_RE = re.compile(r"Completed\s+([^\s(]+)\s*\(([^/]+)/([^)]+)\)")
@@ -387,6 +388,7 @@ def _meter_usage(
 
 def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
     """Derive active run limits, metered usage, and limit-pause state from events."""
+    marked = any(event.get("kind") == SNAPSHOT_EVENT for event in events)
     had_limits_event = False
     latest_limits_raw: dict[str, Any] | None = None
     limits_event_id = 0
@@ -402,7 +404,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
             pending_limit_pause = True
             last_limit_reached_event = event
             pause_superseded_after_limit = False
-        elif kind == "limits_in_force":
+        elif kind == "limits_in_force" and not marked:
             had_limits_event = True
             limits_event_id = ev_id
             payload = _parse_json_payload(event.get("payload_json"))

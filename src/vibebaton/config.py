@@ -11,7 +11,7 @@ import re
 import threading
 import tomllib
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
@@ -221,6 +221,13 @@ class DiagnosisSettings:
     model: str | None = None
 
 
+@dataclass(frozen=True)
+class UnattendedSettings:
+    enabled: bool = False
+    confirm_node_budget: bool = True
+    use_recommended_limits: bool = False
+
+
 @dataclass
 class WorktreeSettings:
     """Optional [worktree] section: shared dependency junctions and pre-seeded test configs."""
@@ -243,6 +250,7 @@ class BatonConfig:
     limits: LimitSettings = field(default_factory=LimitSettings)
     diagnosis: DiagnosisSettings = field(default_factory=DiagnosisSettings)
     worktree: WorktreeSettings = field(default_factory=WorktreeSettings)
+    unattended: UnattendedSettings = field(default_factory=UnattendedSettings)
 
     def resolve_role_name(self, preferred: str, *fallbacks: str) -> str:
         """Return the first configured role in preference order."""
@@ -564,10 +572,17 @@ def _parse_worktree(raw: object) -> WorktreeSettings:
 def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> BatonConfig:
     for section in (
         "daemon", "policies", "providers", "roles", "pricing", "notifications", "panel", "limits", "diagnosis",
-        "worktree",
+        "worktree", "unattended",
     ):
         if section in raw and not isinstance(raw[section], dict):
             raise ValueError(f"Invalid {section}. Expected a table.")
+
+    unattended = raw.get("unattended", {})
+    for key, value in unattended.items():
+        if key not in {f.name for f in fields(UnattendedSettings)}:
+            raise ValueError(f"Invalid unattended.{key}: unknown key.")
+        if type(value) is not bool:
+            raise ValueError(f"Invalid unattended.{key}. Expected true or false.")
 
     d_raw = raw.get("daemon", {})
     daemon = DaemonSettings(
@@ -734,6 +749,7 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         limits=_parse_limits(raw.get("limits")),
         diagnosis=_parse_diagnosis(raw.get("diagnosis")),
         worktree=_parse_worktree(raw.get("worktree")),
+        unattended=UnattendedSettings(**unattended),
     )
 
 

@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,14 @@ def _has_symlink_or_reparse(path: Path, stop_at: Path | None = None) -> bool:
         if cur.parent == cur:
             return False
         cur = cur.parent
+
+
+def _phase_budget(store: StateStore, run_id: str) -> dict[str, dict[str, int | float]] | None:
+    """Read the committed thresholds. Zero means warning only."""
+    snapshot = store.unattended_snapshot(run_id)
+    if snapshot is None:
+        return None
+    return {"warning": asdict(snapshot.warning), "limits": asdict(snapshot.limits)}
 
 
 def _await_executor_exit(store: StateStore, run_id: str) -> None:
@@ -411,6 +420,7 @@ class VibeBatonMCPServer:
             else:
                 run_id = store.create_run(
                     repo_path=repo,
+                    cfg=cfg,
                     rfc_path=rfc,
                     plan_path=plan,
                     mode=mode,
@@ -419,6 +429,7 @@ class VibeBatonMCPServer:
                 )
                 record_model_upgrades(store, run_id, cfg, mode, model_overrides or {})
             with store.daemon_launch(run_id, RunStatus.FAILED):
+                budget = _phase_budget(store, run_id)
                 pid = _spawn_detached_daemon(repo, cfg_path, run_id)
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
             response: dict[str, Any] = {
@@ -427,6 +438,8 @@ class VibeBatonMCPServer:
                 "status": "STARTED",
                 "message": f"Pipeline '{run_id}' dispatched to detached background daemon (pid={pid}).",
             }
+            if budget is not None:
+                response["phase_budget"] = budget
             if readiness.warnings:
                 response["warnings"] = readiness.warnings
             return response

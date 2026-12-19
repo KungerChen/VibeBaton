@@ -28,7 +28,7 @@ from .credentials import default_credentials_path
 from .db import ActiveRunError, StateStore, resolve_plan_file
 from .engine import OrchestrationEngine, record_model_upgrades
 from .git_ops import GitError, _is_link_or_reparse, is_git_repository
-from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _spawn_detached_daemon
+from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _phase_budget, _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, mask_webhook_url
 from .report import generate_battle_report
 from .schemas import RunStatus, is_worktree_id
@@ -300,6 +300,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         else:
             run_id = store.create_run(
                 repo_path=repo,
+                cfg=cfg,
                 rfc_path=rfc_path,
                 plan_path=plan_path,
                 mode=args.mode,
@@ -307,6 +308,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                 approval_policy=approval_policy,
             )
             record_model_upgrades(store, run_id, cfg, args.mode, overrides, panel_plan=cli_panel_plan)
+        with store.daemon_launch(run_id, RunStatus.FAILED):
+            budget = _phase_budget(store, run_id)
+            if budget is not None:
+                print(f"[phase_budget] {json.dumps(budget)}", flush=True)
     except (ActiveRunError, GitError, ValueError, OSError, sqlite3.Error) as exc:
         print(str(exc), file=sys.stderr)
         return 1
