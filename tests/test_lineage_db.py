@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
+from tests import repair_fixtures as fx
 from tests.lineage_fixtures import LineageFixture
 from vibebaton import git_ops
 from vibebaton.schemas import RunStatus
@@ -143,6 +144,8 @@ class TestSupersededStatus(LineageTestCase):
         for status in active:
             with self.subTest(status=status):
                 run_id = self.create_run(status.value)
+                if status == RunStatus.READY_FOR_FINAL_GATE:
+                    fx.legacy_sample(self.store, run_id)
                 self.store.update_run_status(run_id, status)
                 self.store.mark_run_superseded(run_id)
                 row = self.store.get_run(run_id)
@@ -181,6 +184,7 @@ class TestActiveRun(LineageTestCase):
     def test_latest_active_run_includes_awaiting_sign_off_and_excludes_terminal(self) -> None:
         self.assertIsNone(self.store.get_active_run())
         self.create_run("active")
+        fx.legacy_sample(self.store, "active")
         for status in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING, RunStatus.PAUSED,
                        RunStatus.WAITING_HUMAN, RunStatus.READY_FOR_FINAL_GATE):
             with self.subTest(status=status):

@@ -10,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.assistant_fixtures import WORKSPACE_RUN_IDS, make_workspace_pair, snapshot_side_effects
 from vibebaton.assistant import TurnState
 from vibebaton.assistant_action_fence import ACTION_FENCE_INFO, FenceStripper
@@ -44,6 +45,8 @@ class OpenViewTests(unittest.TestCase):
 
     def add_run(self, run_id: str, status: RunStatus) -> str:
         self.store.create_run(self.repo, self.repo / "README.md", run_id=run_id)
+        if status == RunStatus.READY_FOR_FINAL_GATE:
+            fx.legacy_sample(self.store, run_id)
         self.store.update_run_status(run_id, status)
         return run_id
 
