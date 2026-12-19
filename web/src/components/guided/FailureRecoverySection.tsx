@@ -85,21 +85,23 @@ export function summarizeRepairFailures(events: readonly Record<string, unknown>
         break;
       }
       case 'repair_routing':
-        if (key && payload.phase === 'plan') {
-          const entry = node(key);
-          entry.repairsUsed = count(payload.round) ?? entry.repairsUsed;
-          entry.repairLimit = count(payload.repair_limit) ?? entry.repairLimit;
-        }
-        break;
-      case 'repair_stopped':
-        if (key) {
-          const entry = node(key);
+      case 'repair_stopped': {
+        const stopped = event.kind === 'repair_stopped';
+        if (!key || (!stopped && payload.phase !== 'plan' && payload.phase !== 'result')) break;
+        const entry = node(key);
+        // A planned round may never run. Only older confirmed dispatches omit the actual count.
+        const target = payload.actual_target;
+        const legacyDispatch = !stopped && payload.phase === 'result' && payload.status === 'dispatched'
+          && !Object.hasOwn(payload, 'repairs_used') && typeof target === 'object' && target !== null
+          && !Array.isArray(target) && Object.keys(target).length > 0;
+        entry.repairsUsed = count(legacyDispatch ? payload.round : payload.repairs_used) ?? entry.repairsUsed;
+        entry.repairLimit = count(payload.repair_limit) ?? entry.repairLimit;
+        if (stopped || (payload.phase === 'result' && payload.status === 'stopped')) {
           entry.stopReason = typeof payload.reason === 'string' && REASON_CODE.test(payload.reason) ? payload.reason : 'unknown';
-          entry.repairsUsed = count(payload.repairs_used) ?? entry.repairsUsed;
-          entry.repairLimit = count(payload.repair_limit) ?? entry.repairLimit;
-          if (Array.isArray(payload.unresolved)) entry.unresolved = [...new Set(issueIds(payload.unresolved))];
         }
+        if (stopped && Array.isArray(payload.unresolved)) entry.unresolved = [...new Set(issueIds(payload.unresolved))];
         break;
+      }
       case 'failure_retried': {
         // A retry or a hand-back names the nodes it reopens; each starts a new cycle.
         const reopened = [
@@ -157,6 +159,9 @@ const REPAIR_COPY = {
     stopped: (reason: string) => `Stopped: ${reason}`,
     stopReasons: {
       budget_exhausted: 'repair rounds used up',
+      no_eligible_upgrade: 'no eligible upgrade target',
+      locked: 'automatic upgrade is locked',
+      cooldown_exceeded: 'provider cooldown exceeded the wait limit',
       blocked: 'the repair reported it could not fix an issue',
       no_effective_increment: 'the repair changed nothing',
       untrusted_repair_output: 'the repair output could not be trusted',
@@ -189,6 +194,9 @@ const REPAIR_COPY = {
     stopped: (reason: string) => `已停止：${reason}`,
     stopReasons: {
       budget_exhausted: '返修轮次已用完',
+      no_eligible_upgrade: '没有合资格的升档目标',
+      locked: '自动升档已锁定',
+      cooldown_exceeded: '提供方冷却超过等待上限',
       blocked: '返修报告有问题无法修复',
       no_effective_increment: '返修没有带来任何改动',
       untrusted_repair_output: '返修输出不可信',

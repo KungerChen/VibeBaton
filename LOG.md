@@ -6633,3 +6633,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `npx vitest run`（`web/`）指定 13 个文件：`repairPreview`、`FailureRecoverySection`、`GuidedWorkbench`、`SignoffDiffViewer`、`GuidedBrainstormStep`、`GuidedSignOffPanel`、`ContextDrawer`、`GuidedLaunchBar`、`GuidedDecisionModal`、`api/client`、`api/diagnosis`、`liveRunGraph`、`liveEvents`，全部通过。新增：工作台用真实 v1/旧版事件把 repair 状态传给失败抽屉和签收页；200 条窗口时先为 `null`、读回完整历史后才给出；真实 v1 事件下出现失败任务清单、定向重试和 `handoff-rerun-*` 选项。
   - 修复过程中误跑过一次 `tsc --noEmit`，发现并修正了本轮新增代码的一个类型错误；正式 typecheck 结果以引擎门禁为准。
 - **未验证。** 全量 Python、`npm --prefix web test`、typecheck、build 待引擎门禁。未重跑浏览器走查（按要求由宿主复验）。发车锁内预览调用次数增加（每角色 4 份、里程碑 4 份），未测并发发车时长；终审 nitpick 6 提到的锁等待风险仍在。状态：已定向自测，待引擎门禁与宿主复验。
+
+<a id="20261218-171939-m7-repair-rounds"></a>
+
+## 20261218-171939-m7-repair-rounds  交还页按实际派发显示返修轮次和停止原因
+
+- 2026-12-18 17:19 PST，M7 在两次自动返工后由宿主接管。独审事件 1520 核销前一版三项阻断，保留 `issue-4c85a0fb2d5799e6`。Opus 5.5 High 只读判断限于恢复面板和对应测试。基线为 `d7c408c5`。
+- 在 AC24 的人工交还场景，两次有效打回后只成功派发过一轮。第二轮因没有合资格的升档目标而停止，页面错报已用 2/2，未显示停止原因。原因是 `FailureRecoverySection.tsx` 把计划轮号当成了已用次数，又漏读结果事件。
+- 改为读取计划与结果的 `repairs_used`，仅对明确停止的结果显示过滤后的原因。恢复面板补足无合资格目标、锁定、冷却超限的中英文提示。旧版已派发事件只有在明确带有实际目标且缺少用量字段时才使用已派发轮号，重复投递不累加。保留原有样例、显式重试清零和问题复核。
+- 定向回归 `FailureRecoverySection.test.ts` 修复前新增 4 项失败。第一版暴露旧样例缺少用量字段，补充兼容条件及反例后 41/41 通过。TypeScript 仅对这两个文件逐个读取语法和语义诊断，均为 0。无全项目检查。
+- 隔离浏览器使用脚本化提供方和实际事件，看到 T1 的 B001、已用 1/2 和无合资格升档目标。只复核交还后仅登记一次，调用从 5 次增至 7 次，复核原提交并到达待签收，旧停止提示消失，主分支未动。前一版的升档走查也已在浏览器核对常规任务首过率 0.0%、打回 2 次。证据位于本机阶段目录 `evidence/20261218-m7` 下的 `ui-r12`、`ui-d7c408c5` 与 `r12-*.log`。
+- 状态为已定向自测，待 M7 审核节点核验和用户验收。补交不重置自动返工额度，保留七项原检查。不在本修复中调整产品的 CLI 流式解析或并发锁。

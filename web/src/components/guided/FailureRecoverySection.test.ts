@@ -323,6 +323,63 @@ describe('failed run recovery', () => {
 });
 
 describe('repair facts from events', () => {
+  const stoppedBeforeDispatch = [
+    { kind: 'run_created', payload: { repair_contract: 1 } },
+    { kind: 'review_issues_updated', task_id: 'T1', payload: { persistent: ['B001'] } },
+    ...['plan', 'result'].map(phase => ({
+      kind: 'repair_routing', task_id: 'T1', milestone_id: 'M1',
+      payload: {
+        phase, status: phase === 'plan' ? 'stop' : 'stopped', reason: 'no_eligible_upgrade',
+        round: 2, repairs_used: 1, repair_limit: 2, valid_rejects: 2,
+      },
+    })),
+  ];
+
+  test('a planned repair is not spent and an explicit retry resets the stop but keeps open issues', () => {
+    const plan = summarizeRepairFailures(stoppedBeforeDispatch.slice(0, -1));
+    expect(plan.nodes['task:T1']).toMatchObject({ repairsUsed: 1, repairLimit: 2, stopReason: null });
+    const retry = summarizeRepairFailures([
+      ...stoppedBeforeDispatch, { kind: 'failure_retried', payload: { task_ids: ['T1'] } },
+    ]);
+    expect(retry.nodes['task:T1']).toEqual({ unresolved: ['B001'], repairsUsed: null, repairLimit: null, stopReason: null });
+  });
+
+  test.each([
+    ['en', 'Repair rounds used: 1/2', 'Stopped: no eligible upgrade target'],
+    ['zh', '返修轮次：已用 1/2', '已停止：没有合资格的升档目标'],
+  ] as const)('shows the actual budget and routing stop before hand-back (%s)', async (locale, rounds, reason) => {
+    const repair = summarizeRepairFailures(stoppedBeforeDispatch);
+    const client = fakeClient(response(worktree({ failed_task_ids: ['T1'] })));
+    const view = await mountRecovery(client, { repair, locale });
+    expect(view.html()).toContain(rounds);
+    expect(view.html()).toContain(reason);
+    expect(view.html()).toContain('B001');
+  });
+
+  test('routing results update actual usage and accept only filtered stop codes for milestones', () => {
+    const result = (status: string) => ({
+      kind: 'repair_routing', milestone_id: 'M1',
+      payload: { phase: 'result', status, reason: 'untrusted text', round: 3, repairs_used: 2, repair_limit: 3 },
+    });
+    const summary = summarizeRepairFailures([result('ok')]);
+    expect(summary.nodes['milestone:M1']).toMatchObject({ repairsUsed: 2, repairLimit: 3, stopReason: null });
+    expect(summarizeRepairFailures([result('stopped')]).nodes['milestone:M1'].stopReason).toBe('unknown');
+  });
+
+  test('only a confirmed legacy dispatch can supply a missing usage count, once per round', () => {
+    const route = (payload: Record<string, unknown>) => ({ kind: 'repair_routing', task_id: 'T1', payload });
+    const sent = { phase: 'result', status: 'dispatched', actual_target: { role: 'bulk_worker' }, round: 1 };
+    const usage = (...events: ReturnType<typeof route>[]) => summarizeRepairFailures(events).nodes['task:T1'].repairsUsed;
+    expect(usage(route(sent), route(sent))).toBe(1);
+    expect(usage(route({ ...sent, repairs_used: 0 }))).toBe(0);
+    for (const change of [
+      { phase: 'plan' }, { status: 'stopped' }, { status: 'cancelled' }, { actual_target: undefined },
+      { actual_target: {} }, { actual_target: [] }, { repairs_used: null }, { round: -1 },
+    ]) {
+      expect(usage(route({ ...sent, ...change }))).toBeNull();
+    }
+  });
+
   test('reads open issues, rounds and the stop of each node from the golden run', () => {
     const summary = summarizeRepairFailures(V1_REPAIR_EVENTS as unknown as Record<string, unknown>[]);
     expect(summary.contract).toBe(1);
