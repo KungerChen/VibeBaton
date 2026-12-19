@@ -79,9 +79,9 @@ function createDomHarness(locale: 'en' | 'zh' = 'en') {
 }
 
 describe('GraphEditor DSH hints and DoctorControl stability', () => {
-  test.each(['en', 'zh'] as const)('demoProviderHealth DSH hint in %s contains DSH and zero opencode', (locale) => {
+  test.each(['en', 'zh'] as const)('demoProviderHealth DSH hint in %s contains DeepSeek Harness and zero opencode', (locale) => {
     const health = demoProviderHealth('dsh_opencode', locale);
-    expect(health.install_hint).toContain('DSH');
+    expect(health.install_hint).toContain('DeepSeek Harness');
     expect(health.install_hint).not.toMatch(/opencode/i);
     if (locale === 'zh') {
       expect(health.install_hint).toMatch(/\p{Script=Han}/u);
@@ -131,7 +131,7 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
 
       // Demo mode only fakes the probe, so the result must say it is simulated.
       expect(container.text).toContain(MESSAGES[locale].nodeReadiness.demoResultNote);
-      expect(container.text).toContain('DSH');
+      expect(container.text).toContain('DeepSeek Harness');
       expect(container.text).not.toMatch(/opencode/i);
       if (locale === 'zh') {
         expect(container.text).toMatch(/\p{Script=Han}/u);

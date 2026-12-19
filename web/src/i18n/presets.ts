@@ -145,16 +145,59 @@ const PROVIDER_DISPLAY_NAMES: Record<string, string> = {
   codex_sub: 'OpenAI Codex',
   gemini_sub: 'Gemini CLI',
   agy_sub: 'Antigravity CLI',
-  dsh_opencode: 'DSH',
-  dsh_deepseek: 'DSH',
+  opencode_cli: 'OpenCode CLI',
+  dsh_account: 'DeepSeek Harness · DeepSeek Account',
+  dsh_opencode: 'DeepSeek Harness · OpenCode Go',
+  dsh_deepseek: 'DeepSeek Harness · DeepSeek',
   openai_http: 'OpenAI API',
   gemini_http: 'Gemini API',
   anthropic_http: 'Anthropic API',
+  deepseek_http: 'DeepSeek API',
   opencode_http: 'OpenCode API',
 };
 
+const DYNAMIC_PROVIDER_DISPLAY_NAMES: Record<string, string> = {};
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildProviderIdRegex(): RegExp {
+  const keys = new Set([...Object.keys(PROVIDER_DISPLAY_NAMES), ...Object.keys(DYNAMIC_PROVIDER_DISPLAY_NAMES)]);
+  const alternatives = [...keys].sort((a, b) => b.length - a.length).map(escapeRegExp);
+  alternatives.push('dsh_[a-z0-9_]+');
+  return new RegExp(`(?<![\\w./\\\\-])(?:${alternatives.join('|')})(?![\\w-])`, 'g');
+}
+
+let providerIdInText = buildProviderIdRegex();
+
+/** Register dynamic provider display names discovered on the server (e.g. local DSH channels). */
+export function registerProviderDisplayNames(names?: Record<string, string> | null): void {
+  if (!names) return;
+  let changed = false;
+  for (const [key, label] of Object.entries(names)) {
+    if (!key || typeof label !== 'string' || !label.trim()) continue;
+    if (DYNAMIC_PROVIDER_DISPLAY_NAMES[key] !== label) {
+      DYNAMIC_PROVIDER_DISPLAY_NAMES[key] = label;
+      changed = true;
+    }
+  }
+  if (changed) {
+    providerIdInText = buildProviderIdRegex();
+  }
+}
+
 export function formatProviderDisplay(provider: string): string {
-  return PROVIDER_DISPLAY_NAMES[provider] ?? provider;
+  if (Object.hasOwn(DYNAMIC_PROVIDER_DISPLAY_NAMES, provider)) {
+    return DYNAMIC_PROVIDER_DISPLAY_NAMES[provider];
+  }
+  if (Object.hasOwn(PROVIDER_DISPLAY_NAMES, provider)) {
+    return PROVIDER_DISPLAY_NAMES[provider];
+  }
+  if (provider.startsWith('dsh_') && provider.length > 4) {
+    return `DeepSeek Harness · ${provider.slice(4)}`;
+  }
+  return provider;
 }
 
 /** A tool and its model as the Guided drawers show them, for example "Claude Code / sonnet"; empty when neither is known. */
@@ -162,13 +205,85 @@ export function formatProviderModel(provider: string | null | undefined, model: 
   return [provider ? formatProviderDisplay(provider) : '', model].filter(Boolean).join(' / ');
 }
 
-const PROVIDER_ID_IN_TEXT = new RegExp(
-  `(?<![\\w./\\\\-])(?:${Object.keys(PROVIDER_DISPLAY_NAMES).join('|')})(?![\\w-])`, 'g',
-);
-
-/** Replace whole built-in provider IDs inside server text (e.g. lineup notes) with display names. */
+/** Replace whole built-in and DSH provider IDs inside server text (e.g. lineup notes) with display names. */
 export function formatProviderIdsInText(text: string): string {
-  return text.replace(PROVIDER_ID_IN_TEXT, (provider) => formatProviderDisplay(provider));
+  return text.replace(providerIdInText, (provider) => formatProviderDisplay(provider));
+}
+
+export const DSH_GROUP_VALUE = '__dsh__';
+
+export function isDshProvider(provider: string): boolean {
+  return provider.startsWith('dsh_');
+}
+
+export function formatDshChannelLabel(provider: string, locale: Locale = 'en'): string {
+  if (provider === 'dsh_account') return locale === 'zh' ? 'DeepSeek 官方账号' : 'DeepSeek Account';
+  if (provider === 'dsh_deepseek') return locale === 'zh' ? 'DeepSeek 官方 API' : 'DeepSeek Official API';
+  if (provider === 'dsh_opencode') return 'OpenCode Go';
+  const dynamic = Object.hasOwn(DYNAMIC_PROVIDER_DISPLAY_NAMES, provider)
+    ? DYNAMIC_PROVIDER_DISPLAY_NAMES[provider]
+    : '';
+  if (dynamic) {
+    return dynamic.startsWith('DeepSeek Harness · ')
+      ? dynamic.slice('DeepSeek Harness · '.length)
+      : dynamic;
+  }
+  const builtin = Object.hasOwn(PROVIDER_DISPLAY_NAMES, provider)
+    ? PROVIDER_DISPLAY_NAMES[provider]
+    : '';
+  if (builtin) {
+    return builtin.startsWith('DeepSeek Harness · ')
+      ? builtin.slice('DeepSeek Harness · '.length)
+      : builtin;
+  }
+  return isDshProvider(provider) && provider.length > 4 ? provider.slice(4) : provider;
+}
+
+const DSH_CHANNEL_PRIORITY: Record<string, number> = {
+  dsh_account: 0,
+  dsh_deepseek: 1,
+  dsh_opencode: 2,
+};
+
+export interface GroupedProviderSelect {
+  toolOptions: { value: string; label: string }[];
+  dshChannels: string[];
+  selectedToolValue(currentProvider: string): string;
+  resolveToolSelection(selectedValue: string, currentProvider: string): string;
+}
+
+/** Collapse all ``dsh_*`` channels into a single ``DeepSeek Harness`` option for provider pickers. */
+export function groupProvidersForSelect(providers: readonly string[]): GroupedProviderSelect {
+  const dshChannels = providers.filter(isDshProvider).sort((a, b) => {
+    const pa = Object.hasOwn(DSH_CHANNEL_PRIORITY, a) ? DSH_CHANNEL_PRIORITY[a] : 99;
+    const pb = Object.hasOwn(DSH_CHANNEL_PRIORITY, b) ? DSH_CHANNEL_PRIORITY[b] : 99;
+    return pa - pb;
+  });
+  const toolOptions: { value: string; label: string }[] = [];
+  let dshAdded = false;
+  for (const provider of providers) {
+    if (isDshProvider(provider)) {
+      if (!dshAdded) {
+        toolOptions.push({ value: DSH_GROUP_VALUE, label: 'DeepSeek Harness' });
+        dshAdded = true;
+      }
+      continue;
+    }
+    toolOptions.push({ value: provider, label: formatProviderDisplay(provider) });
+  }
+  return {
+    toolOptions,
+    dshChannels,
+    selectedToolValue(currentProvider: string): string {
+      return isDshProvider(currentProvider) && dshChannels.length > 0 ? DSH_GROUP_VALUE : currentProvider;
+    },
+    resolveToolSelection(selectedValue: string, currentProvider: string): string {
+      if (selectedValue !== DSH_GROUP_VALUE) return selectedValue;
+      return isDshProvider(currentProvider) && dshChannels.includes(currentProvider)
+        ? currentProvider
+        : (dshChannels[0] ?? 'dsh_opencode');
+    },
+  };
 }
 
 export function translateHandle(handle: string, locale: Locale): string {

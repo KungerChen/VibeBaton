@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Locale } from '../../i18n/messages';
 import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
 import { ModeToggle } from './ModeToggle';
-import { ASSISTANT_STRINGS } from './strings';
+import { PANEL_COPY } from './panelCopy';
 import type { ConversationMode } from './types';
 
 let root: Root | undefined;
@@ -34,39 +34,28 @@ async function mountToggle(mode: ConversationMode, disabled = false) {
 }
 
 describe('ModeToggle', () => {
-  test.each(['en', 'zh'] as const)('shows both scopes with the current one pressed (%s)', (locale: Locale) => {
-    const copy = ASSISTANT_STRINGS[locale].conversationMode;
+  test.each(['en', 'zh'] as const)('labels the pressed temporary scope transition (%s)', (locale: Locale) => {
     const html = renderToStaticMarkup(createElement(ModeToggle, {
       mode: 'temporary', onChange: vi.fn(), locale,
     }));
 
-    expect(html).toContain(`aria-label="${copy.label}"`);
-    expect(html).toContain(`>${copy.labels.project}</button>`);
-    expect(html).toContain(`>${copy.labels.temporary}</button>`);
-    const pressed = [...html.matchAll(/<button[^>]*aria-pressed="true"[^>]*>([^<]*)<\/button>/g)]
-      .map((match) => match[1]);
-    const unpressed = [...html.matchAll(/<button[^>]*aria-pressed="false"[^>]*>([^<]*)<\/button>/g)]
-      .map((match) => match[1]);
-    expect(pressed).toEqual([copy.labels.temporary]);
-    expect(unpressed).toEqual([copy.labels.project]);
+    expect(html).toContain(`aria-label="${PANEL_COPY[locale].disableTemporary}"`);
+    expect(html).toContain('aria-pressed="true"');
+    expect(html.match(/<button/g)).toHaveLength(1);
   });
 
-  test('reports a switch to the other scope once and ignores the active scope', async () => {
-    const { options, onChange } = await mountToggle('project');
-    const [project, temporary] = options;
+  test.each([['project', 'temporary'], ['temporary', 'project']] as const)('switches from %s to %s', async (from, to) => {
+    const { options, onChange } = await mountToggle(from);
 
-    await act(async () => { (propsOf(temporary).onClick as () => void)(); });
-    expect(onChange).toHaveBeenCalledExactlyOnceWith('temporary');
-
-    await act(async () => { (propsOf(project).onClick as () => void)(); });
-    expect(onChange).toHaveBeenCalledTimes(1);
+    await act(async () => { (propsOf(options[0]).onClick as () => void)(); });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(to);
   });
 
-  test('disables both scopes while an answer is generating', async () => {
+  test('disables the switch while an answer is generating', async () => {
     const { options, onChange } = await mountToggle('project', true);
 
-    expect(options.map((option) => option.hasAttribute('disabled'))).toEqual([true, true]);
-    await act(async () => { (propsOf(options[1]).onClick as () => void)(); });
+    expect(options[0].hasAttribute('disabled')).toBe(true);
+    await act(async () => { (propsOf(options[0]).onClick as () => void)(); });
     expect(onChange).not.toHaveBeenCalled();
   });
 });

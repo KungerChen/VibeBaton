@@ -157,7 +157,7 @@ class ProviderDefinitionTests(unittest.TestCase):
         self.assertEqual(drivers["dsh"]["provider_ids"], ["dsh_opencode", "dsh_deepseek"])
         self.assertEqual(drivers["dsh"]["env_keys"], ["OPENCODE_API_KEY", "DEEPSEEK_API_KEY"])
         self.assertIn("dsh-headless-opencode-go.patch.yml", " ".join(drivers["dsh"]["command_template"]))
-        self.assertEqual(drivers["opencode"]["provider_ids"], ["dsh_opencode"])
+        self.assertEqual(drivers["opencode"]["provider_ids"], ["opencode_cli"])
 
 
 class KeyDeliveryTests(_IsolatedCase):
@@ -492,12 +492,23 @@ class ReadinessAndLaunchTests(_IsolatedCase):
                          RoleReadiness())
         self.assertNotIn(DEEPSEEK_VALUE, repr(snapshot))
 
+    def _dsh_bulk_cfg(self) -> Any:
+        from vibebaton.config import FallbackTarget
+        bulk = self.cfg.roles["bulk_worker"]
+        dsh_bulk = dataclasses.replace(
+            bulk,
+            provider="dsh_opencode",
+            fallback=[FallbackTarget(provider="codex_sub", model="gpt-6.2-sol@max")],
+        )
+        return dataclasses.replace(self.cfg, roles={**self.cfg.roles, "bulk_worker": dsh_bulk})
+
     def config_launch_readiness(self) -> RoleReadiness:
-        """Launch by the example config (bulk_worker on dsh_opencode) with DSH, Claude and Codex installed."""
+        """Launch with bulk_worker on dsh_opencode and DSH, Claude and Codex installed."""
+        cfg = self._dsh_bulk_cfg()
         with fake_cli_env(installed={"node", "dsh", "claude", "codex"}, authenticated={"claude", "codex"}):
-            scan = cli_registry.scan_host_clis(self.repo, self.cfg, self.credentials_path)
-        snapshot = build_readiness_snapshot(self.repo, self.cfg, self.credentials_path, scan_result=scan)
-        return evaluate_role_readiness(self.cfg, snapshot, provider_hints(snapshot, scan, self.cfg))
+            scan = cli_registry.scan_host_clis(self.repo, cfg, self.credentials_path)
+        snapshot = build_readiness_snapshot(self.repo, cfg, self.credentials_path, scan_result=scan)
+        return evaluate_role_readiness(cfg, snapshot, provider_hints(snapshot, scan, cfg))
 
     def test_launch_without_the_dsh_key_names_the_key_not_a_sign_in(self) -> None:
         result = self.config_launch_readiness()
@@ -531,6 +542,12 @@ class ReadinessAndLaunchTests(_IsolatedCase):
                 cli_registry.invalidate_scan_cache()
                 place()
                 self.assertEqual(self.config_launch_readiness(), RoleReadiness())
+
+    def test_default_example_config_is_ready_when_opencode_cli_is_installed(self) -> None:
+        with fake_cli_env(installed={"node", "opencode", "claude", "codex"}, authenticated={"opencode", "claude", "codex"}):
+            scan = cli_registry.scan_host_clis(self.repo, self.cfg, self.credentials_path)
+        snapshot = build_readiness_snapshot(self.repo, self.cfg, self.credentials_path, scan_result=scan)
+        self.assertEqual(evaluate_role_readiness(self.cfg, snapshot, provider_hints(snapshot, scan, self.cfg)), RoleReadiness())
 
     def test_a_key_only_in_the_provider_env_makes_the_provider_ready(self) -> None:
         deepseek = dataclasses.replace(self.cfg.providers["dsh_deepseek"], env={"DEEPSEEK_API_KEY": DEEPSEEK_VALUE})
@@ -737,8 +754,8 @@ class NextStepNotesTests(unittest.TestCase):
 
     def test_a_saved_key_points_to_its_tool_without_a_sign_in(self) -> None:
         self.assertEqual(self.notes({"claude": "missing", "codex": "missing", "dsh": "missing"}, ("DEEPSEEK_API_KEY",)), (
-            "Nothing is ready yet. Next step: install DSH (one click).",
-            "尚无可用的提供方。下一步：一键安装 DSH。",
+            "Nothing is ready yet. Next step: install DeepSeek Harness (one click).",
+            "尚无可用的提供方。下一步：一键安装 DeepSeek Harness。",
         ))
 
     def test_a_saved_key_with_node_missing_points_to_node_first(self) -> None:

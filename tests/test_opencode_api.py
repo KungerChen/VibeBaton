@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from vibebaton import anthropic_messages, assistant, openai_responses, opencode_api, studio_settings, web_opencode
+from vibebaton import anthropic_messages, assistant, assistant_transport, model_catalog, openai_responses, opencode_api, studio_settings, web_opencode
 from vibebaton.assistant_config import ApiConfig
 from vibebaton.assistant_transport import ChatMessage, ToolCall, ToolSpec
 from vibebaton.config import BatonConfig, DaemonSettings, PolicySettings, ProviderConfig
@@ -199,13 +199,15 @@ class TestOpenAIResponsesAndAnthropicOpenCode(unittest.TestCase):
         self.assertEqual(parsed.text, "Final reply.")
         self.assertEqual(parsed.thinking, "Think first.")
         self.assertEqual(parsed.tool_calls, [ToolCall(id="call_2", name="ping", arguments="{}")])
-        self.assertEqual(parsed.usage, {"prompt_tokens": 10, "completion_tokens": 5})
+        self.assertEqual(parsed.usage, {"prompt_tokens": 10, "completion_tokens": 5, "cached_tokens": 2})
 
         sse_lines = [
             {"type": "response.reasoning_summary_text.delta", "delta": "Step A. "},
             {"type": "response.output_text.delta", "delta": "Hello "},
             {"type": "response.output_text.delta", "delta": "world"},
-            {"type": "response.completed", "response": {"status": "completed", "usage": {"input_tokens": 8, "output_tokens": 4}}},
+            {"type": "response.completed", "response": {"status": "completed", "usage": {
+                "input_tokens": 8, "output_tokens": 4, "input_tokens_details": {"cached_tokens": 3},
+            }}},
         ]
         sse_wire = "".join(f"data: {json.dumps(item)}\n\n" for item in sse_lines).encode("utf-8")
         deltas: list[str] = []
@@ -217,7 +219,7 @@ class TestOpenAIResponsesAndAnthropicOpenCode(unittest.TestCase):
         self.assertEqual(deltas, ["Hello ", "world"])
         self.assertEqual(streamed.thinking, "Step A. ")
         self.assertEqual(streamed.text, "Hello world")
-        self.assertEqual(streamed.usage, {"prompt_tokens": 8, "completion_tokens": 4})
+        self.assertEqual(streamed.usage, {"prompt_tokens": 8, "completion_tokens": 4, "cached_tokens": 3})
 
     def test_anthropic_route_for_opencode_uses_bearer_and_streams_thinking(self) -> None:
         url = "https://opencode.ai/inference/go/anthropic/v1"
@@ -300,3 +302,368 @@ class TestAssistantOpenCodeResolution(unittest.TestCase):
         api, provider = resolved
         self.assertEqual(api.base_url, "https://opencode.ai/inference")
         self.assertEqual(provider.api_key_env, "OPENCODE_API_KEY")
+
+    def test_resolve_api_config_handles_all_builtin_http_providers_and_overrides(self) -> None:
+        from vibebaton.config import ProviderConfig
+
+        empty_project = BatonConfig(
+            daemon=DaemonSettings(),
+            policies=PolicySettings(),
+            providers={},
+            roles={},
+        )
+        expected = {
+            "openai_http": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
+            "anthropic_http": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+            "gemini_http": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY"),
+            "deepseek_http": ("https://api.deepseek.com", "DEEPSEEK_API_KEY"),
+            "opencode_http": ("https://opencode.ai/inference", "OPENCODE_API_KEY"),
+        }
+        for source, (base_url, key_env) in expected.items():
+            resolved = assistant.resolve_api_config(ApiConfig(source=source, model="m1"), empty_project)
+            assert resolved is not None
+            api, provider = resolved
+            self.assertEqual(api.base_url, base_url)
+            self.assertEqual(provider.api_key_env, key_env)
+
+        overridden_project = BatonConfig(
+            daemon=DaemonSettings(),
+            policies=PolicySettings(),
+            providers={
+                "deepseek_http": ProviderConfig(
+                    name="deepseek_http",
+                    type="http",
+                    base_url="https://custom-deepseek.example/v1",
+                    api_key_env="CUSTOM_DS_KEY",
+                ),
+            },
+            roles={},
+        )
+        resolved = assistant.resolve_api_config(ApiConfig(source="deepseek_http", model="deepseek-flash"), overridden_project)
+        assert resolved is not None
+        api, provider = resolved
+        self.assertEqual(api.base_url, "https://custom-deepseek.example/v1")
+        self.assertEqual(provider.api_key_env, "CUSTOM_DS_KEY")
+
+    def test_get_model_catalog_merges_unbundled_opencode_models_without_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_file = root / "model_catalog_cache.json"
+            oc_cache = root / "opencode_models_cache.json"
+            oc_cache.write_text(json.dumps({
+                "opencode-go": {
+                    "fetched_at": 1700000000.0,
+                    "models": [
+                        {"id": "glm-5.3", "name": "GLM 5.3", "efforts": ["low", "high"]},
+                        {"id": "custom-oc-model", "name": "Custom OC Model", "provider_bucket": "opencode", "efforts": []},
+                    ],
+                },
+            }), encoding="utf-8")
+
+            catalog = model_catalog.get_model_catalog(cache_path=cache_file)
+            by_id = {entry["id"]: entry for entry in catalog["models"]}
+
+            self.assertIn("glm-5.3", by_id)
+            self.assertEqual(by_id["glm-5.3"]["family"], "glm")
+            self.assertIn("opencode_http", by_id["glm-5.3"]["providers"])
+
+            self.assertIn("custom-oc-model", by_id)
+            self.assertEqual(by_id["custom-oc-model"]["family"], "opencode")
+            self.assertIn("opencode_http", by_id["custom-oc-model"]["providers"])
+
+    def test_opencode_go_session_headers_helper(self) -> None:
+        self.assertTrue(opencode_api.is_opencode_go_url("https://opencode.ai/inference/go"))
+        self.assertTrue(opencode_api.is_opencode_go_url("https://opencode.ai/inference/go/openai/v1"))
+        self.assertTrue(opencode_api.is_opencode_go_url("https://opencode.ai/inference/go/anthropic/v1"))
+        self.assertFalse(opencode_api.is_opencode_go_url("https://opencode.ai/inference/openai/v1"))
+        self.assertFalse(opencode_api.is_opencode_go_url("https://api.deepseek.com/v1"))
+
+        self.assertEqual(
+            opencode_api.opencode_go_session_headers(
+                "https://opencode.ai/inference/go/openai/v1", session_id="ses_123",
+            ),
+            {"x-opencode-session": "ses_123"},
+        )
+        fallback = opencode_api.opencode_go_session_headers("https://opencode.ai/inference/go")
+        self.assertIn("x-opencode-session", fallback)
+        self.assertTrue(len(fallback["x-opencode-session"]) >= 8)
+
+        self.assertEqual(
+            opencode_api.opencode_go_session_headers(
+                "https://opencode.ai/inference/go/openai/v1",
+                {"X-OpenCode-Session": "explicit-id"},
+                session_id="ses_123",
+            ),
+            {},
+        )
+        self.assertEqual(
+            opencode_api.opencode_go_session_headers(
+                "https://opencode.ai/inference/openai/v1", session_id="ses_123",
+            ),
+            {},
+        )
+
+    def test_chat_completions_sends_opencode_go_session_header(self) -> None:
+        captured: list[tuple[str, str, dict[str, str]]] = []
+
+        class _FakeResponse:
+            def __init__(self, body: bytes) -> None:
+                self.status = 200
+                self._buf = io.BytesIO(body)
+
+            def __enter__(self) -> _FakeResponse:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                self.close()
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+            def close(self) -> None:
+                pass
+
+        class _FakeConn:
+            default_port = 443
+
+            def __init__(self, host: str, port: int, timeout: float = 60.0) -> None:
+                self.host = host
+                self.sock = None
+
+            def connect(self) -> None:
+                pass
+
+            def request(self, method: str, path: str, body: bytes | None = None, headers: dict[str, str] | None = None) -> None:
+                captured.append((self.host, path, dict(headers or {})))
+                self._path = path
+
+            def getresponse(self) -> _FakeResponse:
+                if "/anthropic/" in self._path:
+                    payload = json.dumps({
+                        "content": [{"type": "text", "text": "ok"}],
+                        "stop_reason": "end_turn",
+                        "usage": {"input_tokens": 2, "output_tokens": 1},
+                    }).encode("utf-8")
+                else:
+                    payload = json.dumps({
+                        "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 2, "completion_tokens": 1},
+                    }).encode("utf-8")
+                return _FakeResponse(payload)
+
+            def close(self) -> None:
+                pass
+
+        with patch("http.client.HTTPSConnection", _FakeConn):
+            res_openai = assistant_transport.chat_completions(
+                base_url="https://opencode.ai/inference/go/openai/v1",
+                model="deepseek-v4.1-flash",
+                messages=[ChatMessage(role="user", content="hi")],
+                api_key="oc_sk_test",
+                session_id="ses_openai",
+            )
+            res_anthropic = assistant_transport.chat_completions(
+                base_url="https://opencode.ai/inference/go/anthropic/v1",
+                model="claude-haiku-5-5",
+                messages=[ChatMessage(role="user", content="hi")],
+                api_key="oc_sk_test",
+            )
+            res_std = assistant_transport.chat_completions(
+                base_url="https://opencode.ai/inference/openai/v1",
+                model="deepseek-v4.1-flash",
+                messages=[ChatMessage(role="user", content="hi")],
+                api_key="oc_sk_test",
+                session_id="ses_std",
+            )
+
+        self.assertEqual(res_openai.text, "ok")
+        self.assertEqual(res_anthropic.text, "ok")
+        self.assertEqual(res_std.text, "ok")
+        self.assertEqual(captured[0][2].get("x-opencode-session"), "ses_openai")
+        self.assertTrue(captured[1][2].get("x-opencode-session"))
+        self.assertNotIn("x-opencode-session", captured[2][2])
+
+    def test_context_window_propagated_across_catalog_and_assistant_options(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_file = root / "model_catalog_cache.json"
+            oc_cache = root / "opencode_models_cache.json"
+            oc_cache.write_text(json.dumps({
+                "opencode-go": {
+                    "fetched_at": 1700000000.0,
+                    "models": [
+                        {
+                            "id": "deepseek-v4.1-flash",
+                            "name": "DeepSeek V4.1 Flash",
+                            "efforts": ["low", "high", "max"],
+                            "context_window": 1_000_000,
+                        },
+                        {
+                            "id": "custom-oc-model",
+                            "name": "Custom OC Model",
+                            "provider_bucket": "opencode-go",
+                            "efforts": [],
+                            "context_window": 320_000,
+                        },
+                    ],
+                },
+            }), encoding="utf-8")
+
+            catalog = model_catalog.get_model_catalog(cache_path=cache_file)
+            by_id = {entry["id"]: entry for entry in catalog["models"]}
+            self.assertEqual(by_id["deepseek-v4.1-flash"].get("context_window"), 1_000_000)
+            self.assertEqual(by_id["custom-oc-model"].get("context_window"), 320_000)
+
+            project = BatonConfig(
+                daemon=DaemonSettings(),
+                policies=PolicySettings(),
+                providers={"opencode_http": opencode_api.OPENCODE_HTTP_PROVIDER},
+                roles={},
+            )
+            opts = assistant.http_model_options(project, catalog["models"])
+            oc_opts = {item["id"]: item for item in opts["opencode_http"]}
+            self.assertEqual(oc_opts["deepseek-v4.1-flash"].get("context_window"), 1_000_000)
+            self.assertEqual(oc_opts["custom-oc-model"].get("context_window"), 320_000)
+
+    def test_opencode_cli_command_template_parser_and_l3_preference(self) -> None:
+        from vibebaton import cli_runner
+
+        template = ["opencode", "run", "--auto", "--model", "{opencode_model}", "--format", "json", "--thinking", "--archived"]
+        with patch.object(studio_settings, "load_opencode_use_go", return_value=True):
+            cmd_go = cli_runner.format_command_template(
+                template,
+                model="deepseek-v4.1-flash@max",
+                workdir=Path("."),
+                prompt_file=Path("p.md"),
+                output_file=Path("o.json"),
+            )
+            cmd_alias = cli_runner.format_command_template(
+                template,
+                model="deepseek-flash@high",
+                workdir=Path("."),
+                prompt_file=Path("p.md"),
+                output_file=Path("o.json"),
+            )
+            cmd_explicit = cli_runner.format_command_template(
+                template,
+                model="opencode/deepseek-v4.1-flash-fast",
+                workdir=Path("."),
+                prompt_file=Path("p.md"),
+                output_file=Path("o.json"),
+            )
+        with patch.object(studio_settings, "load_opencode_use_go", return_value=False):
+            cmd_std = cli_runner.format_command_template(
+                template,
+                model="deepseek-v4.1-flash@low",
+                workdir=Path("."),
+                prompt_file=Path("p.md"),
+                output_file=Path("o.json"),
+            )
+
+        self.assertEqual(cmd_go[4], "opencode-go/deepseek-v4.1-flash#max")
+        self.assertEqual(cmd_alias[4], "opencode-go/deepseek-v4.1-flash#high")
+        self.assertEqual(cmd_explicit[4], "opencode/deepseek-v4.1-flash-fast")
+        self.assertEqual(cmd_std[4], "opencode/deepseek-v4.1-flash#low")
+
+        stdout = "\n".join([
+            json.dumps({"type": "step_start", "part": {"type": "step-start"}}),
+            json.dumps({"type": "reasoning", "part": {"type": "reasoning", "text": "think"}}),
+            json.dumps({"type": "text", "part": {"type": "text", "text": "Hello "}}),
+            json.dumps({"type": "text", "part": {"type": "text", "text": "world"}}),
+            json.dumps({
+                "type": "step_finish",
+                "part": {
+                    "type": "step-finish",
+                    "tokens": {"input": 7500, "output": 20, "reasoning": 80, "cache": {"read": 2400, "write": 0}},
+                },
+            }),
+        ])
+        parsed = cli_runner.parse_cli_output_and_usage(
+            stdout, "", None, provider_type="cli", command=cmd_go, provider_name="opencode_cli",
+        )
+        self.assertTrue(parsed.structured)
+        self.assertEqual(parsed.text, "Hello world")
+        self.assertEqual(parsed.prompt_tokens, 7500)
+        self.assertEqual(parsed.completion_tokens, 100)
+        self.assertEqual(parsed.cached_tokens, 2400)
+        self.assertIsNone(parsed.error)
+
+        resolved = model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
+        pick_both = model_catalog.recommend_role_assignment("bulk_worker", ["dsh_opencode", "opencode_cli"], resolved)
+        self.assertEqual(pick_both, {"provider": "opencode_cli", "model": "deepseek-v4.1-flash", "effort": "max"})
+        pick_dsh_only = model_catalog.recommend_role_assignment("bulk_worker", ["dsh_opencode"], resolved)
+        self.assertEqual(pick_dsh_only, {"provider": "dsh_opencode", "model": "deepseek-v4.1-flash", "effort": "max"})
+
+    def test_cli_options_includes_opencode_cli_and_merges_cached_models(self) -> None:
+        from vibebaton import web_assistant
+        from vibebaton.workflow_recommend import ProviderReadiness
+
+        cfg = BatonConfig(
+            daemon=DaemonSettings(),
+            policies=PolicySettings(),
+            providers={
+                "opencode_cli": ProviderConfig(
+                    name="opencode_cli",
+                    type="cli",
+                    command=["opencode", "run", "--auto", "--model", "{opencode_model}", "--format", "json", "--thinking", "--archived"],
+                    prompt_via="stdin",
+                ),
+            },
+            roles={},
+        )
+        catalog = model_catalog.get_model_catalog()["models"]
+        readiness = (
+            ProviderReadiness(
+                provider_id="opencode_cli",
+                kind="cli",
+                provider_ready=True,
+                credential_ready=True,
+            ),
+        )
+        oc_models = [
+            {"id": "deepseek-v4.1-flash", "label": "DeepSeek V4.1 Flash", "efforts": [], "context_window": 1_000_000},
+            {"id": "glm-5.4", "label": "GLM 5.4", "efforts": ["low", "high"], "context_window": 200_000},
+        ]
+        options = web_assistant._cli_options(cfg, catalog, readiness, opencode_models=oc_models)
+        self.assertEqual(len(options), 1)
+        entry = options[0]
+        self.assertEqual(entry["name"], "opencode_cli")
+        self.assertEqual(entry["tool"], "opencode")
+        self.assertEqual(
+            entry["args"],
+            ["run", "--agent", "plan", "--model", "{opencode_model}", "--format", "json", "--thinking", "--archived"],
+        )
+        model_ids = [m["id"] for m in entry["models"]]
+        self.assertEqual(model_ids[:3], ["deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "deepseek-v4-pro"])
+        self.assertIn("glm-5.4", model_ids)
+        flash = next(m for m in entry["models"] if m["id"] == "deepseek-v4.1-flash")
+        self.assertEqual(flash.get("context_window"), 1_000_000)
+        self.assertEqual(flash.get("efforts"), ["low", "high", "max"])
+
+    def test_effective_cli_providers_discovers_builtin_clis_missing_from_workspace(self) -> None:
+        from vibebaton import web_assistant
+        from vibebaton.workflow_recommend import ProviderReadiness
+
+        cfg = BatonConfig(
+            daemon=DaemonSettings(),
+            policies=PolicySettings(),
+            providers={
+                "claude_sub": ProviderConfig(name="claude_sub", type="cli", command=["claude", "-p"], prompt_via="stdin"),
+                "codex_sub": ProviderConfig(name="codex_sub", type="cli", command=["codex", "exec"], prompt_via="stdin"),
+                "dsh_opencode": ProviderConfig(name="dsh_opencode", type="cli", command=["dsh"], prompt_via="stdin"),
+            },
+            roles={},
+        )
+        effective = assistant.effective_cli_providers(cfg)
+        for pid in ("claude_sub", "codex_sub", "dsh_opencode", "opencode_cli", "agy_sub", "gemini_sub"):
+            self.assertIn(pid, effective)
+        catalog = model_catalog.get_model_catalog()["models"]
+        readiness = (
+            ProviderReadiness(provider_id="claude_sub", kind="cli", provider_ready=True, credential_ready=True),
+            ProviderReadiness(provider_id="codex_sub", kind="cli", provider_ready=True, credential_ready=True),
+            ProviderReadiness(provider_id="opencode_cli", kind="cli", provider_ready=True, credential_ready=True),
+            ProviderReadiness(provider_id="agy_sub", kind="cli", provider_ready=True, credential_ready=True),
+        )
+        options = web_assistant._cli_options(cfg, catalog, readiness, providers=effective)
+        self.assertEqual([o["name"] for o in options], ["claude_sub", "codex_sub", "opencode_cli", "agy_sub"])
+        self.assertEqual(options[2]["tool"], "opencode")

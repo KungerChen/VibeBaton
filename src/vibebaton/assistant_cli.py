@@ -12,7 +12,7 @@ from collections.abc import Callable
 from contextlib import ExitStack, closing, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import NotRequired, Protocol, TypedDict
 
 from ._windows_job import _CREATE_SUSPENDED, _WindowsJob
 from .cli_runner import CLIResult, _DSH_USAGE_KEYS, _json_object, invoke_provider, kill_process_tree
@@ -37,8 +37,11 @@ class CliUsage(TypedDict):
 
     prompt_tokens: int
     completion_tokens: int
-    cached_tokens: int
+    cached_tokens: int | None
     cost_usd: float | None
+    cache_creation_tokens: NotRequired[int]
+    cache_creation_1h_tokens: NotRequired[int]
+    context_prompt_tokens: NotRequired[int]
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,8 @@ def _read_only_provider(provider: ProviderConfig) -> tuple[ProviderConfig, str]:
     tool = Path(executable.replace("\\", "/")).name.lower()
     for suffix in (".exe", ".cmd", ".bat", ".ps1"):
         tool = tool.removesuffix(suffix)
+    if tool == "opencode-cli":
+        tool = "opencode"
     read_only_args = _read_only_cli_args(tool, provider.name)
     if read_only_args is None:
         raise ValueError(f"The provider CLI {executable!r} has no read-only launcher.")
@@ -96,6 +101,12 @@ def _reported_usage(stdout: str, tool: str) -> bool:
             ):
                 return True
         return False
+    if tool == "opencode":
+        for event in events:
+            part = event.get("part")
+            if event.get("type") == "step_finish" and isinstance(part, dict) and isinstance(part.get("tokens"), dict):
+                return True
+        return False
     keys = _DSH_USAGE_KEYS if tool == "dsh" else ("usage",)
     for event in events:
         if any(isinstance(event.get(key), dict) for key in keys):
@@ -113,12 +124,56 @@ def _usage(result: CLIResult, tool: str) -> CliUsage | None:
         and not _reported_usage(result.stdout, tool)
     ):
         return None
-    return {
-        "prompt_tokens": result.prompt_tokens,
-        "completion_tokens": result.completion_tokens,
-        "cached_tokens": result.cached_tokens,
-        "cost_usd": result.cost_usd,
-    }
+    usage = CliUsage(
+        prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
+        cached_tokens=result.cached_tokens or None, cost_usd=result.cost_usd,
+    )
+    events = _json_events(result.stdout)
+    if tool == "claude":
+        for event in reversed(events):
+            raw = event.get("usage")
+            if event.get("type") == "result" and isinstance(raw, dict):
+                created = raw.get("cache_creation_input_tokens")
+                if type(created) is int and created >= 0:
+                    usage["cache_creation_tokens"] = created
+                details = raw.get("cache_creation")
+                if isinstance(details, dict) and type(long_lived := details.get("ephemeral_1h_input_tokens")) is int:
+                    if 0 <= long_lived <= usage.get("cache_creation_tokens", 0):
+                        usage["cache_creation_1h_tokens"] = long_lived
+                if type(raw.get("cache_read_input_tokens")) is int:
+                    usage["cached_tokens"] = result.cached_tokens
+                break
+        for event in reversed(events):
+            message = event.get("message")
+            raw = message.get("usage") if isinstance(message, dict) else None
+            if isinstance(raw, dict):
+                parts = tuple(raw.get(key, 0) for key in (
+                    "input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+                ))
+                if "input_tokens" in raw and all(type(value) is int and value >= 0 for value in parts):
+                    usage["context_prompt_tokens"] = sum(parts)
+                    break
+    if tool in ("codex", "dsh"):
+        keys = _DSH_USAGE_KEYS if tool == "dsh" else ("usage",)
+        for event in events:
+            for key in keys:
+                raw = event.get(key)
+                if isinstance(raw, dict) and any(type(raw.get(name)) is int for name in (
+                    "cached_input_tokens", "cached_tokens", "cache_read_input_tokens", "cache_read_tokens",
+                )):
+                    usage["cached_tokens"] = result.cached_tokens
+    if tool == "opencode":
+        for event in events:
+            if event.get("type") != "step_finish":
+                continue
+            part = event.get("part")
+            tokens = part.get("tokens") if isinstance(part, dict) else None
+            cache = tokens.get("cache") if isinstance(tokens, dict) else None
+            if isinstance(cache, dict) and any(
+                type(cache.get(name)) is int for name in ("read", "cache_read", "cached_tokens")
+            ):
+                usage["cached_tokens"] = result.cached_tokens
+    return usage
 
 
 def _workspace(root: Path, cwd_factory: Callable[[Path], Path] | None) -> Path:
@@ -159,6 +214,19 @@ def _extract_dsh_thinking(stdout: str) -> str:
         text for event in _json_events(stdout)
         if event.get("type") == "thinking" and isinstance(text := event.get("text"), str) and text
     ]
+    return "\n\n".join(blocks)
+
+
+def _extract_opencode_thinking(stdout: str) -> str:
+    """Extract concatenated reasoning blocks from OpenCode JSONL stdout."""
+    blocks: list[str] = []
+    for event in _json_events(stdout):
+        if event.get("type") != "reasoning":
+            continue
+        part = event.get("part")
+        text = part.get("text") if isinstance(part, dict) else None
+        if isinstance(text, str) and text:
+            blocks.append(text)
     return "\n\n".join(blocks)
 
 
@@ -293,11 +361,24 @@ def run_read_only_cli(
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     pending = ""
 
-    def _process_dsh_line(line: str) -> None:
+    def _process_stream_line(line: str) -> None:
         event = _json_object(line)
         if event is None:
             return
         event_type = event.get("type")
+        if tool == "opencode":
+            part = event.get("part")
+            text_val = part.get("text") if isinstance(part, dict) else None
+            if not isinstance(text_val, str) or not text_val:
+                return
+            if event_type == "reasoning":
+                streamed_thinking.append(text_val)
+                if on_thinking_delta is not None and (cancel is None or not cancel.cancelled):
+                    on_thinking_delta(text_val)
+            elif event_type == "text":
+                if on_delta is not None and (cancel is None or not cancel.cancelled):
+                    on_delta(text_val)
+            return
         text_val = event.get("text")
         if not isinstance(text_val, str) or not text_val:
             return
@@ -309,14 +390,18 @@ def run_read_only_cli(
             if on_delta is not None and (cancel is None or not cancel.cancelled):
                 on_delta(text_val)
 
-    def _on_dsh_chunk(chunk: bytes) -> None:
+    def _on_stream_chunk(chunk: bytes) -> None:
         nonlocal pending
         pending += decoder.decode(chunk, final=False)
         while "\n" in pending:
             line, pending = pending.split("\n", 1)
-            _process_dsh_line(line)
+            _process_stream_line(line)
 
-    stream_hook = _on_dsh_chunk if tool == "dsh" and (on_delta is not None or on_thinking_delta is not None) else None
+    stream_hook = (
+        _on_stream_chunk
+        if tool in ("dsh", "opencode") and (on_delta is not None or on_thinking_delta is not None)
+        else None
+    )
 
     with tempfile.TemporaryDirectory(prefix="vibebaton-assistant-") as tmp:
         root = Path(tmp).resolve()
@@ -336,7 +421,7 @@ def run_read_only_cli(
     if stream_hook is not None:
         pending += decoder.decode(b"", final=True)
         if pending:
-            _process_dsh_line(pending)
+            _process_stream_line(pending)
 
     if result is None:
         return ReadOnlyCliResult(model=spec, text="", usage=None, cancelled=True)
@@ -346,6 +431,10 @@ def run_read_only_cli(
     thinking = (
         "\n\n".join(streamed_thinking)
         if streamed_thinking
-        else (_extract_dsh_thinking(result.stdout) if tool == "dsh" else "")
+        else (
+            _extract_dsh_thinking(result.stdout)
+            if tool == "dsh"
+            else (_extract_opencode_thinking(result.stdout) if tool == "opencode" else "")
+        )
     )
     return ReadOnlyCliResult(model=spec, text=text, usage=_usage(result, tool), cancelled=False, thinking=thinking)

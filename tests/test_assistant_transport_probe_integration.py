@@ -219,10 +219,17 @@ model = "workspace-model@low"
         status, _, result = self.get(_MODELS)
         self.assertEqual(status, 200, result)
         self.assertEqual(result["source"], "fixture_http")
-        self.assertEqual([provider["name"] for provider in result["providers"]], ["gemini_http", "fixture_http"])
-        self.assertIn("gemini-4-carbon", [model["id"] for model in result["providers"][0]["models"]])
+        self.assertEqual(
+            [provider["name"] for provider in result["providers"]],
+            ["fixture_http", "openai_http", "gemini_http", "opencode_http"],
+        )
+        providers_by_name = {provider["name"]: provider for provider in result["providers"]}
+        self.assertTrue(providers_by_name["fixture_http"]["configured"])
+        self.assertTrue(providers_by_name["openai_http"]["configured"])
+        self.assertFalse(providers_by_name["gemini_http"]["configured"])
+        self.assertIn("gemini-4-carbon", [model["id"] for model in providers_by_name["gemini_http"]["models"]])
         self.assertEqual(result["models"], [{"id": "workspace-model", "label": "workspace-model", "efforts": ["low"]}])
-        self.assertEqual(result["models"], result["providers"][1]["models"])
+        self.assertEqual(result["models"], providers_by_name["fixture_http"]["models"])
 
         status, _, result = self.send_json(_PROBE, {})
         self.assertEqual(status, 200, result)

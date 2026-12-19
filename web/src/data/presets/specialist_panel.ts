@@ -8,7 +8,7 @@ export const specialist_panel: WorkflowGraph = {
   description: 'A read-only specialist panel audits the RFC from three perspectives in parallel. A Claude Sonnet synthesizer merges their reports into one plan, isolated DSH workers implement it, and a mechanical gate plus AI review feed final human sign-off.',
   recommended_for: ['Design and content reviews', 'Security-sensitive RFC validation', 'Multi-perspective feature planning'],
   category: 'panel',
-  required_providers: ['claude_sub', 'gemini_http', 'codex_sub', 'dsh_opencode'],
+  required_providers: ['claude_sub', 'gemini_http', 'codex_sub', 'opencode_cli'],
   cost_tier: 'medium',
   nodes: [
     {
@@ -49,7 +49,7 @@ export const specialist_panel: WorkflowGraph = {
       label: 'Isolated Workers',
       role: 'bulk_worker',
       position: { x: 680, y: 200 },
-      config: { provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@max', concurrency: 4 },
+      config: { provider: 'opencode_cli', model: 'deepseek-v4.1-flash@max', concurrency: 4 },
     },
     {
       id: 'mechanical_gate',

@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { WORKSPACE_CHANGED_EVENT, WORKSPACE_READINESS_CHANGED_EVENT } from '../../lib/workspaceEvents';
 import type { AssistantApiClient, AssistantChat } from './api';
-import { createAssistantStore, isGenerating, latestPendingCard, pendingCards } from './assistantStore';
+import {
+  autoCompactRatio, canCompact, contextPercent, contextWindowTokens, createAssistantStore, isGenerating,
+  latestPendingCard, pendingCards, quotaCooldownSeconds,
+} from './assistantStore';
 import type {
-  AssistantProfile, AssistantProfileResponse, BoundaryView, CardView, ChatEvent, ChatRequest, ConfirmCardResult, ContextDivider,
+  AssistantCompactResult, AssistantProfile, AssistantProfileResponse, AssistantQuota, BoundaryView, CardView,
+  ChatEvent, ChatRequest, ConfirmCardResult, ContextDivider,
   DismissCardResult, RefreshCardResult, Tier, TierDecision, WorkspaceIdentity,
 } from './types';
 import { isStreamingTier, tierFromDecision } from './types';
@@ -25,7 +29,9 @@ function scriptedChats() {
   const dismissCard = vi.fn<(id: string) => Promise<DismissCardResult>>();
   const fetchWorkspaceInfo = vi.fn<AssistantApiClient['fetchWorkspaceInfo']>();
   const fetchProfile = vi.fn<AssistantApiClient['fetchProfile']>();
-  const client = { startChat, confirmCard, refreshCard, dismissCard, fetchWorkspaceInfo, fetchProfile };
+  const compactSession = vi.fn<AssistantApiClient['compactSession']>();
+  const fetchQuota = vi.fn<AssistantApiClient['fetchQuota']>();
+  const client = { startChat, confirmCard, refreshCard, dismissCard, fetchWorkspaceInfo, fetchProfile, compactSession, fetchQuota };
   return { store: createAssistantStore(client), turns, ...client };
 }
 
@@ -43,6 +49,18 @@ const card: CardView = {
   afterRepoRead: false, relaxing: false, status: 'pending',
 };
 
+const fixtureConnection = {
+  channel: 'api', provider: 'first', model: 'medium-model', tierDecision: 'page_only',
+  dataDestination: 'fixture.invalid', effort: 'medium', window_tokens: 100_000, compact_ratio: 0.77,
+} as const;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
 function finishTurn(turn: Turn, workspace: WorkspaceIdentity, text = 'Here is a preview.') {
   turn.emit({ type: 'done', session_id: sessionId, text, stopped: false, tier: 'page_only', references: [],
     usage: null, reported_cost_usd: null, workspace });
@@ -56,6 +74,310 @@ async function showCards({ store, turns }: ReturnType<typeof scriptedChats>, ...
   finishTurn(turn, workspaceA);
   await send;
 }
+
+describe('Assistant context, quota and action interlocks', () => {
+  test('releases local generation before an accepted server stop receipt returns', async () => {
+    const { store, turns } = scriptedChats();
+    const answer = store.send('Stop this answer locally');
+    const turn = turns[0];
+    const receipt = deferred<Awaited<ReturnType<AssistantChat['stop']>>>();
+    vi.mocked(turn.chat.stop).mockImplementationOnce(() => {
+      turn.finish();
+      return receipt.promise;
+    });
+    await store.stop();
+    await answer;
+    expect(store.getSnapshot().activeAnswer).toBeNull();
+    receipt.resolve({ stopped: true, session_id: sessionId });
+  });
+
+  test('keeps Context usage distinct from billed input and reads the current model window', async () => {
+    const { store, turns } = scriptedChats();
+    store.setCurrentWorkspace(workspaceA);
+    store.setConnection(fixtureConnection);
+    const answer = store.send('Analyze this');
+    const turn = turns[0];
+    turn.emit({ type: 'status', phase: 'answering', session_id: sessionId,
+      channel: 'api', provider: 'first', model: 'medium-model', tier: 'page_only' });
+    expect(store.getSnapshot().connection).toEqual(fixtureConnection);
+    const telemetry = {
+      context_prompt_tokens: 34_000, total_input_tokens: 130_000, window_tokens: 100_000, model_ms: 4200,
+    };
+    turn.emit({ type: 'done', session_id: sessionId, text: 'Done', stopped: false, tier: 'page_only',
+      references: [], usage: null, reported_cost_usd: null, telemetry,
+      suggestions: ['  First? ', 'First?', 'Second?', 'Third?', 'Fourth?'] });
+    turn.finish();
+    await answer;
+
+    const state = store.getSnapshot();
+    expect(state.telemetry).toEqual(telemetry);
+    expect(state.messages.at(-1)).toMatchObject({ telemetry });
+    expect(state.suggestions).toEqual(['First?', 'Second?', 'Third?']);
+    expect(autoCompactRatio(state)).toBe(0.77);
+    expect(contextPercent(state.telemetry?.context_prompt_tokens, contextWindowTokens(state))).toBe(34);
+    const { window_tokens: _previousWindow, ...connection } = fixtureConnection;
+    store.setConnection({ ...connection, model: 'new-model' });
+    expect(contextWindowTokens(store.getSnapshot())).toBeNull();
+    expect(contextPercent(state.telemetry?.context_prompt_tokens, contextWindowTokens(store.getSnapshot(), 200_000))).toBe(17);
+  });
+
+  test('compacts once when measured context reaches the chosen limit and keeps total cost across chats', async () => {
+    const fixture = scriptedChats();
+    const { store, turns, compactSession } = fixture;
+    store.setCurrentWorkspace(workspaceA);
+    fixture.fetchQuota.mockResolvedValue({
+      provider: 'first', monthly_cost_usd: null, remaining_percent: 72, requests: 4,
+      cooldown_until: null, reset_at: null, unlimited: false,
+    });
+    store.setConnection({ ...fixtureConnection, compact_ratio: .8 });
+    await showCards(fixture);
+    await store.refreshQuota('first');
+    const result = deferred<AssistantCompactResult>();
+    compactSession.mockReturnValueOnce(result.promise);
+    const sent = store.send('Next turn');
+    turns[1].emit({
+      type: 'done', session_id: sessionId, text: 'Done', stopped: false, tier: 'page_only',
+      references: [], usage: null, reported_cost_usd: null,
+      telemetry: { context_prompt_tokens: 80_000, total_cost_usd: 1.24, total_cost_source: 'api_estimate' },
+    });
+    turns[1].finish();
+    await sent;
+    expect(compactSession).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().compactPhase).toBe('compacting');
+    result.resolve({ before_tokens: 80_000, after_tokens: 48_000, released_tokens: 32_000, retained_turns: 1,
+      divider: { kind: 'compacted', note: '', archived_messages: [] } });
+    await result.promise;
+    expect(store.getSnapshot().compactPhase).toBe('done');
+    expect(store.getSnapshot().telemetry?.context_prompt_tokens).toBe(48_000);
+    expect(store.newConversation()).toBe(true);
+    expect(store.getSnapshot().telemetry).toEqual({ total_cost_usd: 1.24, total_cost_source: 'api_estimate' });
+  });
+
+  test('a newly selected model cannot auto-compact before its provider cooldown is checked', async () => {
+    const fixture = scriptedChats();
+    const { store, turns, fetchQuota, compactSession } = fixture;
+    store.setCurrentWorkspace(workspaceA);
+    await showCards(fixture);
+    const sent = store.send('High usage on a smaller model');
+    turns[1].emit({
+      type: 'done', session_id: sessionId, text: 'Done', stopped: false, tier: 'page_only',
+      references: [], usage: null, reported_cost_usd: null, telemetry: { context_prompt_tokens: 80_000 },
+    });
+    turns[1].finish();
+    await sent;
+    const meter = deferred<Awaited<ReturnType<AssistantApiClient['fetchQuota']>>>();
+    fetchQuota.mockReturnValueOnce(meter.promise);
+    store.setConnection(fixtureConnection);
+    const check = store.compactIfNeeded();
+    expect(compactSession).not.toHaveBeenCalled();
+    meter.resolve({ provider: 'first', monthly_cost_usd: null, remaining_percent: 0, requests: 4,
+      cooldown_until: Date.now() / 1000 + 120, reset_at: null, unlimited: false });
+    await check;
+    expect(compactSession).not.toHaveBeenCalled();
+  });
+
+  test('blocks confirm, send and mode changes during compaction and keeps the full transcript', async () => {
+    const fixture = scriptedChats();
+    const { store, compactSession, confirmCard, startChat, turns } = fixture;
+    await showCards(fixture, card);
+    const sent = store.send('Newest retained question');
+    finishTurn(turns.at(-1)!, workspaceA, 'Newest retained answer');
+    await sent;
+    store.setConnection(fixtureConnection);
+    store.setDraft('Keep my draft');
+    const initial = store.getSnapshot();
+    const compaction = deferred<AssistantCompactResult>();
+    compactSession.mockReturnValueOnce(compaction.promise);
+
+    const compact = store.compact();
+    expect(store.getSnapshot().compactPhase).toBe('compacting');
+    expect(store.newConversation('temporary')).toBe(false);
+    await store.send('Should not be sent');
+    await store.confirmCard(card.cardId);
+    expect(confirmCard).not.toHaveBeenCalled();
+    expect(startChat).toHaveBeenCalledTimes(2);
+
+    compaction.resolve({
+      divider: { kind: 'compacted', note: 'Recorded', archived_messages: [] },
+      released_tokens: 30_000, before_tokens: 76_000, after_tokens: 46_000, retained_turns: 1,
+    });
+    await compact;
+    expect(compactSession).toHaveBeenCalledExactlyOnceWith(sessionId, workspaceA);
+    const done = store.getSnapshot();
+    expect(done.messages).toBe(initial.messages);
+    expect(done.draft).toBe('Keep my draft');
+    expect(done.compactPhase).toBe('done');
+    expect(done.telemetry?.context_prompt_tokens).toBe(46_000);
+    expect(done.dividers.at(-1)).toMatchObject({ beforeMessageIndex: 3, released_tokens: 30_000 });
+    expect(done.messages[3]).toMatchObject({ role: 'user', content: 'Newest retained question' });
+    await store.compact();
+    expect(compactSession).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([undefined, 1])('puts the auto divider before the first retained turn (%s retained metadata)', async (retained_turns) => {
+    const fixture = scriptedChats();
+    const { store, turns } = fixture;
+    await showCards(fixture);
+    const second = store.send('Retained previous turn');
+    const previous = turns.at(-1)!;
+    previous.emit({
+      type: 'done', session_id: sessionId, text: 'Retained', stopped: false, tier: 'page_only', references: [],
+      usage: null, reported_cost_usd: null, telemetry: { context_prompt_tokens: 7200 },
+    });
+    previous.finish();
+    await second;
+    const third = store.send('Current request');
+    const active = turns.at(-1)!;
+    active.emit({ type: 'status', phase: 'compacting', session_id: sessionId });
+    active.emit({ type: 'status', phase: 'context', session_id: sessionId, after_tokens: 8200, released_tokens: 0 });
+    expect(store.getSnapshot()).toMatchObject({ compactPhase: 'idle', telemetry: { context_prompt_tokens: 7200 } });
+    active.emit({
+      type: 'status', phase: 'context', session_id: sessionId, before_tokens: 8200, after_tokens: 5000,
+      released_tokens: 3200, retained_turns, divider: {
+        kind: 'compacted', note: '', archived_messages: [
+          { role: 'user', content: 'Summary of the earlier conversation\nSynthetic', tool_calls: [], tool_call_id: null },
+          { role: 'user', content: 'Suggest a change', tool_calls: [], tool_call_id: null },
+        ],
+      },
+    });
+    expect(store.getSnapshot().dividers.at(-1)?.beforeMessageIndex).toBe(2);
+    expect(store.getSnapshot().messages[2]).toMatchObject({ role: 'user', content: 'Retained previous turn' });
+    finishTurn(active, workspaceA);
+    await third;
+  });
+
+  test('discards a manual response from the previous workspace and unlocks automatic cancellation', async () => {
+    const fixture = scriptedChats();
+    const { store, compactSession, turns } = fixture;
+    await showCards(fixture, card);
+    store.setConnection(fixtureConnection);
+    const compaction = deferred<AssistantCompactResult>();
+    compactSession.mockReturnValueOnce(compaction.promise);
+    const compact = store.compact();
+    store.setCurrentWorkspace(workspaceB);
+    compaction.resolve({ divider: null, released_tokens: 5, before_tokens: 10, after_tokens: 5 });
+    await compact;
+    expect(store.getSnapshot()).toMatchObject({ compactPhase: 'idle', compaction: null, dividers: [] });
+
+    const answer = store.send('Work in the new project');
+    turns.at(-1)!.emit({ type: 'status', session_id: sessionId, phase: 'compacting' });
+    expect(store.getSnapshot().compactPhase).toBe('compacting');
+    await store.stop();
+    await answer;
+    expect(store.getSnapshot().compactPhase).toBe('idle');
+  });
+
+  test('locks the draft, sender, other cards and compaction while awaiting a confirmation receipt', async () => {
+    const fixture = scriptedChats();
+    const { store, compactSession, confirmCard, startChat } = fixture;
+    const secondCard = { ...card, cardId: 'unrelated' };
+    await showCards(fixture, card, secondCard);
+    store.setConnection(fixtureConnection);
+    store.setDraft('Existing draft');
+    const receipt = deferred<ConfirmCardResult>();
+    confirmCard.mockReturnValueOnce(receipt.promise);
+    const confirm = store.confirmCard(card.cardId);
+    expect(store.getSnapshot().busyCardId).toBe(card.cardId);
+    expect(store.newConversation('temporary')).toBe(false);
+    expect(canCompact(store.getSnapshot())).toBe(false);
+    store.setDraft('Blocked edit');
+    await store.send('Blocked send');
+    await store.confirmCard(secondCard.cardId);
+    await store.compact();
+    expect(compactSession).not.toHaveBeenCalled();
+    expect(startChat).toHaveBeenCalledTimes(1);
+    expect(confirmCard).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().draft).toBe('Existing draft');
+
+    receipt.reject(new Error('Receipt lost'));
+    await expect(confirm).rejects.toThrow('Receipt lost');
+    expect(store.getSnapshot().busyCardId).toBeNull();
+    expect(canCompact(store.getSnapshot())).toBe(true);
+  });
+
+  test('isolates late quota results by provider and keeps the meter when manual sync fails', async () => {
+    const { store, fetchQuota, startChat, turns, compactSession } = scriptedChats();
+    const quota = {
+      provider: 'first', provider_label: 'First', remaining_percent: 22, unlimited: false,
+      cooldown_until: Date.now() / 1000 + 300, reset_at: null, requests: 42, monthly_cost_usd: null,
+    } satisfies AssistantQuota;
+    const oldRequest = deferred<AssistantQuota>();
+    fetchQuota.mockReturnValueOnce(oldRequest.promise)
+      .mockResolvedValueOnce({ ...quota, provider: 'second', remaining_percent: 72, cooldown_until: null });
+    store.setConnection(fixtureConnection);
+    const first = store.refreshQuota('first');
+    expect(store.refreshQuota('first', true)).toBe(first);
+    store.setConnection({ ...fixtureConnection, provider: 'second' });
+    await store.refreshQuota('second');
+    oldRequest.resolve(quota);
+    await first;
+    expect(store.getSnapshot().quotas.second?.quota?.remaining_percent).toBe(72);
+    expect(quotaCooldownSeconds(store.getSnapshot().quotas.first?.quota, quota.cooldown_until - 60)).toBe(60);
+    expect(quotaCooldownSeconds(quota, quota.cooldown_until)).toBe(0);
+
+    const send = store.send('Second provider is ready');
+    finishTurn(turns.at(-1)!, workspaceA);
+    await send;
+    fetchQuota.mockResolvedValueOnce({ ...quota, remaining_percent: null, requests: null, sync_failed: true });
+    await store.refreshQuota('first', true);
+    expect(store.getSnapshot().quotas.first).toMatchObject({
+      error: true, loading: false, quota: { remaining_percent: 22, requests: 42, cooldown_until: quota.cooldown_until },
+    });
+    store.setConnection(fixtureConnection);
+    await store.send('First provider remains rate limited');
+    expect(startChat).toHaveBeenCalledTimes(1);
+    await store.compact();
+    expect(compactSession).not.toHaveBeenCalled();
+  });
+
+  test('honors a streamed retry delay even when an older quota response arrives afterward', async () => {
+    const { store, turns, fetchQuota, compactSession } = scriptedChats();
+    const meter = deferred<AssistantQuota>();
+    fetchQuota.mockReturnValueOnce(meter.promise);
+    store.setConnection(fixtureConnection);
+    const quota = store.refreshQuota(fixtureConnection.provider);
+    const sent = store.send('Show context');
+    const turn = turns[0];
+    turn.emit({
+      type: 'error', session_id: sessionId, code: 'MODEL_ERROR', error: 'Provider rate limit',
+      provider: fixtureConnection.provider, retry_after_sec: 100,
+    });
+    turn.finish();
+    await sent;
+    expect(quotaCooldownSeconds(store.getSnapshot().quotas.first?.quota)).toBeGreaterThan(90);
+
+    meter.resolve({
+      provider: fixtureConnection.provider, remaining_percent: 72, cooldown_until: null, reset_at: null,
+      requests: 42, monthly_cost_usd: null, unlimited: false,
+    });
+    await quota;
+    expect(quotaCooldownSeconds(store.getSnapshot().quotas.first?.quota)).toBeGreaterThan(90);
+    expect(store.getSnapshot().quotas.first?.quota?.remaining_percent).toBe(72);
+    expect(canCompact(store.getSnapshot())).toBe(false);
+    await store.compact();
+    expect(compactSession).not.toHaveBeenCalled();
+  });
+
+  test('undoes a fresh temporary conversation in memory and discards undo after sending', async () => {
+    const fixture = scriptedChats();
+    const { store, turns } = fixture;
+    await showCards(fixture, card);
+    store.setDraft('Project draft');
+    const project = store.getSnapshot();
+    expect(store.newConversation('temporary')).toBe(true);
+    expect(store.getSnapshot()).toMatchObject({ mode: 'temporary', draft: '', messages: [], suggestions: [] });
+    expect(store.undoTemporaryConversation()).toBe(true);
+    expect(store.getSnapshot()).toMatchObject({
+      mode: 'project', draft: project.draft, messages: project.messages, sessionId: project.sessionId,
+    });
+    store.newConversation('temporary');
+    const send = store.send('Temporary message');
+    expect(store.undoTemporaryConversation()).toBe(false);
+    finishTurn(turns.at(-1)!, workspaceA);
+    await send;
+    expect(store.getSnapshot().mode).toBe('temporary');
+  });
+});
 
 describe('Assistant store', () => {
   test('shares visibility changes through stable, subscribable snapshots', () => {

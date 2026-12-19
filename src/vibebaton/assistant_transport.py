@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import atexit
 import http.client
 import json
 import socket
 import threading
+import time
 import urllib.parse
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, NoReturn, TypedDict
+from typing import Literal, NoReturn, NotRequired, TypedDict
 
 from . import anthropic_messages, openai_responses, opencode_api
 from .assistant_cli import run_read_only_cli as run_read_only_cli
+from .quota_parser import parse_quota_signal
 from .studio_settings import anthropic_workspace_headers
 
 
@@ -51,6 +55,9 @@ class ToolSpec:
 class TokenUsage(TypedDict):
     prompt_tokens: int
     completion_tokens: int
+    cached_tokens: NotRequired[int]
+    cache_creation_tokens: NotRequired[int]
+    cache_creation_1h_tokens: NotRequired[int]
 
 
 @dataclass(frozen=True)
@@ -63,6 +70,7 @@ class TransportResult:
     finish_reason: str | None = None
     cancelled: bool = False
     thinking: str = ""
+    billed_cost_usd: float | None = None
 
 
 class CancelToken:
@@ -112,9 +120,10 @@ class TransportError(RuntimeError):
     inspecting provider bodies, which may echo the key or the full URL.
     """
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, retry_after_sec: float | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.retry_after_sec = retry_after_sec
 
 
 class ContextTooLongError(TransportError):
@@ -221,6 +230,7 @@ def _request_payload(
         payload["reasoning_effort"] = effort
     if stream:
         payload["stream"] = True
+        payload["stream_options"] = {"include_usage": True}
     return payload
 
 
@@ -230,10 +240,34 @@ def _parse_usage(value: object) -> TokenUsage | None:
     prompt_tokens = value.get("prompt_tokens")
     completion_tokens = value.get("completion_tokens")
     if type(prompt_tokens) is not int or type(completion_tokens) is not int:
-        return None
+        # Some compatible gateways forward native Messages usage as-is.
+        return anthropic_messages._assistant_usage(value)
     if prompt_tokens < 0 or completion_tokens < 0:
         return None
-    return TokenUsage(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+    usage = TokenUsage(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
+    details = value.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, Mapping) else None
+    if cached is None:
+        cached = value.get("prompt_cache_hit_tokens", value.get("cache_read_input_tokens"))
+    if type(cached) is int and 0 <= cached <= prompt_tokens:
+        usage["cached_tokens"] = cached
+    creation = details.get("cache_creation_tokens") if isinstance(details, Mapping) else None
+    if creation is None:
+        creation = value.get("cache_creation_input_tokens")
+    if type(creation) is int and 0 <= creation <= prompt_tokens - usage.get("cached_tokens", 0):
+        usage["cache_creation_tokens"] = creation
+    return usage
+
+
+def _billed_cost(value: object) -> float | None:
+    # Only consume a field explicitly identified as a USD charge.
+    amount = value.get("billed_cost_usd") if isinstance(value, Mapping) else None
+    if type(amount) not in (int, float) or not 0 <= amount < float("inf"):
+        return None
+    try:
+        return float(amount)
+    except OverflowError:
+        return None
 
 
 def _parse_tool_calls(value: object) -> list[ToolCall]:
@@ -290,12 +324,30 @@ def _raise_model_error(detail: str, reason: str) -> NoReturn:
     raise TransportError(reason)
 
 
-def _raise_http_error(response: http.client.HTTPResponse) -> NoReturn:
+def _http_error_detail(response: http.client.HTTPResponse) -> str:
+    return response.read(_MAX_ERROR_BYTES).decode("utf-8", errors="replace")
+
+
+def _rejects_stream_options(detail: str) -> bool:
+    lowered = detail.casefold()
+    return "stream_options" in lowered and any(marker in lowered for marker in (
+        "unsupported", "not supported", "unknown", "unexpected", "unrecognized",
+        "extra inputs are not permitted", "not allowed",
+    ))
+
+
+def _raise_http_error(response: http.client.HTTPResponse, detail: str | None = None) -> NoReturn:
     reason = _HTTP_ERROR_REASONS.get(response.status)
     if reason is not None:
-        raise TransportError(reason)
-    detail = response.read(_MAX_ERROR_BYTES).decode("utf-8", errors="replace")
-    _raise_model_error(detail, f"Chat Completions request failed (HTTP {response.status})")
+        retry = response.getheader("Retry-After") if response.status == 429 else None
+        seconds = None
+        if retry:
+            seconds = parse_quota_signal("", provider_type="http", headers={"Retry-After": retry}).retry_after_sec
+        raise TransportError(reason, retry_after_sec=seconds)
+    _raise_model_error(
+        detail if detail is not None else _http_error_detail(response),
+        f"Chat Completions request failed (HTTP {response.status})",
+    )
 
 
 def _network_error(exc: OSError | ValueError | http.client.HTTPException, timeout_sec: float) -> TransportError:
@@ -347,6 +399,7 @@ def _read_completion(
         text=content if isinstance(content, str) else "",
         tool_calls=_parse_tool_calls(message.get("tool_calls")),
         usage=_parse_usage(data.get("usage")),
+        billed_cost_usd=_billed_cost(data.get("usage")),
         finish_reason=finish_reason if isinstance(finish_reason, str) else None,
         thinking=reasoning if isinstance(reasoning, str) else "",
     )
@@ -362,6 +415,7 @@ def _read_stream(
     thinking_parts: list[str] = []
     assembled: dict[int, _ToolCallFragments] = {}
     usage: TokenUsage | None = None
+    billed_cost: float | None = None
     finish_reason: str | None = None
     while cancel_token is None or not cancel_token.cancelled:
         try:
@@ -383,6 +437,8 @@ def _read_stream(
         reported_usage = _parse_usage(chunk.get("usage"))
         if reported_usage is not None:
             usage = reported_usage
+        if (cost := _billed_cost(chunk.get("usage"))) is not None:
+            billed_cost = cost
         choices = chunk.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             continue
@@ -415,10 +471,155 @@ def _read_stream(
         text="".join(parts),
         tool_calls=tool_calls,
         usage=usage,
+        billed_cost_usd=billed_cost,
         finish_reason=finish_reason,
         cancelled=cancelled,
         thinking="".join(thinking_parts),
     )
+
+
+_POOL_IDLE_TTL_SEC = 55.0
+_POOL_MAX_PER_KEY = 4
+_POOL_MAX_TOTAL = 16
+_DRAIN_TAIL_BYTES = 4096
+_STALE_REUSED_ERRORS = (
+    http.client.RemoteDisconnected,
+    http.client.BadStatusLine,
+    BrokenPipeError,
+    ConnectionResetError,
+    ConnectionAbortedError,
+)
+_PoolKey = tuple[type[http.client.HTTPConnection], str, str, int]
+
+
+def _safe_close_connection(connection: http.client.HTTPConnection) -> None:
+    try:
+        connection.close()
+    except OSError:
+        pass
+
+
+class _ConnectionPool:
+    """Thread-safe LIFO pool of idle HTTP(S) Keep-Alive connections."""
+
+    def __init__(
+        self,
+        *,
+        idle_ttl_sec: float = _POOL_IDLE_TTL_SEC,
+        max_per_key: int = _POOL_MAX_PER_KEY,
+        max_total: int = _POOL_MAX_TOTAL,
+    ) -> None:
+        self._idle_ttl_sec = idle_ttl_sec
+        self._max_per_key = max_per_key
+        self._max_total = max_total
+        self._lock = threading.Lock()
+        self._buckets: dict[_PoolKey, deque[tuple[float, http.client.HTTPConnection]]] = {}
+
+    def _total_count(self) -> int:
+        return sum(len(bucket) for bucket in self._buckets.values())
+
+    def acquire(
+        self,
+        key: _PoolKey,
+        timeout_sec: float,
+        *,
+        force_fresh: bool = False,
+    ) -> tuple[http.client.HTTPConnection, bool]:
+        connection_class, _, host, port = key
+        reused_candidates: list[http.client.HTTPConnection] = []
+        discarded: list[http.client.HTTPConnection] = []
+        if not force_fresh:
+            now = time.monotonic()
+            with self._lock:
+                bucket = self._buckets.get(key)
+                while bucket:
+                    stored_at, conn = bucket.pop()
+                    if (now - stored_at) > self._idle_ttl_sec or conn.sock is None:
+                        discarded.append(conn)
+                        continue
+                    reused_candidates.append(conn)
+                if bucket is not None and not bucket:
+                    self._buckets.pop(key, None)
+
+        for conn in discarded:
+            _safe_close_connection(conn)
+
+        for idx, conn in enumerate(reused_candidates):
+            sock = conn.sock
+            if sock is None:
+                _safe_close_connection(conn)
+                continue
+            try:
+                conn.timeout = timeout_sec
+                sock.settimeout(timeout_sec)
+            except OSError:
+                _safe_close_connection(conn)
+                continue
+            # Put any remaining valid candidates back before returning the selected one.
+            remaining = reused_candidates[idx + 1 :]
+            if remaining:
+                with self._lock:
+                    bucket = self._buckets.setdefault(key, deque())
+                    now = time.monotonic()
+                    for extra in reversed(remaining):
+                        if len(bucket) < self._max_per_key:
+                            bucket.append((now, extra))
+                        else:
+                            _safe_close_connection(extra)
+            return conn, True
+
+        return connection_class(host, port, timeout=timeout_sec), False
+
+    def release(self, key: _PoolKey, conn: http.client.HTTPConnection) -> None:
+        if conn.sock is None:
+            _safe_close_connection(conn)
+            return
+        evicted: list[http.client.HTTPConnection] = []
+        now = time.monotonic()
+        with self._lock:
+            bucket = self._buckets.setdefault(key, deque())
+            bucket.append((now, conn))
+            while len(bucket) > self._max_per_key:
+                _, old_conn = bucket.popleft()
+                evicted.append(old_conn)
+            while self._total_count() > self._max_total:
+                oldest_key: _PoolKey | None = None
+                oldest_ts = float("inf")
+                for b_key, b_deque in self._buckets.items():
+                    if b_deque and b_deque[0][0] < oldest_ts:
+                        oldest_ts = b_deque[0][0]
+                        oldest_key = b_key
+                if oldest_key is None:
+                    break
+                target_bucket = self._buckets[oldest_key]
+                _, old_conn = target_bucket.popleft()
+                if not target_bucket:
+                    self._buckets.pop(oldest_key, None)
+                evicted.append(old_conn)
+        for old_conn in evicted:
+            _safe_close_connection(old_conn)
+
+    def close_all(self) -> None:
+        with self._lock:
+            to_close = [
+                conn
+                for bucket in self._buckets.values()
+                for _, conn in bucket
+            ]
+            self._buckets.clear()
+        for conn in to_close:
+            _safe_close_connection(conn)
+
+
+_CONNECTION_POOL = _ConnectionPool()
+
+
+def close_idle_connections() -> None:
+    """Close all idle Keep-Alive connections held in the transport pool."""
+    _CONNECTION_POOL.close_all()
+
+
+atexit.register(close_idle_connections)
 
 
 def chat_completions(
@@ -437,6 +638,7 @@ def chat_completions(
     cancel_token: CancelToken | None = None,
     cancel: CancelToken | None = None,
     timeout: float | None = None,
+    session_id: str | None = None,
 ) -> TransportResult:
     """Submit one model turn to ``base_url`` with ``/chat/completions`` appended.
 
@@ -482,7 +684,6 @@ def chat_completions(
         payload = openai_responses.build_responses_payload(model, messages, tools, effort, stream)
     else:
         payload = _request_payload(model, messages, tools, effort, stream)
-    encoded = json.dumps(payload).encode("utf-8")
     request_headers = {"content-type": "application/json"}
     if stream:
         request_headers["accept"] = "text/event-stream"
@@ -498,49 +699,100 @@ def chat_completions(
         if headers:
             request_headers.update((name.lower(), value) for name, value in headers.items())
         request_headers.update(anthropic_workspace_headers(base_url, None, request_headers))
+    request_headers.update(
+        opencode_api.opencode_go_session_headers(
+            effective_base_url, request_headers, session_id=session_id,
+        )
+    )
+    request_headers.setdefault("connection", "keep-alive")
 
     connection_class = (
         http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
     )
     if port is None:
         port = connection_class.default_port
-    try:
-        connection = connection_class(host, port, timeout=timeout_sec)
-    except http.client.InvalidURL:
-        raise TransportError(_INVALID_BASE_URL) from None
-    try:
-        connection.connect()
-        if cancel_token is not None:
-            # getresponse may transfer the socket from the connection to the response.
-            sock = connection.sock
-            if sock is not None:
-                cancel_token.set_close_hook(lambda: _shutdown_socket(sock))
-            if cancel_token.cancelled:
-                return TransportResult(cancelled=True)
-        connection.request("POST", path, body=encoded, headers=request_headers)
-        with connection.getresponse() as response:
+    pool_key: _PoolKey = (connection_class, scheme, host, port)
+    body_bytes = json.dumps(payload).encode("utf-8")
+    force_fresh = False
+    while True:
+        try:
+            connection, reused = _CONNECTION_POOL.acquire(pool_key, timeout_sec, force_fresh=force_fresh)
+        except http.client.InvalidURL:
+            raise TransportError(_INVALID_BASE_URL) from None
+        keep_alive = False
+        try:
+            if not reused:
+                connection.connect()
+            if cancel_token is not None:
+                # getresponse may transfer the socket from the connection to the response.
+                sock = connection.sock
+                if sock is not None:
+                    cancel_token.set_close_hook(lambda: _shutdown_socket(sock))
+                if cancel_token.cancelled:
+                    return TransportResult(cancelled=True)
+            try:
+                connection.request("POST", path, body=body_bytes, headers=request_headers)
+                response = connection.getresponse()
+            except _STALE_REUSED_ERRORS:
+                if reused and not (cancel_token is not None and cancel_token.cancelled):
+                    force_fresh = True
+                    continue
+                raise
+            with response:
+                if cancel_token is not None and cancel_token.cancelled:
+                    return TransportResult(cancelled=True)
+                if not 200 <= response.status < 300:
+                    detail = None
+                    if "stream_options" in payload and response.status in (400, 422):
+                        detail = _http_error_detail(response)
+                        if _rejects_stream_options(detail):
+                            # Some Chat Completions-compatible services accept SSE without stream_options.
+                            del payload["stream_options"]
+                            body_bytes = json.dumps(payload).encode("utf-8")
+                            continue
+                    _raise_http_error(response, detail)
+                if anthropic:
+                    if stream:
+                        result = anthropic_messages.read_messages_stream(response, cancel_token, on_delta, on_thinking_delta)
+                    else:
+                        result = anthropic_messages.read_messages_completion(response, cancel_token)
+                elif use_responses:
+                    if stream:
+                        result = openai_responses.read_responses_stream(response, cancel_token, on_delta, on_thinking_delta)
+                    else:
+                        result = openai_responses.read_responses_completion(response, cancel_token)
+                elif stream:
+                    result = _read_stream(response, cancel_token, on_delta, on_thinking_delta)
+                else:
+                    result = _read_completion(response, cancel_token)
+                if not result.cancelled and not getattr(response, "will_close", True) and connection.sock is not None:
+                    if not response.isclosed():
+                        sock = connection.sock
+                        try:
+                            if sock is not None:
+                                sock.settimeout(0.5)
+                            response.read(_DRAIN_TAIL_BYTES)
+                        except (OSError, http.client.HTTPException):
+                            pass
+                        finally:
+                            if sock is not None:
+                                try:
+                                    sock.settimeout(timeout_sec)
+                                except OSError:
+                                    pass
+                    if response.isclosed() and connection.sock is not None:
+                        keep_alive = True
+                return result
+        except (TransportError, OSError, ValueError, http.client.HTTPException) as exc:
             if cancel_token is not None and cancel_token.cancelled:
                 return TransportResult(cancelled=True)
-            if not 200 <= response.status < 300:
-                _raise_http_error(response)
-            if anthropic:
-                if stream:
-                    return anthropic_messages.read_messages_stream(response, cancel_token, on_delta, on_thinking_delta)
-                return anthropic_messages.read_messages_completion(response, cancel_token)
-            if use_responses:
-                if stream:
-                    return openai_responses.read_responses_stream(response, cancel_token, on_delta, on_thinking_delta)
-                return openai_responses.read_responses_completion(response, cancel_token)
-            if stream:
-                return _read_stream(response, cancel_token, on_delta, on_thinking_delta)
-            return _read_completion(response, cancel_token)
-    except (TransportError, OSError, ValueError, http.client.HTTPException) as exc:
-        if cancel_token is not None and cancel_token.cancelled:
-            return TransportResult(cancelled=True)
-        if isinstance(exc, TransportError):
-            raise
-        raise _network_error(exc, timeout_sec) from None
-    finally:
-        if cancel_token is not None:
-            cancel_token.set_close_hook(None)
-        connection.close()
+            if isinstance(exc, TransportError):
+                raise
+            raise _network_error(exc, timeout_sec) from None
+        finally:
+            if cancel_token is not None:
+                cancel_token.set_close_hook(None)
+            if keep_alive:
+                _CONNECTION_POOL.release(pool_key, connection)
+            else:
+                _safe_close_connection(connection)

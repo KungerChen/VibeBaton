@@ -922,20 +922,57 @@ describe('Phase 15 assistant surfaces', () => {
     ['settings/PersonaSettings.css', /./],
   ] as const;
 
+  // The approved assistant prototype uses a half grid in the transcript and composer.
+  // Pin those values by selector, keeping the 4px check on all other declarations.
+  const cursor = ".assistant-panel__message[data-streaming-text='true'] > .markdown-view > p:last-child::after";
+  const generatingDot = ".assistant-panel__nav[data-generating='true']::after";
+  const approvedDetails: Record<string, Record<string, Record<string, string>>> = {
+    'assistant/AssistantPanel.css': {
+      '.assistant-panel__header': { padding: '0.625rem 1rem' },
+      '.assistant-panel__temporary': { padding: '0.125rem 0.5rem' },
+      '.assistant-panel__message': { 'margin-block-start': '0.625rem' },
+      '.assistant-panel__message--user': { padding: '0.5rem 0.875rem' },
+      '.assistant-panel__message--assistant > .markdown-view': { gap: '0.625rem' },
+      '.assistant-panel__message--assistant > .markdown-view :not(pre) > code': { padding: '0.125rem 0.25rem' },
+      [cursor]: { height: '0.875rem', 'margin-inline-start': '0.125rem', animation: 'assistant-panel-blink 900ms steps(1) infinite' },
+      '.assistant-panel__followups': { 'margin-top': '0.625rem' },
+      '.assistant-panel__navigation': { 'inset-block-end': '0.625rem' },
+      [generatingDot]: { 'inset-block-start': '2px', 'inset-inline-end': '2px', height: '6px' },
+      '.assistant-panel__toast': { 'inset-block-start': '0.625rem', padding: '0.375rem 0.75rem' },
+      '.assistant-panel__thinking': { gap: '0.375rem' },
+      '.assistant-panel__dots': { 'margin-inline-start': '0.125rem' },
+      '.assistant-panel__composer': { padding: '0.625rem 0.75rem' },
+      '.assistant-panel__composer-card': { gap: '0.375rem' },
+      '.assistant-panel__actions': { gap: '0.375rem' },
+      '.assistant-panel__send-stop': { height: '10px' },
+    },
+    'assistant/ConfirmCard.css': {
+      '.assistant-confirm-card__actions > button': { padding: '0.25rem 0.625rem' },
+    },
+  };
+
   test.each(styles)('%s follows the spacing grid and uses restrained effects', (file, selectors) => {
     const rules = phase9CssRules(`components/${file}`).filter(({ selector }) => selectors.test(selector));
     expect(rules.length).toBeGreaterThan(0);
+    const expected = approvedDetails[file] ?? {};
+    const actual: Record<string, Record<string, string>> = {};
     const violations = rules.flatMap(({ selector, body }) => parseDeclarations(body).flatMap(([property, value]) => {
+      if (expected[selector]?.[property] !== undefined) {
+        expect(value, selector + ' ' + property).toBe(expected[selector][property]);
+        (actual[selector] ??= {})[property] = value;
+        return [];
+      }
       const fillsContainer = /^(?:max-)?height$/.test(property) && value === '100%';
       const offGrid = SPACING_PROPERTY.test(property) && !fillsContainer && !usesGridSpacing(selector, value);
       const broadTransition = property.startsWith('transition') && /\ball\b/.test(value);
-      // The one looping effect allowed here: the thinking dots, which Phase 15 acceptance 13 requires
+      // In addition to the cursor above, Phase 15 acceptance 13 requires the thinking dots
       // until the first token arrives; they fade by opacity and stop under reduced motion.
       const thinkingDots = selector === '.assistant-panel__dot' && /^animation/.test(property);
       return offGrid || broadTransition || (forbiddenPhase9Effect(property, value) && !thinkingDots)
         ? [`${selector} { ${property}: ${value} }`]
         : [];
     }));
+    expect(actual).toEqual(expected);
     expect(violations).toEqual([]);
   });
 

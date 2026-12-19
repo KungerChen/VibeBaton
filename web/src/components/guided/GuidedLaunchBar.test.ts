@@ -110,7 +110,7 @@ describe('GuidedLaunchBar', () => {
   test('a partly ready panel stays available and names the missing specialists', () => {
     const partial = { ...recommendation, missing_panelists: ['codex_sub', 'dsh_opencode'] };
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ recommendation: partial, panelFailure: null })));
-    expect(html).toContain('Some specialists are not ready (OpenAI Codex, DSH)');
+    expect(html).toContain('Some specialists are not ready (OpenAI Codex, DeepSeek Harness · OpenCode Go)');
     expect(html).not.toMatch(/role="switch"[^>]*disabled=""/);
   });
 
@@ -250,7 +250,7 @@ describe('recommendation display helpers', () => {
     const effort = BUILTIN_MODEL_CATALOG.efforts.find((entry) => entry.id === 'high')!;
     expect(row).toEqual({ role: 'planner', roleLabel: 'planner', tool: 'OpenAI Codex', model: model.label, effort: effort.label });
     expect(teamRows({ roles: { bulk_worker: 'dsh_opencode' }, model_overrides: {} }, BUILTIN_MODEL_CATALOG, 'zh', '工具默认')[0])
-      .toMatchObject({ tool: 'DSH', model: '工具默认', effort: '' });
+      .toMatchObject({ tool: 'DeepSeek Harness · OpenCode Go', model: '工具默认', effort: '' });
   });
 
   test.each([
@@ -713,7 +713,7 @@ describe('specialists the user chooses', () => {
     const chosen = assignPanelist(planned, 'ux_copy', { provider: 'dsh_opencode' }, BUILTIN_MODEL_CATALOG);
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, panelProps({ panelists: chosen })));
     const flash = BUILTIN_MODEL_CATALOG.models.find((entry) => entry.id === 'deepseek-v4.1-flash')!.label;
-    expect(/guided-launch-bar__confirm-team">(.*?)<\/ul>/.exec(html)![1]).toContain(`UX &amp; Copy: DSH · ${flash}`);
+    expect(/guided-launch-bar__confirm-team">(.*?)<\/ul>/.exec(html)![1]).toContain(`UX &amp; Copy: DeepSeek Harness · OpenCode Go · ${flash}`);
     expect(html).toContain(copy.panelCustom);
     expect(html).not.toContain('Picked by Arena');
     expect(html).toContain(copy.panelReset);

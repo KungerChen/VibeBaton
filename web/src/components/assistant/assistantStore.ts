@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError } from '../../api/client';
 import type { Locale } from '../../i18n/messages';
 import {
@@ -8,7 +8,8 @@ import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
 import { assistantApi, detectSecret, type AssistantApiClient, type AssistantChat } from './api';
 import { tierFromDecision } from './types';
 import type {
-  AssistantProfile, AssistantProfileResponse, BoundaryView, CardAction, CardError, CardResult, CardView,
+  AssistantCompaction, AssistantCompactResult, AssistantProfile, AssistantProfileResponse, AssistantQuota, AssistantTelemetry,
+  BoundaryView, CardAction, CardError, CardResult, CardView,
   ChatChannel, ChatEvent, ChatReference, ChatRequest, ConfirmCardResult, ContextDivider, ConversationMode,
   DismissCardResult, NavigateView, RefreshCardResult, Tier, TierDecision, ViewContext, WorkspaceIdentity,
 } from './types';
@@ -38,18 +39,19 @@ interface AnswerTurn {
   readonly beforeMessageIndex: number;
   readonly attachments: AssistantAttachment[];
   workspace: WorkspaceIdentity | null;
+  provider: string | null;
 }
 
 export type AssistantMessage = Readonly<
   | { role: 'user'; content: string }
   | {
     role: 'assistant'; content: string; thinking?: string; stopped: boolean;
-    references: readonly ChatReference[]; workspace: WorkspaceIdentity | null;
+    references: readonly ChatReference[]; workspace: WorkspaceIdentity | null; telemetry?: AssistantTelemetry;
   }
 > | AssistantAttachment;
 
 export interface DividerEntry extends ContextDivider {
-  /** Insert this divider before the question whose answer triggered tidying. */
+  /** Insert immediately before the first retained turn. */
   readonly beforeMessageIndex: number;
 }
 
@@ -62,6 +64,8 @@ export interface AssistantConnection {
   readonly dataDestination: string | null;
   /** Reasoning effort chosen in settings; absent means the model's default. */
   readonly effort?: string | null;
+  readonly window_tokens?: number;
+  readonly compact_ratio?: number;
 }
 
 type AnswerStatus = 'starting' | 'answering' | 'tool';
@@ -77,6 +81,13 @@ export interface ActiveAnswer {
 }
 
 type WorkspaceVerification = 'checking' | 'verified' | 'failed';
+type CompactPhase = 'idle' | 'compacting' | 'done' | 'error';
+
+export interface QuotaState {
+  readonly quota: AssistantQuota | null;
+  readonly loading: boolean;
+  readonly error: boolean;
+}
 
 export interface AssistantState {
   readonly open: boolean;
@@ -90,30 +101,111 @@ export interface AssistantState {
   readonly messages: readonly AssistantMessage[];
   readonly dividers: readonly DividerEntry[];
   readonly activeAnswer: ActiveAnswer | null;
+  readonly busyCardId: string | null;
+  readonly compactPhase: CompactPhase;
+  readonly compaction: AssistantCompaction | null;
+  readonly telemetry: AssistantTelemetry | null;
+  readonly suggestions: readonly string[];
+  readonly quotas: Readonly<Record<string, QuotaState | undefined>>;
   readonly tier: Tier;
   readonly connection: AssistantConnection | null;
   readonly error: Readonly<{ code: string; message?: string }> | null;
 }
 
-const initialState: AssistantState = {
-  open: false,
+const emptyConversation = {
   sessionId: null,
+  draft: '',
+  messages: [],
+  dividers: [],
+  activeAnswer: null,
+  compactPhase: 'idle',
+  compaction: null,
+  telemetry: null,
+  suggestions: [],
+  error: null,
+} satisfies Partial<AssistantState>;
+
+type ConversationSnapshot = Pick<AssistantState, keyof typeof emptyConversation>;
+
+const initialState: AssistantState = {
+  ...emptyConversation,
+  open: false,
   mode: 'project',
   profile: null,
   view: {},
   currentWorkspace: null,
   workspaceVerification: 'checking',
-  draft: '',
-  messages: [],
-  dividers: [],
-  activeAnswer: null,
+  busyCardId: null,
+  quotas: {},
   tier: 'offline',
   connection: null,
-  error: null,
 };
 
 export function isGenerating(state: AssistantState): boolean {
   return state.activeAnswer !== null;
+}
+
+function positiveNumber(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+export function contextWindowTokens(state: AssistantState, selectedWindow?: number | null): number | null {
+  return positiveNumber(selectedWindow) ?? positiveNumber(state.connection?.window_tokens)
+    ?? positiveNumber(state.telemetry?.window_tokens);
+}
+
+export function contextPercent(usedTokens?: number | null, windowTokens?: number | null): number | null {
+  const window = positiveNumber(windowTokens);
+  if (window === null || usedTokens == null || !Number.isFinite(usedTokens)) return null;
+  return Math.max(0, Math.min(100, Math.round(usedTokens / window * 100)));
+}
+
+export function autoCompactRatio(state: AssistantState): number {
+  const ratio = state.connection?.compact_ratio ?? state.telemetry?.compact_ratio;
+  return ratio != null && ratio > 0 && ratio <= 1 ? ratio : 0.8;
+}
+
+export function canCompact(state: AssistantState, selectedWindow?: number | null): boolean {
+  return !!state.sessionId && !isGenerating(state) && !state.busyCardId
+    && state.compactPhase !== 'compacting' && state.compactPhase !== 'done'
+    && !providerCoolingDown(state)
+    && contextWindowTokens(state, selectedWindow) !== null;
+}
+
+export function quotaCooldownSeconds(quota?: AssistantQuota | null, nowSeconds = Date.now() / 1000): number {
+  const deadline = positiveNumber(quota?.cooldown_until);
+  return deadline === null ? 0 : Math.max(0, Math.ceil(deadline - nowSeconds));
+}
+
+function providerCoolingDown(state: AssistantState): boolean {
+  const provider = state.connection?.provider;
+  return !!provider && Object.hasOwn(state.quotas, provider) && quotaCooldownSeconds(state.quotas[provider]?.quota) > 0;
+}
+
+export function useQuotaCooldown(quota?: AssistantQuota | null): number {
+  const [, setTick] = useState(0);
+  const deadline = positiveNumber(quota?.cooldown_until);
+  useEffect(() => {
+    if (deadline == null || deadline <= Date.now() / 1000) return;
+    const timer = setInterval(() => {
+      setTick((tick) => tick + 1);
+      if (deadline <= Date.now() / 1000) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [deadline]);
+  return quotaCooldownSeconds(quota);
+}
+
+function usableSuggestions(suggestions: readonly string[] | undefined): readonly string[] {
+  if (!Array.isArray(suggestions)) return [];
+  const distinct = new Set<string>();
+  for (const suggestion of suggestions) {
+    if (typeof suggestion !== 'string') continue;
+    const text = suggestion.trim();
+    if (text && !detectSecret(text)) distinct.add(text);
+    if (distinct.size === 3) break;
+  }
+  return [...distinct];
 }
 
 export function pendingCards(state: AssistantState): readonly CardView[] {
@@ -165,13 +257,15 @@ function cardAfterError(card: CardView, error: CardError): CardView {
 
 type WorkspaceClient = Partial<Pick<AssistantApiClient, 'fetchWorkspaceInfo'>>;
 type StoreClient = Pick<AssistantApiClient, 'startChat'> & WorkspaceClient & Partial<Pick<AssistantApiClient,
-  'confirmCard' | 'refreshCard' | 'dismissCard' | 'fetchProfile'>>;
+  'confirmCard' | 'refreshCard' | 'dismissCard' | 'fetchProfile' | 'compactSession' | 'fetchQuota'>>;
 
 export function createAssistantStore(client: StoreClient = assistantApi) {
   let state = initialState;
   let activeChat: AssistantChat | null = null;
   // An untouched conversation uses the server's project default.
   let selectedMode: ConversationMode | undefined;
+  let temporaryUndo: { conversation: ConversationSnapshot; mode: typeof selectedMode; workspace: WorkspaceIdentity | null } | null = null;
+  let compactionRequest: object | null = null;
   let profileRevision = 0;
   let workspaceRead = 0;
   let pendingWorkspaceVerification: {
@@ -181,6 +275,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
   let workbenchWorkspace: WorkspaceIdentity | null = null;
   let previewOrder = 0;
   const cardRequests = new Set<string>();
+  const quotaRequests = new Map<string, Promise<AssistantQuota | null>>();
   const listeners = new Set<() => void>();
 
   function update(patch: Partial<AssistantState>) {
@@ -188,6 +283,59 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     if (keys.every((key) => state[key] === patch[key])) return;
     state = { ...state, ...patch };
     for (const listener of listeners) listener();
+  }
+
+  function quotaEntry(provider: string): QuotaState | undefined {
+    return Object.hasOwn(state.quotas, provider) ? state.quotas[provider] : undefined;
+  }
+
+  function setQuota(provider: string, quota: AssistantQuota | null, loading: boolean, error: boolean) {
+    update({ quotas: { ...state.quotas, [provider]: { quota, loading, error } } });
+  }
+
+  function registerCooldown(provider: string | null, retryAfter: number | undefined) {
+    const seconds = positiveNumber(retryAfter);
+    if (!provider || seconds === null) return;
+    const entry = quotaEntry(provider);
+    const quota = entry?.quota ?? {
+      provider, monthly_cost_usd: null, remaining_percent: null, requests: null,
+      cooldown_until: null, reset_at: null, unlimited: false,
+    };
+    const cooldown_until = Math.max(quota.cooldown_until ?? 0, Date.now() / 1000 + seconds);
+    setQuota(provider, { ...quota, cooldown_until }, entry?.loading ?? false, entry?.error ?? false);
+  }
+
+  function refreshQuota(provider: string, refresh = false): Promise<AssistantQuota | null> {
+    if (!client.fetchQuota || !provider) return Promise.resolve(null);
+    const inFlight = quotaRequests.get(provider);
+    if (inFlight) return inFlight;
+    const fetchQuota = client.fetchQuota.bind(client);
+    const request = Promise.resolve().then(() => fetchQuota(provider, refresh)).then((quota) => {
+      if (quota.provider !== provider) throw new Error('Mismatched quota provider');
+      const previous = quotaEntry(provider)?.quota;
+      const previousDeadline = previous?.cooldown_until;
+      // A quota request that was already in flight may predate the latest rate limit.
+      const cooldown_until = previousDeadline && previousDeadline > Date.now() / 1000
+        ? Math.max(previousDeadline, quota.cooldown_until ?? 0)
+        : quota.cooldown_until;
+      const meter = quota.sync_failed && previous ? {
+        ...previous,
+        provider_label: quota.provider_label ?? previous.provider_label,
+        remaining_percent: quota.remaining_percent ?? previous.remaining_percent,
+        unlimited: quota.remaining_percent !== null ? quota.unlimited : previous.unlimited,
+        reset_at: quota.reset_at ?? previous.reset_at,
+        sync_failed: true,
+      } : quota;
+      const result = { ...meter, cooldown_until };
+      setQuota(provider, result, false, quota.sync_failed === true);
+      return result;
+    }).catch(() => {
+      setQuota(provider, quotaEntry(provider)?.quota ?? null, false, true);
+      return null;
+    }).finally(() => { quotaRequests.delete(provider); });
+    quotaRequests.set(provider, request);
+    setQuota(provider, quotaEntry(provider)?.quota ?? null, true, false);
+    return request;
   }
 
   async function refreshProfile(locale: Locale = state.view.locale ?? 'en'): Promise<AssistantProfileResponse | null> {
@@ -207,7 +355,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
 
   function finishAnswer(
     { workspace, attachments }: AnswerTurn, text: string, stopped: boolean, patch: Partial<AssistantState> = {},
-    references: readonly ChatReference[] = [], thinking = '',
+    references: readonly ChatReference[] = [], thinking = '', turnTelemetry?: AssistantTelemetry,
   ) {
     const { currentWorkspace, messages: history } = state;
     const items = attachments.map((item) => {
@@ -222,11 +370,74 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     const messages: readonly AssistantMessage[] = text || thinking || items.length
       ? [
         ...history,
-        { role: 'assistant', content: text, ...(thinking ? { thinking } : {}), stopped, references, workspace },
+        { role: 'assistant', content: text, ...(thinking ? { thinking } : {}), stopped, references, workspace,
+          ...(turnTelemetry ? { telemetry: turnTelemetry } : {}) },
         ...items,
       ]
       : history;
-    update({ ...patch, messages, activeAnswer: null });
+    update({
+      ...(state.compactPhase === 'compacting' ? { compactPhase: 'idle' } : {}),
+      ...patch, messages, activeAnswer: null,
+    });
+  }
+
+  function dividerBoundary(divider: ContextDivider, anchor: number, retainedTurns?: number | null): number {
+    const questions = state.messages.flatMap((message, index) => message.role === 'user'
+      ? [{ index, text: message.content.trim() }]
+      : []);
+    const latest = questions.at(-1)?.index ?? anchor;
+    const safeAnchor = Math.min(latest, anchor);
+    if (retainedTurns != null && Number.isInteger(retainedTurns) && retainedTurns > 0) {
+      const beforeAnchor = questions.filter(({ index }) => index < anchor);
+      return beforeAnchor.at(-retainedTurns)?.index ?? beforeAnchor[0]?.index ?? safeAnchor;
+    }
+    if (retainedTurns === 0 || divider.kind === 'cleared') return safeAnchor;
+
+    const archived = new Set(divider.archived_messages.flatMap((message) =>
+      (message.role === 'user' && message.content ? [message.content.trim()] : [])));
+    if (archived.size === 0) return safeAnchor;
+    const previous = state.dividers.reduce((index, entry) => entry.kind === 'cleared'
+      ? index : Math.max(index, entry.beforeMessageIndex), 0);
+    // Legacy dividers can include a synthetic user summary that was never on screen.
+    const lastArchived = questions.filter(({ index, text }) => index >= previous && index < safeAnchor && archived.has(text)).at(-1);
+    if (!lastArchived) return Math.min(previous || questions[0]?.index || 0, safeAnchor);
+    return questions.find(({ index }) => index > lastArchived.index)?.index ?? safeAnchor;
+  }
+
+  function applyCompaction(
+    { divider, telemetry, before_tokens, after_tokens, released_tokens, retained_turns }: AssistantCompactResult,
+    anchor: number,
+  ) {
+    if (!divider && state.activeAnswer) {
+      update({ compactPhase: state.compaction ? 'done' : 'idle' });
+      return;
+    }
+    const compaction: AssistantCompaction = {
+      before_tokens: before_tokens ?? divider?.before_tokens,
+      after_tokens: after_tokens ?? divider?.after_tokens,
+      released_tokens: released_tokens ?? divider?.released_tokens,
+      retained_turns: retained_turns ?? divider?.retained_turns,
+    };
+    let nextTelemetry = telemetry ?? state.telemetry;
+    if (divider && compaction.after_tokens != null) {
+      nextTelemetry = {
+        ...nextTelemetry,
+        ...(telemetry ? {} : { context_parts: null }),
+        context_prompt_tokens: compaction.after_tokens,
+      };
+    }
+    update({
+      compactPhase: 'done', compaction, telemetry: nextTelemetry,
+      dividers: divider
+        ? [...state.dividers, {
+          ...divider,
+          ...(compaction.released_tokens != null ? { released_tokens: compaction.released_tokens } : {}),
+          ...(compaction.before_tokens != null ? { before_tokens: compaction.before_tokens } : {}),
+          ...(compaction.after_tokens != null ? { after_tokens: compaction.after_tokens } : {}),
+          beforeMessageIndex: dividerBoundary(divider, anchor, compaction.retained_turns),
+        }]
+        : state.dividers,
+    });
   }
 
   function adoptTurnWorkspace(turn: AnswerTurn, workspace: unknown) {
@@ -252,10 +463,15 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
           case 'answering': {
             const previous = state.connection;
             const sameProvider = previous?.channel === event.channel && previous.provider === event.provider;
+            const sameModel = sameProvider && previous.model === event.model;
+            turn.provider = event.provider;
             if (sameWorkspace(turn.workspace, state.currentWorkspace)) {
               setConnection({
                 channel: event.channel, provider: event.provider, model: event.model, tierDecision: event.tier,
                 dataDestination: sameProvider ? previous.dataDestination : null,
+                ...(sameModel && previous.effort !== undefined ? { effort: previous.effort } : {}),
+                window_tokens: event.window_tokens ?? (sameModel ? previous.window_tokens : undefined),
+                compact_ratio: event.compact_ratio ?? (sameProvider ? previous.compact_ratio : undefined),
               });
             }
             update({
@@ -267,8 +483,12 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
           case 'tool':
             update({ ...session, activeAnswer: { ...answer, status: 'tool', toolName: event.name } });
             return;
+          case 'compacting':
+            update({ ...session, compactPhase: 'compacting' });
+            return;
           case 'context':
-            update({ ...session, dividers: [...state.dividers, { ...event.divider, beforeMessageIndex: turn.beforeMessageIndex }] });
+            update(session);
+            applyCompaction(event, turn.beforeMessageIndex);
             return;
         }
         break;
@@ -293,16 +513,38 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
         turn.attachments.push({ role: 'navigate', navigate: event.navigate });
         update(session);
         break;
-      case 'done':
+      case 'done': {
         adoptTurnWorkspace(turn, event.workspace);
-        finishAnswer(turn, event.text, event.stopped, session, event.references, event.thinking || answer.thinking);
+        const legacyUsage: AssistantTelemetry | undefined = event.usage || event.reported_cost_usd != null ? {
+          total_input_tokens: event.usage?.prompt_tokens ?? null,
+          output_tokens: event.usage?.completion_tokens ?? null,
+          turn_cost_usd: event.reported_cost_usd ?? null,
+          ...(event.reported_cost_usd != null ? { cost_source: 'billed' } : {}),
+        } : undefined;
+        const telemetry = event.telemetry ?? legacyUsage;
+        const liveTelemetry = telemetry && !sameWorkspace(turn.workspace, state.currentWorkspace)
+          ? { ...telemetry, window_tokens: null, compact_ratio: null }
+          : telemetry;
+        finishAnswer(turn, event.text, event.stopped, {
+          ...session,
+          ...(liveTelemetry ? { telemetry: liveTelemetry } : {}),
+          suggestions: event.stopped || !sameWorkspace(turn.workspace, state.currentWorkspace)
+            ? [] : usableSuggestions(event.suggestions),
+        }, event.references, event.thinking || answer.thinking, telemetry);
+        if (!event.stopped && telemetry && sameWorkspace(turn.workspace, state.currentWorkspace)) {
+          void compactIfNeeded();
+        }
         break;
+      }
       case 'error': {
+        if (event.provider) turn.provider = event.provider;
+        registerCooldown(turn.provider, event.retry_after_sec);
         const offline = event.code === 'OFFLINE' && sameWorkspace(turn.workspace, state.currentWorkspace);
         finishAnswer(turn, answer.text, answer.stopping, {
           ...session,
           tier: offline ? 'offline' : state.tier,
           connection: offline ? null : state.connection,
+          ...(state.compactPhase === 'compacting' ? { compactPhase: 'error' } : {}),
           error: { code: event.code, message: event.error },
         }, [], answer.thinking);
         break;
@@ -311,15 +553,20 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
   }
 
   async function send(message: string, expectedWorkspace = state.currentWorkspace): Promise<void> {
-    if (activeChat || !message.trim()) return;
+    if (activeChat || state.busyCardId || state.compactPhase === 'compacting' || !message.trim()) return;
+    if (providerCoolingDown(state)) return;
     if (detectSecret(message)) {
       update({ error: { code: 'SECRET_DETECTED' } });
       return;
     }
 
     const { draft } = state;
+    temporaryUndo = null;
     const question = { role: 'user', content: message } as const;
-    const turn: AnswerTurn = { beforeMessageIndex: state.messages.length, workspace: expectedWorkspace, attachments: [] };
+    const turn: AnswerTurn = {
+      beforeMessageIndex: state.messages.length, workspace: expectedWorkspace, attachments: [],
+      provider: state.connection?.provider ?? null,
+    };
     const request: ChatRequest = { message, session_id: state.sessionId, view: state.view,
       ...(selectedMode ? { mode: selectedMode } : {}),
       ...(expectedWorkspace ? { expected_workspace: expectedWorkspace } : {}) };
@@ -331,6 +578,9 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       messages: [...state.messages, question],
       draft: '',
       activeAnswer: { text: '', thinking: '', status: 'starting', toolName: null, stopping: false, tierDecision: null, workspace: turn.workspace },
+      suggestions: [],
+      compactPhase: 'idle',
+      compaction: null,
       error: null,
     });
 
@@ -365,6 +615,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
         if (state.activeAnswer) {
           finishAnswer(turn, state.activeAnswer.text, state.activeAnswer.stopping, {}, [], state.activeAnswer.thinking);
         }
+        if (turn.provider) void refreshQuota(turn.provider);
       }
     }
   }
@@ -375,23 +626,93 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     if (!chat || !answer) return;
     if (!answer.stopping) {
       update({ activeAnswer: { ...answer, stopping: true } });
-      await chat.stop().catch(() => {});
+      void chat.stop().catch(() => {});
     }
     // send() observes chat.finished and updates the transcript and any error.
     await chat.finished.catch(() => {});
   }
 
-  function newConversation(mode?: ConversationMode) {
+  async function compactIfNeeded() {
+    const { currentWorkspace, connection, sessionId, telemetry } = state;
+    const window = contextWindowTokens(state);
+    const used = telemetry?.context_prompt_tokens;
+    if (!connection || !window || used == null || used < window * autoCompactRatio(state)
+        || state.compactPhase !== 'idle' || state.messages.filter((m) => m.role === 'user').length < 2) return;
+    // A newly selected provider can be cooling down. Recheck ownership once its first meter arrives.
+    const meter = quotaRequests.get(connection.provider);
+    if (meter) await meter;
+    if (state.currentWorkspace !== currentWorkspace || state.connection !== connection || state.sessionId !== sessionId
+        || state.telemetry !== telemetry || state.compactPhase !== 'idle') return;
+    await compact(window);
+  }
+
+  async function compact(selectedWindow?: number | null): Promise<void> {
+    const { sessionId, currentWorkspace, connection, messages } = state;
+    if (!client.compactSession || !sessionId || !canCompact(state, selectedWindow)) return;
+    const request = {};
+    compactionRequest = request;
+    const isCurrent = () => request === compactionRequest && state.sessionId === sessionId
+      && sameWorkspace(currentWorkspace, state.currentWorkspace);
+    update({ compactPhase: 'compacting', compaction: null });
+    try {
+      const result = await client.compactSession(sessionId, currentWorkspace ?? undefined);
+      if (isCurrent()) applyCompaction(result, messages.length);
+    } catch {
+      if (isCurrent()) update({ compactPhase: 'error' });
+    } finally {
+      if (compactionRequest === request) compactionRequest = null;
+      if (connection?.provider) void refreshQuota(connection.provider);
+    }
+  }
+
+  function newConversation(mode?: ConversationMode): boolean {
+    if (state.busyCardId || state.compactPhase === 'compacting') return false;
+    const { activeAnswer, sessionId, draft, messages, dividers, compactPhase, compaction,
+      telemetry, suggestions, error } = state;
+    if (mode === 'temporary' && state.mode === 'project') {
+      const partial: AssistantMessage[] = activeAnswer && (activeAnswer.text || activeAnswer.thinking)
+        ? [{
+          role: 'assistant', content: activeAnswer.text, thinking: activeAnswer.thinking, stopped: true,
+          workspace: activeAnswer.workspace, references: [],
+        }]
+        : [];
+      temporaryUndo = {
+        workspace: state.currentWorkspace, mode: selectedMode,
+        conversation: {
+          sessionId, draft, messages: [...messages, ...partial], dividers, activeAnswer: null,
+          compactPhase, compaction, telemetry, suggestions, error,
+        },
+      };
+    } else temporaryUndo = null;
     const previous = activeChat;
     activeChat = null;
     selectedMode = mode ?? selectedMode;
-    update({ mode: selectedMode ?? 'project', sessionId: null, draft: '', messages: [], dividers: [],
-      activeAnswer: null, error: null });
+    const total = telemetry?.total_cost_usd;
+    update({ ...emptyConversation, mode: selectedMode ?? 'project',
+      telemetry: total == null ? null : { total_cost_usd: total, total_cost_source: telemetry?.total_cost_source },
+    });
     if (previous) void previous.stop().catch(() => {});
+    return true;
+  }
+
+  function undoTemporaryConversation(): boolean {
+    const previous = temporaryUndo;
+    if (!previous || state.mode !== 'temporary' || !sameWorkspace(previous.workspace, state.currentWorkspace)) return false;
+    temporaryUndo = null;
+    selectedMode = previous.mode;
+    update({ ...previous.conversation, mode: 'project' });
+    return true;
   }
 
   function setConnection(connection: AssistantConnection | null) {
-    update({ connection, tier: connection ? tierFromDecision(connection.tierDecision) : 'offline' });
+    const previous = state.connection;
+    const modelChanged = connection?.model !== previous?.model || connection?.provider !== previous?.provider
+      || connection?.channel !== previous?.channel;
+    const telemetry = modelChanged && state.telemetry?.window_tokens != null
+      ? { ...state.telemetry, window_tokens: null }
+      : state.telemetry;
+    update({ connection, telemetry, tier: connection ? tierFromDecision(connection.tierDecision) : 'offline' });
+    if (connection && connection.provider !== previous?.provider) void refreshQuota(connection.provider);
   }
 
   function updateWorkspace(
@@ -401,8 +722,12 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     if (sameWorkspace(state.currentWorkspace, workspace)) {
       update({ workspaceVerification });
     } else {
+      temporaryUndo = null;
+      const compactPhase = compactionRequest && state.compactPhase === 'compacting' ? 'idle' : state.compactPhase;
+      compactionRequest = null;
       update({ currentWorkspace: workspace, workspaceVerification, messages: invalidatePendingCards(state.messages, workspace),
-        connection: null, tier: 'offline' });
+        connection: null, tier: 'offline', compactPhase, suggestions: [],
+        telemetry: state.telemetry?.window_tokens != null ? { ...state.telemetry, window_tokens: null } : state.telemetry });
     }
   }
 
@@ -489,11 +814,13 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
 
   async function withCardRequest<T extends CardResult<unknown>>(
     cardId: string, status: 'pending' | 'stale', request: (message: CardMessage) => Promise<T | null>,
+    exclusive = false,
   ): Promise<T | null> {
-    if (isGenerating(state) || cardRequests.has(cardId)) return null;
+    if (activeChat || state.busyCardId || state.compactPhase === 'compacting' || cardRequests.has(cardId)) return null;
     const message = state.messages.find((item) => item.role === 'card' && item.card.cardId === cardId);
     if (message?.role !== 'card' || message.card.status !== status) return null;
     cardRequests.add(cardId);
+    if (exclusive) update({ busyCardId: cardId });
     try {
       const result = await request(message);
       if (result?.ok === false && result.code === 'CARD_STALE' && result.reason === 'workspace_changed') {
@@ -502,16 +829,17 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       return result;
     } finally {
       cardRequests.delete(cardId);
+      if (exclusive) update({ busyCardId: null });
     }
   }
 
   async function confirmCard(
     cardId: string, lockGuidedSession?: () => GuidedSessionSwitchLock | undefined,
   ): Promise<ConfirmCardResult | null> {
-    let lock: GuidedSessionSwitchLock | undefined;
-    try {
-      return await withCardRequest(cardId, 'pending', async (message) => {
-        if (!client.confirmCard) return null;
+    if (!client.confirmCard) return null;
+    return withCardRequest(cardId, 'pending', async (message) => {
+      let lock: GuidedSessionSwitchLock | undefined;
+      try {
         const { card } = message;
         replaceCard(message, { ...card, status: 'executing' });
         const current = state.currentWorkspace;
@@ -529,11 +857,11 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
             }
           }
         }
-        return receiveConfirmation(message);
-      });
-    } finally {
-      lock?.release();
-    }
+        return await receiveConfirmation(message);
+      } finally {
+        lock?.release();
+      }
+    }, true);
   }
 
   async function receiveConfirmation(message: CardMessage): Promise<ConfirmCardResult | null> {
@@ -591,6 +919,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
   }
 
   function dismissCard(cardId: string): Promise<DismissCardResult | null> {
+    if (!client.dismissCard) return Promise.resolve(null);
     return withCardRequest(cardId, 'pending', async (message) => {
       if (!client.dismissCard) return null;
       const result = await client.dismissCard(cardId);
@@ -601,7 +930,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       const card = { ...message.card, awaitingReceipt: undefined };
       replaceCard(message, result.ok ? { ...card, ...result.data } : cardAfterError(card, result));
       return result;
-    });
+    }, true);
   }
 
   return {
@@ -611,7 +940,10 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       return () => { listeners.delete(listener); };
     },
     setOpen,
-    setDraft: (draft: string) => update({ draft }),
+    setDraft(draft: string) {
+      if (state.busyCardId || state.compactPhase === 'compacting') return;
+      update({ draft });
+    },
     toggle: () => setOpen(!state.open),
     setView(view: ViewContext) {
       const current = state.view;
@@ -625,12 +957,16 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     setCurrentWorkspace,
     noteLoadedWorkspace,
     refreshWorkspaceInfo,
+    refreshQuota,
     confirmCard,
     refreshCard,
     dismissCard,
     send,
     stop,
+    compact,
+    compactIfNeeded,
     newConversation,
+    undoTemporaryConversation,
   };
 }
 

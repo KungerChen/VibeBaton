@@ -8,7 +8,11 @@ import { STAGE1_REPLAY_TRACE, STAGE1_REPLAY_TRACE_ZH } from '../data/stage1Repla
 import { APPROVAL_GATES, APPROVAL_PRESETS } from '../policy/approvalPolicy';
 import { readStoredLocale } from './index';
 import { MESSAGES, type Messages } from './messages';
-import { EN_TO_ZH_PRESET_TEXT, formatProviderDisplay, formatProviderIdsInText, translateHandle, translatePresetText, translateRole } from './presets';
+import {
+  DSH_GROUP_VALUE, EN_TO_ZH_PRESET_TEXT, formatDshChannelLabel, formatProviderDisplay,
+  formatProviderIdsInText, groupProvidersForSelect, registerProviderDisplayNames,
+  translateHandle, translatePresetText, translateRole,
+} from './presets';
 
 const CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const HAN_PATTERN = /\p{Script=Han}/u;
@@ -196,8 +200,8 @@ describe('i18n guarantees', () => {
         'OPENCODE_API_KEY',
         'VIBEBATON_ASSISTANT_API_KEY',
       ]);
-      expect(messages.credentials.keyLabels.DEEPSEEK_API_KEY, locale).toContain('DSH');
-      expect(messages.credentials.keyLabels.OPENCODE_API_KEY, locale).toContain('DSH');
+      expect(messages.credentials.keyLabels.DEEPSEEK_API_KEY, locale).toContain('DeepSeek Harness');
+      expect(messages.credentials.keyLabels.OPENCODE_API_KEY, locale).toContain('DeepSeek Harness');
       expect(messages.credentials.keyLabels.CLAUDE_CODE_OAUTH_TOKEN, locale).toContain('claude setup-token');
       expect(messages.nodeReadiness.latency(125), locale).toContain('125');
       expect(messages.wizard.readinessScore(85), locale).toContain('85/100');
@@ -245,9 +249,12 @@ describe('i18n guarantees', () => {
     expect(translateHandle('minor_fix', 'en')).toBe('minor_fix');
   });
 
-  test('uses DSH in UI labels while preserving the stored provider ID', () => {
-    expect(formatProviderDisplay('dsh_opencode')).toBe('DSH');
-    expect(formatProviderDisplay('dsh_deepseek')).toBe('DSH');
+  test('uses DeepSeek Harness channel labels while preserving the stored provider ID', () => {
+    expect(formatProviderDisplay('dsh_opencode')).toBe('DeepSeek Harness · OpenCode Go');
+    expect(formatProviderDisplay('dsh_deepseek')).toBe('DeepSeek Harness · DeepSeek');
+    expect(formatProviderDisplay('dsh_custom_api')).toBe('DeepSeek Harness · custom_api');
+    registerProviderDisplayNames({ dsh_qianwen: 'DeepSeek Harness · 千问AI平台' });
+    expect(formatProviderDisplay('dsh_qianwen')).toBe('DeepSeek Harness · 千问AI平台');
     // Built-in providers show the same names as the Workspace tool list; HTTP ones say "API".
     expect(formatProviderDisplay('claude_sub')).toBe('Claude Code');
     expect(formatProviderDisplay('codex_sub')).toBe('OpenAI Codex');
@@ -256,9 +263,29 @@ describe('i18n guarantees', () => {
     expect(formatProviderDisplay('openai_http')).toBe('OpenAI API');
     expect(formatProviderDisplay('gemini_http')).toBe('Gemini API');
     expect(formatProviderDisplay('my_custom_cli')).toBe('my_custom_cli');
-    expect(formatProviderIdsInText('所有角色均已分配到可用的提供方：agy_sub, claude_sub, dsh_opencode。'))
-      .toBe('所有角色均已分配到可用的提供方：Antigravity CLI, Claude Code, DSH。');
+    expect(formatProviderIdsInText('所有角色均已分配到可用的提供方：agy_sub, claude_sub, dsh_opencode, dsh_qianwen。'))
+      .toBe('所有角色均已分配到可用的提供方：Antigravity CLI, Claude Code, DeepSeek Harness · OpenCode Go, DeepSeek Harness · 千问AI平台。');
     expect(formatProviderIdsInText('path/claude_sub_x and claude_subtle stay')).toBe('path/claude_sub_x and claude_subtle stay');
+
+    expect(formatDshChannelLabel('dsh_account', 'zh')).toBe('DeepSeek 官方账号');
+    expect(formatDshChannelLabel('dsh_account', 'en')).toBe('DeepSeek Account');
+    expect(formatDshChannelLabel('dsh_deepseek', 'zh')).toBe('DeepSeek 官方 API');
+    expect(formatDshChannelLabel('dsh_deepseek', 'en')).toBe('DeepSeek Official API');
+    expect(formatDshChannelLabel('dsh_opencode', 'zh')).toBe('OpenCode Go');
+    expect(formatDshChannelLabel('dsh_qianwen', 'zh')).toBe('千问AI平台');
+
+    const grouped = groupProvidersForSelect(['claude_sub', 'dsh_opencode', 'dsh_qianwen', 'dsh_account', 'dsh_deepseek', 'codex_sub']);
+    expect(grouped.toolOptions).toEqual([
+      { value: 'claude_sub', label: 'Claude Code' },
+      { value: DSH_GROUP_VALUE, label: 'DeepSeek Harness' },
+      { value: 'codex_sub', label: 'OpenAI Codex' },
+    ]);
+    expect(grouped.dshChannels).toEqual(['dsh_account', 'dsh_deepseek', 'dsh_opencode', 'dsh_qianwen']);
+    expect(grouped.selectedToolValue('dsh_qianwen')).toBe(DSH_GROUP_VALUE);
+    expect(grouped.selectedToolValue('claude_sub')).toBe('claude_sub');
+    expect(grouped.resolveToolSelection(DSH_GROUP_VALUE, 'claude_sub')).toBe('dsh_account');
+    expect(grouped.resolveToolSelection(DSH_GROUP_VALUE, 'dsh_qianwen')).toBe('dsh_qianwen');
+    expect(grouped.resolveToolSelection('codex_sub', 'dsh_qianwen')).toBe('codex_sub');
 
     for (const [en, zh] of Object.entries(EN_TO_ZH_PRESET_TEXT)) {
       expect(en.trim()).not.toBe('');
@@ -300,7 +327,7 @@ describe('i18n guarantees', () => {
     }
 
     const bulkNode = flagship_4tier.nodes.find((node) => node.id === 'l3_bulk');
-    expect(bulkNode?.config?.provider).toBe('dsh_opencode');
+    expect(bulkNode?.config?.provider).toBe('opencode_cli');
     expect(bulkNode?.config?.model).toBe('deepseek-v4.1-flash@max');
   });
 

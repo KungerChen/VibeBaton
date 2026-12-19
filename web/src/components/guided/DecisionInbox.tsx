@@ -2,11 +2,12 @@ import { notifyLandingData } from '../../lib/locationLanding';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import './DecisionInbox.css';
 import { Archive, Inbox } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { InboxItem } from '../../api/client';
 import { formatBlockedScope } from '../../i18n/blockedScope';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { limitPauseNotice } from '../../i18n/runLimits';
+import { syncAssistantHost } from '../assistant/AssistantRoot';
 import { Button } from '../ui/button';
 import { MarkdownInline } from '../ui/MarkdownView';
 import { ShortRunId } from './ContextDrawer';
@@ -58,13 +59,19 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
     if (open) notifyLandingData();
   }, [open]);
 
+  useLayoutEffect(() => {
+    syncAssistantHost();
+  }, [open, items.length]);
+
   useEffect(() => {
     if (!open) return;
     function onOutside(event: MouseEvent) {
-      if (!container.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Element | null;
+      if (container.current?.contains(target) || target?.closest?.('.assistant-root')) return;
+      setOpen(false);
     }
     function onEscape(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
       if (container.current?.contains(document.activeElement)) trigger.current?.focus();
       setOpen(false);
     }

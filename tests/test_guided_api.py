@@ -5,7 +5,8 @@ Shared response contract (M1 workers: implement exactly these shapes; errors are
 ``tests/test_cli_registry.py`` and ``vibebaton.cli_registry``.
 
     GET  /api/cli-registry                -> 200 {schema_version: 1, drivers: [CliDriver], tags: [CliTag]}
-    POST /api/cli-registry/scan     {}    -> 200 {scan: CliScanResult, lineup: RecommendedLineup}
+    POST /api/cli-registry/scan     {}    -> 200 {scan: CliScanResult, lineup: RecommendedLineup, prereqs,
+                                             provider_display_names: {provider_id: display_name}}
     POST /api/cli-registry/install  {id, confirmed: true}
                                           -> 200 {id, ok, command, returncode, output}
                                              400 confirmed missing/false; 404 unknown id.
@@ -235,10 +236,15 @@ class TestCliRegistryApi(GuidedApiTestCase):
         self.assertEqual(body, load_cli_registry())
 
     def test_scan_returns_scan_and_lineup(self) -> None:
-        with fake_cli_env(installed={"node", "claude"}, authenticated={"claude"}):
+        display_names = {"dsh_fixture": "DeepSeek Harness · Fixture provider"}
+        with (
+            fake_cli_env(installed={"node", "claude"}, authenticated={"claude"}),
+            unittest.mock.patch("vibebaton.dsh_profiles.discovered_dsh_display_names", return_value=display_names),
+        ):
             status, body = self._post("/api/cli-registry/scan")
         self.assertEqual(status, 200, body)
-        self.assertEqual(set(body), {"scan", "lineup", "prereqs"})
+        self.assertEqual(set(body), {"scan", "lineup", "prereqs", "provider_display_names"})
+        self.assertEqual(body["provider_display_names"], display_names)
         self.assertEqual(set(body["scan"]), {"drivers", "http_api_keys_present", "scanned_at"})
         claude = next(entry for entry in body["scan"]["drivers"] if entry["id"] == "claude")
         self.assertEqual(claude["status"], "ready")

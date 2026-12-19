@@ -11,6 +11,10 @@
   box-shadow: var(--shadow-xs);
 }
 
+.header-bar:has(.decision-inbox__popover) {
+  z-index: 45;
+}
+
 .header-bar__graph-name {
   min-width: 0;
   max-width: 24rem;

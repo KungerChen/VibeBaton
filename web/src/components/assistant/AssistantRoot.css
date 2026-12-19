@@ -1,23 +1,46 @@
 .assistant-root {
+  --card-border: var(--border);
+  --placeholder: var(--muted-foreground);
+  --error: var(--status-failed);
+  --warning: var(--assistant-warning);
+  --success: var(--assistant-success);
+  --info: var(--status-progress);
+  --chart-4: var(--decor-tier);
+  --chart-2: var(--status-progress);
   --assistant-inset: 1rem;
   --assistant-launcher-size: 2.75rem;
   --assistant-launcher-bottom: var(--assistant-inset);
+  --assistant-surface-top: var(--assistant-inset);
   position: fixed;
   inset: 0;
   z-index: 40;
   pointer-events: none;
 }
 
-#root:has(.guided-app:not([hidden]) .bottom-dock) .assistant-root:not(dialog .assistant-root) {
+#root:has(.header-bar) .assistant-root {
+  --assistant-surface-top: calc(54px + var(--assistant-inset));
+}
+
+#root:has(.guided-app:not([hidden]) .guided-workbench__session-bar) .assistant-root {
+  --assistant-surface-top: calc(54px + 3rem + var(--assistant-inset));
+}
+
+#root:has(.guided-app:not([hidden]) .bottom-dock) .assistant-root {
   --assistant-launcher-bottom: 3rem;
 }
 
-#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) .assistant-root:not(dialog .assistant-root) {
-  --assistant-launcher-bottom: min(20.5rem, 45dvh);
+#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) .assistant-root {
+  --assistant-launcher-bottom: min(
+    calc(2rem + min(var(--bottom-dock-body-height, 280px), 70dvh) + var(--assistant-inset)),
+    calc(100dvh - var(--assistant-launcher-size) - var(--assistant-surface-top, 4.5rem))
+  );
 }
 
-.settings-centre > .assistant-root {
-  position: absolute;
+/* Inside the full-height glossary drawer, keep the launcher at the drawer's own bottom-right corner. */
+#root:has(.guided-app:not([hidden]) .bottom-dock) .glossary-drawer > .assistant-root,
+#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) .glossary-drawer > .assistant-root,
+.glossary-drawer > .assistant-root {
+  --assistant-launcher-bottom: var(--assistant-inset);
 }
 
 .assistant-root__launcher,
@@ -49,21 +72,48 @@
   font-size: var(--fs-meta);
 }
 
+@keyframes assistant-surface-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .assistant-root__surface {
-  inset-block-start: var(--assistant-inset);
+  inset-block-start: var(--assistant-surface-top-measured, var(--assistant-surface-top, var(--assistant-inset)));
   inset-block-end: calc(var(--assistant-launcher-bottom) + var(--assistant-launcher-size) + 0.5rem);
-  width: min(30rem, calc(100% - 2 * var(--assistant-inset)));
+  width: min(var(--assistant-panel-width, 30rem), calc(100% - 2 * var(--assistant-inset)));
   display: grid;
   grid-template-rows: minmax(0, 1fr);
-  border: 1px solid var(--border-strong);
-  border-radius: 0.85rem;
+  max-height: 700px;
+  margin-block-start: auto;
+  transition: width 200ms cubic-bezier(.4, 0, .2, 1);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
   overflow: hidden;
   background: var(--card);
-  box-shadow: var(--shadow-lg);
+}
+
+.assistant-root__surface:has(.assistant-root__resize[data-dragging="true"]) {
+  transition: none;
+}
+
+.assistant-root__surface :where(button, a, [role="menu"], [role="dialog"]):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.assistant-root__surface[data-entering='true'] {
+  animation: assistant-surface-in var(--dur-menu, 200ms) var(--ease, ease-out) both;
 }
 
 .assistant-root__surface > .assistant-panel {
   position: static;
+  z-index: auto;
   width: 100%;
   border: 0;
   box-shadow: none;
@@ -75,14 +125,14 @@
   overscroll-behavior: contain;
 }
 
-/* Keep palette results in front when it is opened over the assistant. */
+/* Keep palette results in front when opened over the assistant. */
 .command-palette:has(> .assistant-root) > .command-palette__panel {
   position: relative;
   z-index: 41;
   background: var(--popover);
 }
 
-@media (max-width: 767px) {
+@media (max-width: 351px) {
   .assistant-root__surface {
     inset-inline: 0;
     width: auto;
@@ -93,37 +143,45 @@
   display: none;
 }
 
-/* Wide screens: the open panel docks to the right edge and the page shrinks beside it, so nothing is covered. */
-@media (min-width: 1440px) {
-  #root:has(.assistant-root[data-open='true']:not(dialog .assistant-root)) {
-    padding-inline-end: var(--assistant-dock-width, 30rem);
-  }
-
-  .assistant-root[data-open='true']:not(dialog .assistant-root) .assistant-root__surface {
-    inset-block: 0;
-    inset-inline-end: 0;
-    width: var(--assistant-dock-width, 30rem);
-    border-block: 0;
-    border-inline-end: 0;
-    border-radius: 0;
-    box-shadow: none;
-  }
-
-  .assistant-root[data-open='true']:not(dialog .assistant-root) .assistant-root__launcher {
-    inset-inline-end: calc(var(--assistant-dock-width, 30rem) + var(--assistant-inset));
-  }
-
-  .assistant-root[data-open='true']:not(dialog .assistant-root) .assistant-root__resize {
+/* Allow horizontal resizing on the left edge of the floating card on tablet and desktop screens. */
+@media (min-width: 352px) {
+  .assistant-root[data-open='true'] .assistant-root__resize {
     position: absolute;
     inset-block: 0;
     inset-inline-start: 0;
-    z-index: 1;
+    z-index: 15;
     display: block;
-    width: 0.5rem;
+    width: 8px;
+    touch-action: none;
+    user-select: none;
     cursor: col-resize;
   }
 
-  .assistant-root[data-open='true']:not(dialog .assistant-root) .assistant-root__resize:hover {
-    background: var(--border-strong);
+  .assistant-root__resize::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: 1px;
+    width: 2px;
+    background: var(--primary);
+    opacity: 0;
+    transition: opacity 140ms var(--ease);
+  }
+
+  .assistant-root__resize:is(:hover, :focus-visible, [data-dragging="true"])::before {
+    opacity: .85;
+  }
+
+  .assistant-root__surface .assistant-root__resize:focus-visible { outline: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion='full']) .assistant-root,
+  :root:not([data-motion='full']) .assistant-root *,
+  :root:not([data-motion='full']) .assistant-root *::before,
+  :root:not([data-motion='full']) .assistant-root *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }

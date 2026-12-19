@@ -131,7 +131,7 @@ describe('failed run recovery', () => {
     const view = await mountRecovery(fakeClient(response(null)));
     await view.click('open_retry_with_model');
     expect(view.html()).toContain('data-confirm-open="retry_with_model"');
-    expect(view.html()).toContain(`DSH / First${EN.failedSuffix}`);
+    expect(view.html()).toContain(`DeepSeek Harness · OpenCode Go / First${EN.failedSuffix}`);
     expect(view.html()).toContain('OpenAI Codex / Second');
     expect(view.html()).not.toContain('data-primary');
     expect(view.field('retry-model-select').props.value).toBe('codex_sub:second');

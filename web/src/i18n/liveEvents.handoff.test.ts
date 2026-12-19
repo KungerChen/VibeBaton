@@ -28,11 +28,11 @@ describe('liveEvents handoff i18n', () => {
     const payload = { retry_model: 'dsh_opencode:x' };
     const en = formatLiveEventMessage('failure_retried', 'Retried', 'en', payload).summary;
     const zh = formatLiveEventMessage('failure_retried', 'Retried', 'zh', payload).summary;
-    expect(en).toBe('Failed work retried with DSH:x · Started by you');
-    expect(zh).toBe('已改用 DSH:x 重试失败任务 · 手动发起');
-    for (const summary of [en, zh]) expect(summary).not.toMatch(/opencode/i);
+    expect(en).toBe('Failed work retried with DeepSeek Harness · OpenCode Go:x · Started by you');
+    expect(zh).toBe('已改用 DeepSeek Harness · OpenCode Go:x 重试失败任务 · 手动发起');
+    for (const summary of [en, zh]) expect(summary).not.toContain('dsh_opencode');
     expect(formatLiveEventMessage('failure_retried', 'Retried', 'en', { retry_model: 'dsh_opencode:x', task_ids: ['M1-T2'] }).summary)
-      .toBe('Failed work retried with DSH:x (M1-T2) · Started by you');
+      .toBe('Failed work retried with DeepSeek Harness · OpenCode Go:x (M1-T2) · Started by you');
     expect(formatLiveEventMessage('failure_retried', 'Retried', 'en', { retry_model: '   ', task_ids: ['M1-T2'] }).summary)
       .toBe('Failed work retried (M1-T2) · Started by you');
   });

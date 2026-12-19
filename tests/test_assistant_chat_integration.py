@@ -499,6 +499,105 @@ class AssistantChatIntegrationTests(AssistantChatCase):
         limit = assistant_module.ASSISTANT_CLI_TIMEOUT_SEC
         self.assertEqual(seen, [(limit, limit)])
 
+    def test_rate_limited_chat_forwards_provider_retry_after_without_provider_body(self) -> None:
+        upstream = self.enterContext(MockChatCompletionsServer([MockResponse.from_json(
+            {"error": {"message": "internal-provider-detail"}}, status=429, headers={"Retry-After": "15"},
+        )]))
+        self.api_settings(upstream)
+        terminal, payload = self.ask("Test quota")[-1]
+        self.assertEqual(terminal, "error")
+        self.assertEqual(payload["provider"], "custom")
+        self.assertEqual(payload["retry_after_sec"], 15)
+        self.assertNotIn("internal-provider-detail", json.dumps(payload))
+
+    def test_multi_step_telemetry_separates_context_usage_and_costs(self) -> None:
+        self.seed_runs()
+        self.studio.store.log_event(RUN_A, "milestone_rejected", milestone_id="M1")
+        first_usage = {"prompt_tokens": 90, "completion_tokens": 6,
+                       "prompt_tokens_details": {"cached_tokens": 20}}
+        final_usage = {"prompt_tokens": 120, "completion_tokens": 10,
+                       "prompt_tokens_details": {"cached_tokens": 40}}
+        upstream = self.enterContext(MockChatCompletionsServer([
+            MockResponse(sse_chunks=fragmented_tools([
+                tool_call("run", "get_run_state", run_id=RUN_A),
+            ]) + [{"usage": first_usage}]),
+            MockResponse(sse_chunks=[
+                delta(content="Run "), delta(content="reviewed."), {"usage": final_usage},
+            ], chunk_delay_sec=0.01),
+            MockResponse(sse_chunks=[delta(content="Done."), {"usage": {
+                **final_usage, "billed_cost_usd": 0.012,
+            }}]),
+        ]))
+        api = ApiConfig(base_url=upstream.base_url, model="kimi-k2.5")
+        probe = ProbeResult(True, True, True, True, "2026-12-06T00:00:00Z")
+        assistant_config.save(AssistantConfig(mode="api", api=api, probes={(api.base_url, api.model): probe}), self.settings)
+
+        first = self.done(self.ask("What happened?", view=VIEW_A), "Run reviewed.")
+        current = first["telemetry"]
+        self.assertEqual(current["context_prompt_tokens"], 120)
+        self.assertEqual(current["context_source"], "provider")
+        self.assertEqual(current["total_input_tokens"], 210)
+        self.assertEqual(current["cached_tokens"], 60)
+        self.assertEqual(current["output_tokens"], 16)
+        self.assertEqual(current["steps"], 2)
+        self.assertIsNotNone(current["ttft_ms"])
+        self.assertGreater(current["tps"], 0)
+        self.assertIsNotNone(current["tool_ms"])
+        self.assertGreater(current["context_parts"]["tools"], 0)
+        self.assertAlmostEqual(current["turn_cost_usd"], 0.000144)
+        self.assertAlmostEqual(current["cache_savings_usd"], 0.000030)
+        self.assertEqual(current["cost_source"], "api_estimate")
+        self.assertIn("Why was M1 sent back?", first["suggestions"])
+
+        second = self.done(self.ask("And now?", session_id=first["session_id"], view=VIEW_A), "Done.")
+        cost = second["telemetry"]
+        self.assertEqual(cost["cost_source"], "billed")
+        self.assertEqual(cost["turn_cost_usd"], 0.012)
+        self.assertAlmostEqual(cost["session_cost_usd"], 0.012144)
+        self.assertAlmostEqual(cost["total_cost_usd"], 0.012144)
+        self.assertEqual(cost["total_cost_source"], "api_estimate")
+        status, history = self.get(f"{CHAT}/{first['session_id']}/telemetry")
+        self.assertEqual(status, 200)
+        self.assertEqual(history["turns"], [current, cost])
+
+    def test_manual_compaction_preserves_archived_text_and_can_only_run_once_per_turn(self) -> None:
+        original = "Recoverable early evidence. " * 50
+        upstream = self.enterContext(MockChatCompletionsServer([
+            completion("Initial answer."), completion("Recent answer."),
+            completion("Early evidence retained in summary."), completion("Uses the summary."),
+        ]))
+        self.api_settings(upstream)
+        session_id = self.done(self.ask(original), "Initial answer.")["session_id"]
+        latest = self.done(self.ask("Recent question.", session_id=session_id), "Recent answer.")
+
+        with self.request(f"{CHAT}/{session_id}/compact", {}) as response:
+            self.assertEqual(response.status, 200)
+            payload = json.load(response)
+        self.assertEqual(payload["divider"]["kind"], "compacted")
+        self.assertEqual(payload["divider"]["archived_messages"][0]["content"], original)
+        self.assertEqual(payload["retained_turns"], 1)
+        self.assertGreater(payload["released_tokens"], 0)
+        self.assertEqual(payload["before_tokens"], latest["telemetry"]["context_prompt_tokens"])
+        self.assertEqual(payload["before_tokens"] - payload["after_tokens"], payload["released_tokens"])
+        self.assertEqual(payload["telemetry"]["context_prompt_tokens"], payload["after_tokens"])
+        with self.request(f"{CHAT}/{session_id}/compact", {}) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIsNone(json.load(response)["divider"])
+
+        self.done(self.ask("Continue with context.", session_id=session_id), "Uses the summary.")
+        self.assertEqual(len(upstream.requests), 4)
+        prompt = json.dumps(upstream.requests[-1].json_body)
+        self.assertIn("Early evidence retained in summary.", prompt)
+        self.assertNotIn(original, prompt)
+        code, history = self.get(f"{CHAT}/{session_id}/telemetry")
+        self.assertEqual(code, 200)
+        self.assertEqual(history["compaction"]["released_tokens"], payload["released_tokens"])
+        self.assertNotIn(original, json.dumps(history))
+        session = self.studio.assistant_sessions.get(session_id)
+        assert session is not None
+        archived = assistant_module.session_telemetry(session, include_archives=True)
+        self.assertEqual(archived["compaction"]["divider"]["archived_messages"][0]["content"], original)
+
     def test_context_error_compacts_and_retries_once_with_separate_usage_rows(self) -> None:
         early_text = "original-continuity-marker " + "early data " * 300
         summary = "Remember the earlier continuity marker."
@@ -512,6 +611,10 @@ class AssistantChatIntegrationTests(AssistantChatCase):
         events = self.ask("A later question", session_id=session_id)
         done = self.done(events, "Answer after retry.")
         self.assertEqual(done["usage"], {key: value * 2 for key, value in USAGE.items()})
+        self.assertEqual(done["telemetry"]["context_prompt_tokens"], USAGE["prompt_tokens"])
+        self.assertEqual(done["telemetry"]["total_input_tokens"], 2 * USAGE["prompt_tokens"])
+        self.assertEqual(done["telemetry"]["steps"], 3)
+        self.assertIn("compacting", [payload.get("phase") for name, payload in events if name == "status"])
         _, failing_request, summary_request, retry = [request.json_body for request in upstream.requests]
         self.assertIn(early_text, failing_request["messages"][1]["content"])
         self.assertIn(early_text, summary_request["messages"][-1]["content"])
@@ -799,6 +902,69 @@ class AssistantModelsRouteTests(AssistantChatCase):
         self.assertEqual(body["models"], [])
         self.assertTrue(body["allow_manual"])
 
+    def test_auto_discovers_builtin_http_providers_from_credentials_and_env(self) -> None:
+        secret_openai = "sk-openai-fixture-secret-value-123"
+        secret_deepseek = "sk-deepseek-fixture-secret-value-456"
+        credentials.save_credentials(
+            {"OPENAI_API_KEY": secret_openai, "ANTHROPIC_API_KEY": "sk-ant-fixture-secret-789"},
+            credentials_path=self.local / "credentials.json",
+        )
+        self.enterContext(patch.dict(os.environ, {"DEEPSEEK_API_KEY": secret_deepseek}))
+
+        status, body = self.get(self.MODELS)
+
+        self.assertEqual(status, 200, body)
+        providers = body["providers"]
+        by_name = {item["name"]: item for item in providers}
+        self.assertIn("openai_http", by_name)
+        self.assertIn("anthropic_http", by_name)
+        self.assertIn("deepseek_http", by_name)
+        self.assertIn("opencode_http", by_name)
+        self.assertNotIn("gemini_http", by_name)
+
+        self.assertTrue(by_name["openai_http"]["configured"])
+        self.assertTrue(by_name["anthropic_http"]["configured"])
+        self.assertTrue(by_name["deepseek_http"]["configured"])
+        self.assertFalse(by_name["opencode_http"]["configured"])
+
+        # Configured providers must be ordered before unconfigured ones.
+        configured_indices = [idx for idx, item in enumerate(providers) if item["configured"]]
+        unconfigured_indices = [idx for idx, item in enumerate(providers) if not item["configured"]]
+        self.assertTrue(configured_indices and unconfigured_indices)
+        self.assertLess(max(configured_indices), min(unconfigured_indices))
+
+        # Every discovered provider has non-empty model choices from the catalog.
+        self.assertTrue(by_name["openai_http"]["models"])
+        self.assertTrue(by_name["anthropic_http"]["models"])
+        self.assertTrue(by_name["deepseek_http"]["models"])
+
+        # Neither key names nor secret values appear in the JSON payload.
+        serialized = json.dumps(body)
+        for forbidden in (
+            secret_openai, secret_deepseek, "sk-ant-fixture-secret-789",
+            "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OPENCODE_API_KEY",
+        ):
+            self.assertNotIn(forbidden, serialized)
+
+    def test_builtin_http_provider_respects_baton_toml_override(self) -> None:
+        self.project_config.write_text(
+            '[providers.openai_http]\n'
+            'type = "http"\n'
+            'base_url = "https://proxy.example/v1"\n'
+            'api_key_env = "OPENAI_API_KEY"\n',
+            encoding="utf-8",
+        )
+        credentials.save_credentials(
+            {"OPENAI_API_KEY": "sk-openai-proxy-fixture"},
+            credentials_path=self.local / "credentials.json",
+        )
+        status, body = self.get(self.MODELS)
+        self.assertEqual(status, 200, body)
+        openai_entries = [p for p in body["providers"] if p["name"] == "openai_http"]
+        self.assertEqual(len(openai_entries), 1)
+        self.assertEqual(openai_entries[0]["base_url"], "https://proxy.example/v1")
+        self.assertTrue(openai_entries[0]["configured"])
+
     def test_invalid_saved_endpoint_keeps_local_options_and_reports_400(self) -> None:
         self.ready_dsh()
         assistant_config.save(AssistantConfig(mode="api", api=ApiConfig(
@@ -814,6 +980,69 @@ class AssistantModelsRouteTests(AssistantChatCase):
         self.assertEqual(body["readiness"], self.DSH_WORKSPACE_READINESS)
         self.assertEqual(body["models"], [])
         self.assertTrue(body["allow_manual"])
+
+    def test_auto_discovers_builtin_http_providers_from_credentials_and_env(self) -> None:
+        secret_openai = "sk-openai-fixture-secret-value-123"
+        secret_deepseek = "sk-deepseek-fixture-secret-value-456"
+        credentials.save_credentials(
+            {"OPENAI_API_KEY": secret_openai, "ANTHROPIC_API_KEY": "sk-ant-fixture-secret-789"},
+            credentials_path=self.local / "credentials.json",
+        )
+        self.enterContext(patch.dict(os.environ, {"DEEPSEEK_API_KEY": secret_deepseek}))
+
+        status, body = self.get(self.MODELS)
+
+        self.assertEqual(status, 200, body)
+        providers = body["providers"]
+        by_name = {item["name"]: item for item in providers}
+        self.assertIn("openai_http", by_name)
+        self.assertIn("anthropic_http", by_name)
+        self.assertIn("deepseek_http", by_name)
+        self.assertIn("opencode_http", by_name)
+        self.assertNotIn("gemini_http", by_name)
+
+        self.assertTrue(by_name["openai_http"]["configured"])
+        self.assertTrue(by_name["anthropic_http"]["configured"])
+        self.assertTrue(by_name["deepseek_http"]["configured"])
+        self.assertFalse(by_name["opencode_http"]["configured"])
+
+        # Configured providers must be ordered before unconfigured ones.
+        configured_indices = [idx for idx, item in enumerate(providers) if item["configured"]]
+        unconfigured_indices = [idx for idx, item in enumerate(providers) if not item["configured"]]
+        self.assertTrue(configured_indices and unconfigured_indices)
+        self.assertLess(max(configured_indices), min(unconfigured_indices))
+
+        # Every discovered provider has non-empty model choices from the catalog.
+        self.assertTrue(by_name["openai_http"]["models"])
+        self.assertTrue(by_name["anthropic_http"]["models"])
+        self.assertTrue(by_name["deepseek_http"]["models"])
+
+        # Neither key names nor secret values appear in the JSON payload.
+        serialized = json.dumps(body)
+        for forbidden in (
+            secret_openai, secret_deepseek, "sk-ant-fixture-secret-789",
+            "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OPENCODE_API_KEY",
+        ):
+            self.assertNotIn(forbidden, serialized)
+
+    def test_builtin_http_provider_respects_baton_toml_override(self) -> None:
+        self.project_config.write_text(
+            '[providers.openai_http]\n'
+            'type = "http"\n'
+            'base_url = "https://proxy.example/v1"\n'
+            'api_key_env = "OPENAI_API_KEY"\n',
+            encoding="utf-8",
+        )
+        credentials.save_credentials(
+            {"OPENAI_API_KEY": "sk-openai-proxy-fixture"},
+            credentials_path=self.local / "credentials.json",
+        )
+        status, body = self.get(self.MODELS)
+        self.assertEqual(status, 200, body)
+        openai_entries = [p for p in body["providers"] if p["name"] == "openai_http"]
+        self.assertEqual(len(openai_entries), 1)
+        self.assertEqual(openai_entries[0]["base_url"], "https://proxy.example/v1")
+        self.assertTrue(openai_entries[0]["configured"])
 
 
 class AssistantUsageRouteTests(AssistantChatCase):

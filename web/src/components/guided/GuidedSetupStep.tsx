@@ -56,15 +56,15 @@ const DSH_TEXT_RE = /\bdsh_(?:opencode|deepseek)\b/gi;
 
 export type DriverFilter = 'all' | 'ready' | 'needs_setup';
 
-/** Registry `name` for display; the dsh driver is always shown as `DSH`, never its backend wiring. */
+/** Registry `name` for display; the dsh driver is always shown as `DeepSeek Harness`, never its backend wiring. */
 export function driverDisplayName(driver: Pick<CliDriver, 'id' | 'name'>): string {
-  if (driver.id === 'dsh') return 'DSH';
+  if (driver.id === 'dsh') return 'DeepSeek Harness';
   return driver.name.trim() || driver.id;
 }
 
 /** Free text shown in a driver row; for dsh, any text mentioning its OpenCode backend is dropped. */
 function driverText(driver: Pick<CliDriver, 'id'>, text: string): string {
-  const scrubbed = text.replace(DSH_TEXT_RE, 'DSH');
+  const scrubbed = text.replace(DSH_TEXT_RE, 'DeepSeek Harness');
   return driver.id === 'dsh' && /opencode/i.test(scrubbed) ? '' : scrubbed;
 }
 
@@ -118,6 +118,12 @@ export function availableLineupProviders(
       if (configured && !configured.has(pid)) continue;
       if (pid.endsWith('_http') && !activeRoleProviders.has(pid) && !hasHttpKey) continue;
       if (providersReady ? !providersReady.has(pid) : pid === 'dsh_opencode' && driver.id !== 'dsh') continue;
+      result.add(pid);
+    }
+  }
+  if (providersReady) {
+    for (const pid of providersReady) {
+      if (configured && !configured.has(pid)) continue;
       result.add(pid);
     }
   }

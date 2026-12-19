@@ -1,5 +1,6 @@
 /* Under Build and Sign-Off, in the flow of the workbench body: never a layer over the stage or the drawer. */
 .bottom-dock {
+  position: relative;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -103,11 +104,50 @@
   padding: 0.125rem 0.5rem;
 }
 
-/* Expanded: a fixed height that scrolls inside, so the stage above keeps its size. */
+/* Expanded: resizable height that scrolls inside, so the stage above keeps its own scroll area. */
+.bottom-dock__resize {
+  position: absolute;
+  top: -3px;
+  inset-inline: 0;
+  z-index: 2;
+  height: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.bottom-dock__resize::before {
+  position: absolute;
+  top: 50%;
+  inset-inline: 0;
+  height: 2px;
+  background: transparent;
+  content: '';
+  transform: translateY(-50%);
+}
+
+.bottom-dock__resize:hover::before,
+.bottom-dock__resize:focus-visible::before,
+.bottom-dock__resize[data-dragging='true']::before {
+  background: var(--primary);
+}
+
+.bottom-dock__resize:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+body:has(.bottom-dock__resize[data-dragging='true']) {
+  user-select: none;
+  cursor: row-resize;
+}
+
 .bottom-dock__body {
   display: flex;
   flex-direction: column;
-  height: 280px;
+  height: min(var(--bottom-dock-body-height, 280px), 70dvh);
   min-height: 0;
   border-top: 1px solid var(--border);
   container-type: inline-size;
@@ -249,10 +289,32 @@
   text-align: start;
 }
 
+.bottom-dock__call[data-running='true'] {
+  border-color: var(--status-progress-border);
+  background: var(--status-progress-soft);
+  box-shadow: inset 3px 0 var(--status-progress);
+}
+
+.bottom-dock__running-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--status-progress);
+  font-size: var(--fs-badge);
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+}
+
 .bottom-dock__call[aria-pressed='true'] {
   border-color: var(--selected-border);
   background: var(--selected-bg);
   color: var(--selected-fg);
+}
+
+.bottom-dock__call[data-running='true'][aria-pressed='true'] {
+  border-color: var(--status-progress);
+  background: color-mix(in srgb, var(--status-progress) 16%, var(--status-progress-soft));
+  color: var(--foreground);
 }
 
 .bottom-dock__part-head {

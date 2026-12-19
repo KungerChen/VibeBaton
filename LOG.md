@@ -5872,6 +5872,19 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **Phase 31 立项**：将 Phase 30 规范归档为 `docs/RFC_STUDIO_WORKBENCH_P30.md`，打回退标签 `pre-rfc-p31-20261213`（`b52527d`）；按用户自动推进授权采用草案末尾 10 条推荐取舍，将 `docs/RFC_STUDIO_WORKBENCH_P30_DRAFT.md` 升格为现行 `.baton/00_RFC.md`（Phase 31「默认模型机制」），并同步更新 `AGENTS.md`、`docs/RFC_HISTORY.md`、`docs/UPCOMING_PHASES_PLAN.md`。
 - **施工方式**：按用户 2026-12-13 最新决定，使用 VibeBaton 自举运行完成施工（`promote-seed` 从干净 `HEAD` 更新 `.bootstrap-runner` 后发车）。
 
+<a id="20261214-205252-live-model-dock"></a>
+### [20261214-205252-live-model-dock] 施工底栏显示运行中的模型
+
+- 2026-12-14 20:52–20:56 PST。按用户五分钟内修复的要求，由宿主在 codex/live-model-dock（8c1fff0）隔离修复当前运行的观察界面，未另启自举或打断 Phase 31。用补丁合入本地 main 工作区，保留已有底栏调整高度等未提交修改。
+- web/src/components/guided/BottomDock.tsx、BottomDock.css、BottomDock.test.ts。原列表只认调用开始，新增用例先失败。按后端实时输出的角色、模型、任务、里程碑与运行状态匹配完成事件和重试。活动行置顶，显示运行中、呼吸灯与标签计数。沿用最近 200 条事件的范围。
+- 隔离测试 78 项通过。浏览器用模拟快照展开底栏、切换模型调用，确认两条活动行置顶，一条完成行无标记，选中调用后模拟结束，计数和高亮消失、选中保留。合入后 BottomDock、LiveCallOutput、GateActivity 共 94 项通过，git diff --check 和 Vite 构建通过。已校验构建资源并更新本机 web/dist，保留旧资源。类型检查未通过，原始 HEAD 复现门禁分支和 resetPath 等错误，主工作区另有调高测试和设置等报错。未跑全量或真实模型。
+- 已自测，待用户验收。刷新本地 Studio 后查看施工底栏。未提交。回退资料在主仓 .git/vb-live-dock-20261214-205252，含原 index.html 与仅本次前端改动的 vb-live-dock-2052.patch，反向应用前先检查冲突。
+
+<a id="20261214-210129-dock-selected"></a>
+### [20261214-210129-dock-selected] 运行项选中后保留蓝色
+- 2026-12-14 21:01 PST。用户反馈点击后变灰，通用选中色覆盖运行背景。codex/live-model-dock 与本地 main 的 web/src/components/guided/BottomDock.css 增加组合选择器，选中运行项加深蓝底与边框，保留呼吸灯。回退可移除此规则并重建。
+- Vite 构建通过，隔离浏览器使用实际样式点击示例行，确认蓝底加深且运行标记保留。未跑真实模型。已自测，待用户验收。
+
 <a id="20261213-105602-p31-m1-gates"></a>
 ### [20261213-105602-p31-m1-gates] Phase 31 M1 全量门禁修复
 
@@ -6004,6 +6017,62 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 独立临时端口浏览器走查（随机端口 `49213`/`59790`/`56921`，完全隔离 `HOME`/`USERPROFILE`，未触碰 7860 端口及 `~/.vibebaton/remote_auth.json`）：验证 EN/ZH 首次使用推荐卡不自动前进、「使用推荐阵容」写入 `last_used` 后直接发车（`201`）、「我自己配置」未改禁发与改 1 角色解锁发车（`201`）、设置页 `last_used` 为空禁用自动组队开关与「角色与模型」被动升级提示点击仅改下拉不自动保存、发车确认卡单主按钮及「有更新的型号」四动作（`这次不换`+重载复现、`逐个选择`、`不再提醒` 写入 `studio_settings.json`、`全部更换` 经 `POST /api/config/role-models` 写回替换 `baton.toml` `bulk_worker` 内联 `fallback` 为 `codex_sub:gpt-6.3-sol@medium` 且保留 `# preserve comment on upgrade` 注释）；全程 0 console errors、0 page errors。
 - 按用户授权完成 L0 终审结单并准备快进合入 `main`。
 
+<a id="20261215-094348-assistant-redesign"></a>
+### [20261215-094348-assistant-redesign] Studio 助手重构与用量遥测
+
+- 2026-12-15 09:43 PST 开始。用户指定按 assistant_redesign_proposal.md 及配套交互定稿直接派高性价比子 Agent 实施。三位 GPT-6.2 Sol 分工后端计量和压缩、前端状态与浮层、对话和输入区，宿主集成模型选择、配额、布局和验证。沿用 Phase 31 的现行 RFC 与运行目录。
+- 隔离分支 codex/assistant-redesign-1215，基于 7e34a34。用主工作区当时的源码、测试和文档改动作兼容基线，保留原有文件，独立索引记录基线树 b85886755f9d92b8257ec69f85c112c1533d640f。未带入本机 .baton/baton.toml。验证日志位于本机工作树父目录 vb-assistant-1215。
+- 助手 SSE 沿用 done，保留 usage，区分当前请求上下文与累计计费用量。通过实时会话遥测、手动压缩和配额路由提供数据。压缩归档保留在会话内，读用量时只返回计数。OpenCode Go 使用官方三档时间窗口，其他渠道按真实可读值显示。收到助手专属的重试等待时间时，工作流调度不受影响。工具栏限于已通过探测的 API 模型及就绪的只读 CLI，选择时保存助手设置，保留用户自定义上下文上限。
+- 首测 controls-red.log 记录三个路由缺失，resize-red.log 复现系统减少动态效果未生效。首次联调 root1.log 有两个过时断言，更新了无障碍名称及 inert 焦点模拟。root2.log 的 51 项通过，controls2.log 的 18 项通过。第一次实际拖动命中消息列表，已修正层级。状态为进行中，等待完整回归、视觉复核与增量合入检查。
+- 10:38 PST 进展。真实 Edge 应用窗口按 480、360、320px 拖动，隔离回环模型完成两轮收发，手动压缩从 76% 到 72%，最新回复保持正常亮度。切换 8K 窗口重算为 91%，出现冷却并禁发，快捷切回 10K 后恢复。只关闭本轮测试窗口。内置浏览器在 320、360、480px、中文/英文及深浅主题走查，实测 Tab 填入草稿、Escape 回焦、临时态通用推荐、费用折叠、倒计时。系统输入法预编辑接口不支持，组字态通过自动化事件测试覆盖。视觉证据在本轮本机 visualizations 目录，图片取自测试数据。
+- 以用户指定 HTML 的 After 为黑色中文样式基准，保留用户认可的聚焦态暗色可见度增强。定稿的色值由宿主提供，按 Studio 主题语义映射。实测模型菜单宽 320px、思考菜单宽 260px、高 169.33px，Context 宽 356px、高 374px，均与同环境定稿一致。Phase 15 样式门禁对定稿使用的半格间距和光标改为按选择器和属性核对精确值，其余保持原 4px 栅格。补齐实际运行状态、归档位置、跨模型阈值、实时用量分项换算与预览动效偏好。
+- 自动化。初次后端定向回归 py-target.log 共 50 模块 557 项，跳过 1、4 模块经重跑或修复通过。工具定义占用侵入显式历史预算导致提前丢弃早期消息，现已区分目录完整窗口和显式历史预算。同步工具清单精确断言到 c974ec8 已增加的 10 个只读工具。前端 web-target-5.log 为 27 文件 387 项全过，build5.log 构建通过。vitest-final.log 全站 2961 项有 5 项失败，baseline-vitest.log 在本轮之前的同一源树中复现，涉及引导启动载荷、设置凭据输入框与既有非助手字号。type-final.log 与 type-b3.log 同为 19 条既有错误，输出逐行相同。未将这些问题计为通过。
+- 全量。独立验证仓库仅用于制作本地干净测试快照，未提交到项目分支。首轮回归虽隔离 DSH 仍继承本机 Studio 配置，Web 服务的探测数与远程登录用例受影响。面板测试意外选到 opencode_http，失败后停止该轮调度，日志不足以确认真实调用或费用。测试材料为临时计算器示例。空白用户目录下 test_web_server 96 项全部通过。第二次全量使用最终代码快照 3d1798f，运行前确认用户目录和凭据隔离，外部代理仅指向无服务的回环地址，仅本地回环直连。已按主仓锁在 Phase 31 任务之后排队。当前为进行中。
+- 12:40 PST 收尾。更正前述验证快照，排队期间仅调整浅色空舞台可见度及设计文档、施工记录。正式回归使用独立测试仓库的干净快照 8603f61，工作树为 vb-gate-1215/VibeBaton。项目分支仍为 codex/assistant-redesign-1215，项目 HEAD 为 7e34a34。最终前端构建 build-final.log 通过，有既有大分块提示。实测 8 行中文输入高度 120px、内容高 172px，滚动可用且滚动条隐藏。浏览器模拟系统减少动态效果，空舞台 11 个动画全部停止，恢复系统设置后重新播放。
+- 空白用户目录、无模型凭据、仅允许回环直连的测试进程在 11:04 取得仓库回归锁。python scripts/run_tests_parallel.py --keep-going --metrics-dir 运行 5694.845 秒，244 个模块共 3374 项，14 跳过，未执行 0，7 个模块复核通过，3 个失败模块共 4 条断言。50 个助手、价格和协议相关模块共 557 项，其中 556 通过、1 跳过。首轮失败的助手动作模块独跑 9 项通过。原始汇总位于工作树父目录 full-isolated.log 与 final-metrics/336661c4c40e42f3948da889712062fc.jsonl。测试中可能出现临时路径或模拟数据，不对外发原始日志。
+- 用改动前兼容基线复现 Python 四条失败。test_scene_mode_api 与 test_scene_mode_settings 遗漏启动器的 show_console_on_launch 默认字段。test_guided_api 仍查找旧中文标签，并要求 CLI 扫描结果不含新增的 provider_display_names。复现证据为 baseline-scene2.log、baseline-settings.log、baseline-guided2.log。早期基线复现缺示例配置，补齐后按运行器设置隔离 Git 配置再核实。全站前端 vitest-final.log 为 191 个文件 2961 项，2956 通过，5 个基线失败逐条核对一致。未扩大范围修改上述场景模式、引导页、OpenCode 设置、底栏或凭据检查。
+- 助手改动已自测，待用户验收。合入受零失败门禁阻塞。未替主工作区提交，也未重启主 Studio 或干预 Phase 31。以工作树父目录 assistant.patch 保留相对本轮兼容基线的独立差异，应用前检查冲突。若已应用且文件未漂移，可对相同补丁先做反向检查再撤回。模板和界面测试服务已经关闭。自动审批以策略限制拒绝批量递归清理本机测试目录，保留了隔离环境与验证材料，均在主工作区之外。
+
+<a id="20261215-162843-assistant-integration"></a>
+### [20261215-162843-assistant-integration] 助手合入前修复与 Studio 更新
+
+- 2026-12-15 16:28 PST。用户授权继续派高性价比子 Agent，解决上轮遗留测试与类型错误，全部通过后合入主工作区，保留其他会话修改。Phase 31 此时已合入 6185cf0，Phase 32 在另一工作树运行。以 codex/assistant-pass-1215 隔离分支叠加主工作区当时的 81 个源码、测试、预设和文档差异，再应用 20261215-094348-assistant-redesign 的助手增量。两份日志按记录 ID 接续，保留 Phase 31 记录。未带入本机 .baton/baton.toml。
+- 三位 GPT-6.2 Sol 子 Agent 负责 Python 契约、引导发车与底栏、设置页。宿主负责渠道字段、集成、回归与发布验证。先检查了桌面快捷方式指向的 D 盘主工作区和端口 7860，未发现运行中的 Studio。对比原有失败后，确认启动器的设置项和中文问答等三项已由 Phase 31 修复。当前基线的测试和类型结果保存在本机工作树父目录 vb-assistant-pass 的 current-vitest.log、current-type.log。
+- 第一阶段。CLI 扫描测试精确检查提供方名称映射，场景模式及引导接口定向 108 项通过。发车前保存确认时的语言，切换语言再重试仍保持请求完整，旧快照保留原来没有语言字段的形状。引导页定向 340 项通过。补齐项目默认值的 channel 声明。
+- 16:32 PST，Python 在独立测试仓库的干净快照 16dd873 启动，沿用主仓全量队列。凭据、HOME、USERPROFILE、应用数据目录及 DSH 配置均已隔离，外部 HTTP 代理指向本机未使用端口，回环测试保持直连。状态为进行中。
+- 17:26 PST，合入前门禁。OpenCode 设置复用 CredentialSettings 中唯一的只写编辑器，保留编辑、清除、脱敏和环境变量只读，变更后丢弃旧账号的模型与用量响应，再刷新。独立挂载只有注入凭据客户端才启用编辑入口。底栏运行标记沿用原视觉，测试使用实际测试文档的样式类型。隔离预览实测 OpenCode 一条凭据行，点开是空白密码框且关闭自动填充，取消后输入消失。未填入密钥，模拟环境禁用外网，远端模型清单未同步。
+- 真实源树参考为 6185cf0 加主工作区未提交改动和上轮助手增量。Python 干净验证快照 16dd873，前端最终快照 104363e。两者的 Python 源码、测试、预设和引导文案一致，差异仅设置页、前端测试和日志。Python 全量 246 模块、3434 项、14 跳过、0 失败、0 未执行，耗时 3224.049 秒。test_final_gate_background 首跑有一个进程回收超时，原样独跑 41 项通过，记 1 个 FLAKY。前端 199 文件、3072 项全过，npm.cmd run typecheck 与 npm.cmd run build -- --configLoader runner 均返回 0，构建保留大分块警告。证据为 vb-assistant-pass 下 py-all.log、metrics/7bfceec593c6415e957775dc5a22853f.jsonl、web-full.log、web-type.log 和 web-build.log。
+- 17:27 PST 完成增量合入。仅在全部门禁返回 0 后，对 main 工作区应用 79 个文件的补丁。用独立索引核对合入结果和已验证的代码树相同，保留主工作区全部 81 个原有源码、测试、预设和文档差异，其中 27 个文件有重叠。项目 HEAD、原暂存区和 .baton/baton.toml 保持不变。未提交、未推送。应用前备份保存在本机 vb-assistant-pass/before-merge，旧构建资源保留。更新 web/dist 时跨卷备份替换失败，核对新旧文件后改用同盘原子替换。旧入口另存于主仓 .git/vb-20261215-162843-before-assistant-index.html。
+- 17:28–17:31 PST 通过桌面快捷方式启动主工作区，7860 服务进程 4664，另一会话的 17832 进程 101252 未重启。首页及 index-CKSOGzWx.js、index-BqTZ-K_m.css 的 HTTP 内容 SHA-256 与通过验证的成品逐一相同。桌面主窗口已识别到 7860，Windows 拒绝激活和截屏，分别为 GetCursorPos 0x80070005 和 CreateForMonitor 0x80070057。独立浏览器要求配对，未绕过，也未发起真实模型调用。主窗口内最后一步操作待用户验收。用户可点右下角助手，核对 VibeBaton 顶栏和输入卡底部的模型、思考、上下文及额度入口。无通道时显示配置引导。
+- 状态为已合入本地 main 工作区并更新桌面版，已自测，待用户验收。当前整体差异见本机 vb-assistant-pass/integrated.patch，包含本次记录。撤回前先用 git apply --reverse --check 检查是否有后续编辑，遇冲突按文件保留其他会话的更改。此前 20261215-094348-assistant-redesign 的阻塞已解除。
+
+<a id="20261215-203720-assistant-live"></a>
+### [20261215-203720-assistant-live] 真实桌面助手对照验收与长编号修复
+
+- 2026-12-15 20:37–20:46 PST。授权在真实 Studio 限时验收并修复，临时对话至多三条，尝试一次压缩。主窗口 7860，当前 OpenCode Go 模型。实际完成三轮、压缩一次，验证 Tab 只填草稿、历史导航、费用分栏、缓存命中、TTFT、额度同步、压缩期间锁定及结束后分隔线，未更改模型和强度。第三轮在操作停止前已结束，归档展开因桌面控件定位失败未核实。未刻意触发限流、自动压缩或有业务副作用的确认卡。
+- 完整运行编号撑开三行。按定稿在独立工作树 vb-assistant-pass 修改 EmptyStage.tsx，长编号展示末六位，标题保留全称，临时态不显示。AssistantPanel.test.ts 新用例先失败再通过。四文件 136 项、类型检查、构建通过。仅合入两个文件并切换构建，7860 静态文件哈希一致，刷新主窗口后确认 run-71d30b · 已完成 · 4小时前。未重跑全库。证据见工作树父目录 live-red.log、live-tests.log、live-type.log、live-build.log。回退参考 acceptance.patch 及主仓 .git/before-vb-assistant-20261215-2037.html。已自测，待用户验收。
+
+<a id="20261215-205007-empty-motion"></a>
+### [20261215-205007-empty-motion] 恢复助手空会话接力动画
+
+- 2026-12-15 20:50–20:56 PST。用户要求修复空会话动效消失。桌面设置为始终开启。隔离 Studio 复现系统减少动效时助手动画数从 11 降为 0。AssistantRoot.css 和 assistantMetrics.css 的系统媒体查询会覆盖 Studio 显式选择。按 AssistantPanel.css 既有规则修正两处作用范围，未更改用户设置、动画设计及模型。
+- 独立工作树 vb-assistant-pass 添加 AssistantRoot.test.ts 回归。修复前两项失败。修复后 6 文件 99 项、类型检查和生产构建通过。隔离浏览器实测始终开启时系统两档均为 11 个动画，光点位置变化。跟随系统切换 0/11，主动减少动效为 0，静态帧保留。主工作区仅应用修复增量，7860 样式哈希与成品一致。用户按 Esc 停止桌面控制，原窗口未完成刷新复验。未跑全库，已自测待用户验收。
+- 证据与回退见本机 vb-assistant-pass 下 motion-red.log、motion-green.log、motion-types.log、motion-build.log 和 empty-motion.patch，旧入口在主仓 .git/before-vb-assistant-20261215-2050.html。未提交或重启服务。
+
+<a id="20261215-205944-assistant-loading-efforts"></a>
+### [20261215-205944-assistant-loading-efforts] 助手加载反馈和模型实际思考档位
+
+- 2026-12-15 20:59–21:08 PST。用户要求增加等待动效并修复部分模型缺少 Max。复用独立工作树 codex/assistant-pass-1215。AssistantRoot、AssistantPanel、AssistantToolbar、strings 与测试共 7 个文件。工作区核实与模型加载占用原工具栏，三根小棒依次亮起，延迟 180ms 淡入。可用缓存后台刷新、失败重试和离线引导保持独立。沿用助手减弱动效规则。
+- 本机 OpenCode Go 与标准模型目录都为 deepseek-v4.1-flash 声明 low、high、max。原菜单仅保留 low、medium、high，修复后按实际顺序去重，菜单与快捷键共享。无可选档位的模型不添加虚假选项。真实模型仍为原先的高档。
+- 改前等待提示与档位的新增用例分别失败 2 项。最终定向 24 文件 427 项全过，类型检查、生产构建通过。隔离 Studio 慢响应实测亮度依次变化，输入框纵坐标保持不变，选择 Max 后保存值和本机回环请求均为 max。未向真实模型发消息。主工作区已应用增量并核对反向补丁，7860 JS、CSS 与测试构建的哈希相同。真实桌面已看到等待提示、就绪和最高 Max 菜单。未重跑全库，已自测待用户验收。
+- 本机 vb-assistant-pass 目录下的 loading-red.log、efforts-red.log、loading-green.log、loading-build.log、loading-types.log 保留证据。回退参考 loading-efforts.patch 和主仓 .git/before-vb-assistant-20261215-205944.html。保留其他会话修改、旧资源和原暂存状态，未提交。
+
+<a id="20261216-042648-high-max"></a>
+### [20261216-042648-high-max] 同题高档对照与 Max 菜单说明
+
+- 2026-12-16 04:26–04:32 PST。用户指定 DeepSeek V4.1 Flash 高档在新的临时会话中仅发一条与上次 Max 完全相同的消息，同时补齐 Max 右侧备注。沿用 OpenCode Go、Studio 主工作区和 17991 独立桌面窗口。原始测试题逐字复用，未额外发消息。只读记录请求档位、HTTP 状态、推理计数和答案校验结果，不记录消息正文、密钥或思考原文。
+- 高档实际请求 high，HTTP 200，桌面显示 3 秒，86 个推理 Token。上轮 max 为 4 秒、191 个推理 Token。两次都答对 208。界面显示从开始请求到正文出现的整秒数，含网络等待。每档仅一次，供应商未回显内部档位。两份证据位于本机 visualizations/2026/12/15/01a27acb-2575-7d13-b7b1-41f870763e24 下 studio-high-20261216-0427.jsonl 和 studio-max-20261216-0421.jsonl。
+- 在 codex/assistant-pass-1215 修改 AssistantToolbar.tsx 和 AssistantRoot.test.ts，中文左侧保留 Max 标识，右侧补充“适合复杂推理”，英文为“For complex reasoning”。双语新断言修复前均失败，修复后 22 文件 400 项、类型检查和构建通过。合入主工作区，7860 服务 JS 哈希一致，中文及英文真实桌面窗口均已核实，保留高档。17991 测试窗口已关闭。未重跑全库。已自测，待用户验收。回退资料为 vb-assistant-pass/effort-note.patch 和主仓 .git/before-vb-assistant-20261216-0427.html，未提交或推送。
 
 <a id="20261216-063810-engineering-lessons"></a>
 ### [20261216-063810-engineering-lessons] 跨项目工程经验检索与 VibeBaton 试用

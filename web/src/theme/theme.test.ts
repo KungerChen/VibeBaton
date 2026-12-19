@@ -1,7 +1,8 @@
 import { act, createElement, StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, test, vi } from 'vitest';
-import { readStoredTheme, THEME_STORAGE_KEY, ThemeProvider, useTheme } from './index';
+import { readStoredTheme, shouldRespectReducedMotion, THEME_STORAGE_KEY, ThemeProvider, useTheme } from './index';
+import { MOTION_STORAGE_KEY, readMotionPreference, type MotionPreference } from '../lib/motion';
 
 describe('theme preferences', () => {
   test('defaults to dark theme safely in non-browser/default contexts', () => {
@@ -69,10 +70,12 @@ describe('theme preferences', () => {
     });
 
     let toggle!: () => void;
+    let setMotion!: (next: MotionPreference) => void;
     let currentTheme = '';
     function Probe() {
       const ctx = useTheme();
       toggle = () => ctx.toggleTheme();
+      setMotion = (next) => ctx.setMotionPreference(next);
       currentTheme = ctx.theme;
       return null;
     }
@@ -99,6 +102,12 @@ describe('theme preferences', () => {
       expect(dataset.theme).toBe('dark');
       expect(storage.get(THEME_STORAGE_KEY)).toBe('dark');
       expect(flowClasses.has('dark')).toBe(true);
+
+      await act(async () => setMotion('full'));
+      expect(storage.get(MOTION_STORAGE_KEY)).toBe('full');
+      expect(dataset.motion).toBe('full');
+      expect(readMotionPreference()).toBe('full');
+      expect(shouldRespectReducedMotion()).toBe(false);
     } finally {
       try {
         act(() => root.unmount());

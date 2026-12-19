@@ -1,5 +1,8 @@
 import './BottomDock.css';
-import { memo, useEffect, useId, useRef, useState } from 'react';
+import {
+  memo, useEffect, useId, useRef, useState,
+  type CSSProperties, type KeyboardEvent, type PointerEvent,
+} from 'react';
 import {
   ApiError, type GateLiveLog, type GateReceipt, type LiveOutputChunk, type RelayTimelineResponse, type RunArtifactResponse,
 } from '../../api/client';
@@ -22,6 +25,17 @@ export type DockTab = 'timeline' | 'terminal' | 'gates' | 'relay';
 const DOCK_TABS: readonly DockTab[] = ['timeline', 'terminal', 'gates', 'relay'];
 export const DOCK_OPEN_KEY = 'vibebaton.dock.open';
 export const DOCK_TAB_KEY = 'vibebaton.dock.tab';
+export const DOCK_HEIGHT_KEY = 'vibebaton.dock.height';
+export const DEFAULT_DOCK_HEIGHT_PX = 280;
+export const MIN_DOCK_HEIGHT_PX = 120;
+export const MAX_DOCK_HEIGHT_PX = 720;
+const DOCK_KEYBOARD_STEP_PX = 24;
+
+export function clampDockHeight(height: number, max = MAX_DOCK_HEIGHT_PX): number {
+  if (!Number.isFinite(height)) return DEFAULT_DOCK_HEIGHT_PX;
+  const upper = Math.max(MIN_DOCK_HEIGHT_PX, max);
+  return Math.min(upper, Math.max(MIN_DOCK_HEIGHT_PX, Math.round(height)));
+}
 
 /** The dock tab of each page, in registry order. */
 export const LANDING_IDS = [
@@ -70,6 +84,27 @@ function readDock(): DockState {
   } catch {
     return { open: false, tab: 'timeline' };
   }
+}
+
+function readDockHeight(): number {
+  try {
+    const raw = browserStorage()?.getItem(DOCK_HEIGHT_KEY);
+    if (raw === null || raw === undefined || raw.trim() === '') return DEFAULT_DOCK_HEIGHT_PX;
+    return clampDockHeight(Number(raw));
+  } catch {
+    return DEFAULT_DOCK_HEIGHT_PX;
+  }
+}
+
+function maxDockHeight(dockEl: HTMLElement | null): number {
+  const container = dockEl?.closest?.('.guided-workbench__body');
+  if (container && container.clientHeight > 0) {
+    return Math.max(MIN_DOCK_HEIGHT_PX, Math.min(MAX_DOCK_HEIGHT_PX, Math.floor(container.clientHeight - 160)));
+  }
+  if (typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0) {
+    return Math.max(MIN_DOCK_HEIGHT_PX, Math.min(MAX_DOCK_HEIGHT_PX, Math.floor(window.innerHeight * 0.7)));
+  }
+  return MAX_DOCK_HEIGHT_PX;
 }
 
 function remember(key: string, value: string) {
@@ -146,6 +181,19 @@ export function modelCalls(events: readonly Record<string, unknown>[]): ModelCal
   }).reverse();
 }
 
+/** Match live-output's actor and target. A retry supersedes an interrupted attempt. */
+function runningCallIds(snapshot: LiveRunSnapshot): Set<number> {
+  const open = new Map<string, number>();
+  if (!['PLANNING', 'RUNNING', 'WAITING_HUMAN'].includes(String(snapshot.run?.status))) return new Set();
+  for (const event of snapshot.events) {
+    if (event.kind !== 'role_invoked' && event.kind !== 'role_completed') continue;
+    const key = JSON.stringify([text(event.actor), text(event.task_id), text(event.milestone_id)]);
+    if (event.kind === 'role_completed') open.delete(key);
+    else if (typeof event.id === 'number') open.set(key, event.id);
+  }
+  return new Set(open.values());
+}
+
 function clock(at: unknown, locale: Locale): string {
   return typeof at === 'number' && Number.isFinite(at)
     ? new Date(at * 1000).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
@@ -191,6 +239,17 @@ const gateUiCopy = {
   },
 } as const;
 
+const dockResizeCopy = {
+  en: {
+    label: 'Resize bottom panel',
+    hint: 'Drag to resize, double-click to reset',
+  },
+  zh: {
+    label: '调整底部面板高度',
+    hint: '拖拽调整高度，双击恢复默认',
+  },
+} as const;
+
 export interface BottomDockProps {
   runId: string;
   snapshot: LiveRunSnapshot;
@@ -222,8 +281,13 @@ export function BottomDock({
   const copy = messages.guided.dock;
   const relay = messages.guided.relay;
   const gateCopy = gateUiCopy[locale];
+  const resizeCopy = dockResizeCopy[locale];
   const id = useId();
   const [{ open, tab }, setDock] = useState(readDock);
+  const [bodyHeight, setBodyHeight] = useState(readDockHeight);
+  const [dragging, setDragging] = useState(false);
+  const dockRef = useRef<HTMLElement>(null);
+  const dragRef = useRef<{ pointerId: number; startY: number; startHeight: number } | null>(null);
   const [shownCall, setShownCall] = useState<number | null>(null);
   const [artifactViewMode, setArtifactViewMode] = useState<ArtifactViewMode>('markdown');
   const [artifacts, setArtifacts] = useState<Record<string, ArtifactState>>(
@@ -245,6 +309,10 @@ export function BottomDock({
   const latestId = latest?.id;
   const runStatus = snapshot.run?.status;
   const calls = modelCalls(events);
+  const runningIds = runningCallIds(snapshot);
+  if (runningIds.size) {
+    calls.sort((a, b) => Number(runningIds.has(b.eventId)) - Number(runningIds.has(a.eventId)));
+  }
   const activeGates = runningGates(snapshot, receipts);
   const sortedReceipts = receipts ? [...receipts].reverse() : [];
 
@@ -252,6 +320,13 @@ export function BottomDock({
     listeners.add(setDock);
     return () => { listeners.delete(setDock); };
   }, []);
+
+  useEffect(() => {
+    const docStyle = dockRef.current?.ownerDocument?.documentElement?.style;
+    if (!docStyle) return;
+    docStyle.setProperty?.('--bottom-dock-body-height', `${bodyHeight}px`);
+    return () => { docStyle.removeProperty?.('--bottom-dock-body-height'); };
+  }, [bodyHeight]);
 
   // Register only while this run's dock is on screen. A landing for another run stays pending
   // until that run mounts its dock, and does not change this run's expand/tab choices.
@@ -338,6 +413,59 @@ export function BottomDock({
   function choose(next: DockTab) {
     setDock({ open, tab: next });
     remember(DOCK_TAB_KEY, next);
+  }
+
+  function updateBodyHeight(next: number) {
+    const clamped = clampDockHeight(next, maxDockHeight(dockRef.current));
+    setBodyHeight(clamped);
+    remember(DOCK_HEIGHT_KEY, String(clamped));
+  }
+
+  function handleResizePointerDown(event: PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    dragRef.current = { pointerId: event.pointerId, startY: event.clientY, startHeight: bodyHeight };
+    setDragging(true);
+  }
+
+  function handleResizePointerMove(event: PointerEvent<HTMLDivElement>) {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    const delta = active.startY - event.clientY;
+    updateBodyHeight(active.startHeight + delta);
+  }
+
+  function handleResizePointerEnd(event: PointerEvent<HTMLDivElement>) {
+    const active = dragRef.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    setDragging(false);
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  }
+
+  function handleResizeKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const maxHeight = maxDockHeight(dockRef.current);
+    let next: number;
+    switch (event.key) {
+      case 'ArrowUp':
+        next = bodyHeight + DOCK_KEYBOARD_STEP_PX;
+        break;
+      case 'ArrowDown':
+        next = bodyHeight - DOCK_KEYBOARD_STEP_PX;
+        break;
+      case 'Home':
+        next = MIN_DOCK_HEIGHT_PX;
+        break;
+      case 'End':
+        next = maxHeight;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    updateBodyHeight(next);
   }
 
   function describe(event: Record<string, unknown>) {
@@ -465,10 +593,17 @@ export function BottomDock({
               {calls.map((call) => (
                 <li key={call.eventId}>
                   <button type="button" className="bottom-dock__call" data-call={call.eventId}
+                    data-running={runningIds.has(call.eventId) || undefined}
                     aria-pressed={shownCall === call.eventId}
                     onClick={() => (loadLiveOutput ? openLiveOrSavedCall(call, loadLiveOutput) : openCall(call))}>
                     {call.at !== null ? <time className="bottom-dock__time">{clock(call.at, locale)}</time> : null}
                     <strong>{translateRole(call.role, locale)}</strong>
+                    {runningIds.has(call.eventId) && (
+                      <span className="bottom-dock__running-status">
+                        <span className="gate-activity__pulse" aria-hidden="true" />
+                        {gateCopy.running}
+                      </span>
+                    )}
                     <code>{formatProviderModel(null, call.model) || relay.unknown}</code>
                     {call.scopeId ? <code>{call.scopeId}</code> : null}
                   </button>
@@ -616,8 +751,31 @@ export function BottomDock({
   const latestItem = latest ? describe(latest) : null;
   const latestSummary = !signOff && latestItem?.rawDetail && latestItem.rawDetail !== latestItem.summary
     ? `${latestItem.summary} · ${latestItem.rawDetail}` : latestItem?.summary;
+  const maxHeight = maxDockHeight(dockRef.current);
+  const dockStyle = open ? ({ '--bottom-dock-body-height': `${bodyHeight}px` } as CSSProperties) : undefined;
   return (
-    <section className="bottom-dock" data-term-skip="true" data-dock-open={open} data-run={runId} aria-label={copy.aria}>
+    <section ref={dockRef} className="bottom-dock" style={dockStyle} data-term-skip="true" data-dock-open={open} data-run={runId}
+      aria-label={copy.aria}>
+      {open ? (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-valuenow={bodyHeight}
+          aria-valuemin={MIN_DOCK_HEIGHT_PX}
+          aria-valuemax={maxHeight}
+          aria-label={resizeCopy.label}
+          title={resizeCopy.hint}
+          tabIndex={0}
+          className="bottom-dock__resize"
+          data-dragging={dragging}
+          onPointerDown={handleResizePointerDown}
+          onPointerMove={handleResizePointerMove}
+          onPointerUp={handleResizePointerEnd}
+          onPointerCancel={handleResizePointerEnd}
+          onKeyDown={handleResizeKeyDown}
+          onDoubleClick={() => updateBodyHeight(DEFAULT_DOCK_HEIGHT_PX)}
+        />
+      ) : null}
       <div className="bottom-dock__bar">
         <p className="bottom-dock__latest" data-field="latest"
           title={latestItem ? [latestItem.time, latestItem.kind, latestItem.taskId, latestSummary].filter(Boolean).join(' · ') : undefined}>
@@ -661,6 +819,11 @@ export function BottomDock({
                   }}
                   aria-controls={`${id}-panel`} data-tab={item} className="bottom-dock__tab" onClick={() => choose(item)}>
                   {copy.tabs[item]}
+                  {item === 'terminal' && runningIds.size > 0 ? (
+                    <span className="bottom-dock__tab-count" aria-label={gateCopy.runningBadge(runningIds.size)}>
+                      {runningIds.size}
+                    </span>
+                  ) : null}
                   {item === 'gates' && activeGates.length > 0 ? (
                     <span className="bottom-dock__tab-count" aria-label={gateCopy.runningBadge(activeGates.length)}>
                       {activeGates.length}

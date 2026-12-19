@@ -1,5 +1,5 @@
 import { Term } from '../term/Term';
-import { deviceReducesMotion } from '../../lib/motion';
+import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
@@ -335,7 +335,9 @@ export function clearBrainstorm(storage: KeyValueStore | null, projectPath: stri
 
 function prefersReducedMotion(): boolean {
   try {
-    return deviceReducesMotion() || typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    if (deviceReducesMotion()) return true;
+    if (deviceForcesFullMotion()) return false;
+    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
   } catch {
     return false;
   }

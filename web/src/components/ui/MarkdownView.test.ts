@@ -171,6 +171,45 @@ describe('MarkdownView rendering', () => {
     }
   });
 
+  test('shows distinct icon feedback on clipboard rejection and successful retry', async () => {
+    vi.useFakeTimers();
+    const document = new TestDocument();
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', document.defaultView);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const writeText = vi.fn<(text: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Clipboard blocked'))
+      .mockResolvedValueOnce(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const container = document.createElement('div');
+    const root = createRoot(container as unknown as HTMLElement);
+
+    try {
+      await act(async () => {
+        root.render(createElement(MarkdownView, { markdown: '```sh\nnpm test\n```', copyStyle: 'icon' }));
+      });
+      const button = collectElements(container, (element) => element.tagName === 'BUTTON')[0];
+      const copy = () => act(async () => { await (propsOf(button).onClick as () => Promise<void>)(); });
+      expect(button.getAttribute('aria-label')).toBe('Copy code');
+
+      await copy();
+      expect(button.getAttribute('data-copy-failed')).toBe('true');
+      expect(button.getAttribute('aria-label')).toBe('Copy failed. Select and copy the code.');
+      expect(button.getAttribute('data-copied')).toBeNull();
+
+      await copy();
+      expect(button.getAttribute('data-copy-failed')).toBeNull();
+      expect(button.getAttribute('data-copied')).toBe('true');
+      expect(button.getAttribute('aria-label')).toBe('Copied');
+      expect(writeText).toHaveBeenLastCalledWith('npm test');
+      await act(async () => { vi.advanceTimersByTime(2000); });
+      expect(button.getAttribute('aria-label')).toBe('Copy code');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+
   test('drops the copied label when the code at the same block changes', async () => {
     vi.useFakeTimers();
     const document = new TestDocument();

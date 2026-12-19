@@ -98,6 +98,40 @@ class ModelCatalogEntry(TypedDict):
     provider_defaults: NotRequired[dict[str, str]]
     # Speed tiers a provider's tool advertises for the model (Codex: ["fast"]); a provider left out is unknown.
     provider_speeds: NotRequired[dict[str, list[str]]]
+    context_window: NotRequired[int]
+
+
+_BUNDLED_CONTEXT_WINDOWS: dict[str, int] = {
+    "gemini-4-carbon": 1_048_576,
+    "gemini-4-neon": 1_048_576,
+    "gemini-4-hydrogen": 1_048_576,
+    "gemini-2.5-pro": 1_048_576,
+    "gemini-2.5-flash": 1_048_576,
+    "gemini-2.0-flash": 1_048_576,
+    "claude-fable-5-2": 1_000_000,
+    "claude-opus-5-5": 1_000_000,
+    "claude-sonnet-5-5": 1_000_000,
+    "claude-haiku-5-5": 1_000_000,
+    "claude-opus-4-6": 200_000,
+    "claude-sonnet-4-6": 200_000,
+    "claude-opus-4-5": 200_000,
+    "claude-haiku-4-5": 200_000,
+    "gpt-6.2-astra": 400_000,
+    "gpt-6.2-sol": 400_000,
+    "gpt-6.1-terra": 400_000,
+    "gpt-6-luna": 400_000,
+    "gpt-5-codex": 400_000,
+    "gpt-5": 400_000,
+    "gpt-5-mini": 400_000,
+    "gpt-4.1": 1_047_576,
+    "gpt-4o": 128_000,
+    "o3": 200_000,
+    "o4-mini": 200_000,
+    "deepseek-v4.1-flash": 1_000_000,
+    "deepseek-v4.1-flash-fast": 1_000_000,
+    "deepseek-v4-pro": 1_000_000,
+    "deepseek-flash": 1_000_000,
+}
 
 
 class TierRecommendation(TypedDict):
@@ -121,8 +155,9 @@ def _model(
     *,
     efforts: Sequence[str] | None = None,
     provider_efforts: Mapping[str, Sequence[str]] | None = None,
+    context_window: int | None = None,
 ) -> ModelCatalogEntry:
-    return {
+    entry: ModelCatalogEntry = {
         "id": model_id,
         "label": _model_label(model_id),
         "family": family,
@@ -135,6 +170,10 @@ def _model(
         "default_effort": default_effort,
         "provider_efforts": {k: list(v) for k, v in provider_efforts.items()} if provider_efforts else {},
     }
+    resolved_cw = context_window if context_window is not None else _BUNDLED_CONTEXT_WINDOWS.get(model_id)
+    if isinstance(resolved_cw, int) and resolved_cw > 0:
+        entry["context_window"] = resolved_cw
+    return entry
 
 
 _VERSION_TOKEN = re.compile(r"^v?(\d{1,3}(?:\.\d{1,3})*)$")
@@ -204,14 +243,14 @@ BUNDLED_MODELS: tuple[ModelCatalogEntry, ...] = (
     _model("gpt-4o", "openai", ("openai_http",), "legacy", "standard", 9, "high"),
     _model("o3", "openai", ("openai_http",), "legacy", "standard", 10, "high"),
     _model("o4-mini", "openai", ("openai_http",), "legacy", "eco", 11, "high"),
-    # DeepSeek / DSH family. dsh_opencode lists exactly the models presets/dsh-headless-opencode-go.patch.yml
-    # defines (their efforts come from that file); dsh_deepseek lists DeepSeek's own API IDs.
-    _model("deepseek-v4.1-flash", "deepseek", ("dsh_opencode",), "latest", "eco", 1, "max"),
-    _model("deepseek-v4-pro", "deepseek", ("dsh_opencode", "dsh_deepseek"), "latest", "standard", 2, "high"),
-    _model("deepseek-flash", "deepseek", ("dsh_deepseek",), "latest", "eco", 3, "max"),
+    # DeepSeek family: OpenCode CLI is the default runner while DSH channels remain available.
+    _model("deepseek-v4.1-flash", "deepseek", ("opencode_cli", "dsh_opencode"), "latest", "eco", 1, "max"),
+    _model("deepseek-v4.1-flash-fast", "deepseek", ("opencode_cli",), "latest", "eco", 2, "max"),
+    _model("deepseek-v4-pro", "deepseek", ("opencode_cli", "dsh_opencode", "dsh_deepseek"), "latest", "standard", 3, "high"),
+    _model("deepseek-flash", "deepseek", ("dsh_deepseek",), "latest", "eco", 4, "max"),
 )
 # Channel-only IDs that the first-party feed never lists; never hide them for being absent from it.
-_FEED_ABSENCE_EXEMPT_IDS = frozenset({"deepseek-v4.1-flash"})
+_FEED_ABSENCE_EXEMPT_IDS = frozenset({"deepseek-v4.1-flash", "deepseek-v4.1-flash-fast"})
 
 # Ranked market recommendations per tier. Each entry's effort is legal for every provider it lists
 # (tests/test_effort_invariants.py checks this against a fixed tool/feed fixture); at run time
@@ -316,7 +355,7 @@ TIER_RECOMMENDATIONS: dict[RoleTier, list[TierRecommendation]] = {
     ],
     "L3": [
         {
-            "providers": ["dsh_opencode"],
+            "providers": ["opencode_cli", "dsh_opencode"],
             "model": "deepseek-v4.1-flash",
             "effort": "max",
             "note_en": "Best value high-concurrency worker at Max effort.",
@@ -1371,14 +1410,88 @@ def _effective_codex_cache_path(resolved_cache: Path, codex_cache_path: Any) -> 
     return _default_codex_cache_path().resolve()
 
 
+def _infer_dsh_model_family(model_id: str, dsh_provider_id: str) -> str:
+    lower = model_id.lower()
+    if "deepseek" in lower:
+        return "deepseek"
+    if "claude" in lower:
+        return "claude"
+    if "gemini" in lower:
+        return "gemini"
+    if "qwen" in lower:
+        return "qwen"
+    if "glm" in lower:
+        return "glm"
+    if "grok" in lower:
+        return "grok"
+    if "gpt" in lower or re.match(r"^o\d", lower):
+        return "openai"
+    return dsh_provider_id or "dsh"
+
+
+def _infer_dsh_cost_tier(model_id: str) -> ModelCostTier:
+    lower = model_id.lower()
+    if any(token in lower for token in ("flash", "mini", "nano", "haiku", "lite")):
+        return "eco"
+    if any(token in lower for token in ("pro", "max", "opus", "fable", "ultra")):
+        return "flagship"
+    return "standard"
+
+
+def _merge_dsh_local_models(
+    models: list[ModelCatalogEntry],
+    discovered: Sequence[Any],
+) -> tuple[list[ModelCatalogEntry], dict[str, dict[str, list[str]]]]:
+    if not discovered:
+        return models, {}
+    by_id = {entry["id"]: entry for entry in models}
+    dsh_provider_efforts: dict[str, dict[str, list[str]]] = {}
+    for prov in discovered:
+        pid = prov.vibe_provider_id
+        prov_efforts = dsh_provider_efforts.setdefault(pid, {})
+        for model in prov.models:
+            prov_efforts[model.id] = list(model.efforts)
+            existing = by_id.get(model.id)
+            model_cw = getattr(model, "context_window", None)
+            if existing is not None:
+                if pid not in existing["providers"]:
+                    existing["providers"] = [*existing["providers"], pid]
+                if isinstance(model_cw, int) and model_cw > 0 and "context_window" not in existing:
+                    existing["context_window"] = model_cw
+                continue
+            efforts = list(model.efforts)
+            default_effort = "high" if "high" in efforts else (efforts[-1] if efforts else "")
+            entry: ModelCatalogEntry = {
+                "id": model.id,
+                "label": model.name or _model_label(model.id),
+                "family": _infer_dsh_model_family(model.id, prov.dsh_provider_id),
+                "providers": [pid],
+                "status": "synced",
+                "cost_tier": _infer_dsh_cost_tier(model.id),
+                "rank": 99,
+                "efforts": efforts,
+                "default_effort": default_effort,
+                "provider_efforts": {pid: list(efforts)},
+            }
+            if isinstance(model_cw, int) and model_cw > 0:
+                entry["context_window"] = model_cw
+            models.append(entry)
+            by_id[model.id] = entry
+    return models, dsh_provider_efforts
+
+
 @functools.lru_cache(maxsize=8)
 def _catalog_snapshot(
     path: Path,
     _revision: tuple[int, int] | None,
     codex_path: Path | None = None,
     _codex_revision: tuple[int, int] | None = None,
+    _dsh_home: str = "",
+    _dsh_revision: tuple[tuple[str, int, int], ...] = (),
 ) -> tuple[dict[str, Any], float | None, str | None]:
     """Combine the bundled catalog and the current on-disk revision once."""
+    from . import dsh_profiles
+
     cached = _read_catalog_cache(path)
     cli_models = cached["cli_models"]
     cli_speeds = cached.get("cli_speeds", {})
@@ -1395,14 +1508,18 @@ def _catalog_snapshot(
             if live_speeds:
                 cli_speeds = {**cli_speeds, "codex_sub": live_speeds}
     synced_entries = [*cached["models"], *cached.get("vendor_models", [])]
+    discovered_dsh = dsh_profiles.discover_dsh_providers()
+    merged_models, dsh_provider_efforts = _merge_dsh_local_models(
+        _apply_cli_models(_merge_catalog(synced_entries, cached["retired_ids"]), cli_models),
+        discovered_dsh,
+    )
     models = resolve_catalog_efforts(
-        _rank_catalog(
-            _apply_cli_models(_merge_catalog(synced_entries, cached["retired_ids"]), cli_models),
-        ),
+        _rank_catalog(merged_models),
         cli_models=cli_models,
         cli_declared=cached.get("cli_declared", {}),
         feed_efforts=cached.get("feed_efforts", {}),
         cli_speeds=cli_speeds,
+        dsh_provider_efforts=dsh_provider_efforts,
     )
     vendor_providers = {"openai": "openai_http", "gemini": "gemini_http", "deepseek": "dsh_deepseek"}
     vendor_listed = {
@@ -1436,7 +1553,13 @@ def get_model_catalog(
     requested_path = resolve_catalog_cache_path(cache_path)
     resolved_cache = requested_path.resolve()
     resolved_codex = _effective_codex_cache_path(resolved_cache, codex_cache_path)
-    # Serialize with sync's atomic replacement and avoid duplicate builds on concurrent cold reads.
+    # Local cache, Codex cache, and local DSH profiles can all update between syncs.
+    from . import dsh_profiles
+
+    dsh_home = dsh_profiles.resolve_dsh_home()
+    dsh_revision = dsh_profiles.dsh_profiles_revision(dsh_home)
+    dsh_home_key = str(dsh_home) if dsh_home is not None else ""
+
     with _CACHE_LOCK:
         try:
             stat = resolved_cache.stat()
@@ -1450,7 +1573,9 @@ def get_model_catalog(
                 codex_revision = (cstat.st_mtime_ns, cstat.st_size)
             except OSError:
                 codex_revision = None
-        snapshot, fetched_at, last_error = _catalog_snapshot(resolved_cache, revision, resolved_codex, codex_revision)
+        snapshot, fetched_at, last_error = _catalog_snapshot(
+            resolved_cache, revision, resolved_codex, codex_revision, dsh_home_key, dsh_revision,
+        )
         # Sample before a writer can replace this revision and finish. Otherwise
         # the UI could receive old models with refreshing=false and stop polling.
         refreshing = is_catalog_refreshing()
@@ -1568,13 +1693,15 @@ def _merge_opencode_catalog_models(
             existing["effort_sources"]["opencode_http"] = "opencode_api"
             if oc.efforts:
                 existing["efforts"] = list(dict.fromkeys([*existing["efforts"], *oc.efforts]))
+            if isinstance(oc.context_window, int) and oc.context_window > 0:
+                existing["context_window"] = oc.context_window
         else:
             efforts = list(oc.efforts)
             default_effort = "high" if "high" in efforts else (efforts[0] if efforts else "high")
             entry: ModelCatalogEntry = {
                 "id": oc.id,
                 "label": oc.name or oc.id,
-                "family": infer_family(oc.id),
+                "family": _infer_dsh_model_family(oc.id, oc.provider_bucket or "opencode"),
                 "providers": ["opencode_http"],
                 "provider_listed": [],
                 "status": "synced",
@@ -1585,6 +1712,8 @@ def _merge_opencode_catalog_models(
                 "provider_efforts": {"opencode_http": efforts},
                 "effort_sources": {"opencode_http": "opencode_api"},
             }
+            if isinstance(oc.context_window, int) and oc.context_window > 0:
+                entry["context_window"] = oc.context_window
             by_id[oc.id] = len(merged)
             merged.append(entry)
     return merged
@@ -1741,6 +1870,11 @@ _DSH_DEEPSEEK_EFFORTS: dict[str, tuple[str, ...]] = {
     "deepseek-v4-pro": ("low", "high", "max"),
     "deepseek-flash": ("low", "high", "max"),
 }
+_OPENCODE_CLI_EFFORTS: dict[str, tuple[str, ...]] = {
+    "deepseek-v4.1-flash": ("low", "high", "max"),
+    "deepseek-v4.1-flash-fast": ("low", "high", "max"),
+    "deepseek-v4-pro": ("high", "max"),
+}
 # Gemini CLI has no effort flag at all.
 _NO_EFFORT_PROVIDERS = frozenset({"gemini_sub"})
 DSH_PATCH_FILE = "dsh-headless-opencode-go.patch.yml"
@@ -1809,6 +1943,33 @@ def _dsh_patch_efforts_cached() -> tuple[tuple[str, tuple[str, ...]], ...]:
 def _dsh_patch_efforts() -> dict[str, list[str]]:
     """The shipped DSH patch file is repository data, read like the bundled catalog (no command runs)."""
     return {model: list(efforts) for model, efforts in _dsh_patch_efforts_cached()}
+
+
+def _dsh_patch_arg_for_command(command: Sequence[str]) -> str | None:
+    for idx, token in enumerate(command):
+        if token == "--patch" and idx + 1 < len(command):
+            return command[idx + 1]
+        if token.startswith("--patch="):
+            return token.split("=", 1)[1]
+    return None
+
+
+def dsh_patch_efforts_for_command(command: Sequence[str]) -> dict[str, list[str]] | None:
+    """Return ``{model_id: efforts}`` from the DSH ``--patch`` file referenced by ``command``, or ``None``."""
+    patch_arg = _dsh_patch_arg_for_command(command)
+    if not patch_arg:
+        return None
+    if DSH_PATCH_FILE in patch_arg:
+        return _dsh_patch_efforts()
+
+    from .presets import presets_dir
+
+    resolved = patch_arg.replace("{package_root}", str(presets_dir().parent))
+    try:
+        text = Path(resolved).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return parse_dsh_patch_efforts(text)
 
 
 def ensure_resolved(models: Sequence[ModelCatalogEntry]) -> list[ModelCatalogEntry]:
@@ -1884,8 +2045,13 @@ def _provider_efforts(
     cli_declared: Mapping[str, Sequence[str]],
     feed_efforts: Mapping[str, Sequence[str]],
     dsh_efforts: Mapping[str, Sequence[str]],
+    dsh_provider_efforts: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
 ) -> tuple[list[str], EffortSource]:
     """The most reliable effort list for a model on a provider, and where it came from."""
+    if dsh_provider_efforts and provider in dsh_provider_efforts and model_id in dsh_provider_efforts[provider]:
+        return _known_efforts(list(dsh_provider_efforts[provider][model_id])), "cli_models"
+    if provider == "opencode_cli" and model_id in _OPENCODE_CLI_EFFORTS:
+        return _known_efforts(list(_OPENCODE_CLI_EFFORTS[model_id])), "cli_models"
     if provider == "dsh_opencode" and model_id in dsh_efforts:
         return _known_efforts(list(dsh_efforts[model_id])), "cli_models"
     if provider == "dsh_deepseek" and model_id in _DSH_DEEPSEEK_EFFORTS:
@@ -1937,6 +2103,7 @@ def resolve_catalog_efforts(
     feed_efforts: Mapping[str, Sequence[str]] | None = None,
     dsh_efforts: Mapping[str, Sequence[str]] | None = None,
     cli_speeds: CliModels | None = None,
+    dsh_provider_efforts: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
 ) -> list[ModelCatalogEntry]:
     """Fill ``provider_efforts``, ``effort_sources`` and ``provider_defaults`` for every provider of every model,
     and, when ``cli_speeds`` is given, ``provider_speeds`` (a tool that reported none offers none); without it
@@ -1957,6 +2124,7 @@ def resolve_catalog_efforts(
             efforts, source = _provider_efforts(
                 entry["id"], provider, cli_models=cli_models or {}, cli_declared=cli_declared or {},
                 feed_efforts=feed_efforts or {}, dsh_efforts=dsh,
+                dsh_provider_efforts=dsh_provider_efforts,
             )
             per_provider[provider], sources[provider] = efforts, source
             defaults[provider] = legal_default_effort(entry["default_effort"], efforts)

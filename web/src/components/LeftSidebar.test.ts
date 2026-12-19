@@ -7,7 +7,7 @@ import { MESSAGES, type Locale } from '../i18n/messages';
 import { LeftSidebar } from './LeftSidebar';
 
 describe('LeftSidebar provider display masking', () => {
-  test('masks dsh_opencode as DSH in missing-provider tooltips and aria-description', () => {
+  test('masks dsh_opencode as DeepSeek Harness · OpenCode Go in missing-provider tooltips and aria-description', () => {
     const preset = {
       ...presetToItem(starter_2tier),
       category: 'general' as const,
@@ -28,9 +28,9 @@ describe('LeftSidebar provider display masking', () => {
       validation: null,
     }));
 
-    expect(markup).toContain('aria-description="DSH"');
-    expect(markup).toContain('title="DSH"');
-    expect(markup).not.toMatch(/opencode/i);
+    expect(markup).toContain('aria-description="DeepSeek Harness · OpenCode Go"');
+    expect(markup).toContain('title="DeepSeek Harness · OpenCode Go"');
+    expect(markup).not.toContain('dsh_opencode');
   });
 });
 

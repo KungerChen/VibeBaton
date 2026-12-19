@@ -1,0 +1,118 @@
+"""Metadata collected from the assistant's model and tool calls."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import Literal, TypedDict
+
+from .assistant_transport import ChatMessage, TokenUsage, ToolSpec
+
+CostSource = Literal["billed", "api_estimate"]
+
+
+class ContextParts(TypedDict):
+    messages: int | None
+    tools: int | None
+    system: int | None
+    memory: int | None
+
+
+def estimate_context(
+    messages: Sequence[ChatMessage], tools: Sequence[ToolSpec], memory_text: str,
+) -> ContextParts:
+    """Apply the local context estimator to the actual prompt components."""
+    from .assistant import estimate_tokens
+    from .assistant_context import estimate_messages_tokens
+
+    system_tokens = estimate_messages_tokens([msg for msg in messages if msg.role == "system"])
+    memory_tokens = min(system_tokens, estimate_tokens(memory_text))
+    return ContextParts(
+        messages=estimate_messages_tokens([msg for msg in messages if msg.role != "system"]),
+        tools=sum(
+            estimate_tokens(json.dumps({
+                "name": tool.name, "description": tool.description, "parameters": tool.parameters,
+            }, ensure_ascii=False))
+            for tool in tools
+        ),
+        system=system_tokens - memory_tokens,
+        memory=memory_tokens,
+    )
+
+
+def estimated_total(parts: ContextParts) -> int:
+    return sum(value for value in parts.values() if value is not None)
+
+
+@dataclass
+class CostTotal:
+    amount: float | None = None
+    source: CostSource | None = None
+
+    def add(self, amount: float | None, source: CostSource | None) -> None:
+        if amount is not None:
+            self.amount = (self.amount or 0.0) + amount
+            if self.source is None or source == "api_estimate":
+                self.source = source
+
+
+@dataclass
+class TurnTelemetry:
+    window_tokens: int | None
+    compact_ratio: float
+    window_source: Literal["catalog", "configured"] | None = None
+    context_parts: ContextParts | None = None
+    context_prompt_tokens: int | None = None
+    context_source: Literal["provider", "local_estimate"] | None = None
+    usage_records: list[TokenUsage | None] = field(default_factory=list)
+    cache_savings: list[float | None] = field(default_factory=list)
+    cost: CostTotal = field(default_factory=CostTotal)
+    model_time: float = 0.0
+    tool_time: float | None = None
+    ttft: float | None = None
+    timed_tokens: int = 0
+    generation_time: float = 0.0
+    steps: int = 0
+
+    def set_context(self, parts: ContextParts, provider_tokens: int | None) -> None:
+        self.context_parts = parts
+        self.context_prompt_tokens = provider_tokens if provider_tokens is not None else estimated_total(parts)
+        self.context_source = "provider" if provider_tokens is not None else "local_estimate"
+
+    def snapshot(self, session: CostTotal, overall: CostTotal) -> dict[str, object]:
+        usage = self.usage_records
+
+        def total(key: str) -> int | None:
+            if not usage or any(entry is None or key not in entry for entry in usage):
+                return None
+            return sum(entry[key] for entry in usage if entry is not None)  # type: ignore[literal-required]
+
+        return {
+            "context_prompt_tokens": self.context_prompt_tokens,
+            "context_source": self.context_source,
+            "context_parts": self.context_parts or ContextParts(messages=None, tools=None, system=None, memory=None),
+            "context_parts_estimated": self.context_parts is not None,
+            "total_input_tokens": total("prompt_tokens"),
+            "cached_tokens": total("cached_tokens"),
+            "cache_creation_tokens": total("cache_creation_tokens"),
+            "output_tokens": total("completion_tokens"),
+            "window_tokens": self.window_tokens,
+            "window_source": self.window_source,
+            "compact_ratio": self.compact_ratio,
+            "turn_cost_usd": self.cost.amount,
+            "session_cost_usd": session.amount,
+            "total_cost_usd": overall.amount,
+            "cost_source": self.cost.source,
+            "session_cost_source": session.source,
+            "total_cost_source": overall.source,
+            "cache_savings_usd": (
+                sum(value for value in self.cache_savings if value is not None)
+                if any(value is not None for value in self.cache_savings) else None
+            ),
+            "steps": self.steps,
+            "model_ms": round(self.model_time * 1000) if self.steps else None,
+            "tool_ms": round(self.tool_time * 1000) if self.tool_time is not None else None,
+            "ttft_ms": round(self.ttft * 1000) if self.ttft is not None else None,
+            "tps": round(self.timed_tokens / self.generation_time, 2) if self.generation_time else None,
+        }

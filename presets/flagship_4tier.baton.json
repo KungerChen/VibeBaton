@@ -10,7 +10,7 @@
     "Overnight unattended runs"
   ],
   "category": "general",
-  "required_providers": ["claude_sub", "codex_sub", "dsh_opencode"],
+  "required_providers": ["claude_sub", "codex_sub", "opencode_cli"],
   "cost_tier": "high",
   "inspired_by": "VibeBaton Stage 1 four-tier workflow",
   "nodes": [
@@ -51,7 +51,7 @@
       "label": "L3 Bulk Workers (DSH)",
       "role": "bulk_worker",
       "position": { "x": 920, "y": 300 },
-      "config": { "provider": "dsh_opencode", "model": "deepseek-v4.1-flash@max", "concurrency": 4 }
+      "config": { "provider": "opencode_cli", "model": "deepseek-v4.1-flash@max", "concurrency": 4 }
     },
     {
       "id": "gate_unit",

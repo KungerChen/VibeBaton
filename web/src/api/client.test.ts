@@ -1108,7 +1108,7 @@ test('simulates a five-second Doctor with deterministic readiness and install hi
       provider: 'host_native', ok: true, detail: 'Ready in standalone demo.', latency_ms: 5000, install_hint: '',
     });
     await expect(byRole).resolves.toMatchObject({
-      provider: 'dsh_opencode', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('DSH'),
+      provider: 'dsh_opencode', ok: false, latency_ms: 5000, install_hint: expect.stringContaining('DeepSeek Harness'),
     });
     expect((await byRole).install_hint).not.toMatch(/opencode/i);
     await expect(byModel).resolves.toMatchObject({

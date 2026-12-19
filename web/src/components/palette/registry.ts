@@ -239,10 +239,10 @@ export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
   {
     id: 'switch.motion',
     group: 'switches',
-    keywords: ['animation', 'reduced', '动画'],
+    keywords: ['animation', 'reduced', 'full', '动画', '始终开启'],
     available: alwaysAvailable,
     value: ({ motion }) => settingsValue(motion),
-    run: ({ prefs }, { setMotion }) => setMotion(prefs.motion === 'system' ? 'reduced' : 'system'),
+    run: ({ prefs }, { setMotion }) => setMotion(prefs.motion === 'reduced' ? 'system' : 'reduced'),
   },
   {
     id: 'switch.typewriter',

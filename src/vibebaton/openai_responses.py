@@ -91,6 +91,25 @@ def _parse_usage(raw_usage: object) -> tuple[int, int, int, bool]:
     return input_tokens, output_tokens, cached_tokens, reported
 
 
+def _assistant_usage(raw_usage: object) -> TokenUsage | None:
+    from .assistant_transport import TokenUsage
+
+    if not isinstance(raw_usage, Mapping):
+        return None
+    prompt, completion = raw_usage.get("input_tokens"), raw_usage.get("output_tokens")
+    if type(prompt) is not int or type(completion) is not int or min(prompt, completion) < 0:
+        return None
+    usage = TokenUsage(prompt_tokens=prompt, completion_tokens=completion)
+    details = raw_usage.get("input_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, Mapping) else None
+    if type(cached) is int and 0 <= cached <= prompt:
+        usage["cached_tokens"] = cached
+    creation = details.get("cache_creation_tokens") if isinstance(details, Mapping) else None
+    if type(creation) is int and 0 <= creation <= prompt - usage.get("cached_tokens", 0):
+        usage["cache_creation_tokens"] = creation
+    return usage
+
+
 def _extract_output(data: Mapping[str, object]) -> tuple[str, str, list[dict[str, str]]]:
     text_parts: list[str] = []
     thinking_parts: list[str] = []
@@ -156,7 +175,7 @@ def read_responses_completion(response: object, cancel_token: CancelToken | None
     """Decode one non-streaming OpenAI ``/v1/responses`` HTTP response."""
     from .assistant_transport import (
         _MAX_RESPONSE_BYTES,
-        TokenUsage,
+        _billed_cost,
         ToolCall,
         TransportError,
         TransportResult,
@@ -171,18 +190,14 @@ def read_responses_completion(response: object, cancel_token: CancelToken | None
     data = _decode_response(raw)
     text, thinking, raw_calls = _extract_output(data)
     tool_calls = [ToolCall(id=c["id"], name=c["name"], arguments=c["arguments"]) for c in raw_calls]
-    prompt_tokens, completion_tokens, _, reported = _parse_usage(data.get("usage"))
-    usage: TokenUsage | None = (
-        TokenUsage(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens)
-        if reported
-        else None
-    )
+    usage = _assistant_usage(data.get("usage"))
     finish_reason = "tool_calls" if tool_calls else ("stop" if data.get("status") == "completed" else None)
     return TransportResult(
         text=text,
         thinking=thinking,
         tool_calls=tool_calls,
         usage=usage,
+        billed_cost_usd=_billed_cost(data.get("usage")),
         finish_reason=finish_reason,
     )
 
@@ -204,7 +219,7 @@ def read_responses_stream(
     import http.client
 
     from .assistant_transport import (
-        TokenUsage,
+        _billed_cost,
         ToolCall,
         TransportResult,
         _decode_response,
@@ -214,6 +229,7 @@ def read_responses_stream(
     thinking_parts: list[str] = []
     calls_by_id: dict[str, _ResponsesCallFragments] = {}
     usage: TokenUsage | None = None
+    billed_cost: float | None = None
     finish_reason: str | None = None
 
     while cancel_token is None or not cancel_token.cancelled:
@@ -270,12 +286,11 @@ def read_responses_stream(
             args = chunk.get("arguments")
             if item_id and isinstance(args, str) and item_id in calls_by_id and not calls_by_id[item_id].arguments:
                 calls_by_id[item_id].arguments.append(args)
-        elif event_type == "response.completed":
+        elif event_type in ("response.completed", "response.incomplete"):
             resp_obj = chunk.get("response")
             if isinstance(resp_obj, Mapping):
-                p_tok, c_tok, _, reported = _parse_usage(resp_obj.get("usage"))
-                if reported:
-                    usage = TokenUsage(prompt_tokens=p_tok, completion_tokens=c_tok)
+                usage = _assistant_usage(resp_obj.get("usage"))
+                billed_cost = _billed_cost(resp_obj.get("usage"))
                 if not parts or not calls_by_id:
                     full_text, full_thinking, raw_calls = _extract_output(resp_obj)
                     if not parts and full_text:
@@ -307,6 +322,7 @@ def read_responses_stream(
         thinking="".join(thinking_parts),
         tool_calls=tool_calls,
         usage=usage,
+        billed_cost_usd=billed_cost,
         finish_reason=finish_reason,
         cancelled=cancelled,
     )

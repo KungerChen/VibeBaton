@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { MarkdownView, hasBlockMarkdown, parseMarkdownBlocks } from '../MarkdownView';
+import { toArtifactMarkdown } from './artifact';
 import { stripInlineMarkdown, tokenizeInlineMarkdown } from './inline';
 import { parseMarkdownForDisplay, repairStreamingTail, type StreamingParseCache } from './streaming';
 
@@ -249,5 +250,44 @@ describe('Enhanced Markdown parser and renderer', () => {
 
     expect(stripInlineMarkdown('Run **`pytest`** and [docs](https://example.com) now')).toBe('Run pytest and docs now');
     expect(tokenizeInlineMarkdown('**`a`**')[0]).toEqual({ kind: 'bold', value: '`a`' });
+  });
+
+  test('toArtifactMarkdown auto-fences embedded multi-line JSON blocks while preserving existing fences and whole-JSON summaries', () => {
+    const mixed = [
+      '## Blocking Feedback',
+      '{',
+      '  "verdict": "MAJOR_REWORK",',
+      '  "blocking_issues": [',
+      '    {',
+      '      "message": "bad ```code```"',
+      '    }',
+      '  ]',
+      '}',
+      '',
+      '## Milestone Gate Commands',
+      '- `pytest`',
+    ].join('\n');
+
+    const formatted = toArtifactMarkdown(mixed);
+    expect(formatted).toContain('````json\n{\n  "verdict": "MAJOR_REWORK"');
+    expect(formatted).toContain('\n````\n\n## Milestone Gate Commands');
+    const html = renderToStaticMarkup(createElement(MarkdownView, { markdown: formatted }));
+    expect(html).toContain('class="markdown-view__code-tag">json<');
+    expect(html).toContain('&quot;verdict&quot;: &quot;MAJOR_REWORK&quot;');
+
+    const alreadyFenced = [
+      '## Blocking Feedback',
+      '```json',
+      '{',
+      '  "verdict": "PASS"',
+      '}',
+      '```',
+    ].join('\n');
+    expect(toArtifactMarkdown(alreadyFenced)).toBe(alreadyFenced);
+
+    const wholeDoc = JSON.stringify({ summary: 'All checks passed.', verdict: 'PASS' });
+    expect(toArtifactMarkdown(wholeDoc)).toBe(
+      'All checks passed.\n\n```json\n{\n  "summary": "All checks passed.",\n  "verdict": "PASS"\n}\n```',
+    );
   });
 });

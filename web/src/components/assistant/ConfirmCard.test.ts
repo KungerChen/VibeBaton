@@ -5,6 +5,7 @@ import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
 import { ConfirmCard, type ConfirmCardProps } from './ConfirmCard';
+import { PANEL_COPY } from './panelCopy';
 import { ASSISTANT_STRINGS } from './strings';
 import type { CardStatus, CardView } from './types';
 
@@ -109,7 +110,7 @@ describe('ConfirmCard', () => {
     expect(html).toContain('<td>eco</td>');
     expect(html).toContain(baseCard.notes[0]);
     expect(html).not.toContain(copy.afterRepoReadHint);
-    expect(buttonProps(copy.confirm)?.disabled).toBe(false);
+    expect(buttonProps(PANEL_COPY.zh.execute)?.disabled).toBe(false);
     expect(buttonProps(copy.cancel)?.disabled).toBe(false);
     expect(props.onConfirm).not.toHaveBeenCalled();
   });
@@ -120,7 +121,7 @@ describe('ConfirmCard', () => {
 
     expect(html).toContain(`>${copy.actionLabels[baseCard.action]}</h3>`);
     expect(html).toContain(MESSAGES.en.settings.projectDefault);
-    expect(buttonProps(copy.confirm)).toBeDefined();
+    expect(buttonProps(PANEL_COPY.en.execute)).toBeDefined();
     expect(buttonProps(copy.cancel)).toBeDefined();
   });
 
@@ -141,11 +142,11 @@ describe('ConfirmCard', () => {
     const copy = ASSISTANT_STRINGS.zh;
     const plain = renderCard('zh');
     expect(plain.html).not.toContain('data-primary');
-    expect(buttonProps(copy.confirm)?.primary).toBe(false);
+    expect(buttonProps(PANEL_COPY.zh.execute)?.primary).toBe(false);
 
     const primary = renderCard('zh', { isPrimary: true });
     expect(primary.html.match(/data-primary="true"/g)).toHaveLength(1);
-    expect(buttonProps(copy.confirm)?.primary).toBe(true);
+    expect(buttonProps(PANEL_COPY.zh.execute)?.primary).toBe(true);
     expect(buttonProps(copy.cancel)?.primary).toBeUndefined();
   });
 
@@ -160,11 +161,11 @@ describe('ConfirmCard', () => {
   test('disables pending controls while generating', () => {
     const copy = ASSISTANT_STRINGS.zh;
     renderCard('zh');
-    expect(buttonProps(copy.confirm)?.disabled).toBe(false);
+    expect(buttonProps(PANEL_COPY.zh.execute)?.disabled).toBe(false);
     expect(buttonProps(copy.cancel)?.disabled).toBe(false);
 
     renderCard('zh', { generating: true });
-    expect(buttonProps(copy.confirm)?.disabled).toBe(true);
+    expect(buttonProps(PANEL_COPY.zh.execute)?.disabled).toBe(true);
     expect(buttonProps(copy.cancel)?.disabled).toBe(true);
   });
 
@@ -174,7 +175,7 @@ describe('ConfirmCard', () => {
     const onCancel = vi.fn();
     renderCard('zh', { onConfirm, onCancel });
 
-    buttonProps(copy.confirm)?.onClick?.({} as never);
+    buttonProps(PANEL_COPY.zh.execute)?.onClick?.({} as never);
     buttonProps(copy.cancel)?.onClick?.({} as never);
 
     expect(onConfirm).toHaveBeenCalledOnce();
@@ -193,7 +194,7 @@ describe('ConfirmCard', () => {
     expect(html).toContain(`<td class="assistant-confirm-card__memory-text">${content}</td>`);
     expect(html).toContain(`<th scope="row">${copy.receipt.memoryUsage}</th>`);
     expect(html).toContain(`<td>${card.rows[1].before}</td><td>${card.rows[1].after}</td>`);
-    expect(buttonProps(copy.confirm)?.disabled).toBe(false);
+    expect(buttonProps(PANEL_COPY[locale].execute)?.disabled).toBe(false);
     expect(buttonProps(copy.cancel)?.disabled).toBe(false);
   });
 
@@ -218,7 +219,7 @@ describe('ConfirmCard', () => {
 
     expect(html).toContain('data-card-status="executing"');
     expect(html).toContain(copy.executing);
-    expect(buttonProps(copy.confirm)?.disabled).toBe(true);
+    expect(buttonProps(PANEL_COPY.zh.execute)?.disabled).toBe(true);
     expect(buttonProps(copy.cancel)?.disabled).toBe(true);
   });
 
@@ -340,7 +341,7 @@ describe('ConfirmCard', () => {
 
     expect(html).toContain('data-card-status="stale"');
     expect(html).toContain(copy.stale);
-    expect(buttonProps(copy.confirm)).toBeUndefined();
+    expect(buttonProps(PANEL_COPY.zh.execute)).toBeUndefined();
     expect(buttonProps(copy.cancel)).toBeUndefined();
     expect(html).not.toContain('data-primary');
     expect(html).not.toContain(copy.workspaceSwitchedHint.replace('{project}', stale.workspacePath));
@@ -356,7 +357,7 @@ describe('ConfirmCard', () => {
     renderCard('zh', { generating: true }, { ...baseCard, status: 'stale' });
 
     expect(buttonProps(copy.refreshPreview)?.disabled).toBe(true);
-    expect(buttonProps(copy.confirm)).toBeUndefined();
+    expect(buttonProps(PANEL_COPY.zh.execute)).toBeUndefined();
   });
 
   test('withholds controls and names the project when the stale preview belongs elsewhere', () => {

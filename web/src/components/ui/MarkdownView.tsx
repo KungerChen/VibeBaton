@@ -19,6 +19,7 @@ export interface MarkdownViewProps {
   compact?: boolean;
   disableLinks?: boolean;
   showCopyButton?: boolean;
+  copyStyle?: 'text' | 'icon';
   termLocale?: Locale;
 }
 
@@ -67,11 +68,13 @@ export const MarkdownView = memo(function MarkdownView({
   compact = false,
   disableLinks = false,
   showCopyButton = true,
+  copyStyle = 'text',
   termLocale,
 }: MarkdownViewProps) {
   const { locale: contextLocale } = useI18n();
   const locale = localeOverride ?? contextLocale;
-  const [copied, setCopied] = useState<{ path: string; code: string } | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{ path: string; code: string; ok: boolean } | null>(null);
+  const copyVersion = useRef(0);
   const resetTimer = useRef<number | null>(null);
   const streamCacheRef = useRef<StreamingParseCache | null>(null);
 
@@ -85,20 +88,26 @@ export const MarkdownView = memo(function MarkdownView({
   }, [markdown, streaming]);
 
   useEffect(() => () => {
+    copyVersion.current += 1;
     if (resetTimer.current !== null) globalThis.clearTimeout(resetTimer.current);
   }, []);
 
   const copyCode = useCallback(async (path: string, code: string) => {
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    const version = ++copyVersion.current;
+    let ok = false;
     try {
-      await navigator.clipboard.writeText(code);
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        ok = true;
+      }
     } catch {
-      return;
+      // The browser may deny clipboard access; keep the code selectable.
     }
-    setCopied({ path, code });
+    if (version !== copyVersion.current) return;
+    setCopyFeedback({ path, code, ok });
     if (resetTimer.current !== null) globalThis.clearTimeout(resetTimer.current);
-    resetTimer.current = globalThis.setTimeout(() => setCopied(null), 2000);
-  }, []);
+    resetTimer.current = globalThis.setTimeout(() => setCopyFeedback(null), copyStyle === 'icon' ? 1400 : 2000);
+  }, [copyStyle]);
 
   const ctx = useMemo(
     () => ({
@@ -108,10 +117,11 @@ export const MarkdownView = memo(function MarkdownView({
       showCopyButton,
       termLocale,
       definitions: parsed.definitions,
-      copied,
+      copyStyle,
+      copyFeedback,
       onCopy: copyCode,
     }),
-    [locale, breaks, disableLinks, showCopyButton, termLocale, parsed.definitions, copied, copyCode],
+    [locale, breaks, disableLinks, showCopyButton, termLocale, parsed.definitions, copyStyle, copyFeedback, copyCode],
   );
 
   return (

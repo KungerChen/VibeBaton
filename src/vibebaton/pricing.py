@@ -26,7 +26,7 @@ _RATE_KEYS = ("input_per_1m", "output_per_1m", "cached_input_per_1m")
 _LITELLM_KEYS = ("input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost")
 _TOKENS_PER_MILLION = 1_000_000
 _EFFORTS = {"low", "medium", "high", "max", "xhigh", "ultra"}
-_PROVIDER_PREFIXES = {"anthropic", "openai", "deepseek", "opencode-go"}
+_PROVIDER_PREFIXES = {"anthropic", "openai", "deepseek", "opencode-go", "moonshot", "moonshotai"}
 _DEFAULT_CACHE_PATH = "~/.vibebaton/pricing_cache.json"
 _DEFAULT_CUSTOM_PATH = "~/.vibebaton/custom_pricing.json"
 _CUSTOM_WRITE_LOCK = threading.Lock()
@@ -47,6 +47,7 @@ _MODEL_ALIASES = {
     "sonnet": "claude-sonnet-4-6",
     "haiku": "claude-haiku-4-5",
     "fable": "claude-fable-5-2",
+    "kimi-k2p5": "kimi-k2.5",
     "deepseek-v4.1-flash": "deepseek-flash",
 }
 _OFFICIAL_MODEL_IDS = {
@@ -94,6 +95,12 @@ DEFAULT_MODEL_PRICING: dict[str, dict[str, float]] = {
     # Peak rates at https://api-docs.deepseek.com/quick_start/pricing/
     "deepseek-flash": _rate_row(0.30, 1.20, 0.006),
     "deepseek-v4-pro": _rate_row(1.32, 3.96, 0.044),
+    # Kimi API text rates, also published by the Vercel AI Gateway.
+    # https://platform.kimi.ai/docs/pricing/chat
+    # https://vercel.com/ai-gateway/models/moonshotai/kimi-k2.5
+    # https://vercel.com/ai-gateway/models/moonshotai/kimi-k2.6
+    "kimi-k2.5": _rate_row(0.60, 3.00, 0.10),
+    "kimi-k2.6": _rate_row(0.95, 4.00, 0.16),
     # Legacy IDs used V4 Flash before retirement.
     # https://api-docs.deepseek.com/quick_start/agent_integrations/pi_mono/
     "deepseek-chat": _rate_row(0.14, 0.28, 0.028),
@@ -382,6 +389,46 @@ def compute_token_cost_usd(
         + completion_tokens * Decimal(str(rates.output_per_1m))
     )
     return float(total / _TOKENS_PER_MILLION)
+
+
+def estimate_assistant_cost(
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    *,
+    cached_tokens: int | None = None,
+    cache_creation_tokens: int | None = None,
+    cache_creation_1h_tokens: int | None = None,
+    pricing_table: _PricingTable | None = None,
+    settings: _PricingSettings | None = None,
+) -> tuple[float | None, float | None]:
+    """Return a list-price equivalent and the net saving from known cache usage."""
+    cached = cached_tokens or 0
+    created = cache_creation_tokens or 0
+    long_lived = cache_creation_1h_tokens or 0
+    if not 0 <= cached + created <= prompt_tokens or min(cached, created, completion_tokens, long_lived) < 0:
+        return None, None
+    if long_lived > created:
+        return None, None
+    rates = resolve_model_pricing(
+        model, provider_pricing=pricing_table, custom_pricing=settings.custom if settings else None,
+        cache_path=settings.cache_path if settings else None, custom_path=settings.custom_path if settings else None,
+    )
+    if rates is None:
+        return None, None
+    input_rate = Decimal(str(rates.input_per_1m))
+    output_rate = Decimal(str(rates.output_per_1m))
+    cache_rate = Decimal(str(rates.cached_input_per_1m))
+    surcharge = Decimal(0)
+    if created:
+        # Claude native usage can separate the default 5-minute write from 1-hour writes.
+        # https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+        if not _MODEL_ALIASES.get(rates.model, rates.model).startswith("claude-"):
+            return None, None
+        surcharge = ((created - long_lived) * Decimal("0.25") + long_lived) * input_rate
+    saving = cached * (input_rate - cache_rate) - surcharge
+    total = (prompt_tokens * input_rate + completion_tokens * output_rate - saving) / _TOKENS_PER_MILLION
+    return float(total), float(saving / _TOKENS_PER_MILLION) if cached_tokens is not None else None
 
 
 def _fetch_pricing(url: str, timeout_sec: float) -> bytes:

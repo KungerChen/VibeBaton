@@ -1,6 +1,7 @@
 import './AssistantRoot.css';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
+import type { LiveRunSnapshot } from '../../types/graph';
 import type { Locale } from '../../i18n/messages';
 import { sameWorkspace, subscribeWorkspaceChanged } from '../../lib/workspaceEvents';
 import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
@@ -8,12 +9,14 @@ import { Button } from '../ui/button';
 import { assistantModelsFromError, type AssistantApiClient } from './api';
 import { AssistantPanel, registerAssistantMemoryPanel } from './AssistantPanel';
 import { assistantStore, useAssistantStore, type AssistantConnection, type AssistantStore } from './assistantStore';
+import { assistantChoices, withModelLimits, type AssistantControls } from './AssistantToolbar';
 import { OfflineGuide } from './OfflineGuide';
 import { assistantShortcutLabel } from './shortcut';
 import { ASSISTANT_STRINGS } from './strings';
 import type { AssistantConfig, AssistantModelsResponse, WorkspaceIdentity } from './types';
 
-type DiscoveryClient = Pick<AssistantApiClient, 'getConfig' | 'getModels' | 'fetchWorkspaceInfo'>;
+type DiscoveryClient = Pick<AssistantApiClient, 'getConfig' | 'getModels' | 'fetchWorkspaceInfo'>
+  & Partial<Pick<AssistantApiClient, 'updateConfig'>>;
 type ModelOptions = Pick<AssistantModelsResponse, 'providers' | 'clis'>;
 
 export interface AssistantRootProps {
@@ -21,6 +24,7 @@ export interface AssistantRootProps {
   store?: AssistantStore;
   client?: DiscoveryClient;
   providersVersion?: number;
+  liveSnapshot?: LiveRunSnapshot | null;
   lockGuidedSession?(): GuidedSessionSwitchLock | undefined;
 }
 
@@ -68,6 +72,13 @@ export function resolveAssistantConnection(config: AssistantConfig, options: Mod
   return null;
 }
 
+const hostSyncListeners = new Set<() => void>();
+
+/** Synchronously reparent and re-measure all mounted assistant overlays before paint or dialog unmount. */
+export function syncAssistantHost(): void {
+  for (const sync of hostSyncListeners) sync();
+}
+
 function openDialog(document: Document): HTMLDialogElement | null {
   const dialog = document.activeElement?.closest?.<HTMLDialogElement>('dialog[open]');
   if (dialog) return dialog;
@@ -86,32 +97,155 @@ function focusAssistant(surface: HTMLElement | null) {
 
 const PANEL_WIDTH_KEY = 'vibebaton.assistant.width';
 const DEFAULT_PANEL_WIDTH = 480;
-const MIN_PANEL_WIDTH = 384;
+const MIN_PANEL_WIDTH = 320;
+const FLOATING_INSET_PX = 16;
+const GLOSSARY_CONTENT_GAP_PX = 36;
+const MIN_FLOATING_GAP_PX = 320;
+const MAX_AUTO_FLOATING_WIDTH_PX = DEFAULT_PANEL_WIDTH;
 
-/** Keep the docked panel between 24rem and half the window. */
+/** Keep the floating panel within its design range. CSS fits smaller screens. */
 export function clampPanelWidth(width: number, viewport: number): number {
-  return Math.round(Math.min(Math.max(width, MIN_PANEL_WIDTH), Math.max(MIN_PANEL_WIDTH, viewport / 2)));
+  return Math.round(Math.min(Math.max(width, MIN_PANEL_WIDTH), Math.max(MIN_PANEL_WIDTH, Math.min(DEFAULT_PANEL_WIDTH, viewport - 2 * FLOATING_INSET_PX))));
 }
 
-function readPanelWidth(): number {
+/** Right edge of a centered Settings dialog (`min(72rem, 92vw, 100% - 1.5rem)`) so width stays identical before/after Settings opens. */
+export function settingsCenterRightEdge(viewportWidth: number): number {
+  const settingsWidth = Math.min(1152, viewportWidth * 0.92, Math.max(0, viewportWidth - 24));
+  return (viewportWidth + settingsWidth) / 2;
+}
+
+/** Fit the floating card to the right-side whitespace when wide enough, unless the user resized it. */
+export function computeFloatingPanelWidth(
+  viewportWidth: number,
+  contentRight: number | null,
+  savedWidth: number | null,
+): number {
+  if (savedWidth !== null) return clampPanelWidth(savedWidth, viewportWidth);
+  if (contentRight !== null && Number.isFinite(contentRight) && viewportWidth > 0) {
+    const effectiveRight = Math.max(contentRight, settingsCenterRightEdge(viewportWidth));
+    const gap = Math.floor(viewportWidth - effectiveRight - FLOATING_INSET_PX * 2);
+    if (gap >= MIN_FLOATING_GAP_PX) {
+      return Math.min(gap, MAX_AUTO_FLOATING_WIDTH_PX, Math.max(MIN_FLOATING_GAP_PX, Math.floor(viewportWidth / 2)));
+    }
+  }
+  return clampPanelWidth(DEFAULT_PANEL_WIDTH, viewportWidth);
+}
+
+/** Pick the rightmost edge among visible content panels (ignoring hidden setup/stage panels). */
+export function selectRightContentEdge(
+  rects: ReadonlyArray<{ right: number; width: number; height: number }>,
+): number | null {
+  let maxRight: number | null = null;
+  for (const rect of rects) {
+    if (rect.width > 0 && rect.height > 0 && Number.isFinite(rect.right)) {
+      maxRight = maxRight === null ? rect.right : Math.max(maxRight, rect.right);
+    }
+  }
+  return maxRight;
+}
+
+function measureRightContentEdge(doc: Document): number | null {
+  const selectors = [
+    'dialog.settings-centre[open]',
+    '.guided-app:not([hidden]) .guided-workbench__panel',
+  ];
+  const rects: Array<{ right: number; width: number; height: number }> = [];
+  for (const selector of selectors) {
+    const matches = doc.querySelectorAll?.<HTMLElement>(selector);
+    if (!matches) continue;
+    for (const element of matches) {
+      const rect = element.getBoundingClientRect?.();
+      if (rect) rects.push(rect);
+    }
+  }
+  return selectRightContentEdge(rects);
+}
+
+/** Place the floating card below all visible top bars and workbench notices so nothing gets covered. */
+export function computeFloatingSurfaceTop(topObstaclesBottom: readonly number[]): number | null {
+  const valid = topObstaclesBottom.filter((bottom) => Number.isFinite(bottom) && bottom > 0);
+  return valid.length > 0 ? Math.ceil(Math.max(...valid)) + FLOATING_INSET_PX : null;
+}
+
+function measureTopObstaclesBottom(doc: Document): number[] {
+  const selectors = [
+    '.header-bar',
+    '.decision-inbox__popover',
+    '.guided-app:not([hidden]) .guided-workbench__session-bar',
+    '.guided-app:not([hidden]) .guided-workbench__notice',
+    '.guided-app:not([hidden]) .guided-workbench__paused',
+  ];
+  const bottoms: number[] = [];
+  for (const selector of selectors) {
+    const matches = doc.querySelectorAll?.<HTMLElement>(selector);
+    if (!matches) continue;
+    for (const element of matches) {
+      const rect = element.getBoundingClientRect?.();
+      if (rect && rect.height > 0 && rect.top < 240) bottoms.push(rect.bottom);
+    }
+  }
+  return bottoms;
+}
+
+/** Fit the floating assistant into the open bottom-right space of the glossary detail pane. */
+export function computeGlossaryAssistantBounds(
+  viewportWidth: number,
+  viewportHeight: number,
+  detailRect: { top: number; width: number },
+  contentBottom: number | null,
+): { width: number; top: number | null } {
+  const maxWidth = clampPanelWidth(DEFAULT_PANEL_WIDTH, viewportWidth);
+  const width = Math.min(maxWidth, Math.max(MIN_FLOATING_GAP_PX, Math.floor(detailRect.width - FLOATING_INSET_PX * 2)));
+  const minTop = Math.ceil(detailRect.top) + FLOATING_INSET_PX;
+  if (contentBottom !== null && Number.isFinite(contentBottom) && contentBottom > 0) {
+    const desiredTop = Math.ceil(contentBottom) + GLOSSARY_CONTENT_GAP_PX;
+    const maxTop = viewportHeight > 0
+      ? Math.max(minTop, Math.floor(viewportHeight * 0.55))
+      : desiredTop;
+    return { width, top: Math.min(desiredTop, maxTop) };
+  }
+  return { width, top: minTop };
+}
+
+function measureGlossaryAssistantBounds(
+  doc: Document,
+  vw: number,
+  vh: number,
+): { width: number; top: number | null } | null {
+  const detail = doc.querySelector?.<HTMLElement>('dialog.glossary-drawer[open] .glossary-drawer__detail');
+  if (!detail) return null;
+  const detailRect = detail.getBoundingClientRect?.();
+  if (!detailRect || detailRect.width <= 0) return null;
+  const contentBottom = detail.lastElementChild?.getBoundingClientRect?.()?.bottom ?? null;
+  return computeGlossaryAssistantBounds(vw, vh, detailRect, contentBottom);
+}
+
+function readSavedPanelWidth(): number | null {
   try {
-    const saved = Number(globalThis.localStorage?.getItem(PANEL_WIDTH_KEY));
-    return Number.isFinite(saved) && saved > 0 ? saved : DEFAULT_PANEL_WIDTH;
+    const raw = globalThis.localStorage?.getItem(PANEL_WIDTH_KEY);
+    if (raw === null || raw === undefined || raw.trim() === '') return null;
+    const saved = Number(raw);
+    return Number.isFinite(saved) && saved > 0 ? saved : null;
   } catch {
-    return DEFAULT_PANEL_WIDTH;
+    return null;
   }
 }
 
-function writePanelWidth(width: number) {
-  try { globalThis.localStorage?.setItem(PANEL_WIDTH_KEY, String(width)); } catch { /* Storage may be unavailable. */ }
+function writePanelWidth(width: number | null) {
+  try {
+    if (width === null) globalThis.localStorage?.removeItem?.(PANEL_WIDTH_KEY);
+    else globalThis.localStorage?.setItem?.(PANEL_WIDTH_KEY, String(width));
+  } catch { /* Storage may be unavailable. */ }
 }
 
-export function AssistantRoot({ locale, store = assistantStore, client, providersVersion, lockGuidedSession }: AssistantRootProps) {
+export function AssistantRoot({ locale, store = assistantStore, client, providersVersion, liveSnapshot, lockGuidedSession }: AssistantRootProps) {
   const { open, tier, connection, currentWorkspace, workspaceVerification, activeAnswer, draft, error, messages } = useAssistantStore(store);
   const [attempt, setAttempt] = useState(0);
   const [discovery, setDiscovery] = useState<{
     workspace: WorkspaceIdentity; readiness: AssistantModelsResponse['readiness']; status: 'online' | 'offline' | 'failed';
     providersVersion: number | undefined;
+    config?: AssistantConfig;
+    options?: AssistantModelsResponse;
     /** Kept from before the panel was closed; a fresh discovery is replacing it in the background. */
     stale?: boolean;
   } | null>(null);
@@ -119,7 +253,8 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   const currentDiscovery = discovery?.workspace === verifiedWorkspace && discovery.providersVersion === providersVersion
     ? discovery : null;
   const verificationFailed = workspaceVerification === 'failed' || currentDiscovery?.status === 'failed';
-  const canSend = !client || (currentDiscovery?.status === 'online' && connection !== null);
+  const [savingModel, setSavingModel] = useState(false);
+  const canSend = !savingModel && (!client || (currentDiscovery?.status === 'online' && connection !== null));
   const offline = client ? currentDiscovery?.status === 'offline'
     || (currentDiscovery?.status === 'online' && tier === 'offline' && error?.code !== 'WORKSPACE_CHANGED')
     : tier === 'offline';
@@ -132,28 +267,108 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   const surface = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
   const surfaceId = useId();
-  const [panelWidth, setPanelWidth] = useState(readPanelWidth);
+  const [savedPanelWidth, setSavedPanelWidth] = useState<number | null>(readSavedPanelWidth);
+  const [autoPanelWidth, setAutoPanelWidth] = useState<number>(() => {
+    const vw = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+      ? window.innerWidth : DEFAULT_PANEL_WIDTH * 2;
+    return computeFloatingPanelWidth(vw, null, null);
+  });
+  const [surfaceTop, setSurfaceTop] = useState<number | null>(null);
+  const [glossaryWidthOverride, setGlossaryWidthOverride] = useState<number | null>(null);
+  const [entering, setEntering] = useState(false);
+  const prevOpen = useRef(open);
+  useLayoutEffect(() => {
+    const wasOpenBefore = prevOpen.current;
+    prevOpen.current = open;
+    if (open && !wasOpenBefore) setEntering(true);
+    else if (!open) setEntering(false);
+  }, [open]);
+  const panelWidth = savedPanelWidth !== null
+    ? clampPanelWidth(
+      savedPanelWidth,
+      typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+        ? window.innerWidth : Math.max(DEFAULT_PANEL_WIDTH * 2, savedPanelWidth),
+    )
+    : glossaryWidthOverride ?? autoPanelWidth;
 
-  // On wide screens the open panel docks to the right edge and the page gives it room.
+  const updateFloatingBounds = useCallback((doc: Document) => {
+    const view = doc.defaultView;
+    const vw = view && Number.isFinite(view.innerWidth) && view.innerWidth > 0
+      ? view.innerWidth : DEFAULT_PANEL_WIDTH * 2;
+    const vh = view && Number.isFinite(view.innerHeight) && view.innerHeight > 0
+      ? view.innerHeight : 0;
+    const glossaryBounds = measureGlossaryAssistantBounds(doc, vw, vh);
+    if (glossaryBounds) {
+      setGlossaryWidthOverride(glossaryBounds.width);
+      setAutoPanelWidth(glossaryBounds.width);
+      setSurfaceTop(glossaryBounds.top);
+      return;
+    }
+    setGlossaryWidthOverride(null);
+    setAutoPanelWidth(computeFloatingPanelWidth(vw, measureRightContentEdge(doc), null));
+    setSurfaceTop(computeFloatingSurfaceTop(measureTopObstaclesBottom(doc)));
+  }, []);
+
+  // Size and position the floating card to clear top bars and fit right-side whitespace without pushing content.
   useEffect(() => {
     if (!outlet) return;
     outlet.setAttribute('data-open', open ? 'true' : 'false');
-    outlet.ownerDocument.documentElement?.style?.setProperty?.('--assistant-dock-width', `${panelWidth}px`);
-    return () => { outlet.removeAttribute('data-open'); };
-  }, [open, outlet, panelWidth]);
+    const style = outlet.ownerDocument.documentElement?.style;
+    style?.setProperty?.('--assistant-panel-width', `${panelWidth}px`);
+    style?.setProperty?.('--assistant-dock-width', `${panelWidth}px`);
+    if (surfaceTop !== null) style?.setProperty?.('--assistant-surface-top-measured', `${surfaceTop}px`);
+    else style?.removeProperty?.('--assistant-surface-top-measured');
+    return () => {
+      outlet.removeAttribute('data-open');
+      style?.removeProperty?.('--assistant-surface-top-measured');
+    };
+  }, [open, outlet, panelWidth, surfaceTop]);
+
+  useEffect(() => {
+    if (!outlet) return;
+    const doc = outlet.ownerDocument;
+    const view = doc.defaultView;
+    updateFloatingBounds(doc);
+    const onResize = () => updateFloatingBounds(doc);
+    view?.addEventListener?.('resize', onResize);
+    return () => { view?.removeEventListener?.('resize', onResize); };
+  }, [open, outlet, updateFloatingBounds]);
+
+  const drag = useRef<{ handle: HTMLDivElement; id: number; origin: number; width: number } | null>(null);
+  const finishResize = useCallback(() => {
+    const active = drag.current;
+    if (!active) return;
+    drag.current = null;
+    delete active.handle.dataset.dragging;
+    active.handle.ownerDocument.defaultView?.removeEventListener('blur', finishResize);
+    if (active.handle.hasPointerCapture?.(active.id)) active.handle.releasePointerCapture(active.id);
+  }, []);
+  useLayoutEffect(() => finishResize, [open, outlet, finishResize]);
 
   function startResize(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || drag.current) return;
+    const handle = event.currentTarget;
     event.preventDefault();
-    const view = event.currentTarget.ownerDocument.defaultView;
-    if (!view) return;
-    const move = (moveEvent: PointerEvent) => setPanelWidth(clampPanelWidth(view.innerWidth - moveEvent.clientX, view.innerWidth));
-    const stop = () => {
-      view.removeEventListener('pointermove', move);
-      view.removeEventListener('pointerup', stop);
-      setPanelWidth((width) => { writePanelWidth(width); return width; });
-    };
-    view.addEventListener('pointermove', move);
-    view.addEventListener('pointerup', stop);
+    handle.focus({ preventScroll: true });
+    handle.setPointerCapture(event.pointerId);
+    handle.dataset.dragging = 'true';
+    drag.current = { handle, id: event.pointerId, origin: event.clientX, width: panelWidth };
+    handle.ownerDocument.defaultView?.addEventListener('blur', finishResize);
+  }
+
+  function resize(width: number) {
+    const next = clampPanelWidth(width, outlet?.ownerDocument.defaultView?.innerWidth || DEFAULT_PANEL_WIDTH * 2);
+    setSavedPanelWidth(next);
+    writePanelWidth(next);
+  }
+
+  function moveResize(event: ReactPointerEvent<HTMLDivElement>) {
+    const active = drag.current;
+    if (active?.id === event.pointerId) resize(active.width + active.origin - event.clientX);
+  }
+
+  function endResize(event: ReactPointerEvent<HTMLDivElement>) {
+    if (drag.current?.id === event.pointerId) finishResize();
   }
   const copy = ASSISTANT_STRINGS[locale];
 
@@ -202,13 +417,41 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
         if (workspace && !sameWorkspace(workspace, verifiedWorkspace)) void store.refreshWorkspaceInfo(client);
         return;
       }
-      const resolved = resolveAssistantConnection(config, options);
+      const resolved = withModelLimits(resolveAssistantConnection(config, options), config, options);
       if (snapshot.connection === previousConnection) store.setConnection(resolved);
-      setDiscovery({ workspace: verifiedWorkspace, readiness: options.readiness,
+      setDiscovery({ workspace: verifiedWorkspace, config, options, readiness: options.readiness,
         status: resolved ? 'online' : 'offline', providersVersion });
     });
     return () => { current = false; };
   }, [client, currentDiscovery, open, providersVersion, store, verifiedWorkspace]);
+
+  const controls: AssistantControls | undefined = currentDiscovery?.config && currentDiscovery.options && client?.updateConfig
+    ? {
+      choices: assistantChoices(currentDiscovery.config, currentDiscovery.options, connection),
+      async select(choice, effort) {
+        const { options, workspace } = currentDiscovery;
+        const snapshot = store.getSnapshot();
+        if (!options || savingModel || snapshot.activeAnswer || snapshot.busyCardId
+            || snapshot.compactPhase === 'compacting' || snapshot.currentWorkspace !== workspace) return;
+        setSavingModel(true);
+        try {
+          const selection = { model: choice.id, effort };
+          const config = await client.updateConfig!(choice.channel === 'cli'
+            ? { mode: 'cli', cli: { provider: choice.provider, ...selection } }
+            : { mode: 'api', api: { source: choice.provider, ...selection } });
+          if (store.getSnapshot().currentWorkspace !== workspace) return;
+          const next = withModelLimits(resolveAssistantConnection(config, options), config, options);
+          if (!next) throw new Error('Assistant model is unavailable');
+          store.setConnection(next);
+          if (next.model !== snapshot.connection?.model || next.provider !== snapshot.connection?.provider) {
+            void store.compactIfNeeded();
+          }
+          setDiscovery((current) => current === currentDiscovery ? { ...current, config } : current);
+        } finally {
+          setSavingModel(false);
+        }
+      },
+    } : undefined;
 
   useLayoutEffect(() => {
     const anchor = home.current;
@@ -228,17 +471,23 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
       const parent = dialog ?? anchor;
       if (host.parentNode !== parent) parent.appendChild(host);
     };
-    place();
+    const sync = () => {
+      place();
+      updateFloatingBounds(doc);
+    };
+    sync();
     setOutlet(host);
+    hostSyncListeners.add(sync);
     const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver((records) => {
-      if (records.some(({ target }) => !host.contains(target))) place();
+      if (records.some(({ target }) => !host.contains(target))) sync();
     });
-    observer?.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
+    observer?.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] });
     return () => {
+      hostSyncListeners.delete(sync);
       observer?.disconnect();
       host.parentNode?.removeChild(host);
     };
-  }, []);
+  }, [updateFloatingBounds]);
 
   useEffect(() => {
     if (!outlet) return;
@@ -279,6 +528,8 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
       if (event.key !== 'Escape' || !store.getSnapshot().open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const dialog = openDialog(doc);
       if (isMemoryDrawer(dialog)) return;
+      // Let the innermost widget consume Escape before the host dialog or panel.
+      if (host.querySelector?.('[data-assistant-popup]') || host.querySelector?.('[data-assistant-ghost="true"]')) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.repeat) return;
@@ -325,13 +576,16 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
   const label = open ? copy.close : copy.open;
   const shortcut = assistantShortcutLabel();
   const offlineGuide = showOfflineGuide ? <OfflineGuide locale={locale} readiness={currentDiscovery?.readiness ?? []} /> : undefined;
-  const composerNotice = client && !canSend && !offline && !activeAnswer && (
-    verificationFailed ? <div className="assistant-panel__verification">
+  const loadingLabel = client && !currentDiscovery && !verificationFailed && !activeAnswer
+    ? (verifiedWorkspace ? copy.loadingModels : copy.checkingWorkspace)
+    : undefined;
+  const composerNotice = client && verificationFailed && !activeAnswer && (
+    <div className="assistant-panel__verification">
       <p className="assistant-panel__error" role="alert">{copy.workspaceCheckFailed}</p>
       <Button variant="outline" size="sm" data-assistant-retry="true" onClick={() => {
         setAttempt((value) => value + 1);
       }}>{copy.retryWorkspaceCheck}</Button>
-    </div> : <p className="assistant-panel__status assistant-panel__status--delayed" role="status">{copy.checkingWorkspace}</p>
+    </div>
   );
 
   return <>
@@ -343,12 +597,24 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
         title={`${label} (${shortcut})`} onClick={store.toggle}>
         <span className="assistant-root__launcher-icon" aria-hidden="true">{open ? '×' : '…'}</span>
       </Button>
-      {open && <div ref={surface} id={surfaceId} tabIndex={-1} className="assistant-root__surface" data-term-skip="true">
+      {open && <div ref={surface} id={surfaceId} tabIndex={-1} className="assistant-root__surface" data-term-skip="true"
+        data-entering={entering ? 'true' : undefined} onAnimationEnd={() => setEntering(false)}>
         <div className="assistant-root__resize" role="separator" aria-orientation="vertical" aria-label={copy.resizePanel}
-          onPointerDown={startResize} />
-        {showPanel ? <AssistantPanel locale={locale} store={store} lockGuidedSession={lockGuidedSession}
+          title={locale === 'zh' ? '拖拽或 ←/→ 调宽（双击恢复 480px）' : 'Drag or use ←/→ to resize. Double-click for 480px.'}
+          tabIndex={0} aria-valuemin={MIN_PANEL_WIDTH} aria-valuemax={DEFAULT_PANEL_WIDTH} aria-valuenow={panelWidth}
+          onPointerDown={startResize} onPointerMove={moveResize} onPointerUp={endResize}
+          onLostPointerCapture={endResize} onPointerCancel={endResize}
+          onDoubleClick={() => resize(DEFAULT_PANEL_WIDTH)}
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            event.preventDefault();
+            event.stopPropagation();
+            resize(panelWidth + (event.key === 'ArrowLeft' ? 16 : -16));
+          }} />
+        {showPanel ? <AssistantPanel locale={locale} store={store} controls={controls} liveSnapshot={verifiedWorkspace ? liveSnapshot : null}
+          lockGuidedSession={lockGuidedSession}
           canSend={canSend} verifiedWorkspace={verificationFailed ? null : verifiedWorkspace}
-          composerNotice={composerNotice} offlineGuide={offlineGuide}
+          loadingLabel={loadingLabel} composerNotice={composerNotice} offlineGuide={offlineGuide}
           onMemoryRequestConsumed={memoryRequested ? () => setMemoryRequested(false) : undefined} /> : offlineGuide}
       </div>}
     </>, outlet)}

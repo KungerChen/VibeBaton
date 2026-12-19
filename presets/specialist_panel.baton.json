@@ -10,7 +10,7 @@
     "Multi-perspective feature planning"
   ],
   "category": "panel",
-  "required_providers": ["claude_sub", "gemini_http", "codex_sub", "dsh_opencode"],
+  "required_providers": ["claude_sub", "gemini_http", "codex_sub", "opencode_cli"],
   "cost_tier": "medium",
   "nodes": [
     {
@@ -51,7 +51,7 @@
       "label": "Isolated Workers",
       "role": "bulk_worker",
       "position": { "x": 680, "y": 200 },
-      "config": { "provider": "dsh_opencode", "model": "deepseek-v4.1-flash@max", "concurrency": 4 }
+      "config": { "provider": "opencode_cli", "model": "deepseek-v4.1-flash@max", "concurrency": 4 }
     },
     {
       "id": "mechanical_gate",

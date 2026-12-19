@@ -165,7 +165,7 @@ describe('AssistantApiClient', () => {
     await expect(client.confirmCard(card.cardId)).rejects.toBe(lostConnection);
   });
 
-  test('stops a new chat once its ID is available and aborts the original fetch', async () => {
+  test('stops an accepted chat and aborts the original fetch', async () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array>({ start: (controller) => { stream = controller; }, cancel });
@@ -178,12 +178,12 @@ describe('AssistantApiClient', () => {
     const onEvent = vi.fn<(event: ChatEvent) => void>();
     const chat = client.startChat({ message: 'Stop this answer' }, onEvent);
     const signal = fetch.mock.calls[0][1]?.signal;
+    stream.enqueue(encoder.encode(frame({ type: 'status', session_id: newId, phase: 'starting' })));
+    await vi.waitFor(() => { expect(onEvent).toHaveBeenCalledTimes(1); });
 
     const stop = chat.stop();
     expect(chat.stop()).toBe(stop);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(signal?.aborted).toBe(false);
-    stream.enqueue(encoder.encode(frame({ type: 'status', session_id: newId, phase: 'starting' })));
+    expect(signal?.aborted).toBe(true);
 
     await expect(stop).resolves.toEqual(receipt);
     await chat.finished;
@@ -192,6 +192,36 @@ describe('AssistantApiClient', () => {
     expect(signal?.aborted).toBe(true);
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(onEvent).toHaveBeenCalledTimes(1);
+  });
+
+  test('aborts before headers without sending a stop against an unaccepted session', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>((_url, init) => new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+    }));
+    const onEvent = vi.fn();
+    const chat = new AssistantApiClient(fetch).startChat({ message: 'Stop now', session_id: sessionId }, onEvent);
+    const stop = chat.stop();
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await expect(stop).resolves.toBeNull();
+    await expect(chat.finished).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  test('cancels a pending read before the first frame and ignores late events', async () => {
+    let reading!: () => void;
+    const waiting = new Promise<void>((resolve) => { reading = resolve; });
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ pull: reading, cancel }, { highWaterMark: 0 });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(eventStream(body));
+    const onEvent = vi.fn();
+    const chat = new AssistantApiClient(fetch).startChat({ message: 'Stop before the first frame' }, onEvent);
+    await waiting;
+    await expect(chat.stop()).resolves.toBeNull();
+    await expect(chat.finished).resolves.toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   test('preserves an HTTP error without stopping another turn using the same session', async () => {
@@ -248,7 +278,7 @@ describe('AssistantApiClient', () => {
     const client = new AssistantApiClient(fetch);
 
     await expect(client.getConfig()).resolves.toEqual({
-      ...configured, advanced: { ...configured.advanced, memoryInjectChars: 3000 },
+      ...configured, show_thinking: false, advanced: { ...configured.advanced, memoryInjectChars: 3000 },
     });
     await expect(client.updateConfig({ api_key: '' })).resolves.toMatchObject({ api_key_masked: '' });
     await expect(client.probe({ model: probe.model })).resolves.toEqual(probe);
@@ -270,13 +300,40 @@ describe('AssistantApiClient', () => {
       .mockResolvedValueOnce(Response.json({ ...config, advanced: { ...config.advanced, memory_inject_chars: 0 } }));
     const client = new AssistantApiClient(fetch);
 
-    await expect(client.getConfig()).resolves.toEqual({ ...config, advanced: { ...config.advanced, memoryInjectChars: 8000 } });
+    await expect(client.getConfig()).resolves.toEqual({
+      ...config, show_thinking: false, advanced: { ...config.advanced, memoryInjectChars: 8000 },
+    });
     await expect(client.updateConfig({ advanced: { memoryInjectChars: 0 } })).resolves.toEqual({
-      ...config, advanced: { ...config.advanced, memoryInjectChars: 0 },
+      ...config, show_thinking: false, advanced: { ...config.advanced, memoryInjectChars: 0 },
     });
     expect(fetch).toHaveBeenLastCalledWith('/api/assistant/config', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"advanced":{"memory_inject_chars":0}}',
     });
+  });
+
+  test('queries provider quota and posts workspace-bound compaction using encoded routes', async () => {
+    const id = 'session/with space';
+    const telemetry = { context_prompt_tokens: 8000, total_input_tokens: 19_000 };
+    const compacted = { released_tokens: 1000, before_tokens: 9000, after_tokens: 8000, divider: null, telemetry };
+    const quota = { provider: 'OpenCode Go & API', remaining_percent: 22, cooldown_until: 1_796_515_200 };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(compacted))
+      .mockResolvedValueOnce(Response.json({ telemetry }))
+      .mockResolvedValueOnce(Response.json(quota))
+      .mockResolvedValueOnce(Response.json(quota));
+    const client = new AssistantApiClient(fetch);
+    const root = '/api/assistant/chat/session%2Fwith%20space';
+    const query = new URLSearchParams({ expected_workspace: JSON.stringify(workspace) });
+    await expect(client.compactSession(id, workspace)).resolves.toEqual(compacted);
+    await expect(client.fetchSessionTelemetry(id, workspace)).resolves.toEqual({ telemetry });
+    await expect(client.fetchQuota(quota.provider)).resolves.toEqual(quota);
+    await expect(client.fetchQuota(quota.provider, true)).resolves.toEqual(quota);
+    expect(fetch.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      [`${root}/compact`, 'POST', JSON.stringify({ expected_workspace: workspace })],
+      [`${root}/telemetry?${query}`, 'GET', undefined],
+      ['/api/assistant/quota?provider=OpenCode+Go+%26+API', 'GET', undefined],
+      ['/api/assistant/quota?provider=OpenCode+Go+%26+API&refresh=1', 'GET', undefined],
+    ]);
   });
 });
 

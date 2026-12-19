@@ -206,6 +206,9 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/assistant/probe"), "_post_assistant_probe"),
     ("GET", re.compile(r"/api/assistant/models"), "_get_assistant_models"),
     ("GET", re.compile(r"/api/assistant/usage"), "_get_assistant_usage"),
+    ("GET", re.compile(r"/api/assistant/quota"), "_get_assistant_quota"),
+    ("GET", re.compile(r"/api/assistant/chat/([^/]+)/telemetry"), "_get_assistant_chat_telemetry"),
+    ("POST", re.compile(r"/api/assistant/chat/([^/]+)/compact"), "_post_assistant_chat_compact"),
     ("POST", re.compile(r"/api/assistant/chat"), "_post_assistant_chat"),
     ("POST", re.compile(r"/api/assistant/chat/([^/]+)/stop"), "_post_assistant_chat_stop"),
     ("POST", re.compile(r"/api/assistant/cards/([^/]+)/confirm"), "_post_assistant_card_confirm"),
@@ -2041,11 +2044,18 @@ def _display_command(command: list[str], literals: tuple[re.Pattern[str], ...]) 
 
 
 def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Path | None = None) -> dict[str, Any]:
+    from . import dsh_profiles
+
     literals = case_export._literal_secret_patterns(None, credentials_path, config)
+    display_names = dsh_profiles.discovered_dsh_display_names()
     return {
         "config_path": str(path),
         "providers": {
-            name: {"max_concurrency": provider.max_concurrency, "command": _display_command(provider.command, literals)}
+            name: {
+                "max_concurrency": provider.max_concurrency,
+                "command": _display_command(provider.command, literals),
+                **({"display_name": display_names[name]} if name in display_names else {}),
+            }
             for name, provider in config.providers.items()
         },
         "roles": {name: _role_payload(role) for name, role in config.roles.items()},
@@ -3373,11 +3383,14 @@ def _run_cli_registry_scan(prepared: _PreparedCliRegistryScan) -> _JsonResponse:
     refs = credentials.read_dsh_credential_refs()
     keys_needed = cli_registry.driver_keys_needed(scan, prepared.config, refs)
     lineup = cli_registry.build_recommended_lineup(scan, prepared.config, refs)
+    from . import dsh_profiles
+
     return 200, {
         "scan": {**scan, "drivers": [{**entry, "keys_needed": keys_needed.get(entry["id"], [])}
                                      for entry in scan["drivers"]]},
         "lineup": {**lineup, "providers_ready": cli_registry.lineup_ready_providers(scan, prepared.config, refs)},
         "prereqs": cli_registry.prereq_status(),
+        "provider_display_names": dsh_profiles.discovered_dsh_display_names(),
     }
 
 
@@ -3456,6 +3469,8 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self.shutdown_event = threading.Event()
         self.card_registry = CardRegistry()
         self.assistant_sessions = SessionRegistry(on_remove=self.card_registry.reap_session)
+        self.assistant_quota = web_opencode.QuotaCache()
+        self.assistant_cooldowns: dict[tuple[Path, str], float] = {}
         self.config_lock = threading.Lock()
         self.workspace_generation = 1
         self._launch_lock = threading.Lock()
@@ -4372,6 +4387,15 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_assistant_usage(self) -> None:
         self._send_json(*web_assistant.get_usage(self.server))
 
+    def _get_assistant_quota(self) -> None:
+        self._send_json(*web_assistant.get_quota(self.server, parse_qs(urlsplit(self.path).query)))
+
+    def _get_assistant_chat_telemetry(self, session_id: str) -> None:
+        self._send_json(*web_assistant.get_chat_telemetry(self.server, session_id))
+
+    def _post_assistant_chat_compact(self, session_id: str) -> None:
+        self._send_json(*web_assistant.post_chat_compact(self.server, session_id, self._read_json_body(optional=True)))
+
     def _post_assistant_chat(self) -> None:
         web_assistant.post_chat(self, self._read_json_body())
 
@@ -4468,9 +4492,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {**asdict(result), "catalog": pricing.build_pricing_catalog(settings)})
 
     def _get_models_catalog(self) -> None:
+        from . import dsh_profiles
+
         cache_path = _model_catalog_cache_path(self.server.credentials_path)
         # The daily loop started with the Studio server refreshes the cache; a stale reply tells the UI to re-poll.
-        self._send_json(200, model_catalog.get_model_catalog(cache_path=cache_path))
+        payload = model_catalog.get_model_catalog(cache_path=cache_path)
+        self._send_json(200, {**payload, "provider_display_names": dsh_profiles.discovered_dsh_display_names()})
 
     def _post_models_upgrades(self) -> None:
         payload = self._read_json_body()
@@ -4550,6 +4577,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(*apply_role_model_upgrades(self.server, payload))
 
     def _post_models_catalog_sync(self) -> None:
+        from . import dsh_profiles
+
         payload = self._read_json_body(optional=True)
         background = payload.get("background", False)
         if not isinstance(background, bool):
@@ -4570,7 +4599,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             started = model_catalog.start_background_catalog_refresh(scan_cache_minutes=minutes, **kwargs)
             self._send_json(200, {"ok": True, "started": started})
             return
-        self._send_json(200, model_catalog.sync_model_catalog(force=force, **kwargs))
+        result = model_catalog.sync_model_catalog(force=force, **kwargs)
+        display_names = dsh_profiles.discovered_dsh_display_names()
+        catalog = result.get("catalog")
+        if isinstance(catalog, dict):
+            result = {**result, "catalog": {**catalog, "provider_display_names": display_names}}
+        self._send_json(200, {**result, "provider_display_names": display_names})
 
     def _put_pricing_custom(self) -> None:
         payload = self._read_json_body(parse_float=Decimal)
@@ -6411,6 +6445,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest("lean_flow requires a lineup")
         if "pause_after_plan" in payload and not isinstance(payload["pause_after_plan"], bool):
             raise _BadRequest("pause_after_plan must be a boolean")
+        launch_locale = payload.get("locale")
+        if launch_locale is not None and launch_locale not in ("zh", "en"):
+            raise _BadRequest("locale must be zh or en")
         validated_scenes = None
         if "scenes" in payload:
             if selected_lineup is None:
@@ -6475,6 +6512,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             selection["lean_flow"] = payload["lean_flow"]
         if payload.get("pause_after_plan") is True:
             selection["pause_after_plan"] = True
+        if launch_locale is not None:
+            selection["locale"] = launch_locale
         if validated_scenes is not None:
             normalized_scenes, _ = scene_mode.normalize_scene_table(validated_scenes, self._readiness())
             if any(specs for slots in normalized_scenes.values() for specs in slots.values()):
@@ -7021,6 +7060,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                  for event in reversed(store.get_events(run_id, limit=-1))
                  if event["kind"] == "guided_launch_selection"), False):
             selection["pause_after_plan"] = True
+        parent_locale = next(
+            (
+                _json_object(event["payload_json"]).get("locale")
+                for event in reversed(store.get_events(run_id, limit=-1))
+                if event["kind"] == "guided_launch_selection"
+                and _json_object(event["payload_json"]).get("locale") in ("zh", "en")
+            ),
+            None,
+        )
+        if parent_locale is not None:
+            selection["locale"] = parent_locale
         parent_scenes = self._run_scenes(run)
         if parent_scenes is not None:
             selection["scenes"] = parent_scenes

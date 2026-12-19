@@ -1,5 +1,5 @@
 import './App.css';
-import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
@@ -35,6 +35,7 @@ import {
 } from './engine/attentionAlerts';
 import { isRunStatusActive, useLiveClock } from './engine/liveClock';
 import { I18nProvider, useI18n } from './i18n';
+import type { Locale } from './i18n/messages';
 import { formatRoute, parseHash, useHashRoute, type Route, type RunRoute, type SettingsSection } from './lib/hashRoute';
 import {
   dispatchLanding, expireLanding, hasLandingParams, LANDING_TIMEOUT_MS, landingParentLabel,
@@ -61,6 +62,49 @@ interface OpenedRunLink {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
+}
+
+interface LabErrorBoundaryProps {
+  active: boolean;
+  locale: Locale;
+  onBackToWorkbench(): void;
+  children: ReactNode;
+}
+
+interface LabErrorBoundaryState {
+  hasError: boolean;
+}
+
+class LabErrorBoundary extends Component<LabErrorBoundaryProps, LabErrorBoundaryState> {
+  override state: LabErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): LabErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  override render() {
+    if (!this.state.hasError) return this.props.children;
+    const zh = this.props.locale === 'zh';
+    return (
+      <div className="app lab-host" hidden={!this.props.active} role="alert"
+        style={{ padding: '2rem', gap: '1rem', display: this.props.active ? 'grid' : undefined, placeContent: 'center' }}>
+        <p style={{ margin: 0, color: 'var(--text-strong)' }}>
+          {zh ? '工作流实验室加载失败（页面可能刚刚更新，请刷新后重试）。'
+            : 'Failed to load Workflow Lab (the app may have been rebuilt; reload and try again).'}
+        </p>
+        <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
+          <button type="button" className="guided-workbench__button" data-primary="true"
+            onClick={() => window.location.reload()}>
+            {zh ? '刷新页面' : 'Reload page'}
+          </button>
+          <button type="button" className="guided-workbench__button"
+            onClick={() => { this.setState({ hasError: false }); this.props.onBackToWorkbench(); }}>
+            {zh ? '返回工作台' : 'Back to Workbench'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 }
 
 function wasPausedByRejection(snapshot: LiveRunSnapshot | null): boolean {
@@ -844,26 +888,28 @@ function AppContent() {
         </div>
       )}
       {hasOpenedLab && (
-        <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载实验室…' : 'Loading Lab…'}</div>}>
-          <LabHost
-            client={client}
-            apiMode={mode}
-            active={inLab}
-            sharedRecipeHash={effectiveRoute.view === 'lab' ? effectiveRoute.recipeHash : undefined}
-            onLaunchWithLineup={mode === 'local' ? (handoff) => {
-              setLabLineup({ ...handoff, token: Date.now() });
-              navigate({ view: 'blueprint' });
-            } : undefined}
-            onToast={push}
-            renderHeader={(lab) => (
-              <HeaderBar mode={mode ?? 'demo'}
-                graphName={lab.graphName} replayActive={lab.replayActive} inLab
-                onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
-                onOpenPalette={openPalette}
-                onOpenSettings={() => openSettings('preferences')} onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => openGlossary()} />
-            )}
-          />
-        </Suspense>
+        <LabErrorBoundary active={inLab} locale={locale} onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}>
+          <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载实验室…' : 'Loading Lab…'}</div>}>
+            <LabHost
+              client={client}
+              apiMode={mode}
+              active={inLab}
+              sharedRecipeHash={effectiveRoute.view === 'lab' ? effectiveRoute.recipeHash : undefined}
+              onLaunchWithLineup={mode === 'local' ? (handoff) => {
+                setLabLineup({ ...handoff, token: Date.now() });
+                navigate({ view: 'blueprint' });
+              } : undefined}
+              onToast={push}
+              renderHeader={(lab) => (
+                <HeaderBar mode={mode ?? 'demo'}
+                  graphName={lab.graphName} replayActive={lab.replayActive} inLab
+                  onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
+                  onOpenPalette={openPalette}
+                  onOpenSettings={() => openSettings('preferences')} onOpenGuide={lab.onOpenGuide} onOpenGlossary={() => openGlossary()} />
+              )}
+            />
+          </Suspense>
+        </LabErrorBoundary>
       )}
       {route.view === 'settings' && <SettingsCentre key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
         onClose={() => { setPaletteOpen(false); closeSettings(); }}
@@ -911,6 +957,7 @@ function AppContent() {
       <CommandPalette open={paletteOpen} commands={commands} locale={locale} exclusive={route.view !== 'settings'}
         onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />
       <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion}
+        liveSnapshot={openingRunLink ? null : liveSnapshot}
         lockGuidedSession={() => lockGuidedSessionRef.current?.()} />
       <ToastHost toasts={toasts} />
     </>

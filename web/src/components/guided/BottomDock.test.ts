@@ -11,7 +11,18 @@ import { collectElements, propsOf, TestDocument, type TestElement } from '../../
 import { findAncestor } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import {
-  BottomDock, DOCK_OPEN_KEY, DOCK_TAB_KEY, LANDING_IDS, isDockMounted, modelCalls, type BottomDockProps,
+  BottomDock,
+  DEFAULT_DOCK_HEIGHT_PX,
+  DOCK_HEIGHT_KEY,
+  DOCK_OPEN_KEY,
+  DOCK_TAB_KEY,
+  LANDING_IDS,
+  MAX_DOCK_HEIGHT_PX,
+  MIN_DOCK_HEIGHT_PX,
+  clampDockHeight,
+  isDockMounted,
+  modelCalls,
+  type BottomDockProps,
 } from './BottomDock';
 
 function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
@@ -191,6 +202,24 @@ describe('expanded dock', () => {
       expect(html).not.toContain('data-passed');
     }
     expect(render({ receipts: null, receiptsFailed: true })).toContain(copy.gatesFailed);
+  });
+
+  test('pins only open calls, pairs parallel tasks and retires superseded attempts', () => {
+    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'terminal' });
+    const call = { kind: 'role_invoked', actor: 'critical_executor:gpt-5', milestone_id: 'M1' };
+    const events = [
+      { ...call, id: 1, task_id: 'T1' },
+      { ...call, id: 2, task_id: 'T1' },
+      { ...call, id: 3, task_id: 'T2' },
+      { ...call, id: 4, task_id: 'T3' },
+      { ...call, id: 5, task_id: 'T3', kind: 'role_completed' },
+    ];
+    const html = render({ locale: 'zh', snapshot: { ...snapshot, events } });
+    expect(html).toContain('aria-label="2 条运行中"');
+    expect([...html.matchAll(/data-call="(\d+)" data-running="true"/g)].map((m) => m[1])).toEqual(['3', '2']);
+    expect(html.indexOf('data-call="2"')).toBeLessThan(html.indexOf('data-call="4"'));
+    const ended = render({ snapshot: { ...snapshot, events, run: { ...snapshot.run, status: 'PAUSED' } } });
+    expect(ended).not.toContain('data-running="true"');
   });
 
   test('the terminal tab lists each model call newest first and says what it covers', () => {
@@ -845,6 +874,142 @@ describe('dock interactions', () => {
       const updatedDetail = dock.one((el) => el.getAttribute('data-field') === 'gate-detail');
       expect(updatedDetail.textContent).toContain('1 passed in 15.2s');
       expect(dock.one((el) => el.getAttribute('role') === 'status').textContent).toContain('T1');
+    });
+  });
+
+  describe('vertical resizing', () => {
+    test('clampDockHeight enforces bounds and handles non-finite inputs', () => {
+      expect(clampDockHeight(Number.NaN)).toBe(DEFAULT_DOCK_HEIGHT_PX);
+      expect(clampDockHeight(50)).toBe(MIN_DOCK_HEIGHT_PX);
+      expect(clampDockHeight(9999)).toBe(MAX_DOCK_HEIGHT_PX);
+      expect(clampDockHeight(349.6)).toBe(350);
+    });
+
+    test('renders no separator when collapsed and shows the separator with default height when expanded', async () => {
+      const collapsed = await renderDock({});
+      expect(collectElements(collapsed.container, (el) => el.getAttribute('role') === 'separator')).toEqual([]);
+      act(() => { root!.unmount(); });
+      root = undefined;
+
+      const expanded = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
+      const separator = expanded.one((el) => el.getAttribute('role') === 'separator');
+      expect(separator.getAttribute('aria-orientation')).toBe('horizontal');
+      expect(separator.getAttribute('aria-valuenow')).toBe(String(DEFAULT_DOCK_HEIGHT_PX));
+      expect(separator.getAttribute('aria-valuemin')).toBe(String(MIN_DOCK_HEIGHT_PX));
+      expect(separator.getAttribute('aria-valuemax')).toBe(String(MAX_DOCK_HEIGHT_PX));
+      const section = expanded.one((el) => el.tagName === 'SECTION');
+      expect(propsOf(section).style).toEqual({ '--bottom-dock-body-height': `${DEFAULT_DOCK_HEIGHT_PX}px` });
+    });
+
+    test('drags up and down to resize, clamps bounds, and persists height', async () => {
+      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
+      const separator = () => dock.one((el) => el.getAttribute('role') === 'separator');
+      const section = () => dock.one((el) => el.tagName === 'SECTION');
+      const setPointerCapture = vi.fn();
+      const releasePointerCapture = vi.fn();
+      const target = Object.assign(separator(), {
+        setPointerCapture,
+        hasPointerCapture: () => true,
+        releasePointerCapture,
+      });
+
+      await act(async () => {
+        (propsOf(separator()).onPointerDown as (event: object) => void)({
+          button: 0, pointerId: 1, clientY: 500, currentTarget: target,
+        });
+      });
+      expect(separator().getAttribute('data-dragging')).toBe('true');
+      expect(setPointerCapture).toHaveBeenCalledWith(1);
+
+      // Dragging upward (smaller clientY) grows the dock.
+      await act(async () => {
+        (propsOf(separator()).onPointerMove as (event: object) => void)({
+          pointerId: 1, clientY: 420, currentTarget: target,
+        });
+      });
+      expect(separator().getAttribute('aria-valuenow')).toBe('360');
+      expect(propsOf(section()).style).toEqual({ '--bottom-dock-body-height': '360px' });
+      expect(dock.storage.values.get(DOCK_HEIGHT_KEY)).toBe('360');
+
+      // Dragging far downward clamps at MIN_DOCK_HEIGHT_PX.
+      await act(async () => {
+        (propsOf(separator()).onPointerMove as (event: object) => void)({
+          pointerId: 1, clientY: 950, currentTarget: target,
+        });
+      });
+      expect(separator().getAttribute('aria-valuenow')).toBe(String(MIN_DOCK_HEIGHT_PX));
+      expect(dock.storage.values.get(DOCK_HEIGHT_KEY)).toBe(String(MIN_DOCK_HEIGHT_PX));
+
+      // Dragging far upward clamps at MAX_DOCK_HEIGHT_PX.
+      await act(async () => {
+        (propsOf(separator()).onPointerMove as (event: object) => void)({
+          pointerId: 1, clientY: -500, currentTarget: target,
+        });
+      });
+      expect(separator().getAttribute('aria-valuenow')).toBe(String(MAX_DOCK_HEIGHT_PX));
+      expect(dock.storage.values.get(DOCK_HEIGHT_KEY)).toBe(String(MAX_DOCK_HEIGHT_PX));
+
+      await act(async () => {
+        (propsOf(separator()).onPointerUp as (event: object) => void)({
+          pointerId: 1, currentTarget: target,
+        });
+      });
+      expect(separator().getAttribute('data-dragging')).toBe('false');
+      expect(releasePointerCapture).toHaveBeenCalledWith(1);
+    });
+
+    test('supports keyboard resizing and double-click reset', async () => {
+      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
+      const separator = () => dock.one((el) => el.getAttribute('role') === 'separator');
+      const pressKey = async (key: string) => {
+        const preventDefault = vi.fn();
+        await act(async () => {
+          (propsOf(separator()).onKeyDown as (event: object) => void)({ key, preventDefault });
+        });
+        expect(preventDefault).toHaveBeenCalledOnce();
+      };
+
+      await pressKey('ArrowUp');
+      expect(separator().getAttribute('aria-valuenow')).toBe('304');
+      await pressKey('ArrowDown');
+      expect(separator().getAttribute('aria-valuenow')).toBe('280');
+      await pressKey('Home');
+      expect(separator().getAttribute('aria-valuenow')).toBe(String(MIN_DOCK_HEIGHT_PX));
+      await pressKey('End');
+      expect(separator().getAttribute('aria-valuenow')).toBe(String(MAX_DOCK_HEIGHT_PX));
+
+      await act(async () => {
+        (propsOf(separator()).onDoubleClick as () => void)();
+      });
+      expect(separator().getAttribute('aria-valuenow')).toBe(String(DEFAULT_DOCK_HEIGHT_PX));
+      expect(dock.storage.values.get(DOCK_HEIGHT_KEY)).toBe(String(DEFAULT_DOCK_HEIGHT_PX));
+    });
+
+    test('restores stored height on mount and ignores invalid stored values', async () => {
+      const restored = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_HEIGHT_KEY]: '410' });
+      expect(restored.one((el) => el.getAttribute('role') === 'separator').getAttribute('aria-valuenow')).toBe('410');
+      act(() => { root!.unmount(); });
+      root = undefined;
+
+      const invalid = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_HEIGHT_KEY]: 'not-a-number' });
+      expect(invalid.one((el) => el.getAttribute('role') === 'separator').getAttribute('aria-valuenow'))
+        .toBe(String(DEFAULT_DOCK_HEIGHT_PX));
+    });
+
+    test('syncs --bottom-dock-body-height on documentElement and removes it on unmount', async () => {
+      const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
+      const { style } = dock.container.ownerDocument.documentElement;
+      expect(style['--bottom-dock-body-height']).toBe(`${DEFAULT_DOCK_HEIGHT_PX}px`);
+
+      const separator = dock.one((el) => el.getAttribute('role') === 'separator');
+      await act(async () => {
+        (propsOf(separator).onKeyDown as (event: object) => void)({ key: 'ArrowUp', preventDefault: vi.fn() });
+      });
+      expect(style['--bottom-dock-body-height']).toBe('304px');
+
+      act(() => { root!.unmount(); });
+      root = undefined;
+      expect(style['--bottom-dock-body-height']).toBeUndefined();
     });
   });
 });

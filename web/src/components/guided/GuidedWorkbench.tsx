@@ -931,13 +931,13 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     if (!pending) { rawSaveSession(patch); return; }
     // Freeze the confirmed choices in the existing idempotent launch record before dispatch.
     rawSaveSession({ ...patch, workflow: { ...patch.workflow, guided_pending_launch: JSON.stringify({
-      ...pending, ...launchApproval.current,
+      ...pending, ...launchApproval.current, locale,
       ...(pending.mode === 'panel' && acceptedCrossReview ? {
         cross_review: true, cross_review_snapshot: acceptedCrossReview,
       } : {}),
     }) } });
     launchApproval.current = undefined;
-  }, [rawSaveSession, acceptedCrossReview]);
+  }, [rawSaveSession, acceptedCrossReview, locale]);
   const appliedCarryToken = session?.brainstorm.guided_carried_draft_token;
   useEffect(() => {
     if (carriedDraft && carriedDraft.token === appliedCarryToken) setCarriedDraft(undefined);
@@ -1632,8 +1632,12 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
           ...payload, cross_review: true, cross_review_snapshot: pending.snapshot,
         } : payload;
         const launchClient = loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client;
+        const savedIntent = asRecord(saved.workflow.guided_pending_launch);
+        const recordedLocale = savedIntent?.launch_request_id === payload.launch_request_id ? savedIntent.locale : locale;
+        // Older launch records have no locale. Replaying them keeps their original request shape.
+        const launchLocale = recordedLocale === 'en' || recordedLocale === 'zh' ? { locale: recordedLocale } as const : {};
         try {
-          return await launchClient.startRun({ ...request, ...approval });
+          return await launchClient.startRun({ ...request, ...approval, ...launchLocale });
         } catch (failure) {
           if (!(failure instanceof CrossReviewPlanChangedError)) throw failure;
           if (failure.code === 'ineligible' || !failure.snapshot) {

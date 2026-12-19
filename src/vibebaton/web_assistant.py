@@ -5,15 +5,17 @@ from __future__ import annotations
 import http.client
 import json
 import math
+import time
+from collections.abc import Mapping, Sequence
 from contextlib import closing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from . import assistant_config, assistant_profile, credentials, model_catalog, web_assistant_profile
+from . import assistant_config, assistant_profile, cli_registry, credentials, model_catalog, web_assistant_profile
 from .assistant import (
     CUSTOM_API_PROVIDER, InvalidMessage, ModelOption, SessionBusy, SessionMode, UsageLedger, answer,
-    cli_model_options, http_model_options, resolve_api_config, stop,
+    cli_model_options, effective_cli_providers, effective_http_providers, http_model_options, resolve_api_config, stop,
 )
 from .assistant_actions import ActionContext, CardResponse, confirm_card, dismiss_card, refresh_card
 from .assistant_cli import _read_only_provider
@@ -21,7 +23,7 @@ from .assistant_config import ApiConfig, AssistantConfig, _non_secret_url
 from .assistant_probe import decide_tier, probe_endpoint
 from .assistant_tools import AssistantView
 from .assistant_transport import TransportError, _endpoint_address, chat_completions
-from .config import BatonConfig
+from .config import BatonConfig, ProviderConfig
 from .http_provider import resolve_http_api_key
 from .workflow_recommend import ProviderReadiness, build_readiness_snapshot
 
@@ -206,33 +208,62 @@ def _custom_models(api: ApiConfig, key: str | None) -> list[ModelOption] | None:
         raise TransportError("The endpoint did not return a usable model list") from None
     if not isinstance(payload, dict) or not isinstance(rows := payload.get("data"), list):
         raise TransportError("The endpoint did not return a usable model list")
-    model_ids = dict.fromkeys(
-        model_id for row in rows
-        if isinstance(row, dict) and isinstance(model_id := row.get("id"), str) and model_id.strip()
-        and (not key or key not in model_id)
-    )
-    return [{"id": model_id, "label": model_id, "efforts": []} for model_id in model_ids]
+    options_by_id: dict[str, ModelOption] = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(model_id := row.get("id"), str) or not model_id.strip():
+            continue
+        if key and key in model_id:
+            continue
+        if model_id in options_by_id:
+            continue
+        option: ModelOption = {"id": model_id, "label": model_id, "efforts": []}
+        for cw_key in ("context_window", "context_length", "max_model_len", "max_context_length"):
+            cw_val = row.get(cw_key)
+            if isinstance(cw_val, int) and not isinstance(cw_val, bool) and cw_val > 0:
+                option["context_window"] = cw_val
+                break
+        options_by_id[model_id] = option
+    return list(options_by_id.values())
 
 
 def _cli_options(
     project: BatonConfig, catalog: list[model_catalog.ModelCatalogEntry], readiness: tuple[ProviderReadiness, ...],
+    *, providers: Mapping[str, ProviderConfig] | None = None, opencode_models: Sequence[ModelOption] = (),
 ) -> list[dict[str, object]]:
     """Ready CLIs whose configured command has a read-only launcher, with their models."""
-    by_provider = cli_model_options(project, catalog)
+    source_providers = providers if providers is not None else project.providers
+    by_provider = cli_model_options(project, catalog, providers=source_providers)
     options: list[dict[str, object]] = []
     for check in readiness:
         name = check.provider_id
         if not (check.provider_ready and check.credential_ready) or name not in by_provider:
             continue
         try:
-            read_only, tool = _read_only_provider(project.providers[name])
+            read_only, tool = _read_only_provider(source_providers[name])
         except ValueError:
             continue
+        models = list(by_provider[name])
+        if name == "opencode_cli" and opencode_models:
+            oc_by_id = {m["id"]: m for m in opencode_models}
+            seen: set[str] = set()
+            merged: list[ModelOption] = []
+            for item in models:
+                seen.add(item["id"])
+                cached = oc_by_id.get(item["id"])
+                if cached is not None and "context_window" not in item and "context_window" in cached:
+                    merged.append({**item, "context_window": cached["context_window"]})
+                else:
+                    merged.append(item)
+            for cached in opencode_models:
+                if cached["id"] not in seen:
+                    seen.add(cached["id"])
+                    merged.append(cached)
+            models = merged
         options.append({
             "name": name,
             "tool": tool,
             "args": list(read_only.command[1:]),
-            "models": by_provider[name],
+            "models": models,
         })
     return options
 
@@ -248,9 +279,12 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
         repo_root, generation = server.repo_path, server.workspace_generation
         key = resolve_http_api_key(CUSTOM_API_PROVIDER, server.credentials_path) if api.source == "custom" else None
 
-    catalog = model_catalog.get_model_catalog(cache_path=_model_catalog_cache_path(server.credentials_path))["models"]
-    providers = http_model_options(config, catalog)
     from . import opencode_api, studio_settings
+
+    catalog = model_catalog.get_model_catalog(cache_path=_model_catalog_cache_path(server.credentials_path))["models"]
+    include_sources = ({api.source} - {"custom"}) | {opencode_api.OPENCODE_PROVIDER_ID}
+    http_providers = effective_http_providers(config, server.credentials_path, include_sources=include_sources)
+    providers = http_model_options(config, catalog, providers=http_providers)
 
     use_go = studio_settings.load_opencode_use_go(server.credentials_path)
     oc_cached = opencode_api.load_cached_models(use_go=use_go, credentials_path=server.credentials_path)
@@ -261,32 +295,53 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
             oc_cached = [opencode_api.OpenCodeModel.from_dict(m) for m in fetched.get("models", []) if isinstance(m, dict)]
         except opencode_api.OpenCodeApiError:
             pass
-    oc_options: list[ModelOption] = [
-        {"id": m.id, "label": m.name or m.id, "efforts": list(m.efforts)}
-        for m in oc_cached
-    ]
+    oc_options: list[ModelOption] = []
+    for m in oc_cached:
+        opt: ModelOption = {"id": m.id, "label": m.name or m.id, "efforts": list(m.efforts)}
+        if isinstance(m.context_window, int) and m.context_window > 0:
+            opt["context_window"] = m.context_window
+        oc_options.append(opt)
     if oc_options:
         providers[opencode_api.OPENCODE_PROVIDER_ID] = oc_options
     else:
         providers.setdefault(opencode_api.OPENCODE_PROVIDER_ID, [])
 
     provider_options = [
-        {"name": name, "base_url": _non_secret_url(provider.base_url), "models": providers.get(name, [])}
-        for name, provider in config.providers.items() if provider.type == "http"
+        {
+            "name": name,
+            "base_url": (
+                (opencode_api.OPENCODE_GO_INFERENCE_BASE if use_go else opencode_api.OPENCODE_INFERENCE_BASE)
+                if name == opencode_api.OPENCODE_PROVIDER_ID and name not in config.providers
+                else _non_secret_url(provider.base_url)
+            ),
+            "models": providers.get(name, []),
+            "configured": bool(resolve_http_api_key(provider, server.credentials_path)),
+        }
+        for name, provider in http_providers.items()
     ]
-    if opencode_api.OPENCODE_PROVIDER_ID not in config.providers:
-        provider_options.append({
-            "name": opencode_api.OPENCODE_PROVIDER_ID,
-            "base_url": opencode_api.OPENCODE_GO_INFERENCE_BASE if use_go else opencode_api.OPENCODE_INFERENCE_BASE,
-            "models": providers.get(opencode_api.OPENCODE_PROVIDER_ID, []),
-        })
+    provider_options.sort(key=lambda item: not item["configured"])
+    cli_providers = effective_cli_providers(config)
     try:
+        scan = cli_registry.scan_host_clis(
+            repo_root, config, server.credentials_path,
+            max_age_sec=cli_scan_max_age_sec(server.credentials_path),
+        )
         readiness = build_readiness_snapshot(
-            repo_root, config, server.credentials_path, models=catalog,
-            scan_max_age_sec=cli_scan_max_age_sec(server.credentials_path),
+            repo_root, config, server.credentials_path, scan_result=scan, models=catalog,
         ).providers
+        if set(cli_providers) - set(config.providers):
+            cli_readiness = build_readiness_snapshot(
+                repo_root,
+                replace(config, providers={**config.providers, **cli_providers}),
+                server.credentials_path,
+                scan_result=scan,
+                models=catalog,
+            ).providers
+        else:
+            cli_readiness = readiness
     except Exception:  # noqa: BLE001 - preserve the HTTP choices if a local readiness check fails.
         readiness = ()
+        cli_readiness = ()
     models = providers.get(api.source)
     models_error = ""
     models_status = 200
@@ -310,7 +365,9 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
         "workspace": {"path": str(repo_root), "generation": generation},
         "source": api.source,
         "providers": provider_options,
-        "clis": _cli_options(config, catalog, readiness),
+        "clis": _cli_options(
+            config, catalog, cli_readiness, providers=cli_providers, opencode_models=oc_options,
+        ),
         "readiness": [asdict(check) for check in readiness],
         "models": models or [],
         "allow_manual": not models,
@@ -388,6 +445,90 @@ def get_usage(server: _CanvasHTTPServer) -> tuple[int, dict[str, int | float]]:
     return 200, summarize_usage(ledger.path)
 
 
+def get_quota(server: _CanvasHTTPServer, query: dict[str, list[str]]) -> tuple[int, dict[str, object]]:
+    """Expose only numeric quota facts. Engine error summaries can contain private provider text."""
+    from . import opencode_api
+    from .web_server import _BadRequest
+
+    provider = query.get("provider", [""])[0].strip()
+    if not provider or len(provider) > 256:
+        raise _BadRequest("A provider is required")
+    refresh = query.get("refresh", ["0"])[0] == "1"
+    with server.config_lock:
+        store, path, root = server.store, server.credentials_path, server.repo_path
+    result: dict[str, object] = {
+        "provider": provider, "remaining_percent": None, "reset_at": None, "cooldown_until": None,
+        "monthly_cost_usd": None, "requests": None, "unlimited": False,
+    }
+    if provider == opencode_api.OPENCODE_PROVIDER_ID:
+        try:
+            result.update(server.assistant_quota.read(path, refresh=refresh))
+        except opencode_api.OpenCodeApiError:
+            # The local cooldown remains valid even if remote metering is unavailable.
+            result["sync_failed"] = True
+    with server.config_lock:
+        deadline = server.assistant_cooldowns.get((root, provider), 0)
+        if deadline > time.time():
+            result["cooldown_until"] = max(deadline, float(cast(float, result["cooldown_until"]) or 0))
+        else:
+            server.assistant_cooldowns.pop((root, provider), None)
+    quota = store.get_provider_quota(provider)
+    if quota:
+        for name in ("cooldown_until", "reset_at"):
+            stamp = quota.get(name)
+            if isinstance(stamp, (int, float)) and math.isfinite(stamp) and stamp > 0:
+                result[name] = max(stamp, float(cast(float, result[name]) or 0))
+        if quota.get("quota_kind") == "billing_exhausted":
+            result.update(remaining_percent=0, unlimited=False)
+    return 200, result
+
+
+def get_chat_telemetry(server: _CanvasHTTPServer, session_id: str) -> tuple[int, dict[str, object]]:
+    from .assistant import session_telemetry
+
+    session = server.assistant_sessions.get(session_id)
+    if session is None:
+        return 404, {"error": "Assistant session not found"}
+    with server.config_lock:
+        try:
+            snapshot = session_telemetry(
+                session, repo_root=server.repo_path, workspace_generation=server.workspace_generation,
+            )
+        except InvalidMessage as exc:
+            return 409, {"code": "WORKSPACE_CHANGED", "error": str(exc)}
+    return 200, snapshot
+
+
+def post_chat_compact(
+    server: _CanvasHTTPServer, session_id: str, body: dict[str, object],
+) -> tuple[int, dict[str, object]]:
+    from .assistant import compact_session
+    from .web_server import _expected_workspace
+
+    expected = _expected_workspace(body)
+    with server.config_lock:
+        root, generation = server.repo_path, server.workspace_generation
+        if expected is not None and expected != (str(root), generation):
+            return 409, {"code": "WORKSPACE_CHANGED", "error": "The workspace changed before compaction"}
+        session = server.assistant_sessions.get(session_id)
+        if session is None:
+            return 404, {"error": "Assistant session not found"}
+        config = assistant_config.load(server.assistant_config_path)
+        project, credentials_path = server.loader.current, server.credentials_path
+        ledger = _usage_ledger(server, root)
+    try:
+        return 200, compact_session(
+            session, config, chat_completions, root, ledger, project_config=project,
+            credentials_path=credentials_path, workspace_generation=generation,
+        )
+    except SessionBusy as exc:
+        return 409, {"code": "SESSION_BUSY", "error": str(exc)}
+    except InvalidMessage as exc:
+        return 409, {"code": "INVALID_CONTEXT", "error": str(exc)}
+    except TransportError as exc:
+        return 502, {"code": "MODEL_ERROR", "error": exc.reason}
+
+
 def _chat_view(value: object) -> AssistantView:
     from .web_server import _BadRequest
 
@@ -458,6 +599,13 @@ def post_chat(handler: _CanvasRequestHandler, body: dict[str, object]) -> None:
 
     def emit(event: str, data: dict[str, object]) -> None:
         nonlocal opened, disconnected
+        if event == "error":
+            provider, wait = data.get("provider"), data.get("retry_after_sec")
+            if isinstance(provider, str) and type(wait) in (int, float) and math.isfinite(wait) and wait > 0:
+                # Assistant errors must not pause the workflow scheduler sharing this provider.
+                with server.config_lock:
+                    key = (repo_root, provider)
+                    server.assistant_cooldowns[key] = max(server.assistant_cooldowns.get(key, 0), time.time() + wait)
         if disconnected:
             return
         try:

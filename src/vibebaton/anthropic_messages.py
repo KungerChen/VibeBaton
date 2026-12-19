@@ -277,13 +277,25 @@ class _MessagesToolFragments:
     arguments: list[str] = field(default_factory=list)
 
 
-def _usage_dict(input_tokens: int, cache_creation: int, cache_read: int, output_tokens: int) -> TokenUsage:
+def _assistant_usage(raw: object) -> TokenUsage | None:
     from .assistant_transport import TokenUsage
 
-    return TokenUsage(
-        prompt_tokens=input_tokens + cache_creation + cache_read,
-        completion_tokens=output_tokens,
+    if not isinstance(raw, dict) or type(raw.get("input_tokens")) is not int or type(raw.get("output_tokens")) is not int:
+        return None
+    try:
+        prompt, completion, cached, _ = _parse_messages_usage(raw)
+        creation = _int_count(raw, "cache_creation_input_tokens")
+    except ValueError:
+        return None
+    usage = TokenUsage(
+        prompt_tokens=prompt, completion_tokens=completion, cached_tokens=cached, cache_creation_tokens=creation,
     )
+    details = raw.get("cache_creation")
+    if isinstance(details, dict):
+        long_lived = details.get("ephemeral_1h_input_tokens")
+        if type(long_lived) is int and 0 <= long_lived <= creation:
+            usage["cache_creation_1h_tokens"] = long_lived
+    return usage
 
 
 def read_messages_completion(response: object, cancel_token: CancelToken | None) -> TransportResult:
@@ -293,6 +305,7 @@ def read_messages_completion(response: object, cancel_token: CancelToken | None)
         ToolCall,
         TransportError,
         TransportResult,
+        _billed_cost,
         _decode_response,
     )
 
@@ -331,22 +344,14 @@ def read_messages_completion(response: object, cancel_token: CancelToken | None)
             encoded = json.dumps(tool_input, ensure_ascii=False, separators=(",", ":"))
             tool_calls.append(ToolCall(id=call_id, name=name, arguments=encoded))
 
-    usage: TokenUsage | None = None
-    try:
-        prompt, completion, _, reported = _parse_messages_usage(data.get("usage"))
-    except ValueError:
-        reported = False
-        prompt = completion = 0
-    if reported:
-        from .assistant_transport import TokenUsage
-
-        usage = TokenUsage(prompt_tokens=prompt, completion_tokens=completion)
+    usage = _assistant_usage(data.get("usage"))
 
     return TransportResult(
         text="".join(parts),
         thinking="\n\n".join(thinking_parts),
         tool_calls=tool_calls,
         usage=usage,
+        billed_cost_usd=_billed_cost(data.get("usage")),
         finish_reason=map_stop_reason(data.get("stop_reason")),
     )
 
@@ -364,6 +369,7 @@ def read_messages_stream(
         ToolCall,
         TransportError,
         TransportResult,
+        _billed_cost,
         _decode_response,
     )
 
@@ -371,30 +377,11 @@ def read_messages_stream(
     thinking_parts: list[str] = []
     assembled: dict[int, _MessagesToolFragments] = {}
     finish_reason: str | None = None
-    input_tokens = cache_creation = cache_read = output_tokens = 0
-    usage_seen = False
+    usage_fields: dict[str, object] = {}
 
     def update_usage(raw_usage: object) -> None:
-        nonlocal input_tokens, cache_creation, cache_read, output_tokens, usage_seen
-        if not isinstance(raw_usage, dict):
-            return
-        for key, setter in (
-            ("input_tokens", "input"),
-            ("cache_creation_input_tokens", "creation"),
-            ("cache_read_input_tokens", "read"),
-            ("output_tokens", "output"),
-        ):
-            val = raw_usage.get(key)
-            if type(val) is int and val >= 0:
-                usage_seen = True
-                if setter == "input":
-                    input_tokens = val
-                elif setter == "creation":
-                    cache_creation = val
-                elif setter == "read":
-                    cache_read = val
-                else:
-                    output_tokens = val
+        if isinstance(raw_usage, dict):
+            usage_fields.update((key, value) for key, value in raw_usage.items() if value is not None)
 
     while cancel_token is None or not cancel_token.cancelled:
         try:
@@ -485,12 +472,13 @@ def read_messages_stream(
                 arguments = "{}"
             tool_calls.append(ToolCall(id=entry.id, name=entry.name, arguments=arguments))
 
-    usage = _usage_dict(input_tokens, cache_creation, cache_read, output_tokens) if usage_seen else None
+    usage = _assistant_usage(usage_fields) if not cancelled else None
     return TransportResult(
         text="".join(parts),
         thinking="".join(thinking_parts),
         tool_calls=tool_calls,
         usage=usage,
+        billed_cost_usd=_billed_cost(usage_fields) if not cancelled else None,
         finish_reason=finish_reason,
         cancelled=cancelled,
     )

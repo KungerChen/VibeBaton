@@ -703,6 +703,10 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         if opencode_api.resolve_opencode_api_key():
             providers["opencode_http"] = opencode_api.OPENCODE_HTTP_PROVIDER
 
+    from . import dsh_profiles
+
+    dsh_profiles.merge_discovered_dsh_providers(providers)
+
     roles: dict[str, RoleConfig] = {}
     for name, item in raw.get("roles", {}).items():
         fallbacks = _parse_fallback_targets(item.get("fallback", []))

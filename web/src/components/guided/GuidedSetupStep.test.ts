@@ -50,8 +50,8 @@ import {
 } from './GuidedSetupStep';
 
 const dsh: CliDriver = {
-  id: 'dsh', name: 'DSH', tier: 'official', binary: 'dsh',
-  summary_en: 'DSH runs headless sessions through a DeepSeek-hosted OpenCode Go profile.', summary_zh: 'DSH zh',
+  id: 'dsh', name: 'DeepSeek Harness', tier: 'official', binary: 'dsh',
+  summary_en: 'DeepSeek Harness runs headless sessions through a DeepSeek-hosted OpenCode Go profile.', summary_zh: 'DeepSeek Harness zh',
   prereq: ['node'], install_cmd: ['npm', 'install', '-g', '@deepseek-ai/dsh'], login_cmd: ['dsh'],
   official_url: 'https://www.npmjs.com/package/@deepseek-ai/dsh',
   command_template: ['dsh', '--patch', 'dsh-headless-opencode-go.patch.yml'], version_cmd: ['dsh', '--version'],
@@ -75,9 +75,9 @@ function renderRow(overrides: Partial<GuidedDriverRowProps>): string {
 }
 
 describe('driverDisplayName', () => {
-  test('shows DSH for dsh and the registry name otherwise', () => {
-    expect(driverDisplayName({ id: 'dsh', name: 'DSH' })).toBe('DSH');
-    expect(driverDisplayName({ id: 'dsh', name: 'dsh_opencode' })).toBe('DSH');
+  test('shows DeepSeek Harness for dsh and the registry name otherwise', () => {
+    expect(driverDisplayName({ id: 'dsh', name: 'DeepSeek Harness' })).toBe('DeepSeek Harness');
+    expect(driverDisplayName({ id: 'dsh', name: 'dsh_opencode' })).toBe('DeepSeek Harness');
     expect(driverDisplayName({ id: 'claude', name: 'Claude Code' })).toBe('Claude Code');
     expect(driverDisplayName({ id: 'qwen', name: '  ' })).toBe('qwen');
   });
@@ -86,10 +86,10 @@ describe('driverDisplayName', () => {
 describe('lineupSummary', () => {
   test('lists roles with display provider names and never leaks dsh_opencode', () => {
     const en = lineupSummary(lineup(true), 'en');
-    expect(en).toContain('DSH');
+    expect(en).toContain('DeepSeek Harness · OpenCode Go');
     expect(en).toContain('Claude Code');
     expect(en).not.toContain('claude_sub');
-    expect(en).not.toMatch(/opencode/i);
+    expect(en).not.toContain('dsh_opencode');
     expect(lineupSummary(lineup(true), 'zh')).toContain('，');
   });
 
@@ -201,7 +201,7 @@ describe('GuidedDriverRow', () => {
     const login = { id: 'dsh', launched: true, command: ['dsh'], message_en: leaky, message_zh: leaky };
     for (const status of ['ready', 'installed_unauthenticated', 'missing', 'prereq_missing'] as const) {
       const html = renderRow({ entry: entry(status, 'dsh', leaky), login });
-      expect(html).toContain('DSH');
+      expect(html).toContain('DeepSeek Harness');
       expect(html).not.toMatch(/opencode/i);
     }
   });
@@ -464,7 +464,8 @@ describe('CLI filtering and team lineup customization helpers', () => {
     expect(summaryZh).toContain('Claude Opus 5.5 · Medium');
     expect(summaryZh).toContain('GPT-6.2 Sol · High');
     expect(summaryZh).toContain('DeepSeek V4.1 Flash · Max');
-    expect(summaryZh).not.toMatch(/opencode/i);
+    expect(summaryZh).toContain('DeepSeek Harness · OpenCode Go');
+    expect(summaryZh).not.toContain('dsh_opencode');
 
     const offlineClaudeIds = modelsForProvider(BUILTIN_MODEL_CATALOG.models, 'claude_sub').map((m) => m.id);
     expect(offlineClaudeIds).toEqual(['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
@@ -923,7 +924,7 @@ describe('GuidedSetupStep interactions', () => {
     const install = deferred<CliInstallResult>();
     api.installCli.mockReturnValue(install.promise);
     const screen = await mountSetup(api);
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DSH'))!;
+    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
     let dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
     expect(dialog.textContent).toContain('npm install -g @deepseek-ai/dsh');
@@ -950,7 +951,7 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'ready']);
     const screen = await mountSetup(api);
     await screen.click(screen.button(MESSAGES.en.guided.m3.cliSummary.details));
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DSH'))!;
+    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
     const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button('Install', dialog));
@@ -962,7 +963,7 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'missing']);
     api.loginCli.mockResolvedValue({ id: 'dsh', launched: false, command: [], message_en: 'Unavailable', message_zh: '' });
     const screen = await mountSetup(api);
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DSH'))!;
+    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
     const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button('Install', dialog));
@@ -977,7 +978,7 @@ describe('GuidedSetupStep interactions', () => {
     const api = setupApi(['missing', 'missing']);
     api.installCli.mockResolvedValue({ id: 'dsh', ok: false, command: dsh.install_cmd, returncode: 1, output: 'Install failed' });
     const screen = await mountSetup(api);
-    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DSH'))!;
+    const card = screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
     await screen.click(screen.button('Install', card));
     const dialog = card.find((node) => node.getAttribute('role') === 'dialog')!;
     await screen.click(screen.button('Install', dialog));
@@ -1106,7 +1107,7 @@ function prereqApi() {
 }
 
 function dshCard(screen: Awaited<ReturnType<typeof mountSetup>>) {
-  return screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DSH'))!;
+  return screen.container.find((node) => node.className === 'guided-setup__driver' && node.textContent.includes('DeepSeek Harness'))!;
 }
 
 describe('GuidedSetupStep installs, prerequisites and keys', () => {

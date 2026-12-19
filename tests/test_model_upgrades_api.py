@@ -737,7 +737,7 @@ class UpgradeApiIntegrationTests(UpgradeApiCase):
         for kind, key, source, target in (
             ("role", "bulk_worker", spec, "codex_sub:gpt-6.3-sol@medium"),
             ("panelist", "ux_copy", "gpt-6.2-sol@low", "gpt-6.3-sol@low"),
-            ("fallback", "bulk_worker:0", "gpt-6.2-sol@max", "gpt-6.3-sol@medium"),
+            ("fallback", "bulk_worker:1", "gpt-6.2-sol@max", "gpt-6.3-sol@medium"),
             ("scene", "backend_core:review:1", spec, "codex_sub:gpt-6.3-sol@medium"),
             ("scene", "backend_core:review:2", spec, "codex_sub:gpt-6.3-sol@medium"),
         ):

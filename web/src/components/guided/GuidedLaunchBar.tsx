@@ -1,5 +1,5 @@
 import { Term } from '../term/Term';
-import { deviceReducesMotion } from '../../lib/motion';
+import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
   ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, LaunchNotReadyEntry, PanelSpecialist,
@@ -9,7 +9,9 @@ import type {
 import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type GuidedM3Messages, type Locale } from '../../i18n/messages';
-import { formatProviderDisplay, translateRole } from '../../i18n/presets';
+import {
+  formatDshChannelLabel, formatProviderDisplay, groupProvidersForSelect, isDshProvider, translateRole,
+} from '../../i18n/presets';
 import { APPROVAL_GATES, APPROVAL_PRESETS, derivePreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import { CrossReviewLaunchContext, needsCrossReviewConfirmation } from '../inspector/launchWizard';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
@@ -359,7 +361,9 @@ export function panelToggleState(panelFailure: string | null | undefined, locked
 
 function prefersReducedMotion(): boolean {
   try {
-    return deviceReducesMotion() || typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+    if (deviceReducesMotion()) return true;
+    if (deviceForcesFullMotion()) return false;
+    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
   } catch {
     return false;
   }
@@ -940,6 +944,7 @@ export function GuidedLaunchBar({
     ? copy.launch.lineupByBudget(messages.budgetProfile.options[lineup.budget].label) : null;
   const panel = panelToggleState(panelFailure, controlsDisabled);
   const choices = [...new Set([...providers, ...Object.values(lineup.roles)])];
+  const groupedChoices = groupProvidersForSelect(choices);
   const dispatchCrossReview = crossReview?.dispatch;
   const crossReviewCopy = messages.guided.crossReview;
   const snapshot = plan ?? (panelFailure ? null : buildSnapshot({ ...recommendation, panelists: [...selectedSpecialists] }, catalog.models));
@@ -973,6 +978,7 @@ export function GuidedLaunchBar({
   // A specialist needs a named model, so only tools the catalog lists models for can be chosen.
   const panelChoices = [...new Set([...providers, ...specialists.map((member) => member.provider)])]
     .filter((choice) => modelsForProvider(catalog.models, choice).length > 0);
+  const groupedPanelChoices = groupProvidersForSelect(panelChoices);
   const thisRunOnly = <span className="guided-launch-bar__scope">{copy.launch.thisRunOnly}</span>;
   // A replan or the legacy interactive default does not use the project policy, so it gets no project-default badge.
   const policyScope = approvalOverride !== undefined ? thisRunOnly
@@ -1135,16 +1141,30 @@ export function GuidedLaunchBar({
           // A known model whose tool takes no effort shows a note instead of a picker.
           const noEffort = !!selectedModel && efforts.length === 0;
           const unverified = effortSourceFor(selectedModel, provider) === 'default';
+          const showDshChannel = isDshProvider(provider) && groupedChoices.dshChannels.length > 0;
           return (
             <fieldset key={role} disabled={controlsDisabled} className="guided-launch-bar__role"
               aria-label={translateRole(role, locale)}>
               <span className="guided-launch-bar__role-name">{translateRole(role, locale)}</span>
               <label>{copy.lineup.provider}
-                <select className="guided-setup__input" value={provider}
-                  onChange={(event) => onLineupChange(assignRoleProvider(lineup, role, event.currentTarget.value, catalog))}>
-                  {choices.map((choice) => <option key={choice} value={choice}>{formatProviderDisplay(choice)}</option>)}
+                <select className="guided-setup__input" value={groupedChoices.selectedToolValue(provider)}
+                  onChange={(event) => {
+                    const nextProvider = groupedChoices.resolveToolSelection(event.currentTarget.value, provider);
+                    onLineupChange(assignRoleProvider(lineup, role, nextProvider, catalog));
+                  }}>
+                  {groupedChoices.toolOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                 </select>
               </label>
+              {showDshChannel ? (
+                <label>{copy.lineup.channel}
+                  <select className="guided-setup__input" value={provider}
+                    onChange={(event) => onLineupChange(assignRoleProvider(lineup, role, event.currentTarget.value, catalog))}>
+                    {groupedChoices.dshChannels.map((channel) => (
+                      <option key={channel} value={channel}>{formatDshChannelLabel(channel, locale)}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               <label>{copy.lineup.model}
                 <select className="guided-setup__input" value={parsed.model} onChange={(event) => {
                   const next = models.find((model) => model.id === event.currentTarget.value);
@@ -1270,15 +1290,33 @@ export function GuidedLaunchBar({
                 const label = copy.recommendation.panelPerspectives[member.perspective] ?? member.perspective;
                 const change = (next: { provider?: string; model?: string; effort?: string }) =>
                   onPanelistsChange(assignPanelist(specialists, member.id, next, catalog));
+                const showDshChannel = isDshProvider(member.provider) && groupedPanelChoices.dshChannels.length > 0;
                 return (
                   <fieldset key={member.id} disabled={controlsDisabled} className="guided-launch-bar__role" aria-label={label}>
                     <span className="guided-launch-bar__role-name">{label}</span>
                     <label>{copy.lineup.provider}
-                      <select className="guided-setup__input" value={member.provider}
-                        onChange={(event) => change({ provider: event.currentTarget.value })}>
-                        {panelChoices.map((choice) => <option key={choice} value={choice}>{formatProviderDisplay(choice)}</option>)}
+                      <select className="guided-setup__input" value={groupedPanelChoices.selectedToolValue(member.provider)}
+                        onChange={(event) => {
+                          const nextProvider = groupedPanelChoices.resolveToolSelection(
+                            event.currentTarget.value, member.provider,
+                          );
+                          change({ provider: nextProvider });
+                        }}>
+                        {groupedPanelChoices.toolOptions.map((opt) => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
                       </select>
                     </label>
+                    {showDshChannel ? (
+                      <label>{copy.lineup.channel}
+                        <select className="guided-setup__input" value={member.provider}
+                          onChange={(event) => change({ provider: event.currentTarget.value })}>
+                          {groupedPanelChoices.dshChannels.map((channel) => (
+                            <option key={channel} value={channel}>{formatDshChannelLabel(channel, locale)}</option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
                     <label>{copy.lineup.model}
                       <select className="guided-setup__input" value={parsed.model}
                         onChange={(event) => change({ model: event.currentTarget.value })}>

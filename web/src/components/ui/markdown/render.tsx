@@ -155,7 +155,8 @@ export interface BlockRenderContext {
   showCopyButton: boolean;
   termLocale?: Locale;
   definitions: ReadonlyMap<string, LinkDefinition>;
-  copied: { path: string; code: string } | null;
+  copyStyle: 'text' | 'icon';
+  copyFeedback: { path: string; code: string; ok: boolean } | null;
   onCopy: (path: string, code: string) => void;
 }
 
@@ -190,10 +191,14 @@ const RenderBlock = memo(function RenderBlock({
     case 'code': {
       const canCopy = ctx.showCopyButton && !ctx.disableLinks;
       const hasLanguage = block.language !== '';
-      const copiedNow = ctx.copied?.path === path && ctx.copied.code === block.code;
+      const feedback = ctx.copyFeedback?.path === path && ctx.copyFeedback.code === block.code ? ctx.copyFeedback : null;
+      const iconOnly = ctx.copyStyle === 'icon';
       const isCommand = COMMAND_LANG_RE.test(block.language);
+      const copyLabel = feedback ? (feedback.ok ? labels.copied
+        : ctx.locale === 'zh' ? '复制失败，请手动复制' : 'Copy failed. Select and copy the code.')
+        : iconOnly && isCommand && ctx.locale === 'zh' ? '复制命令' : labels.copyCode;
       return (
-        <div className="markdown-view__code">
+        <div className="markdown-view__code" data-copy-style={iconOnly ? 'icon' : undefined}>
           {(hasLanguage || canCopy) && (
             <div className="markdown-view__code-head">
               {hasLanguage ? (
@@ -205,11 +210,20 @@ const RenderBlock = memo(function RenderBlock({
                 <button
                   type="button"
                   className="markdown-view__copy"
-                  data-copied={copiedNow ? 'true' : undefined}
-                  aria-label={copiedNow ? labels.copied : labels.copyCode}
+                  data-copied={feedback?.ok ? 'true' : undefined}
+                  data-copy-failed={feedback?.ok === false ? 'true' : undefined}
+                  aria-label={copyLabel}
+                  title={copyLabel}
                   onClick={() => ctx.onCopy(path, block.code)}
                 >
-                  {copiedNow ? labels.copied : labels.copyCode}
+                  {iconOnly ? (
+                    feedback ? <span aria-hidden="true">{feedback.ok ? '✓' : '!'}</span> : (
+                      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                        <rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.2" stroke="currentColor" strokeWidth="1.3" />
+                        <path d="M10.5 5.5V4.2A1.2 1.2 0 0 0 9.3 3H4.2A1.2 1.2 0 0 0 3 4.2v5.1a1.2 1.2 0 0 0 1.2 1.2h1.3" stroke="currentColor" strokeWidth="1.3" />
+                      </svg>
+                    )
+                  ) : copyLabel}
                 </button>
               ) : null}
             </div>
