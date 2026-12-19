@@ -6935,3 +6935,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 旧版自举用独立的审核登记。新增断言复现了全量直接进入 WSL2、读取开关 0 次的问题。`ae415fb2` 让旧自举全量也先校验登记、排队，再按设备选择平台。显式诊断和指定模块保留原行为。小仓库 3 例实跑，关闭时全在 Windows 通过，开启时 WSL2 及 Windows 各跑 2 个模块，含 1 个补验，最终 3 例通过，临时工作树已移除。Windows 相关 4 模块 46 例通过，补充诊断和分组用例后两模块 19 例通过。最终 WSL2 13 模块 145 例，144 通过，仍只跳过上述 Windows 专项。各轮有重叠。体量检查最终净减 48 行（生产 −264，测试 +216）。
 - 05:00 PST。`9148fa65`、`107ddd2a`、`ae415fb2` 已从 `codex/default-wsl-regression` 快进合入本地 `main`，合入前后主工作区原有 20 项的状态和文件校验值一致。主工作区按本地现有源码通过类型检查并构建，旧前端备份在上述证据目录的 `main-dist-before/`。新包包含设置文案和接口，启动器确认无需重建。本机读到 Windows 默认开启、可关闭。没有修改个人偏好，没有重启旧工作树的 Studio，也没有推送。
 - 已自测，待用户验收。在新版 Studio 的「设置 → 偏好设置 → 高级」切换并刷新，下一次全量遵从设备设置。只对使用新版项目入口的调用生效。外部自行调用 `pytest` 或 `unittest discover` 仍由其自行控制。仓库预检 284 模块，WSL2 初排 280，Windows 初排 4，正式运行按需补验。本轮未启动项目全量，实际耗时留到下次里程碑审核。验证见 `windows-scope-21.log`、`linux-scope-3/`、`bootstrap-*.txt`、`studio-*.txt`、`web-final-scope.log`、`advanced-on.jpg` 和 `advanced-off.jpg`。回退可按 `ae415fb2`、`107ddd2a`、`9148fa65` 逆序撤销代码，重新构建前端。
+
+<a id="20261219-050817-agents-regression"></a>
+
+## 20261219-050817-agents-regression  AI 全量回归统一使用项目加速工具
+
+- 2026-12-19 05:08 PST。用户要求在项目协作入口明确全量加速规则。原文只禁止并行再开一轮，容易被理解为可以单独用其他命令跑全量。
+- `42b15ff4` 在 `AGENTS.md` 开头及验证段明确要求所有 AI 使用 `scripts/run_wsl_regression.py`，区分里程碑门禁与独立回归，禁止直接用测试框架或枚举模块绕过。用户开关、工具自动回退、已登记的旧计划及定向测试保持原行为。只改项目指引，外部进程仍可自行执行命令。
+- 核对 `prompts/l1_planner.md` 和门禁识别函数，已确认里程碑与旧全量命令获识别，独立回归不能用作门禁，两条定向示例均不排全量队列。在干净的 `42b15ff4` 运行 `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --check`，预检识别 284 个模块，初排 WSL2 280 个、Windows 4 个。没有运行全量。已自测，待用户验收。回退可撤销 `42b15ff4`。
