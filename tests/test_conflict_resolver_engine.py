@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ from vibebaton.db import StateStore
 from vibebaton.engine import OrchestrationEngine
 from vibebaton.evidence import gate_receipts
 from vibebaton.gates import run_gate_suite
+from vibebaton.git_ops import list_changed_files
 from vibebaton.report import compute_run_telemetry
 from vibebaton.schemas import RunStatus, TaskStatus
 
@@ -49,7 +51,7 @@ class TestConflictResolverEngine(unittest.TestCase):
         }))
         self.git("init", "-b", "main")
         (self.repo / "features.txt").write_text(self.base, encoding="utf-8")
-        (self.repo / ".gitignore").write_text("/.baton/\n/web/node_modules/\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text("/.baton/\n/web/node_modules\n", encoding="utf-8")
         dependency_dir = self.repo / "web" / "node_modules"
         dependency_dir.mkdir(parents=True)
         (dependency_dir / "test-dependency.txt").write_text("prewarmed\n", encoding="utf-8")
@@ -168,6 +170,18 @@ class TestConflictResolverEngine(unittest.TestCase):
             ref = "refs/heads/" + task["branch_name"]
             self.assertEqual(self.git("-C", str(checkout), "symbolic-ref", "HEAD").strip(), ref)
             self.assertEqual(self.git("rev-parse", "--verify", ref).strip(), decision["candidate_sha"])
+            # Git treats the POSIX dependency symlink as a file. Verify the ignored mount itself.
+            mounted = checkout / "web" / "node_modules"
+            if sys.platform == "win32":
+                self.assertEqual(mounted.lstat().st_reparse_tag, stat.IO_REPARSE_TAG_MOUNT_POINT)
+            else:
+                self.assertTrue(mounted.is_symlink())
+            self.assertEqual(mounted.resolve(strict=True), (self.repo / "web/node_modules").resolve(strict=True))
+            dependency = mounted / "test-dependency.txt"
+            self.assertEqual(list(mounted.iterdir()), [dependency])
+            self.assertTrue(stat.S_ISREG(dependency.lstat().st_mode))
+            self.assertEqual(dependency.read_bytes(), ("prewarmed" + os.linesep).encode("utf-8"))
+            self.assertEqual(list_changed_files(checkout), [])
             self.assertEqual(self.git("-C", str(checkout), "status", "--porcelain"), "")
             expected.add(checkout)
         self.assertCountEqual([Path(line[9:]).resolve() for line in registered if line.startswith("worktree ")],
