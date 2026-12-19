@@ -6860,3 +6860,41 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 核验 M7 的 `platform-47a6d9dd/3-1712` 与 `.git/vibebaton-regression/wsl-runs/d4a8e4da4e79-f204d0ee4424/report.json`（SHA-256 `4e6b3983913c5d3f9635b5f327646448524fe4ed0ada08ded0963e937cda0521`）及其文件散列。278 模块、4,132 通过、7 跳过、0 失败，全部用例及平台结果一致。Windows 一项跳过原因只有临时目录随机名不同。保留收口记录中的配额测试负载波动。回执覆盖对应提交。
 - 对照拆分前后四组定义的语法树和替换点。首导 repair_routing、repair_recovery 会报错，首导 repair_scope 会漏导出。经 Opus 5.5 High 复核，`477b3275` 将三个模块的反向导入移到定义之后，清理 cli_runner 末尾多余空行。11 种首导顺序在独立进程验证通过，8 个修复模块 258 例、2 个打包与依赖模块 4 例通过。位置注册表检查通过。相对 `6185cf0d`，只计 Phase 32 与收口修复合计净增 36,948 行，engine.py 净增 854 行，测试文件相对 `47a6d9dd` 未变。
 - 备份和验证材料位于本机 `vb-p32/evidence/20261219-phase32-step0/`。核对并移走 8 份同名未跟踪文档到 `moved-design/` 后，在 `e4cf1cde` 合入 `feat/size-budget-gate`（包含设计基准）。已删除指定的 detached 基线工作树，保留依赖实际目录。继续助手归档、提速工具及经验库按序合入。回退参考为主线起点与独立集成分支各次提交，未推送。
+
+<a id="20261219-003936-p32-wsl-compare"></a>
+## 20261219-003936-p32-wsl-compare  M7 原始回归对照与同机 WSL2 试验
+
+- 本地独立试验，分支 codex/p32-wsl-trial，从 8199a137 起。用户批准只在里程碑审核节点全量，修复只测相关用例。scripts/wsl_trial.py、wsl_trial_guest.py 与 wsl_trial_observer.py 通过独立运行目录、原始 Git 对象、15c6833 基线、独立 HOME、真实逐模块进程和系统级测试事件观察进行验证。
+- 7d1c1c85 在两端按相同分组 22 项逐例报错一致。Windows 37.29 秒，WSL2 执行 3.43 秒，含准备、转移、清理 8.83 秒。d573b3b8 的打开视图 15 项两端观察结果逐 ID 相同。M7 正式审核事件 1620，WSL2 8 路重型 4 路 278 模块 4139 例，44 跳过，18 模块 34 例复核失败，314 份尝试记录逐项核对，无丢失。执行 133.88 秒，端到端 141.85 秒。
+- 证据在相邻 vb-p32/evidence/20261218-m7 下。用户要求不再额外比较一遍 Windows 全量，采用 WSL2 全量加 Windows 专项，保留全部原生工具验证。全量不得从任务阶段发起。试验不改系统安全、数据库或主工作区。
+- 状态为进行中。
+
+<a id="20261219-014110-wsl-milestone"></a>
+## 20261219-014110-wsl-milestone  同一审核提交的双平台回归与逐用例核对
+
+- 2026-12-19 01:41 PST。用户批准 WSL2 优先，保留 Windows 专项，禁止重复对照整套与审核节点之外的全量。这里保存已在独立 M7 执行器实测的四个脚本、相关测试与经验 TEST-009。未修改已签收的 Phase 32、主目录、任一系统的防护规则或在跑的项目配置。
+- scripts/run_wsl_regression.py 只接收已签收且仍在执行的里程碑命令，核对 SQLite 只读状态、最新审核 SHA、命令、工作树及跟踪模块。按执行前计划安排模块，补测跳过和冲突，保存两侧测量、跳过原文与逐条编号。任一端最终失败一律失败。用例中途重试必须完整且按原规则复核。三个辅助脚本负责传输、Linux 清理和读取 unittest 事件，不改断言与进程结果。
+- 复用时在隔离自举执行器中使用同一登记命令的门禁锁和进程树。由宿主在受检的干净工作树调用 `python -I -B -X utf8 <已固定目录>/run_wsl_regression.py <阶段根目录> <证据目录> <完整提交> "<已登记的命令>"`。阶段目录提供 `evidence/run-id.txt` 和 `VibeBaton/.baton/state.sqlite`。只有支持 bootstrap_runs 与独审事件的执行器可用。调用参数必须来自当前真实审核。新阶段重新核定平台清单、执行器文件摘要和当前提交。不得照搬 M7 的签收或单次处置。Linux 需要本机 WSL2 Ubuntu-24.04、Git、Python 3.12 以上及足够可用的临时内存目录。Windows 使用项目依赖联接、Git 和 Python 3.13。这里只提交工具，不替换主分支的默认命令。
+- 前一轮 78d114d1 的真实失败没有因 Windows 通过而忽略。事件 1681 和 1712 两轮均覆盖 278 个模块，分别 240.58 秒和 256.86 秒。4139 个 ID 与先前一致，4132 通过、7 条件跳过，无重试。WSL2 含准备分别 65.08、64.87 秒，Windows 补跑 15 模块。两个工作负载顺序执行，8 路、重型最多 4 路。WSL 可用内存最大降幅约 984 和 940 MiB，包含同时期系统波动。临时内存目录峰值增量 51.0 和 55.9 MiB。取消试验返回 -15，未发现遗留进程，完整检查的临时目录已清理。
+- 同一冲突模块两端都调用 Git 3128 次。WSL2 3.47 和 3.46 秒，Windows 174.24 和 191.37 秒。此结果仅限模块，Windows 成为整轮主要耗时。未获得同一提交的纯 Windows 完整对照，无法宣称 100 倍或确定 Defender 的影响。
+- 独立分支仅运行 test_wsl_regression 和 test_search_lessons，16 例通过。经验索引生成和校验通过，检索 WSL2 命中正确。真实回执在 vb-p32/evidence/20261218-m7 的 platform-7da46c6c、platform-47a6d9dd 和 final-1731。撤销试验时保留证据，不启用独立执行器的该项配置。
+- 状态为已自测，待用户验收。
+
+<a id="20261219-030726-wsl-independent"></a>
+## 20261219-030726-wsl-independent  WSL2 独立分支全量与自举里程碑入口
+
+- 2026-12-19 03:07 PST。用户要求将原有 WSL2 工具扩展到任意已提交分支并保留里程碑审核约束。分支 `codex/wsl-regression` 以 `f3d9978e` 为起点。未更改主工作区、原运行、冻结脚本或已签收的提交。
+- 独立执行示例为 `python -I -B -X utf8 "D:\Projects\VibeBaton-wsl\scripts\run_wsl_regression.py" --standalone --repo "D:\Projects\VibeBaton" --ref "chore/p32-closeout"`。在干净的目标仓库中可省略 `--repo` 和 `--ref`。有本地改动时须明确选择已提交的版本。追加 `--check` 可单独预检。运行依赖 Windows Python 3.12 以上、Git、WSL2 Ubuntu-24.04、对应的 web 依赖和各模块原有工具。输出默认在公共 Git 目录的 `vibebaton-regression/wsl-runs`，可用 `--output-dir` 指定父目录。
+- 自举宿主可将 `python -I -B -X utf8 "D:\Projects\VibeBaton-wsl\scripts\run_wsl_regression.py" --milestone` 原样登记为独审后的全量命令。换位置时以脚本 `--help` 给出的实际路径为准。需标准自举目录 `<stage>/VibeBaton/.baton/worktrees/<运行号末六位>/_ms_<里程碑小写>`、`<stage>/evidence/run-id.txt`、带 bootstrap_runs 的状态库和开放的同提交审核事件。保留原宿主的四参数入口。直接登记时排队时间计入外层命令，原宿主传入预约时沿用原排队口径。
+- 两种入口都使用仓库的全量排队锁。独立入口在获锁后解析提交，临时检出并连接匹配的依赖，测试完成后清理。独立报告的 `mode` 为 `standalone`，`event` 为空。门禁核对审核人、版本、命令和事件，执行前后重复校验。两种入口共用逐用例合并、补测、重试和失败判定。保留冲突模块的 Windows 联接验证。未从普通文本日志推断成功或跳过已有模块。
+- 真实收口分支 `d4a8e4da` 只做预检，找到 278 模块，274 项交 WSL2，4 项固定交 Windows，另补跳过项和冲突验证。基线 `47a6d9dd` 的正式事件 1723 与报告、逐用例清单及原始文件哈希一致，4,132 通过、7 跳过。独立检查仅覆盖同一提交，不能替代收口后的全量。
+- 定向测试 `test_wsl_regression` 与 `test_regression_lock` 共 16 例通过，`test_search_lessons` 9 例通过。更新 TEST-009 并生成、核验 71 条索引。隔离仓库实跑两分支、原宿主入口和 `run_gate_command` 登记入口。验证同一用例在 WSL2 三次失败且 Windows 成功时整轮仍失败，验证拒绝关闭事件和其他里程碑。另在隔离的测试登记下跑真实 `test_panel_report` 和 `test_win32_no_window`，共 9 例通过。六份验证报告保存在本工作树 Git 管理目录的 `checks/20261219-030726-wsl-independent`，均为工具自测。没有发起项目全量或新一轮正式签收。
+- 已自测，待用户验收。回退时停止选用本入口，原试验分支和主线的默认执行方式均保留。
+
+<a id="20261219-031358-wsl-closeout"></a>
+## 20261219-031358-wsl-closeout  收口会话实测
+
+- 2026-12-19 03:13 PST。工具提交 `43f41ef9`。收口会话使用独立入口在临时检出中验证 `chore/p32-closeout` 的 `d4a8e4da`。执行器文件摘要与工具工作树匹配。宿主只读取这轮结果，未另起全量。
+- 原先占用执行锁的是 `47a6d9dd` 的基线任务，待收口分支当时尚在排队。沿用相同提交既有的事件 1723 回执，未把基线已经通过的模块计入另一提交。早期定向 `test_quota_parser` 两次失败后独跑通过，另记 FLAKY。
+- 本轮 264.88 秒，WSL2 跑 274 模块，Windows 跑 15 模块，合并后 278 模块。4,139 个用例与基线编号、结果及跳过原因一致，4,132 通过，7 跳过，零失败、零重试。11 个原始文件均通过摘要核对。两端临时检出已清理。
+- 报告位于公共 Git 目录 `vibebaton-regression/wsl-runs/d4a8e4da4e79-f204d0ee4424/report.json`，SHA-256 为 `4e6b3983913c5d3f9635b5f327646448524fe4ed0ada08ded0963e937cda0521`。报告覆盖指定提交。记录状态为已自测，待用户验收。未执行 Phase 32 终审、合入或推送。

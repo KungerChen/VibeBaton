@@ -517,3 +517,7 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261219-013517-size-budget-gate | 2026-12-19 | 代码量自动检查脚本 size_budget.py 与 9 项测试 | [LOG.md](LOG.md#20261219-013517-size-budget-gate) | 已自测，待用户验收
 20261219-020322-p32-closeout-handoff | 2026-12-19 | Phase 32 合入前收口的拍板与交接文件，仅文档 | [LOG.md](LOG.md#20261219-020322-p32-closeout-handoff) | 已交接，待其他会话施工
 20261219-033303-p32-host-review | 2026-12-19 | 收口、模块首导修复与体量门禁已在独立工作树集成，复用 M7 和收口全量回执 | [LOG.md](LOG.md#20261219-033303-p32-host-review) | 已自测，继续 Step 0
+20261219-003936-p32-wsl-compare | 2026-12-19 | M7 原始回归对照与同机 WSL2 试验 | [LOG.md](LOG.md#20261219-003936-p32-wsl-compare) | 进行中
+20261219-014110-wsl-milestone | 2026-12-19 | 同一审核提交的双平台回归与逐用例核对 | [LOG.md](LOG.md#20261219-014110-wsl-milestone) | 已自测，待用户验收
+20261219-030726-wsl-independent | 2026-12-19 | WSL2 独立分支全量与自举里程碑入口 | [LOG.md](LOG.md#20261219-030726-wsl-independent) | 已自测，待用户验收
+20261219-031358-wsl-closeout | 2026-12-19 | 收口会话使用通用入口完成独立回归，与基线逐例对齐 | [LOG.md](LOG.md#20261219-031358-wsl-closeout) | 已自测，待用户验收

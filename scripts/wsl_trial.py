@@ -1,0 +1,192 @@
+"""Transfer a candidate and its report baseline to a disposable WSL2 Git repository."""
+import argparse
+from contextlib import closing
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+
+
+COMMAND = "python scripts/run_tests_parallel.py"
+MILESTONE = f'python -I -B -X utf8 "{Path(__file__).resolve().with_name("run_wsl_regression.py")}" --milestone'
+DISTRO = "Ubuntu-24.04"
+BASELINE = "15c6833"
+
+
+def report_baseline():
+    """Only test_panel_report needs an extra historical Git tree."""
+    if not Path("tests/test_panel_report.py").is_file():
+        return None, None
+    return ref(BASELINE + "^{commit}"), ref(BASELINE + ":src/vibebaton/report.py")
+
+
+def validate_group(command, modules):
+    if command == MILESTONE:
+        command = COMMAND
+    if not re.fullmatch(re.escape(COMMAND) + r"(?: test_[A-Za-z0-9_]+)*", command):
+        raise ValueError("Only the registered Python gate can launch a group")
+    allowed = command.split()[2:]
+    if not modules or len(set(modules)) != len(modules) or (allowed and not set(modules) <= set(allowed)):
+        raise ValueError("Group must be a nonempty subset of the active gate")
+
+
+def git(*args, data=None, cwd=None):
+    return subprocess.check_output(["git", *args], input=data, cwd=cwd)
+
+
+def ref(name):
+    return git("rev-parse", "--verify", name).decode().strip()
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+
+
+def current_review(stage, sha):
+    """Only serve the exact live gate on the latest independently reviewed commit."""
+    run = (stage / "evidence/run-id.txt").read_text(encoding="utf-8-sig").strip()
+    db = stage / "VibeBaton/.baton/state.sqlite"
+    with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("begin")
+        event_row = conn.execute(
+            "select id,milestone_id,payload_json from events where run_id=? "
+            "and kind='gate_started' order by id desc limit 1", [run]).fetchone()
+        if not event_row:
+            raise RuntimeError("No milestone gate has started")
+        event, mid, data = event_row
+        gate = json.loads(data)
+        if gate["command"] == MILESTONE:
+            location = Path.cwd().resolve()
+            if (location.parent.parent != db.parent.resolve() / "worktrees" or
+                    location.parent.name != run[-6:] or location.name != f"_ms_{mid.lower()}"):
+                raise RuntimeError("Wrong milestone worktree for the registered gate")
+        state = json.loads(conn.execute("select states from bootstrap_runs where run_id=?",
+                                        [run]).fetchone()[0])[mid]
+        status = conn.execute("select status from runs where id=?", [run]).fetchone()[0]
+        commands = json.loads(conn.execute(
+            "select gate_commands_json from milestones where run_id=? and id=?", (run, mid)).fetchone()[0])
+        closed = conn.execute(
+            "select 1 from events where run_id=? and id>? and kind='bootstrap_gate_finished' "
+            "and json_extract(payload_json,'$.log_key')=?", (run, event, gate["log_key"])).fetchone()
+        if not (status == "RUNNING" and state["phase"] == "final" and gate["scope"] == "milestone"
+                and gate["target_id"] == mid and event > state["review_event"] and not closed
+                and state["review"]["verdict"] == "PASS" and state["reviewer"]
+                and state["reviewer"] == state["review"]["reviewer"] and state["review"]["target_id"] == mid
+                and not state["review"]["blocking_issues"] and 0 <= gate["gate_index"] < len(commands)
+                and state["revision"] == gate["revision"]
+                and commands[gate["gate_index"]] == gate["command"]
+                and gate["candidate"] == state["candidate"] == state["last_reviewed"] == sha):
+            raise RuntimeError("Requires the open final gate on the approved candidate")
+    return dict(run=run, review=state["review_event"], gate=event, milestone=mid, index=gate["gate_index"],
+                reviewer=state["reviewer"], command=gate["command"], log_key=gate["log_key"])
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=["cases", "modules", "cancel", "full", "group", "standalone"])
+    parser.add_argument("candidate")
+    parser.add_argument("stage", type=Path, nargs="?")
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--cases", type=Path)
+    parser.add_argument("--modules", nargs="+", default=[])
+    parser.add_argument("-j", type=int, default=8)
+    parser.add_argument("--heavy-jobs", type=int, default=4)
+    args = parser.parse_args()
+    if (args.stage is None) != (args.mode == "standalone"):
+        parser.error("Only standalone runs omit the gate stage")
+    start = time.monotonic()
+    if not re.fullmatch("[0-9a-f]{40}", args.candidate) or not (1 <= args.heavy_jobs <= args.j <= 20):
+        parser.error("Require full candidate and bounded worker count")
+    sha = ref(args.candidate + "^{commit}")
+    if sha != args.candidate:
+        parser.error("Resolved object differs from candidate")
+    batches = []
+    if args.mode == "cases":
+        batches = json.loads(args.cases.read_text(encoding="utf-8"))
+        if not (batches and all(batches) and 0 < sum(map(len, batches)) <= 100 and
+                all(re.fullmatch(r"tests\.test_\w+\.\w+\.test_\w+", name)
+                    for batch in batches for name in batch)):
+            parser.error("Require explicit targeted cases")
+    elif args.mode in ("modules", "cancel"):
+        if not (1 <= len(args.modules) <= 14 and all(re.fullmatch(r"test_\w+", m) for m in args.modules)):
+            parser.error("Require limited named modules")
+    elif args.mode in ("group", "standalone"):
+        if not args.modules or not all(re.fullmatch(r"test_\w+", m) for m in args.modules):
+            parser.error("No valid module list")
+    elif args.modules or args.cases:
+        parser.error("Full pilot has no filters")
+    gate = current_review(args.stage, sha) if args.mode in ("full", "group") else None
+    if args.mode == "group":
+        validate_group(gate["command"], args.modules)
+    if args.mode == "full" and gate["command"] != COMMAND:
+        parser.error("Not a full Python gate")
+    old, report_blob = report_baseline()
+    tree = ref(sha + "^{tree}")
+    revisions = list(dict.fromkeys([sha, old] if old else [sha]))
+    objects = git("rev-list", "--objects", "--no-object-names", *(c + "^{tree}" for c in revisions))
+    payload = git("pack-objects", "--stdout", "--delta-base-offset", "--threads=2",
+                  data=objects + ("\n".join(revisions)+"\n").encode("ascii"))
+    guest = Path(__file__).with_name("wsl_trial_guest.py").read_bytes()
+    observer = Path(__file__).with_name("wsl_trial_observer.py").read_text(encoding="utf-8")
+    config = dict(mode=args.mode, candidate=sha, baseline=old, tree=tree, cases=batches,
+                  report_blob=report_blob, modules=args.modules,
+                  jobs=args.j, heavy=args.heavy_jobs, observer=observer, pack_size=len(payload))
+    args.out.mkdir(parents=True, exist_ok=False)
+    command = ["wsl.exe", "--distribution", DISTRO, "--cd", "/", "--exec",
+               "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8",
+               "/usr/bin/python3", "-I", "-B", "-c",
+               f"import sys; exec(compile(sys.stdin.buffer.read({len(guest)}), 'guest.py', 'exec'))"]
+    blob = guest + encode(config) + b"\n" + payload
+    sent = time.monotonic()
+    if gate:
+        if current_review(args.stage, sha) != gate:
+            raise RuntimeError("Gate moved while preparing candidate")
+    # The guest watches this pipe. A cancelled Windows owner closes it even on forced exit.
+    with (args.out / "guest.err").open("wb") as errors, subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors
+    ) as proc:
+        try:
+            proc.stdin.write(blob)
+            proc.stdin.flush()
+            if args.mode == "cancel":
+                proc.stdin.close()
+            result = None
+            for line in proc.stdout:
+                if line.startswith(b"VB "):
+                    print(line[3:].decode("utf-8", "replace").rstrip(), flush=True)
+                else:
+                    result = json.loads(line)
+        finally:
+            proc.stdin.close()
+        if proc.wait() or result is None:
+            raise RuntimeError(f"WSL2 failed to return results. See {args.out / 'guest.err'}")
+        data = result
+    data.update(prep_s=sent-start, size_bytes=len(payload), gate=gate,
+                observer_sha=hashlib.sha256(observer.encode()).hexdigest(),
+                guest_sha=hashlib.sha256(guest).hexdigest(), **{k:v for k,v in config.items() if k!="observer"})
+    for i, row in enumerate(data["runs"]):
+        path = args.out / f"run-{i}.log"
+        path.write_bytes(row.pop("log").encode("utf-8"))
+        row["log_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for key in ("observations", "measurements"):
+        entries = data.pop(key)
+        data[key+"_count"] = len(entries)
+        (args.out / (key+".json")).write_bytes(encode(entries))
+    data["elapsed_s"] = time.monotonic()-start
+    (args.out / "results.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+    print(sha[:8], args.mode, "rc", [row["rc"] for row in data["runs"]], "clean", data["clean"],
+          "removed", data["removed"], "observations", data["observations_count"],
+          "tests_s", round(data["execution_s"], 3), "total_s", round(data["elapsed_s"], 3))
+    if not data["removed"] or not data["clean"] or any(row["remaining"] or row["lingering"] for row in data["runs"]):
+        return 2
+    if args.mode == "cancel":
+        return int(data["runs"][0]["rc"] != -15)
+    return int(any(row["rc"] for row in data["runs"]))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
