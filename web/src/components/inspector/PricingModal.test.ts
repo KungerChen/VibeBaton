@@ -10,7 +10,9 @@ import { Button, type ButtonProps } from '../ui/button';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/Modal';
 import { formatUnitPrice } from './billingFormat';
-import { PricingModal, type PricingModalProps } from './PricingModal';
+import { ProjectPricing } from '../settings/ProjectPricing';
+
+type PricingClient = ComponentProps<typeof ProjectPricing>['client'];
 
 vi.mock('../ui/Modal', () => ({ Modal: vi.fn(() => null) }));
 
@@ -64,9 +66,9 @@ const synced: PricingSyncResponse = {
 
 function mockClient() {
   return {
-    getPricing: vi.fn<PricingModalProps['client']['getPricing']>().mockResolvedValue(catalog),
-    syncPricing: vi.fn<PricingModalProps['client']['syncPricing']>().mockResolvedValue(synced),
-    saveCustomPricing: vi.fn<PricingModalProps['client']['saveCustomPricing']>().mockResolvedValue(catalog),
+    getPricing: vi.fn<PricingClient['getPricing']>().mockResolvedValue(catalog),
+    syncPricing: vi.fn<PricingClient['syncPricing']>().mockResolvedValue(synced),
+    saveCustomPricing: vi.fn<PricingClient['saveCustomPricing']>().mockResolvedValue(catalog),
   };
 }
 
@@ -135,21 +137,22 @@ describe('PricingModal', () => {
   });
 
   async function mount(
-    client: PricingModalProps['client'],
+    client: PricingClient,
     { locale = 'en', open = true }: { locale?: Locale; open?: boolean } = {},
   ) {
     storedLocale.mockReturnValue(locale);
     // The shared Modal is the host boundary. It renders null so the existing node runner can
-    // exercise real PricingModal effects and handlers without a browser-specific test dependency.
+    // exercise real ProjectPricing effects and handlers without a browser-specific test dependency.
     const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
     const renderer = createRoot(container as unknown as HTMLElement);
     root = renderer;
     const onClose = vi.fn();
+    const pendingChange = { current: null };
 
     async function setOpen(next: boolean) {
       modal.mockClear();
       await act(async () => renderer.render(createElement(I18nProvider, {
-        children: createElement(PricingModal, { open: next, onClose, client }),
+        children: next ? createElement(ProjectPricing, { pendingChange, onClose, client }) : null,
       })));
     }
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sqlite3
 import tempfile
 import threading
@@ -20,23 +19,17 @@ from tests.approval_policy_fixtures import (
     deskpilot_plan,
     events_of_kind,
     fixture_git,
-    make_deskpilot_repo,
     stub_executor,
     stub_reviewer,
 )
+from tests.approval_policy_helpers import ApprovalEngineCase, _FIRST_CASE, _NEW_CASE, _PASS, rerun_roles
 from vibebaton.approval_policy import resolve_launch_policy
 from vibebaton.cli_runner import CLIResult
-from vibebaton.config import HotReloadConfig
 from vibebaton.db import ActiveRunError, DecisionConflictError, DecisionKind, ResolveDecisionResult, StateStore
-from vibebaton.engine import OrchestrationEngine
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
 
 _TASKS = ("M1-T01", "M1-T02", "M1-T03", "M1-T04")
-_PASS = {"verdict": "PASS", "summary": "The workbook case meets its contract."}
-_AMENDMENT = {"verdict": "PLAN_AMENDMENT", "summary": "Changing the adapter requires separate approval."}
-_FIRST_CASE = '{"worksheet_names": ["Summary"], "calculation_mode": "auto"}'
-_NEW_CASE = '{"worksheet_names": ["Summary", "Data"], "calculation_mode": "auto"}'
 
 
 class DecisionTransactionsTests(unittest.TestCase):
@@ -302,41 +295,12 @@ class DecisionTransactionsTests(unittest.TestCase):
         self.assertEqual(StateStore(self.store.db_path).resolve_decision(self.run_id, "approve", idempotency_key="migrated"), result)
 
 
-class DecisionEngineTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self) -> None:
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.repo = make_deskpilot_repo(tmp)
-        self.config = self.repo / ".baton" / "baton.toml"
-        self.db_path = self.repo / ".baton" / "state.sqlite"
-        self.reopen_engine()
-
-    def reopen_engine(self) -> None:
-        self.store = StateStore(self.db_path)
-        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
-
-    def start(self, plan: PlanDAG) -> str:
-        plan_path = self.repo / ".baton" / "plan.json"
-        plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
-        policy = resolve_launch_policy("overnight", "step_by_step", ())
-        # This scenario supplies pre-contract amendments and replays the existing approval.
-        run_id = self.engine.create_run(self.repo / ".baton" / "00_RFC.md", plan_path=plan_path, approval_policy=policy)
-        return fx.legacy_sample(self.store, run_id)
-
-    def task_receipts(self, run_id: str) -> list[dict]:
-        return [event for event in events_of_kind(self.store, run_id, "gate_receipt") if event["payload"]["scope"] == "task"]
-
+class DecisionEngineTests(ApprovalEngineCase):
     async def test_approved_task_rebuilds_in_a_fresh_worktree_and_records_a_new_gate(self) -> None:
         plan = deskpilot_plan()
         task, = plan.milestones[0].tasks
         run_id = self.start(plan)
-        worker = stub_executor({DESKPILOT_CASE: _FIRST_CASE}, {DESKPILOT_CASE: _NEW_CASE})
-        reviewer = stub_reviewer(_AMENDMENT, _PASS)
-        milestone_review = stub_reviewer(_PASS)
-
-        async def invoke(*, role_name: str, **kwargs: object) -> tuple[CLIResult, str]:
-            return await {
-                "bulk_worker": worker, "micro_orchestrator": reviewer, "milestone_reviewer": milestone_review,
-            }[role_name](**kwargs)
+        worker, reviewer, invoke = rerun_roles()
 
         with patch.object(self.engine, "_invoke_role", side_effect=invoke):
             self.assertEqual(await self.engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
@@ -374,7 +338,7 @@ class DecisionEngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(original, first_gate)
         self.assertEqual(fresh_gate["payload"]["command"], task.verify_cmd)
         self.assertEqual(fresh_gate["payload"]["exit_code"], 0)
-        approved, = events_of_kind(self.store, run_id, "human_decision")
+        approved, = self.events(run_id, "human_decision")
         self.assertLess(approved["id"], fresh_gate["id"])
         new_sha = fresh_gate["payload"]["candidate_sha"]
         self.assertNotEqual(new_sha, first_sha)
@@ -417,12 +381,12 @@ class DecisionEngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
 
         waiting, = self.store.list_open_decisions(run_id)
-        event, = events_of_kind(self.store, run_id, "waiting_human_decision")
+        event, = self.events(run_id, "waiting_human_decision")
         self.assertEqual(event["payload"], waiting)
         self.assertEqual((waiting["decision_kind"], waiting["milestone_id"], waiting["task_id"]), (
             "merge_conflict", "M1", second.id,
         ))
-        second_gate, = [event for event in self.task_receipts(run_id) if event["task_id"] == second.id]
+        second_gate, = self.task_receipts(run_id, second.id)
         self.assertEqual(waiting["candidate_sha"], second_gate["payload"]["candidate_sha"])
         self.assertEqual(self.store.get_task(run_id, first.id)["status"], TaskStatus.PASSED)
         self.assertEqual(self.store.get_task(run_id, second.id)["status"], TaskStatus.WAITING_HUMAN)
@@ -440,5 +404,5 @@ class DecisionEngineTests(unittest.IsolatedAsyncioTestCase):
         waiting, = self.store.list_open_decisions(run_id)
         self.assertEqual((waiting["decision_kind"], waiting["milestone_id"], waiting["task_id"]), ("general", "M1", task.id))
         self.assertIsNone(waiting["candidate_sha"])
-        event, = events_of_kind(self.store, run_id, "waiting_human_decision")
+        event, = self.events(run_id, "waiting_human_decision")
         self.assertEqual(event["payload"], waiting)

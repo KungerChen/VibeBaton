@@ -2,38 +2,27 @@
 
 from __future__ import annotations
 
-import json
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-from tests import repair_fixtures as fx
 from tests.approval_policy_fixtures import (
     DESKPILOT_CASE,
     deskpilot_plan,
-    events_of_kind,
     fixture_git,
-    make_deskpilot_repo,
     stub_executor,
     stub_reviewer,
 )
-from vibebaton.approval_policy import resolve_launch_policy
+from tests.approval_policy_helpers import ApprovalEngineCase, _AMENDMENT, _FIRST_CASE, _NEW_CASE, _PASS, rerun_roles
 from vibebaton.cli_runner import CLIResult
-from vibebaton.config import HotReloadConfig
-from vibebaton.db import RunDecision, StateStore
-from vibebaton.engine import OrchestrationEngine
-from vibebaton.schemas import PlanDAG, RunStatus, TaskSpec, TaskStatus
+from vibebaton.db import RunDecision
+from vibebaton.schemas import RunStatus, TaskSpec, TaskStatus
 
 
 _SIBLING_CASE = "tests/cases/rerun_sibling.json"
-_PASS = {"verdict": "PASS", "summary": "The workbook case meets its contract."}
-_AMENDMENT = {"verdict": "PLAN_AMENDMENT", "summary": "Changing the adapter requires separate approval."}
-_FIRST_CASE = '{"worksheet_names": ["Summary"], "calculation_mode": "auto"}'
 _SIBLING_FIRST = '{"worksheet_names": ["Data"], "calculation_mode": "auto"}'
-_NEW_CASE = '{"worksheet_names": ["Summary", "Data"], "calculation_mode": "auto"}'
 _SIBLING_NEW = '{"worksheet_names": ["Summary", "Data", "Chart"], "calculation_mode": "auto"}'
 _VERIFY_CASE = """\
 import json
@@ -49,15 +38,11 @@ print(product)
 """
 
 
-class TaskRerunAfterCleanupTests(unittest.IsolatedAsyncioTestCase):
+class TaskRerunAfterCleanupTests(ApprovalEngineCase):
     def setUp(self) -> None:
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.repo = make_deskpilot_repo(tmp)
-        self.config = self.repo / ".baton" / "baton.toml"
-        self.store = StateStore(self.repo / ".baton" / "state.sqlite")
-        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        super().setUp()
         # The verifier's per-case logs survive task worktree cleanup.
-        self.verify_script = tmp / "verify_rerun_case.py"
+        self.verify_script = self.root / "verify_rerun_case.py"
         self.verify_script.write_text(_VERIFY_CASE, encoding="utf-8")
 
     def verify_cmd(self, case_path: str) -> str:
@@ -68,14 +53,6 @@ class TaskRerunAfterCleanupTests(unittest.IsolatedAsyncioTestCase):
         log_path = self.verify_script.with_name(Path(case_path).stem + ".jsonl")
         return log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
 
-    def start(self, plan: PlanDAG) -> str:
-        plan_path = self.repo / ".baton" / "plan.json"
-        plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
-        policy = resolve_launch_policy("overnight", "step_by_step", ())
-        # The scripted amendment uses the pre-contract rebuild after cleanup.
-        run_id = self.engine.create_run(self.repo / ".baton" / "00_RFC.md", plan_path=plan_path, approval_policy=policy)
-        return fx.legacy_sample(self.store, run_id)
-
     async def resume(self, run_id: str) -> None:
         # Both approval paths must verify the rebuild even in review-first mode.
         original = self.config.read_text(encoding="utf-8")
@@ -85,15 +62,6 @@ class TaskRerunAfterCleanupTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.engine.config_loader.reload(force=True).policies.machine_gate_before_ai_review)
         self.assertEqual(await self.engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
         self.assertEqual(self.store.list_open_decisions(run_id), [])
-
-    def events(self, run_id: str, kind: str) -> list[dict[str, Any]]:
-        return events_of_kind(self.store, run_id, kind)
-
-    def task_receipts(self, run_id: str, task_id: str) -> list[dict[str, Any]]:
-        return [
-            event for event in self.events(run_id, "gate_receipt")
-            if event["payload"]["scope"] == "task" and event["task_id"] == task_id
-        ]
 
     def assert_gate_receipt(self, task: TaskSpec, receipt: dict[str, Any], product: str) -> str:
         payload = receipt["payload"]
@@ -148,14 +116,7 @@ class TaskRerunAfterCleanupTests(unittest.IsolatedAsyncioTestCase):
         task, = plan.milestones[0].tasks
         task.verify_cmd = self.verify_cmd(DESKPILOT_CASE)
         run_id = self.start(plan)
-        worker = stub_executor({DESKPILOT_CASE: _FIRST_CASE}, {DESKPILOT_CASE: _NEW_CASE})
-        reviewer = stub_reviewer(_AMENDMENT, _PASS)
-        milestone_review = stub_reviewer(_PASS)
-
-        async def invoke(*, role_name: str, **kwargs: object) -> tuple[CLIResult, str]:
-            return await {
-                "bulk_worker": worker, "micro_orchestrator": reviewer, "milestone_reviewer": milestone_review,
-            }[role_name](**kwargs)
+        worker, reviewer, invoke = rerun_roles()
 
         with patch.object(self.engine, "_invoke_role", side_effect=invoke):
             self.assertEqual(await self.engine.execute_run(run_id), RunStatus.WAITING_HUMAN)

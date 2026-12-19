@@ -1,3 +1,4 @@
+import './TransferModals.css';
 import { TriangleAlert, Upload } from 'lucide-react';
 import { useId, useMemo, useRef, useState } from 'react';
 import { detectTransferInput, MAX_TRANSFER_INPUT_BYTES } from '../../engine/caseReplay';

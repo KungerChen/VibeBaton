@@ -1838,3214 +1838,1826 @@ const PALETTE_ZH: StringShape<typeof PALETTE_EN> = {
   },
 };
 
-export interface Messages {
-  approvalPolicy: StringShape<typeof APPROVAL_POLICY_EN>;
-  settings: StringShape<typeof SETTINGS_EN>;
-  palette: StringShape<typeof PALETTE_EN>;
-  landing: { unavailable: string; pendingSelection: string } & Record<ReasonCode, string>;
-  docTitle: string;
-  header: {
-    localConnected: string;
-    standaloneDemo: string;
-    languageAria: string;
-    guideButton: string;
-    switchToLight: string;
-    switchToDark: string;
-    soundButtonAria: string;
-    soundTitle: string;
-    soundToggleLabel: string;
-    soundVolumeLabel: string;
-    soundPreview: string;
-    soundOn: string;
-    soundOff: string;
-    modeReplay: string;
-    /** Navigation between the workbench and the offline workflow lab. */
-    lab: string;
-    backToWorkbench: string;
-    projectDefaults: string;
-  };
-  tabs: {
-    ariaLabel: string;
-    canvas: string;
-    sidebar: string;
-    inspector: string;
-  };
-  splitPane: {
-    sidebarHandleLabel: string;
-    inspectorHandleLabel: string;
-    resizeHint: string;
-  };
-  sidebar: {
-    presetsTitle: string;
-    nodePaletteTitle: string;
-    importExportTitle: string;
-    importButton: string;
-    exportButton: string;
-    shareButton: string;
-    validationTitle: string;
-    notValidated: string;
-    valid: string;
-    validWithWarnings(count: number): string;
-    invalidWithErrors(count: number): string;
-    presetCounts(nodes: number, edges: number): string;
-    difficulty: Record<string, string>;
-    roleMustBeString(index: number): string;
-    liveRunTitle: string;
-    liveRunHint: string;
-    liveRunTasks(passed: number, total: number): string;
-    liveRunActiveBadge: string;
-  };
-  transfer: {
-    sectionTitle: string;
-    sectionSubtitle: string;
-    recipeBadge: string;
-    caseBadge: string;
-    importCard: { title: string; desc: string };
-    exportRecipeCard: { title: string; desc: string };
-    exportCaseCard: { title: string; desc: string };
-    importModal: {
-      title: string;
-      dropHint: string;
-      pasteLabel: string;
-      detectRecipe: string;
-      detectCase: string;
-      invalid: string;
-      nodes: string;
-      edges: string;
-      duration: string;
-      tasks: string;
-      validationOk: string;
-      validationFail: string;
-      redactionClean: string;
-      redactionWarn: string;
-      applyRecipe: string;
-      loadCase: string;
-      overwriteWarning: string;
-      errors: {
-        sizeLimit: string;
-        notTransfer: string;
-        caseSchema: string;
-        caseFields: string;
-        caseTutorialFlag: string;
-        caseMeta: string;
-        caseRedaction: string;
-        caseTraceEmpty: string;
-        caseTraceEvent: string;
-        unreachableNode(id: string): string;
-        graph: {
-          notObject(path: string): string;
-          missingField(path: string, name: string): string;
-          wrongType(path: string, name: string, type: string): string;
-          unknownNodeType(type: string, path: string): string;
-          badPosition(path: string): string;
-          handlesNotStrings(path: string): string;
-          maxLoopsNotInteger(path: string): string;
-          noNodes: string;
-          duplicateNode(id: string): string;
-          duplicateEdge(id: string): string;
-          danglingSource(edge: string, node: string): string;
-          danglingTarget(edge: string, node: string): string;
-          noEntry: string;
-          unboundedCycle(path: string): string;
-        };
-      };
-    };
-    exportRecipeModal: {
-      title: string;
-      assurance: string;
-      download: string;
-      copyJson: string;
-      copyLink: string;
-      copied: string;
-      previewToggle: string;
-      counts(nodes: number, edges: number): string;
-      manualCopyHint: string;
-    };
-    exportCaseModal: {
-      title: string;
-      titleLabel: string;
-      includeReviews: string;
-      anonymize: string;
-      checklistTitle: string;
-      secrets: string;
-      paths: string;
-      emails: string;
-      ips: string;
-      diffs: string;
-      stacks: string;
-      verifiedClean: string;
-      notClean: string;
-      download: string;
-      copyJson: string;
-      copied: string;
-      defaultTitle: string;
-      previewReplay: string;
-      loading: string;
-      error: string;
-    };
-    playback: {
-      startPrefix: string;
-      switcherLabel: string;
-      importAnother: string;
-      summaryPill(
-        elapsed: string,
-        passed: number,
-        total: number,
-        options?: { separator?: string; clean?: boolean },
-      ): string;
-    };
-  };
-  nodeTypes: Record<NodeType, string>;
-  nodeStates: Partial<Record<ExecutionState, string>>;
-  nodeCard: {
-    parallelWorkersTitle: string;
-    microReview: string;
-    /** Marks a node whose models were chosen by hand for this run. */
-    manual: string;
-  };
-  liveClock: {
-    live: string;
-    liveBadgeLabel: string;
-  };
-  attention: Record<AttentionTitleKey, string> & {
-    humanAttentionRequired: string;
-    approve: string;
-    reject: string;
-    resume: string;
-    viewBattleReport: string;
-    enableDesktopAlerts: string;
-    notificationsEnabled: string;
-    notificationsBlocked: string;
-    dismiss: string;
-    rejectNotePlaceholder: string;
-    fallbackDetails: Record<AttentionCategory, string>;
-    docTitlePrefix: string;
-    badges: Record<AttentionCategory, string>;
-  };
-  playback: {
-    scenarioAria: string;
-    scenarios: Record<Scenario, string>;
-    scenarioModeBadge: string;
-    scenarioDescriptions: Record<Scenario, string>;
-    scenarioUnsupported: Record<Exclude<Scenario, 'happy_path'>, (presetName: string) => string>;
-    switchScenarioPreset(presetName: string, scriptLabel: string): string;
-    replayButton: string;
-    replayTitle: string;
-    exitReplay: string;
-    play: string;
-    pause: string;
-    stepBack: string;
-    stepForward: string;
-    reset: string;
-    speedAria(speed: number): string;
-    stepCount(step: number, total: number): string;
-    ready: string;
-    waitValidation: string;
-    traceKinds: Record<TraceKind, string>;
-  };
-  inspector: {
-    asideAria: string;
-    tablistAria: string;
-    tabInspector: string;
-    tabTrace: string;
-    detailsId: string;
-    detailsName: string;
-    detailsDifficulty: string;
-    detailsDescription: string;
-    detailsNodes: string;
-    detailsEdges: string;
-    emptyHint: string;
-    nodeHeadingPrefix: string;
-    edgeHeadingPrefix: string;
-    fields: {
-      label: string;
-      role: string;
-      provider: string;
-      model: string;
-      maxLoops: string;
-      sourceHandle: string;
-      sourceHandlePlaceholder: string;
-      targetHandle: string;
-      targetHandlePlaceholder: string;
-    };
-    saveHotReload: string;
-    canvasImmediateNote: string;
-    demoHotSwapHintPrefix: string;
-    demoHotSwapHintSuffix: string;
-    traceTitle: string;
-    traceAria: string;
-    noTrace: string;
-    liveSectionAria: string;
-    liveTitle: string;
-    reconnecting: string;
-    runSyncing: string;
-    runSyncFailed: string;
-    runHistoryLabel: string;
-    runHistoryOption(id: string, status: string, passed: number, total: number, elapsed: string): string;
-    stageTimingTitle: string;
-    modelRuntimeTitle: string;
-    billingTitle: string;
-    billingTotalCost(usd: string): string;
-    billingTokens(prompt: string, completion: string, cached: string): string;
-    billingPerModel(prompt: string, completion: string): string;
-    billingExactBadge: string;
-    /** Shown instead of an amount when no call reported a cost, in every cost display. */
-    billingNotReported: string;
-    billingCoverage(reported: number, total: number): string;
-    totalElapsed(elapsed: string): string;
-    estimatedTag: string;
-    callCount(count: number): string;
-    avgDuration(avg: string): string;
-    taskDetailHint: string;
-    taskDetailTitle: string;
-    taskDetailModel: string;
-    taskDetailDuration: string;
-    taskDetailCounters(heal: number, reject: number, escalated: number): string;
-    taskDetailFiles: string;
-    taskDetailLastError: string;
-    taskDetailEvents: string;
-    taskDetailNoEvents: string;
-    startRealRun: string;
-    battleReport: string;
-    pauseRun: string;
-    resumeRun: string;
-    decisionNote: string;
-    approve: string;
-    reject: string;
-    tasksAria: string;
-    table: {
-      id: string;
-      title: string;
-      tier: string;
-      status: string;
-      assignee: string;
-    };
-    noTasks: string;
-    noRuns: string;
-    runStatuses: Record<string, string>;
-    eventLogTitle: string;
-    eventLogAria: string;
-    mergeConflictEventKinds: {
-      merge_conflict_detected: string;
-      merge_conflict_resolved: string;
-      merge_conflict_failed: string;
-    };
-    noEvents: string;
-    originalNote: string;
-    planningStageLabel: string;
-    /** Stage timing label for the 00_PANEL phase. */
-    panelStageLabel: string;
-    /** Live-graph node labels for panel-mode runs. */
-    liveGraphNodes: {
-      specialist: string;
-      synthesizer: string;
-    };
-    modalReportTitle: string;
-    reportRendered: string;
-    reportRaw: string;
-    reportCopy: string;
-    copiedInline: string;
-    rfcSourceLegend: string;
-    rfcMarkdownOption: string;
-    rfcRepoPathOption: string;
-    rfcMarkdownAria: string;
-    rfcRepoPathAria: string;
-    runModeLabel: string;
-    runModes: {
-      overnight: string;
-      interactive: string;
-    };
-    cancel: string;
-    startRun: string;
-    errors: {
-      enterRelativePath: string;
-    };
-    modalCloseAria: string;
-  };
-  toasts: {
-    imported(name: string): string;
-    loadedShared(name: string): string;
-    invalidShared(reason: string): string;
-    shareCopied: string;
-    shareUpdatedBar: string;
-    replayLoaded: string;
-    unknownPreset(id: string): string;
-    savedRole(role: string, model: string): string;
-    reportCopied: string;
-  };
-  quickStart: {
-    title: string;
-    subtitle: string;
-    tablistAria: string;
-    tabQuickStart: string;
-    tabLegend: string;
-    tabTutorial: string;
-    steps: {
-      tryStarterTitle: string;
-      tryStarterDesc: string;
-      watchReplayTitle: string;
-      watchReplayDesc: string;
-      inspectNodeTitle: string;
-      inspectNodeDesc: string;
-    };
-    tutorialChapters: readonly {
-      title: string;
-      summary: string;
-      points: readonly string[];
-    }[];
-    legendTiersTitle: string;
-    legendTiers: readonly { key: string; name: string; desc: string }[];
-    legendEdgesTitle: string;
-    legendEdges: readonly { tone: 'normal' | 'retry' | 'escalate'; name: string; desc: string }[];
-    shortcutsTitle: string;
-    shortcuts: readonly { keys: string; desc: string }[];
-    dontShowAgain: string;
-    getStarted: string;
-  };
-  tour: {
-    startTourButton: string;
-    startTourBanner: string;
-    stepProgress(current: number, total: number): string;
-    next: string;
-    prev: string;
-    skip: string;
-    finish: string;
-    clickHint: string;
-    steps: Record<TourStepId, { title: string; description: string; hint: string }>;
-  };
-  tutorialDiagrams: {
-    relayCaption: string;
-    relayAria: string;
-    guidedFlowCaption: string;
-    guidedFlowAria: string;
-    sandboxCaption: string;
-    sandboxAria: string;
-    l0User: string;
-    l1Planner: string;
-    l3Workers: string;
-    mechanicalGate: string;
-    l2Reviewer: string;
-    finalMerge: string;
-    budgetRecipe: string;
-    wizardGuards: string;
-    liveSync: string;
-    bilingualReport: string;
-    worktrees: string;
-    whitelistRevert: string;
-    mainBranch: string;
-  };
-  recipePlaza: {
-    title: string;
-    filters: Record<'all' | 'ready_on_host' | Exclude<PresetCategory, 'general'>, string>;
-    hostReady: string;
-    hostMissing: string;
-    costTiers: Record<CostTier, string>;
-  };
-  budgetProfile: {
-    label: string;
-    options: Record<BudgetProfile, { label: string; tooltip: string }>;
-  };
-  pricing: {
-    title: string;
-    openButton: string;
-    syncButton: string;
-    lastSynced: string;
-    neverSynced: string;
-    autoSyncEvery24h: string;
-    stale: string;
-    syncing: string;
-    syncFailed: string;
-    columns: Record<'model' | 'source' | 'input' | 'cached' | 'output' | 'actions', string>;
-    unit: string;
-    sourceCustom: string;
-    sourceOfficialCache: string;
-    sourceBuiltin: string;
-    edit: string;
-    save: string;
-    cancel: string;
-    resetToOfficial: string;
-    invalidNumber: string;
-    saved: string;
-    saveFailed: string;
-    close: string;
-    searchLabel: string;
-    searchPlaceholder: string;
-    clearSearch: string;
-    searchCount(shown: number, total: number): string;
-    noMatches: string;
-    previousPage: string;
-    nextPage: string;
-    pricePage(page: number, total: number): string;
-  };
-  nodeReadiness: {
-    statuses: Record<'ready' | 'cooldown' | 'missing', string>;
-    doctorButton: string;
-    demoResultNote: string;
-    doctorTimeout: string;
-    latency(milliseconds: number): string;
-    installHint: string;
-    dshInstallHint: string;
-    pinModelOverride: string;
-  };
-  credentials: {
-    title: string;
-    keyLabels: Record<CredentialKey, string>;
-    save: string;
-    clear: string;
-    help: string;
-    notSet: string;
-    fromEnv: string;
-    savedAs: string;
-    set: string;
-    replace: string;
-    cancel: string;
-    placeholder: string;
-    savedToast: string;
-    clearedToast: string;
-    check: string;
-    checking: string;
-    verify: Record<'valid' | 'invalid' | 'unknown' | 'not_set' | 'unsupported', string>;
-    reasons: Record<'network' | 'rate_limited' | 'unexpected_status' | 'workspace_required' | 'no_endpoint', string>;
-    workspace: {
-      label: string;
-      help: string;
-      placeholder: string;
-      saved: string;
-      cleared: string;
-    };
-  };
-  wizard: {
-    fields: {
-      goal: string;
-      constraints: string;
-    };
-    readinessScore(score: number): string;
-    warnings: {
-      title: string;
-      missingSections: string;
-      missingVerificationCommand: string;
-      unsafeForOvernight: string;
-      ambiguityMarker(marker: string): string;
-      questionInHeading: string;
-      shortGoal: string;
-      unnumberedAcceptance: string;
-    };
-    runModes: Record<'overnight' | 'interactive', string>;
-  };
-  guided: {
-    m3: GuidedM3Messages;
-    limits: {
-      title: string;
-      none: string;
-      unavailable: string;
-      description: string;
-      fields: Record<'max_invocations' | 'max_model_minutes' | 'max_reported_cost_usd', string>;
-      costHint: string;
-      save: string;
-      saved: string;
-      invalidWhole: (field: string) => string;
-      invalidNumber: (field: string) => string;
-      value: {
-        max_invocations: (n: number) => string;
-        max_model_minutes: (n: string) => string;
-        max_reported_cost_usd: (usd: string) => string;
-      };
-      usage: {
-        max_invocations: (used: string, max: string) => string;
-        max_model_minutes: (used: string, max: string) => string;
-        max_reported_cost_usd: (used: string, max: string) => string;
-      };
-      unreported: (n: number) => string;
-      badge: string;
-      pause: {
-        max_invocations: (used: string, max: string) => string;
-        max_model_minutes: (used: string, max: string) => string;
-        max_reported_cost_usd: (used: string, max: string) => string;
-      };
-      resume: {
-        max_invocations: (n: number) => string;
-        max_model_minutes: (n: string) => string;
-        max_reported_cost_usd: (usd: string) => string;
-      };
-      resumeRemoved: string;
-    };
-    steps: readonly { title: string; hint: string }[];
-    workbench: {
-      stepsAria: string;
-      waitingForRun: string;
-      nodeHint: string;
-      pausedBanner: string;
-      executorRecoveredBanner: string;
-      archivedNotice: string;
-      resumeRun: string;
-      currentTeamPrefix: string;
-    };
-    setup: {
-      pickFolder: string;
-      applyPath: string;
-      resetPath: string;
-      pathPlaceholder: string;
-      currentFolder: string;
-      browsing: string;
-      switchingFolder: string;
-      initializingGit: string;
-      gitReady: string;
-      gitMissing: string;
-      initGit: string;
-      firstCommitMissing: string;
-      createFirstCommit: string;
-      creatingFirstCommit: string;
-      firstCommitDone: string;
-      continueNeedsHistory: string;
-      nextStepNote: string;
-      scanClis: string;
-      aiTools: string;
-      checkingStatus: string;
-      rescan: string;
-      scanning: string;
-      scanSummary: (ready: number, total: number) => string;
-      filterAll: string;
-      filterReady: string;
-      filterNeedsSetup: string;
-      install: string;
-      installing: string;
-      installConsent: string;
-      login: string;
-      openingLogin: string;
-      needsLogin: string;
-      ready: string;
-      loginUnverified: string;
-      loginUnverifiedForTool: (tool: string) => string;
-      missing: string;
-      keysMissing: string;
-      keysJoiner: string;
-      downloadPrereq: (name: string) => string;
-      installPrereq: (name: string) => string;
-      prereqInstallNote: string;
-      prereqRestartNeeded: string;
-      tiers: { official: string; community: string };
-      lineupReady: string;
-      lineupMissing: string;
-      presetAllProvider: (provider: string) => string;
-      customizeRoles: string;
-      hideCustomizeRoles: string;
-      resetLineup: string;
-      customBadge: string;
-      useLineup: string;
-      useCustomLineup: string;
-      savedProfilesTitle: string;
-      saveProfilePlaceholder: string;
-      saveProfileButton: string;
-      savingProfile: string;
-      profileSaved(name: string): string;
-      profileApplied(name: string): string;
-      deleteProfileAria(name: string): string;
-      lastUsedBadge: string;
-      lastUsedNamedBadge(name: string): string;
-      installedDone: string;
-      folderSelected: string;
-      gitEnabledDone: string;
-      effortUnverified: string;
-      effortUnverifiedTitle: string;
-      savedTeamCorrected: (changes: string) => string;
-      apiKeysTitle: string;
-      apiKeysSummary: (configured: number, total: number) => string;
-      apiKeysShow: string;
-      apiKeysHide: string;
-      apiKeysNote: string;
-      apiKeyPlaceholder: string;
-      apiKeySaving: string;
-      apiKeySaved: string;
-      apiKeyEnvSource: string;
-      apiKeyMissing: string;
-      needsApiKeyForTeam: (envKey: string) => string;
-      configureApiKeyAction: string;
-      teamNeedsApiKeyNote: (names: string, keys: string) => string;
-      syncModels: string;
-      syncingModels: string;
-      modelsSyncedDone: (added: number) => string;
-      modelsDailyHint: string;
-      modelsSyncFailed: string;
-      providerColumnLabel: string;
-      modelColumnLabel: string;
-      effortColumnLabel: string;
-      modelGroupLatest: string;
-      modelGroupLegacy: string;
-      effortUnsupported: string;
-      /** Switch beside the effort for a model whose tool offers the fast tier. */
-      speedFast: string;
-      speedFastHint: string;
-    };
-    brainstorm: {
-      openTitle: string;
-      openHint: string;
-      examplesTitle: string;
-      moreExamples: string;
-      inputPlaceholder: string;
-      inputHint: string;
-      send: string;
-      notSure: string;
-      typewriter: string;
-      restart: string;
-      restartConfirm: string;
-      restartConfirmBody: string;
-      restartConfirmAction: string;
-      waitUnderstanding: string;
-      waitDrafting: string;
-      waitSlow: string;
-      blueprintTitle: string;
-      emptyCard: string;
-      progress: (clear: number, total: number) => string;
-      progressAssumed: (count: number) => string;
-      items: { what: string; who: string; scope: string; limits: string; done: string };
-      statuses: { clear: string; assumed: string; open: string };
-      editItem: string;
-      editPrefill: (item: string) => string;
-      assumptionsTitle: string;
-      notReadyMissing: (items: string) => string;
-      notReadyCheck: string;
-      notReadyLineup: string;
-      offlineNotice: string;
-      liveFailed: (reason: string) => string;
-      retry: string;
-      confirmLaunch: string;
-      launching: string;
-      showRfc: string;
-      hideRfc: string;
-    };
-    crossReview: {
-      switchLabel: string;
-      ineligibleReasons: Record<CrossReviewIneligibleReason, string>;
-      title: string;
-      seats: string;
-      synthesizer: string;
-      plannedCallsChange(before: number, after: number): string;
-      limitsInEffect: string;
-      costNote: string;
-      confirmEnable: string;
-      cancel: string;
-      planChanged: string;
-      endorse: string;
-      challenge: string;
-      notReviewed: string;
-      codeContentUnverified: string;
-      synthesizerVerdict: string;
-    };
-    /** The Blueprint fast lane for people who already have their RFC written. */
-    pasteRfc: {
-      title: string;
-      editTitle: string;
-      hint: string;
-      switchToPaste: string;
-      switchToEdit: string;
-      switchToChat: string;
-      previewTitle: string;
-      previewEmpty: string;
-      reviewDraftLaunch: string;
-      recommending: string;
-      recommendFailed: string;
-      retry: string;
-      dropTooLarge: string;
-      dropNotText: string;
-      draftActions: {
-        formatWithModel: string;
-        fillTemplate: string;
-        appendMissingSections: string;
-        viewTemplate: string;
-        copyTemplate: string;
-        copyFormattingPrompt: string;
-        carryDraftIntoChat: string;
-        clipboardUnavailable: string;
-        templateAlreadyComplete: string;
-      };
-      format: {
-        start: string;
-        elapsedSeconds: (seconds: number) => string;
-        adopt: string;
-        downloadMd: string;
-        restoreOriginal: string;
-        confirmRestoreTitle: string;
-        confirmRestoreBody: string;
-        noReadyModel: string;
-        failed: string;
-      };
-    };
-    nodeDetail: {
-      title: string;
-      summary: string;
-      model: string;
-      elapsed: string;
-      cost: string;
-      tests: string;
-      changedFiles: string;
-      verdict: string;
-      close: string;
-      backToOverview: string;
-      loadFailed: string;
-      statuses: Record<string, string>;
-      testStatuses: Record<string, string>;
-      verdicts: Record<string, string>;
-    };
-    decision: {
-      title: string;
-      submit: string;
-      submitApprove: string;
-      submitReject: string;
-      submitting: string;
-      noteLabel: string;
-      kindPlanAmendment: string;
-      kindMergeConflict: string;
-      kindGeneral: string;
-      gatePassed: string;
-      gateFailed: string;
-      progressLabel: string;
-      blockerLabel: string;
-      allowedPathsLabel: string;
-      suggestedFixLabel: string;
-      detailsToggle: (count: number) => string;
-      exemptLead: (version: number) => string;
-      authExpired: {
-        unknownTool: string;
-        login(tool: string, command: string): string;
-        apiKey(tool: string, key: string): string;
-        relogin(tool: string): string;
-        stillNotReady: string;
-      };
-      gateEnvironmentError: {
-        notice(command: string, reason: string): string;
-      };
-      /** The stop after planning that the launch option asks for; not an approval gate. */
-      planSignoff: {
-        title: string;
-        hint: string;
-        approve: string;
-        approveHint: string;
-        reject: string;
-        rejectHint: string;
-        effect: string;
-        /** The task panel's back button while this decision is open; it returns to the decision card. */
-        back: string;
-      };
-    };
-    /** Build: the read-only relay graph, the context drawer and the handoff card. */
-    relay: {
-      legendAria: string;
-      legendRecorded: string;
-      legendPlanned: string;
-      drawerAria: string;
-      details: string;
-      unknown: string;
-      notRecorded: string;
-      handoffsFailed: string;
-      retry: string;
-      failureRecovery: {
-        retryWithModel: string;
-        confirmTitle: string;
-        modelLabel: string;
-        effortLabel: string;
-        modelNoteLabel: string;
-        scopeNote: string;
-        submitRetry: string;
-        cancel: string;
-        failedSuffix: string;
-        manualTakeover: string;
-        noWorktreeHint: string;
-        prepare: string;
-        preparing: string;
-        worktreePath: string;
-        milestoneBranch: string;
-        copy: string;
-        copied: string;
-        status: {
-          invalidBase: string;
-          dirty(count: number): string;
-          ahead(count: number): string;
-          awaitingCommit: string;
-        };
-        reviewNoteLabel: string;
-        refresh: string;
-        handBack: string;
-        errors: {
-          WORKTREE_DIRTY: string;
-          NO_HANDOFF_COMMIT: string;
-          INVALID_HANDOFF_BASE: string;
-          RUN_NOT_FAILED: string;
-          RUN_BUSY: string;
-          HANDOFF_UNAVAILABLE: string;
-          PROVIDER_NOT_READY: string;
-          INVALID_INPUT: string;
-        };
-      };
-      /** Models chosen by hand for one task or milestone that has not run yet. */
-      nodeModels: {
-        taskTitle: string;
-        milestoneTitle: string;
-        taskHint: string;
-        milestoneHint: string;
-        executeModel: string;
-        taskReviewModel: string;
-        taskReviewNote: string;
-        reviewModel: string;
-        fixModel: string;
-        model: string;
-        effort: string;
-        useDefault: string;
-        apply: string;
-        reset: string;
-        saveFailed: string;
-        errors: Record<NodeModelErrorCode, string>;
-      };
-      decisionTitle(taskId: string): string;
-      replyToTask(taskId: string): string;
-      /** Names the run a task decision belongs to, next to its short ID. */
-      inRun: string;
-      viewingRun: string;
-      backToCurrent: string;
-      backToBlueprint: string;
-      loadingRun(shortId: string): string;
-      loadRunFailed(shortId: string): string;
-      /** A decision of the whole run, for example a milestone review asking to change the plan. */
-      runDecisionTitle(shortId: string): string;
-      runDecisionMilestone(milestoneId: string): string;
-      runDecisionHint: string;
-      approveRun(shortId: string): string;
-      rejectRun(shortId: string): string;
-      overview: {
-        title: string;
-        statuses: Record<string, string>;
-        statusOther(status: string): string;
-        tasksDone(done: number, total: number): string;
-        holder(names: string): string;
-        noHolder: string;
-        runId: string;
-        runStatus: string;
-        pauseRun(shortId: string): string;
-        resumeRun(shortId: string): string;
-        stopRun(shortId: string): string;
-        exportCase: string;
-        planLint: {
-          title: string;
-          warnings: string;
-          info: string;
-          undetermined: string;
-          none: string;
-          noRecord: string;
-          relinted: string;
-          failed: string;
-          expand: string;
-          collapse: string;
-          checks: Record<PlanLintCheck, string>;
-        };
-      };
-      panelTrace: {
-        loading: string;
-        loadFailed: string;
-        noRecord: string;
-        noRecordForMember: string;
-        failedTitle: string;
-        noErrorRecorded: string;
-        unstructured: string;
-        reportUnavailable: string;
-        truncated(bytes: number): string;
-        headings: Record<'finding' | 'recommendation' | 'risk', string>;
-        noneUnderHeading: string;
-        citedPaths: string;
-        notFound: string;
-        byline: string;
-        adoptedIn(topic: string): string;
-        turnedDownIn(topic: string): string;
-        conflictIn(topic: string): string;
-        notReferenced: string;
-        reasonLabel: string;
-        noReason: string;
-        fullReport: string;
-        decisionsMissing: string;
-        decisionsMalformed: string;
-        decisionsErrorLabel: string;
-        decisionsHaveInvalid: string;
-        noDisagreement: string;
-        disagreementsTitle: string;
-        otherDecisionsTitle: string;
-        decisionLabel: string;
-        ruleLabel: string;
-        rules: Record<'code_truth_and_security' | 'simplicity' | 'ux_refinement' | 'project_rule' | 'unspecified', string>;
-        sideAdopted: string;
-        sideTurnedDown: string;
-        noneAdopted: string;
-        invalidRefsTitle: string;
-        invalidRole: Record<'adopted' | 'turned_down' | 'conflict', string>;
-        openProposal(id: string, perspective: string): string;
-        masterSpecTitle: string;
-        masterSpecUnavailable: string;
-        countsLine(proposals: number, decisions: number, disagreements: number): string;
-      };
-      node: {
-        states: Record<ExecutionState, string>;
-        kinds: Record<string, string>;
-        portsTitle: string;
-        ports: Record<string, string>;
-        status: string;
-        role: string;
-        cost: string;
-        skippedInLean: string;
-        notCalled: string;
-        noModelCall: string;
-      };
-      handoff: {
-        eyebrow: string;
-        recorded(time: string): string;
-        unknownStatus: string;
-        recordedSummary(from: string, to: string): string;
-        unknownSummary: string;
-        deliverables: string;
-        sides: { from: string; to: string };
-        callStatus: string;
-        viewPrompt: string;
-        viewOutput: string;
-        loading: string;
-        truncated: string;
-        changedFiles: string;
-        noChangedFiles: string;
-        gates: string;
-        noReceipts: string;
-        exitCode(code: number): string;
-        /** A gate command that could not start: its reason replaces the exit code. */
-        couldNotRun(reason: string): string;
-        receiptPassed: string;
-        receiptFailed: string;
-        scopes: Record<'task' | 'milestone' | 'merge' | 'final', string>;
-        outputTail: string;
-        review: string;
-        reviewer: string;
-        takeover: string;
-        takeoverStatus: string;
-        takeoverHolder: string;
-        blocked: string;
-        noBlocked: string;
-      };
-    };
-    /** Build and Sign-Off: the bottom dock with the latest event, the timeline, model calls and gate receipts. */
-    evidence: {
-      title: string;
-      plainGuide: string;
-      plainLabel: string;
-      note: string;
-      summary(passed: number, failed: number, total: number, environmentError?: number): string;
-      criterion: string;
-      evidenceColumn: string;
-      states: Record<'receipt_passed' | 'receipt_failed' | 'receipt_environment_error' | 'files_only' | 'not_linked' | 'bound_not_run', string>;
-      passedNote: string;
-      failedNote: string;
-      environmentErrorNote: string;
-      filesOnlyNote: string;
-      notLinkedNote: string;
-      boundNotRunNote: string;
-      exitCodeOkHint: string;
-      exitCodeFailHint: string;
-      plainTokens: {
-        testCommand: string;
-        buildCommand: string;
-        apiCall: string;
-        file: string;
-        command: string;
-      };
-      boundCommands: string;
-      proposalAwaiting: string;
-      confirmBinding: string;
-      confirmFailed: string;
-      tickRow(index: number): string;
-      requestChangesForTicked: string;
-      changeNoteHeader: string;
-      runLevelFiles: string;
-      runLevelFilesNote: string;
-      noRunLevelFiles: string;
-      openTask(taskId: string): string;
-      receipts(count: number): string;
-      files: string;
-      runLevel: string;
-      runLevelNote: string;
-      noRunLevel: string;
-      noCriteria: string;
-      noRfc: string;
-      noReceiptsAtAll: string;
-      loading: string;
-      failed: string;
-      retry: string;
-    };
-    dock: {
-      aria: string;
-      expand: string;
-      collapse: string;
-      noEvents: string;
-      tabsAria: string;
-      tabs: Record<'timeline' | 'terminal' | 'gates' | 'relay', string>;
-      timelineLimit(limit: number): string;
-      terminalNote(limit: number): string;
-      noCalls: string;
-      output: string;
-      prompt: string;
-      viewMarkdown: string;
-      viewRaw: string;
-      viewModeAria: string;
-      gatesNote: string;
-      gatesFailed: string;
-      relayNote: string;
-      relayFailed: string;
-    };
-    signOff: {
-      title: string;
-      testsPassed: string;
-      testsSummary(passed: number, total: number): string;
-      changedFiles: string;
-      battleReport: string;
-      approve: string;
-      approveInto(branch: string): string;
-      revise: string;
-      reviseNote: string;
-      reviseHint: string;
-      reviseSubmit: string;
-      rollback: string;
-      working: string;
-      rollbackHint: string;
-      rollbackConfirm: string;
-      done: string;
-      revisedDone: string;
-      rolledBackDone: string;
-      kpiTests: string;
-      kpiFiles: string;
-      kpiCost: string;
-      kpiHumanInterventions: string;
-      interventionDecision: string;
-      interventionFailureAction: string;
-      interventionRunControl: string;
-      interventionOutcome: string;
-      interventionPolicy: string;
-      interventionScopeExtension: string;
-      interventionRequiredSignoffs(count: number): string;
-      interventionNone: string;
-      interventionExcludesNote: string;
-      workspaceLocation: string;
-      openFolder: string;
-      openFile: string;
-      revealFile: string;
-      openFailed: string;
-      deliverablesTitle: string;
-      deliverablesEmpty: string;
-      battleReportInline: string;
-      battleReportToggleShow: string;
-      battleReportToggleHide: string;
-      battleReportLoading: string;
-      battleReportFailed: string;
-      copyReport: string;
-      copiedReport: string;
-      /** The code changes of the run on the sign-off page, and line notes on them. */
-      diff: {
-        title: string;
-        fileCount(count: number): string;
-        lineCounts(additions: number, deletions: number): string;
-        noChanges: string;
-        unavailable: {
-          legacy_run: string;
-          no_result: string;
-          commits_missing: string;
-        };
-        loadError: string;
-        viewLabel: string;
-        viewPriority: string;
-        viewTask: string;
-        /** `title` may be empty; then only the ID shows. The same holds for the reasons below. */
-        milestoneHeading(milestoneId: string, title: string): string;
-        taskHeading(taskId: string, title: string): string;
-        milestoneFixes: string;
-        otherChanges: string;
-        reasons: {
-          reviewFlaggedTask(taskId: string, title: string): string;
-          reviewFlaggedMilestone(milestoneId: string, title: string): string;
-          reworkedTask(taskId: string, title: string): string;
-          reworkedMilestone(milestoneId: string, round: number, title: string): string;
-          coreTask(taskId: string, title: string): string;
-          docs: string;
-          test: string;
-          routine: string;
-        };
-        binary: string;
-        noHunks: string;
-        deferred: string;
-        loadFull: string;
-        loadingFull: string;
-        loadFailed: string;
-        retry: string;
-        truncated: string;
-        lineClipped: string;
-        annotateLineNew(line: number): string;
-        annotateLineOld(line: number): string;
-        /** Read out on a line that a note covers. */
-        lineAnnotated: string;
-        rangeNew(start: number, end: number): string;
-        rangeOld(start: number, end: number): string;
-        noteLabel: string;
-        save: string;
-        cancel: string;
-        edit: string;
-        remove: string;
-        charCount(count: number, limit: number): string;
-        notesTitle(count: number): string;
-        notesHint: string;
-        /** In the action bar next to the note count: approving does not send the notes. */
-        notesApproveHint: string;
-        noteOptional: string;
-        /** In the open revise box: the line notes are sent along with the change request. */
-        notesIncluded(count: number): string;
-        storageUnavailable: string;
-        limitCount(limit: number): string;
-        limitText(limit: number): string;
-        limitCompiled(limit: number): string;
-      };
-    };
-    errors: {
-      dirtyWorkingTree: string;
-      notReadyForFinalGate: string;
-      rollbackRequiresCompleted: string;
-      rollbackMovedPastMerge: string;
-      emptyReviseNote: string;
-      requestTimedOut: string;
-    };
-    route: {
-      unknownRun(shortId: string): string;
-    };
-    labLineup: {
-      notice: string;
-      waiting: string;
-      discard: string;
-      kept(roles: string): string;
-    };
-    timeMachine: {
-      title: string;
-      afterRollback: string;
-      railAria: string;
-      kinds: {
-        original_base: string;
-        previous_revision: string;
-        pre_merge: string;
-        middle: string;
-        current: string;
-        child: string;
-      };
-      reasons: {
-        middle: string;
-        current: string;
-        newer: string;
-        merged: string;
-        not_settled: string;
-        base_moved: string;
-        read_only: string;
-        sha_missing: string;
-      };
-      previewTitle: string;
-      branch: string;
-      fromSha: string;
-      toSha: string;
-      dropped: string;
-      kept: string;
-      droppedMergeOnly: string;
-      keptBranchAndResult: string;
-      keptParentChain: string;
-      keptBaseCommit: string;
-      rfcTitle: string;
-      currentRfc: string;
-      targetRfc: string;
-      rfcLoading: string;
-      rfcIdentical: string;
-      rfcMissing: string;
-      rfcNoneForBase: string;
-      rfcSameRevision: string;
-      rfcError: string;
-      rfcTruncated: string;
-      onlyInCurrent: string;
-      onlyInTarget: string;
-    };
-    inbox: {
-      label: string;
-      buttonAria(count: number): string;
-      empty: string;
-      windowNote(window: number): string;
-      kinds: Record<'waiting_human' | 'ready_for_final_gate' | 'failed' | 'paused' | 'long_cooldown', string>;
-      targetTask(taskId: string): string;
-      targetMilestone(milestoneId: string): string;
-      targetSignOff: string;
-      targetRun: string;
-      archive: string;
-      unarchive: string;
-      archived: string;
-      archivedToast: string;
-      unarchivedToast: string;
-      archiveAria(runId: string): string;
-    };
-    briefing: {
-      title: string;
-      markAria: string;
-      entryLabel: string;
-      loading: string;
-      noCursor: string;
-      empty: string;
-      since(when: string): string;
-      runSince(when: string): string;
-      markAll: string;
-      markRun: string;
-      openBuild: string;
-      openSignOff: string;
-      eventCount(count: number): string;
-      range(first: string, last: string): string;
-      humanInterventions(count: number): string;
-      counts: {
-        run_completed: string;
-        run_failed: string;
-        run_paused: string;
-        run_resumed: string;
-        milestones_passed: string;
-        milestones_rejected: string;
-        tasks_passed: string;
-        tasks_failed: string;
-        tasks_escalated: string;
-        gate_passed: string;
-        gate_failed: string;
-        decisions_resolved: string;
-        diagnoses: string;
-        failure_actions: string;
-        failure_actions_auto: string;
-        diagnosis_activity: string;
-        plan_lint_warnings: string;
-        other: string;
-      };
-      notableTitle: string;
-      notableNone: string;
-      notableMore(shown: number, total: number): string;
-      exitCode(code: number): string;
-      /** A gate command that could not start: its reason replaces the exit code. */
-      couldNotRun(reason: string): string;
-      waitingTitle: string;
-    };
-    swimlanes: {
-      aria: string;
-      unknownModel: string;
-      openEnded: string;
-      duration(sec: string): string;
-      callsSummary(calls: number, models: number): string;
-    };
-    liveOutput: {
-      title: string;
-      regionAria: string;
-      raw: string;
-      backToLatest: string;
-      noCall: string;
-      unavailable: string;
-      waiting: string;
-      ended: string;
-      capped: string;
-      earlierOmitted: string;
-    };
-    /** How much work an open decision holds up; at least one of the three counts is above zero. */
-    blockedScope(inMilestone: number, laterMilestones: number, laterTasks: number): string;
-    quota: {
-      sectionTitle: string;
-      pillReset(provider: string, clock: string): string;
-      pillCooldown(provider: string, remaining: string): string;
-      pillBilling(provider: string): string;
-      drawerWaitingReset(provider: string, remaining: string, clock: string): string;
-      drawerCooldown(provider: string, remaining: string): string;
-      drawerBilling(provider: string): string;
-    };
-    remoteAccess: {
-      groupTitle: string;
-      groupNote: string;
-      enableLabel: string;
-      enableDesc: string;
-      enableHintDesktop: string;
-      loopbackBindNote(port: number): string;
-      plaintextLanLabel: string;
-      plaintextLanWarning: string;
-      remoteFinalizeLabel: string;
-      remoteFinalizeWarning: string;
-      urlLabel: string;
-      urlPlaceholder: string;
-      generateQr: string;
-      generatingQr: string;
-      qrTitle: string;
-      qrExpires(remaining: string): string;
-      qrExpired: string;
-      manualCodeLabel: string;
-      copyLink: string;
-      copiedLink: string;
-      devicesTitle(count: number): string;
-      noDevices: string;
-      desktopSessionTag: string;
-      currentSessionTag: string;
-      revokeAll: string;
-      revokeAllHint: string;
-      revokeOne: string;
-      cannotRevokeCurrent: string;
-      desktopOnlyNote: string;
-      loginTitle: string;
-      loginSubtitle: string;
-      desktopUseHereTitle: string;
-      desktopUseHereBody: string;
-      desktopCodeExpired: string;
-      plaintextBlocked: string;
-      codeLabel: string;
-      codePlaceholder: string;
-      loginButton: string;
-      pairingInProgress: string;
-      invalidCode: string;
-      rateLimited(seconds: number): string;
-      mobileStatusTitle: string;
-      mobileInboxTitle: string;
-      mobileProgressTitle: string;
-      mobileSignOffTitle: string;
-      mobileOutputHeading: string;
-      mobileEventsHeading: string;
-      mobileNoOutput: string;
-      mobileDiffHeading(count: number): string;
-      mobileShowDiff: string;
-      mobileHideDiff: string;
-      mobileDiffUnavailable: string;
-      mobileRemoteFinalizeDisabled: string;
-      mobileSignOut: string;
-      mobileDecisionNote: string;
-      mobileRetryNote: string;
-      mobileModelLabel: string;
-      mobileRetryButton: string;
-      mobileApproveMerge: string;
-      mobileReviseButton: string;
-      mobileRevisePlaceholder: string;
-      mobileNoActiveRun: string;
-      mobileDesktopSettings: string;
-    };
-  };
-  lab: {
-    banner: string;
-    launchWithLineup: string;
-  };
-  projectDefaults: {
-    title: string;
-    scope: string;
-    description: string;
-    budget: string;
-    rolesTitle: string;
-    provider: string;
-    channel: string;
-    model: string;
-    effort: string;
-    customModelOption: string;
-    customModelInput: string;
-    customModelTag: string;
-    effortDefault: string;
-    rolesNote: string;
-    policyHelp: string;
-    save: string;
-    saving: string;
-    loadFailed: string;
-    worktreePresets: {
-      title: string;
-      note: string;
-      sharedDirsLabel: string;
-      sharedDirsHelp: string;
-      copyFilesLabel: string;
-      copyFilesHelp: string;
-      copyFilesSecurityNote: string;
-      candidatesLabel: string;
-      applyRecommended: string;
-      applySuccess: string;
-      editableVenvWarning: (dirs: string) => string;
-      missingPathsWarning: (paths: string) => string;
-      legacyFallbackNote: string;
-      save: string;
-      saving: string;
-      saved: string;
-      loadFailed: string;
-    };
-  };
-  glossary: {
-    open: string;
-    title: string;
-    all: string;
-    close: string;
-    search: string;
-    plain: string;
-    pro: string;
-    related: string;
-    gotIt: string;
-    empty: string;
-  };
-}
-
 /** A milestone or task of the sign-off diff with its title, or the ID alone when it has no title. English stays ASCII. */
 const planItemEn = (id: string, title: string): string => (title ? `${id} - ${title}` : `${id}`);
 const planItemZh = (id: string, title: string): string => (title ? `${id} · ${title}` : `${id}`);
 
-export const MESSAGES: Record<Locale, Messages> = {
-  en: {
-    approvalPolicy: APPROVAL_POLICY_EN,
-    settings: SETTINGS_EN,
-    palette: PALETTE_EN,
-    landing: {
-      unavailable: 'This place cannot be opened right now: {reason}. Staying at {parent}.',
-      pendingSelection: 'Handle the pending decision first; the selected task will show afterwards',
-      needs_local: 'Needs a local Studio connection',
-      not_in_lab: 'Unavailable in Workflow Lab',
-      stage_mismatch: 'Run stage has changed',
-      no_decision: 'No decision is waiting',
-      section_missing: 'Section is unavailable',
-      item_missing: 'Item could not be found',
-      timeout: 'Loading timed out',
-      invalid_params: 'Invalid parameters',
-      only_latest_failure: 'Only the latest failure is available',
+const NODE_STATES_EN: Partial<Record<ExecutionState, string>> = {
+  active: 'RUN',
+  retrying: 'RETRY',
+  escalated: 'ESC',
+  passed: 'OK',
+  failed: 'FAIL',
+};
+
+const TUTORIAL_CHAPTERS_EN: readonly {
+  title: string;
+  summary: string;
+  points: readonly string[];
+}[] = [
+  {
+    title: '1. Plain-language architecture (the relay race)',
+    summary: 'VibeBaton passes work down a relay. Each tier of models takes the part it is suited to.',
+    points: [
+      'L0 (You + Architect): Settle the requirements and check commands in Blueprint, then read the battle report in Sign-off and decide whether to merge to main.',
+      'L1 (Planner & Milestone Reviewer): Splits the RFC into ordered milestones and verifies every milestone integration.',
+      'L2 (Core work & per-task review): Takes the core tasks, picks up L3 tasks that escalate after getting stuck, and reviews the code of each routine task.',
+      'L3 (OpenCode Go Workers): Runs routine modules fast in parallel using isolated Git worktrees and file whitelists.',
+      'Mechanical gate: Free local tests and static checks catch basic mistakes first; only then does L2 review the work.',
+    ],
+  },
+  {
+    title: '2. Your first real run in the workbench',
+    summary: 'Real work happens in the workbench in three steps: Blueprint, Build, Sign-off. Use Back to workbench in the header to begin.',
+    points: [
+      'Blueprint: pick the project folder and connect an AI tool, talk the goal through with the architect model (or paste a finished RFC), check the team and budget, then click Confirm Blueprint & start building.',
+      'Build: the task map updates as work progresses; click any step to see what happened there. You are alerted when a decision needs you.',
+      'Sign-off: read the battle report and changed files, then Approve & merge or Request changes. After merging you can still roll back until the main branch gets a new commit.',
+    ],
+  },
+  {
+    title: '3. Beginner FAQ & troubleshooting',
+    summary: 'The most common questions when you start out.',
+    points: [
+      'Q: How does the Lab canvas relate to real runs? The Lab only simulates and never runs anything; the task map of a real run is on the Build page of the workbench. To reuse a Lab lineup, click Launch with this lineup in the banner.',
+      'Q: How do I spend the least? In the Blueprint launch bar, click Change project defaults and set the budget profile to Eco. You can rehearse first in the Lab with Starter 2-Tier Flow or OpenCode Go Bulk Factory.',
+      'Q: What happens on 429 rate limits or timeouts? Only that provider pauses in cooldown while sibling workers continue and stuck tasks auto-escalate.',
+      'Q: Is my main branch safe overnight? Yes - work happens inside isolated Git worktrees on dev and awaits human final approval.',
+    ],
+  },
+];
+
+const LEGEND_TIERS_EN: readonly { key: string; name: string; desc: string }[] = [
+  { key: 'L0', name: 'L0 - brainstorm & Sign-Off', desc: 'Interactive specification alignment and final human gate.' },
+  { key: 'L1', name: 'L1 - planner & milestone gate', desc: 'Decomposes RFC into a milestone DAG and audits final delivery.' },
+  { key: 'L2', name: 'L2 - critical & micro review', desc: 'Handles core architecture tasks, escalations, and per-task code review.' },
+  { key: 'L3', name: 'L3 - parallel bulk workers', desc: 'Runs high-concurrency routine implementation tasks via OpenCode Go.' },
+  { key: 'GATE', name: 'Mechanical gate', desc: 'Runs deterministic unit tests & lint checks before spending review quota.' },
+  { key: 'MERGE', name: 'Milestone merge', desc: 'Verifies file whitelists and squash-merges completed worktrees.' },
+];
+
+const LEGEND_EDGES_EN: readonly { tone: 'normal' | 'retry' | 'escalate'; name: string; desc: string }[] = [
+  { tone: 'normal', name: 'Forward / pass', desc: 'Normal forward handoff (labeled pass or approve; blue pulse while active, neutral once traversed).' },
+  { tone: 'retry', name: 'Self-heal / minor fix', desc: 'Sent back for rework when a check fails or review rejects (labeled fail, reject, or minor_fix); the Max loops set on the retry edge itself caps the rounds; if the edge has none, the setting on a node in the loop applies.' },
+  { tone: 'escalate', name: 'Circuit-breaker escalate', desc: 'Escalation handoff path (labeled escalate) handing stuck L3 tasks to L2 specialists.' },
+];
+
+const SHORTCUTS_EN: readonly { keys: string; desc: string }[] = [
+  { keys: 'Space', desc: 'Play or pause simulation playback' },
+  { keys: 'Left / Right', desc: 'Step backward or forward one frame' },
+  { keys: 'Delete / Backspace', desc: 'Remove selected canvas node or edge' },
+  { keys: 'Ctrl / Cmd + K', desc: 'Open the command palette to search pages and actions (anywhere)' },
+  { keys: 'Alt + T', desc: 'Toggle Term Lens (anywhere)' },
+];
+
+const GUIDED_STEPS_EN: readonly { title: string; hint: string }[] = [
+  { title: 'Blueprint', hint: 'Describe what you want to build and shape the plan with the architect model.' },
+  { title: 'Build', hint: 'Watch the models plan, write, test, and review each task.' },
+  { title: 'Sign-Off', hint: 'Review the result and decide whether it lands on your main branch.' },
+];
+
+const en = {
+  approvalPolicy: APPROVAL_POLICY_EN,
+  settings: SETTINGS_EN,
+  palette: PALETTE_EN,
+  landing: {
+    unavailable: 'This place cannot be opened right now: {reason}. Staying at {parent}.',
+    pendingSelection: 'Handle the pending decision first; the selected task will show afterwards',
+    needs_local: 'Needs a local Studio connection',
+    not_in_lab: 'Unavailable in Workflow Lab',
+    stage_mismatch: 'Run stage has changed',
+    no_decision: 'No decision is waiting',
+    section_missing: 'Section is unavailable',
+    item_missing: 'Item could not be found',
+    timeout: 'Loading timed out',
+    invalid_params: 'Invalid parameters',
+    only_latest_failure: 'Only the latest failure is available',
+  } satisfies { unavailable: string; pendingSelection: string } & Record<ReasonCode, string>,
+  docTitle: 'VibeBaton - Multi-Agent Workflow Canvas',
+  header: {
+    localConnected: 'Local mode',
+    standaloneDemo: 'Standalone demo',
+    languageAria: 'Interface language',
+    guideButton: 'Guide',
+    switchToLight: 'Switch to light theme',
+    switchToDark: 'Switch to dark theme',
+    soundButtonAria: 'Liquid sound effects settings',
+    soundTitle: 'Interface sounds',
+    soundToggleLabel: 'Sound effects',
+    soundVolumeLabel: 'Volume',
+    soundPreview: 'Preview',
+    soundOn: 'On',
+    soundOff: 'Off',
+    modeReplay: 'Replay',
+    /** Navigation between the workbench and the offline workflow lab. */
+    lab: 'Workflow Lab',
+    backToWorkbench: 'Back to workbench',
+    projectDefaults: 'Project defaults',
+  },
+  tabs: {
+    ariaLabel: 'Workspace views',
+    canvas: 'Canvas',
+    sidebar: 'Sidebar',
+    inspector: 'Inspector',
+  },
+  splitPane: {
+    sidebarHandleLabel: 'Resize sidebar',
+    inspectorHandleLabel: 'Resize inspector',
+    resizeHint: 'Double-click to reset the pane width.',
+  },
+  sidebar: {
+    presetsTitle: 'Presets',
+    nodePaletteTitle: 'Node palette',
+    importExportTitle: 'Import / export',
+    importButton: 'Import .baton.json',
+    exportButton: 'Export JSON',
+    shareButton: 'Share link',
+    validationTitle: 'Validation',
+    notValidated: 'Not validated',
+    valid: 'Valid',
+    validWithWarnings: (count: number) => `Valid - ${count} warnings`,
+    invalidWithErrors: (count: number) => `Invalid - ${count} errors`,
+    presetCounts: (nodes: number, edges: number) => `${nodes} nodes - ${edges} edges`,
+    difficulty: {
+      beginner: 'Beginner',
+      intermediate: 'Intermediate',
+      pro: 'Pro',
+      expert: 'Expert',
+      live: 'Live',
+    } as Record<string, string>,
+    roleMustBeString: (index: number) => `nodes[${index}].role must be a string`,
+    liveRunTitle: 'Live run workflow',
+    liveRunHint: 'Click to view real milestones & tasks on canvas',
+    liveRunTasks: (passed: number, total: number) => `${passed}/${total} tasks`,
+    liveRunActiveBadge: 'Live sync',
+  },
+  transfer: {
+    sectionTitle: 'Save, import & share',
+    sectionSubtitle: 'A recipe (.baton.json) is the workflow itself, saved as a file or link. A run case (.baton-case.json) is a recorded run you can import and replay on the canvas.',
+    recipeBadge: 'Recipe',
+    caseBadge: 'Run case',
+    importCard: {
+      title: 'Import recipe or case',
+      desc: 'Load a file or paste JSON or a recipe link.',
     },
-    docTitle: 'VibeBaton - Multi-Agent Workflow Canvas',
-    header: {
-      localConnected: 'Local mode',
-      standaloneDemo: 'Standalone demo',
-      languageAria: 'Interface language',
-      guideButton: 'Guide',
-      switchToLight: 'Switch to light theme',
-      switchToDark: 'Switch to dark theme',
-      soundButtonAria: 'Liquid sound effects settings',
-      soundTitle: 'Interface sounds',
-      soundToggleLabel: 'Sound effects',
-      soundVolumeLabel: 'Volume',
-      soundPreview: 'Preview',
-      soundOn: 'On',
-      soundOff: 'Off',
-      modeReplay: 'Replay',
-      lab: 'Workflow Lab',
-      backToWorkbench: 'Back to workbench',
-      projectDefaults: 'Project defaults',
+    exportRecipeCard: {
+      title: 'Export recipe',
+      desc: 'Save or share the current workflow.',
     },
-    tabs: {
-      ariaLabel: 'Workspace views',
-      canvas: 'Canvas',
-      sidebar: 'Sidebar',
-      inspector: 'Inspector',
+    exportCaseCard: {
+      title: 'Export run case',
+      desc: 'Create a replay case with sensitive details removed.',
     },
-    splitPane: {
-      sidebarHandleLabel: 'Resize sidebar',
-      inspectorHandleLabel: 'Resize inspector',
-      resizeHint: 'Double-click to reset the pane width.',
-    },
-    sidebar: {
-      presetsTitle: 'Presets',
-      nodePaletteTitle: 'Node palette',
-      importExportTitle: 'Import / export',
-      importButton: 'Import .baton.json',
-      exportButton: 'Export JSON',
-      shareButton: 'Share link',
-      validationTitle: 'Validation',
-      notValidated: 'Not validated',
-      valid: 'Valid',
-      validWithWarnings: (count) => `Valid - ${count} warnings`,
-      invalidWithErrors: (count) => `Invalid - ${count} errors`,
-      presetCounts: (nodes, edges) => `${nodes} nodes - ${edges} edges`,
-      difficulty: {
-        beginner: 'Beginner',
-        intermediate: 'Intermediate',
-        pro: 'Pro',
-        expert: 'Expert',
-        live: 'Live',
-      },
-      roleMustBeString: (index) => `nodes[${index}].role must be a string`,
-      liveRunTitle: 'Live run workflow',
-      liveRunHint: 'Click to view real milestones & tasks on canvas',
-      liveRunTasks: (passed, total) => `${passed}/${total} tasks`,
-      liveRunActiveBadge: 'Live sync',
-    },
-    transfer: {
-      sectionTitle: 'Save, import & share',
-      sectionSubtitle: 'A recipe (.baton.json) is the workflow itself, saved as a file or link. A run case (.baton-case.json) is a recorded run you can import and replay on the canvas.',
-      recipeBadge: 'Recipe',
-      caseBadge: 'Run case',
-      importCard: {
-        title: 'Import recipe or case',
-        desc: 'Load a file or paste JSON or a recipe link.',
-      },
-      exportRecipeCard: {
-        title: 'Export recipe',
-        desc: 'Save or share the current workflow.',
-      },
-      exportCaseCard: {
-        title: 'Export run case',
-        desc: 'Create a replay case with sensitive details removed.',
-      },
-      importModal: {
-        title: 'Import recipe or case',
-        dropHint: 'Drop a .baton.json or .baton-case.json file here, or choose a file.',
-        pasteLabel: 'Paste JSON or a recipe link',
-        detectRecipe: 'Recipe detected',
-        detectCase: 'Run case detected',
-        invalid: 'Enter a valid recipe, case, or recipe link.',
-        nodes: 'Nodes',
-        edges: 'Edges',
-        duration: 'Duration',
-        tasks: 'Tasks',
-        validationOk: 'Validation passed',
-        validationFail: 'Validation failed',
-        redactionClean: 'Redaction verified',
-        redactionWarn: 'Review redaction',
-        applyRecipe: 'Apply recipe to canvas',
-        loadCase: 'Load & replay case',
-        overwriteWarning: 'Continuing will replace the current canvas.',
-        errors: {
-          sizeLimit: 'Transfer payload exceeds the 4 MB size limit.',
-          notTransfer: 'Enter a recipe, replay case, or recipe share link.',
-          caseSchema: 'Case bundle must have schema_version baton-case/v1.',
-          caseFields: 'Case bundle requires case_id, title, summary, and created_at strings.',
-          caseTutorialFlag: 'isOfficialTutorial must be a boolean.',
-          caseMeta: 'Case meta requires run metrics, models, stages, and billing.',
-          caseRedaction: 'Case redaction_report requires all redaction counts and a clean flag.',
-          caseTraceEmpty: 'Case trace must contain at least one event.',
-          caseTraceEvent: 'Each trace event requires a numeric seq and timestamp, a kind, and replay fields.',
-          unreachableNode: (id) => `Unreachable node '${id}'`,
-          // English mirrors the validator's own wording, so English output is unchanged.
-          graph: {
-            notObject: (path) => `${path} must be a JSON object`,
-            missingField: (path, name) => `${path} is missing required field '${name}'`,
-            wrongType: (path, name, type) => `${path}.${name} must have type ${type}`,
-            unknownNodeType: (type, path) => `Unknown node type '${type}' at ${path}.type`,
-            badPosition: (path) => `${path}.position must have finite numeric x and y`,
-            handlesNotStrings: (path) => `${path} handles must be strings`,
-            maxLoopsNotInteger: (path) => `${path}.max_loops must be an integer`,
-            noNodes: 'Workflow graph must contain at least one node',
-            duplicateNode: (id) => `Duplicate node id '${id}'`,
-            duplicateEdge: (id) => `Duplicate edge id '${id}'`,
-            danglingSource: (edge, node) => `Edge '${edge}' has dangling source '${node}'`,
-            danglingTarget: (edge, node) => `Edge '${edge}' has dangling target '${node}'`,
-            noEntry: 'Workflow graph has no entry nodes',
-            unboundedCycle: (path) => `Unbounded cycle without max_loops >= 1: ${path}`,
-          },
+    importModal: {
+      title: 'Import recipe or case',
+      dropHint: 'Drop a .baton.json or .baton-case.json file here, or choose a file.',
+      pasteLabel: 'Paste JSON or a recipe link',
+      detectRecipe: 'Recipe detected',
+      detectCase: 'Run case detected',
+      invalid: 'Enter a valid recipe, case, or recipe link.',
+      nodes: 'Nodes',
+      edges: 'Edges',
+      duration: 'Duration',
+      tasks: 'Tasks',
+      validationOk: 'Validation passed',
+      validationFail: 'Validation failed',
+      redactionClean: 'Redaction verified',
+      redactionWarn: 'Review redaction',
+      applyRecipe: 'Apply recipe to canvas',
+      loadCase: 'Load & replay case',
+      overwriteWarning: 'Continuing will replace the current canvas.',
+      errors: {
+        sizeLimit: 'Transfer payload exceeds the 4 MB size limit.',
+        notTransfer: 'Enter a recipe, replay case, or recipe share link.',
+        caseSchema: 'Case bundle must have schema_version baton-case/v1.',
+        caseFields: 'Case bundle requires case_id, title, summary, and created_at strings.',
+        caseTutorialFlag: 'isOfficialTutorial must be a boolean.',
+        caseMeta: 'Case meta requires run metrics, models, stages, and billing.',
+        caseRedaction: 'Case redaction_report requires all redaction counts and a clean flag.',
+        caseTraceEmpty: 'Case trace must contain at least one event.',
+        caseTraceEvent: 'Each trace event requires a numeric seq and timestamp, a kind, and replay fields.',
+        unreachableNode: (id: string) => `Unreachable node '${id}'`,
+        // English mirrors the validator's own wording, so English output is unchanged.
+        graph: {
+          notObject: (path: string) => `${path} must be a JSON object`,
+          missingField: (path: string, name: string) => `${path} is missing required field '${name}'`,
+          wrongType: (path: string, name: string, type: string) => `${path}.${name} must have type ${type}`,
+          unknownNodeType: (type: string, path: string) => `Unknown node type '${type}' at ${path}.type`,
+          badPosition: (path: string) => `${path}.position must have finite numeric x and y`,
+          handlesNotStrings: (path: string) => `${path} handles must be strings`,
+          maxLoopsNotInteger: (path: string) => `${path}.max_loops must be an integer`,
+          noNodes: 'Workflow graph must contain at least one node',
+          duplicateNode: (id: string) => `Duplicate node id '${id}'`,
+          duplicateEdge: (id: string) => `Duplicate edge id '${id}'`,
+          danglingSource: (edge: string, node: string) => `Edge '${edge}' has dangling source '${node}'`,
+          danglingTarget: (edge: string, node: string) => `Edge '${edge}' has dangling target '${node}'`,
+          noEntry: 'Workflow graph has no entry nodes',
+          unboundedCycle: (path: string) => `Unbounded cycle without max_loops >= 1: ${path}`,
         },
       },
-      exportRecipeModal: {
-        title: 'Export recipe',
-        assurance: 'Contains the workflow structure and every node setting as shown on the canvas, including models and gate commands. No run records or project files. Check the JSON preview before sharing.',
-        download: 'Download .baton.json',
-        copyJson: 'Copy JSON',
-        copyLink: 'Copy recipe link',
-        copied: 'Copied to clipboard',
-        previewToggle: 'JSON preview',
-        counts: (nodes, edges) => `${nodes} ${nodes === 1 ? 'node' : 'nodes'} - ${edges} ${edges === 1 ? 'edge' : 'edges'}`,
-        manualCopyHint: 'Copy the selected text below.',
-      },
-      exportCaseModal: {
-        title: 'Export run case',
-        titleLabel: 'Case title',
-        includeReviews: 'Include sanitized review summaries',
-        anonymize: 'Anonymize run ID',
-        checklistTitle: 'Redaction checklist',
-        secrets: 'Secrets redacted',
-        paths: 'Paths anonymized',
-        emails: 'Emails redacted',
-        ips: 'Private IP addresses redacted',
-        diffs: 'Raw diffs removed',
-        stacks: 'Stack traces removed',
-        verifiedClean: 'Redaction verified',
-        notClean: 'Review redaction before sharing',
-        download: 'Download .baton-case.json',
-        copyJson: 'Copy case JSON',
-        copied: 'Copied',
-        defaultTitle: 'Run replay',
-        previewReplay: 'Preview in replay player',
-        loading: 'Preparing run case...',
-        error: 'Could not prepare the run case.',
-      },
-      playback: {
-        startPrefix: 'Start: ',
-        switcherLabel: 'Choose a replay case',
-        importAnother: 'Import another case',
-        summaryPill: (elapsed, passed, total, { separator = ' | ', clean = true } = {}) =>
-          [elapsed, `${passed}/${total} tasks`, clean ? 'sanitized replay' : 'review redaction'].join(separator),
-      },
     },
-    nodeTypes: {
-      planner_node: 'Planner',
-      router_node: 'Router',
-      worker_node: 'Worker',
-      gate_node: 'Gate',
-      reviewer_node: 'Reviewer',
-      merge_node: 'Merge',
-      human_gate_node: 'Human gate',
+    exportRecipeModal: {
+      title: 'Export recipe',
+      assurance: 'Contains the workflow structure and every node setting as shown on the canvas, including models and gate commands. No run records or project files. Check the JSON preview before sharing.',
+      download: 'Download .baton.json',
+      copyJson: 'Copy JSON',
+      copyLink: 'Copy recipe link',
+      copied: 'Copied to clipboard',
+      previewToggle: 'JSON preview',
+      counts: (nodes: number, edges: number) => `${nodes} ${nodes === 1 ? 'node' : 'nodes'} - ${edges} ${edges === 1 ? 'edge' : 'edges'}`,
+      manualCopyHint: 'Copy the selected text below.',
     },
-    nodeStates: {
-      active: 'RUN',
-      retrying: 'RETRY',
-      escalated: 'ESC',
-      passed: 'OK',
-      failed: 'FAIL',
-    },
-    nodeCard: {
-      parallelWorkersTitle: 'Parallel workers',
-      microReview: 'Micro review',
-      manual: 'Custom model',
-    },
-    liveClock: {
-      live: 'LIVE',
-      liveBadgeLabel: 'Live timer running',
-    },
-    attention: {
-      humanAttentionRequired: 'Human attention required',
-      waitingHuman: 'Human decision required',
-      readyForFinalGate: 'Ready for final gate',
-      failed: 'Run failed',
-      paused: 'Run paused',
-      longCooldown: 'Provider quota cooldown',
-      approve: 'Approve',
-      reject: 'Reject',
-      resume: 'Resume',
-      viewBattleReport: 'View Battle Report',
-      enableDesktopAlerts: 'Enable desktop alerts',
-      notificationsEnabled: 'Desktop alerts enabled',
-      notificationsBlocked: 'Desktop alerts blocked',
-      dismiss: 'Dismiss',
-      rejectNotePlaceholder: 'Reason for rejection',
-      fallbackDetails: {
-        waiting_human: 'The run is waiting for a human decision.',
-        ready_for_final_gate: 'All milestones passed and the run is ready for final review.',
-        failed: 'The run stopped because of an error.',
-        paused: 'The run is paused.',
-        long_cooldown: 'A task is waiting for its provider quota to recover.',
-      },
-      docTitlePrefix: '[! ',
-      badges: {
-        waiting_human: 'Human decision',
-        ready_for_final_gate: 'Final gate',
-        failed: 'Failed',
-        paused: 'Paused',
-        long_cooldown: 'Quota cooldown',
-      },
+    exportCaseModal: {
+      title: 'Export run case',
+      titleLabel: 'Case title',
+      includeReviews: 'Include sanitized review summaries',
+      anonymize: 'Anonymize run ID',
+      checklistTitle: 'Redaction checklist',
+      secrets: 'Secrets redacted',
+      paths: 'Paths anonymized',
+      emails: 'Emails redacted',
+      ips: 'Private IP addresses redacted',
+      diffs: 'Raw diffs removed',
+      stacks: 'Stack traces removed',
+      verifiedClean: 'Redaction verified',
+      notClean: 'Review redaction before sharing',
+      download: 'Download .baton-case.json',
+      copyJson: 'Copy case JSON',
+      copied: 'Copied',
+      defaultTitle: 'Run replay',
+      previewReplay: 'Preview in replay player',
+      loading: 'Preparing run case...',
+      error: 'Could not prepare the run case.',
     },
     playback: {
-      scenarioAria: 'Scenario',
-      scenarios: {
-        happy_path: 'Happy path',
-        gate_retry: 'Gate retry',
-        escalate: 'Escalate',
-      },
-      scenarioModeBadge: 'Dry-run script',
-      scenarioDescriptions: {
-        happy_path: 'Rehearses a smooth pass where coding and checks succeed on the first try (read-only preview, uses no quota).',
-        gate_retry: 'Rehearses a failed check on attempt 1 so you can see the automatic fix-and-retest loop.',
-        escalate: 'Rehearses a tough review finding on attempt 1 so you can see the task handed off to a stronger model.',
-      },
-      scenarioUnsupported: {
-        gate_retry: (presetName) => `"${presetName}" has no failed-check retry loop, so it follows the same path as Happy path.`,
-        escalate: (presetName) => `"${presetName}" has no reviewer escalation step, so it follows the same path as Happy path.`,
-      },
-      switchScenarioPreset: (presetName, scriptLabel) => `Switch to "${presetName}" to preview ${scriptLabel}`,
-      replayButton: 'Stage 1 real-run replay (60x)',
-      replayTitle: 'VibeBaton\'s real record of building its own Stage 1: 107 minutes replayed at 60x',
-      exitReplay: 'Exit replay',
-      play: 'Play',
-      pause: 'Pause',
-      stepBack: 'Step back',
-      stepForward: 'Step forward',
-      reset: 'Reset playback',
-      speedAria: (speed) => `Playback speed ${speed}x`,
-      stepCount: (step, total) => `Step ${step} / ${total}`,
-      ready: 'Ready',
-      waitValidation: 'Rehearsal starts once the workflow passes validation',
-      traceKinds: {
-        node_started: 'Node started',
-        node_completed: 'Node completed',
-        node_failed: 'Node failed',
-        edge_traversed: 'Edge traversed',
-        loop_limit_reached: 'Loop limit reached',
-        graph_completed: 'Workflow completed',
-        graph_halted: 'Workflow halted',
-      },
-    },
-    inspector: {
-      asideAria: 'Workflow inspector',
-      tablistAria: 'Workflow inspector views',
-      tabInspector: 'Inspector',
-      tabTrace: 'Rehearsal & replay trace',
-      detailsId: 'ID',
-      detailsName: 'Name',
-      detailsDifficulty: 'Difficulty',
-      detailsDescription: 'Description',
-      detailsNodes: 'Nodes',
-      detailsEdges: 'Edges',
-      emptyHint: 'Click a node or edge on the canvas to edit its name, role, model and loop limit.',
-      nodeHeadingPrefix: 'Node',
-      edgeHeadingPrefix: 'Edge',
-      fields: {
-        label: 'Label',
-        role: 'Role',
-        provider: 'Provider',
-        model: 'Model',
-        maxLoops: 'Max loops',
-        sourceHandle: 'Route condition (source handle)',
-        sourceHandlePlaceholder: 'e.g. pass, fail, critical',
-        targetHandle: 'Target handle',
-        targetHandlePlaceholder: 'usually in',
-      },
-      saveHotReload: 'Save to baton.toml (Hot-Reload)',
-      canvasImmediateNote: 'Edits here change only this Lab recipe, not your project. To change each role\'s default model, go to Settings > Project.',
-      demoHotSwapHintPrefix: 'Run ',
-      demoHotSwapHintSuffix: ' locally to hot-swap models',
-      traceTitle: 'Trace',
-      traceAria: 'Simulation trace',
-      noTrace: 'No trace yet.',
-      liveSectionAria: 'Live run',
-      liveTitle: 'Live run',
-      reconnecting: 'reconnecting...',
-      runSyncing: 'Loading selected run...',
-      runSyncFailed: 'Selected run failed to load. Refresh or choose another run.',
-      runHistoryLabel: 'Run history',
-      runHistoryOption: (id, status, passed, total, elapsed) => `${id} - ${status} (${passed}/${total} - ${elapsed})`,
-      stageTimingTitle: 'Stage timing',
-      modelRuntimeTitle: 'Model runtime',
-      billingTitle: 'Token usage & cost',
-      billingTotalCost: (usd) => `Total cost ${usd}`,
-      billingTokens: (prompt, completion, cached) => `Prompt ${prompt} - Completion ${completion} - Cached ${cached}`,
-      billingPerModel: (prompt, completion) => `Prompt ${prompt} - Completion ${completion}`,
-      billingExactBadge: 'Exact billing',
-      billingNotReported: 'Not reported',
-      billingCoverage: (reported, total) => `${reported} of ${total} calls reported usage`,
-      totalElapsed: (elapsed) => `Total: ${elapsed}`,
-      estimatedTag: 'est.',
-      callCount: (count) => `${count} calls`,
-      avgDuration: (avg) => `avg ${avg}`,
-      taskDetailHint: 'Click any task row to inspect gates, files, and audit logs',
-      taskDetailTitle: 'Task audit details',
-      taskDetailModel: 'Assigned model',
-      taskDetailDuration: 'Duration',
-      taskDetailCounters: (heal, reject, escalated) => `Fixed and retried itself ${heal} - Sent back by review ${reject} - Handed to a stronger role ${escalated}`,
-      taskDetailFiles: 'Files it may change',
-      taskDetailLastError: 'Latest error',
-      taskDetailEvents: 'Events of this task',
-      taskDetailNoEvents: 'No events recorded for this task yet.',
-      startRealRun: 'Go to Guided mode to start a run',
-      battleReport: 'Battle Report',
-      pauseRun: 'Pause',
-      resumeRun: 'Resume',
-      decisionNote: 'Decision note (optional)',
-      approve: 'Approve',
-      reject: 'Reject',
-      tasksAria: 'Run tasks',
-      table: {
-        id: 'ID',
-        title: 'Title',
-        tier: 'Tier',
-        status: 'Status',
-        assignee: 'Assignee',
-      },
-      noTasks: 'No tasks yet.',
-      noRuns: 'No runs yet.',
-      runStatuses: {
-        PLANNING: 'Planning',
-        IN_PROGRESS: 'In progress',
-        REVIEWING: 'Reviewing',
-        GATE_CHECKING: 'Gate checking',
-        COOLDOWN: 'Quota cooldown',
-        RUNNING: 'Running',
-        PAUSED: 'Paused',
-        WAITING_HUMAN: 'Waiting for human',
-        READY_FOR_FINAL_GATE: 'Ready for final gate',
-        COMPLETED: 'Completed',
-        FAILED: 'Failed',
-        HALTED: 'Halted',
-        SUPERSEDED: 'Superseded',
-        SKIPPED: 'Skipped',
-        IDLE: 'Idle',
-        PASSED: 'Passed',
-        PENDING: 'Pending',
-        REJECTED: 'Rejected',
-        CANCELLED: 'Cancelled',
-        ESCALATED: 'Escalated',
-        UNKNOWN: 'Unknown',
-      },
-      eventLogTitle: 'Event log',
-      eventLogAria: 'Run event log',
-      mergeConflictEventKinds: {
-        merge_conflict_detected: 'Merge conflict detected',
-        merge_conflict_resolved: 'Merge conflict resolved',
-        merge_conflict_failed: 'Merge conflict resolution failed',
-      },
-      noEvents: 'No events yet.',
-      originalNote: 'Original note',
-      planningStageLabel: '01_PLAN',
-      panelStageLabel: 'Specialist panel',
-      liveGraphNodes: {
-        specialist: 'Specialist',
-        synthesizer: 'Synthesizer',
-      },
-      modalReportTitle: 'Battle Report',
-      reportRendered: 'Rendered',
-      reportRaw: 'Raw Markdown',
-      reportCopy: 'Copy Markdown',
-      copiedInline: 'Copied',
-      rfcSourceLegend: 'RFC source',
-      rfcMarkdownOption: 'RFC markdown',
-      rfcRepoPathOption: 'Repo path',
-      rfcMarkdownAria: 'RFC markdown',
-      rfcRepoPathAria: 'Repo path',
-      runModeLabel: 'Mode',
-      runModes: {
-        overnight: 'overnight',
-        interactive: 'interactive',
-      },
-      cancel: 'Cancel',
-      startRun: 'Start run',
-      errors: {
-        enterRelativePath: 'Enter a path relative to the repository.',
-      },
-      modalCloseAria: 'Close dialog',
-    },
-    toasts: {
-      imported: (name) => `Imported ${name}`,
-      loadedShared: (name) => `Loaded shared recipe: ${name}`,
-      invalidShared: (reason) => `Invalid shared recipe link: ${reason}`,
-      shareCopied: 'Shareable link copied to clipboard',
-      shareUpdatedBar: 'Shareable URL updated in address bar',
-      replayLoaded: 'Stage 1 Real Run (v0.2.0 - 107m @ 60x) loaded',
-      unknownPreset: (id) => `Unknown preset '${id}'`,
-      savedRole: (role, model) => `Saved ${role} -> ${model} (hot-reloaded)`,
-      reportCopied: 'Battle report copied to clipboard',
-    },
-    quickStart: {
-      title: 'Quick start & tutorial',
-      subtitle: 'VibeBaton has a team of models build software as a relay: settle the plan in Blueprint, let it build, then you sign off and merge. This is the Lab: everything here is a simulation and never touches your project. To do real work, use Back to workbench in the header.',
-      tablistAria: 'Guide sections',
-      tabQuickStart: 'Quick start',
-      tabLegend: 'Legend & shortcuts',
-      tabTutorial: 'Tutorial',
-      steps: {
-        tryStarterTitle: 'Play the Starter 2-Tier Flow simulation',
-        tryStarterDesc: 'Switch the canvas to the minimal OpenCode Go two-tier workflow and play one run that goes smoothly.',
-        watchReplayTitle: 'Watch a real development replay (60x)',
-        watchReplayDesc: 'The real record of VibeBaton building itself: 3 milestones, gate catches and one escalation.',
-        inspectNodeTitle: 'Inspect and edit a worker node',
-        inspectNodeDesc: 'Select a worker node on the canvas and change its tool and model on the right. Share the edited workflow with Export recipe on the left.',
-      },
-      tutorialChapters: [
-        {
-          title: '1. Plain-language architecture (the relay race)',
-          summary: 'VibeBaton passes work down a relay. Each tier of models takes the part it is suited to.',
-          points: [
-            'L0 (You + Architect): Settle the requirements and check commands in Blueprint, then read the battle report in Sign-off and decide whether to merge to main.',
-            'L1 (Planner & Milestone Reviewer): Splits the RFC into ordered milestones and verifies every milestone integration.',
-            'L2 (Core work & per-task review): Takes the core tasks, picks up L3 tasks that escalate after getting stuck, and reviews the code of each routine task.',
-            'L3 (OpenCode Go Workers): Runs routine modules fast in parallel using isolated Git worktrees and file whitelists.',
-            'Mechanical gate: Free local tests and static checks catch basic mistakes first; only then does L2 review the work.',
-          ],
-        },
-        {
-          title: '2. Your first real run in the workbench',
-          summary: 'Real work happens in the workbench in three steps: Blueprint, Build, Sign-off. Use Back to workbench in the header to begin.',
-          points: [
-            'Blueprint: pick the project folder and connect an AI tool, talk the goal through with the architect model (or paste a finished RFC), check the team and budget, then click Confirm Blueprint & start building.',
-            'Build: the task map updates as work progresses; click any step to see what happened there. You are alerted when a decision needs you.',
-            'Sign-off: read the battle report and changed files, then Approve & merge or Request changes. After merging you can still roll back until the main branch gets a new commit.',
-          ],
-        },
-        {
-          title: '3. Beginner FAQ & troubleshooting',
-          summary: 'The most common questions when you start out.',
-          points: [
-            'Q: How does the Lab canvas relate to real runs? The Lab only simulates and never runs anything; the task map of a real run is on the Build page of the workbench. To reuse a Lab lineup, click Launch with this lineup in the banner.',
-            'Q: How do I spend the least? In the Blueprint launch bar, click Change project defaults and set the budget profile to Eco. You can rehearse first in the Lab with Starter 2-Tier Flow or OpenCode Go Bulk Factory.',
-            'Q: What happens on 429 rate limits or timeouts? Only that provider pauses in cooldown while sibling workers continue and stuck tasks auto-escalate.',
-            'Q: Is my main branch safe overnight? Yes - work happens inside isolated Git worktrees on dev and awaits human final approval.',
-          ],
-        },
-      ],
-      legendTiersTitle: 'Tier roles & responsibilities',
-      legendTiers: [
-        { key: 'L0', name: 'L0 - brainstorm & Sign-Off', desc: 'Interactive specification alignment and final human gate.' },
-        { key: 'L1', name: 'L1 - planner & milestone gate', desc: 'Decomposes RFC into a milestone DAG and audits final delivery.' },
-        { key: 'L2', name: 'L2 - critical & micro review', desc: 'Handles core architecture tasks, escalations, and per-task code review.' },
-        { key: 'L3', name: 'L3 - parallel bulk workers', desc: 'Runs high-concurrency routine implementation tasks via OpenCode Go.' },
-        { key: 'GATE', name: 'Mechanical gate', desc: 'Runs deterministic unit tests & lint checks before spending review quota.' },
-        { key: 'MERGE', name: 'Milestone merge', desc: 'Verifies file whitelists and squash-merges completed worktrees.' },
-      ],
-      legendEdgesTitle: 'What the edge colours mean',
-      legendEdges: [
-        { tone: 'normal', name: 'Forward / pass', desc: 'Normal forward handoff (labeled pass or approve; blue pulse while active, neutral once traversed).' },
-        { tone: 'retry', name: 'Self-heal / minor fix', desc: 'Sent back for rework when a check fails or review rejects (labeled fail, reject, or minor_fix); the Max loops set on the retry edge itself caps the rounds; if the edge has none, the setting on a node in the loop applies.' },
-        { tone: 'escalate', name: 'Circuit-breaker escalate', desc: 'Escalation handoff path (labeled escalate) handing stuck L3 tasks to L2 specialists.' },
-      ],
-      shortcutsTitle: 'Shortcuts & tips',
-      shortcuts: [
-        { keys: 'Space', desc: 'Play or pause simulation playback' },
-        { keys: 'Left / Right', desc: 'Step backward or forward one frame' },
-        { keys: 'Delete / Backspace', desc: 'Remove selected canvas node or edge' },
-        { keys: 'Ctrl / Cmd + K', desc: 'Open the command palette to search pages and actions (anywhere)' },
-        { keys: 'Alt + T', desc: 'Toggle Term Lens (anywhere)' },
-      ],
-      dontShowAgain: "Don't open automatically when I enter the Lab",
-      getStarted: 'Get started',
-    },
-    tour: {
-      startTourButton: 'Start tour',
-      startTourBanner: 'Follow the highlights for a 1-minute look around the Lab.',
-      stepProgress: (current, total) => `Step ${current} / ${total}`,
-      next: 'Next',
-      prev: 'Back',
-      skip: 'Skip',
-      finish: 'Finish',
-      clickHint: 'Click the highlight or Next to continue; try things out after the tour.',
-      steps: {
-        'live-run-card': {
-          title: 'Live run workflow',
-          description: 'Follow the selected run and its milestones on the canvas.',
-          hint: 'Click the live run card to open its workflow.',
-        },
-        'budget-profile': {
-          title: 'Budget profile',
-          description: 'Set cost and reasoning preferences for local runs.',
-          hint: 'Compare Eco, Balanced, and Max Quality.',
-        },
-        'recipe-plaza': {
-          title: 'Recipe Plaza',
-          description: 'Browse workflow presets by project type or local readiness.',
-          hint: 'After the tour, click a preset to load it onto the canvas.',
-        },
-        'canvas-workspace': {
-          title: 'Canvas and playback',
-          description: 'View and edit the workflow graph and play a simulation with the playback bar below.',
-          hint: 'After the tour, select a node or try the playback bar.',
-        },
-        'demo-playback': {
-          title: 'Real development replay',
-          description: 'Even offline, watch the real record of VibeBaton building itself.',
-          hint: 'After the tour, use Replay to load the record, then step through its events.',
-        },
-        'inspector-live-tab': {
-          title: 'Rehearsal & replay trace',
-          description: 'Lists each event in the replay; click one to jump to that step. Real runs are on the Build page of the workbench.',
-          hint: 'After the tour, click this tab to see the trace.',
-        },
-        'start-real-run-btn': {
-          title: 'Start a run',
-          description: 'Runs start in Guided mode, which shows the team, flow and budget for you to confirm before anything starts.',
-          hint: 'Click the button to go to Guided mode.',
-        },
-        'header-controls': {
-          title: 'Header',
-          description: 'Go back to the workbench, reopen the guide, look up the glossary, open the command palette (Ctrl+K) or toggle Term Lens. Language, theme and sound are in Settings.',
-          hint: 'Click Guide any time to return to this guide.',
-        },
-      },
-    },
-    tutorialDiagrams: {
-      relayCaption: 'The four-tier relay from planning to final approval.',
-      relayAria: 'The user sets the goal, the planner defines tasks, OpenCode Go workers implement them, and mechanical checks and code review precede final user approval.',
-      guidedFlowCaption: 'From blueprint to sign-off merge.',
-      guidedFlowAria: 'Settle the plan and team in Blueprint, confirm to start building, follow progress on the task map, then read the battle report and decide whether to merge.',
-      sandboxCaption: 'Parallel worktrees and path whitelist checks protect the main branch.',
-      sandboxAria: 'Workers edit in isolated Git worktrees. The path whitelist guard reverts out-of-scope changes, and merges to the main branch require final approval.',
-      l0User: 'L0 (user)',
-      l1Planner: 'L1 planner',
-      l3Workers: 'L3 OpenCode Go workers',
-      mechanicalGate: 'Mechanical gate',
-      l2Reviewer: 'L2 reviewer',
-      finalMerge: 'L0 final merge',
-      budgetRecipe: 'Blueprint + team',
-      wizardGuards: 'Confirm and build',
-      liveSync: 'Build: task map',
-      bilingualReport: 'Report + sign-off merge',
-      worktrees: 'Isolated Git worktrees',
-      whitelistRevert: 'Path whitelist revert',
-      mainBranch: 'Protected main branch',
-    },
-    recipePlaza: {
-      title: 'Recipe Plaza',
-      filters: {
-        all: 'All',
-        ready_on_host: 'Ready on host',
-        same_family: 'Single vendor',
-        bulk_batch: 'Bulk batch',
-        small_project: 'Small project',
-        audit: 'Audit',
-        panel: 'Panel & execute',
-      },
-      hostReady: 'Ready on host',
-      hostMissing: 'Missing on host',
-      costTiers: { low: 'Low cost', medium: 'Medium cost', high: 'High cost' },
-    },
-    budgetProfile: {
-      label: 'Budget profile',
-      options: {
-        eco: { label: 'Eco', tooltip: 'Favor lower-cost models and reasoning settings.' },
-        balanced: { label: 'Balanced', tooltip: 'Balance cost and reasoning effort across tasks.' },
-        max_quality: { label: 'Max quality', tooltip: 'Favor the strongest available models and highest reasoning effort.' },
-      },
-    },
-    pricing: {
-      title: 'Model pricing',
-      openButton: 'Model pricing',
-      syncButton: 'Sync official prices',
-      lastSynced: 'Last synced',
-      neverSynced: 'Never synced',
-      autoSyncEvery24h: 'Auto-sync every 24 hours',
-      stale: 'Cache is stale',
-      syncing: 'Syncing prices...',
-      syncFailed: 'Could not sync official prices',
-      columns: {
-        model: 'Model',
-        source: 'Source',
-        input: 'Input',
-        cached: 'Cached input',
-        output: 'Output',
-        actions: 'Actions',
-      },
-      unit: 'USD / 1M tokens',
-      sourceCustom: 'Custom',
-      sourceOfficialCache: 'Official cache',
-      sourceBuiltin: 'Built-in',
-      edit: 'Edit',
-      save: 'Save',
-      cancel: 'Cancel',
-      resetToOfficial: 'Reset to official',
-      invalidNumber: 'Enter a finite, non-negative number.',
-      saved: 'Prices saved',
-      saveFailed: 'Could not save custom prices',
-      close: 'Close',
-      searchLabel: 'Search models',
-      searchPlaceholder: 'Search model name, e.g. claude, gemini, gpt...',
-      clearSearch: 'Clear',
-      searchCount: (shown, total) => (shown === total ? `${total} models` : `Showing ${shown} of ${total}`),
-      noMatches: 'No models match your search.',
-      previousPage: 'Previous page',
-      nextPage: 'Next page',
-      pricePage: (page, total) => 'Page ' + page + ' of ' + total,
-    },
-    nodeReadiness: {
-      statuses: { ready: 'Ready', cooldown: 'Cooldown', missing: 'Missing' },
-      doctorButton: 'Test connection (5s)',
-      demoResultNote: 'Demo mode: simulated result',
-      doctorTimeout: 'Probe timed out after 5 seconds.',
-      latency: (milliseconds) => `${milliseconds} ms latency`,
-      installHint: 'Setup hint',
-      dshInstallHint: 'Install the DeepSeek Harness CLI and configure your DeepSeek Harness Gateway Key.',
-      pinModelOverride: 'Pin model override',
-    },
-    credentials: {
-      title: 'Credentials setup',
-      keyLabels: {
-        GEMINI_API_KEY: 'Gemini API Key',
-        DEEPSEEK_API_KEY: 'DeepSeek API Key (DeepSeek Harness)',
-        OPENAI_API_KEY: 'OpenAI API Key',
-        OPENCODE_API_KEY: 'DeepSeek Harness Gateway Key',
-        ANTHROPIC_API_KEY: 'Anthropic API Key',
-        CLAUDE_CODE_OAUTH_TOKEN: 'Claude Code token (from claude setup-token)',
-        VIBEBATON_ASSISTANT_API_KEY: 'Assistant API Key (HTTP endpoint)',
-      },
-      save: 'Save',
-      clear: 'Clear',
-      help: 'Kept on this computer only, never in a repository; after saving only a masked value is shown. Check sends one read-only request and uses no chat quota.',
-      notSet: 'Not set',
-      fromEnv: 'Set by an environment variable',
-      savedAs: 'Saved',
-      set: 'Set',
-      replace: 'Replace',
-      cancel: 'Cancel',
-      placeholder: 'Paste the key or token',
-      savedToast: 'Credential saved',
-      clearedToast: 'Credential cleared',
-      check: 'Check',
-      checking: 'Checking...',
-      verify: {
-        valid: 'Valid',
-        invalid: 'Invalid: check that the key is correct and still active',
-        unknown: 'Could not confirm',
-        not_set: 'Not set',
-        unsupported: 'This key cannot be checked online',
-      },
-      reasons: {
-        network: 'Service unreachable; check your network or proxy',
-        rate_limited: 'Rate limited, try again later',
-        unexpected_status: 'Unexpected response',
-        workspace_required: 'The key was accepted, but calls must name a workspace. Enter the Anthropic workspace ID below, then check again',
-        no_endpoint: 'No HTTP endpoint is set for the assistant',
-      },
-      workspace: {
-        label: 'Anthropic workspace ID',
-        help: 'Needed only for an organization-scoped Anthropic key. Copy it from the ID column on the Workspaces page of the Claude Console. Stored on this device and sent only to api.anthropic.com.',
-        placeholder: 'For example, wrkspc_...',
-        saved: 'Workspace ID saved',
-        cleared: 'Workspace ID cleared',
-      },
-    },
-    wizard: {
-      fields: {
-        goal: 'Goal',
-        constraints: 'Constraints',
-      },
-      readinessScore: (score) => `Readiness Score - ${score}/100`,
-      warnings: {
-        title: 'Warnings',
-        missingSections: 'Missing RFC sections',
-        missingVerificationCommand: 'Add a verification command to check the run automatically.',
-        unsafeForOvernight: 'Resolve the RFC readiness issues before starting an overnight run.',
-        ambiguityMarker: (marker) => `Replace the ambiguous marker "${marker}" with a concrete requirement.`,
-        questionInHeading: 'Rewrite the question in the RFC heading as a clear requirement.',
-        shortGoal: 'Write a goal of at least 40 characters.',
-        unnumberedAcceptance: 'Number the acceptance criteria.',
-      },
-      runModes: { overnight: 'Overnight', interactive: 'Interactive' },
-    },
-    guided: {
-      m3: GUIDED_M3_EN,
-      limits: {
-        title: 'Run limits',
-        none: 'No limits',
-        unavailable: 'Could not read the project run limits.',
-        description: 'A run pauses and waits for you when it reaches a limit. Changes apply the next time a run starts or resumes.',
-        fields: {
-          max_invocations: 'Model invocations',
-          max_model_minutes: 'Model working minutes',
-          max_reported_cost_usd: 'Reported cost limit (USD)',
-        },
-        costHint: '0 or empty means no limit. Only cost that models report is counted; an invocation that reports no cost adds nothing.',
-        save: 'Save run limits',
-        saved: 'Run limits saved.',
-        invalidWhole: (field) => `${field} must be a whole number, 0 or more.`,
-        invalidNumber: (field) => `${field} must be a number, 0 or more.`,
-        value: {
-          max_invocations: (n) => `${n} ${n === 1 ? 'invocation' : 'invocations'}`,
-          max_model_minutes: (n) => `${n} model min`,
-          max_reported_cost_usd: (usd) => `${usd} reported cost`,
-        },
-        usage: {
-          max_invocations: (used, max) => `${used} of ${max} invocations`,
-          max_model_minutes: (used, max) => `${used} of ${max} model minutes`,
-          max_reported_cost_usd: (used, max) => `${used} of ${max} reported cost`,
-        },
-        unreported: (n) => `${n} ${n === 1 ? 'invocation' : 'invocations'} without reported cost`,
-        badge: 'Limit reached',
-        pause: {
-          max_invocations: (used, max) => `Paused at the invocation limit: ${used} of ${max} invocations used.`,
-          max_model_minutes: (used, max) => `Paused at the model time limit: ${used} of ${max} model minutes used.`,
-          max_reported_cost_usd: (used, max) => `Paused at the reported cost limit: ${used} of ${max} reported cost used.`,
-        },
-        resume: {
-          max_invocations: (n) => `Resume and allow ${n} more ${n === 1 ? 'invocation' : 'invocations'}`,
-          max_model_minutes: (n) => `Resume and allow ${n} more model minutes`,
-          max_reported_cost_usd: (usd) => `Resume and allow ${usd} more reported cost`,
-        },
-        resumeRemoved: 'Resume (limit removed)',
-      },
-      workbench: {
-        stepsAria: 'Guided steps',
-        waitingForRun: 'Starting the build. The task map appears as soon as the plan is ready...',
-        nodeHint: 'Read-only map: click any step or line to see what happened there.',
-        pausedBanner: 'The run is paused. Resume where it stopped, or stop the run and replan from the blueprint.',
-        executorRecoveredBanner: 'The background executor exited unexpectedly. The run was paused with its progress kept; resume when ready.',
-        archivedNotice: 'Archived (read-only)',
-        resumeRun: 'Resume run',
-        currentTeamPrefix: 'Current team:',
-      },
-      steps: [
-        { title: 'Blueprint', hint: 'Describe what you want to build and shape the plan with the architect model.' },
-        { title: 'Build', hint: 'Watch the models plan, write, test, and review each task.' },
-        { title: 'Sign-Off', hint: 'Review the result and decide whether it lands on your main branch.' },
-      ],
-      setup: {
-        pickFolder: 'Choose project folder',
-        applyPath: 'Open',
-        resetPath: 'Reset',
-        pathPlaceholder: 'Or paste a folder path and press Enter',
-        currentFolder: 'Current project folder',
-        browsing: 'Opening folder picker...',
-        switchingFolder: 'Switching project folder and scanning tools...',
-        initializingGit: 'Turning on version history...',
-        gitReady: 'Version history is on. Every change can be reviewed and undone.',
-        gitMissing: 'This folder does not track version history yet. Turn it on so every change can be undone.',
-        initGit: 'Turn on version history',
-        firstCommitMissing: 'This project has no first save point yet, and the build starts from one. The button below creates an empty first save point; your files are not added or changed.',
-        createFirstCommit: 'Create first save point',
-        creatingFirstCommit: 'Creating the first save point...',
-        firstCommitDone: 'First save point created.',
-        continueNeedsHistory: 'Finish setting up version history above first; the build needs it to start.',
-        nextStepNote: "Once the blueprint takes shape in the next step, a workflow and team are recommended for the project's size; you can then change any role's model below the chat, or load a saved team.",
-        scanClis: 'Scan AI coding tools',
-        aiTools: 'AI coding tools',
-        checkingStatus: 'Checking',
-        rescan: 'Rescan',
-        scanning: 'Scanning this computer...',
-        scanSummary: (ready, total) => `${ready}/${total} ready`,
-        filterAll: 'All',
-        filterReady: 'Ready',
-        filterNeedsSetup: 'Needs setup',
-        install: 'Install',
-        installing: 'Installing...',
-        installConsent: 'Allow VibeBaton to run this install command:',
-        login: 'Sign in',
-        openingLogin: 'Opening sign-in...',
-        needsLogin: 'Sign-in needed',
-        ready: 'Ready',
-        loginUnverified: 'Login unverified',
-        loginUnverifiedForTool: (tool) => `${tool}: Login unverified`,
-        missing: 'Not installed',
-        keysMissing: 'Key missing',
-        keysJoiner: 'or',
-        downloadPrereq: (name) => `Download ${name}`,
-        installPrereq: (name) => `Install ${name}`,
-        prereqInstallNote: 'Running it accepts the package license terms. The system may ask for permission',
-        prereqRestartNeeded: 'Installed, restart Studio to use it',
-        tiers: { official: 'Official', community: 'Community' },
-        lineupReady: 'Your lineup is ready.',
-        lineupMissing: 'Install or sign in to at least one AI coding tool to build a lineup.',
-        presetAllProvider: (provider) => `All ${provider}`,
-        customizeRoles: 'Customize roles',
-        hideCustomizeRoles: 'Hide role editor',
-        resetLineup: 'Reset to recommended',
-        customBadge: 'Customized',
-        useLineup: 'Continue to Blueprint',
-        useCustomLineup: 'Continue with this team',
-        savedProfilesTitle: 'Saved lineups',
-        saveProfilePlaceholder: 'Name this lineup (e.g. Ultra + Codex)',
-        saveProfileButton: 'Save lineup',
-        savingProfile: 'Saving...',
-        profileSaved: (name) => `Saved lineup "${name}".`,
-        profileApplied: (name) => `Applied saved lineup "${name}".`,
-        deleteProfileAria: (name) => `Delete saved lineup ${name}`,
-        lastUsedBadge: 'Last used',
-        lastUsedNamedBadge: (name) => `Last Used: ${name}`,
-        installedDone: 'Installed and rescanned.',
-        folderSelected: 'Project folder updated.',
-        gitEnabledDone: 'Version history turned on.',
-        effortUnverified: 'Unverified',
-        effortUnverifiedTitle: 'No tool or provider data confirms these levels; they are a safe default.',
-        savedTeamCorrected: (changes) => `Some saved thinking-effort settings were not offered by their tool and were changed: ${changes}.`,
-        apiKeysTitle: 'API keys (optional)',
-        apiKeysSummary: (configured, total) => `${configured}/${total} configured`,
-        apiKeysShow: 'Configure API keys',
-        apiKeysHide: 'Hide API keys',
-        apiKeysNote: 'Want to run models with an API key (Gemini, DeepSeek, OpenAI, Anthropic) instead of signing in to CLIs? Paste it here - stored locally on this computer only.',
-        apiKeyPlaceholder: 'Paste API key...',
-        apiKeySaving: 'Saving & rescanning...',
-        apiKeySaved: 'API key updated and team rescanned.',
-        apiKeyEnvSource: 'Environment',
-        apiKeyMissing: 'Not set',
-        needsApiKeyForTeam: (envKey) => `Installed, but ${envKey} is missing: add it in Settings > Tools & services to use it in your team.`,
-        configureApiKeyAction: 'Set API key',
-        teamNeedsApiKeyNote: (names, keys) => `${names} installed, but ${keys} is missing: add it in Settings > Tools & services to use it in your team.`,
-        syncModels: 'Check latest models',
-        syncingModels: 'Checking models...',
-        modelsSyncedDone: (added) => (added > 0 ? `Catalog synced (${added} new models added).` : 'Model catalog is up to date.'),
-        modelsDailyHint: 'Auto-checks daily; retired models are removed automatically.',
-        modelsSyncFailed: 'Could not refresh the model list right now. Showing the last saved list; it will retry every hour.',
-        providerColumnLabel: 'Provider',
-        modelColumnLabel: 'Model',
-        effortColumnLabel: 'Thinking effort',
-        modelGroupLatest: 'Latest recommended',
-        modelGroupLegacy: 'More models',
-        effortUnsupported: 'This tool does not let you adjust thinking effort.',
-        speedFast: 'Fast',
-        speedFastHint: 'About 2x faster replies; uses more of your plan quota.',
-      },
-      brainstorm: {
-        openTitle: 'Tell me in one sentence what you want to make',
-        openHint: 'No need to have it all worked out. I will ask one short question at a time.',
-        examplesTitle: 'Or start from an example:',
-        moreExamples: 'More ideas',
-        inputPlaceholder: 'For example: add a button that exports the order list to a spreadsheet',
-        inputHint: 'Enter to send, Shift+Enter for a new line',
-        send: 'Send',
-        notSure: "I'm not sure, you decide",
-        typewriter: 'Typing effect',
-        restart: 'Start over',
-        restartConfirm: 'Clear this conversation and the blueprint draft?',
-        restartConfirmBody: 'This cannot be undone. Runs already in progress are not affected.',
-        restartConfirmAction: 'Clear and start over',
-        waitUnderstanding: 'Reading your idea...',
-        waitDrafting: 'Updating the blueprint, this usually takes 10-40 seconds...',
-        waitSlow: 'Taking longer than usual, still working on it...',
-        blueprintTitle: 'Blueprint',
-        emptyCard: 'Your blueprint lights up here, item by item, as we talk.',
-        progress: (clear, total) => `Clear: ${clear}/${total}`,
-        progressAssumed: (count) => `, ${count} picked by the AI for you`,
-        items: {
-          what: 'What to make',
-          who: 'Who it is for',
-          scope: 'How far this round goes',
-          limits: 'What must not change',
-          done: 'How we know it is done',
-        },
-        statuses: { clear: 'Clear', assumed: 'Picked by the AI for you', open: 'Not discussed yet' },
-        editItem: 'Change',
-        editPrefill: (item) => `About "${item}", I want to change it to: `,
-        assumptionsTitle: 'The AI picked these for you. Check them before you start; to change one, click Change on that item above.',
-        notReadyMissing: (items) => `Still to talk about: ${items}.`,
-        notReadyCheck: 'One thing is missing: a way to check the work is done, such as a test command. Tell the AI how you would check it, or let it pick one.',
-        notReadyLineup: 'Connect an AI tool in Workspace before starting.',
-        offlineNotice: 'No AI tool answered, so this blueprint was put together from your own words. Connect a tool in Workspace to get follow-up questions.',
-        liveFailed: (reason) => `The AI did not answer this time, so this draft was put together from your own words. Reason: ${reason}`,
-        retry: 'Try again',
-        confirmLaunch: 'Confirm Blueprint & start building',
-        launching: 'Starting the build...',
-        showRfc: 'Show technical document',
-        hideRfc: 'Hide technical document',
-      },
-      crossReview: {
-        switchLabel: 'Cross-review',
-        ineligibleReasons: {
-          single_model: 'Cross-review needs at least two different models. Change the model of one specialist above.',
-          too_many_models: 'Cross-review supports up to three distinct models.',
-          ineligible: 'Cross-review needs a ready synthesizer and two or three different models.',
-        },
-        title: 'Enable cross-review',
-        seats: 'Specialists',
-        synthesizer: 'Synthesizer',
-        plannedCallsChange: (before, after) => `Planned calls ${before} -> ${after}`,
-        limitsInEffect: 'Run limits',
-        costNote: "Each model reads the other specialists' reports once more, which uses more tokens or subscription quota.",
-        confirmEnable: 'Confirm enable',
-        cancel: 'Cancel',
-        planChanged: 'The cross-review plan changed. Confirm the updated plan to continue.',
-        endorse: 'Endorse',
-        challenge: 'Challenge',
-        notReviewed: 'Not reviewed',
-        codeContentUnverified: 'Code content unverified',
-        synthesizerVerdict: 'Synthesizer verdict',
-      },
-      pasteRfc: {
-        title: 'Already have a written plan (an RFC)? Paste it here',
-        editTitle: 'Edit the existing plan (RFC) directly',
-        hint: 'Paste or type the whole document, or drop a .md or .txt file onto the box. It is checked as you go; no chat needed.',
-        switchToPaste: 'Paste an RFC instead',
-        switchToEdit: 'Edit the RFC directly',
-        switchToChat: 'Describe it in a chat instead',
-        previewTitle: 'Preview',
-        previewEmpty: 'Your document shows here as you paste or type it.',
-        reviewDraftLaunch: 'Prepare to launch this draft',
-        recommending: 'Working out the team for this document...',
-        recommendFailed: 'Could not work out the team for this document.',
-        retry: 'Try again',
-        dropTooLarge: 'This file is too large. Drop a text file under 256 KB.',
-        dropNotText: 'Only text files (.md or .txt) can be dropped here.',
-        draftActions: {
-          formatWithModel: 'Format with model',
-          fillTemplate: 'Fill template',
-          appendMissingSections: 'Append missing sections',
-          viewTemplate: 'View template',
-          copyTemplate: 'Copy template',
-          copyFormattingPrompt: 'Copy formatting prompt',
-          carryDraftIntoChat: 'Carry draft into chat',
-          clipboardUnavailable: 'Clipboard unavailable. Select and copy the text manually.',
-          templateAlreadyComplete: 'All template sections are present.',
-        },
-        format: {
-          start: 'Start formatting',
-          elapsedSeconds: (seconds) => `Formatting... ${seconds}s`,
-          adopt: 'Adopt',
-          downloadMd: 'Download .md',
-          restoreOriginal: 'Restore original',
-          confirmRestoreTitle: 'Restore original draft?',
-          confirmRestoreBody: 'This will replace the edits you made after adopting the preview.',
-          noReadyModel: 'No ready models available.',
-          failed: 'Formatting failed. Try again.',
-        },
-      },
-      nodeDetail: {
-        title: 'Task details',
-        summary: 'What happened',
-        model: 'Model',
-        elapsed: 'Time spent',
-        cost: 'Cost',
-        tests: 'Tests',
-        changedFiles: 'Changed files',
-        verdict: 'Reviewer verdict',
-        close: 'Close',
-        backToOverview: 'Back to run overview',
-        loadFailed: 'Could not load the task details',
-        statuses: {
-          PENDING: 'PENDING',
-          RUNNING: 'RUNNING',
-          GATE_CHECKING: 'Gate checking',
-          REVIEWING: 'REVIEWING',
-          COOLDOWN: 'COOLDOWN',
-          WAITING_HUMAN: 'Waiting human',
-          PASSED: 'PASSED',
-          FAILED: 'FAILED',
-          SKIPPED: 'SKIPPED',
-        },
-        testStatuses: {
-          passed: 'passed',
-          failed: 'failed',
-          not_run: 'not run',
-          not_configured: 'not configured',
-        },
-        verdicts: {
-          PASS: 'PASS',
-          MINOR_FIX: 'Minor fix',
-          MAJOR_REWORK: 'Major rework',
-          PLAN_AMENDMENT: 'Plan amendment',
-        },
-      },
-      decision: {
-        title: 'Your decision is needed',
-        submit: 'Submit decision',
-        submitApprove: 'Approve',
-        submitReject: 'Reject and pause the run',
-        submitting: 'Submitting...',
-        noteLabel: 'Note for the team (optional)',
-        kindPlanAmendment: 'Scope conflict: task plan exceeds allowed files',
-        kindMergeConflict: 'Merge conflict needs review',
-        kindGeneral: 'Confirmation needed',
-        gatePassed: 'Gate passed',
-        gateFailed: 'Gate failed',
-        progressLabel: 'Reviewer summary',
-        blockerLabel: 'Where it is stuck',
-        allowedPathsLabel: 'Files this task is allowed to edit',
-        suggestedFixLabel: 'Reviewer suggestion',
-        detailsToggle: (count: number) => `Issues the reviewer raised (${count})`,
-        exemptLead: (version: number) => `Under the new approval policy (version ${version}), these no longer need your approval one by one:`,
-        authExpired: {
-          unknownTool: 'The provider',
-          login: (tool, command) =>
-            `${tool} login has expired: run \`${command}\` in a terminal, then continue`,
-          apiKey: (tool, key) => `${tool} login has expired: check ${key}, then continue`,
-          relogin: (tool) => `${tool} login has expired: sign in again, then continue`,
-          stillNotReady: 'Still not signed in',
-        },
-        gateEnvironmentError: {
-          notice: (command, reason) =>
-            `The gate command ${command} could not start (${reason}). Fix the cause, then continue.`,
-        },
-        planSignoff: {
-          title: 'Plan ready',
-          hint: 'Before the first task starts, you can open a task or milestone on the canvas to change its models. "Pause for now" pauses the run; resuming it later starts the build without asking again.',
-          approve: 'Confirm and start building',
-          approveHint: 'Starts the first task with the current model settings.',
-          reject: 'Pause for now',
-          rejectHint: 'The run pauses. Resuming it starts the build without asking again.',
-          effect: 'Start building with the current plan.',
-          back: 'Back to plan confirmation',
-        },
-      },
-      relay: {
-        legendAria: 'What the lines mean',
-        legendRecorded: 'Solid: an event records this handoff',
-        legendPlanned: 'Dashed: drawn from the plan only, no event records a handoff',
-        drawerAria: 'Details for what you selected',
-        details: 'Technical details',
-        unknown: 'Unknown',
-        notRecorded: 'Not recorded',
-        handoffsFailed: 'Could not load the handoff records. Lines without a loaded record stay dashed.',
-        retry: 'Try again',
-        failureRecovery: {
-          retryWithModel: 'Retry with another model',
-          confirmTitle: 'Confirm retry with another model',
-          modelLabel: 'Model',
-          effortLabel: 'Thinking effort',
-          modelNoteLabel: 'Note for the model (optional)',
-          scopeNote: 'Only this retry uses the selected model; later tasks keep their assigned models.',
-          submitRetry: 'Retry with this model',
-          cancel: 'Cancel',
-          failedSuffix: ' (failed)',
-          manualTakeover: 'Manual takeover',
-          noWorktreeHint: 'No takeover worktree yet. Prepare one to edit and commit locally, then hand back to resume.',
-          prepare: 'Prepare worktree',
-          preparing: 'Preparing...',
-          worktreePath: 'Worktree path',
-          milestoneBranch: 'Milestone branch',
-          copy: 'Copy',
-          copied: 'Copied',
-          status: {
-            invalidBase: 'Current branch or base does not match the milestone branch. Switch back before handing back.',
-            dirty: (count) => `${count} uncommitted ${count === 1 ? 'file' : 'files'} detected. Commit or discard changes before handing back.`,
-            ahead: (count) => `${count} new ${count === 1 ? 'commit' : 'commits'} ready to hand back.`,
-            awaitingCommit: 'Edit and commit in this worktree, then hand it back to resume from automated checks and milestone review.',
-          },
-          reviewNoteLabel: 'Note for milestone review (optional)',
-          refresh: 'Refresh status',
-          handBack: 'Hand back & continue',
-          errors: {
-            WORKTREE_DIRTY: 'The takeover worktree has uncommitted changes. Commit or discard them before continuing.',
-            NO_HANDOFF_COMMIT: 'Commit your changes in the takeover worktree before handing it back.',
-            INVALID_HANDOFF_BASE: 'Current branch or base does not match the milestone branch. Switch back before handing back.',
-            RUN_NOT_FAILED: 'The run is no longer in a failed state. Refresh its status.',
-            RUN_BUSY: 'The run is busy or waiting for a decision. Check its status before trying again.',
-            HANDOFF_UNAVAILABLE: 'Manual takeover is unavailable for this run.',
-            PROVIDER_NOT_READY: 'The selected model provider is not ready. Choose another model or check its connection in Workspace.',
-            INVALID_INPUT: 'Check the input (notes are limited to 4,000 characters) and try again.',
-          },
-        },
-        nodeModels: {
-          taskTitle: 'Models for this task',
-          milestoneTitle: 'Models for this milestone',
-          taskHint: 'Changes apply when this task starts.',
-          milestoneHint: 'Changes apply starting with the next review or fix.',
-          executeModel: 'Execution model',
-          taskReviewModel: 'Per-task review model',
-          taskReviewNote: 'Used only if this task has its own review.',
-          reviewModel: 'Review model',
-          fixModel: 'Fix model',
-          model: 'Model',
-          effort: 'Thinking effort',
-          useDefault: 'Use default',
-          apply: 'Apply',
-          reset: 'Reset to defaults',
-          saveFailed: 'Could not save model settings.',
-          errors: {
-            NODE_NOT_EDITABLE: 'This task has started or this milestone has finished, so its models can no longer be changed.',
-            RUN_STALE: 'This run has finished, so models can no longer be changed.',
-            RUN_SUPERSEDED: 'This run was replaced by a newer one, so models can no longer be changed.',
-            PROVIDER_NOT_READY: 'That tool is not ready. Check it in Workspace & tools, then try again.',
-            unknown_provider: 'That tool is not set up for this project.',
-            http_provider_cannot_edit: 'This model can only review, not execute tasks or fix. Choose another model.',
-            invalid_model: 'This model or thinking effort is not available. Choose one from the list.',
-            invalid_request: 'Could not apply this change. Refresh and try again.',
-          },
-        },
-        decisionTitle: (taskId) => `Task ${taskId} needs a decision from you`,
-        replyToTask: (taskId) => `Reply to task ${taskId}`,
-        inRun: 'Run',
-        viewingRun: 'Viewing run',
-        backToCurrent: 'Back to the current run',
-        backToBlueprint: 'Back to the blueprint',
-        loadingRun: (shortId) => `Loading run ${shortId}...`,
-        loadRunFailed: (shortId) => `Could not load run ${shortId}.`,
-        runDecisionTitle: (shortId) => `Run ${shortId} needs a decision from you`,
-        runDecisionMilestone: (milestoneId) => `The review of milestone ${milestoneId} asks for your call.`,
-        runDecisionHint: 'Approve to let the run go on, or reject to pause it. A note for the team is optional.',
-        approveRun: (shortId) => `Approve and let run ${shortId} continue`,
-        rejectRun: (shortId) => `Reject and pause run ${shortId}`,
-        overview: {
-          title: 'Run overview',
-          statuses: {
-            PLANNING: 'The team is planning the work.',
-            RUNNING: 'The team is working on the tasks.',
-            WAITING_HUMAN: 'The team is waiting for your decision.',
-            PAUSED: 'The run is paused.',
-            FAILED: 'The run stopped because something failed.',
-            READY_FOR_FINAL_GATE: 'The work is done and waits for your sign-off.',
-            COMPLETED: 'The run is finished.',
-            SUPERSEDED: 'A newer run replaced this one.',
-          },
-          statusOther: (status) => `The run reports the status ${status}.`,
-          tasksDone: (done, total) => `${done} of ${total} tasks done`,
-          holder: (names) => `Working now: ${names}`,
-          noHolder: 'No step is working right now.',
-          runId: 'Run ID',
-          runStatus: 'Status code',
-          pauseRun: (shortId) => `Pause run ${shortId}`,
-          resumeRun: (shortId) => `Resume run ${shortId}`,
-          stopRun: (shortId) => `Stop run ${shortId} and return to the blueprint`,
-          exportCase: 'Export anonymized case',
-          planLint: {
-            title: 'Plan check',
-            warnings: 'Warnings',
-            info: 'Notes',
-            undetermined: 'Undetermined',
-            none: 'No issues found',
-            noRecord: 'This run has no plan check record',
-            relinted: 'Rechecked after the plan changed',
-            failed: 'Plan check failed',
-            expand: 'Show details',
-            collapse: 'Hide details',
-            checks: {
-              verify_scope: 'Verify command outside the whitelist',
-              criterion_unscheduled: 'Bound command not scheduled',
-              criterion_unbound: 'Criterion not bound',
-              parallel_overlap: 'Parallel task whitelists overlap',
-              empty_scope: 'Empty whitelist',
-            },
-          },
-        },
-        panelTrace: {
-          loading: 'Loading the consultation record...',
-          loadFailed: 'The consultation record could not be loaded.',
-          noRecord: 'No structured consultation record exists for this run.',
-          noRecordForMember: 'The consultation record has no entry for this specialist.',
-          failedTitle: 'This specialist failed. Recorded error:',
-          noErrorRecorded: 'No error text was recorded.',
-          unstructured: 'This report did not follow the required structure, so it could not be split into proposals. Full text:',
-          reportUnavailable: 'The report file could not be read.',
-          truncated: (bytes) => `Showing the first 200,000 bytes of ${bytes}.`,
-          headings: {
-            finding: 'Findings',
-            recommendation: 'Recommendations',
-            risk: 'Risks and open questions',
-          },
-          noneUnderHeading: 'None',
-          citedPaths: 'Cited paths',
-          notFound: 'not found',
-          byline: 'Synthesizer:',
-          adoptedIn: (topic) => `adopted in ${topic}`,
-          turnedDownIn: (topic) => `turned down in ${topic}`,
-          conflictIn: (topic) => `named as both adopted and turned down in ${topic}; recorded as invalid`,
-          notReferenced: 'Not referenced by the synthesizer',
-          reasonLabel: 'Reason:',
-          noReason: 'No reason given.',
-          fullReport: 'Full report',
-          decisionsMissing: 'The synthesizer returned no decision list. The master spec is used as written.',
-          decisionsMalformed: 'The synthesizer returned a decision list that could not be read. The master spec is used as written.',
-          decisionsErrorLabel: 'Decision list error',
-          decisionsHaveInvalid: 'Some decisions name proposals that do not exist. Those references are marked invalid.',
-          noDisagreement: 'No disagreement was recorded.',
-          disagreementsTitle: 'Disagreements',
-          otherDecisionsTitle: 'Other decisions',
-          decisionLabel: 'Decision:',
-          ruleLabel: 'Rule applied:',
-          rules: {
-            code_truth_and_security: 'Verified code truth and security',
-            simplicity: 'Simplicity',
-            ux_refinement: 'UX refinement',
-            project_rule: 'Project rule',
-            unspecified: 'Not stated',
-          },
-          sideAdopted: 'Adopted (as stated by the synthesizer)',
-          sideTurnedDown: 'Turned down (as stated by the synthesizer)',
-          noneAdopted: 'No proposal adopted.',
-          invalidRefsTitle: 'Invalid proposal references',
-          invalidRole: {
-            adopted: 'named as adopted; no such proposal',
-            turned_down: 'named as turned down; no such proposal',
-            conflict: 'named as both adopted and turned down',
-          },
-          openProposal: (id, perspective) => `Open proposal ${id} from ${perspective}`,
-          masterSpecTitle: 'Master spec',
-          masterSpecUnavailable: 'The master spec file could not be read.',
-          countsLine: (proposals, decisions, disagreements) =>
-            `${proposals} proposals, ${decisions} decisions, ${disagreements} disagreements`,
-        },
-        node: {
-          states: {
-            idle: 'Not started yet',
-            active: 'Working now',
-            passed: 'Done',
-            retrying: 'Retrying or paused',
-            escalated: 'Handed up for a stronger review',
-            failed: 'Failed',
-          },
-          kinds: {
-            router_node: 'This step sends each task to the worker for its tier.',
-            gate_node: 'This step runs checks before work continues.',
-            planner_node: 'This step turns the blueprint into tasks.',
-            reviewer_node: 'This step reviews the finished tasks of one milestone before the work moves on.',
-            human_gate_node: 'This is the last check before the result lands on your main branch.',
-            worker_node: 'This expert gives an opinion before the plan is made.',
-            merge_node: 'This step combines the expert opinions into one input for the plan.',
-          },
-          status: 'Status',
-          role: 'Role',
-          cost: 'Cost',
-          portsTitle: 'Connections',
-          ports: {
-            in: 'Receives work from the previous step.', fix: 'Receives work sent back for changes.',
-            dag: 'Sends the task map.', critical: 'Sends a critical task.', routine: 'Sends a routine task.',
-            rfc: 'Sends the written plan.', out: 'Sends the result to the next step.',
-            pass: 'Checks passed. Work can continue.', approve: 'The review accepted the work.',
-            fail: 'A check failed. The work needs attention.', reject: 'The review declined the work.',
-            minor_fix: 'Sends the work back for a small change.', escalate: 'Asks for a higher-level review.',
-          },
-          skippedInLean: 'Skipped in lean flow (no planner call)',
-          notCalled: 'Not called',
-          noModelCall: 'No model call',
-        },
-        handoff: {
-          eyebrow: 'Handoff',
-          recorded: (time) => `Handoff recorded - ${time}`,
-          unknownStatus: 'Unknown: no event records this handoff',
-          recordedSummary: (from, to) => `${from} handed the work on to ${to}.`,
-          unknownSummary: 'This line follows the plan only. Each item below shows what was recorded, or says Unknown.',
-          deliverables: 'Model calls',
-          sides: { from: 'Handing over', to: 'Taking over' },
-          callStatus: 'Result',
-          viewPrompt: 'View prompt',
-          viewOutput: 'View output',
-          loading: 'Loading...',
-          truncated: 'Only the first part is shown.',
-          changedFiles: 'Changed files',
-          noChangedFiles: 'No changed files',
-          gates: 'Gate checks',
-          noReceipts: 'No gate receipts',
-          exitCode: (code) => `exit code ${code}`,
-          couldNotRun: (reason) => `Could not run: ${reason}`,
-          receiptPassed: 'Passed',
-          receiptFailed: 'Failed',
-          scopes: { task: 'Task check', milestone: 'Milestone gate', merge: 'Merge gate', final: 'Final approval' },
-          outputTail: 'End of the output',
-          review: 'Review verdict',
-          reviewer: 'Reviewer',
-          takeover: 'Current progress',
-          takeoverStatus: 'Status',
-          takeoverHolder: 'Handled by',
-          blocked: 'Latest error',
-          noBlocked: 'No error recorded',
-        },
-      },
-      evidence: {
-        title: 'Acceptance criteria and their evidence',
-        plainGuide: 'Left: each acceptance criterion in the blueprint. Right: the evidence found. Green means every linked gate passed, red means one failed; gray rows were not verified automatically and need your own check.',
-        plainLabel: 'In plain words:',
-        note: 'A row is linked only when its own text names a gate command or a file word for word. Nothing is guessed.',
-        summary: (passed, failed, total, environmentError) => `${passed} of ${total} criteria have a gate receipt that passed`
-          + (failed > 0 ? `; ${failed} have a gate receipt that failed` : '')
-          + (environmentError && environmentError > 0 ? `; ${environmentError} could not run because of the environment` : ''),
-        criterion: 'Criterion',
-        evidenceColumn: 'Evidence',
-        states: {
-          receipt_passed: 'Gate receipt: passed',
-          receipt_failed: 'Gate receipt: failed',
-          receipt_environment_error: 'Could not run',
-          files_only: 'Changed files only',
-          not_linked: 'Not linked',
-          bound_not_run: 'Bound, not run',
-        },
-        passedNote: 'Automated checks ran and passed, confirming this requirement is met.',
-        failedNote: 'Automated checks failed, so this requirement is not met yet. Open the details below or select this row to request changes.',
-        environmentErrorNote: 'The automated check could not start because of the environment, so this requirement is neither passed nor failed. Open the details below and fix the environment, then run the check again.',
-        filesOnlyNote: 'This run changed a file the criterion names. A changed file is not a check, so it does not count as passed.',
-        notLinkedNote: 'This requirement does not name an automated check or changed file, so the system cannot verify it automatically. Please check it yourself.',
-        boundNotRunNote: 'Automated check commands are linked to this requirement, but they have not run yet, so it is not counted as passed.',
-        exitCodeOkHint: '(normal)',
-        exitCodeFailHint: '(error)',
-        plainTokens: {
-          testCommand: 'automated tests',
-          buildCommand: 'build or code check',
-          apiCall: 'API request',
-          file: 'file',
-          command: 'automated check',
-        },
-        boundCommands: 'Bound commands:',
-        proposalAwaiting: 'Model proposal, awaiting confirmation',
-        confirmBinding: 'Confirm this binding',
-        confirmFailed: 'Could not confirm this binding.',
-        tickRow: (index) => `Select criterion ${index} for rework`,
-        requestChangesForTicked: 'Request changes for the ticked criteria',
-        changeNoteHeader: 'Criteria to address:',
-        runLevelFiles: 'Run-level changed files',
-        runLevelFilesNote: 'Files changed in this run that no acceptance criterion above named directly.',
-        noRunLevelFiles: 'None.',
-        openTask: (taskId) => `Task ${taskId}`,
-        receipts: (count) => `Receipts (${count})`,
-        files: 'Files:',
-        runLevel: 'Run-level receipts',
-        runLevelNote: 'These automated checks ran during this run, but no single requirement above named them directly. They are listed here for reference.',
-        noRunLevel: 'None.',
-        noCriteria: 'The blueprint of this run has no numbered acceptance criteria.',
-        noRfc: 'The blueprint saved with this run could not be read, so there are no rows.',
-        noReceiptsAtAll: 'This run recorded no gate receipts. Nothing here counts as passed.',
-        loading: 'Loading the evidence...',
-        failed: 'Could not load the evidence.',
-        retry: 'Try again',
-      },
-      dock: {
-        aria: 'Run activity',
-        expand: 'Expand',
-        collapse: 'Collapse',
-        noEvents: 'No events yet',
-        tabsAria: 'Run activity views',
-        tabs: { timeline: 'Timeline', terminal: 'Model calls', gates: 'Gates', relay: 'Relay' },
-        timelineLimit: (limit) => `Shows the latest ${limit} events only`,
-        terminalNote: (limit) => `Calls from the latest ${limit} events only`,
-        noCalls: 'No model calls among these events',
-        output: 'Output',
-        prompt: 'Prompt',
-        viewMarkdown: 'Formatted',
-        viewRaw: 'Raw',
-        viewModeAria: 'Output display mode',
-        gatesNote: 'Gate checks from this run',
-        gatesFailed: 'Could not load the gate receipts.',
-        relayNote: 'Model call timeline',
-        relayFailed: 'Could not load the relay timeline.',
-      },
-      signOff: {
-        title: 'Final Sign-Off',
-        testsPassed: 'All tasks completed',
-        testsSummary: (passed, total) => `${passed}/${total} tasks completed`,
-        changedFiles: 'Changed files',
-        battleReport: 'Open Battle Report',
-        approve: 'Approve & merge',
-        approveInto: (branch) => `Approve & merge into ${branch}`,
-        revise: 'Request changes',
-        reviseNote: 'Write what should change (required)',
-        reviseHint: 'Submitting marks this run as superseded and returns to the blueprint with your note filled in; adjust the spec there, then launch again.',
-        reviseSubmit: 'Send back to blueprint',
-        rollback: 'Roll back',
-        working: 'Processing...',
-        rollbackHint: 'Available after approval while no newer commits land on your main branch.',
-        rollbackConfirm: 'Roll back this merge? Your main branch returns to where it was before approval. Click Roll Back again to confirm, or press Esc to cancel.',
-        done: 'Merged into your main branch. You can roll back while no newer commits land on it; the backup tag from run start stays as a recovery point.',
-        revisedDone: 'Sent back with your notes. The run is paused until you resume it.',
-        rolledBackDone: 'Rolled back. Your main branch is back where it was before approval.',
-        kpiTests: 'Tasks completed',
-        kpiFiles: 'Changed files',
-        kpiCost: 'Total spend',
-        kpiHumanInterventions: 'Human interventions',
-        interventionDecision: 'decisions',
-        interventionFailureAction: 'failure actions',
-        interventionRunControl: 'run control',
-        interventionOutcome: 'rework or rollbacks',
-        interventionPolicy: 'policy changes',
-        interventionScopeExtension: 'scope extensions',
-        interventionRequiredSignoffs: (count) => `plus ${count} required ${count === 1 ? 'sign-off' : 'sign-offs'}`,
-        interventionNone: 'fully unattended',
-        interventionExcludesNote: 'Excludes files edited or Git commands run outside Studio',
-        workspaceLocation: 'Project folder',
-        openFolder: 'Open folder',
-        openFile: 'Open',
-        revealFile: 'Locate',
-        openFailed: 'Could not open this path locally.',
-        deliverablesTitle: 'What was built',
-        deliverablesEmpty: 'No task deliverables reported yet.',
-        battleReportInline: 'Battle Report',
-        battleReportToggleShow: 'Expand report',
-        battleReportToggleHide: 'Collapse report',
-        battleReportLoading: 'Loading battle report...',
-        battleReportFailed: 'Could not load inline battle report.',
-        copyReport: 'Copy report',
-        copiedReport: 'Copied',
-        diff: {
-          title: 'Code changes',
-          fileCount: (count) => `${count} ${count === 1 ? 'file' : 'files'}`,
-          lineCounts: (additions, deletions) =>
-            `${additions} ${additions === 1 ? 'line' : 'lines'} added, ${deletions} ${deletions === 1 ? 'line' : 'lines'} removed`,
-          noChanges: 'This run made no code changes.',
-          unavailable: {
-            legacy_run: 'This run was started by an older version, so its code changes cannot be shown here.',
-            no_result: 'This run has no finished result yet, so there are no code changes to show.',
-            commits_missing: 'Commits from this run are no longer in the repository, so code changes cannot be shown.',
-          },
-          loadError: 'Could not load code changes. You can still see the full list of changed files below.',
-          viewLabel: 'View',
-          viewPriority: 'By priority',
-          viewTask: 'By task',
-          milestoneHeading: (milestoneId, title) => `Milestone ${planItemEn(milestoneId, title)}`,
-          taskHeading: (taskId, title) => `Task ${planItemEn(taskId, title)}`,
-          milestoneFixes: 'Milestone fixes',
-          otherChanges: 'Other changes',
-          reasons: {
-            reviewFlaggedTask: (taskId, title) => `Flagged in review: task ${planItemEn(taskId, title)}`,
-            reviewFlaggedMilestone: (milestoneId, title) => `Flagged in review: milestone ${planItemEn(milestoneId, title)}`,
-            reworkedTask: (taskId, title) => `Reworked: task ${planItemEn(taskId, title)}`,
-            reworkedMilestone: (milestoneId, round, title) => `Reworked: milestone ${planItemEn(milestoneId, title)}, round ${round}`,
-            coreTask: (taskId, title) => `Core task: ${planItemEn(taskId, title)}`,
-            docs: 'Docs or generated',
-            test: 'Tests',
-            routine: 'Routine',
-          },
-          binary: 'Binary file. Its content is not shown.',
-          noHunks: 'No text changes to show (for example, only file permissions changed).',
-          deferred: 'This file has many changes, so its content is hidden by default.',
-          loadFull: 'Load changes',
-          loadingFull: 'Loading...',
-          loadFailed: 'Could not load changes for this file.',
-          retry: 'Try again',
-          truncated: 'This file is too long. Only the first part is shown.',
-          lineClipped: 'line too long, clipped',
-          annotateLineNew: (line) => `Add a note on line ${line} (after the change)`,
-          annotateLineOld: (line) => `Add a note on line ${line} (before the change)`,
-          lineAnnotated: 'Has a note',
-          rangeNew: (start, end) => `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (after the change)`,
-          rangeOld: (start, end) => `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (before the change)`,
-          noteLabel: 'Your note',
-          save: 'Save note',
-          cancel: 'Cancel',
-          edit: 'Edit',
-          remove: 'Delete',
-          charCount: (count, limit) => `${count}/${limit} characters`,
-          notesTitle: (count) => `Line notes (${count})`,
-          notesHint: 'Click a line number to add a note. To select multiple lines, hold Shift and click another line number in the same column (before or after) within the same change block.',
-          notesApproveHint: 'Notes are sent only with a change request. Approving does not include them.',
-          noteOptional: 'Describe the overall change (optional when you have line notes)',
-          notesIncluded: (count) => `Your ${count} line ${count === 1 ? 'note' : 'notes'} will be sent with this change request.`,
-          storageUnavailable: 'Cannot save locally. Unsubmitted notes will be lost if you refresh or close this page.',
-          limitCount: (limit) => `You have reached the ${limit}-note limit. Delete a note before adding another.`,
-          limitText: (limit) => `A note can be at most ${limit} characters.`,
-          limitCompiled: (limit) => `All notes together exceed ${limit} characters, so the change request cannot be sent. Shorten or delete some notes.`,
-        },
-      },
-      errors: {
-        dirtyWorkingTree: 'The working tree has uncommitted changes (dirty working tree). Commit or stash them, then try again.',
-        notReadyForFinalGate: 'This run is not waiting for final sign-off anymore. Refresh to see its latest status.',
-        rollbackRequiresCompleted: 'Rollback is available only right after a merge approval.',
-        rollbackMovedPastMerge: 'Your main branch already has newer commits after this merge, so automatic rollback stopped safely.',
-        emptyReviseNote: 'Please write a short note telling the team what to change.',
-        requestTimedOut: 'The request got no answer in time.',
-      },
-      route: {
-        unknownRun: (shortId) => `Run ${shortId} was not found in this workspace.`,
-      },
-      labLineup: {
-        notice: 'Lineup from the Lab - this run only',
-        waiting: 'A Lab lineup is ready and will apply to your next blueprint.',
-        discard: 'Discard Lab lineup',
-        kept: (roles) => `Kept current selection for unavailable roles: ${roles}.`,
-      },
-      timeMachine: {
-        title: 'Revision history (pick one to roll back)',
-        afterRollback: 'After the rollback this run will be paused.',
-        railAria: 'Run lineage targets',
-        kinds: {
-          original_base: 'Original base before all revisions',
-          previous_revision: 'Previous revision result',
-          pre_merge: 'Base branch before merge',
-          middle: 'Earlier ancestor revision',
-          current: 'Current revision',
-          child: 'Newer child revision',
-        },
-        reasons: {
-          middle: 'Only the immediate parent revision or the original base can be restored directly.',
-          current: 'This is the revision currently shown.',
-          newer: 'This is a newer child revision.',
-          merged: 'Already merged; only undoing the merge on the base branch is available.',
-          not_settled: 'Wait until this run settles at Sign-Off or Paused before rolling back.',
-          base_moved: 'The base branch has new commits past this merge; automatic undo is disabled.',
-          read_only: 'This run is read-only and cannot be rolled back here.',
-          sha_missing: 'Commit SHA was not recorded for this target.',
-        },
-        previewTitle: 'Rollback preview',
-        branch: 'Branch to move',
-        fromSha: 'Current commit',
-        toSha: 'Restore to commit',
-        dropped: 'Dropped',
-        kept: 'Kept',
-        droppedMergeOnly: 'Merge commit on the base branch only',
-        keptBranchAndResult: 'Run branch and its result commit',
-        keptParentChain: 'Parent revision result and earlier commits',
-        keptBaseCommit: 'Original base commit',
-        rfcTitle: 'Blueprint comparison',
-        currentRfc: 'Current revision blueprint',
-        targetRfc: 'Target revision blueprint',
-        rfcLoading: 'Loading saved blueprint snapshots...',
-        rfcIdentical: 'Both revisions saved the same blueprint text.',
-        rfcMissing: 'No saved blueprint snapshot was found for this run.',
-        rfcNoneForBase: 'The original base predates this run chain and has no blueprint snapshot.',
-        rfcSameRevision: 'Undoing the merge keeps the same revision blueprint.',
-        rfcError: 'Could not load the blueprint snapshot.',
-        rfcTruncated: 'Snapshot truncated to the maximum preview size.',
-        onlyInCurrent: 'Lines only in current revision',
-        onlyInTarget: 'Lines only in target revision',
-      },
-      inbox: {
-        label: 'Inbox',
-        buttonAria: (count) => (count > 0 ? `Decision inbox (${count} open)` : 'Decision inbox (empty)'),
-        empty: 'No runs currently need your input.',
-        windowNote: (window) => `Covers only the latest ${window} runs`,
-        kinds: {
-          waiting_human: 'Human decision',
-          ready_for_final_gate: 'Ready for sign-off',
-          failed: 'Run failed',
-          paused: 'Run paused',
-          long_cooldown: 'Quota cooldown',
-        },
-        targetTask: (taskId) => `Task ${taskId}`,
-        targetMilestone: (milestoneId) => `Milestone ${milestoneId}`,
-        targetSignOff: 'Final sign-off',
-        targetRun: 'Whole run',
-        archive: 'Archive',
-        unarchive: 'Unarchive',
-        archived: 'Archived',
-        archivedToast: 'Archived',
-        unarchivedToast: 'Unarchived',
-        archiveAria: (runId) => `Archive run ${runId}`,
-      },
-      briefing: {
-        title: 'Since you left',
-        markAria: 'New activity since you left',
-        entryLabel: 'View since you left',
-        loading: 'Loading activity...',
-        noCursor: 'No time away is recorded yet. Switch away from or close Studio and come back, and this lists what happened meanwhile.',
-        empty: 'No new events since then.',
-        since: (when) => `Since ${when}`,
-        runSince: (when) => `This run was read up to ${when}; only later events are listed`,
-        markAll: 'Mark all as read',
-        markRun: 'Mark as read',
-        openBuild: 'Open in Build',
-        openSignOff: 'Open in Sign-Off',
-        eventCount: (count) => `${count} ${count === 1 ? 'event' : 'events'}`,
-        range: (first, last) => `${first} to ${last}`,
-        humanInterventions: (count) => `Human interventions ${count}`,
-        counts: {
-          run_completed: 'Run completed',
-          run_failed: 'Run failed',
-          run_paused: 'Run paused',
-          run_resumed: 'Run resumed',
-          milestones_passed: 'Milestones passed',
-          milestones_rejected: 'Milestones rejected',
-          tasks_passed: 'Tasks passed',
-          tasks_failed: 'Tasks failed',
-          tasks_escalated: 'Tasks escalated',
-          gate_passed: 'Gate receipts passed',
-          gate_failed: 'Gate receipts failed',
-          decisions_resolved: 'Human decisions resolved',
-          diagnoses: 'Failure diagnoses',
-          failure_actions: 'Retries you started after a failure',
-          failure_actions_auto: 'Retries the engine applied under the project setting',
-          diagnosis_activity: 'Other diagnosis records',
-          plan_lint_warnings: 'Plan check warnings',
-          other: 'Other events',
-        },
-        notableTitle: 'Notable events',
-        notableNone: 'No notable events',
-        notableMore: (shown, total) => `Showing ${shown} of ${total} notable events`,
-        exitCode: (code) => `Exit code ${code}`,
-        couldNotRun: (reason) => `Could not run: ${reason}`,
-        waitingTitle: 'Waiting now',
-      },
-      swimlanes: {
-        aria: 'Model relay swimlanes',
-        unknownModel: 'Unknown model',
-        openEnded: 'End not recorded',
-        duration: (sec) => `Duration: ${sec}`,
-        callsSummary: (calls, models) => `${calls} call(s) across ${models} model lane(s)`,
-      },
-      liveOutput: {
-        title: 'Live output',
-        regionAria: 'Live output of the model call',
-        raw: 'Raw output',
-        backToLatest: 'Back to latest',
-        noCall: 'No model call has started here yet.',
-        unavailable: 'This call has no live output.',
-        waiting: 'The call is running but has printed nothing yet. Some tools only print when they finish.',
-        ended: 'This call has ended.',
-        capped: 'The output is too long. The rest was not recorded.',
-        earlierOmitted: 'Earlier output is not shown.',
-      },
-      blockedScope: (inMilestone, laterMilestones, laterTasks) => {
-        const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
-        const later = laterMilestones > 0
-          ? `${count(laterMilestones, 'later milestone')}${laterTasks > 0 ? ` with ${count(laterTasks, 'task')}` : ''}`
-          : laterTasks > 0 ? count(laterTasks, 'later task') : '';
-        const here = inMilestone > 0 ? `${count(inMilestone, 'task')} in this milestone` : '';
-        return `Holds up ${[here, later].filter(Boolean).join(', plus ')}.`;
-      },
-      quota: {
-        sectionTitle: 'Provider Quotas',
-        pillReset: (provider, clock) => `${provider}: resets ${clock}`,
-        pillCooldown: (provider, remaining) => `${provider}: cooldown ${remaining}`,
-        pillBilling: (provider) => `${provider}: credit exhausted`,
-        drawerWaitingReset: (provider, remaining, clock) =>
-          `${provider} waiting for quota reset in ${remaining} (at ${clock}); auto-resumes then, or switch model above.`,
-        drawerCooldown: (provider, remaining) => `${provider} rate-limited; retrying in ${remaining}.`,
-        drawerBilling: (provider) => `${provider} credit or monthly cap exhausted; top up or switch provider.`,
-      },
-      remoteAccess: {
-        groupTitle: 'Remote & Mobile Access',
-        groupNote: 'Pair your phone over Tailscale, an HTTPS tunnel, or approved LAN access.',
-        enableLabel: 'Enable remote authentication',
-        enableDesc: 'Remote devices must pair with a one-time code. This browser stays signed in.',
-        enableHintDesktop: 'Once enabled, reopen Studio in other browsers on this computer using the VibeBaton Studio launcher.',
-        loopbackBindNote: (port) =>
-          `Studio is currently bound to 127.0.0.1:${port}. Use a local tunnel (e.g. Cloudflare Tunnel) or restart with baton ui --host 0.0.0.0 --port ${port} for Tailscale/LAN.`,
-        plaintextLanLabel: 'Allow plaintext LAN HTTP',
-        plaintextLanWarning: 'Unencrypted HTTP on local Wi-Fi can expose pairing codes and cookies to sniffers. Tailscale or HTTPS tunnels are recommended.',
-        remoteFinalizeLabel: 'Allow approving final merge from mobile',
-        remoteFinalizeWarning: 'Disabled by default so mobile only approves run decisions, retries, or revision requests.',
-        urlLabel: 'Address encoded in QR link',
-        urlPlaceholder: 'https://studio.example.com',
-        generateQr: 'Generate Phone Pairing QR',
-        generatingQr: 'Generating QR...',
-        qrTitle: 'Scan with Phone Camera',
-        qrExpires: (remaining) => `One-time code expires in ${remaining}`,
-        qrExpired: 'Pairing code expired; generate a new QR code.',
-        manualCodeLabel: 'One-time code',
-        copyLink: 'Copy pairing link',
-        copiedLink: 'Copied',
-        devicesTitle: (count) => `Paired devices (${count})`,
-        noDevices: 'No paired mobile sessions.',
-        desktopSessionTag: 'This computer',
-        currentSessionTag: 'Current',
-        revokeAll: 'Revoke all devices',
-        revokeAllHint: 'Only phones will be signed out. Desktop sessions stay active.',
-        revokeOne: 'Revoke',
-        cannotRevokeCurrent: 'This is the session this window is using, so it cannot be removed here.',
-        desktopOnlyNote: 'Remote access settings can only be changed on desktop localhost.',
-        loginTitle: 'Pair This Device',
-        loginSubtitle: 'Enter the 12-character one-time code from VibeBaton Desktop Settings -> Data.',
-        desktopUseHereTitle: 'Use on this computer',
-        desktopUseHereBody: 'Reopen Studio from the VibeBaton Studio launcher or run baton open in a terminal.',
-        desktopCodeExpired: 'This code has expired. Please reopen Studio.',
-        plaintextBlocked: 'Plaintext LAN HTTP is disabled. Connect via Tailscale / HTTPS tunnel, or enable plaintext LAN in Desktop Settings.',
-        codeLabel: 'Pairing code',
-        codePlaceholder: 'XXXX-XXXX-XXXX',
-        loginButton: 'Unlock Studio',
-        pairingInProgress: 'Verifying pairing code...',
-        invalidCode: 'Pairing code is invalid or expired. Generate a fresh code on desktop.',
-        rateLimited: (seconds) => `Too many failed attempts. Wait ${seconds}s before trying again.`,
-        mobileStatusTitle: 'Run Status',
-        mobileInboxTitle: 'Action Required',
-        mobileProgressTitle: 'Live Progress',
-        mobileSignOffTitle: 'Final Sign-Off',
-        mobileOutputHeading: 'Latest Model Output',
-        mobileEventsHeading: 'Timeline Events',
-        mobileNoOutput: 'No active call output yet.',
-        mobileDiffHeading: (count) => `Changed files (${count}, sorted by risk)`,
-        mobileShowDiff: 'Show diff',
-        mobileHideDiff: 'Hide diff',
-        mobileDiffUnavailable: 'Code diff is unavailable for this run.',
-        mobileRemoteFinalizeDisabled: 'Final merge approval from mobile is disabled in Desktop Settings. Review here or switch to Desktop to merge.',
-        mobileSignOut: 'Lock',
-        mobileDecisionNote: 'Optional note for the team',
-        mobileRetryNote: 'Hint for retry',
-        mobileModelLabel: 'Retry model',
-        mobileRetryButton: 'Retry run',
-        mobileApproveMerge: 'Approve & merge in background',
-        mobileReviseButton: 'Request changes',
-        mobileRevisePlaceholder: 'Describe what needs to change before merging...',
-        mobileNoActiveRun: 'No run selected yet. Start one on desktop or pick a recent run above.',
-        mobileDesktopSettings: 'Settings',
-      },
-    },
-    lab: {
-      banner: 'Lab: design and rehearse workflows here. Nothing actually runs or touches your project files.',
-      launchWithLineup: 'Use this lineup in Blueprint',
-    },
-    projectDefaults: {
-      title: 'Project defaults',
-      scope: 'Project default',
-      description: 'Changes here write to .baton/baton.toml for future runs in this repository.',
-      budget: 'Budget profile',
-      rolesTitle: 'Role defaults',
-      provider: 'Provider',
-      channel: 'Channel',
-      model: 'Model',
-      effort: 'Effort',
-      customModelOption: 'Custom model...',
-      customModelInput: 'Custom model ID',
-      effortDefault: 'Model default',
-      rolesNote: 'Each role uses these models by default. A model the planner names for a task comes first; Eco and Max quality may switch a single task to a cheaper or stronger model; with only one tool available, effort follows the budget profile.',
-      policyHelp: 'Which checkpoints pause a run until you approve.',
-      customModelTag: 'Custom',
-      save: 'Save role',
-      saving: 'Saving...',
-      loadFailed: 'Could not load project defaults.',
-      worktreePresets: {
-        title: 'Task worktree presets',
-        note: 'Writes [worktree] in .baton/baton.toml so every task worktree reuses shared dependencies and receives test configs.',
-        sharedDirsLabel: 'Shared dependency directories',
-        sharedDirsHelp: 'One relative path per line (e.g. .venv, web/node_modules). Linked into each task worktree without copying.',
-        copyFilesLabel: 'Copied test configuration files',
-        copyFilesHelp: 'One relative path per line (e.g. .env.test). Unmodified copies stay hidden from git diffs and task commits.',
-        copyFilesSecurityNote: 'Task models can read files copied into the worktree. Only include local test configs here, never production secrets.',
-        candidatesLabel: 'Detected in workspace:',
-        applyRecommended: 'Apply recommended presets',
-        applySuccess: 'Recommended worktree presets saved.',
-        editableVenvWarning: (dirs) => `Editable install detected in ${dirs} pointing to the main workspace; VibeBaton puts each task worktree src/ and root first on PYTHONPATH so gates import worktree code.`,
-        missingPathsWarning: (paths) => `Not found in workspace: ${paths}`,
-        legacyFallbackNote: 'Using default web/node_modules sharing until [worktree] is saved explicitly.',
-        save: 'Save worktree presets',
-        saving: 'Saving...',
-        saved: 'Worktree presets saved.',
-        loadFailed: 'Could not load worktree presets.',
-      },
-    },
-    glossary: {
-      open: 'Glossary',
-      title: 'Glossary',
-      all: 'All',
-      close: 'Close',
-      search: 'Search terms...',
-      plain: 'In plain words',
-      pro: 'Technical detail',
-      related: 'Related terms',
-      gotIt: 'Got it, stop marking',
-      empty: 'No matching terms.',
+      startPrefix: 'Start: ',
+      switcherLabel: 'Choose a replay case',
+      importAnother: 'Import another case',
+      summaryPill: (elapsed: string, passed: number, total: number, { separator = ' | ', clean = true } = {}) =>
+        [elapsed, `${passed}/${total} tasks`, clean ? 'sanitized replay' : 'review redaction'].join(separator),
     },
   },
+  nodeTypes: {
+    planner_node: 'Planner',
+    router_node: 'Router',
+    worker_node: 'Worker',
+    gate_node: 'Gate',
+    reviewer_node: 'Reviewer',
+    merge_node: 'Merge',
+    human_gate_node: 'Human gate',
+  } satisfies Record<NodeType, string>,
+  nodeStates: NODE_STATES_EN,
+  nodeCard: {
+    parallelWorkersTitle: 'Parallel workers',
+    microReview: 'Micro review',
+    /** Marks a node whose models were chosen by hand for this run. */
+    manual: 'Custom model',
+  },
+  liveClock: {
+    live: 'LIVE',
+    liveBadgeLabel: 'Live timer running',
+  },
+  attention: {
+    humanAttentionRequired: 'Human attention required',
+    waitingHuman: 'Human decision required',
+    readyForFinalGate: 'Ready for final gate',
+    failed: 'Run failed',
+    paused: 'Run paused',
+    longCooldown: 'Provider quota cooldown',
+    approve: 'Approve',
+    reject: 'Reject',
+    resume: 'Resume',
+    viewBattleReport: 'View Battle Report',
+    enableDesktopAlerts: 'Enable desktop alerts',
+    notificationsEnabled: 'Desktop alerts enabled',
+    notificationsBlocked: 'Desktop alerts blocked',
+    dismiss: 'Dismiss',
+    rejectNotePlaceholder: 'Reason for rejection',
+    fallbackDetails: {
+      waiting_human: 'The run is waiting for a human decision.',
+      ready_for_final_gate: 'All milestones passed and the run is ready for final review.',
+      failed: 'The run stopped because of an error.',
+      paused: 'The run is paused.',
+      long_cooldown: 'A task is waiting for its provider quota to recover.',
+    } satisfies Record<AttentionCategory, string>,
+    docTitlePrefix: '[! ',
+    badges: {
+      waiting_human: 'Human decision',
+      ready_for_final_gate: 'Final gate',
+      failed: 'Failed',
+      paused: 'Paused',
+      long_cooldown: 'Quota cooldown',
+    } satisfies Record<AttentionCategory, string>,
+  } satisfies Record<AttentionTitleKey, string> & Record<string, unknown>,
+  playback: {
+    scenarioAria: 'Scenario',
+    scenarios: {
+      happy_path: 'Happy path',
+      gate_retry: 'Gate retry',
+      escalate: 'Escalate',
+    } satisfies Record<Scenario, string>,
+    scenarioModeBadge: 'Dry-run script',
+    scenarioDescriptions: {
+      happy_path: 'Rehearses a smooth pass where coding and checks succeed on the first try (read-only preview, uses no quota).',
+      gate_retry: 'Rehearses a failed check on attempt 1 so you can see the automatic fix-and-retest loop.',
+      escalate: 'Rehearses a tough review finding on attempt 1 so you can see the task handed off to a stronger model.',
+    } satisfies Record<Scenario, string>,
+    scenarioUnsupported: {
+      gate_retry: (presetName) => `"${presetName}" has no failed-check retry loop, so it follows the same path as Happy path.`,
+      escalate: (presetName) => `"${presetName}" has no reviewer escalation step, so it follows the same path as Happy path.`,
+    } satisfies Record<Exclude<Scenario, 'happy_path'>, (presetName: string) => string>,
+    switchScenarioPreset: (presetName: string, scriptLabel: string) => `Switch to "${presetName}" to preview ${scriptLabel}`,
+    replayButton: 'Stage 1 real-run replay (60x)',
+    replayTitle: 'VibeBaton\'s real record of building its own Stage 1: 107 minutes replayed at 60x',
+    exitReplay: 'Exit replay',
+    play: 'Play',
+    pause: 'Pause',
+    stepBack: 'Step back',
+    stepForward: 'Step forward',
+    reset: 'Reset playback',
+    speedAria: (speed: number) => `Playback speed ${speed}x`,
+    stepCount: (step: number, total: number) => `Step ${step} / ${total}`,
+    ready: 'Ready',
+    waitValidation: 'Rehearsal starts once the workflow passes validation',
+    traceKinds: {
+      node_started: 'Node started',
+      node_completed: 'Node completed',
+      node_failed: 'Node failed',
+      edge_traversed: 'Edge traversed',
+      loop_limit_reached: 'Loop limit reached',
+      graph_completed: 'Workflow completed',
+      graph_halted: 'Workflow halted',
+    } satisfies Record<TraceKind, string>,
+  },
+  inspector: {
+    asideAria: 'Workflow inspector',
+    tablistAria: 'Workflow inspector views',
+    tabInspector: 'Inspector',
+    tabTrace: 'Rehearsal & replay trace',
+    detailsId: 'ID',
+    detailsName: 'Name',
+    detailsDifficulty: 'Difficulty',
+    detailsDescription: 'Description',
+    detailsNodes: 'Nodes',
+    detailsEdges: 'Edges',
+    emptyHint: 'Click a node or edge on the canvas to edit its name, role, model and loop limit.',
+    nodeHeadingPrefix: 'Node',
+    edgeHeadingPrefix: 'Edge',
+    fields: {
+      label: 'Label',
+      role: 'Role',
+      provider: 'Provider',
+      model: 'Model',
+      maxLoops: 'Max loops',
+      sourceHandle: 'Route condition (source handle)',
+      sourceHandlePlaceholder: 'e.g. pass, fail, critical',
+      targetHandle: 'Target handle',
+      targetHandlePlaceholder: 'usually in',
+    },
+    saveHotReload: 'Save to baton.toml (Hot-Reload)',
+    canvasImmediateNote: 'Edits here change only this Lab recipe, not your project. To change each role\'s default model, go to Settings > Project.',
+    demoHotSwapHintPrefix: 'Run ',
+    demoHotSwapHintSuffix: ' locally to hot-swap models',
+    traceTitle: 'Trace',
+    traceAria: 'Simulation trace',
+    noTrace: 'No trace yet.',
+    liveSectionAria: 'Live run',
+    liveTitle: 'Live run',
+    reconnecting: 'reconnecting...',
+    runSyncing: 'Loading selected run...',
+    runSyncFailed: 'Selected run failed to load. Refresh or choose another run.',
+    runHistoryLabel: 'Run history',
+    runHistoryOption: (id: string, status: string, passed: number, total: number, elapsed: string) => `${id} - ${status} (${passed}/${total} - ${elapsed})`,
+    stageTimingTitle: 'Stage timing',
+    modelRuntimeTitle: 'Model runtime',
+    billingTitle: 'Token usage & cost',
+    billingTotalCost: (usd: string) => `Total cost ${usd}`,
+    billingTokens: (prompt: string, completion: string, cached: string) => `Prompt ${prompt} - Completion ${completion} - Cached ${cached}`,
+    billingPerModel: (prompt: string, completion: string) => `Prompt ${prompt} - Completion ${completion}`,
+    billingExactBadge: 'Exact billing',
+    /** Shown instead of an amount when no call reported a cost, in every cost display. */
+    billingNotReported: 'Not reported',
+    billingCoverage: (reported: number, total: number) => `${reported} of ${total} calls reported usage`,
+    totalElapsed: (elapsed: string) => `Total: ${elapsed}`,
+    estimatedTag: 'est.',
+    callCount: (count: number) => `${count} calls`,
+    avgDuration: (avg: string) => `avg ${avg}`,
+    taskDetailHint: 'Click any task row to inspect gates, files, and audit logs',
+    taskDetailTitle: 'Task audit details',
+    taskDetailModel: 'Assigned model',
+    taskDetailDuration: 'Duration',
+    taskDetailCounters: (heal: number, reject: number, escalated: number) => `Fixed and retried itself ${heal} - Sent back by review ${reject} - Handed to a stronger role ${escalated}`,
+    taskDetailFiles: 'Files it may change',
+    taskDetailLastError: 'Latest error',
+    taskDetailEvents: 'Events of this task',
+    taskDetailNoEvents: 'No events recorded for this task yet.',
+    startRealRun: 'Go to Guided mode to start a run',
+    battleReport: 'Battle Report',
+    pauseRun: 'Pause',
+    resumeRun: 'Resume',
+    decisionNote: 'Decision note (optional)',
+    approve: 'Approve',
+    reject: 'Reject',
+    tasksAria: 'Run tasks',
+    table: {
+      id: 'ID',
+      title: 'Title',
+      tier: 'Tier',
+      status: 'Status',
+      assignee: 'Assignee',
+    },
+    noTasks: 'No tasks yet.',
+    noRuns: 'No runs yet.',
+    runStatuses: {
+      PLANNING: 'Planning',
+      IN_PROGRESS: 'In progress',
+      REVIEWING: 'Reviewing',
+      GATE_CHECKING: 'Gate checking',
+      COOLDOWN: 'Quota cooldown',
+      RUNNING: 'Running',
+      PAUSED: 'Paused',
+      WAITING_HUMAN: 'Waiting for human',
+      READY_FOR_FINAL_GATE: 'Ready for final gate',
+      COMPLETED: 'Completed',
+      FAILED: 'Failed',
+      HALTED: 'Halted',
+      SUPERSEDED: 'Superseded',
+      SKIPPED: 'Skipped',
+      IDLE: 'Idle',
+      PASSED: 'Passed',
+      PENDING: 'Pending',
+      REJECTED: 'Rejected',
+      CANCELLED: 'Cancelled',
+      ESCALATED: 'Escalated',
+      UNKNOWN: 'Unknown',
+    } as Record<string, string>,
+    eventLogTitle: 'Event log',
+    eventLogAria: 'Run event log',
+    mergeConflictEventKinds: {
+      merge_conflict_detected: 'Merge conflict detected',
+      merge_conflict_resolved: 'Merge conflict resolved',
+      merge_conflict_failed: 'Merge conflict resolution failed',
+    },
+    noEvents: 'No events yet.',
+    originalNote: 'Original note',
+    planningStageLabel: '01_PLAN',
+    /** Stage timing label for the 00_PANEL phase. */
+    panelStageLabel: 'Specialist panel',
+    /** Live-graph node labels for panel-mode runs. */
+    liveGraphNodes: {
+      specialist: 'Specialist',
+      synthesizer: 'Synthesizer',
+    },
+    modalReportTitle: 'Battle Report',
+    reportRendered: 'Rendered',
+    reportRaw: 'Raw Markdown',
+    reportCopy: 'Copy Markdown',
+    copiedInline: 'Copied',
+    rfcSourceLegend: 'RFC source',
+    rfcMarkdownOption: 'RFC markdown',
+    rfcRepoPathOption: 'Repo path',
+    rfcMarkdownAria: 'RFC markdown',
+    rfcRepoPathAria: 'Repo path',
+    runModeLabel: 'Mode',
+    runModes: {
+      overnight: 'overnight',
+      interactive: 'interactive',
+    },
+    cancel: 'Cancel',
+    startRun: 'Start run',
+    errors: {
+      enterRelativePath: 'Enter a path relative to the repository.',
+    },
+    modalCloseAria: 'Close dialog',
+  },
+  toasts: {
+    imported: (name: string) => `Imported ${name}`,
+    loadedShared: (name: string) => `Loaded shared recipe: ${name}`,
+    invalidShared: (reason: string) => `Invalid shared recipe link: ${reason}`,
+    shareCopied: 'Shareable link copied to clipboard',
+    shareUpdatedBar: 'Shareable URL updated in address bar',
+    replayLoaded: 'Stage 1 Real Run (v0.2.0 - 107m @ 60x) loaded',
+    unknownPreset: (id: string) => `Unknown preset '${id}'`,
+    savedRole: (role: string, model: string) => `Saved ${role} -> ${model} (hot-reloaded)`,
+    reportCopied: 'Battle report copied to clipboard',
+  },
+  quickStart: {
+    title: 'Quick start & tutorial',
+    subtitle: 'VibeBaton has a team of models build software as a relay: settle the plan in Blueprint, let it build, then you sign off and merge. This is the Lab: everything here is a simulation and never touches your project. To do real work, use Back to workbench in the header.',
+    tablistAria: 'Guide sections',
+    tabQuickStart: 'Quick start',
+    tabLegend: 'Legend & shortcuts',
+    tabTutorial: 'Tutorial',
+    steps: {
+      tryStarterTitle: 'Play the Starter 2-Tier Flow simulation',
+      tryStarterDesc: 'Switch the canvas to the minimal OpenCode Go two-tier workflow and play one run that goes smoothly.',
+      watchReplayTitle: 'Watch a real development replay (60x)',
+      watchReplayDesc: 'The real record of VibeBaton building itself: 3 milestones, gate catches and one escalation.',
+      inspectNodeTitle: 'Inspect and edit a worker node',
+      inspectNodeDesc: 'Select a worker node on the canvas and change its tool and model on the right. Share the edited workflow with Export recipe on the left.',
+    },
+    tutorialChapters: TUTORIAL_CHAPTERS_EN,
+    legendTiersTitle: 'Tier roles & responsibilities',
+    legendTiers: LEGEND_TIERS_EN,
+    legendEdgesTitle: 'What the edge colours mean',
+    legendEdges: LEGEND_EDGES_EN,
+    shortcutsTitle: 'Shortcuts & tips',
+    shortcuts: SHORTCUTS_EN,
+    dontShowAgain: "Don't open automatically when I enter the Lab",
+    getStarted: 'Get started',
+  },
+  tour: {
+    startTourButton: 'Start tour',
+    startTourBanner: 'Follow the highlights for a 1-minute look around the Lab.',
+    stepProgress: (current: number, total: number) => `Step ${current} / ${total}`,
+    next: 'Next',
+    prev: 'Back',
+    skip: 'Skip',
+    finish: 'Finish',
+    clickHint: 'Click the highlight or Next to continue; try things out after the tour.',
+    steps: {
+      'live-run-card': {
+        title: 'Live run workflow',
+        description: 'Follow the selected run and its milestones on the canvas.',
+        hint: 'Click the live run card to open its workflow.',
+      },
+      'budget-profile': {
+        title: 'Budget profile',
+        description: 'Set cost and reasoning preferences for local runs.',
+        hint: 'Compare Eco, Balanced, and Max Quality.',
+      },
+      'recipe-plaza': {
+        title: 'Recipe Plaza',
+        description: 'Browse workflow presets by project type or local readiness.',
+        hint: 'After the tour, click a preset to load it onto the canvas.',
+      },
+      'canvas-workspace': {
+        title: 'Canvas and playback',
+        description: 'View and edit the workflow graph and play a simulation with the playback bar below.',
+        hint: 'After the tour, select a node or try the playback bar.',
+      },
+      'demo-playback': {
+        title: 'Real development replay',
+        description: 'Even offline, watch the real record of VibeBaton building itself.',
+        hint: 'After the tour, use Replay to load the record, then step through its events.',
+      },
+      'inspector-live-tab': {
+        title: 'Rehearsal & replay trace',
+        description: 'Lists each event in the replay; click one to jump to that step. Real runs are on the Build page of the workbench.',
+        hint: 'After the tour, click this tab to see the trace.',
+      },
+      'start-real-run-btn': {
+        title: 'Start a run',
+        description: 'Runs start in Guided mode, which shows the team, flow and budget for you to confirm before anything starts.',
+        hint: 'Click the button to go to Guided mode.',
+      },
+      'header-controls': {
+        title: 'Header',
+        description: 'Go back to the workbench, reopen the guide, look up the glossary, open the command palette (Ctrl+K) or toggle Term Lens. Language, theme and sound are in Settings.',
+        hint: 'Click Guide any time to return to this guide.',
+      },
+    } satisfies Record<TourStepId, { title: string; description: string; hint: string }>,
+  },
+  tutorialDiagrams: {
+    relayCaption: 'The four-tier relay from planning to final approval.',
+    relayAria: 'The user sets the goal, the planner defines tasks, OpenCode Go workers implement them, and mechanical checks and code review precede final user approval.',
+    guidedFlowCaption: 'From blueprint to sign-off merge.',
+    guidedFlowAria: 'Settle the plan and team in Blueprint, confirm to start building, follow progress on the task map, then read the battle report and decide whether to merge.',
+    sandboxCaption: 'Parallel worktrees and path whitelist checks protect the main branch.',
+    sandboxAria: 'Workers edit in isolated Git worktrees. The path whitelist guard reverts out-of-scope changes, and merges to the main branch require final approval.',
+    l0User: 'L0 (user)',
+    l1Planner: 'L1 planner',
+    l3Workers: 'L3 OpenCode Go workers',
+    mechanicalGate: 'Mechanical gate',
+    l2Reviewer: 'L2 reviewer',
+    finalMerge: 'L0 final merge',
+    budgetRecipe: 'Blueprint + team',
+    wizardGuards: 'Confirm and build',
+    liveSync: 'Build: task map',
+    bilingualReport: 'Report + sign-off merge',
+    worktrees: 'Isolated Git worktrees',
+    whitelistRevert: 'Path whitelist revert',
+    mainBranch: 'Protected main branch',
+  },
+  recipePlaza: {
+    title: 'Recipe Plaza',
+    filters: {
+      all: 'All',
+      ready_on_host: 'Ready on host',
+      same_family: 'Single vendor',
+      bulk_batch: 'Bulk batch',
+      small_project: 'Small project',
+      audit: 'Audit',
+      panel: 'Panel & execute',
+    } satisfies Record<'all' | 'ready_on_host' | Exclude<PresetCategory, 'general'>, string>,
+    hostReady: 'Ready on host',
+    hostMissing: 'Missing on host',
+    costTiers: { low: 'Low cost', medium: 'Medium cost', high: 'High cost' } satisfies Record<CostTier, string>,
+  },
+  budgetProfile: {
+    label: 'Budget profile',
+    options: {
+      eco: { label: 'Eco', tooltip: 'Favor lower-cost models and reasoning settings.' },
+      balanced: { label: 'Balanced', tooltip: 'Balance cost and reasoning effort across tasks.' },
+      max_quality: { label: 'Max quality', tooltip: 'Favor the strongest available models and highest reasoning effort.' },
+    } satisfies Record<BudgetProfile, { label: string; tooltip: string }>,
+  },
+  pricing: {
+    title: 'Model pricing',
+    openButton: 'Model pricing',
+    syncButton: 'Sync official prices',
+    lastSynced: 'Last synced',
+    neverSynced: 'Never synced',
+    autoSyncEvery24h: 'Auto-sync every 24 hours',
+    stale: 'Cache is stale',
+    syncing: 'Syncing prices...',
+    syncFailed: 'Could not sync official prices',
+    columns: {
+      model: 'Model',
+      source: 'Source',
+      input: 'Input',
+      cached: 'Cached input',
+      output: 'Output',
+      actions: 'Actions',
+    } satisfies Record<'model' | 'source' | 'input' | 'cached' | 'output' | 'actions', string>,
+    unit: 'USD / 1M tokens',
+    sourceCustom: 'Custom',
+    sourceOfficialCache: 'Official cache',
+    sourceBuiltin: 'Built-in',
+    edit: 'Edit',
+    save: 'Save',
+    cancel: 'Cancel',
+    resetToOfficial: 'Reset to official',
+    invalidNumber: 'Enter a finite, non-negative number.',
+    saved: 'Prices saved',
+    saveFailed: 'Could not save custom prices',
+    close: 'Close',
+    searchLabel: 'Search models',
+    searchPlaceholder: 'Search model name, e.g. claude, gemini, gpt...',
+    clearSearch: 'Clear',
+    searchCount: (shown: number, total: number) => (shown === total ? `${total} models` : `Showing ${shown} of ${total}`),
+    noMatches: 'No models match your search.',
+    previousPage: 'Previous page',
+    nextPage: 'Next page',
+    pricePage: (page: number, total: number) => 'Page ' + page + ' of ' + total,
+  },
+  nodeReadiness: {
+    statuses: { ready: 'Ready', cooldown: 'Cooldown', missing: 'Missing' } satisfies Record<'ready' | 'cooldown' | 'missing', string>,
+    doctorButton: 'Test connection (5s)',
+    demoResultNote: 'Demo mode: simulated result',
+    doctorTimeout: 'Probe timed out after 5 seconds.',
+    latency: (milliseconds: number) => `${milliseconds} ms latency`,
+    installHint: 'Setup hint',
+    dshInstallHint: 'Install the DeepSeek Harness CLI and configure your DeepSeek Harness Gateway Key.',
+    pinModelOverride: 'Pin model override',
+  },
+  credentials: {
+    title: 'Credentials setup',
+    keyLabels: {
+      GEMINI_API_KEY: 'Gemini API Key',
+      DEEPSEEK_API_KEY: 'DeepSeek API Key (DeepSeek Harness)',
+      OPENAI_API_KEY: 'OpenAI API Key',
+      OPENCODE_API_KEY: 'DeepSeek Harness Gateway Key',
+      ANTHROPIC_API_KEY: 'Anthropic API Key',
+      CLAUDE_CODE_OAUTH_TOKEN: 'Claude Code token (from claude setup-token)',
+      VIBEBATON_ASSISTANT_API_KEY: 'Assistant API Key (HTTP endpoint)',
+    } satisfies Record<CredentialKey, string>,
+    save: 'Save',
+    clear: 'Clear',
+    help: 'Kept on this computer only, never in a repository; after saving only a masked value is shown. Check sends one read-only request and uses no chat quota.',
+    notSet: 'Not set',
+    fromEnv: 'Set by an environment variable',
+    savedAs: 'Saved',
+    set: 'Set',
+    replace: 'Replace',
+    cancel: 'Cancel',
+    placeholder: 'Paste the key or token',
+    savedToast: 'Credential saved',
+    clearedToast: 'Credential cleared',
+    check: 'Check',
+    checking: 'Checking...',
+    verify: {
+      valid: 'Valid',
+      invalid: 'Invalid: check that the key is correct and still active',
+      unknown: 'Could not confirm',
+      not_set: 'Not set',
+      unsupported: 'This key cannot be checked online',
+    } satisfies Record<'valid' | 'invalid' | 'unknown' | 'not_set' | 'unsupported', string>,
+    reasons: {
+      network: 'Service unreachable; check your network or proxy',
+      rate_limited: 'Rate limited, try again later',
+      unexpected_status: 'Unexpected response',
+      workspace_required: 'The key was accepted, but calls must name a workspace. Enter the Anthropic workspace ID below, then check again',
+      no_endpoint: 'No HTTP endpoint is set for the assistant',
+    } satisfies Record<'network' | 'rate_limited' | 'unexpected_status' | 'workspace_required' | 'no_endpoint', string>,
+    workspace: {
+      label: 'Anthropic workspace ID',
+      help: 'Needed only for an organization-scoped Anthropic key. Copy it from the ID column on the Workspaces page of the Claude Console. Stored on this device and sent only to api.anthropic.com.',
+      placeholder: 'For example, wrkspc_...',
+      saved: 'Workspace ID saved',
+      cleared: 'Workspace ID cleared',
+    },
+  },
+  wizard: {
+    fields: {
+      goal: 'Goal',
+      constraints: 'Constraints',
+    },
+    readinessScore: (score: number) => `Readiness Score - ${score}/100`,
+    warnings: {
+      title: 'Warnings',
+      missingSections: 'Missing RFC sections',
+      missingVerificationCommand: 'Add a verification command to check the run automatically.',
+      unsafeForOvernight: 'Resolve the RFC readiness issues before starting an overnight run.',
+      ambiguityMarker: (marker: string) => `Replace the ambiguous marker "${marker}" with a concrete requirement.`,
+      questionInHeading: 'Rewrite the question in the RFC heading as a clear requirement.',
+      shortGoal: 'Write a goal of at least 40 characters.',
+      unnumberedAcceptance: 'Number the acceptance criteria.',
+    },
+    runModes: { overnight: 'Overnight', interactive: 'Interactive' } satisfies Record<'overnight' | 'interactive', string>,
+  },
+  guided: {
+    m3: GUIDED_M3_EN,
+    limits: {
+      title: 'Run limits',
+      none: 'No limits',
+      unavailable: 'Could not read the project run limits.',
+      description: 'A run pauses and waits for you when it reaches a limit. Changes apply the next time a run starts or resumes.',
+      fields: {
+        max_invocations: 'Model invocations',
+        max_model_minutes: 'Model working minutes',
+        max_reported_cost_usd: 'Reported cost limit (USD)',
+      } satisfies Record<'max_invocations' | 'max_model_minutes' | 'max_reported_cost_usd', string>,
+      costHint: '0 or empty means no limit. Only cost that models report is counted; an invocation that reports no cost adds nothing.',
+      save: 'Save run limits',
+      saved: 'Run limits saved.',
+      invalidWhole: (field: string) => `${field} must be a whole number, 0 or more.`,
+      invalidNumber: (field: string) => `${field} must be a number, 0 or more.`,
+      value: {
+        max_invocations: (n: number) => `${n} ${n === 1 ? 'invocation' : 'invocations'}`,
+        max_model_minutes: (n: string) => `${n} model min`,
+        max_reported_cost_usd: (usd: string) => `${usd} reported cost`,
+      },
+      usage: {
+        max_invocations: (used: string, max: string) => `${used} of ${max} invocations`,
+        max_model_minutes: (used: string, max: string) => `${used} of ${max} model minutes`,
+        max_reported_cost_usd: (used: string, max: string) => `${used} of ${max} reported cost`,
+      },
+      unreported: (n: number) => `${n} ${n === 1 ? 'invocation' : 'invocations'} without reported cost`,
+      badge: 'Limit reached',
+      pause: {
+        max_invocations: (used: string, max: string) => `Paused at the invocation limit: ${used} of ${max} invocations used.`,
+        max_model_minutes: (used: string, max: string) => `Paused at the model time limit: ${used} of ${max} model minutes used.`,
+        max_reported_cost_usd: (used: string, max: string) => `Paused at the reported cost limit: ${used} of ${max} reported cost used.`,
+      },
+      resume: {
+        max_invocations: (n: number) => `Resume and allow ${n} more ${n === 1 ? 'invocation' : 'invocations'}`,
+        max_model_minutes: (n: string) => `Resume and allow ${n} more model minutes`,
+        max_reported_cost_usd: (usd: string) => `Resume and allow ${usd} more reported cost`,
+      },
+      resumeRemoved: 'Resume (limit removed)',
+    },
+    workbench: {
+      stepsAria: 'Guided steps',
+      waitingForRun: 'Starting the build. The task map appears as soon as the plan is ready...',
+      nodeHint: 'Read-only map: click any step or line to see what happened there.',
+      pausedBanner: 'The run is paused. Resume where it stopped, or stop the run and replan from the blueprint.',
+      executorRecoveredBanner: 'The background executor exited unexpectedly. The run was paused with its progress kept; resume when ready.',
+      archivedNotice: 'Archived (read-only)',
+      resumeRun: 'Resume run',
+      currentTeamPrefix: 'Current team:',
+    },
+    steps: GUIDED_STEPS_EN,
+    setup: {
+      pickFolder: 'Choose project folder',
+      applyPath: 'Open',
+      resetPath: 'Reset',
+      pathPlaceholder: 'Or paste a folder path and press Enter',
+      currentFolder: 'Current project folder',
+      browsing: 'Opening folder picker...',
+      switchingFolder: 'Switching project folder and scanning tools...',
+      initializingGit: 'Turning on version history...',
+      gitReady: 'Version history is on. Every change can be reviewed and undone.',
+      gitMissing: 'This folder does not track version history yet. Turn it on so every change can be undone.',
+      initGit: 'Turn on version history',
+      firstCommitMissing: 'This project has no first save point yet, and the build starts from one. The button below creates an empty first save point; your files are not added or changed.',
+      createFirstCommit: 'Create first save point',
+      creatingFirstCommit: 'Creating the first save point...',
+      firstCommitDone: 'First save point created.',
+      continueNeedsHistory: 'Finish setting up version history above first; the build needs it to start.',
+      nextStepNote: "Once the blueprint takes shape in the next step, a workflow and team are recommended for the project's size; you can then change any role's model below the chat, or load a saved team.",
+      scanClis: 'Scan AI coding tools',
+      aiTools: 'AI coding tools',
+      checkingStatus: 'Checking',
+      rescan: 'Rescan',
+      scanning: 'Scanning this computer...',
+      scanSummary: (ready: number, total: number) => `${ready}/${total} ready`,
+      filterAll: 'All',
+      filterReady: 'Ready',
+      filterNeedsSetup: 'Needs setup',
+      install: 'Install',
+      installing: 'Installing...',
+      installConsent: 'Allow VibeBaton to run this install command:',
+      login: 'Sign in',
+      openingLogin: 'Opening sign-in...',
+      needsLogin: 'Sign-in needed',
+      ready: 'Ready',
+      loginUnverified: 'Login unverified',
+      loginUnverifiedForTool: (tool: string) => `${tool}: Login unverified`,
+      missing: 'Not installed',
+      keysMissing: 'Key missing',
+      keysJoiner: 'or',
+      downloadPrereq: (name: string) => `Download ${name}`,
+      installPrereq: (name: string) => `Install ${name}`,
+      prereqInstallNote: 'Running it accepts the package license terms. The system may ask for permission',
+      prereqRestartNeeded: 'Installed, restart Studio to use it',
+      tiers: { official: 'Official', community: 'Community' },
+      lineupReady: 'Your lineup is ready.',
+      lineupMissing: 'Install or sign in to at least one AI coding tool to build a lineup.',
+      presetAllProvider: (provider: string) => `All ${provider}`,
+      customizeRoles: 'Customize roles',
+      hideCustomizeRoles: 'Hide role editor',
+      resetLineup: 'Reset to recommended',
+      customBadge: 'Customized',
+      useLineup: 'Continue to Blueprint',
+      useCustomLineup: 'Continue with this team',
+      savedProfilesTitle: 'Saved lineups',
+      saveProfilePlaceholder: 'Name this lineup (e.g. Ultra + Codex)',
+      saveProfileButton: 'Save lineup',
+      savingProfile: 'Saving...',
+      profileSaved: (name: string) => `Saved lineup "${name}".`,
+      profileApplied: (name: string) => `Applied saved lineup "${name}".`,
+      deleteProfileAria: (name: string) => `Delete saved lineup ${name}`,
+      lastUsedBadge: 'Last used',
+      lastUsedNamedBadge: (name: string) => `Last Used: ${name}`,
+      installedDone: 'Installed and rescanned.',
+      folderSelected: 'Project folder updated.',
+      gitEnabledDone: 'Version history turned on.',
+      effortUnverified: 'Unverified',
+      effortUnverifiedTitle: 'No tool or provider data confirms these levels; they are a safe default.',
+      savedTeamCorrected: (changes: string) => `Some saved thinking-effort settings were not offered by their tool and were changed: ${changes}.`,
+      apiKeysTitle: 'API keys (optional)',
+      apiKeysSummary: (configured: number, total: number) => `${configured}/${total} configured`,
+      apiKeysShow: 'Configure API keys',
+      apiKeysHide: 'Hide API keys',
+      apiKeysNote: 'Want to run models with an API key (Gemini, DeepSeek, OpenAI, Anthropic) instead of signing in to CLIs? Paste it here - stored locally on this computer only.',
+      apiKeyPlaceholder: 'Paste API key...',
+      apiKeySaving: 'Saving & rescanning...',
+      apiKeySaved: 'API key updated and team rescanned.',
+      apiKeyEnvSource: 'Environment',
+      apiKeyMissing: 'Not set',
+      needsApiKeyForTeam: (envKey: string) => `Installed, but ${envKey} is missing: add it in Settings > Tools & services to use it in your team.`,
+      configureApiKeyAction: 'Set API key',
+      teamNeedsApiKeyNote: (names: string, keys: string) => `${names} installed, but ${keys} is missing: add it in Settings > Tools & services to use it in your team.`,
+      syncModels: 'Check latest models',
+      syncingModels: 'Checking models...',
+      modelsSyncedDone: (added: number) => (added > 0 ? `Catalog synced (${added} new models added).` : 'Model catalog is up to date.'),
+      modelsDailyHint: 'Auto-checks daily; retired models are removed automatically.',
+      modelsSyncFailed: 'Could not refresh the model list right now. Showing the last saved list; it will retry every hour.',
+      providerColumnLabel: 'Provider',
+      modelColumnLabel: 'Model',
+      effortColumnLabel: 'Thinking effort',
+      modelGroupLatest: 'Latest recommended',
+      modelGroupLegacy: 'More models',
+      effortUnsupported: 'This tool does not let you adjust thinking effort.',
+      /** Switch beside the effort for a model whose tool offers the fast tier. */
+      speedFast: 'Fast',
+      speedFastHint: 'About 2x faster replies; uses more of your plan quota.',
+    },
+    brainstorm: {
+      openTitle: 'Tell me in one sentence what you want to make',
+      openHint: 'No need to have it all worked out. I will ask one short question at a time.',
+      examplesTitle: 'Or start from an example:',
+      moreExamples: 'More ideas',
+      inputPlaceholder: 'For example: add a button that exports the order list to a spreadsheet',
+      inputHint: 'Enter to send, Shift+Enter for a new line',
+      send: 'Send',
+      notSure: "I'm not sure, you decide",
+      typewriter: 'Typing effect',
+      restart: 'Start over',
+      restartConfirm: 'Clear this conversation and the blueprint draft?',
+      restartConfirmBody: 'This cannot be undone. Runs already in progress are not affected.',
+      restartConfirmAction: 'Clear and start over',
+      waitUnderstanding: 'Reading your idea...',
+      waitDrafting: 'Updating the blueprint, this usually takes 10-40 seconds...',
+      waitSlow: 'Taking longer than usual, still working on it...',
+      blueprintTitle: 'Blueprint',
+      emptyCard: 'Your blueprint lights up here, item by item, as we talk.',
+      progress: (clear: number, total: number) => `Clear: ${clear}/${total}`,
+      progressAssumed: (count: number) => `, ${count} picked by the AI for you`,
+      items: {
+        what: 'What to make',
+        who: 'Who it is for',
+        scope: 'How far this round goes',
+        limits: 'What must not change',
+        done: 'How we know it is done',
+      },
+      statuses: { clear: 'Clear', assumed: 'Picked by the AI for you', open: 'Not discussed yet' },
+      editItem: 'Change',
+      editPrefill: (item: string) => `About "${item}", I want to change it to: `,
+      assumptionsTitle: 'The AI picked these for you. Check them before you start; to change one, click Change on that item above.',
+      notReadyMissing: (items: string) => `Still to talk about: ${items}.`,
+      notReadyCheck: 'One thing is missing: a way to check the work is done, such as a test command. Tell the AI how you would check it, or let it pick one.',
+      notReadyLineup: 'Connect an AI tool in Workspace before starting.',
+      offlineNotice: 'No AI tool answered, so this blueprint was put together from your own words. Connect a tool in Workspace to get follow-up questions.',
+      liveFailed: (reason: string) => `The AI did not answer this time, so this draft was put together from your own words. Reason: ${reason}`,
+      retry: 'Try again',
+      confirmLaunch: 'Confirm Blueprint & start building',
+      launching: 'Starting the build...',
+      showRfc: 'Show technical document',
+      hideRfc: 'Hide technical document',
+    },
+    crossReview: {
+      switchLabel: 'Cross-review',
+      ineligibleReasons: {
+        single_model: 'Cross-review needs at least two different models. Change the model of one specialist above.',
+        too_many_models: 'Cross-review supports up to three distinct models.',
+        ineligible: 'Cross-review needs a ready synthesizer and two or three different models.',
+      } satisfies Record<CrossReviewIneligibleReason, string>,
+      title: 'Enable cross-review',
+      seats: 'Specialists',
+      synthesizer: 'Synthesizer',
+      plannedCallsChange: (before: number, after: number) => `Planned calls ${before} -> ${after}`,
+      limitsInEffect: 'Run limits',
+      costNote: "Each model reads the other specialists' reports once more, which uses more tokens or subscription quota.",
+      confirmEnable: 'Confirm enable',
+      cancel: 'Cancel',
+      planChanged: 'The cross-review plan changed. Confirm the updated plan to continue.',
+      endorse: 'Endorse',
+      challenge: 'Challenge',
+      notReviewed: 'Not reviewed',
+      codeContentUnverified: 'Code content unverified',
+      synthesizerVerdict: 'Synthesizer verdict',
+    },
+    /** The Blueprint fast lane for people who already have their RFC written. */
+    pasteRfc: {
+      title: 'Already have a written plan (an RFC)? Paste it here',
+      editTitle: 'Edit the existing plan (RFC) directly',
+      hint: 'Paste or type the whole document, or drop a .md or .txt file onto the box. It is checked as you go; no chat needed.',
+      switchToPaste: 'Paste an RFC instead',
+      switchToEdit: 'Edit the RFC directly',
+      switchToChat: 'Describe it in a chat instead',
+      previewTitle: 'Preview',
+      previewEmpty: 'Your document shows here as you paste or type it.',
+      reviewDraftLaunch: 'Prepare to launch this draft',
+      recommending: 'Working out the team for this document...',
+      recommendFailed: 'Could not work out the team for this document.',
+      retry: 'Try again',
+      dropTooLarge: 'This file is too large. Drop a text file under 256 KB.',
+      dropNotText: 'Only text files (.md or .txt) can be dropped here.',
+      draftActions: {
+        formatWithModel: 'Format with model',
+        fillTemplate: 'Fill template',
+        appendMissingSections: 'Append missing sections',
+        viewTemplate: 'View template',
+        copyTemplate: 'Copy template',
+        copyFormattingPrompt: 'Copy formatting prompt',
+        carryDraftIntoChat: 'Carry draft into chat',
+        clipboardUnavailable: 'Clipboard unavailable. Select and copy the text manually.',
+        templateAlreadyComplete: 'All template sections are present.',
+      },
+      format: {
+        start: 'Start formatting',
+        elapsedSeconds: (seconds: number) => `Formatting... ${seconds}s`,
+        adopt: 'Adopt',
+        downloadMd: 'Download .md',
+        restoreOriginal: 'Restore original',
+        confirmRestoreTitle: 'Restore original draft?',
+        confirmRestoreBody: 'This will replace the edits you made after adopting the preview.',
+        noReadyModel: 'No ready models available.',
+        failed: 'Formatting failed. Try again.',
+      },
+    },
+    nodeDetail: {
+      title: 'Task details',
+      summary: 'What happened',
+      model: 'Model',
+      elapsed: 'Time spent',
+      cost: 'Cost',
+      tests: 'Tests',
+      changedFiles: 'Changed files',
+      verdict: 'Reviewer verdict',
+      close: 'Close',
+      backToOverview: 'Back to run overview',
+      loadFailed: 'Could not load the task details',
+      statuses: {
+        PENDING: 'PENDING',
+        RUNNING: 'RUNNING',
+        GATE_CHECKING: 'Gate checking',
+        REVIEWING: 'REVIEWING',
+        COOLDOWN: 'COOLDOWN',
+        WAITING_HUMAN: 'Waiting human',
+        PASSED: 'PASSED',
+        FAILED: 'FAILED',
+        SKIPPED: 'SKIPPED',
+      } as Record<string, string>,
+      testStatuses: {
+        passed: 'passed',
+        failed: 'failed',
+        not_run: 'not run',
+        not_configured: 'not configured',
+      } as Record<string, string>,
+      verdicts: {
+        PASS: 'PASS',
+        MINOR_FIX: 'Minor fix',
+        MAJOR_REWORK: 'Major rework',
+        PLAN_AMENDMENT: 'Plan amendment',
+      } as Record<string, string>,
+    },
+    decision: {
+      title: 'Your decision is needed',
+      submit: 'Submit decision',
+      submitApprove: 'Approve',
+      submitReject: 'Reject and pause the run',
+      submitting: 'Submitting...',
+      noteLabel: 'Note for the team (optional)',
+      kindPlanAmendment: 'Scope conflict: task plan exceeds allowed files',
+      kindMergeConflict: 'Merge conflict needs review',
+      kindGeneral: 'Confirmation needed',
+      gatePassed: 'Gate passed',
+      gateFailed: 'Gate failed',
+      progressLabel: 'Reviewer summary',
+      blockerLabel: 'Where it is stuck',
+      allowedPathsLabel: 'Files this task is allowed to edit',
+      suggestedFixLabel: 'Reviewer suggestion',
+      detailsToggle: (count: number) => `Issues the reviewer raised (${count})`,
+      exemptLead: (version: number) => `Under the new approval policy (version ${version}), these no longer need your approval one by one:`,
+      authExpired: {
+        unknownTool: 'The provider',
+        login: (tool: string, command: string) =>
+          `${tool} login has expired: run \`${command}\` in a terminal, then continue`,
+        apiKey: (tool: string, key: string) => `${tool} login has expired: check ${key}, then continue`,
+        relogin: (tool: string) => `${tool} login has expired: sign in again, then continue`,
+        stillNotReady: 'Still not signed in',
+      },
+      gateEnvironmentError: {
+        notice: (command: string, reason: string) =>
+          `The gate command ${command} could not start (${reason}). Fix the cause, then continue.`,
+      },
+      /** The stop after planning that the launch option asks for; not an approval gate. */
+      planSignoff: {
+        title: 'Plan ready',
+        hint: 'Before the first task starts, you can open a task or milestone on the canvas to change its models. "Pause for now" pauses the run; resuming it later starts the build without asking again.',
+        approve: 'Confirm and start building',
+        approveHint: 'Starts the first task with the current model settings.',
+        reject: 'Pause for now',
+        rejectHint: 'The run pauses. Resuming it starts the build without asking again.',
+        effect: 'Start building with the current plan.',
+        /** The task panel's back button while this decision is open; it returns to the decision card. */
+        back: 'Back to plan confirmation',
+      },
+    },
+    /** Build: the read-only relay graph, the context drawer and the handoff card. */
+    relay: {
+      legendAria: 'What the lines mean',
+      legendRecorded: 'Solid: an event records this handoff',
+      legendPlanned: 'Dashed: drawn from the plan only, no event records a handoff',
+      drawerAria: 'Details for what you selected',
+      details: 'Technical details',
+      unknown: 'Unknown',
+      notRecorded: 'Not recorded',
+      handoffsFailed: 'Could not load the handoff records. Lines without a loaded record stay dashed.',
+      retry: 'Try again',
+      failureRecovery: {
+        retryWithModel: 'Retry with another model',
+        confirmTitle: 'Confirm retry with another model',
+        modelLabel: 'Model',
+        effortLabel: 'Thinking effort',
+        modelNoteLabel: 'Note for the model (optional)',
+        scopeNote: 'Only this retry uses the selected model; later tasks keep their assigned models.',
+        submitRetry: 'Retry with this model',
+        cancel: 'Cancel',
+        failedSuffix: ' (failed)',
+        manualTakeover: 'Manual takeover',
+        noWorktreeHint: 'No takeover worktree yet. Prepare one to edit and commit locally, then hand back to resume.',
+        prepare: 'Prepare worktree',
+        preparing: 'Preparing...',
+        worktreePath: 'Worktree path',
+        milestoneBranch: 'Milestone branch',
+        copy: 'Copy',
+        copied: 'Copied',
+        status: {
+          invalidBase: 'Current branch or base does not match the milestone branch. Switch back before handing back.',
+          dirty: (count: number) => `${count} uncommitted ${count === 1 ? 'file' : 'files'} detected. Commit or discard changes before handing back.`,
+          ahead: (count: number) => `${count} new ${count === 1 ? 'commit' : 'commits'} ready to hand back.`,
+          awaitingCommit: 'Edit and commit in this worktree, then hand it back to resume from automated checks and milestone review.',
+        },
+        reviewNoteLabel: 'Note for milestone review (optional)',
+        refresh: 'Refresh status',
+        handBack: 'Hand back & continue',
+        errors: {
+          WORKTREE_DIRTY: 'The takeover worktree has uncommitted changes. Commit or discard them before continuing.',
+          NO_HANDOFF_COMMIT: 'Commit your changes in the takeover worktree before handing it back.',
+          INVALID_HANDOFF_BASE: 'Current branch or base does not match the milestone branch. Switch back before handing back.',
+          RUN_NOT_FAILED: 'The run is no longer in a failed state. Refresh its status.',
+          RUN_BUSY: 'The run is busy or waiting for a decision. Check its status before trying again.',
+          HANDOFF_UNAVAILABLE: 'Manual takeover is unavailable for this run.',
+          PROVIDER_NOT_READY: 'The selected model provider is not ready. Choose another model or check its connection in Workspace.',
+          INVALID_INPUT: 'Check the input (notes are limited to 4,000 characters) and try again.',
+        },
+      },
+      /** Models chosen by hand for one task or milestone that has not run yet. */
+      nodeModels: {
+        taskTitle: 'Models for this task',
+        milestoneTitle: 'Models for this milestone',
+        taskHint: 'Changes apply when this task starts.',
+        milestoneHint: 'Changes apply starting with the next review or fix.',
+        executeModel: 'Execution model',
+        taskReviewModel: 'Per-task review model',
+        taskReviewNote: 'Used only if this task has its own review.',
+        reviewModel: 'Review model',
+        fixModel: 'Fix model',
+        model: 'Model',
+        effort: 'Thinking effort',
+        useDefault: 'Use default',
+        apply: 'Apply',
+        reset: 'Reset to defaults',
+        saveFailed: 'Could not save model settings.',
+        errors: {
+          NODE_NOT_EDITABLE: 'This task has started or this milestone has finished, so its models can no longer be changed.',
+          RUN_STALE: 'This run has finished, so models can no longer be changed.',
+          RUN_SUPERSEDED: 'This run was replaced by a newer one, so models can no longer be changed.',
+          PROVIDER_NOT_READY: 'That tool is not ready. Check it in Workspace & tools, then try again.',
+          unknown_provider: 'That tool is not set up for this project.',
+          http_provider_cannot_edit: 'This model can only review, not execute tasks or fix. Choose another model.',
+          invalid_model: 'This model or thinking effort is not available. Choose one from the list.',
+          invalid_request: 'Could not apply this change. Refresh and try again.',
+        } satisfies Record<NodeModelErrorCode, string>,
+      },
+      decisionTitle: (taskId: string) => `Task ${taskId} needs a decision from you`,
+      replyToTask: (taskId: string) => `Reply to task ${taskId}`,
+      /** Names the run a task decision belongs to, next to its short ID. */
+      inRun: 'Run',
+      viewingRun: 'Viewing run',
+      backToCurrent: 'Back to the current run',
+      backToBlueprint: 'Back to the blueprint',
+      loadingRun: (shortId: string) => `Loading run ${shortId}...`,
+      loadRunFailed: (shortId: string) => `Could not load run ${shortId}.`,
+      /** A decision of the whole run, for example a milestone review asking to change the plan. */
+      runDecisionTitle: (shortId: string) => `Run ${shortId} needs a decision from you`,
+      runDecisionMilestone: (milestoneId: string) => `The review of milestone ${milestoneId} asks for your call.`,
+      runDecisionHint: 'Approve to let the run go on, or reject to pause it. A note for the team is optional.',
+      approveRun: (shortId: string) => `Approve and let run ${shortId} continue`,
+      rejectRun: (shortId: string) => `Reject and pause run ${shortId}`,
+      overview: {
+        title: 'Run overview',
+        statuses: {
+          PLANNING: 'The team is planning the work.',
+          RUNNING: 'The team is working on the tasks.',
+          WAITING_HUMAN: 'The team is waiting for your decision.',
+          PAUSED: 'The run is paused.',
+          FAILED: 'The run stopped because something failed.',
+          READY_FOR_FINAL_GATE: 'The work is done and waits for your sign-off.',
+          COMPLETED: 'The run is finished.',
+          SUPERSEDED: 'A newer run replaced this one.',
+        } as Record<string, string>,
+        statusOther: (status: string) => `The run reports the status ${status}.`,
+        tasksDone: (done: number, total: number) => `${done} of ${total} tasks done`,
+        holder: (names: string) => `Working now: ${names}`,
+        noHolder: 'No step is working right now.',
+        runId: 'Run ID',
+        runStatus: 'Status code',
+        pauseRun: (shortId: string) => `Pause run ${shortId}`,
+        resumeRun: (shortId: string) => `Resume run ${shortId}`,
+        stopRun: (shortId: string) => `Stop run ${shortId} and return to the blueprint`,
+        exportCase: 'Export anonymized case',
+        planLint: {
+          title: 'Plan check',
+          warnings: 'Warnings',
+          info: 'Notes',
+          undetermined: 'Undetermined',
+          none: 'No issues found',
+          noRecord: 'This run has no plan check record',
+          relinted: 'Rechecked after the plan changed',
+          failed: 'Plan check failed',
+          expand: 'Show details',
+          collapse: 'Hide details',
+          checks: {
+            verify_scope: 'Verify command outside the whitelist',
+            criterion_unscheduled: 'Bound command not scheduled',
+            criterion_unbound: 'Criterion not bound',
+            parallel_overlap: 'Parallel task whitelists overlap',
+            empty_scope: 'Empty whitelist',
+          } satisfies Record<PlanLintCheck, string>,
+        },
+      },
+      panelTrace: {
+        loading: 'Loading the consultation record...',
+        loadFailed: 'The consultation record could not be loaded.',
+        noRecord: 'No structured consultation record exists for this run.',
+        noRecordForMember: 'The consultation record has no entry for this specialist.',
+        failedTitle: 'This specialist failed. Recorded error:',
+        noErrorRecorded: 'No error text was recorded.',
+        unstructured: 'This report did not follow the required structure, so it could not be split into proposals. Full text:',
+        reportUnavailable: 'The report file could not be read.',
+        truncated: (bytes: number) => `Showing the first 200,000 bytes of ${bytes}.`,
+        headings: {
+          finding: 'Findings',
+          recommendation: 'Recommendations',
+          risk: 'Risks and open questions',
+        } satisfies Record<'finding' | 'recommendation' | 'risk', string>,
+        noneUnderHeading: 'None',
+        citedPaths: 'Cited paths',
+        notFound: 'not found',
+        byline: 'Synthesizer:',
+        adoptedIn: (topic: string) => `adopted in ${topic}`,
+        turnedDownIn: (topic: string) => `turned down in ${topic}`,
+        conflictIn: (topic: string) => `named as both adopted and turned down in ${topic}; recorded as invalid`,
+        notReferenced: 'Not referenced by the synthesizer',
+        reasonLabel: 'Reason:',
+        noReason: 'No reason given.',
+        fullReport: 'Full report',
+        decisionsMissing: 'The synthesizer returned no decision list. The master spec is used as written.',
+        decisionsMalformed: 'The synthesizer returned a decision list that could not be read. The master spec is used as written.',
+        decisionsErrorLabel: 'Decision list error',
+        decisionsHaveInvalid: 'Some decisions name proposals that do not exist. Those references are marked invalid.',
+        noDisagreement: 'No disagreement was recorded.',
+        disagreementsTitle: 'Disagreements',
+        otherDecisionsTitle: 'Other decisions',
+        decisionLabel: 'Decision:',
+        ruleLabel: 'Rule applied:',
+        rules: {
+          code_truth_and_security: 'Verified code truth and security',
+          simplicity: 'Simplicity',
+          ux_refinement: 'UX refinement',
+          project_rule: 'Project rule',
+          unspecified: 'Not stated',
+        } satisfies Record<'code_truth_and_security' | 'simplicity' | 'ux_refinement' | 'project_rule' | 'unspecified', string>,
+        sideAdopted: 'Adopted (as stated by the synthesizer)',
+        sideTurnedDown: 'Turned down (as stated by the synthesizer)',
+        noneAdopted: 'No proposal adopted.',
+        invalidRefsTitle: 'Invalid proposal references',
+        invalidRole: {
+          adopted: 'named as adopted; no such proposal',
+          turned_down: 'named as turned down; no such proposal',
+          conflict: 'named as both adopted and turned down',
+        } satisfies Record<'adopted' | 'turned_down' | 'conflict', string>,
+        openProposal: (id: string, perspective: string) => `Open proposal ${id} from ${perspective}`,
+        masterSpecTitle: 'Master spec',
+        masterSpecUnavailable: 'The master spec file could not be read.',
+        countsLine: (proposals: number, decisions: number, disagreements: number) =>
+          `${proposals} proposals, ${decisions} decisions, ${disagreements} disagreements`,
+      },
+      node: {
+        states: {
+          idle: 'Not started yet',
+          active: 'Working now',
+          passed: 'Done',
+          retrying: 'Retrying or paused',
+          escalated: 'Handed up for a stronger review',
+          failed: 'Failed',
+        } satisfies Record<ExecutionState, string>,
+        kinds: {
+          router_node: 'This step sends each task to the worker for its tier.',
+          gate_node: 'This step runs checks before work continues.',
+          planner_node: 'This step turns the blueprint into tasks.',
+          reviewer_node: 'This step reviews the finished tasks of one milestone before the work moves on.',
+          human_gate_node: 'This is the last check before the result lands on your main branch.',
+          worker_node: 'This expert gives an opinion before the plan is made.',
+          merge_node: 'This step combines the expert opinions into one input for the plan.',
+        } as Record<string, string>,
+        status: 'Status',
+        role: 'Role',
+        cost: 'Cost',
+        portsTitle: 'Connections',
+        ports: {
+          in: 'Receives work from the previous step.', fix: 'Receives work sent back for changes.',
+          dag: 'Sends the task map.', critical: 'Sends a critical task.', routine: 'Sends a routine task.',
+          rfc: 'Sends the written plan.', out: 'Sends the result to the next step.',
+          pass: 'Checks passed. Work can continue.', approve: 'The review accepted the work.',
+          fail: 'A check failed. The work needs attention.', reject: 'The review declined the work.',
+          minor_fix: 'Sends the work back for a small change.', escalate: 'Asks for a higher-level review.',
+        } as Record<string, string>,
+        skippedInLean: 'Skipped in lean flow (no planner call)',
+        notCalled: 'Not called',
+        noModelCall: 'No model call',
+      },
+      handoff: {
+        eyebrow: 'Handoff',
+        recorded: (time: string) => `Handoff recorded - ${time}`,
+        unknownStatus: 'Unknown: no event records this handoff',
+        recordedSummary: (from: string, to: string) => `${from} handed the work on to ${to}.`,
+        unknownSummary: 'This line follows the plan only. Each item below shows what was recorded, or says Unknown.',
+        deliverables: 'Model calls',
+        sides: { from: 'Handing over', to: 'Taking over' },
+        callStatus: 'Result',
+        viewPrompt: 'View prompt',
+        viewOutput: 'View output',
+        loading: 'Loading...',
+        truncated: 'Only the first part is shown.',
+        changedFiles: 'Changed files',
+        noChangedFiles: 'No changed files',
+        gates: 'Gate checks',
+        noReceipts: 'No gate receipts',
+        exitCode: (code: number) => `exit code ${code}`,
+        /** A gate command that could not start: its reason replaces the exit code. */
+        couldNotRun: (reason: string) => `Could not run: ${reason}`,
+        receiptPassed: 'Passed',
+        receiptFailed: 'Failed',
+        scopes: {
+          task: 'Task check',
+          milestone: 'Milestone gate',
+          merge: 'Merge gate',
+          final: 'Final approval',
+        } satisfies Record<'task' | 'milestone' | 'merge' | 'final', string>,
+        outputTail: 'End of the output',
+        review: 'Review verdict',
+        reviewer: 'Reviewer',
+        takeover: 'Current progress',
+        takeoverStatus: 'Status',
+        takeoverHolder: 'Handled by',
+        blocked: 'Latest error',
+        noBlocked: 'No error recorded',
+      },
+    },
+    /** Build and Sign-Off: the bottom dock with the latest event, the timeline, model calls and gate receipts. */
+    evidence: {
+      title: 'Acceptance criteria and their evidence',
+      plainGuide: 'Left: each acceptance criterion in the blueprint. Right: the evidence found. Green means every linked gate passed, red means one failed; gray rows were not verified automatically and need your own check.',
+      plainLabel: 'In plain words:',
+      note: 'A row is linked only when its own text names a gate command or a file word for word. Nothing is guessed.',
+      summary: (passed: number, failed: number, total: number, environmentError?: number) => `${passed} of ${total} criteria have a gate receipt that passed`
+        + (failed > 0 ? `; ${failed} have a gate receipt that failed` : '')
+        + (environmentError && environmentError > 0 ? `; ${environmentError} could not run because of the environment` : ''),
+      criterion: 'Criterion',
+      evidenceColumn: 'Evidence',
+      states: {
+        receipt_passed: 'Gate receipt: passed',
+        receipt_failed: 'Gate receipt: failed',
+        receipt_environment_error: 'Could not run',
+        files_only: 'Changed files only',
+        not_linked: 'Not linked',
+        bound_not_run: 'Bound, not run',
+      } satisfies Record<'receipt_passed' | 'receipt_failed' | 'receipt_environment_error' | 'files_only' | 'not_linked' | 'bound_not_run', string>,
+      passedNote: 'Automated checks ran and passed, confirming this requirement is met.',
+      failedNote: 'Automated checks failed, so this requirement is not met yet. Open the details below or select this row to request changes.',
+      environmentErrorNote: 'The automated check could not start because of the environment, so this requirement is neither passed nor failed. Open the details below and fix the environment, then run the check again.',
+      filesOnlyNote: 'This run changed a file the criterion names. A changed file is not a check, so it does not count as passed.',
+      notLinkedNote: 'This requirement does not name an automated check or changed file, so the system cannot verify it automatically. Please check it yourself.',
+      boundNotRunNote: 'Automated check commands are linked to this requirement, but they have not run yet, so it is not counted as passed.',
+      exitCodeOkHint: '(normal)',
+      exitCodeFailHint: '(error)',
+      plainTokens: {
+        testCommand: 'automated tests',
+        buildCommand: 'build or code check',
+        apiCall: 'API request',
+        file: 'file',
+        command: 'automated check',
+      },
+      boundCommands: 'Bound commands:',
+      proposalAwaiting: 'Model proposal, awaiting confirmation',
+      confirmBinding: 'Confirm this binding',
+      confirmFailed: 'Could not confirm this binding.',
+      tickRow: (index: number) => `Select criterion ${index} for rework`,
+      requestChangesForTicked: 'Request changes for the ticked criteria',
+      changeNoteHeader: 'Criteria to address:',
+      runLevelFiles: 'Run-level changed files',
+      runLevelFilesNote: 'Files changed in this run that no acceptance criterion above named directly.',
+      noRunLevelFiles: 'None.',
+      openTask: (taskId: string) => `Task ${taskId}`,
+      receipts: (count: number) => `Receipts (${count})`,
+      files: 'Files:',
+      runLevel: 'Run-level receipts',
+      runLevelNote: 'These automated checks ran during this run, but no single requirement above named them directly. They are listed here for reference.',
+      noRunLevel: 'None.',
+      noCriteria: 'The blueprint of this run has no numbered acceptance criteria.',
+      noRfc: 'The blueprint saved with this run could not be read, so there are no rows.',
+      noReceiptsAtAll: 'This run recorded no gate receipts. Nothing here counts as passed.',
+      loading: 'Loading the evidence...',
+      failed: 'Could not load the evidence.',
+      retry: 'Try again',
+    },
+    dock: {
+      aria: 'Run activity',
+      expand: 'Expand',
+      collapse: 'Collapse',
+      noEvents: 'No events yet',
+      tabsAria: 'Run activity views',
+      tabs: {
+        timeline: 'Timeline',
+        terminal: 'Model calls',
+        gates: 'Gates',
+        relay: 'Relay',
+      } satisfies Record<'timeline' | 'terminal' | 'gates' | 'relay', string>,
+      timelineLimit: (limit: number) => `Shows the latest ${limit} events only`,
+      terminalNote: (limit: number) => `Calls from the latest ${limit} events only`,
+      noCalls: 'No model calls among these events',
+      output: 'Output',
+      prompt: 'Prompt',
+      viewMarkdown: 'Formatted',
+      viewRaw: 'Raw',
+      viewModeAria: 'Output display mode',
+      gatesNote: 'Gate checks from this run',
+      gatesFailed: 'Could not load the gate receipts.',
+      relayNote: 'Model call timeline',
+      relayFailed: 'Could not load the relay timeline.',
+    },
+    signOff: {
+      title: 'Final Sign-Off',
+      testsPassed: 'All tasks completed',
+      testsSummary: (passed: number, total: number) => `${passed}/${total} tasks completed`,
+      changedFiles: 'Changed files',
+      battleReport: 'Open Battle Report',
+      approve: 'Approve & merge',
+      approveInto: (branch: string) => `Approve & merge into ${branch}`,
+      revise: 'Request changes',
+      reviseNote: 'Write what should change (required)',
+      reviseHint: 'Submitting marks this run as superseded and returns to the blueprint with your note filled in; adjust the spec there, then launch again.',
+      reviseSubmit: 'Send back to blueprint',
+      rollback: 'Roll back',
+      working: 'Processing...',
+      rollbackHint: 'Available after approval while no newer commits land on your main branch.',
+      rollbackConfirm: 'Roll back this merge? Your main branch returns to where it was before approval. Click Roll Back again to confirm, or press Esc to cancel.',
+      done: 'Merged into your main branch. You can roll back while no newer commits land on it; the backup tag from run start stays as a recovery point.',
+      revisedDone: 'Sent back with your notes. The run is paused until you resume it.',
+      rolledBackDone: 'Rolled back. Your main branch is back where it was before approval.',
+      kpiTests: 'Tasks completed',
+      kpiFiles: 'Changed files',
+      kpiCost: 'Total spend',
+      kpiHumanInterventions: 'Human interventions',
+      interventionDecision: 'decisions',
+      interventionFailureAction: 'failure actions',
+      interventionRunControl: 'run control',
+      interventionOutcome: 'rework or rollbacks',
+      interventionPolicy: 'policy changes',
+      interventionScopeExtension: 'scope extensions',
+      interventionRequiredSignoffs: (count: number) => `plus ${count} required ${count === 1 ? 'sign-off' : 'sign-offs'}`,
+      interventionNone: 'fully unattended',
+      interventionExcludesNote: 'Excludes files edited or Git commands run outside Studio',
+      workspaceLocation: 'Project folder',
+      openFolder: 'Open folder',
+      openFile: 'Open',
+      revealFile: 'Locate',
+      openFailed: 'Could not open this path locally.',
+      deliverablesTitle: 'What was built',
+      deliverablesEmpty: 'No task deliverables reported yet.',
+      battleReportInline: 'Battle Report',
+      battleReportToggleShow: 'Expand report',
+      battleReportToggleHide: 'Collapse report',
+      battleReportLoading: 'Loading battle report...',
+      battleReportFailed: 'Could not load inline battle report.',
+      copyReport: 'Copy report',
+      copiedReport: 'Copied',
+      /** The code changes of the run on the sign-off page, and line notes on them. */
+      diff: {
+        title: 'Code changes',
+        fileCount: (count: number) => `${count} ${count === 1 ? 'file' : 'files'}`,
+        lineCounts: (additions: number, deletions: number) =>
+          `${additions} ${additions === 1 ? 'line' : 'lines'} added, ${deletions} ${deletions === 1 ? 'line' : 'lines'} removed`,
+        noChanges: 'This run made no code changes.',
+        unavailable: {
+          legacy_run: 'This run was started by an older version, so its code changes cannot be shown here.',
+          no_result: 'This run has no finished result yet, so there are no code changes to show.',
+          commits_missing: 'Commits from this run are no longer in the repository, so code changes cannot be shown.',
+        },
+        loadError: 'Could not load code changes. You can still see the full list of changed files below.',
+        viewLabel: 'View',
+        viewPriority: 'By priority',
+        viewTask: 'By task',
+        /** `title` may be empty; then only the ID shows. The same holds for the reasons below. */
+        milestoneHeading: (milestoneId: string, title: string) => `Milestone ${planItemEn(milestoneId, title)}`,
+        taskHeading: (taskId: string, title: string) => `Task ${planItemEn(taskId, title)}`,
+        milestoneFixes: 'Milestone fixes',
+        otherChanges: 'Other changes',
+        reasons: {
+          reviewFlaggedTask: (taskId: string, title: string) => `Flagged in review: task ${planItemEn(taskId, title)}`,
+          reviewFlaggedMilestone: (milestoneId: string, title: string) => `Flagged in review: milestone ${planItemEn(milestoneId, title)}`,
+          reworkedTask: (taskId: string, title: string) => `Reworked: task ${planItemEn(taskId, title)}`,
+          reworkedMilestone: (milestoneId: string, round: number, title: string) => `Reworked: milestone ${planItemEn(milestoneId, title)}, round ${round}`,
+          coreTask: (taskId: string, title: string) => `Core task: ${planItemEn(taskId, title)}`,
+          docs: 'Docs or generated',
+          test: 'Tests',
+          routine: 'Routine',
+        },
+        binary: 'Binary file. Its content is not shown.',
+        noHunks: 'No text changes to show (for example, only file permissions changed).',
+        deferred: 'This file has many changes, so its content is hidden by default.',
+        loadFull: 'Load changes',
+        loadingFull: 'Loading...',
+        loadFailed: 'Could not load changes for this file.',
+        retry: 'Try again',
+        truncated: 'This file is too long. Only the first part is shown.',
+        lineClipped: 'line too long, clipped',
+        annotateLineNew: (line: number) => `Add a note on line ${line} (after the change)`,
+        annotateLineOld: (line: number) => `Add a note on line ${line} (before the change)`,
+        /** Read out on a line that a note covers. */
+        lineAnnotated: 'Has a note',
+        rangeNew: (start: number, end: number) => `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (after the change)`,
+        rangeOld: (start: number, end: number) => `${start === end ? `Line ${start}` : `Lines ${start}-${end}`} (before the change)`,
+        noteLabel: 'Your note',
+        save: 'Save note',
+        cancel: 'Cancel',
+        edit: 'Edit',
+        remove: 'Delete',
+        charCount: (count: number, limit: number) => `${count}/${limit} characters`,
+        notesTitle: (count: number) => `Line notes (${count})`,
+        notesHint: 'Click a line number to add a note. To select multiple lines, hold Shift and click another line number in the same column (before or after) within the same change block.',
+        /** In the action bar next to the note count: approving does not send the notes. */
+        notesApproveHint: 'Notes are sent only with a change request. Approving does not include them.',
+        noteOptional: 'Describe the overall change (optional when you have line notes)',
+        /** In the open revise box: the line notes are sent along with the change request. */
+        notesIncluded: (count: number) => `Your ${count} line ${count === 1 ? 'note' : 'notes'} will be sent with this change request.`,
+        storageUnavailable: 'Cannot save locally. Unsubmitted notes will be lost if you refresh or close this page.',
+        limitCount: (limit: number) => `You have reached the ${limit}-note limit. Delete a note before adding another.`,
+        limitText: (limit: number) => `A note can be at most ${limit} characters.`,
+        limitCompiled: (limit: number) => `All notes together exceed ${limit} characters, so the change request cannot be sent. Shorten or delete some notes.`,
+      },
+    },
+    errors: {
+      dirtyWorkingTree: 'The working tree has uncommitted changes (dirty working tree). Commit or stash them, then try again.',
+      notReadyForFinalGate: 'This run is not waiting for final sign-off anymore. Refresh to see its latest status.',
+      rollbackRequiresCompleted: 'Rollback is available only right after a merge approval.',
+      rollbackMovedPastMerge: 'Your main branch already has newer commits after this merge, so automatic rollback stopped safely.',
+      emptyReviseNote: 'Please write a short note telling the team what to change.',
+      requestTimedOut: 'The request got no answer in time.',
+    },
+    route: {
+      unknownRun: (shortId: string) => `Run ${shortId} was not found in this workspace.`,
+    },
+    labLineup: {
+      notice: 'Lineup from the Lab - this run only',
+      waiting: 'A Lab lineup is ready and will apply to your next blueprint.',
+      discard: 'Discard Lab lineup',
+      kept: (roles: string) => `Kept current selection for unavailable roles: ${roles}.`,
+    },
+    timeMachine: {
+      title: 'Revision history (pick one to roll back)',
+      afterRollback: 'After the rollback this run will be paused.',
+      railAria: 'Run lineage targets',
+      kinds: {
+        original_base: 'Original base before all revisions',
+        previous_revision: 'Previous revision result',
+        pre_merge: 'Base branch before merge',
+        middle: 'Earlier ancestor revision',
+        current: 'Current revision',
+        child: 'Newer child revision',
+      },
+      reasons: {
+        middle: 'Only the immediate parent revision or the original base can be restored directly.',
+        current: 'This is the revision currently shown.',
+        newer: 'This is a newer child revision.',
+        merged: 'Already merged; only undoing the merge on the base branch is available.',
+        not_settled: 'Wait until this run settles at Sign-Off or Paused before rolling back.',
+        base_moved: 'The base branch has new commits past this merge; automatic undo is disabled.',
+        read_only: 'This run is read-only and cannot be rolled back here.',
+        sha_missing: 'Commit SHA was not recorded for this target.',
+      },
+      previewTitle: 'Rollback preview',
+      branch: 'Branch to move',
+      fromSha: 'Current commit',
+      toSha: 'Restore to commit',
+      dropped: 'Dropped',
+      kept: 'Kept',
+      droppedMergeOnly: 'Merge commit on the base branch only',
+      keptBranchAndResult: 'Run branch and its result commit',
+      keptParentChain: 'Parent revision result and earlier commits',
+      keptBaseCommit: 'Original base commit',
+      rfcTitle: 'Blueprint comparison',
+      currentRfc: 'Current revision blueprint',
+      targetRfc: 'Target revision blueprint',
+      rfcLoading: 'Loading saved blueprint snapshots...',
+      rfcIdentical: 'Both revisions saved the same blueprint text.',
+      rfcMissing: 'No saved blueprint snapshot was found for this run.',
+      rfcNoneForBase: 'The original base predates this run chain and has no blueprint snapshot.',
+      rfcSameRevision: 'Undoing the merge keeps the same revision blueprint.',
+      rfcError: 'Could not load the blueprint snapshot.',
+      rfcTruncated: 'Snapshot truncated to the maximum preview size.',
+      onlyInCurrent: 'Lines only in current revision',
+      onlyInTarget: 'Lines only in target revision',
+    },
+    inbox: {
+      label: 'Inbox',
+      buttonAria: (count: number) => (count > 0 ? `Decision inbox (${count} open)` : 'Decision inbox (empty)'),
+      empty: 'No runs currently need your input.',
+      windowNote: (window: number) => `Covers only the latest ${window} runs`,
+      kinds: {
+        waiting_human: 'Human decision',
+        ready_for_final_gate: 'Ready for sign-off',
+        failed: 'Run failed',
+        paused: 'Run paused',
+        long_cooldown: 'Quota cooldown',
+      } satisfies Record<'waiting_human' | 'ready_for_final_gate' | 'failed' | 'paused' | 'long_cooldown', string>,
+      targetTask: (taskId: string) => `Task ${taskId}`,
+      targetMilestone: (milestoneId: string) => `Milestone ${milestoneId}`,
+      targetSignOff: 'Final sign-off',
+      targetRun: 'Whole run',
+      archive: 'Archive',
+      unarchive: 'Unarchive',
+      archived: 'Archived',
+      archivedToast: 'Archived',
+      unarchivedToast: 'Unarchived',
+      archiveAria: (runId: string) => `Archive run ${runId}`,
+    },
+    briefing: {
+      title: 'Since you left',
+      markAria: 'New activity since you left',
+      entryLabel: 'View since you left',
+      loading: 'Loading activity...',
+      noCursor: 'No time away is recorded yet. Switch away from or close Studio and come back, and this lists what happened meanwhile.',
+      empty: 'No new events since then.',
+      since: (when: string) => `Since ${when}`,
+      runSince: (when: string) => `This run was read up to ${when}; only later events are listed`,
+      markAll: 'Mark all as read',
+      markRun: 'Mark as read',
+      openBuild: 'Open in Build',
+      openSignOff: 'Open in Sign-Off',
+      eventCount: (count: number) => `${count} ${count === 1 ? 'event' : 'events'}`,
+      range: (first: string, last: string) => `${first} to ${last}`,
+      humanInterventions: (count: number) => `Human interventions ${count}`,
+      counts: {
+        run_completed: 'Run completed',
+        run_failed: 'Run failed',
+        run_paused: 'Run paused',
+        run_resumed: 'Run resumed',
+        milestones_passed: 'Milestones passed',
+        milestones_rejected: 'Milestones rejected',
+        tasks_passed: 'Tasks passed',
+        tasks_failed: 'Tasks failed',
+        tasks_escalated: 'Tasks escalated',
+        gate_passed: 'Gate receipts passed',
+        gate_failed: 'Gate receipts failed',
+        decisions_resolved: 'Human decisions resolved',
+        diagnoses: 'Failure diagnoses',
+        failure_actions: 'Retries you started after a failure',
+        failure_actions_auto: 'Retries the engine applied under the project setting',
+        diagnosis_activity: 'Other diagnosis records',
+        plan_lint_warnings: 'Plan check warnings',
+        other: 'Other events',
+      },
+      notableTitle: 'Notable events',
+      notableNone: 'No notable events',
+      notableMore: (shown: number, total: number) => `Showing ${shown} of ${total} notable events`,
+      exitCode: (code: number) => `Exit code ${code}`,
+      /** A gate command that could not start: its reason replaces the exit code. */
+      couldNotRun: (reason: string) => `Could not run: ${reason}`,
+      waitingTitle: 'Waiting now',
+    },
+    swimlanes: {
+      aria: 'Model relay swimlanes',
+      unknownModel: 'Unknown model',
+      openEnded: 'End not recorded',
+      duration: (sec: string) => `Duration: ${sec}`,
+      callsSummary: (calls: number, models: number) => `${calls} call(s) across ${models} model lane(s)`,
+    },
+    liveOutput: {
+      title: 'Live output',
+      regionAria: 'Live output of the model call',
+      raw: 'Raw output',
+      backToLatest: 'Back to latest',
+      noCall: 'No model call has started here yet.',
+      unavailable: 'This call has no live output.',
+      waiting: 'The call is running but has printed nothing yet. Some tools only print when they finish.',
+      ended: 'This call has ended.',
+      capped: 'The output is too long. The rest was not recorded.',
+      earlierOmitted: 'Earlier output is not shown.',
+    },
+    /** How much work an open decision holds up; at least one of the three counts is above zero. */
+    blockedScope: (inMilestone: number, laterMilestones: number, laterTasks: number) => {
+      const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+      const later = laterMilestones > 0
+        ? `${count(laterMilestones, 'later milestone')}${laterTasks > 0 ? ` with ${count(laterTasks, 'task')}` : ''}`
+        : laterTasks > 0 ? count(laterTasks, 'later task') : '';
+      const here = inMilestone > 0 ? `${count(inMilestone, 'task')} in this milestone` : '';
+      return `Holds up ${[here, later].filter(Boolean).join(', plus ')}.`;
+    },
+    quota: {
+      sectionTitle: 'Provider Quotas',
+      pillReset: (provider: string, clock: string) => `${provider}: resets ${clock}`,
+      pillCooldown: (provider: string, remaining: string) => `${provider}: cooldown ${remaining}`,
+      pillBilling: (provider: string) => `${provider}: credit exhausted`,
+      drawerWaitingReset: (provider: string, remaining: string, clock: string) =>
+        `${provider} waiting for quota reset in ${remaining} (at ${clock}); auto-resumes then, or switch model above.`,
+      drawerCooldown: (provider: string, remaining: string) => `${provider} rate-limited; retrying in ${remaining}.`,
+      drawerBilling: (provider: string) => `${provider} credit or monthly cap exhausted; top up or switch provider.`,
+    },
+    remoteAccess: {
+      groupTitle: 'Remote & Mobile Access',
+      groupNote: 'Pair your phone over Tailscale, an HTTPS tunnel, or approved LAN access.',
+      enableLabel: 'Enable remote authentication',
+      enableDesc: 'Remote devices must pair with a one-time code. This browser stays signed in.',
+      enableHintDesktop: 'Once enabled, reopen Studio in other browsers on this computer using the VibeBaton Studio launcher.',
+      loopbackBindNote: (port: number) =>
+        `Studio is currently bound to 127.0.0.1:${port}. Use a local tunnel (e.g. Cloudflare Tunnel) or restart with baton ui --host 0.0.0.0 --port ${port} for Tailscale/LAN.`,
+      plaintextLanLabel: 'Allow plaintext LAN HTTP',
+      plaintextLanWarning: 'Unencrypted HTTP on local Wi-Fi can expose pairing codes and cookies to sniffers. Tailscale or HTTPS tunnels are recommended.',
+      remoteFinalizeLabel: 'Allow approving final merge from mobile',
+      remoteFinalizeWarning: 'Disabled by default so mobile only approves run decisions, retries, or revision requests.',
+      urlLabel: 'Address encoded in QR link',
+      urlPlaceholder: 'https://studio.example.com',
+      generateQr: 'Generate Phone Pairing QR',
+      generatingQr: 'Generating QR...',
+      qrTitle: 'Scan with Phone Camera',
+      qrExpires: (remaining: string) => `One-time code expires in ${remaining}`,
+      qrExpired: 'Pairing code expired; generate a new QR code.',
+      manualCodeLabel: 'One-time code',
+      copyLink: 'Copy pairing link',
+      copiedLink: 'Copied',
+      devicesTitle: (count: number) => `Paired devices (${count})`,
+      noDevices: 'No paired mobile sessions.',
+      desktopSessionTag: 'This computer',
+      currentSessionTag: 'Current',
+      revokeAll: 'Revoke all devices',
+      revokeAllHint: 'Only phones will be signed out. Desktop sessions stay active.',
+      revokeOne: 'Revoke',
+      cannotRevokeCurrent: 'This is the session this window is using, so it cannot be removed here.',
+      desktopOnlyNote: 'Remote access settings can only be changed on desktop localhost.',
+      loginTitle: 'Pair This Device',
+      loginSubtitle: 'Enter the 12-character one-time code from VibeBaton Desktop Settings -> Data.',
+      desktopUseHereTitle: 'Use on this computer',
+      desktopUseHereBody: 'Reopen Studio from the VibeBaton Studio launcher or run baton open in a terminal.',
+      desktopCodeExpired: 'This code has expired. Please reopen Studio.',
+      plaintextBlocked: 'Plaintext LAN HTTP is disabled. Connect via Tailscale / HTTPS tunnel, or enable plaintext LAN in Desktop Settings.',
+      codeLabel: 'Pairing code',
+      codePlaceholder: 'XXXX-XXXX-XXXX',
+      loginButton: 'Unlock Studio',
+      pairingInProgress: 'Verifying pairing code...',
+      invalidCode: 'Pairing code is invalid or expired. Generate a fresh code on desktop.',
+      rateLimited: (seconds: number) => `Too many failed attempts. Wait ${seconds}s before trying again.`,
+      mobileStatusTitle: 'Run Status',
+      mobileInboxTitle: 'Action Required',
+      mobileProgressTitle: 'Live Progress',
+      mobileSignOffTitle: 'Final Sign-Off',
+      mobileOutputHeading: 'Latest Model Output',
+      mobileEventsHeading: 'Timeline Events',
+      mobileNoOutput: 'No active call output yet.',
+      mobileDiffHeading: (count: number) => `Changed files (${count}, sorted by risk)`,
+      mobileShowDiff: 'Show diff',
+      mobileHideDiff: 'Hide diff',
+      mobileDiffUnavailable: 'Code diff is unavailable for this run.',
+      mobileRemoteFinalizeDisabled: 'Final merge approval from mobile is disabled in Desktop Settings. Review here or switch to Desktop to merge.',
+      mobileSignOut: 'Lock',
+      mobileDecisionNote: 'Optional note for the team',
+      mobileRetryNote: 'Hint for retry',
+      mobileModelLabel: 'Retry model',
+      mobileRetryButton: 'Retry run',
+      mobileApproveMerge: 'Approve & merge in background',
+      mobileReviseButton: 'Request changes',
+      mobileRevisePlaceholder: 'Describe what needs to change before merging...',
+      mobileNoActiveRun: 'No run selected yet. Start one on desktop or pick a recent run above.',
+      mobileDesktopSettings: 'Settings',
+    },
+  },
+  lab: {
+    banner: 'Lab: design and rehearse workflows here. Nothing actually runs or touches your project files.',
+    launchWithLineup: 'Use this lineup in Blueprint',
+  },
+  projectDefaults: {
+    title: 'Project defaults',
+    scope: 'Project default',
+    description: 'Changes here write to .baton/baton.toml for future runs in this repository.',
+    budget: 'Budget profile',
+    rolesTitle: 'Role defaults',
+    provider: 'Provider',
+    channel: 'Channel',
+    model: 'Model',
+    effort: 'Effort',
+    customModelOption: 'Custom model...',
+    customModelInput: 'Custom model ID',
+    effortDefault: 'Model default',
+    rolesNote: 'Each role uses these models by default. A model the planner names for a task comes first; Eco and Max quality may switch a single task to a cheaper or stronger model; with only one tool available, effort follows the budget profile.',
+    policyHelp: 'Which checkpoints pause a run until you approve.',
+    customModelTag: 'Custom',
+    save: 'Save role',
+    saving: 'Saving...',
+    loadFailed: 'Could not load project defaults.',
+    worktreePresets: {
+      title: 'Task worktree presets',
+      note: 'Writes [worktree] in .baton/baton.toml so every task worktree reuses shared dependencies and receives test configs.',
+      sharedDirsLabel: 'Shared dependency directories',
+      sharedDirsHelp: 'One relative path per line (e.g. .venv, web/node_modules). Linked into each task worktree without copying.',
+      copyFilesLabel: 'Copied test configuration files',
+      copyFilesHelp: 'One relative path per line (e.g. .env.test). Unmodified copies stay hidden from git diffs and task commits.',
+      copyFilesSecurityNote: 'Task models can read files copied into the worktree. Only include local test configs here, never production secrets.',
+      candidatesLabel: 'Detected in workspace:',
+      applyRecommended: 'Apply recommended presets',
+      applySuccess: 'Recommended worktree presets saved.',
+      editableVenvWarning: (dirs: string) => `Editable install detected in ${dirs} pointing to the main workspace; VibeBaton puts each task worktree src/ and root first on PYTHONPATH so gates import worktree code.`,
+      missingPathsWarning: (paths: string) => `Not found in workspace: ${paths}`,
+      legacyFallbackNote: 'Using default web/node_modules sharing until [worktree] is saved explicitly.',
+      save: 'Save worktree presets',
+      saving: 'Saving...',
+      saved: 'Worktree presets saved.',
+      loadFailed: 'Could not load worktree presets.',
+    },
+  },
+  glossary: {
+    open: 'Glossary',
+    title: 'Glossary',
+    all: 'All',
+    close: 'Close',
+    search: 'Search terms...',
+    plain: 'In plain words',
+    pro: 'Technical detail',
+    related: 'Related terms',
+    gotIt: 'Got it, stop marking',
+    empty: 'No matching terms.',
+  },
+};
+
+export type Messages = typeof en;
+
+export const MESSAGES: Record<Locale, Messages> = {
+  en,
   zh: {
     approvalPolicy: APPROVAL_POLICY_ZH,
     settings: SETTINGS_ZH,

@@ -11,13 +11,15 @@ import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDi
 import { MobileWorkbench, useMobileViewport } from './components/guided/MobileWorkbench';
 import { RemoteLoginView } from './components/guided/RemoteLoginView';
 import { SceneModeOffer } from './components/guided/SceneModeOffer';
-import { SettingsCentre } from './components/settings/SettingsCentre';
+import { SettingsCentreOverlay } from './components/settings/SettingsCentre.overlay';
 import { clearProjectCache, invalidateProjectRoles } from './components/settings/projectCache';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
 import type { GuidedSessionSwitchLock } from './components/guided/useGuidedSession';
 import { isDockMounted, openDockTab } from './components/guided/BottomDock';
 import { setTypewriterOn, useTypewriterPref } from './components/guided/typewriterStore';
-import { buildPaletteCommands, CommandPalette, isPaletteBlocked, paletteShortcutAction } from './components/palette';
+import { isPaletteBlocked, paletteShortcutAction } from './components/palette/shortcut';
+import { buildPaletteCommands } from './components/palette/registry';
+import { PaletteLauncher } from './components/palette/PaletteLauncher';
 import { TermLensRoot, closeTermLensPopover } from './components/term/TermLensRoot';
 import { setTermLensOn, toggleTermLens, useTermLensStore } from './components/term/termStore';
 import { HeaderBar } from './components/HeaderBar';
@@ -49,6 +51,7 @@ import { leftRunLink, runToReloadAfterLink } from './lib/runLinkReload';
 import { ThemeProvider, useTheme } from './theme';
 import type { LiveRunSnapshot } from './types/graph';
 
+const SettingsCentre = lazy(() => import('./components/settings/SettingsCentre'));
 const LabHost = lazy(() => import('./components/lab/LabHost').then(({ LabHost }) => ({ default: LabHost })));
 
 const BLUEPRINT_ROUTE = { view: 'blueprint' } as const;
@@ -911,7 +914,7 @@ function AppContent() {
           </Suspense>
         </LabErrorBoundary>
       )}
-      {route.view === 'settings' && <SettingsCentre key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
+      {route.view === 'settings' && <SettingsCentreOverlay content={SettingsCentre} key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
         onClose={() => { setPaletteOpen(false); closeSettings(); }}
         client={client} mode={mode} permission={notificationPermission} requestPermission={onEnableNotifications}
         landingPending={landingRequested}
@@ -954,8 +957,8 @@ function AppContent() {
           }}
         />
       )}
-      <CommandPalette open={paletteOpen} commands={commands} locale={locale} exclusive={route.view !== 'settings'}
-        onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />
+      {paletteOpen && <PaletteLauncher commands={commands} locale={locale} exclusive={route.view !== 'settings'}
+        onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />}
       <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion}
         liveSnapshot={openingRunLink ? null : liveSnapshot}
         lockGuidedSession={() => lockGuidedSessionRef.current?.()} />

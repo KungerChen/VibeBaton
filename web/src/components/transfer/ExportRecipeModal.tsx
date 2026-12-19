@@ -1,3 +1,4 @@
+import './TransferModals.css';
 import { Check, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';

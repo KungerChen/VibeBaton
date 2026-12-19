@@ -334,8 +334,8 @@ class TestWebApi(WebServerTestCase):
         }
         self.assertEqual(readiness["codex_only_3tier"], (True, []))
         self.assertEqual(readiness["claude_only_3tier"], (False, ["claude_sub"]))
-        self.assertEqual(readiness["deepseek_bulk_factory"], (False, ["dsh_opencode"]))
-        self.assertEqual(readiness["flagship_4tier"], (False, ["claude_sub", "dsh_opencode"]))
+        self.assertEqual(readiness["deepseek_bulk_factory"], (False, ["opencode_cli"]))
+        self.assertEqual(readiness["flagship_4tier"], (False, ["claude_sub", "opencode_cli"]))
 
     def test_signed_in_subscription_presets_and_roles_are_ready_without_api_keys(self) -> None:
         self.provider_probe.side_effect = partial(
@@ -368,7 +368,11 @@ class TestWebApi(WebServerTestCase):
                 self.assertIs(doctor["ok"], True)
                 self.assertEqual(doctor["install_hint"], "")
 
-        self.assertEqual(presets_by_id["deepseek_bulk_factory"]["missing_providers"], ["dsh_opencode"])
+        self.assertEqual(presets_by_id["deepseek_bulk_factory"]["missing_providers"], [])
+        self.assertIs(presets_by_id["deepseek_bulk_factory"]["host_ready"], True)
+        dsh = [m for m in config["model_catalog"] if m["provider"] == "dsh_opencode"]
+        self.assertTrue(dsh)
+        self.assertFalse(any(m["ready"] for m in dsh))
 
     def test_default_provider_probes_are_cached_across_servers_for_sixty_seconds(self) -> None:
         with (
@@ -381,19 +385,19 @@ class TestWebApi(WebServerTestCase):
             )
             self.assertEqual(self._request(Request(first + "/api/config/roles"))[0], 200)
             self.assertCountEqual([call.kwargs["provider"] for call in probe.call_args_list], [
-                "agy_sub", "claude_sub", "codex_sub", "dsh_opencode", "dsh_deepseek", "gemini_sub", "gemini_http",
+                "agy_sub", "claude_sub", "codex_sub", "opencode_cli", "dsh_opencode", "dsh_deepseek", "gemini_sub", "gemini_http",
             ])
 
             clock.return_value = 159.999
             self.assertEqual(self._request(Request(second + "/api/presets"))[0], 200)
-            self.assertEqual(probe.call_count, 7)
+            self.assertEqual(probe.call_count, 8)
 
             clock.return_value = 160.0
             self.assertEqual(self._request(Request(second + "/api/config/roles"))[0], 200)
             deadline = time.monotonic() + 10
-            while probe.call_count < 14 and time.monotonic() < deadline:
+            while probe.call_count < 16 and time.monotonic() < deadline:
                 time.sleep(0.01)
-            self.assertEqual(probe.call_count, 14)
+            self.assertEqual(probe.call_count, 16)
 
     def test_flagship_preset_details(self) -> None:
         status, _, body = self.get("/api/presets/flagship_4tier")
@@ -874,7 +878,7 @@ class TestRoleConfigApi(WebServerTestCase):
     def test_put_normalizes_effort_using_the_saved_or_updated_provider(self) -> None:
         path = "/api/config/roles/bulk_worker"
         for payload, provider, model in (
-            ({"model": " deepseek-v4.1-flash@medium "}, "dsh_opencode", "deepseek-v4.1-flash@low"),
+            ({"model": " deepseek-v4.1-flash@medium "}, "opencode_cli", "deepseek-v4.1-flash@low"),
             ({"model": "gpt-6.2-sol@ultra", "provider": "codex_sub"}, "codex_sub", "gpt-6.2-sol@high"),
             ({"model": "codex_sub:gpt-6.2-sol@ultra"}, "codex_sub", "codex_sub:gpt-6.2-sol@high"),
         ):
@@ -1116,7 +1120,7 @@ class TestCredentialsApi(WebServerTestCase):
 
         self.assertEqual(self.send_json("/api/credentials", {"OPENAI_API_KEY": "test-credential"})[0], 200)
         self.assertEqual(self.get("/api/config/roles")[0], 200)
-        self.assertEqual(self.provider_probe.call_count, 7)  # one per example provider
+        self.assertEqual(self.provider_probe.call_count, 8)  # one per example provider
 
     def test_credentials_post_cannot_write_into_the_served_repository(self) -> None:
         original = self.config_path.read_bytes()

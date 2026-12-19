@@ -8,9 +8,8 @@ import { translateRole } from '../../i18n/presets';
 import { APPROVAL_GATES } from '../../policy/approvalPolicy';
 import { TestDocument, type TestElement, collectElements, propsOf, resolveControlLabelText } from '../../testSupport/reactDom';
 import type { BudgetProfile, RoleConfig } from '../../types/graph';
-import type { ProjectDefaultsProps } from '../settings/ProjectDefaults';
+import { ProjectDefaults, type ProjectDefaultsProps } from '../settings/ProjectDefaults';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
-import { ProjectDefaultsModal } from './ProjectDefaultsModal';
 
 const workspace = { path: '/repo', generation: 7 };
 
@@ -55,11 +54,10 @@ describe('ProjectDefaultsModal', () => {
   });
 
   async function mountModal({
-    open = true,
     locale = 'en' as Locale,
     config = buildRolesConfig(),
     getModelCatalog,
-  }: { open?: boolean; locale?: Locale; config?: RolesConfigResponse; getModelCatalog?: BatonApiClient['getModelCatalog'] } = {}) {
+  }: { locale?: Locale; config?: RolesConfigResponse; getModelCatalog?: BatonApiClient['getModelCatalog'] } = {}) {
     const document = new TestDocument();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('document', document);
@@ -92,7 +90,6 @@ describe('ProjectDefaultsModal', () => {
       getModelCatalog,
     } satisfies ProjectDefaultsProps['client'];
 
-    const onClose = vi.fn();
     const onSaved = vi.fn();
     const onToast = vi.fn();
 
@@ -102,9 +99,7 @@ describe('ProjectDefaultsModal', () => {
     await act(async () => {
       root!.render(
         createElement(I18nProvider, {
-          children: createElement(ProjectDefaultsModal, {
-            open,
-            onClose,
+          children: createElement(ProjectDefaults, {
             client,
             onSaved,
             onToast,
@@ -113,7 +108,7 @@ describe('ProjectDefaultsModal', () => {
       );
     });
 
-    return { client, getRolesConfig, setBudgetProfile, updateRole, updateRolesConfig, onClose, onSaved, onToast };
+    return { client, getRolesConfig, setBudgetProfile, updateRole, updateRolesConfig, onSaved, onToast };
   }
 
   test('loads roles config on open and renders budget choices and role rows', async () => {

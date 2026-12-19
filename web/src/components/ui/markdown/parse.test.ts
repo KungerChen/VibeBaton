@@ -1,4 +1,5 @@
 import { createElement } from 'react';
+import { prerender } from 'react-dom/static';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { MarkdownView, hasBlockMarkdown, parseMarkdownBlocks } from '../MarkdownView';
@@ -39,7 +40,7 @@ describe('Enhanced Markdown parser and renderer', () => {
     expect(html).not.toContain('<p>````bash');
   });
 
-  test('splits GFM tables with escaped pipes, code-span pipes, math pipes, and respects explicit alignment', () => {
+  test('splits GFM tables with escaped pipes, code-span pipes, math pipes, and respects explicit alignment', async () => {
     const md = [
       '| Task | Type | Expr | Cost |',
       '| :---: | --- | --- | ---: |',
@@ -58,7 +59,8 @@ describe('Enhanced Markdown parser and renderer', () => {
       ],
     });
 
-    const html = renderToStaticMarkup(createElement(MarkdownView, { markdown: md }));
+    const { prelude } = await prerender(createElement(MarkdownView, { markdown: md }));
+    const html = await new Response(prelude).text();
     expect(html).toContain('One | two');
     expect(html).toContain('<code>string | null</code>');
     expect(html).toContain('class="katex"');
@@ -166,7 +168,7 @@ describe('Enhanced Markdown parser and renderer', () => {
     expect(html).not.toContain('class="katex"');
   });
 
-  test('renders inline and display KaTeX math synchronously and falls back safely on invalid TeX', () => {
+  test('renders inline and display KaTeX math synchronously and falls back safely on invalid TeX', async () => {
     const md = [
       'Inline $a^2 + b^2 = c^2$ and \\(E = mc^2\\).',
       '',
@@ -185,7 +187,9 @@ describe('Enhanced Markdown parser and renderer', () => {
 
     expect(hasBlockMarkdown('$$E=mc^2$$')).toBe(true);
     expect(hasBlockMarkdown('\\[x\\]')).toBe(true);
-    const html = renderToStaticMarkup(createElement(MarkdownView, { markdown: md }));
+    const view = createElement(MarkdownView, { markdown: md });
+    await prerender(view);
+    const html = renderToStaticMarkup(view);
     expect(html).toContain('class="katex"');
     expect(html).toContain('<math');
     expect(html).toContain('markdown-view__math-error');

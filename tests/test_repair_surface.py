@@ -46,6 +46,13 @@ class _RepairSurfaceCase(GuidedApiTestCase):
         self.assertEqual(status, 200, body)
         return body["recommendation"]["lineup"]
 
+    def _effort_lineup(self) -> dict[str, Any]:
+        # Match the provider and model whose effort list _catalog varies.
+        lineup = self._lineup()
+        lineup["roles"]["bulk_worker"] = "claude_sub"
+        lineup["model_overrides"]["bulk_worker"] = "claude_sub:claude-haiku-5-5@high"
+        return lineup
+
     def _workspace(self) -> dict[str, Any]:
         return {"path": str(self.server.repo_path), "generation": self.server.workspace_generation}
 
@@ -122,7 +129,7 @@ class RepairPreviewApiTests(_RepairSurfaceCase):
         return slot
 
     def test_fixed_lineup_steps_up_effort_only_after_opt_in(self) -> None:
-        lineup = self._lineup()
+        lineup = self._effort_lineup()
         self.assertEqual(lineup["model_overrides"]["bulk_worker"], "claude_sub:claude-haiku-5-5@high")
         with self._catalog(["low", "medium", "high", "xhigh", "max"]):
             off, on = self._bulk_slot(lineup, False), self._bulk_slot(lineup, True)
@@ -136,7 +143,7 @@ class RepairPreviewApiTests(_RepairSurfaceCase):
         self.assert_untouched()
 
     def test_unverified_effort_sources_never_step_up(self) -> None:
-        lineup = self._lineup()
+        lineup = self._effort_lineup()
         for source in ("default", "feed", "unverifiable", ""):
             with self.subTest(source=source), self._catalog(["low", "medium", "high", "xhigh", "max"], source):
                 slot = self._bulk_slot(lineup, True)
@@ -315,7 +322,7 @@ class RepairLaunchApiTests(_RepairSurfaceCase):
         self.assertFalse(any((self.repo / ".baton" / "ui_rfcs").glob("*.md")))
 
     def test_changed_authorization_is_409_with_a_new_preview_and_no_run(self) -> None:
-        lineup = self._lineup()
+        lineup = self._effort_lineup()
         with self._catalog(["low", "medium", "high"]):
             shown = self._snapshot(lineup, True)
             off = self._snapshot(lineup, False)
@@ -426,7 +433,7 @@ class RepairLaunchApiTests(_RepairSurfaceCase):
                 self.assertTrue(all(s in confirmed for s in frozen["task:" + task]["authorization"]["seats"]))
 
     def test_runtime_catalog_changes_only_narrow_the_confirmed_path(self) -> None:
-        lineup = self._lineup()
+        lineup = self._effort_lineup()
         with self._catalog(["low", "medium", "high", "xhigh"]):
             shown = self._snapshot(lineup, True)
             status, body = self._start(lineup, allow_repair_effort_step_up=True, repair_snapshot=shown)

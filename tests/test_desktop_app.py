@@ -200,7 +200,7 @@ class TestUpgradeRefreshSemantics(unittest.TestCase):
             dist = root / "dist"
             dist.mkdir()
             (dist / "index.html").write_text("<html>v1.2.0</html>", encoding="utf-8")
-            server = create_server(REPO_ROOT, port=0, static_dir=dist)
+            server = create_server(root, port=0, static_dir=dist)
             import threading
 
             thread = threading.Thread(target=server.serve_forever, daemon=True)

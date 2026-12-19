@@ -1,12 +1,13 @@
-import { act, createElement, type ReactNode } from 'react';
+import { act, createElement, lazy, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, expect, test, vi } from 'vitest';
 import App from '../App';
 import { BatonApiClient, type GuidedSession } from '../api/client';
 import { BottomDock, LANDING_IDS as DOCK_LANDING_IDS } from '../components/guided/BottomDock';
-import { SettingsCentre } from '../components/settings/SettingsCentre';
+import SettingsContent, { SettingsCentre } from '../components/settings/SettingsCentre';
+import { SettingsCentreOverlay } from '../components/settings/SettingsCentre.overlay';
 import { I18nProvider } from '../i18n';
-import { collectElements, TestDocument } from '../testSupport/reactDom';
+import { collectElements, TestDocument, TestNode } from '../testSupport/reactDom';
 import { ThemeProvider } from '../theme';
 import type { LiveRunSnapshot } from '../types/graph';
 import { parseHash } from './hashRoute';
@@ -82,6 +83,98 @@ test('settings registers its appearance group on mount', async () => {
 
   expect(collectElements(container, (el) => el.getAttribute('id') === 'settings-appearance')).toHaveLength(1);
   expect(register).toHaveBeenCalledWith('settings.preferences.appearance', expect.any(Function));
+});
+
+function coldProject() {
+  // Simulate child-list delivery after the DOM commit, including child-only state updates.
+  const observers = new Set<() => void>();
+  vi.stubGlobal('MutationObserver', class {
+    constructor(private notify: () => void) {}
+    observe() { observers.add(this.notify); }
+    disconnect() { observers.delete(this.notify); }
+  });
+  for (const method of ['appendChild', 'insertBefore'] as const) {
+    const original = TestNode.prototype[method];
+    vi.spyOn(TestNode.prototype, method).mockImplementation(function (this: TestNode, node, before?: TestNode) {
+      const added = original.call(this, node, before!);
+      if (observers.size) queueMicrotask(() => observers.forEach((notify) => notify()));
+      return added;
+    });
+  }
+  const { container, render } = setup('#/settings/project');
+  const scroll = vi.fn();
+  const create = document.createElement.bind(document);
+  vi.spyOn(document, 'createElement').mockImplementation((tag) => {
+    const el = create(tag);
+    el.scrollIntoView = () => scroll(el.getAttribute('id'));
+    return el;
+  });
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  const content = lazy(async () => { await wait; return { default: SettingsContent }; });
+  const client = new BatonApiClient();
+  const show = (section: 'project' | 'preferences', api = client) => render(createElement(ThemeProvider, null,
+    createElement(I18nProvider, null, createElement(SettingsCentreOverlay, {
+      content, section, client: api, mode: 'local', permission: 'unsupported', onNavigate: vi.fn(),
+      onClose: vi.fn(), requestPermission: async () => {}, onToast: vi.fn(), lineup: null, pricingWrite: { current: null },
+    }))));
+  return { container, client, show, render, scroll, release, observers };
+}
+
+test.each(['stay', 'section', 'project', 'close'])('cold diagnosis navigation: %s', async (action) => {
+  const { container, show, render, scroll, release } = coldProject();
+  await show('project');
+  const diagnosis = collectElements(container, (el) => el.getAttribute('class') === 'settings-subnav__item')[2];
+  act(() => { diagnosis.dispatchEvent(new Event('click', { bubbles: true })); });
+  expect(scroll).not.toHaveBeenCalled();
+  if (action === 'section') { await show('preferences'); await show('project'); }
+  if (action === 'project') await show('project', new BatonApiClient());
+  if (action === 'close') { await render(null); await show('project'); }
+  await act(async () => { release(); });
+  expect(scroll.mock.calls).toEqual(action === 'stay' ? [['settings-diagnosis']] : []);
+});
+
+test.each(['content first', 'roles first', 'section', 'project', 'close', 'newer click'])(
+  'pending role navigation: %s', async (action) => {
+    const { container, client, show, render, scroll, release, observers } = coldProject();
+    let ready!: () => void;
+    const roles = new Promise<void>((resolve) => { ready = resolve; });
+    vi.spyOn(client, 'getRolesConfig').mockImplementation(async () => {
+      await roles;
+      return {
+        config_path: '/test/baton.toml', budget_profile: 'balanced', model_catalog: [], roles: {}, providers: {},
+        limits: { max_invocations: 10, max_model_minutes: 0, max_reported_cost_usd: 0 },
+        policies: { approval_policy: { gates: ['final_merge'], preset: 'custom' } },
+      };
+    });
+    await show('project');
+    const initialObservers = observers.size;
+    const buttons = collectElements(container, (el) => el.getAttribute('class') === 'settings-subnav__item');
+    act(() => { buttons[1].dispatchEvent(new Event('click', { bubbles: true })); });
+    expect(scroll).not.toHaveBeenCalled();
+    if (action === 'newer click') act(() => { buttons[2].dispatchEvent(new Event('click', { bubbles: true })); });
+    if (action === 'section') { await show('preferences'); await show('project'); }
+    if (action === 'project') await show('project', new BatonApiClient());
+    if (action === 'close') { await render(null); await show('project'); }
+    if (action !== 'roles first') await act(async () => { release(); });
+    await act(async () => { ready(); });
+    const expected = action === 'newer click' ? [['settings-diagnosis']]
+      : action.endsWith('first') ? [['settings-roles']] : [];
+    expect(scroll.mock.calls).toEqual(expected);
+    if (action === 'roles first') await act(async () => { release(); });
+    await show('project');
+    expect(scroll.mock.calls).toEqual(expected);
+    expect(observers.size).toBe(initialObservers);
+  },
+);
+
+test('a cold settings deep link highlights its group and consumes the address once', async () => {
+  const { container, render, replaceState, state } = setup('#/settings/preferences?group=appearance');
+  await render(createElement(App));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const [group] = collectElements(container, (el) => el.getAttribute('id') === 'settings-appearance');
+  expect(group?.getAttribute('data-location-highlight')).toBe('true');
+  expect(replaceState.mock.calls).toEqual([[state, '', '#/settings/preferences']]);
 });
 
 test('Build registers task landings and the App dispatches a corrected address once the run is shown', async () => {

@@ -1,0 +1,1225 @@
+{
+  "claude_only_3tier": {
+    "schema_version": "1.0",
+    "id": "claude_only_3tier",
+    "name": "Claude-Only 3-Tier Flow",
+    "difficulty": "intermediate",
+    "description": "Claude Fable plans the work. Claude Opus implements and reviews changes before merging for human sign-off.",
+    "recommended_for": [
+      "Claude subscription workflows",
+      "Multi-file feature work",
+      "Architecture-sensitive refactors"
+    ],
+    "category": "same_family",
+    "required_providers": [
+      "claude_sub"
+    ],
+    "cost_tier": "high",
+    "nodes": [
+      {
+        "id": "plan",
+        "type": "planner_node",
+        "label": "Task Planning (Claude Fable)",
+        "role": "tactical_planner",
+        "position": {
+          "x": 80,
+          "y": 160
+        },
+        "config": {
+          "provider": "claude_sub",
+          "model": "fable@high"
+        }
+      },
+      {
+        "id": "worker",
+        "type": "worker_node",
+        "label": "Code Execution (Claude Opus)",
+        "role": "bulk_worker",
+        "position": {
+          "x": 380,
+          "y": 160
+        },
+        "config": {
+          "provider": "claude_sub",
+          "model": "opus@high"
+        }
+      },
+      {
+        "id": "gate",
+        "type": "gate_node",
+        "label": "Test Gate",
+        "position": {
+          "x": 680,
+          "y": 160
+        },
+        "config": {
+          "commands": [
+            "python -m unittest discover -s tests"
+          ]
+        }
+      },
+      {
+        "id": "review",
+        "type": "reviewer_node",
+        "label": "Code Review (Claude Opus)",
+        "role": "micro_orchestrator",
+        "position": {
+          "x": 980,
+          "y": 160
+        },
+        "config": {
+          "provider": "claude_sub",
+          "model": "opus@high"
+        }
+      },
+      {
+        "id": "merge",
+        "type": "merge_node",
+        "label": "Branch Merge",
+        "position": {
+          "x": 1280,
+          "y": 160
+        },
+        "config": {
+          "strategy": "squash"
+        }
+      },
+      {
+        "id": "human_final",
+        "type": "human_gate_node",
+        "label": "Human Sign-Off",
+        "position": {
+          "x": 1580,
+          "y": 160
+        },
+        "config": {}
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "plan",
+        "sourceHandle": "out",
+        "target": "worker",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e2",
+        "source": "worker",
+        "sourceHandle": "out",
+        "target": "gate",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e3",
+        "source": "gate",
+        "sourceHandle": "pass",
+        "target": "review",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e4",
+        "source": "gate",
+        "sourceHandle": "fail",
+        "target": "worker",
+        "targetHandle": "fix",
+        "max_loops": 2
+      },
+      {
+        "id": "e5",
+        "source": "review",
+        "sourceHandle": "pass",
+        "target": "merge",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e6",
+        "source": "review",
+        "sourceHandle": "minor_fix",
+        "target": "worker",
+        "targetHandle": "fix",
+        "max_loops": 1
+      },
+      {
+        "id": "e7",
+        "source": "merge",
+        "sourceHandle": "out",
+        "target": "human_final",
+        "targetHandle": "in"
+      }
+    ]
+  },
+  "codex_only_3tier": {
+    "schema_version": "1.0",
+    "id": "codex_only_3tier",
+    "name": "Codex-Only 3-Tier Flow",
+    "difficulty": "intermediate",
+    "description": "Codex Astra plans tasks and reviews the changes implemented by Codex Sol. Tested and reviewed changes merge for human sign-off.",
+    "recommended_for": [
+      "Codex subscription workflows",
+      "Cross-module bug fixes",
+      "Test-driven feature work"
+    ],
+    "category": "same_family",
+    "required_providers": [
+      "codex_sub"
+    ],
+    "cost_tier": "medium",
+    "nodes": [
+      {
+        "id": "plan",
+        "type": "planner_node",
+        "label": "Task Planning (Codex Astra)",
+        "role": "tactical_planner",
+        "position": {
+          "x": 80,
+          "y": 160
+        },
+        "config": {
+          "provider": "codex_sub",
+          "model": "gpt-6.2-astra@xhigh"
+        }
+      },
+      {
+        "id": "worker",
+        "type": "worker_node",
+        "label": "Code Execution (Codex Sol)",
+        "role": "bulk_worker",
+        "position": {
+          "x": 380,
+          "y": 160
+        },
+        "config": {
+          "provider": "codex_sub",
+          "model": "gpt-6.2-sol@max"
+        }
+      },
+      {
+        "id": "gate",
+        "type": "gate_node",
+        "label": "Test Gate",
+        "position": {
+          "x": 680,
+          "y": 160
+        },
+        "config": {
+          "commands": [
+            "python -m unittest discover -s tests"
+          ]
+        }
+      },
+      {
+        "id": "review",
+        "type": "reviewer_node",
+        "label": "Code Review (Codex Astra)",
+        "role": "micro_orchestrator",
+        "position": {
+          "x": 980,
+          "y": 160
+        },
+        "config": {
+          "provider": "codex_sub",
+          "model": "gpt-6.2-astra@xhigh"
+        }
+      },
+      {
+        "id": "merge",
+        "type": "merge_node",
+        "label": "Branch Merge",
+        "position": {
+          "x": 1280,
+          "y": 160
+        },
+        "config": {
+          "strategy": "squash"
+        }
+      },
+      {
+        "id": "human_final",
+        "type": "human_gate_node",
+        "label": "Human Sign-Off",
+        "position": {
+          "x": 1580,
+          "y": 160
+        },
+        "config": {}
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "plan",
+        "sourceHandle": "out",
+        "target": "worker",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e2",
+        "source": "worker",
+        "sourceHandle": "out",
+        "target": "gate",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e3",
+        "source": "gate",
+        "sourceHandle": "pass",
+        "target": "review",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e4",
+        "source": "gate",
+        "sourceHandle": "fail",
+        "target": "worker",
+        "targetHandle": "fix",
+        "max_loops": 2
+      },
+      {
+        "id": "e5",
+        "source": "review",
+        "sourceHandle": "pass",
+        "target": "merge",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e6",
+        "source": "review",
+        "sourceHandle": "minor_fix",
+        "target": "worker",
+        "targetHandle": "fix",
+        "max_loops": 1
+      },
+      {
+        "id": "e7",
+        "source": "merge",
+        "sourceHandle": "out",
+        "target": "human_final",
+        "targetHandle": "in"
+      }
+    ]
+  },
+  "deepseek_bulk_factory": {
+    "schema_version": "1.0",
+    "id": "deepseek_bulk_factory",
+    "name": "OpenCode Go Bulk Factory",
+    "difficulty": "intermediate",
+    "description": "OpenCode Go plans batches and executes them across parallel workers. Automated tests check each batch before human sign-off.",
+    "recommended_for": [
+      "Repository-wide migrations with OpenCode Go",
+      "Bulk test generation with OpenCode Go"
+    ],
+    "category": "bulk_batch",
+    "required_providers": [
+      "opencode_cli"
+    ],
+    "cost_tier": "low",
+    "nodes": [
+      {
+        "id": "plan",
+        "type": "planner_node",
+        "label": "Batch Planning (OpenCode Go)",
+        "role": "tactical_planner",
+        "position": {
+          "x": 80,
+          "y": 160
+        },
+        "config": {
+          "provider": "opencode_cli",
+          "model": "deepseek-v4.1-flash@max"
+        }
+      },
+      {
+        "id": "worker",
+        "type": "worker_node",
+        "label": "Parallel Batch Workers (OpenCode Go)",
+        "role": "bulk_worker",
+        "position": {
+          "x": 380,
+          "y": 160
+        },
+        "config": {
+          "provider": "opencode_cli",
+          "model": "deepseek-v4.1-flash@max",
+          "concurrency": 4
+        }
+      },
+      {
+        "id": "gate",
+        "type": "gate_node",
+        "label": "Test Changes from OpenCode Go",
+        "position": {
+          "x": 680,
+          "y": 160
+        },
+        "config": {
+          "commands": [
+            "python -m unittest discover -s tests"
+          ]
+        }
+      },
+      {
+        "id": "human_final",
+        "type": "human_gate_node",
+        "label": "OpenCode Go Batch Sign-Off",
+        "position": {
+          "x": 980,
+          "y": 160
+        },
+        "config": {}
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "plan",
+        "sourceHandle": "out",
+        "target": "worker",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e2",
+        "source": "worker",
+        "sourceHandle": "out",
+        "target": "gate",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e3",
+        "source": "gate",
+        "sourceHandle": "pass",
+        "target": "human_final",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e4",
+        "source": "gate",
+        "sourceHandle": "fail",
+        "target": "worker",
+        "targetHandle": "fix",
+        "max_loops": 2
+      }
+    ]
+  },
+  "flagship_4tier": {
+    "schema_version": "1.0",
+    "id": "flagship_4tier",
+    "name": "Flagship 4-Tier Factory",
+    "difficulty": "pro",
+    "description": "Antigravity brainstorm & final sign-off -> Claude planning & milestone gate -> Codex critical execution & micro-review -> OpenCode Go parallel bulk execution. Built for commercial full-stack projects and overnight unattended runs.",
+    "recommended_for": [
+      "Full-stack applications",
+      "Multi-module backends & CLI tools",
+      "Overnight unattended runs"
+    ],
+    "category": "general",
+    "required_providers": [
+      "claude_sub",
+      "codex_sub",
+      "opencode_cli"
+    ],
+    "cost_tier": "high",
+    "inspired_by": "VibeBaton Stage 1 four-tier workflow",
+    "nodes": [
+      {
+        "id": "l0_brainstorm",
+        "type": "planner_node",
+        "label": "L0 Brainstorm (Antigravity)",
+        "role": "brainstorm_and_final_gate",
+        "position": {
+          "x": 60,
+          "y": 180
+        },
+        "config": {
+          "provider": "host_native",
+          "model": "gemini-4-neon-high"
+        }
+      },
+      {
+        "id": "l1_plan",
+        "type": "planner_node",
+        "label": "L1 Tactical Plan (Claude Fable)",
+        "role": "tactical_planner",
+        "position": {
+          "x": 340,
+          "y": 180
+        },
+        "config": {
+          "provider": "claude_sub",
+          "model": "fable@high"
+        }
+      },
+      {
+        "id": "router_tier",
+        "type": "router_node",
+        "label": "Tier Router",
+        "position": {
+          "x": 620,
+          "y": 180
+        },
+        "config": {
+          "route_by": "tier"
+        }
+      },
+      {
+        "id": "l2_specialist",
+        "type": "worker_node",
+        "label": "L2 Critical Specialist (Codex Sol)",
+        "role": "critical_executor",
+        "position": {
+          "x": 920,
+          "y": 60
+        },
+        "config": {
+          "provider": "codex_sub",
+          "model": "gpt-6.2-sol@max",
+          "concurrency": 1
+        }
+      },
+      {
+        "id": "l3_bulk",
+        "type": "worker_node",
+        "label": "L3 Bulk Workers (OpenCode Go)",
+        "role": "bulk_worker",
+        "position": {
+          "x": 920,
+          "y": 300
+        },
+        "config": {
+          "provider": "opencode_cli",
+          "model": "deepseek-v4.1-flash@max",
+          "concurrency": 4
+        }
+      },
+      {
+        "id": "gate_unit",
+        "type": "gate_node",
+        "label": "Mechanical Gate (Lint/Test)",
+        "position": {
+          "x": 1220,
+          "y": 300
+        },
+        "config": {
+          "max_loops": 2
+        }
+      },
+      {
+        "id": "l2_review",
+        "type": "reviewer_node",
+        "label": "L2 Micro Review (Codex Astra)",
+        "role": "micro_orchestrator",
+        "position": {
+          "x": 1500,
+          "y": 300
+        },
+        "config": {
+          "provider": "codex_sub",
+          "model": "gpt-6.2-astra@xhigh",
+          "max_rejects": 2
+        }
+      },
+      {
+        "id": "git_merge",
+        "type": "merge_node",
+        "label": "Milestone Merge",
+        "position": {
+          "x": 1780,
+          "y": 180
+        },
+        "config": {
+          "strategy": "squash"
+        }
+      },
+      {
+        "id": "l1_milestone_review",
+        "type": "reviewer_node",
+        "label": "L1 Milestone Gate (Claude Opus)",
+        "role": "milestone_reviewer",
+        "position": {
+          "x": 2060,
+          "y": 180
+        },
+        "config": {
+          "provider": "claude_sub",
+          "model": "opus@high"
+        }
+      },
+      {
+        "id": "l0_final_gate",
+        "type": "human_gate_node",
+        "label": "L0 Final Sign-Off (Antigravity + User)",
+        "role": "brainstorm_and_final_gate",
+        "position": {
+          "x": 2360,
+          "y": 180
+        },
+        "config": {
+          "provider": "host_native",
+          "model": "gemini-4-neon-high"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "l0_brainstorm",
+        "sourceHandle": "rfc",
+        "target": "l1_plan",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e2",
+        "source": "l1_plan",
+        "sourceHandle": "dag",
+        "target": "router_tier",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e3",
+        "source": "router_tier",
+        "sourceHandle": "critical",
+        "target": "l2_specialist",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e4",
+        "source": "router_tier",
+        "sourceHandle": "routine",
+        "target": "l3_bulk",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e5",
+        "source": "l3_bulk",
+        "sourceHandle": "out",
+        "target": "gate_unit",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e6",
+        "source": "gate_unit",
+        "sourceHandle": "fail",
+        "target": "l3_bulk",
+        "targetHandle": "fix",
+        "max_loops": 2
+      },
+      {
+        "id": "e7",
+        "source": "gate_unit",
+        "sourceHandle": "pass",
+        "target": "l2_review",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e8",
+        "source": "l2_review",
+        "sourceHandle": "minor_fix",
+        "target": "l3_bulk",
+        "targetHandle": "fix",
+        "max_loops": 2
+      },
+      {
+        "id": "e9",
+        "source": "l2_review",
+        "sourceHandle": "escalate",
+        "target": "l2_specialist",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e10",
+        "source": "l2_review",
+        "sourceHandle": "pass",
+        "target": "git_merge",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e11",
+        "source": "l2_specialist",
+        "sourceHandle": "out",
+        "target": "git_merge",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e12",
+        "source": "git_merge",
+        "sourceHandle": "out",
+        "target": "l1_milestone_review",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e13",
+        "source": "l1_milestone_review",
+        "sourceHandle": "pass",
+        "target": "l0_final_gate",
+        "targetHandle": "in"
+      }
+    ]
+  },
+  "review_only_audit": {
+    "schema_version": "1.0",
+    "id": "review_only_audit",
+    "name": "Review-Only Audit",
+    "difficulty": "beginner",
+    "description": "Read-only audit pipeline: runs automated tests and lint checks, followed by Codex security micro-review and Claude Opus architecture review. Never modifies code; hands findings to a human for final sign-off.",
+    "recommended_for": [
+      "Code audit",
+      "Security review",
+      "PR verification"
+    ],
+    "category": "audit",
+    "required_providers": [
+      "codex_sub",
+      "claude_sub"
+    ],
+    "cost_tier": "medium",
+    "inspired_by": "VibeBaton mechanical gate principle",
+    "nodes": [
+      {
+        "id": "audit_gate",
+        "type": "gate_node",
+        "label": "Audit Gate (Tests / Lint)",
+        "position": {
+          "x": 80,
+          "y": 160
+        },
+        "config": {
+          "commands": [
+            "python -m unittest discover -s tests",
+            "python -m ruff check ."
+          ]
+        }
+      },
+      {
+        "id": "micro_security_review",
+        "type": "reviewer_node",
+        "label": "Security Micro-Review (Codex Astra)",
+        "role": "micro_orchestrator",
+        "position": {
+          "x": 380,
+          "y": 160
+        },
+        "config": {
+          "provider": "codex_sub",
+          "model": "gpt-6.2-astra@xhigh"
+        }
+      },
+      {
+        "id": "architecture_review",
+        "type": "reviewer_node",
+        "label": "Architecture Review (Claude Opus)",
+        "role": "milestone_reviewer",
+        "position": {
+          "x": 680,
+          "y": 160
+        },
+        "config": {
+          "provider": "claude_sub",
+          "model": "opus@high"
+        }
+      },
+      {
+        "id": "human_final",
+        "type": "human_gate_node",
+        "label": "Human Audit Sign-Off",
+        "position": {
+          "x": 980,
+          "y": 160
+        },
+        "config": {}
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "audit_gate",
+        "sourceHandle": "pass",
+        "target": "micro_security_review",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e2",
+        "source": "micro_security_review",
+        "sourceHandle": "pass",
+        "target": "architecture_review",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e3",
+        "source": "architecture_review",
+        "sourceHandle": "pass",
+        "target": "human_final",
+        "targetHandle": "in"
+      }
+    ]
+  },
+  "solo_coder_3tier": {
+    "schema_version": "1.0",
+    "id": "solo_coder_3tier",
+    "name": "Solo Coder 3-Tier Flow",
+    "difficulty": "intermediate",
+    "description": "Claude plans tasks, OpenCode Go implements code, and Codex reviews changes before merging for final human sign-off.",
+    "recommended_for": [
+      "Personal apps",
+      "CLI tools",
+      "Small full-stack projects"
+    ],
+    "category": "general",
+    "required_providers": [
+      "claude_sub",
+      "opencode_cli",
+      "codex_sub"
+    ],
+    "cost_tier": "medium",
+    "inspired_by": "VibeBaton Stage 1 Golden Example",
+    "nodes": [
+      {
+        "id": "plan",
+        "type": "planner_node",
+        "label": "Task Planning (Claude Fable)",
+        "role": "tactical_planner",
+        "position": {
+          "x": 80,
+          "y": 160
+        },
+        "config": {
+          "provider": "claude_sub",
+          "model": "fable@high"
+        }
+      },
+      {
+        "id": "worker",
+        "type": "worker_node",
+        "label": "Code Execution (OpenCode Go)",
+        "role": "bulk_worker",
+        "position": {
+          "x": 380,
+          "y": 160
+        },
+        "config": {
+          "provider": "opencode_cli",
+          "model": "deepseek-v4.1-flash@max"
+        }
+      },
+      {
+        "id": "gate",
+        "type": "gate_node",
+        "label": "Test Gate",
+        "position": {
+          "x": 680,
+          "y": 160
+        },
+        "config": {
+          "commands": [
+            "python -m unittest discover -s tests"
+          ]
+        }
+      },
+      {
+        "id": "review",
+        "type": "reviewer_node",
+        "label": "Code Review (Codex Astra)",
+        "role": "micro_orchestrator",
+        "position": {
+          "x": 980,
+          "y": 160
+        },
+        "config": {
+          "provider": "codex_sub",
+          "model": "gpt-6.2-astra@xhigh"
+        }
+      },
+      {
+        "id": "merge",
+        "type": "merge_node",
+        "label": "Branch Merge",
+        "position": {
+          "x": 1280,
+          "y": 160
+        },
+        "config": {
+          "strategy": "squash"
+        }
+      },
+      {
+        "id": "human_final",
+        "type": "human_gate_node",
+        "label": "Human Sign-Off",
+        "position": {
+          "x": 1580,
+          "y": 160
+        },
+        "config": {}
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "plan",
+        "sourceHandle": "out",
+        "target": "worker",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e2",
+        "source": "worker",
+        "sourceHandle": "out",
+        "target": "gate",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e3",
+        "source": "gate",
+        "sourceHandle": "pass",
+        "target": "review",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e4",
+        "source": "gate",
+        "sourceHandle": "fail",
+        "target": "worker",
+        "targetHandle": "fix",
+        "max_loops": 2
+      },
+      {
+        "id": "e5",
+        "source": "review",
+        "sourceHandle": "pass",
+        "target": "merge",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e6",
+        "source": "review",
+        "sourceHandle": "minor_fix",
+        "target": "worker",
+        "targetHandle": "fix",
+        "max_loops": 1
+      },
+      {
+        "id": "e7",
+        "source": "merge",
+        "sourceHandle": "out",
+        "target": "human_final",
+        "targetHandle": "in"
+      }
+    ]
+  },
+  "specialist_panel": {
+    "schema_version": "1.0",
+    "id": "specialist_panel",
+    "name": "Specialist Panel",
+    "difficulty": "intermediate",
+    "description": "A read-only specialist panel audits the RFC from three perspectives in parallel. A Claude Sonnet synthesizer merges their reports into one plan, isolated OpenCode Go workers implement it, and a mechanical gate plus AI review feed final human sign-off.",
+    "recommended_for": [
+      "Design and content reviews",
+      "Security-sensitive RFC validation",
+      "Multi-perspective feature planning"
+    ],
+    "category": "panel",
+    "required_providers": [
+      "claude_sub",
+      "gemini_http",
+      "codex_sub",
+      "opencode_cli"
+    ],
+    "cost_tier": "medium",
+    "nodes": [
+      {
+        "id": "ux_copy_specialist",
+        "type": "reviewer_node",
+        "label": "UX & Copy Specialist",
+        "role": "specialist_reviewer",
+        "position": {
+          "x": 80,
+          "y": 60
+        },
+        "config": {
+          "provider": "claude_sub",
+          "model": "opus@high",
+          "read_only": true
+        }
+      },
+      {
+        "id": "visual_structure_specialist",
+        "type": "reviewer_node",
+        "label": "Visual & Structure Specialist",
+        "role": "specialist_reviewer",
+        "position": {
+          "x": 80,
+          "y": 200
+        },
+        "config": {
+          "provider": "gemini_http",
+          "model": "gemini-4-neon@high",
+          "read_only": true
+        }
+      },
+      {
+        "id": "source_safety_specialist",
+        "type": "reviewer_node",
+        "label": "Source & Safety Specialist",
+        "role": "specialist_reviewer",
+        "position": {
+          "x": 80,
+          "y": 340
+        },
+        "config": {
+          "provider": "codex_sub",
+          "model": "gpt-6.2-sol@max",
+          "read_only": true
+        }
+      },
+      {
+        "id": "synthesizer",
+        "type": "planner_node",
+        "label": "Synthesizer",
+        "role": "synthesizer",
+        "position": {
+          "x": 380,
+          "y": 200
+        },
+        "config": {
+          "provider": "claude_sub",
+          "model": "sonnet@high"
+        }
+      },
+      {
+        "id": "isolated_workers",
+        "type": "worker_node",
+        "label": "Isolated Workers",
+        "role": "bulk_worker",
+        "position": {
+          "x": 680,
+          "y": 200
+        },
+        "config": {
+          "provider": "opencode_cli",
+          "model": "deepseek-v4.1-flash@max",
+          "concurrency": 4
+        }
+      },
+      {
+        "id": "mechanical_gate",
+        "type": "gate_node",
+        "label": "Mechanical Gate",
+        "position": {
+          "x": 980,
+          "y": 200
+        },
+        "config": {
+          "max_loops": 2,
+          "commands": [
+            "python -m unittest discover -s tests"
+          ]
+        }
+      },
+      {
+        "id": "ai_reviewer",
+        "type": "reviewer_node",
+        "label": "AI Reviewer",
+        "role": "micro_orchestrator",
+        "position": {
+          "x": 1280,
+          "y": 200
+        },
+        "config": {
+          "provider": "codex_sub",
+          "model": "gpt-6.2-sol@high",
+          "max_rejects": 2
+        }
+      },
+      {
+        "id": "human_signoff",
+        "type": "human_gate_node",
+        "label": "Human Sign-Off",
+        "position": {
+          "x": 1580,
+          "y": 200
+        },
+        "config": {}
+      }
+    ],
+    "edges": [
+      {
+        "id": "e1",
+        "source": "ux_copy_specialist",
+        "sourceHandle": "out",
+        "target": "synthesizer",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e2",
+        "source": "visual_structure_specialist",
+        "sourceHandle": "out",
+        "target": "synthesizer",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e3",
+        "source": "source_safety_specialist",
+        "sourceHandle": "out",
+        "target": "synthesizer",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e4",
+        "source": "synthesizer",
+        "sourceHandle": "out",
+        "target": "isolated_workers",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e5",
+        "source": "isolated_workers",
+        "sourceHandle": "out",
+        "target": "mechanical_gate",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e6",
+        "source": "mechanical_gate",
+        "sourceHandle": "fail",
+        "target": "isolated_workers",
+        "targetHandle": "fix",
+        "max_loops": 2
+      },
+      {
+        "id": "e7",
+        "source": "mechanical_gate",
+        "sourceHandle": "pass",
+        "target": "ai_reviewer",
+        "targetHandle": "in"
+      },
+      {
+        "id": "e8",
+        "source": "ai_reviewer",
+        "sourceHandle": "minor_fix",
+        "target": "isolated_workers",
+        "targetHandle": "fix",
+        "max_loops": 2
+      },
+      {
+        "id": "e9",
+        "source": "ai_reviewer",
+        "sourceHandle": "escalate",
+        "target": "synthesizer",
+        "targetHandle": "in",
+        "max_loops": 2
+      },
+      {
+        "id": "e10",
+        "source": "ai_reviewer",
+        "sourceHandle": "pass",
+        "target": "human_signoff",
+        "targetHandle": "in"
+      }
+    ]
+  },
+  "starter_2tier": {
+    "schema_version": "1.0",
+    "id": "starter_2tier",
+    "name": "Starter 2-Tier Flow",
+    "difficulty": "beginner",
+    "description": "Lowest-cost setup. One API or CLI runs planning, parallel coding, automated tests, and human preview sign-off.",
+    "recommended_for": [
+      "Personal sites & mini tools",
+      "First Vibe Coding project",
+      "Rapid prototyping"
+    ],
+    "category": "small_project",
+    "required_providers": [
+      "opencode_cli"
+    ],
+    "cost_tier": "low",
+    "inspired_by": "VibeBaton Stage 1 single-provider workflow",
+    "nodes": [
+      {
+        "id": "plan",
+        "type": "planner_node",
+        "label": "Task Breakdown (Any Reasoning Model)",
+        "role": "tactical_planner",
+        "position": {
+          "x": 80,
+          "y": 160
+        },
+        "config": {
+          "provider": "opencode_cli",
+          "model": "deepseek-v4.1-flash@max"
+        }
+      },
+      {
+        "id": "worker",
+        "type": "worker_node",
+        "label": "Parallel Worker (OpenCode Go)",
+        "role": "bulk_worker",
+        "position": {
+          "x": 380,
+          "y": 160
+        },
+        "config": {
+          "provider": "opencode_cli",
+          "model": "deepseek-v4.1-flash@max",
+          "concurrency": 3
+        }
+      },
+      {
+        "id": "gate",
+        "type": "gate_node",
+        "label": "Automated Test Gate",
+        "position": {
+          "x": 680,
+          "y": 160
+        },
+        "config": {
+          "max_loops": 2
+        }
+      },
+      {
+        "id": "final",
+        "type": "human_gate_node",
+        "label": "Preview & Sign-Off",
+        "role": "brainstorm_and_final_gate",
+        "position": {
+          "x": 980,
+          "y": 160
+        },
+        "config": {
+          "provider": "host_native",
+          "model": "any"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "s1",
+        "source": "plan",
+        "sourceHandle": "dag",
+        "target": "worker",
+        "targetHandle": "in"
+      },
+      {
+        "id": "s2",
+        "source": "worker",
+        "sourceHandle": "out",
+        "target": "gate",
+        "targetHandle": "in"
+      },
+      {
+        "id": "s3",
+        "source": "gate",
+        "sourceHandle": "fail",
+        "target": "worker",
+        "targetHandle": "fix",
+        "max_loops": 2
+      },
+      {
+        "id": "s4",
+        "source": "gate",
+        "sourceHandle": "pass",
+        "target": "final",
+        "targetHandle": "in"
+      }
+    ]
+  }
+}

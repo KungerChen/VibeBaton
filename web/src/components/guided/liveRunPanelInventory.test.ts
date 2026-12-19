@@ -322,7 +322,7 @@ const inventory: InventoryItem[] = [
   },
   {
     field: 'Pricing',
-    to: 'RunOverviewPanel upper part, actions (opens PricingModal)',
+    to: 'RunOverviewPanel upper part, actions (opens data settings)',
     keys: [],
     check: () => expect(places.overview).toContain(en.pricing.openButton),
   },

@@ -109,6 +109,28 @@ describe('MarkdownView rendering', () => {
     }
   });
 
+  test('keeps the text visible until the first complete formula loads and typesets in place', async () => {
+    const document = Object.assign(new TestDocument(), { compatMode: 'CSS1Compat' });
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', document.defaultView);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = document.createElement('div');
+    const root = createRoot(container as unknown as HTMLElement);
+    try {
+      const math = (kind: string) => collectElements(container, (el) => el.className === 'markdown-view__math-' + kind);
+      act(() => root.render(createElement(MarkdownView, { markdown: 'Value $x^2$\n\n$$\ny', streaming: true })));
+      expect(container.textContent).toContain('Value x^2');
+      expect(math('pending')).toHaveLength(2);
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(math('inline')).toHaveLength(1);
+      expect(math('pending')[0].textContent).toContain('y');
+      act(() => root.render(createElement(MarkdownView, { markdown: '$$y$$' })));
+      expect(math('block')).toHaveLength(1);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   test('renders inline code inside bold text', () => {
     expect(renderToStaticMarkup(createElement(MarkdownView, { markdown: '**`src/cli.py`** changed' })))
       .toContain('<strong><code>src/cli.py</code></strong> changed');

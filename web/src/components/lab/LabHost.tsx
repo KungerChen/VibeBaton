@@ -1,5 +1,4 @@
 import './LabHost.css';
-import '../RecipeTransferModals.css';
 import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react';
 import { buildShareUrl } from '../../engine/shareUrl';
 import { useI18n } from '../../i18n';

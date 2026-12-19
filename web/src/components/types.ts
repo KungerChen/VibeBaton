@@ -11,7 +11,8 @@ import type {
 } from '../types/graph';
 import type { ScenarioSupport } from '../engine/scenarioSupport';
 import type { DoctorTargets, ModelPinFields } from './nodes/readiness';
-import type { TransferModalKind } from './RecipeTransferModals';
+
+export type TransferModalKind = 'import' | 'export-recipe' | 'export-case' | null;
 
 export interface LeftSidebarProps {
   presets: PresetItem[];

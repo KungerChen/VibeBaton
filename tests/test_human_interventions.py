@@ -70,6 +70,15 @@ class HumanInterventionsContractTests(unittest.TestCase):
             for category in INTERVENTION_CATEGORIES:
                 self.assertEqual(by_category[category], non_zero_categories.get(category, 0))
 
+    def test_fixture_p14_to_p17_matches_full_event_replay(self) -> None:
+        runs = json.loads(_FIXTURE_PATH.read_text(encoding="utf-8"))["runs"]
+        baseline = _FIXTURE_PATH.with_name("p14_p17.expected.json")
+        expected = json.loads(baseline.read_text(encoding="utf-8"))
+        self.assertEqual(runs.keys(), expected.keys())
+        for key, run in runs.items():
+            with self.subTest(run=key):
+                self.assertEqual(count_human_interventions(run["events"]), expected[key])
+
     def test_golden_example_scope_extension_merges_into_decision_across_engine_event(self) -> None:
         """Golden Example: human scope extension -> engine event -> human decision counts as 1 decision."""
         events = [

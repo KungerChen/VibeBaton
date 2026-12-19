@@ -9,7 +9,8 @@ import goldenCase from '../engine/__fixtures__/goldenCase.json';
 import { detectTransferInput, parseAndValidateCaseBundle } from '../engine/caseReplay';
 import { MESSAGES } from '../i18n/messages';
 import type { WorkflowGraph } from '../types/graph';
-import { ExportCaseModal, ImportTransferModal } from './RecipeTransferModals';
+import { ExportCaseModal } from './transfer/ExportCaseModal';
+import { ImportTransferModal } from './transfer/ImportTransferModal';
 import exportCaseSource from './transfer/ExportCaseModal.tsx?raw';
 import exportRecipeSource from './transfer/ExportRecipeModal.tsx?raw';
 import importTransferSource from './transfer/ImportTransferModal.tsx?raw';
@@ -198,6 +199,17 @@ const modalSources = [
   ['ExportCaseModal', exportCaseSource],
 ] as const;
 
+const { readFileSync } = await vi.importActual<{
+  readFileSync(path: URL, encoding: 'utf8'): string;
+}>('node:fs');
+
+test('ExportCaseModal loads its layout before Lab opens', () => {
+  expect(exportCaseSource).toContain("import './TransferModals.css'");
+  const transferCss = readFileSync(new URL('./transfer/TransferModals.css', import.meta.url), 'utf8');
+  expect(transferCss).toMatch(/\.transfer-export-case-body\s*\{[^}]*display:\s*grid/);
+  expect(transferCss).toMatch(/\.transfer-export-case-actions\s*\{[^}]*display:\s*flex/);
+});
+
 test.each(modalSources)('%s uses transfer keys defined in both locales', (_name, source) => {
   const keys = new Set(source.match(/\btransfer\.[a-zA-Z.]+/g));
   // Follow local aliases to check message fields as well as their section names.
@@ -222,9 +234,6 @@ test.each(modalSources)('%s uses transfer keys defined in both locales', (_name,
 });
 
 test('accepts the Python golden case bundle in the replay parser', async () => {
-  const { readFileSync } = await vi.importActual<{
-    readFileSync(path: URL, encoding: 'utf8'): string;
-  }>('node:fs');
   const fixture = new URL('../../../tests/fixtures/golden_case_bundle.json', import.meta.url);
   const raw: unknown = JSON.parse(readFileSync(fixture, 'utf8'));
 

@@ -135,7 +135,8 @@ class WebFullStackTests(unittest.TestCase):
                 self.assertIs(preset["host_ready"], not missing)
         readiness = {preset["id"]: preset["missing_providers"] for preset in presets}
         self.assertEqual(readiness["codex_only_3tier"], [])
-        self.assertEqual(readiness["deepseek_bulk_factory"], ["dsh_opencode"])
+        self.assertEqual(readiness["deepseek_bulk_factory"], [])
+        self.assertIn("opencode_cli", next(p["required_providers"] for p in presets if p["id"] == "deepseek_bulk_factory"))
         panel = [preset["id"] for preset in presets if preset["category"] == "panel"]
         self.assertEqual(panel, ["specialist_panel"])
 

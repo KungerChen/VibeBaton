@@ -1,4 +1,4 @@
-import '../inspector/PricingModal.css';
+import './ProjectPricing.css';
 import { ScopeBadge } from './ScopeBadge';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import { RefreshCw, Search } from 'lucide-react';

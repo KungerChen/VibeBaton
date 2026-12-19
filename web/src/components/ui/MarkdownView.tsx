@@ -1,4 +1,3 @@
-import 'katex/dist/katex.min.css';
 import './MarkdownView.css';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';

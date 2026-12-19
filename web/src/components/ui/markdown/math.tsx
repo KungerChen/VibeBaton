@@ -1,4 +1,5 @@
 import katex from 'katex';
+import 'katex/dist/katex.min.css';
 import { memo } from 'react';
 
 const MAX_MATH_CACHE = 1000;
@@ -37,25 +38,13 @@ function renderMathCached(tex: string, displayMode: boolean): { ok: true; html: 
   return outcome;
 }
 
-export const MathFormula = memo(function MathFormula({
+export default memo(function MathFormula({
   tex,
   displayMode,
-  pending = false,
 }: {
   tex: string;
   displayMode: boolean;
-  pending?: boolean;
 }) {
-  if (pending) {
-    return displayMode ? (
-      <pre className="markdown-view__math-pending">
-        <code>{tex}</code>
-      </pre>
-    ) : (
-      <code className="markdown-view__math-pending">{tex}</code>
-    );
-  }
-
   const result = renderMathCached(tex, displayMode);
   if (!result.ok) {
     return displayMode ? (

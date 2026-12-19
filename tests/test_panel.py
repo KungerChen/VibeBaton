@@ -793,7 +793,8 @@ class TestShippedConfigsParse(unittest.TestCase):
         self.assertEqual(roles["tactical_planner"], "claude_sub:opus@high")
         self.assertEqual(roles["critical_executor"], "codex_sub:gpt-6.2-sol@max")
         self.assertEqual(roles["micro_orchestrator"], "codex_sub:gpt-6.2-sol@high")
-        self.assertEqual(roles["bulk_worker"], "dsh_opencode:deepseek-v4.1-flash@max")
+        self.assertEqual(roles["bulk_worker"], "opencode_cli:deepseek-v4.1-flash@max")
+        self.assertEqual(cfg.roles["bulk_worker"].fallback[0].provider, "dsh_opencode")
         self.assertIn("max_quality", (_REPO_ROOT / "baton.example.toml").read_text(encoding="utf-8"))
 
     def test_local_baton_toml_parses_if_present(self) -> None:

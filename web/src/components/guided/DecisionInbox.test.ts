@@ -19,7 +19,6 @@ vi.mock('./index', async (importOriginal) => ({
   DecisionInbox: (await importOriginal<typeof import('./index')>()).DecisionInbox,
   GuidedWorkbench: () => null,
   GlossaryDrawer: () => null,
-  ProjectDefaultsModal: () => null,
 }));
 vi.mock('../HeaderBar', () => ({ HeaderBar: vi.fn((_props: HeaderBarProps) => null) }));
 vi.mock('../../state/runStore', async (importOriginal) => {

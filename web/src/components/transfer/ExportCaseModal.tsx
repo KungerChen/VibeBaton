@@ -1,3 +1,4 @@
+import './TransferModals.css';
 import { Check } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ApiError, type BatonApiClient } from '../../api/client';

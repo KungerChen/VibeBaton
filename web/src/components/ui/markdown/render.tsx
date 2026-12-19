@@ -6,14 +6,23 @@ import {
   OctagonAlert,
   TriangleAlert,
 } from 'lucide-react';
-import { Fragment, memo, type ReactNode } from 'react';
+import { Fragment, lazy, memo, Suspense, type ReactNode } from 'react';
 import type { Locale } from '../../../i18n/messages';
 import { ASSISTANT_STRINGS } from '../../assistant/strings';
 import { TermScope } from '../../term/TermScope';
 import { getTableExplicitAlignments } from './blocks';
 import { tokenizeInlineMarkdown } from './inline';
-import { MathFormula } from './math';
 import type { AlertKind, LinkDefinition, MarkdownBlock } from './types';
+
+const TypesetMath = lazy(() => import('./math'));
+
+function MathFormula({ tex, displayMode, pending }: { tex: string; displayMode: boolean; pending?: boolean }) {
+  const source = displayMode
+    ? <pre className="markdown-view__math-pending"><code>{tex}</code></pre>
+    : <code className="markdown-view__math-pending">{tex}</code>;
+  if (pending) return source;
+  return <Suspense fallback={source}><TypesetMath tex={tex} displayMode={displayMode} /></Suspense>;
+}
 
 const MAX_INLINE_DEPTH = 6;
 const CJK_BOUNDARY_RE = /[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\uAC00-\uD7AF]/;

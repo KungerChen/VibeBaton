@@ -1,5 +1,5 @@
 import type { Messages } from '../i18n/messages';
-import type { TransferModalKind } from './RecipeTransferModals';
+import type { TransferModalKind } from './types';
 
 export type TransferCardKind = Exclude<TransferModalKind, null>;
 

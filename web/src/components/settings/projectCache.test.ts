@@ -53,7 +53,8 @@ function setup() {
   const lineups = vi.spyOn(client, 'getLineupProfiles').mockResolvedValue(profile('First lineup'));
   vi.spyOn(client, 'queryModelUpgrades').mockResolvedValue({ upgrades: [], refreshing: false });
   const prices = vi.spyOn(client, 'getPricing').mockResolvedValue(pricing);
-  // The project page also reads the failure-diagnosis and worktree-preset settings; keep those reads off the stubbed fetch.
+  // Keep independent Preferences and Project reads off the approval policy fetch spy.
+  vi.spyOn(client, 'getRegressionSettings').mockResolvedValue({ platform: 'windows', enabled: true, can_disable: true });
   vi.spyOn(client, 'getDiagnosisConfig').mockResolvedValue({
     auto_on_failure: true, auto_apply: false, config_path: '.baton/baton.toml',
   });
@@ -193,6 +194,7 @@ test('saving the approval policy posts the gates and retains the saved policy af
   await act(async () => {
     (propsOf(signOff()).onChange as (event: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
   });
+  expect(client.getRegressionSettings).toHaveBeenCalledOnce();
   expect(fetch).not.toHaveBeenCalled();
   const save = find((element) => element.tagName === 'BUTTON' && element.textContent === copy.save);
   await act(async () => (propsOf(save).onClick as () => void)());

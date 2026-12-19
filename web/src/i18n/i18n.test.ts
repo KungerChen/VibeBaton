@@ -1,3 +1,4 @@
+import ts from 'typescript';
 import { describe, expect, test } from 'vitest';
 import claudeOnlyPreset from '../../../presets/claude_only_3tier.baton.json';
 import codexOnlyPreset from '../../../presets/codex_only_3tier.baton.json';
@@ -8,6 +9,7 @@ import { STAGE1_REPLAY_TRACE, STAGE1_REPLAY_TRACE_ZH } from '../data/stage1Repla
 import { APPROVAL_GATES, APPROVAL_PRESETS } from '../policy/approvalPolicy';
 import { readStoredLocale } from './index';
 import { MESSAGES, type Messages } from './messages';
+import messageSource from './messages.ts?raw';
 import {
   DSH_GROUP_VALUE, EN_TO_ZH_PRESET_TEXT, formatDshChannelLabel, formatProviderDisplay,
   formatProviderIdsInText, groupProvidersForSelect, registerProviderDisplayNames,
@@ -46,6 +48,29 @@ function collectStrings(value: unknown, path = 'root', out: { path: string; text
 describe('i18n guarantees', () => {
   test('defaults to pure English when no stored locale exists', () => {
     expect(readStoredLocale()).toBe('en');
+  });
+
+  test('TypeScript 编译时拒绝任一语言缺少 header.guideButton', () => {
+    const options = ts.convertCompilerOptionsFromJson(
+      ts.readConfigFile('tsconfig.json', ts.sys.readFile).config.compilerOptions, '.',
+    ).options;
+    const host = ts.createCompilerHost(options);
+    const read = host.readFile;
+    // 英文缺键时中文多出属性，中文缺键时缺少必填属性。
+    const cases = [['en', 2353], ['zh', 2741]] as const;
+    const samples = new Map<string, string>();
+    for (const [locale] of cases) {
+      const key = `guideButton: '${MESSAGES[locale].header.guideButton}',`;
+      samples.set(`src/i18n/missing-${locale}.ts`, messageSource.replace(key, ''));
+    }
+    host.readFile = (path) => samples.get(path) ?? read(path);
+    const program = ts.createProgram([...samples.keys()], options, host);
+    for (const [locale, code] of cases) {
+      const file = program.getSourceFile(`src/i18n/missing-${locale}.ts`)!;
+      const diagnostics = program.getSemanticDiagnostics(file);
+      expect(diagnostics.map((d) => d.code), locale).toEqual([code]);
+      expect(ts.flattenDiagnosticMessageText(diagnostics[0].messageText, ' ')).toContain('guideButton');
+    }
   });
 
   test('both locales have the same non-empty message keys', () => {
