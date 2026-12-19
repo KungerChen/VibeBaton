@@ -6714,3 +6714,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 验证。体量检查 `--base 6185cf0d --max-net-total 37000 --file-growth src/vibebaton/engine.py=1000` 输出「通过」：生产代码 +13,573，测试代码 +23,365，合计 +36,938。`gen_studio_locations.py --check` 退出 0。自写的未定义名检查：新旧模块均无未定义名，`_engine.X`、`_evidence.X` 全部存在。全量用 `run_wsl_regression.py --standalone --ref chore/p32-closeout`，回执在 `.git/vibebaton-regression/wsl-runs/d4a8e4da4e79-f204d0ee4424/report.json`（SHA256 `4e6b3983…0521`）。结果：278 个模块共 4,139 例，4,132 通过、7 跳过，无失败、重试或未运行。WSL2 274 个模块、Windows 15 个专项模块退出码均为 0，11 个文件的哈希核对一致。
 - 与基线 `47a6d9dd` 的 M7 正式回执 `platform-47a6d9dd/3-1712` 逐条对比 `cases.json`：用例编号完全相同，没有结果变化。7 个跳过及其原因一致，平台覆盖一致（仅 WSL 3,937 例、两端 177 例、仅 Windows 25 例），`native-plan.json` 相同。
 - 过程记录。Windows 上我起的重复基线全量在完成 13 个模块后，用 Ctrl+C 正常停止，13 个模块的用例数与回执一致；锁随之释放，未删锁文件，调度历史未写入。排队中的收口全量还没执行任何模块就撤掉了。定向 9 个模块 281 例：`test_quota_parser` 的 `test_sleep_until_reset_within_limit_logs_event_and_zero_interventions` 在高负载下两次超时（5 秒），独跑通过，记为 FLAKY。同一用例在基线 `47a6d9dd` 上同样超时，两份 WSL 回执里也都通过，判断为负载造成，与本次改动无关。
+
+<a id="20261219-041500-p32-closeout-lessons"></a>
+
+## 20261219-041500-p32-closeout-lessons  Phase 32 收口经验入库
+
+- 2026-12-19 04:15 PST。经验库只在 `main` 上（`354c9e20`），所以在独立分支 `docs/lessons-p32-closeout` 上修改，起点是 `main` 的 `8199a137`，提交为 `c02bb50e`。这条记录写在本分支，是为了避免两条分支都往 `LOG.md` 末尾追加，合并时冲突。
+- 新增两条经验，查重时现有条目里都没有对应内容。
+  - TEST-009「拆分模块后测试替换失效」：搬出去的代码要在调用时经原模块取名字；被替换的函数要和调用它的函数一起留在原模块；两种替换写法都要搜；私有名要显式转出；先算清行数，再定搬哪些。
+  - TEST-010「全量回归接续与复用同提交回执」：用 WSL2 提速工具跑全量；按 `report.json`、`cases.json` 复用并逐个用例对比；用 Ctrl+C 正常停止重复的全量，并处理留下的孤儿子进程；锁的释放要确认；负载造成的超时，先在基线提交上对照再下结论。
+- 数字都核对过日志和回执。TEST-009 关联的新模块，以及两条记录都链接的 LOG 锚点 `20261219-032000-p32-closeout`，要等 Phase 32 收口合入 `main` 后才存在；TEST-010 关联的 `scripts/run_wsl_regression.py` 在 `codex/wsl-regression` 分支上。经验分支应排在这两者之后合入。
+- 验证：`search_lessons.py --build` 共 72 条，`--check` 通过，按关键词和按文件都能检索到新条目，`run_tests_parallel.py test_search_lessons` 9 例通过。
