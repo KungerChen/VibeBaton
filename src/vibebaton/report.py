@@ -27,6 +27,7 @@ _ACTIVE_STAGE_STATUSES = {"PLANNING", "RUNNING", "IN_PROGRESS", "REVIEWING", "GA
 _ACTIVE_TASK_STATUSES = {"RUNNING", "REVIEWING", "GATE_CHECKING", "COOLDOWN"}
 
 PROVIDER_DISPLAY_NAMES: dict[str, str] = {
+    "opencode_cli": "OpenCode",
     "dsh_opencode": "DSH",
     "dsh_deepseek": "DSH",
     "claude_sub": "Claude CLI",

@@ -100,12 +100,12 @@ describe('liveEvents i18n', () => {
     expect(translateEventKind('executor_recovered', 'zh')).toBe('执行进程中断');
   });
 
-  test.each(['en', 'zh'] as const)('uses DSH provider labels in %s event summaries', (locale) => {
+  test.each(['en', 'zh'] as const)('uses DeepSeek Harness provider labels in %s event summaries', (locale) => {
     for (const [target, label] of [
-      ['dsh_opencode/deepseek-v4.1-flash@max', 'DSH/deepseek-v4.1-flash@max'],
-      ['dsh_opencode:deepseek-v4.1-flash@max', 'DSH:deepseek-v4.1-flash@max'],
-      ['dsh_opencode', 'DSH'],
-      ['dsh_deepseek', 'DSH'],
+      ['dsh_opencode/deepseek-v4.1-flash@max', 'DeepSeek Harness · OpenCode Go/deepseek-v4.1-flash@max'],
+      ['dsh_opencode:deepseek-v4.1-flash@max', 'DeepSeek Harness · OpenCode Go:deepseek-v4.1-flash@max'],
+      ['dsh_opencode', 'DeepSeek Harness · OpenCode Go'],
+      ['dsh_deepseek', 'DeepSeek Harness · DeepSeek'],
     ]) {
       const invoked = formatLiveEventMessage('role_invoked', `Invoking bulk_worker (${target})`, locale);
       const completed = formatLiveEventMessage(
@@ -114,7 +114,7 @@ describe('liveEvents i18n', () => {
 
       for (const { summary } of [invoked, completed]) {
         expect(summary).toContain(label);
-        expect(summary).not.toMatch(/opencode/i);
+        expect(summary).not.toContain('dsh_opencode');
       }
       expect(formatLiveEventMessage('event', target, locale)).toEqual({ summary: label });
     }

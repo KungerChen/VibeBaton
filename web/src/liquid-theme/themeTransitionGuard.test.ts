@@ -121,3 +121,26 @@ test('fallback places a nested modal and backdrop above the entire cloned workbe
   expect(dialog.children).toHaveLength(0);
   expect(controller.isAnimating()).toBe(false);
 });
+
+test('data-motion="full" runs the liquid transition even when the browser reports prefers-reduced-motion: reduce', () => {
+  const env = setupMockDom({ reducedMotion: true, svgClipSupported: true });
+  const commit = vi.fn();
+  const audio = makeAudioSpy();
+  const controller = createLiquidThemeController({ respectReducedMotion: true, onCommitTheme: commit, audio, durationMs: 1000 });
+
+  env.html.dataset.motion = 'full';
+  controller.trigger('dark', 'light', { x: 400, y: 200 });
+  expect(controller.isAnimating()).toBe(true);
+  expect(commit).not.toHaveBeenCalled();
+  expect(env.body.querySelectorAll('*').some((node) => node.dataset.liquidRevealOverlay === 'true')).toBe(true);
+
+  for (const time of [0, 450, 1000, 1016, 1032]) env.flushFrame(time);
+  expect(commit).toHaveBeenCalledExactlyOnceWith('light');
+  expect(controller.isAnimating()).toBe(false);
+
+  commit.mockClear();
+  env.html.dataset.motion = 'reduced';
+  controller.trigger('light', 'dark', { x: 400, y: 200 });
+  expect(controller.isAnimating()).toBe(false);
+  expect(commit).toHaveBeenCalledExactlyOnceWith('dark');
+});

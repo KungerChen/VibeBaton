@@ -20,7 +20,7 @@ import {
   type LiquidThemeController,
 } from '../liquid-theme';
 
-import { MOTION_STORAGE_KEY, deviceReducesMotion, readMotionPreference, type MotionPreference } from '../lib/motion';
+import { MOTION_STORAGE_KEY, deviceForcesFullMotion, deviceReducesMotion, readMotionPreference, type MotionPreference } from '../lib/motion';
 
 export type Theme = LiquidTheme;
 
@@ -38,7 +38,9 @@ export function readStoredTheme(): Theme {
 export function shouldRespectReducedMotion(): boolean {
   if (typeof window === 'undefined') return true;
   try {
-    return deviceReducesMotion() || new URLSearchParams(window.location.search).get('motion') !== 'full';
+    if (deviceReducesMotion()) return true;
+    if (deviceForcesFullMotion()) return false;
+    return new URLSearchParams(window.location.search).get('motion') !== 'full';
   } catch {
     return true;
   }
@@ -125,6 +127,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [motionPreference, setMotion] = useState(readMotionPreference);
   const setMotionPreference = useCallback((next: MotionPreference) => {
     setMotion(next);
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.motion = next;
+    }
     try { window.localStorage.setItem(MOTION_STORAGE_KEY, next); } catch { /* Storage may be unavailable. */ }
   }, []);
   useEffect(() => {

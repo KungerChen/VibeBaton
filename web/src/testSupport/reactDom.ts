@@ -76,10 +76,30 @@ export class TestNode {
   }
 }
 
+function createTestStyle(): Record<string, string> {
+  const style: Record<string, string> = {};
+  Object.defineProperties(style, {
+    setProperty: {
+      value(name: string, value: string) {
+        if (value === '') delete style[name];
+        else style[name] = String(value);
+      },
+    },
+    removeProperty: {
+      value(name: string) {
+        const prev = style[name] ?? '';
+        delete style[name];
+        return prev;
+      },
+    },
+  });
+  return style;
+}
+
 export class TestElement extends TestNode {
   tagName: string;
   namespaceURI = 'http://www.w3.org/1999/xhtml';
-  style: Record<string, string> = {};
+  style: Record<string, string> = createTestStyle();
   dataset: Record<string, string> = {};
   attributes: Record<string, string> = {};
   value = '';

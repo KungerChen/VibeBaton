@@ -8,7 +8,7 @@ export const starter_2tier: WorkflowGraph = {
   description: 'Lowest-cost setup. One API or CLI runs planning, parallel coding, automated tests, and human preview sign-off.',
   recommended_for: ['Personal sites & mini tools', 'First Vibe Coding project', 'Rapid prototyping'],
   category: 'small_project',
-  required_providers: ['dsh_opencode'],
+  required_providers: ['opencode_cli'],
   cost_tier: 'low',
   inspired_by: 'VibeBaton Stage 1 single-provider workflow',
   nodes: [
@@ -18,7 +18,7 @@ export const starter_2tier: WorkflowGraph = {
       label: 'Task Breakdown (Any Reasoning Model)',
       role: 'tactical_planner',
       position: { x: 80, y: 160 },
-      config: { provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@max' },
+      config: { provider: 'opencode_cli', model: 'deepseek-v4.1-flash@max' },
     },
     {
       id: 'worker',
@@ -26,7 +26,7 @@ export const starter_2tier: WorkflowGraph = {
       label: 'Parallel Worker (DSH)',
       role: 'bulk_worker',
       position: { x: 380, y: 160 },
-      config: { provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@max', concurrency: 3 },
+      config: { provider: 'opencode_cli', model: 'deepseek-v4.1-flash@max', concurrency: 3 },
     },
     {
       id: 'gate',

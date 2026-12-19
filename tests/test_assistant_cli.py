@@ -278,6 +278,94 @@ class TestAssistantCli(unittest.TestCase):
         self.assertLessEqual(returned_at, cancel_deadline)
         parse_output.assert_not_called()
 
+    def test_opencode_read_only_provider_normalizes_binary_and_uses_plan_agent(self) -> None:
+        for exe in ("opencode", r"C:\Users\A\AppData\Local\Programs\ai.opencode.desktop\opencode-cli.exe"):
+            with self.subTest(exe=exe):
+                provider = ProviderConfig(
+                    "opencode_cli",
+                    command=[exe, "run", "--auto", "--model", "{opencode_model}", "--format", "json", "--thinking", "--archived"],
+                    prompt_via="stdin",
+                )
+                read_only, tool = assistant_cli._read_only_provider(provider)
+                self.assertEqual(tool, "opencode")
+                self.assertEqual(read_only.prompt_via, "stdin")
+                self.assertEqual(read_only.command[0], exe)
+                self.assertEqual(
+                    read_only.command[1:],
+                    ["run", "--agent", "plan", "--model", "{opencode_model}", "--format", "json", "--thinking", "--archived"],
+                )
+                self.assertNotIn("--auto", read_only.command)
+
+    def test_opencode_cli_streams_reasoning_text_and_usage(self) -> None:
+        script = self.directory / "stub_opencode.py"
+        script.write_text(
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "_ = sys.stdin.read()\n"
+            "Path(os.environ['VIBEBATON_TEST_RECORD']).write_text(json.dumps({'argv': sys.argv[1:]}), encoding='utf-8')\n"
+            "events = [\n"
+            "    {'type': 'step_start', 'part': {'type': 'step-start'}},\n"
+            "    {'type': 'reasoning', 'part': {'type': 'reasoning', 'text': 'Check files first.'}},\n"
+            "    {'type': 'text', 'part': {'type': 'text', 'text': 'Hello '}},\n"
+            "    {'type': 'text', 'part': {'type': 'text', 'text': 'OpenCode'}},\n"
+            "]\n"
+            "usage_mode = os.environ.get('VIBEBATON_TEST_USAGE', 'reported')\n"
+            "if usage_mode == 'reported':\n"
+            "    events.append({'type': 'step_finish', 'part': {\n"
+            "        'type': 'step-finish',\n"
+            "        'tokens': {'input': 1000, 'output': 40, 'reasoning': 60, 'cache': {'read': 250, 'write': 0}},\n"
+            "    }})\n"
+            "elif usage_mode == 'zero':\n"
+            "    events.append({'type': 'step_finish', 'part': {\n"
+            "        'type': 'step-finish',\n"
+            "        'tokens': {'input': 0, 'output': 0, 'reasoning': 0, 'cache': {'read': 0, 'write': 0}},\n"
+            "    }})\n"
+            "for row in events:\n"
+            "    print(json.dumps(row), flush=True)\n",
+            encoding="utf-8",
+        )
+        provider = self._register_stub(script, tool="opencode")
+        deltas: list[str] = []
+        thinking_deltas: list[str] = []
+        result = run_read_only_cli(
+            provider,
+            "deepseek-v4.1-flash",
+            "max",
+            "Say hello",
+            CancelToken(),
+            on_delta=deltas.append,
+            on_thinking_delta=thinking_deltas.append,
+        )
+        self.assertEqual(thinking_deltas, ["Check files first."])
+        self.assertEqual(deltas, ["Hello ", "OpenCode"])
+        self.assertEqual(result.thinking, "Check files first.")
+        self.assertEqual(result.text, "Hello OpenCode")
+        self.assertIsNotNone(result.usage)
+        assert result.usage is not None
+        self.assertEqual(result.usage["prompt_tokens"], 1000)
+        self.assertEqual(result.usage["completion_tokens"], 100)
+        self.assertEqual(result.usage["cached_tokens"], 250)
+        recorded = json.loads(self.record.read_text(encoding="utf-8"))
+        self.assertIn("--agent", recorded["argv"])
+        self.assertEqual(recorded["argv"][recorded["argv"].index("--agent") + 1], "plan")
+        self.assertNotIn("--auto", recorded["argv"])
+
+        provider.env["VIBEBATON_TEST_USAGE"] = "zero"
+        zero_res = run_read_only_cli(provider, "deepseek-v4.1-flash", None, "Say hello", None)
+        self.assertEqual(zero_res.thinking, "Check files first.")
+        self.assertEqual(zero_res.text, "Hello OpenCode")
+        self.assertIsNotNone(zero_res.usage)
+        assert zero_res.usage is not None
+        self.assertEqual(zero_res.usage["prompt_tokens"], 0)
+        self.assertEqual(zero_res.usage["completion_tokens"], 0)
+        self.assertEqual(zero_res.usage["cached_tokens"], 0)
+
+        provider.env["VIBEBATON_TEST_USAGE"] = "missing"
+        missing_res = run_read_only_cli(provider, "deepseek-v4.1-flash", None, "Say hello", None)
+        self.assertEqual(missing_res.thinking, "Check files first.")
+        self.assertEqual(missing_res.text, "Hello OpenCode")
+        self.assertIsNone(missing_res.usage)
+
 
 class TestAssistantCliSession(unittest.TestCase):
     def test_ledger_rows_match_stub_calls_across_a_multi_question_session(self) -> None:

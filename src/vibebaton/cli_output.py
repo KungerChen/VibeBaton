@@ -24,7 +24,7 @@ class ParsedCLIOutput:
     error: str | None = None
 
 
-_CLIFormat = Literal["claude", "codex", "dsh", "gemini", "agy"]
+_CLIFormat = Literal["claude", "codex", "dsh", "gemini", "agy", "opencode"]
 _JSONEvent = dict[str, object]
 _DSH_USAGE_KEYS = ("usage", "token_usage", "metrics")
 _DSH_CONTENT_FIELDS = ("result", "message", "text", "content")
@@ -87,7 +87,12 @@ def _detect_cli_format(
         return "gemini"
     if "agy" in hints:
         return "agy"
+    if binary in ("opencode", "opencode-cli") or name == "opencode":
+        return "opencode"
     arg_pairs = list(zip(command, command[1:]))
+    if ("--format", "json") in arg_pairs or "--format=json" in command:
+        if "opencode" in hints or "opencode-cli" in hints:
+            return "opencode"
     if any(
         ("--output-format", mode) in arg_pairs or f"--output-format={mode}" in command
         for mode in ("json", "stream-json")
@@ -105,6 +110,8 @@ def _detect_cli_format(
     for event in events:
         kind = event.get("type")
         item = event.get("item")
+        if kind in ("step_start", "step_finish") and isinstance(event.get("part"), dict):
+            return "opencode"
         if isinstance(kind, str) and kind.startswith(("thread.", "turn.", "item.")):
             return "codex"
         if isinstance(item, dict) and item.get("type") == "agent_message":
@@ -365,6 +372,35 @@ def _parse_agy_output(events: list[_JSONEvent], file_text: str | None, stdout: s
     return ParsedCLIOutput(out_text, prompt, completion, cached, structured=True, error=error)
 
 
+def _parse_opencode_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
+    prompt = completion = cached = 0
+    text_parts: list[str] = []
+    errors: list[str] = []
+    for event in events:
+        etype = event.get("type")
+        part = event.get("part")
+        part_dict = part if isinstance(part, dict) else {}
+        if etype == "text":
+            txt = part_dict.get("text")
+            if isinstance(txt, str) and txt:
+                text_parts.append(txt)
+        elif etype == "step_finish":
+            tokens = part_dict.get("tokens")
+            if isinstance(tokens, dict):
+                prompt += _token_count(tokens, "input", "input_tokens", "prompt_tokens")
+                completion += _token_count(tokens, "output", "output_tokens", "completion_tokens")
+                completion += _token_count(tokens, "reasoning", "reasoning_tokens")
+                cache = tokens.get("cache")
+                if isinstance(cache, dict):
+                    cached += _token_count(cache, "read", "cache_read", "cached_tokens")
+        elif etype == "error":
+            errors.extend(_extract_error_strings(event.get("error") or part_dict.get("error") or event))
+
+    text = "".join(text_parts)
+    error_msg = "; ".join(dict.fromkeys(errors)) if errors and not text.strip() else None
+    return ParsedCLIOutput(text or file_text or stdout, prompt, completion, cached, structured=True, error=error_msg)
+
+
 _ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
@@ -514,7 +550,8 @@ def parse_cli_output_and_usage(
     file_text = output_file_text if output_file_text and output_file_text.strip() else None
     output_format = _detect_cli_format(events, provider_type, command, provider_name)
     parsers = {"claude": _parse_claude_output, "codex": _parse_codex_output, "dsh": _parse_dsh_output,
-               "gemini": _parse_gemini_output, "agy": _parse_agy_output}
+               "gemini": _parse_gemini_output, "agy": _parse_agy_output,
+               "opencode": _parse_opencode_output}
     completed_events = events
     if review and output_format == "codex":
         completed_events = [record for record in events if record.get("type") not in ("item.started", "item.updated")]

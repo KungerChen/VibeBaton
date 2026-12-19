@@ -3,7 +3,9 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import type { BatonApiClient, ModelCatalogEntry, ModelUpgrade, RolesConfigResponse, UpgradeSlot } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { formatProviderDisplay, translateRole } from '../../i18n/presets';
+import {
+  formatDshChannelLabel, formatProviderDisplay, groupProvidersForSelect, isDshProvider, translateRole,
+} from '../../i18n/presets';
 import type { BudgetProfile, RoleConfig, RunLimitKey, RunLimits } from '../../types/graph';
 import type { ApprovalGate } from '../../policy/approvalPolicy';
 import { sameWorkspace } from '../../lib/workspaceEvents';
@@ -398,6 +400,8 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               const draft = { ...saved, ...edits };
               const parsed = parseRoleSpec(draft.model, draft.provider);
               const providers = [...new Set([...Object.keys(config.providers), draft.provider].filter(Boolean))];
+              const groupedProviders = groupProvidersForSelect(providers);
+              const showDshChannel = isDshProvider(draft.provider) && groupedProviders.dshChannels.length > 0;
               const providerModels = modelsForProvider(catalog.models, draft.provider);
               const selectedModel = providerModels.find((model) => model.id === parsed.model);
               const efforts = effortOptionsFor(selectedModel, draft.provider, catalog.efforts);
@@ -480,19 +484,38 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                   })()}
                   <div id={fieldsId} className="grid min-w-0 gap-2" hidden={!expanded}>
                   {/* One row of equal-height fields; anything optional goes on its own full-width line below. */}
-                  <div className="grid min-w-0 items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)]">
+                  <div className={`grid min-w-0 items-end gap-3 ${
+                    showDshChannel
+                      ? 'sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)]'
+                      : 'sm:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_minmax(0,1fr)]'
+                  }`}>
                     <label className="grid min-w-0 gap-1 text-xs">{copy.provider}<span className="sr-only"> ({copy.scope})</span>
-                      <Select name="provider" value={draft.provider} onChange={(event) => {
-                        const provider = event.currentTarget.value;
+                      <Select name="provider" value={groupedProviders.selectedToolValue(draft.provider)} onChange={(event) => {
+                        const provider = groupedProviders.resolveToolSelection(event.currentTarget.value, draft.provider);
                         const models = modelsForProvider(catalog.models, provider);
                         const target = models.find((model) => model.id === parsed.model) ?? models[0];
                         setCustomMode((current) => ({ ...current, [role]: !target }));
                         editRole(role, { provider, model: target ? catalogSpec(target, provider, parsed.effort, parsed.speed) : '' });
                       }}>
                         {!draft.provider && <option value="">-</option>}
-                        {providers.map((provider) => <option key={provider} value={provider}>{formatProviderDisplay(provider)}</option>)}
+                        {groupedProviders.toolOptions.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                       </Select>
                     </label>
+                    {showDshChannel && (
+                      <label className="grid min-w-0 gap-1 text-xs">{copy.channel}<span className="sr-only"> ({copy.scope})</span>
+                        <Select name="channel" value={draft.provider} onChange={(event) => {
+                          const provider = event.currentTarget.value;
+                          const models = modelsForProvider(catalog.models, provider);
+                          const target = models.find((model) => model.id === parsed.model) ?? models[0];
+                          setCustomMode((current) => ({ ...current, [role]: !target }));
+                          editRole(role, { provider, model: target ? catalogSpec(target, provider, parsed.effort, parsed.speed) : '' });
+                        }}>
+                          {groupedProviders.dshChannels.map((channel) => (
+                            <option key={channel} value={channel}>{formatDshChannelLabel(channel, locale)}</option>
+                          ))}
+                        </Select>
+                      </label>
+                    )}
                     <label className="grid min-w-0 gap-1 text-xs">{copy.model}<span className="sr-only"> ({copy.scope})</span>
                       <Select name="model" value={custom ? CUSTOM_MODEL : parsed.model} onChange={(event) => {
                         const value = event.currentTarget.value;

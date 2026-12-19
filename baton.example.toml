@@ -77,6 +77,17 @@ prompt_via = "stdin"
 stall_timeout_sec = 900
 hard_timeout_sec = 2400
 
+[providers.opencode_cli]
+type = "cli"
+max_concurrency = 4
+cooldown_backoff_sec = [30, 120, 300]
+rate_limit_regex = "(rate.?limit|429|quota|temporarily unavailable|overloaded)"
+# OpenCode CLI headless mode running DeepSeek V4.1 Flash via OpenCode / OpenCode Go.
+command = ["opencode", "run", "--auto", "--model", "{opencode_model}", "--format", "json", "--thinking", "--archived"]
+prompt_via = "stdin"
+stall_timeout_sec = 900
+hard_timeout_sec = 3600
+
 [providers.dsh_opencode]
 type = "cli"
 max_concurrency = 4
@@ -179,10 +190,10 @@ model = "gpt-6.2-sol@max"
 prompt_file = "prompts/l2_codex_specialist.md"
 
 [roles.bulk_worker]
-provider = "dsh_opencode"
+provider = "opencode_cli"
 model = "deepseek-v4.1-flash@max"
 prompt_file = "prompts/l3_dsh_worker.md"
-fallback = [{ provider = "codex_sub", model = "gpt-6.2-sol@max" }]
+fallback = [{ provider = "dsh_opencode", model = "deepseek-v4.1-flash@max" }, { provider = "codex_sub", model = "gpt-6.2-sol@max" }]
 
 # ---------------------------------------------------------------------------
 # Specialist Panel (00_PANEL, used by `--mode panel`)

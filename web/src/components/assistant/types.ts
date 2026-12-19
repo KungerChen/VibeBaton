@@ -97,6 +97,7 @@ export interface AssistantModelOption {
   id: string;
   label: string;
   efforts: string[];
+  context_window?: number;
 }
 
 export interface AssistantProviderOption {
@@ -104,6 +105,8 @@ export interface AssistantProviderOption {
   /** Present for a baton.toml HTTP provider, so settings can name the data destination. */
   base_url?: string;
   models: AssistantModelOption[];
+  /** True when the provider's API key is already configured via credentials or env. */
+  configured?: boolean;
 }
 
 export interface AssistantCliOption {
@@ -166,7 +169,68 @@ export interface ChatStopResponse {
   stopped: boolean;
 }
 
-export interface ContextDivider {
+export interface AssistantContextParts {
+  messages: number | null;
+  tools: number | null;
+  system: number | null;
+  memory: number | null;
+}
+
+export interface AssistantTelemetry {
+  context_prompt_tokens?: number | null;
+  total_input_tokens?: number | null;
+  cached_tokens?: number | null;
+  cache_creation_tokens?: number | null;
+  output_tokens?: number | null;
+  window_tokens?: number | null;
+  compact_ratio?: number | null;
+  context_parts?: AssistantContextParts | null;
+  turn_cost_usd?: number | null;
+  session_cost_usd?: number | null;
+  total_cost_usd?: number | null;
+  cost_source?: 'billed' | 'api_estimate' | null;
+  session_cost_source?: 'billed' | 'api_estimate' | null;
+  total_cost_source?: 'billed' | 'api_estimate' | null;
+  cache_savings_usd?: number | null;
+  steps?: number | null;
+  model_ms?: number | null;
+  tool_ms?: number | null;
+  ttft_ms?: number | null;
+  tps?: number | null;
+}
+
+export interface AssistantCompaction {
+  released_tokens?: number | null;
+  before_tokens?: number | null;
+  after_tokens?: number | null;
+  retained_turns?: number | null;
+}
+
+export interface AssistantCompactResult extends AssistantCompaction {
+  divider?: ContextDivider | null;
+  telemetry?: AssistantTelemetry | null;
+}
+
+export interface AssistantSessionTelemetry {
+  telemetry?: AssistantTelemetry | null;
+  suggestions?: readonly string[];
+  turns?: readonly AssistantTelemetry[];
+  compaction?: AssistantCompaction | null;
+}
+
+export interface AssistantQuota {
+  provider: string;
+  provider_label?: string;
+  remaining_percent: number | null;
+  reset_at: number | null;
+  cooldown_until: number | null;
+  requests: number | null;
+  monthly_cost_usd: number | null;
+  unlimited: boolean;
+  sync_failed?: boolean;
+}
+
+export interface ContextDivider extends AssistantCompaction {
   kind: 'cleared' | 'compacted' | 'fallback';
   archived_messages: {
     role: 'system' | 'user' | 'assistant' | 'tool';
@@ -361,8 +425,10 @@ export type ChatErrorCode = 'OFFLINE' | 'MODEL_ERROR' | 'ASSISTANT_ERROR';
 
 type ChatStatus =
   | { phase: 'starting'; workspace?: WorkspaceIdentity }
-  | { phase: 'answering'; tier: Exclude<TierDecision, 'offline'>; channel: ChatChannel; provider: string; model: string }
-  | { phase: 'context'; divider: ContextDivider }
+  | { phase: 'answering'; tier: Exclude<TierDecision, 'offline'>; channel: ChatChannel; provider: string; model: string;
+    window_tokens?: number; compact_ratio?: number }
+  | { phase: 'compacting' }
+  | ({ phase: 'context' } & AssistantCompactResult)
   | { phase: 'tool'; name: string };
 
 /** `type` is the SSE event name. Attachments carry normalized view data. */
@@ -383,9 +449,11 @@ export type ChatEvent = { session_id: string } & (
     references: ChatReference[];
     usage: { prompt_tokens: number; completion_tokens: number } | null;
     reported_cost_usd: number | null;
+    telemetry?: AssistantTelemetry | null;
+    suggestions?: readonly string[];
     /** The origin of this turn. Phase 13 streams may omit it. */
     workspace?: WorkspaceIdentity;
     log_error?: string;
   }
-  | { type: 'error'; code: ChatErrorCode; error: string; log_error?: string }
+  | { type: 'error'; code: ChatErrorCode; error: string; log_error?: string; provider?: string; retry_after_sec?: number }
 );

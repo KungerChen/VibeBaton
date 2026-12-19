@@ -12,14 +12,15 @@ function leaves(copy: object, prefix = ''): [string, string][] {
 }
 
 describe('Assistant copy', () => {
-  test('both languages have every key, and English is printable ASCII with an uppercase first letter', () => {
+  test('both languages have every key, and English labels use printable ASCII and uppercase initials', () => {
     const en = leaves(ASSISTANT_STRINGS.en);
     const zh = leaves(ASSISTANT_STRINGS.zh);
     expect(zh.map(([key]) => key).sort()).toEqual(en.map(([key]) => key).sort());
     const zhByKey = new Map(zh);
     const placeholders = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort();
     for (const [key, text] of en) {
-      expect(text, key).toMatch(/^[A-Z][\x20-\x7E]*$/);
+      const pattern = key === 'settings.configuredSuffix' ? /^ \([A-Z][\x20-\x7E]*\)$/ : /^[A-Z][\x20-\x7E]*$/;
+      expect(text, key).toMatch(pattern);
       expect(placeholders(zhByKey.get(key)!), key).toEqual(placeholders(text));
     }
     for (const [key, text] of zh) expect(text.trim(), key).not.toBe('');

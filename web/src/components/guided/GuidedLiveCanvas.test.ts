@@ -54,7 +54,7 @@ describe('the read-only relay graph', () => {
     }, 'en');
     const markup = renderToStaticMarkup(createElement(CanvasWorkspace, draw(null, 'en', graphView).props));
 
-    expect(markup).toContain('DSH / deepseek-chat');
+    expect(markup).toContain('DeepSeek Harness · OpenCode Go / deepseek-chat');
     expect(markup).toContain(`baton-node--${status === 'RUNNING' ? 'active' : 'passed'}`);
     expect(markup).not.toContain('baton-node__readiness');
   });

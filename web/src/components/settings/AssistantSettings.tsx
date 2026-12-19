@@ -12,11 +12,11 @@ import {
 import { Button } from '../ui/button';
 import { Input, Select, Textarea } from '../ui/input';
 import { Switch } from '../ui/switch';
-import { defaultOpenCodeApiClient } from './OpenCodeApiSettings';
+import { defaultOpenCodeApiClient, type OpenCodeApiClient } from './OpenCodeApiSettings';
 import { PersonaSettings } from './PersonaSettings';
 import { ScopeBadge } from './ScopeBadge';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
-import { formatProviderDisplay } from '../../i18n/presets';
+import { formatDshChannelLabel, formatProviderDisplay, isDshProvider } from '../../i18n/presets';
 
 type Mode = AssistantConfig['mode'];
 
@@ -28,6 +28,8 @@ export type AssistantSettingsClient = Pick<
 export interface AssistantSettingsProps {
   /** Defaults to the shared assistant API client. */
   client?: AssistantSettingsClient;
+  /** Defaults to the shared OpenCode API client. */
+  openCodeClient?: OpenCodeApiClient;
   /** True when the current workspace has a running build. */
   running?: boolean;
   onProfileSaved?(profile: AssistantProfile): void;
@@ -67,6 +69,7 @@ interface ModelsError {
 const MODES: readonly Mode[] = ['default', 'cli', 'api'];
 const PROBE_CHECKS = ['plain', 'sse_text', 'tools', 'stream_tools'] as const;
 const EMPTY = '\u2014';
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
 
 /** The memory injection limit range prompt, shown before an out-of-range value can save. */
 export const MEMORY_INJECT_ERRORS = {
@@ -167,6 +170,54 @@ function destinationFor(
   return config ? defaultDestination(config, models) : '';
 }
 
+function positiveContextWindow(option: AssistantModelOption | undefined): number | null {
+  const cw = option?.context_window;
+  return typeof cw === 'number' && Number.isFinite(cw) && cw > 0 ? Math.round(cw) : null;
+}
+
+function activeModelContextWindow(
+  draft: Draft,
+  config: AssistantConfig | null,
+  models: AssistantModelsResponse | null,
+): number | null {
+  if (!models) return null;
+  if (draft.mode === 'cli') {
+    const cli = models.clis?.find((item) => item.name === draft.cli.provider);
+    if (!cli) return null;
+    const model = cli.models.find((item) => item.id === draft.cli.model) ?? cli.models[0];
+    return positiveContextWindow(model);
+  }
+  if (draft.mode === 'api') {
+    if (draft.api.source === 'custom') {
+      return positiveContextWindow(models.models.find((item) => item.id === draft.api.model));
+    }
+    const provider = models.providers.find((item) => item.name === draft.api.source);
+    const model = provider?.models.find((item) => item.id === draft.api.model) ?? provider?.models[0];
+    return positiveContextWindow(model);
+  }
+  if (!config) return null;
+  const probes = config.probes ?? {};
+  if (config.api.source === 'custom' && config.api.base_url.trim() && config.api.model.trim()) {
+    if (probes[config.api.base_url]?.[config.api.model]?.plain) {
+      return positiveContextWindow(models.models.find((item) => item.id === config.api.model));
+    }
+  }
+  for (const provider of models.providers) {
+    const baseUrl = provider.base_url ?? '';
+    if (!baseUrl.trim()) continue;
+    for (const model of provider.models) {
+      if (model.id.trim() && probes[baseUrl]?.[model.id]?.plain) {
+        return positiveContextWindow(model);
+      }
+    }
+  }
+  const cli = models.clis?.find((option) => option.models.length > 0
+    || (config.cli.provider === option.name && Boolean(config.cli.model)));
+  if (!cli) return null;
+  const model = cli.models.find((item) => item.id === config.cli.model) ?? cli.models[0];
+  return positiveContextWindow(model);
+}
+
 function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
@@ -201,17 +252,22 @@ function formatCost(value: number): string {
 }
 
 /** Choose the assistant channel, its CLI or HTTP endpoint, the shared footer and the advanced limits. */
-export function AssistantSettings({ client, running = false, onProfileSaved, onToast }: AssistantSettingsProps) {
+export function AssistantSettings({
+  client, openCodeClient, running = false, onProfileSaved, onToast,
+}: AssistantSettingsProps) {
   const { locale } = useI18n();
   const copy = ASSISTANT_STRINGS[locale];
   const settings = copy.settings;
   const effortNames = MESSAGES[locale].settings.effortNames as Record<string, string>;
   const effortName = (effort: string) => effortNames[effort] ?? effort;
   const api = client ?? assistantApi;
+  const ocClient = openCodeClient ?? defaultOpenCodeApiClient;
   const id = useId();
   const titleId = `${id}-title`;
   const [config, setConfig] = useState<AssistantConfig | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const draftRef = useRef<Draft | null>(null);
+  draftRef.current = draft;
   const [models, setModels] = useState<AssistantModelsResponse | null>(null);
   const [modelsFor, setModelsFor] = useState<ModelsFor | null>(null);
   const [modelsError, setModelsError] = useState<ModelsError | null>(null);
@@ -228,20 +284,67 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
   const probeRequest = useRef(0);
   // Marks every user edit so a save response that arrives late cannot reset a newer form.
   const editEpoch = useRef(0);
+  // Prevents automatic provider selection from overriding an explicit choice of custom endpoint.
+  const userChoseCustom = useRef(false);
+  // Preserves a user-typed context window limit until another model is selected.
+  const contextWindowEdited = useRef(false);
 
-  function loadModels(source: string, baseUrl: string) {
+  function reconcileProviderDraft(
+    current: Draft | null,
+    discovered: AssistantModelsResponse,
+    providerName: string,
+  ): Draft | null {
+    if (!current || current.mode !== 'api' || current.api.source !== providerName) return null;
+    const provider = discovered.providers.find((item) => item.name === providerName);
+    const providerModels = provider?.models ?? [];
+    const nextModel = providerModels.some((item) => item.id === current.api.model)
+      ? current.api.model
+      : (providerModels[0]?.id ?? '');
+    const selectedOption = providerModels.find((item) => item.id === nextModel);
+    const allowed = selectedOption?.efforts ?? [];
+    const nextEffort = allowed.includes(current.api.effort ?? '') ? current.api.effort : null;
+    const nextBaseUrl = provider?.base_url ?? current.api.base_url;
+    if (nextModel === current.api.model && nextEffort === current.api.effort && nextBaseUrl === current.api.base_url) {
+      return null;
+    }
+    const nextApi = { ...current.api, base_url: nextBaseUrl, model: nextModel, effort: nextEffort };
+    const cw = positiveContextWindow(selectedOption);
+    return {
+      ...current,
+      api: nextApi,
+      advanced: cw === null ? current.advanced : { ...current.advanced, contextWindow: String(cw) },
+    };
+  }
+
+  function loadModels(
+    source: string,
+    baseUrl: string,
+    options?: { reconcileProvider?: string },
+  ): Promise<void> {
     const request = ++modelsRequest.current;
     const discoveredFor = (discoveredSource: string): ModelsFor => ({
       source: discoveredSource,
       // A custom list only belongs to the custom endpoint it was requested for.
       baseUrl: discoveredSource === 'custom' && source === 'custom' ? baseUrl : '',
     });
-    void api.getModels().then(
+    return api.getModels().then(
       (discovered) => {
         if (request !== modelsRequest.current) return;
         setModels(discovered);
         setModelsFor(discoveredFor(discovered.source));
         setModelsError(null);
+        const providerName = options?.reconcileProvider;
+        if (providerName) {
+          const reconciled = reconcileProviderDraft(draftRef.current, discovered, providerName);
+          if (reconciled) {
+            editEpoch.current += 1;
+            invalidateProbe();
+            if (reconciled.advanced.contextWindow !== draftRef.current?.advanced.contextWindow) {
+              contextWindowEdited.current = false;
+            }
+            setDraft((current) => reconcileProviderDraft(current, discovered, providerName) ?? current);
+          }
+        }
       },
       (cause: unknown) => {
         if (request !== modelsRequest.current) return;
@@ -265,6 +368,7 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
         if (!current) return;
         setConfig(saved);
         setDraft(fromConfig(saved));
+        contextWindowEdited.current = false;
         // The model list must be paired with the endpoint it was discovered for.
         loadModels(saved.api.source, saved.api.base_url);
       },
@@ -287,21 +391,50 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
   useEffect(() => {
     if (!isOpenCodeSelected) return;
     let active = true;
-    void defaultOpenCodeApiClient.getStatus().then(
+    void ocClient.getStatus().then(
       (st) => { if (active) setOpencodeGo(st.use_go); },
       () => {},
     );
     return () => { active = false; };
-  }, [isOpenCodeSelected]);
+  }, [isOpenCodeSelected, ocClient]);
+
+  useEffect(() => {
+    if (!draft || draft.mode !== 'api' || draft.api.source !== 'custom'
+      || draft.api.base_url.trim() || config?.api_key_masked || userChoseCustom.current) {
+      return;
+    }
+    const readyProvider = models?.providers.find((item) => item.configured);
+    if (readyProvider) chooseSource(readyProvider.name);
+  }, [models, draft?.mode, draft?.api.source, draft?.api.base_url, config?.api_key_masked]);
+
+  useEffect(() => {
+    if (!draft || !config || !models || contextWindowEdited.current) return;
+    if (config.advanced.context_window_tokens !== DEFAULT_CONTEXT_WINDOW_TOKENS) return;
+    if (draft.advanced.contextWindow !== String(DEFAULT_CONTEXT_WINDOW_TOKENS)) return;
+    const cw = activeModelContextWindow(draft, config, models);
+    if (cw !== null && cw !== DEFAULT_CONTEXT_WINDOW_TOKENS) {
+      setDraft((current) => current
+        ? { ...current, advanced: { ...current.advanced, contextWindow: String(cw) } }
+        : current);
+    }
+  }, [
+    models,
+    draft?.mode,
+    draft?.api.source,
+    draft?.api.model,
+    draft?.cli.provider,
+    draft?.cli.model,
+    config?.advanced.context_window_tokens,
+  ]);
 
   async function toggleOpenCodeGo(nextGo: boolean) {
     if (!draft || opencodeBusy) return;
     setOpencodeBusy(true);
     try {
-      const st = await defaultOpenCodeApiClient.updateSettings({ use_go: nextGo });
+      const st = await ocClient.updateSettings({ use_go: nextGo });
       setOpencodeGo(st.use_go);
-      await defaultOpenCodeApiClient.getModels({ useGo: st.use_go, refresh: true }).catch(() => {});
-      loadModels(draft.api.source, draft.api.base_url);
+      await ocClient.getModels({ useGo: st.use_go, refresh: true }).catch(() => {});
+      await loadModels(draft.api.source, draft.api.base_url, { reconcileProvider: 'opencode_http' });
     } catch (cause) {
       fail(cause);
     } finally {
@@ -313,8 +446,8 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
     if (!draft || opencodeBusy) return;
     setOpencodeBusy(true);
     try {
-      await defaultOpenCodeApiClient.getModels({ useGo: opencodeGo, refresh: true });
-      loadModels(draft.api.source, draft.api.base_url);
+      await ocClient.getModels({ useGo: opencodeGo, refresh: true });
+      await loadModels(draft.api.source, draft.api.base_url, { reconcileProvider: 'opencode_http' });
     } catch (cause) {
       fail(cause);
     } finally {
@@ -342,14 +475,36 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
     onToast?.(message, 'err');
   }
 
+  function withModelContextWindow(nextDraft: Draft, cw: number | null): AdvancedDraft {
+    if (cw === null) return nextDraft.advanced;
+    contextWindowEdited.current = false;
+    return { ...nextDraft.advanced, contextWindow: String(cw) };
+  }
+
   function chooseMode(mode: Mode) {
     if (!draft) return;
     const available = models?.clis ?? [];
+    let autoPicked = false;
     if (mode === 'cli' && available.length > 0
       && !available.some((cli) => cli.name === draft.cli.provider)) {
       chooseCli(available[0]);
+      autoPicked = true;
     }
-    update({ mode });
+    if (mode === 'api' && draft.api.source === 'custom' && !draft.api.base_url.trim()
+      && !config?.api_key_masked && !userChoseCustom.current) {
+      const readyProvider = (models?.providers ?? []).find((item) => item.configured);
+      if (readyProvider) {
+        chooseSource(readyProvider.name);
+        autoPicked = true;
+      }
+    }
+    if (autoPicked) {
+      update({ mode });
+    } else {
+      const nextDraft: Draft = { ...draft, mode };
+      const cw = activeModelContextWindow(nextDraft, config, models);
+      update({ mode, advanced: withModelContextWindow(nextDraft, cw) });
+    }
     invalidateProbe();
     setError('');
     setKeyDraft('');
@@ -361,36 +516,46 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
     if (!draft) return;
     const current = draft.cli;
     const known = cli.models.find((model) => model.id === current.model);
-    const model = known?.id ?? cli.models[0]?.id ?? '';
-    const allowed = cli.models.find((option) => option.id === model)?.efforts ?? [];
+    const modelOption = known ?? cli.models[0];
+    const model = modelOption?.id ?? '';
+    const allowed = modelOption?.efforts ?? [];
     const effort = current.provider === cli.name && allowed.includes(current.effort ?? '')
       ? current.effort : null;
-    update({ cli: { provider: cli.name, model, effort } });
+    const nextCli = { provider: cli.name, model, effort };
+    const cw = positiveContextWindow(modelOption);
+    update({ cli: nextCli, advanced: withModelContextWindow({ ...draft, cli: nextCli }, cw) });
   }
 
   function chooseCliModel(model: AssistantModelOption) {
     if (!draft) return;
     const effort = model.efforts.includes(draft.cli.effort ?? '') ? draft.cli.effort : null;
-    update({ cli: { ...draft.cli, model: model.id, effort } });
+    const nextCli = { ...draft.cli, model: model.id, effort };
+    const cw = positiveContextWindow(model);
+    update({ cli: nextCli, advanced: withModelContextWindow({ ...draft, cli: nextCli }, cw) });
   }
 
   function chooseSource(source: string) {
     if (!draft) return;
+    userChoseCustom.current = source === 'custom';
     const provider = models?.providers.find((item) => item.name === source);
     const options = provider?.models ?? [];
     const model = options.some((option) => option.id === draft.api.model)
       ? draft.api.model
       : options[0]?.id ?? (source === 'custom' ? draft.api.model : '');
-    const allowed = options.find((option) => option.id === model)?.efforts ?? [];
+    const selectedOption = options.find((option) => option.id === model);
+    const allowed = selectedOption?.efforts ?? [];
     const effort = allowed.includes(draft.api.effort ?? '') ? draft.api.effort : null;
+    const nextApi = {
+      ...draft.api,
+      source,
+      base_url: source === 'custom' ? draft.api.base_url : provider?.base_url ?? '',
+      model,
+      effort,
+    };
+    const cw = source === 'custom' ? null : positiveContextWindow(selectedOption);
     update({
-      api: {
-        ...draft.api,
-        source,
-        base_url: source === 'custom' ? draft.api.base_url : provider?.base_url ?? '',
-        model,
-        effort,
-      },
+      api: nextApi,
+      advanced: withModelContextWindow({ ...draft, api: nextApi }, cw),
     });
     setKeyDraft('');
     setKeyEditing(false);
@@ -400,7 +565,9 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
   function chooseApiModel(model: AssistantModelOption) {
     if (!draft) return;
     const effort = model.efforts.includes(draft.api.effort ?? '') ? draft.api.effort : null;
-    update({ api: { ...draft.api, model: model.id, effort } });
+    const nextApi = { ...draft.api, model: model.id, effort };
+    const cw = positiveContextWindow(model);
+    update({ api: nextApi, advanced: withModelContextWindow({ ...draft, api: nextApi }, cw) });
   }
 
   async function persist(): Promise<AssistantConfig | null> {
@@ -441,6 +608,7 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
     if (epoch !== editEpoch.current) return saved;
     setConfig(saved);
     setDraft(fromConfig(saved));
+    contextWindowEdited.current = false;
     setKeyDraft('');
     setKeyEditing(false);
     setKeyDirty(false);
@@ -508,8 +676,34 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
   }
 
   const clis = models?.clis ?? [];
+  const dshClis = clis.filter((cli) => isDshProvider(cli.name));
   const providers = models?.providers ?? [];
   const selectedCli = clis.find((cli) => cli.name === draft.cli.provider);
+  const cliEntries: { key: string; cli: (typeof clis)[number]; label: string; isDshGroup: boolean; checked: boolean }[] = [];
+  let dshRadioAdded = false;
+  for (const cli of clis) {
+    if (isDshProvider(cli.name)) {
+      if (!dshRadioAdded) {
+        const activeDsh = selectedCli && isDshProvider(selectedCli.name) ? selectedCli : cli;
+        cliEntries.push({
+          key: '__dsh__',
+          cli: activeDsh,
+          label: 'DeepSeek Harness',
+          isDshGroup: true,
+          checked: Boolean(selectedCli && isDshProvider(selectedCli.name)),
+        });
+        dshRadioAdded = true;
+      }
+      continue;
+    }
+    cliEntries.push({
+      key: cli.name,
+      cli,
+      label: formatProviderDisplay(cli.name),
+      isDshGroup: false,
+      checked: draft.cli.provider === cli.name,
+    });
+  }
   const cliEfforts = selectedCli?.models.find((model) => model.id === draft.cli.model)?.efforts ?? [];
   const providerNames = providers.map((provider) => provider.name);
   if (draft.api.source !== 'custom' && !providerNames.includes(draft.api.source)) {
@@ -563,11 +757,11 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
           {clis.length === 0
             ? <p className="assistant-settings__hint" role="status">{models === null ? settings.detectingClis : settings.noClis}</p>
             : <div className="assistant-settings__clis" role="radiogroup" aria-label={settings.modes.cli}>
-              {clis.map((cli) => <div
+              {cliEntries.map(({ key, cli, label, isDshGroup, checked }) => <div
                 className="assistant-settings__cli"
-                key={cli.name}
+                key={key}
                 data-assistant-cli={cli.name}
-                data-selected={draft.cli.provider === cli.name ? 'true' : 'false'}
+                data-selected={checked ? 'true' : 'false'}
               >
                 <label className="assistant-settings__choice">
                   <input
@@ -575,11 +769,11 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
                     name={`${id}-cli`}
                     value={cli.name}
                     data-assistant-cli-choice={cli.name}
-                    checked={draft.cli.provider === cli.name}
+                    checked={checked}
                     onChange={() => chooseCli(cli)}
                   />
-                  <span>{formatProviderDisplay(cli.name)}</span>
-                  <code>{cli.name}</code>
+                  <span>{label}</span>
+                  <code>{isDshGroup ? 'dsh' : cli.name}</code>
                 </label>
                 <details className="assistant-settings__args-details">
                   <summary>{settings.showArgs}</summary>
@@ -591,6 +785,19 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
             </div>}
         </SettingsRow>
         {selectedCli && <>
+          {isDshProvider(selectedCli.name) && dshClis.length > 0 && select(`${id}-cli-channel`, copy.channel, <Select
+            id={`${id}-cli-channel`}
+            data-assistant-cli-channel="true"
+            value={selectedCli.name}
+            onChange={(event) => {
+              const next = dshClis.find((cli) => cli.name === event.currentTarget.value);
+              if (next) chooseCli(next);
+            }}
+          >
+            {dshClis.map((cli) => (
+              <option key={cli.name} value={cli.name}>{formatDshChannelLabel(cli.name, locale)}</option>
+            ))}
+          </Select>)}
           {select(`${id}-cli-model`, copy.model, selectedCli.models.length > 0
             ? <Select
               id={`${id}-cli-model`}
@@ -639,7 +846,11 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
           onChange={(event) => chooseSource(event.currentTarget.value)}
         >
           <option value="custom">{settings.custom}</option>
-          {providerNames.map((name) => <option key={name} value={name}>{formatProviderDisplay(name)}</option>)}
+          {providerNames.map((name) => {
+            const provider = providers.find((item) => item.name === name);
+            const suffix = provider?.configured ? settings.configuredSuffix : '';
+            return <option key={name} value={name}>{`${formatProviderDisplay(name)}${suffix}`}</option>;
+          })}
         </Select>, settings.providerHint)}
         {draft.api.source === 'opencode_http' && <SettingsRow label={settings.opencodeGo} description={settings.opencodeGoHint}>
           <div className="assistant-settings__control">
@@ -787,9 +998,12 @@ export function AssistantSettings({ client, running = false, onProfileSaved, onT
             max={10_000_000}
             data-assistant-advanced-field="context_window_tokens"
             value={draft.advanced.contextWindow}
-            onChange={(event) => update({
-              advanced: { ...draft.advanced, contextWindow: event.currentTarget.value },
-            })}
+            onChange={(event) => {
+              contextWindowEdited.current = true;
+              update({
+                advanced: { ...draft.advanced, contextWindow: event.currentTarget.value },
+              });
+            }}
           />)}
           {select(`${id}-compact-ratio`, settings.compactRatio, <div className="assistant-settings__control">
             <Input

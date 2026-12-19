@@ -697,6 +697,17 @@ def launch_cli_login(cli_id: str, *, registry: CliRegistry | None = None) -> Cli
     }
 
 
+def _driver_provider_ids(driver: CliDriver) -> list[str]:
+    ids = list(driver["provider_ids"])
+    if driver["id"] == "dsh":
+        from . import dsh_profiles
+
+        for prov in dsh_profiles.discover_dsh_providers():
+            if prov.vibe_provider_id not in ids:
+                ids.append(prov.vibe_provider_id)
+    return ids
+
+
 def lineup_ready_providers(
     scan_result: CliScanResult, cfg: BatonConfig, dsh_refs: Iterable[str] | None = None,
 ) -> list[str]:
@@ -710,7 +721,7 @@ def lineup_ready_providers(
         if entry["id"] in drivers and entry["status"] == "ready":
             driver = drivers[entry["id"]]
             ready += [
-                pid for pid in driver["provider_ids"]
+                pid for pid in _driver_provider_ids(driver)
                 if pid in cfg.providers and _provider_runnable(cfg.providers[pid], driver, keys, refs)
             ]
     ready += [
@@ -735,14 +746,14 @@ def driver_keys_needed(
     for entry in scan_result["drivers"]:
         driver = drivers.get(entry["id"])
         matched = [
-            pid for pid in (driver["provider_ids"] if driver else ())
+            pid for pid in (_driver_provider_ids(driver) if driver else ())
             if pid in cfg.providers and _matches_driver(cfg.providers[pid], driver)
         ] if entry["status"] == "ready" else []
         if matched and not any(
             credentials.provider_keys_ready(pid, keys, refs, cfg.providers[pid].env) for pid in matched
         ):
             needed[entry["id"]] = list(dict.fromkeys(
-                key for pid in matched for key in credentials.PROVIDER_KEY_MAP.get(pid, ())
+                key for pid in matched for key in (credentials.provider_required_keys(pid) or ())
             ))
         else:
             needed[entry["id"]] = []
@@ -879,7 +890,8 @@ def _next_step_notes(
         entry for status in ("missing", "prereq_missing") for entry in entries
         if entry["status"] == status and any(
             key in present
-            for pid in drivers[entry["id"]]["provider_ids"] for key in credentials.PROVIDER_KEY_MAP.get(pid, ())
+            for pid in _driver_provider_ids(drivers[entry["id"]])
+            for key in (credentials.provider_required_keys(pid) or ())
         )
     ), None)
     if keyed is not None and keyed["status"] == "missing":

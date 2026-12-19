@@ -413,6 +413,8 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261213-072022-p30-onboarding-launch | 2026-12-13 | Phase 30「新手上路」立项（DSH 与 DeepSeek 官方密钥，引导第一步通用改进） | [LOG.md](LOG.md#20261213-072022-p30-onboarding-launch) | 见条目
 20261213-092100-p30-final-review | 2026-12-13 | Phase 30「新手上路」接管复验、干净环境 DSH 实测与隔离浏览器走查通过 | [LOG.md](LOG.md#20261213-092100-p30-final-review) | `d4ba438` 待快进合入 `main`
 20261213-093000-p31-model-defaults-launch | 2026-12-13 | 合入 Phase 30（`b52527d`）并立项 Phase 31「默认模型机制」（VibeBaton 自举施工） | [LOG.md](LOG.md#20261213-093000-p31-model-defaults-launch) | 见条目
+20261214-205252-live-model-dock | 2026-12-14 | 施工底栏置顶并高亮运行中的模型，显示并行数量 | [LOG.md](LOG.md#20261214-205252-live-model-dock) | 已自测，待用户验收
+20261214-210129-dock-selected | 2026-12-14 | 选中运行项保留蓝色 | [LOG.md](LOG.md#20261214-210129-dock-selected) | 已自测，待用户验收
 20261213-105602-p31-m1-gates | 2026-12-13 | Phase 31 M1 修复蓝图编辑解析及场景设置断言 | [LOG.md](LOG.md#20261213-105602-p31-m1-gates) | 已自测，待用户验收
 20261213-133013-p31-m1-review | 2026-12-13 | Phase 31 M1 交叉评审确认身份与跨渠道别名 | [LOG.md](LOG.md#20261213-133013-p31-m1-review) | 已自测，待用户验收
 20261213-145427-p31-m1-presets | 2026-12-13 | Phase 31 M1 外部预设保留目录外型号 | [LOG.md](LOG.md#20261213-145427-p31-m1-presets) | 已自测，待用户验收
@@ -428,7 +430,12 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261215-042751-p31-m3-retry | 2026-12-15 | M3 项目写入后在原确认卡重试场景保存 | [LOG.md](LOG.md#20261215-042751-p31-m3-retry) | 已自测，待用户验收
 20261215-131411-p31-m3-catalog | 2026-12-15 | M3 确认卡打开前刷新完成时同步角色和专家强度 | [LOG.md](LOG.md#20261215-131411-p31-m3-catalog) | 已自测，待用户验收
 20261215-155300-p31-final-review | 2026-12-15 | Phase 31「默认模型机制」L0 终审、目录同步与 OpenCode 合并修复、全量回归与隔离浏览器走查通过并合入 main | [LOG.md](LOG.md#20261215-155300-p31-final-review) | 已自测终审并快进合入 `main`
-
+20261215-094348-assistant-redesign | 2026-12-15 | Studio 助手界面、上下文压缩、遥测与配额 | [LOG.md](LOG.md#20261215-094348-assistant-redesign) | 当时受基线失败阻塞，已由 [后续修复](LOG.md#20261215-162843-assistant-integration) 合入
+20261215-162843-assistant-integration | 2026-12-15 | 修复测试与类型错误，验证助手及 Studio 主工作区更新 | [LOG.md](LOG.md#20261215-162843-assistant-integration) | 已合入本地主工作区并更新 Studio，已自测，待用户验收
+20261215-203720-assistant-live | 2026-12-15 | 真实助手三轮临时对话和压缩，长编号修复 | [LOG.md](LOG.md#20261215-203720-assistant-live) | 已自测，待用户验收
+20261215-205007-empty-motion | 2026-12-15 | 恢复始终开启下的助手接力动画 | [LOG.md](LOG.md#20261215-205007-empty-motion) | 已自测，待用户验收
+20261215-205944-assistant-loading-efforts | 2026-12-15 | 等待动效、恢复模型支持的思考档位，7860 桌面复验 | [LOG.md](LOG.md#20261215-205944-assistant-loading-efforts) | 已自测，待用户验收
+20261216-042648-high-max | 2026-12-16 | 高档和 Max 同题实测、补齐双语 Max 说明 | [LOG.md](LOG.md#20261216-042648-high-max) | 已自测，待用户验收
 20261216-063810-engineering-lessons | 2026-12-16 | 全局经验检索规则、标准库脚本与 VibeBaton 70 条经验索引 | [LOG.md](LOG.md#20261216-063810-engineering-lessons) | 已自测，待用户验收
 20261216-065043-lessons-integration | 2026-12-16 | 经验库与检索工具 354c9e2 已快进合入本地 main，保留并行工作，未推送 | [LOG.md](LOG.md#20261216-065043-lessons-integration) | 已自测，待用户验收
 20261214-044620-p32-v02-approved | 2026-12-14 | 自动升级与专精修复 v0.2 定稿 | [LOG.md](LOG.md#20261214-044620-p32-v02-approved) | 用户确认规范

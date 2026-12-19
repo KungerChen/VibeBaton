@@ -214,7 +214,7 @@ describe('summarizeDetail', () => {
       verdict: 'PASS',
     });
     expect(summarizeDetail({ ...detail, provider: 'dsh_opencode', model: 'flash' }, 'en').model)
-      .toBe('DSH / flash');
+      .toBe('DeepSeek Harness · OpenCode Go / flash');
   });
 
   test('keeps two-decimal USD in both locales and renders readable fallbacks', () => {

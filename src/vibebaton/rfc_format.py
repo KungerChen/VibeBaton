@@ -345,6 +345,10 @@ _READ_ONLY_CLI_ARGS: dict[str, tuple[str, ...]] = {
         "--settings", '{"permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}',
         "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json",
     ),
+    "opencode": (
+        "run", "--agent", "plan", "--model", "{opencode_model}",
+        "--format", "json", "--thinking", "--archived",
+    ),
 }
 # DSH providers with a read-only launcher and the shipped patch file each one loads; other DSH names are refused.
 _DSH_READ_ONLY_PATCHES: dict[str, str] = {
@@ -355,9 +359,17 @@ _DSH_READ_ONLY_PATCHES: dict[str, str] = {
 
 def _read_only_cli_args(tool: str, provider_name: str) -> tuple[str, ...] | None:
     """The read-only arguments for ``tool``, with the provider's own DSH patch file; None when there are none."""
+    if tool == "opencode-cli":
+        tool = "opencode"
     args = _READ_ONLY_CLI_ARGS.get(tool)
     if args is None or tool != "dsh":
         return args
+    from . import dsh_profiles
+
+    discovered = dsh_profiles.get_discovered_dsh_provider(provider_name)
+    if discovered is not None:
+        patch_path = str(dsh_profiles.ensure_dsh_overlay_patch(discovered))
+        return tuple(patch_path if arg.startswith("{package_root}/presets/") else arg for arg in args)
     patch = _DSH_READ_ONLY_PATCHES.get(provider_name)
     if patch is None:
         return None

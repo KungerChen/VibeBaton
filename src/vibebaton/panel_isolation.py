@@ -52,6 +52,7 @@ _READ_ONLY_CLI_FLAGS = {
 _CLI_PROVIDER_NAMES = {
     "codex_sub": "codex",
     "claude_sub": "claude",
+    "opencode_cli": "opencode",
     "dsh_opencode": "dsh",
     "gemini_sub": "gemini",
     "agy_sub": "agy",

@@ -71,8 +71,8 @@ export function Preferences() {
             onClick={() => setLocale(value)}>{value === 'en' ? 'English' : '中文'}</button>)}</div>
       </SettingsRow>
       <SettingsRow label={copy.motion} description={layout.motionHelp}>
-        <div className="settings-segmented" role="group" aria-label={copy.motion}>{(['system', 'reduced'] as const).map((value) =>
-          <button key={value} type="button" aria-pressed={motionPreference === value} onClick={() => setMotionPreference(value)}>{copy[value]}</button>)}</div>
+        <div className="settings-segmented" role="group" aria-label={copy.motion}>{(['system', 'full', 'reduced'] as const).map((value) =>
+          <button key={value} type="button" data-pref-motion={value} aria-pressed={motionPreference === value} onClick={() => setMotionPreference(value)}>{copy[value]}</button>)}</div>
       </SettingsRow>
     </SettingsGroup>
     <ExpressionPreferences />

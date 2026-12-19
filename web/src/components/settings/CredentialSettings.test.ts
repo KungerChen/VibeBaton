@@ -77,6 +77,24 @@ describe('CredentialSettings in Settings', () => {
     expect(onToast).toHaveBeenCalledExactlyOnceWith(copy.clearedToast, 'ok');
     expect(byAttr('data-credential-edit', 'OPENAI_API_KEY')?.textContent).toBe(copy.set);
   });
+
+  test('puts the OpenCode credential only in its dedicated settings slot with the original shared status', async () => {
+    const client = fakeClient();
+    const openCode: CredentialStatus = { provider_key: 'OPENCODE_API_KEY', configured: true, source: 'env', masked: '****go' };
+    client.listCredentials.mockResolvedValueOnce([...initialStatuses(), openCode]);
+    const onToast = vi.fn();
+    const { container } = await mount(createElement(CredentialSettings, {
+      client,
+      onToast,
+      renderOpenCode: (credentials) => createElement('div', { 'data-open-code-slot': 'true' },
+        createElement(CredentialRows, { ...credentials, onToast, keys: ['OPENCODE_API_KEY'] })),
+    }));
+    const slot = collectElements(container, (el) => el.hasAttribute('data-open-code-slot'))[0];
+    expect(slot.textContent).toContain('OPENCODE_API_KEY');
+    expect(slot.textContent).toContain(copy.fromEnv);
+    expect(container.textContent.match(/OPENCODE_API_KEY/g)).toHaveLength(1);
+    expect(collectElements(slot, (el) => el.hasAttribute('data-credential-edit') || el.hasAttribute('data-credential-clear'))).toHaveLength(0);
+  });
 });
 
 describe('CredentialRows', () => {

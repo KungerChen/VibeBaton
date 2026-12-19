@@ -4,8 +4,8 @@ import { afterEach, assert, expect, test, vi } from 'vitest';
 import { BatonApiClient, type CrossReviewSnapshot, type GuidedLaunchRunRequest, type GuidedSession,
   type GuidedSessionPatch, type GuidedSessionSnapshot, type WorkflowRecommendation } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
-import { I18nProvider } from '../../i18n';
-import { MESSAGES } from '../../i18n/messages';
+import { I18nProvider, LOCALE_STORAGE_KEY } from '../../i18n';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, propsOf, resolveControlLabelText, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { GuidedWorkbench } from './GuidedWorkbench';
@@ -108,10 +108,16 @@ async function change(target: TestElement, selection: { value: string } | { chec
   await act(async () => { onChange({ currentTarget: selection }); });
 }
 
-async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), workspace?: GuidedSessionSnapshot['workspace']) {
+async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), workspace?: GuidedSessionSnapshot['workspace'],
+  locale: Locale = 'en') {
+  const { crossReview: dialogCopy, m3: actionCopy } = MESSAGES[locale].guided;
   const doc = new TestDocument();
   vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', { ...doc.defaultView, matchMedia: () => ({ matches: true }) });
+  vi.stubGlobal('window', {
+    ...doc.defaultView,
+    matchMedia: () => ({ matches: true }),
+    localStorage: { getItem: (key: string) => key === LOCALE_STORAGE_KEY ? locale : null, setItem: vi.fn() },
+  });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
@@ -180,7 +186,7 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), wo
   doc.body.appendChild(container);
   root = createRoot(container as unknown as HTMLElement);
   const props: ComponentProps<typeof GuidedWorkbench> = {
-    client, apiMode: 'local', locale: 'en', liveSnapshot: null, onFollowRun: vi.fn(),
+    client, apiMode: 'local', locale, liveSnapshot: null, onFollowRun: vi.fn(),
   };
   await act(async () => {
     root!.render(createElement(I18nProvider, null, createElement(GuidedWorkbench, props)));
@@ -192,13 +198,13 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), wo
   const control = (label: string) => find((el) => el.getAttribute('role') === 'switch'
     && resolveControlLabelText(el, container).includes(label));
   const required = (element: TestElement | undefined, label: string) => { assert(element, label); return element; };
-  const trigger = () => required(control(copy.switchLabel), 'cross-review switch');
+  const trigger = () => required(control(dialogCopy.switchLabel), 'cross-review switch');
   const dialog = () => find((el) => el.tagName === 'DIALOG' && el.open);
   const button = (label: string) => required(find((el) => el.tagName === 'BUTTON' && el.textContent === label), label);
-  const confirm = () => click(button(copy.confirmEnable));
+  const confirm = () => click(button(dialogCopy.confirmEnable));
   const launch = async () => {
-    await click(button(m3.launch.action));
-    await click(button(m3.launch.confirm));
+    await click(button(actionCopy.launch.action));
+    await click(button(actionCopy.launch.confirm));
   };
   return { query, container, doc, find, trigger, control, dialog, button, confirm, launch, settle, start, startRun, pendingAtStart,
     saved: () => structuredClone(session) };
@@ -437,7 +443,7 @@ test('server ineligibility disables cross-review and explains the refusal', asyn
   expect(workbench.startRun).toHaveBeenCalledOnce();
 });
 
-test('an uncertain start replays the exact confirmed payload after reloading', async () => {
+test('an uncertain start replays the exact confirmed payload after changing the UI language', async () => {
   const workbench = await mount(TWO);
   workbench.start.mockReturnValueOnce(Response.json({ error: 'Request timed out' }, { status: 408 }));
   await click(workbench.trigger());
@@ -448,7 +454,9 @@ test('an uncertain start replays the exact confirmed payload after reloading', a
   expect(JSON.parse(String(saved.workflow.guided_pending_launch))).toEqual(first);
   await unmount();
 
-  const reloaded = await mount(THREE, saved);
+  expect(first.locale).toBe('en');
+  const reloaded = await mount(THREE, saved, undefined, 'zh');
+  expect(reloaded.doc.documentElement).toMatchObject({ lang: 'zh' });
   expect(reloaded.trigger().getAttribute('aria-checked')).toBe('true');
   expect(propsOf(reloaded.trigger()).disabled).toBe(true);
   await reloaded.launch();

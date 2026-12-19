@@ -4,7 +4,8 @@ import { useExclusiveOverlay } from '../../lib/overlay';
 import { subscribeGlossaryTermRequests } from '../../lib/overlayLanding';
 import './GlossaryDrawer.css';
 import '../ui/ui.css';
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { syncAssistantHost } from '../assistant/AssistantRoot';
 import {
   CATEGORY_LABELS,
   GLOSSARY,
@@ -104,15 +105,21 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
     setCategory('all');
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!open || !dialog) return;
     if (!dialog.open) dialog.showModal();
+    syncAssistantHost();
     searchRef.current?.focus();
     return () => {
       if (dialog.open) dialog.close();
+      syncAssistantHost();
     };
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (open) syncAssistantHost();
+  }, [open, active?.id, tab]);
 
   useEffect(() => {
     if (open) notifyLandingData();

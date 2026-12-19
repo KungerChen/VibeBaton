@@ -14,6 +14,7 @@ import type {
 import {
   AssistantSettings, MEMORY_INJECT_ERRORS, type AssistantSettingsClient, type AssistantSettingsProps,
 } from './AssistantSettings';
+import type { OpenCodeApiClient } from './OpenCodeApiSettings';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
 
@@ -113,6 +114,7 @@ afterEach(async () => {
 interface MountOptions {
   locale?: Locale;
   client?: AssistantSettingsClient;
+  openCodeClient?: OpenCodeApiClient;
   running?: boolean;
   onToast?: AssistantSettingsProps['onToast'];
 }
@@ -152,6 +154,7 @@ async function mount(options: MountOptions = {}) {
   await act(async () => {
     root.render(createElement(I18nProvider, null, createElement(AssistantSettings, {
       client,
+      openCodeClient: options.openCodeClient,
       running: options.running ?? false,
       onToast: options.onToast,
     })));
@@ -738,6 +741,238 @@ describe('AssistantSettings probe and usage', () => {
     await click(byAttribute(container, 'data-assistant-save', 'save button'));
     expect(client.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
       show_thinking: true,
+    }));
+  });
+
+  test('auto-selects a configured HTTP provider when switching to API mode without a custom endpoint', async () => {
+    const models: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [
+        {
+          name: 'openai_http',
+          base_url: 'https://api.openai.com/v1',
+          configured: true,
+          models: [{ id: 'gpt-5', label: 'GPT-5', efforts: ['low', 'high'] }],
+        },
+        {
+          name: 'opencode_http',
+          base_url: 'https://opencode.ai/inference',
+          configured: false,
+          models: [{ id: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', efforts: [] }],
+        },
+      ],
+    };
+    const emptyCustomConfig: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'default',
+      api: { source: 'custom', base_url: '', model: '', effort: null, headers: {} },
+      api_key_masked: '',
+    };
+    const { container } = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(emptyCustomConfig)),
+        getModels: vi.fn(async () => structuredClone(models)),
+      }),
+    });
+
+    await change(modeRadio(container, 'api'), 'api');
+
+    const sourceSelect = byAttribute(container, 'data-assistant-source', 'API source');
+    expect(propsOf(sourceSelect).value).toBe('openai_http');
+    expect(propsOf(byAttribute(container, 'data-assistant-model', 'API model picker')).value).toBe('gpt-5');
+
+    const options = collectElements(sourceSelect, (el) => el.tagName === 'OPTION');
+    const openaiOption = options.find((el) => propsOf(el).value === 'openai_http');
+    const opencodeOption = options.find((el) => propsOf(el).value === 'opencode_http');
+    expect(openaiOption?.textContent).toContain(ASSISTANT_STRINGS.en.settings.configuredSuffix);
+    expect(opencodeOption?.textContent).not.toContain(ASSISTANT_STRINGS.en.settings.configuredSuffix);
+
+    // Explicitly switching back to custom stays on custom without being overridden.
+    await change(sourceSelect, 'custom');
+    expect(propsOf(byAttribute(container, 'data-assistant-source', 'API source')).value).toBe('custom');
+    expect(byAttribute(container, 'data-assistant-base-url', 'endpoint field')).toBeDefined();
+  });
+
+  test('does not override an already saved custom endpoint when entering API mode', async () => {
+    const models: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [
+        {
+          name: 'openai_http',
+          base_url: 'https://api.openai.com/v1',
+          configured: true,
+          models: [{ id: 'gpt-5', label: 'GPT-5', efforts: [] }],
+        },
+      ],
+    };
+    const { container } = await mount({
+      client: makeClient({
+        getModels: vi.fn(async () => structuredClone(models)),
+      }),
+    });
+
+    await change(modeRadio(container, 'api'), 'api');
+
+    expect(propsOf(byAttribute(container, 'data-assistant-source', 'API source')).value).toBe('custom');
+    expect(propsOf(byAttribute(container, 'data-assistant-base-url', 'endpoint field')).value)
+      .toBe('https://model.example/v1');
+  });
+
+  test('auto-populates context_window_tokens from active model metadata and updates on switch unless edited', async () => {
+    const models: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [
+        {
+          name: 'opencode_http',
+          base_url: 'https://opencode.ai/inference',
+          configured: true,
+          models: [
+            { id: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', efforts: ['low', 'high'], context_window: 1_000_000 },
+            { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol', efforts: ['high'], context_window: 400_000 },
+          ],
+        },
+      ],
+    };
+    const defaultConfig: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: { source: 'opencode_http', base_url: 'https://opencode.ai/inference', model: 'deepseek-v4.1-flash', effort: 'high', headers: {} },
+      advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
+    };
+    const { container, client } = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(defaultConfig)),
+        getModels: vi.fn(async () => structuredClone(models)),
+      }),
+    });
+
+    const cwField = () => find(
+      container, (el) => el.getAttribute('data-assistant-advanced-field') === 'context_window_tokens',
+      'context window field',
+    );
+
+    // 1. Initial load auto-fills from active model (1_000_000) when still at default 128_000.
+    expect(propsOf(cwField()).value).toBe('1000000');
+
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      advanced: expect.objectContaining({ context_window_tokens: 1_000_000 }),
+    }));
+
+    // 2. Switching to another model updates context_window_tokens to that model's window.
+    await change(byAttribute(container, 'data-assistant-model', 'API model picker'), 'gpt-6.1-sol');
+    expect(propsOf(cwField()).value).toBe('400000');
+
+    // 3. Manually editing context_window_tokens preserves the custom value on save.
+    await change(cwField(), '256000');
+    expect(propsOf(cwField()).value).toBe('256000');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      advanced: expect.objectContaining({ context_window_tokens: 256_000 }),
+    }));
+  });
+
+  test('reconciles selected model and base_url when toggling OpenCode Go subscription on', async () => {
+    let useGo = false;
+    const zenModels: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [
+        {
+          name: 'opencode_http',
+          base_url: 'https://opencode.ai/zen/v1',
+          configured: true,
+          models: [
+            { id: 'deepseek-v4.1-flash-fast', label: 'DeepSeek V4.1 Flash Fast', efforts: ['low'], context_window: 128_000 },
+          ],
+        },
+      ],
+    };
+    const goModels: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [
+        {
+          name: 'opencode_http',
+          base_url: 'https://opencode.ai/zen/go/v1',
+          configured: true,
+          models: [
+            { id: 'kimi-k2.5', label: 'Kimi K2.5', efforts: ['medium'], context_window: 256_000 },
+          ],
+        },
+      ],
+    };
+    const initialConfig: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: {
+        source: 'opencode_http',
+        base_url: 'https://opencode.ai/zen/v1',
+        model: 'deepseek-v4.1-flash-fast',
+        effort: 'low',
+        headers: {},
+      },
+      advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
+    };
+    const openCodeClient: OpenCodeApiClient = {
+      getStatus: vi.fn(async () => ({
+        configured: true,
+        api_key_masked: '****oc',
+        use_go: useGo,
+        me: null,
+        me_error: '',
+        models_count: 1,
+        models_cached_at: 1,
+      })),
+      updateSettings: vi.fn(async (patch) => {
+        if (typeof patch.use_go === 'boolean') useGo = patch.use_go;
+        return {
+          configured: true,
+          api_key_masked: '****oc',
+          use_go: useGo,
+          me: null,
+          me_error: '',
+          models_count: 1,
+          models_cached_at: 2,
+        };
+      }),
+      getModels: vi.fn(async () => ({
+        use_go: useGo,
+        provider_bucket: useGo ? 'go' : 'zen',
+        source: 'live',
+        cached_at: 2,
+        models: [],
+      })),
+      getUsage: vi.fn(async () => ({
+        configured: true, range: '30d' as const, usage: null, usage_error: '', budget_policies: [], budget_error: '',
+      })),
+    };
+
+    const { container, client } = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(initialConfig)),
+        getModels: vi.fn(async () => structuredClone(useGo ? goModels : zenModels)),
+      }),
+      openCodeClient,
+    });
+
+    const modelPicker = () => byAttribute(container, 'data-assistant-model', 'API model picker');
+    expect(propsOf(modelPicker()).value).toBe('deepseek-v4.1-flash-fast');
+
+    await click(byAttribute(container, 'data-assistant-opencode-go', 'OpenCode Go switch'));
+
+    expect(openCodeClient.updateSettings).toHaveBeenCalledWith({ use_go: true });
+    expect(openCodeClient.getModels).toHaveBeenCalledWith({ useGo: true, refresh: true });
+    expect(propsOf(modelPicker()).value).toBe('kimi-k2.5');
+    expect(propsOf(byAttribute(container, 'data-assistant-api-effort', 'API effort picker')).value).toBe('');
+
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      api: expect.objectContaining({
+        source: 'opencode_http',
+        base_url: 'https://opencode.ai/zen/go/v1',
+        model: 'kimi-k2.5',
+        effort: null,
+      }),
+      advanced: expect.objectContaining({ context_window_tokens: 256_000 }),
     }));
   });
 });

@@ -184,7 +184,8 @@ function setup(hash = '#/blueprint', platform = 'Win32') {
           (document.querySelectorAll('dialog[open]').at(-1) as ElementWithQueries | undefined)?.requestClose();
         }
         if (key === 'Tab' && !event.defaultPrevented) {
-          const controls = collectElements(document.body, (el) => !el.hasAttribute('disabled') && Number(el.getAttribute('tabindex')) >= 0
+          const controls = collectElements(document.body, (el) => !el.hasAttribute('disabled') && !el.closest('[inert]')
+            && Number(el.getAttribute('tabindex')) >= 0
             && (['BUTTON', 'TEXTAREA', 'INPUT'].includes(el.tagName) || el.tagName === 'A' && el.hasAttribute('href')));
           const index = controls.findIndex((el) => el === document.activeElement);
           controls[index + (event.shiftKey ? -1 : 1)]?.focus();
@@ -216,6 +217,35 @@ afterEach(async () => {
 });
 
 describe('AssistantRoot integration', () => {
+  test('shows a single loading indicator in the toolbar until the workspace and model are ready', async () => {
+    const { render, launcher, click, find, query } = setup();
+    const store = createAssistantStore({ startChat: vi.fn() });
+    store.setDraft('保留这段草稿');
+    let confirmWorkspace!: (workspace: WorkspaceIdentity) => void;
+    let finishDiscovery!: (models: AssistantModelsResponse) => void;
+    const client = {
+      fetchWorkspaceInfo: () => new Promise<WorkspaceIdentity>((resolve) => { confirmWorkspace = resolve; }),
+      getConfig: async () => CONFIG,
+      getModels: () => new Promise<AssistantModelsResponse>((resolve) => { finishDiscovery = resolve; }),
+    };
+    await render(createElement(AssistantRoot, { locale: 'zh', store, client }));
+    await click(launcher());
+    const loading = find('[data-assistant-loading]');
+    expect(loading.getAttribute('role')).toBe('status');
+    expect(loading.textContent).toContain('正在检查工作区');
+    expect(loading.closest('.assistant-panel__actions')).toBeTruthy();
+    expect(query('[data-assistant-control="model"]')).toBeNull();
+    expect(find('textarea').hasAttribute('disabled')).toBe(true);
+    await act(async () => { confirmWorkspace(FIRST_WORKSPACE); });
+    expect(find('[data-assistant-loading]')).toBe(loading);
+    expect(loading.textContent).toContain('正在加载模型');
+    await act(async () => { finishDiscovery({ ...READY_CLI, workspace: FIRST_WORKSPACE }); });
+    expect(query('[data-assistant-loading]')).toBeNull();
+    expect(find('[data-assistant-control="model"]').textContent).toContain('gpt-6');
+    expect(find('textarea').hasAttribute('disabled')).toBe(false);
+    expect(store.getSnapshot().draft).toBe('保留这段草稿');
+  });
+
   test.each([200, 400, 502])('shows offline readiness when model discovery responds with %i', async (status) => {
     const { render, click, launcher, find, query } = setup();
     const models: AssistantModelsResponse = {
@@ -238,6 +268,7 @@ describe('AssistantRoot integration', () => {
     await render(createElement(AssistantRoot, { locale: 'en', store: createAssistantStore(), client }));
     await click(launcher());
 
+    expect(query('[data-assistant-loading]')).toBeNull();
     expect(find('[data-provider="claude_sub"]').textContent).toContain('Not installed');
     expect(find('[data-provider="codex_sub"]').textContent).toContain('Sign-in needed');
     expect(find('[data-provider="workspace_http"]').textContent).toContain('Check endpoint settings');
@@ -424,6 +455,7 @@ describe('AssistantRoot integration', () => {
 
     await click(launcher());
     await click(launcher());
+    expect(query('[data-assistant-loading]')).toBeNull();
     // Same project: the composer works from the last discovery while the fresh one is still pending.
     expect(getModels).toHaveBeenCalledTimes(2);
     expect(find('textarea').hasAttribute('disabled')).toBe(false);
@@ -436,11 +468,13 @@ describe('AssistantRoot integration', () => {
     expect(find('textarea').hasAttribute('disabled')).toBe(true);
     expect(query('[data-assistant-destination]')).toBeNull();
     expect(find('[data-assistant-tier]').getAttribute('data-assistant-tier')).toBe('offline');
+    expect(query('[data-assistant-loading]')).toBeNull();
     expect(getModels).toHaveBeenCalledTimes(2);
     await click(find('button[data-assistant-retry]'));
     expect(find('[data-assistant-project]').textContent).toBe('beta');
     expect(find('textarea').hasAttribute('disabled')).toBe(true);
 
+    expect(find('[data-assistant-loading]').textContent).toContain('Loading models');
     await act(async () => { finishBetaDiscovery({ ...READY_CLI, workspace: FIRST_WORKSPACE }); });
     expect(find('textarea').hasAttribute('disabled')).toBe(true);
     expect(query('[data-assistant-destination]')).toBeNull();
@@ -684,7 +718,7 @@ describe('AssistantRoot integration', () => {
     expect(find('[data-assistant-project]').textContent).toBe('beta');
     expect(find('[data-card-status="executed"]').textContent).toContain(NEXT_WORKSPACE.path);
     expect(firstButton(find('[data-card-status="stale"]'))).toBeNull();
-    expect(find('[data-primary="true"]').textContent).toBe('Send');
+    expect(find('[data-primary="true"]').getAttribute('aria-label')).toBe('Send');
   });
 
   test('waits for queued Guided edits to save before posting a workspace confirmation', async () => {
@@ -967,7 +1001,7 @@ describe('AssistantRoot integration', () => {
     await click(confirm);
     expect(fetch.mock.calls.filter(([url]) => url === '/api/workspace/info?identity=1')).toHaveLength(1);
     const composer = find('textarea');
-    composer.focus();
+    await act(async () => { composer.focus(); });
 
     for (const label of ['Cancel', 'Confirm', 'Refresh preview']) {
       expect((await press('Tab', { shiftKey: true })).event.defaultPrevented).toBe(false);
@@ -1361,14 +1395,273 @@ describe('AssistantRoot integration', () => {
     await press('Escape');
     expect(query('dialog[data-settings-centre]')).toBeNull();
   });
+
+  test('reparents an open assistant into and out of Settings synchronously without MutationObserver', async () => {
+    const { render, click, launcher, find, query } = setup('#/blueprint');
+    const api = BatonApiClient.prototype;
+    vi.spyOn(api, 'init').mockResolvedValue('local');
+    vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
+    vi.spyOn(api, 'getInbox').mockResolvedValue({ window: 20, items: [] });
+    vi.spyOn(api, 'listRuns').mockResolvedValue([]);
+    vi.spyOn(assistantApi, 'getConfig').mockResolvedValue(CONFIG);
+    vi.spyOn(assistantApi, 'getModels').mockResolvedValue({ ...READY_CLI, workspace: FIRST_WORKSPACE });
+    vi.spyOn(assistantApi, 'fetchWorkspaceInfo').mockResolvedValue(FIRST_WORKSPACE);
+    await render(createElement(App));
+    await click(launcher());
+    expect(find('[data-assistant-panel]')).toBeTruthy();
+    await act(async () => {
+      find('.assistant-root__surface').dispatchEvent(new Event('animationend', { bubbles: true }));
+    });
+    expect(find('.assistant-root__surface').getAttribute('data-entering')).toBeNull();
+
+    // Open Settings without triggering MutationObserver: host moves into the modal synchronously.
+    await act(async () => {
+      window.location.hash = '#/settings/preferences';
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    const settings = find('dialog[data-settings-centre]');
+    expect(settings.contains(launcher())).toBe(true);
+    expect(launcher().isConnected).toBe(true);
+    expect(find('.assistant-root__surface').getAttribute('data-entering')).toBeNull();
+
+    // Close Settings without triggering MutationObserver: host returns before dialog detaches.
+    await act(async () => {
+      window.location.hash = '#/blueprint';
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(query('dialog[data-settings-centre]')).toBeNull();
+    expect(launcher().isConnected).toBe(true);
+    expect(find('[data-assistant-panel]')).toBeTruthy();
+  });
 });
 
 describe('docked panel width', () => {
-  test('stays between 24rem and half the window', async () => {
+  test('menus use the probed destination, save choices and consume Escape before the panel', async () => {
+    const { render, click, launcher, find, query, press, document } = setup();
+    const base = 'https://api.example.test';
+    const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
+    const config: AssistantConfig = { ...CONFIG, mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
+      probes: { [base]: { verified: probe } } };
+    const models = { ...READY_CLI, workspace: FIRST_WORKSPACE, providers: [{
+      name: 'fixture', base_url: base, models: [
+        { id: 'verified', label: 'Verified', efforts: ['low', 'high'], context_window: 256_000 },
+        { id: 'unverified', label: 'Unverified', efforts: [] },
+      ],
+    }] };
+    let saved = config;
+    const client = {
+      fetchWorkspaceInfo: async () => FIRST_WORKSPACE, getConfig: async () => saved, getModels: async () => models,
+      updateConfig: vi.fn(async (patch: Partial<AssistantConfig>) => {
+        saved = { ...saved, ...patch, api: { ...saved.api, ...patch.api } };
+        return saved;
+      }),
+    };
+    const store = createAssistantStore({ startChat: vi.fn() });
+    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
+    await click(launcher());
+    const trigger = find('[data-assistant-control="model"]');
+    await click(trigger);
+    const menu = find('[data-assistant-popup="model"]');
+    expect(menu.textContent).not.toContain('unverified');
+    expect(menu.textContent).toContain('Data sent to Codex');
+    expect(find('[role="menuitemradio"][aria-checked="false"]').getAttribute('title')).toContain('api.example.test');
+    expect(menu.textContent).toContain('256K · 0%');
+    await press('Escape');
+    expect(query('[data-assistant-popup]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(store.getSnapshot().open).toBe(true);
+    await click(trigger);
+    await click(find('[role="menuitemradio"][aria-checked="false"]'));
+    expect(client.updateConfig).toHaveBeenCalledWith({ mode: 'api', api: { source: 'fixture', model: 'verified', effort: null } });
+    expect(store.getSnapshot().connection).toMatchObject({ provider: 'fixture', model: 'verified', window_tokens: 256_000 });
+    await click(find('[data-assistant-control="effort"]'));
+    const rows = collectElements(find('[data-assistant-popup="effort"]'), (el) => el.getAttribute('role') === 'menuitemradio');
+    expect(rows).toHaveLength(3);
+    await click(rows[2]);
+    expect(store.getSnapshot().connection?.effort).toBe('high');
+    await press('.', { code: 'Period', shiftKey: true, ctrlKey: true });
+    expect(store.getSnapshot().connection?.effort).toBeNull();
+    for (const name of ['quota', 'context']) {
+      const button = find('[data-assistant-control="' + name + '"]');
+      await click(button);
+      expect(find('[data-assistant-popup]').getAttribute('data-assistant-popup')).toBe(name);
+      await press('Escape');
+      expect(document.activeElement).toBe(button);
+      expect(store.getSnapshot().open).toBe(true);
+    }
+    await press('Escape');
+    expect(store.getSnapshot().open).toBe(false);
+  });
+
+  test.each([
+    { model: 'deepseek-v4.1-flash', efforts: ['low', 'high', 'max'], chosen: 'max', locale: 'zh' as const },
+    { model: 'deepseek-v4.1-flash', efforts: ['low', 'high', 'max'], chosen: 'max', locale: 'en' as const },
+    { model: 'extended', efforts: ['none', 'minimal', 'medium', 'xhigh', 'ultra'], chosen: 'xhigh', locale: 'zh' as const },
+  ])('uses every advertised effort for $model in the $locale menu and shortcut', async ({ model, efforts, chosen, locale }) => {
+    const { render, click, launcher, find, press } = setup();
+    const base = 'https://api.example.test';
+    const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
+    const source = 'opencode_http';
+    const config: AssistantConfig = { ...CONFIG, mode: 'api', api: { ...CONFIG.api, source, model },
+      probes: { [base]: { [model]: probe } } };
+    const models = { ...MODELS, workspace: FIRST_WORKSPACE, providers: [{ name: source, base_url: base,
+      models: [{ id: model, label: model, efforts: [...efforts, chosen] }] }] };
+    const client = {
+      fetchWorkspaceInfo: async () => FIRST_WORKSPACE, getConfig: async () => config, getModels: async () => models,
+      updateConfig: vi.fn(async (patch: Partial<AssistantConfig>) => ({ ...config, api: { ...config.api, ...patch.api } })),
+    };
+    const store = createAssistantStore({ startChat: vi.fn() });
+    await render(createElement(AssistantRoot, { locale, store, client }));
+    await click(launcher());
+    await click(find('[data-assistant-control="effort"]'));
+    const rows = collectElements(find('[data-assistant-popup="effort"]'), (el) => el.getAttribute('role') === 'menuitemradio');
+    expect(rows).toHaveLength(efforts.length + 1);
+    const index = efforts.indexOf(chosen);
+    if (chosen === 'max') {
+      const row = rows[index + 1];
+      expect(row.textContent).toContain('Max');
+      expect(row.childNodes.at(-1)?.textContent).toBe(locale === 'zh' ? '适合复杂推理' : 'For complex reasoning');
+    }
+    await click(rows[index + 1]);
+    expect(client.updateConfig).toHaveBeenLastCalledWith({ mode: 'api', api: { source, model, effort: chosen } });
+    expect(store.getSnapshot().connection?.effort).toBe(chosen);
+    await press('.', { code: 'Period', shiftKey: true, ctrlKey: true });
+    expect(store.getSnapshot().connection?.effort).toBe(efforts[index + 1] ?? null);
+  });
+
+  test('keyboard resize steps by 16px, pointer capture ends on blur, double click restores 480', async () => {
+    const { render, click, launcher, find, press, document } = setup();
+    const store = createAssistantStore();
+    store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
+    await render(createElement(AssistantRoot, { store, locale: 'en' }));
+    await click(launcher());
+    const view = new EventTarget();
+    Object.assign(document.defaultView, { addEventListener: view.addEventListener.bind(view),
+      removeEventListener: view.removeEventListener.bind(view), innerWidth: 1440 });
+    const handle = find('[role="separator"]');
+    await click(handle);
+    expect(handle.getAttribute('tabindex')).toBe('0');
+    await press('ArrowRight');
+    expect(handle.getAttribute('aria-valuenow')).toBe('464');
+    const releasePointerCapture = vi.fn();
+    Object.assign(handle, { setPointerCapture: vi.fn(), releasePointerCapture, hasPointerCapture: () => true });
+    const drag = (type: string, x: number) => act(async () => {
+      handle.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }),
+        { pointerId: 17, button: 0, clientX: x }));
+    });
+    await drag('pointerdown', 500);
+    await drag('pointermove', 700);
+    expect(handle.getAttribute('aria-valuenow')).toBe('320');
+    await act(async () => { view.dispatchEvent(new Event('blur')); });
+    expect(releasePointerCapture).toHaveBeenCalledWith(17);
+    await drag('pointermove', 420);
+    expect(handle.getAttribute('aria-valuenow')).toBe('320');
+    await act(async () => { handle.dispatchEvent(new Event('dblclick', { bubbles: true })); });
+    expect(handle.getAttribute('aria-valuenow')).toBe('480');
+  });
+
+  test('keeps the resize range at 320–480 px', async () => {
     const { clampPanelWidth } = await import('./AssistantRoot');
-    expect(clampPanelWidth(200, 1600)).toBe(384);
-    expect(clampPanelWidth(500, 1600)).toBe(500);
-    expect(clampPanelWidth(1200, 1600)).toBe(800);
-    expect(clampPanelWidth(900, 700)).toBe(384);
+    expect(clampPanelWidth(200, 1600)).toBe(320);
+    expect(clampPanelWidth(360, 1600)).toBe(360);
+    expect(clampPanelWidth(1200, 1600)).toBe(480);
+    expect(clampPanelWidth(900, 700)).toBe(480);
+  });
+
+  test('auto-fits floating card width to right-side whitespace consistently across Settings toggle', async () => {
+    const { computeFloatingPanelWidth, settingsCenterRightEdge } = await import('./AssistantRoot');
+    // 1920px viewport: centered Settings right edge is 1536 -> gap = 1920 - 1536 - 32 = 352px.
+    expect(computeFloatingPanelWidth(1920, 1280, null)).toBe(352);
+    expect(computeFloatingPanelWidth(1920, settingsCenterRightEdge(1920), null)).toBe(352);
+    // 2560px viewport: Sign-Off panel right edge (1848) and Settings right edge (1856) are both capped at 480px.
+    expect(computeFloatingPanelWidth(2560, 1848, null)).toBe(480);
+    expect(computeFloatingPanelWidth(2560, settingsCenterRightEdge(2560), null)).toBe(480);
+    // Very wide whitespace is capped at 480px.
+    expect(computeFloatingPanelWidth(2800, 1200, null)).toBe(480);
+    // Narrow right whitespace (< 320px) falls back to default 480px.
+    expect(computeFloatingPanelWidth(1400, 1150, null)).toBe(480);
+    // Missing measurement falls back to clamped default width.
+    expect(computeFloatingPanelWidth(1600, null, null)).toBe(480);
+    expect(computeFloatingPanelWidth(700, null, null)).toBe(480);
+    // Explicit saved width overrides auto-fit while staying clamped.
+    expect(computeFloatingPanelWidth(1920, 1280, 520)).toBe(480);
+    expect(computeFloatingPanelWidth(1920, 1280, 1200)).toBe(480);
+  });
+
+  test.each(['AssistantRoot.css', 'AssistantPanel.css', 'assistantMetrics.css'])(
+    '%s lets Always on override the OS reduced-motion preference', async (sheet) => {
+      const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+      const css = readFileSync(new URL(sheet, import.meta.url), 'utf8');
+      const reduced = css.split('@media (prefers-reduced-motion: reduce) {')[1]?.split('\n}')[0];
+      expect(reduced).toContain('animation: none');
+      for (const rule of reduced.split('}')) {
+        const [selectors, declarations] = rule.split('{');
+        if (!declarations) continue;
+        for (const selector of selectors.split(',')) {
+          expect(selector.trim()).toMatch(/^:root:not\(\[data-motion=['"]full['"]\]\)/);
+        }
+      }
+    },
+  );
+
+  test('AssistantRoot.css floats in the viewport, tracks dock height, and coexists with glossary and inbox', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./AssistantRoot.css', import.meta.url), 'utf8');
+    const inboxCss = readFileSync(new URL('../guided/DecisionInbox.css', import.meta.url), 'utf8');
+    expect(css).not.toMatch(/\.settings-centre\s*>\s*\.assistant-root\s*\{[^}]*position:\s*absolute/);
+    expect(css).not.toContain('padding-inline-end: var(--assistant-dock-width');
+    expect(css).toContain('var(--bottom-dock-body-height, 280px)');
+    expect(css).not.toContain(':not(dialog .assistant-root)');
+    expect(css).toContain('var(--assistant-panel-width, 30rem)');
+    expect(css).toContain('.guided-workbench__session-bar');
+    expect(css).toContain('--assistant-surface-top-measured');
+    expect(css).toContain(".assistant-root__surface[data-entering='true']");
+    expect(css).toMatch(/\.glossary-drawer\s*>\s*\.assistant-root\s*\{[^}]*--assistant-launcher-bottom:\s*var\(--assistant-inset\)/);
+    expect(css).toContain('#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open=\'true\']) .glossary-drawer > .assistant-root');
+    expect(css).not.toMatch(/\.glossary-drawer:has\(>\s*\.assistant-root\)/);
+    expect(inboxCss).toContain('inset-inline-end: 0;');
+    expect(inboxCss).not.toContain("#root:has(.assistant-root[data-open='true']) .decision-inbox__popover");
+    const rootSource = readFileSync(new URL('./AssistantRoot.tsx', import.meta.url), 'utf8');
+    expect(rootSource).toContain("'.decision-inbox__popover'");
+  });
+
+  test('computeGlossaryAssistantBounds fits the floating assistant into the open bottom-right detail space', async () => {
+    const { computeGlossaryAssistantBounds } = await import('./AssistantRoot');
+    expect(computeGlossaryAssistantBounds(1600, 900, { top: 60, width: 460 }, 340)).toEqual({
+      width: 428,
+      top: 376,
+    });
+    // Long term description caps top at 55% of viewport height so the chat stays usable.
+    expect(computeGlossaryAssistantBounds(1600, 900, { top: 60, width: 460 }, 780)).toEqual({
+      width: 428,
+      top: 495,
+    });
+    expect(computeGlossaryAssistantBounds(1600, 900, { top: 60, width: 320 }, null)).toEqual({
+      width: 320,
+      top: 76,
+    });
+  });
+
+  test('computeFloatingSurfaceTop clears top header and session bar obstacles', async () => {
+    const { computeFloatingSurfaceTop } = await import('./AssistantRoot');
+    expect(computeFloatingSurfaceTop([])).toBeNull();
+    expect(computeFloatingSurfaceTop([0, Number.NaN])).toBeNull();
+    // Header (54px) + session bar (102px) -> 102 + 16px inset = 118px.
+    expect(computeFloatingSurfaceTop([54, 102.2])).toBe(119);
+  });
+
+  test('selectRightContentEdge ignores hidden panels and keeps consistent edge with settings open', async () => {
+    const { selectRightContentEdge } = await import('./AssistantRoot');
+    // Hidden setup panel (0x0) is ignored; visible sign-off panel edge (1380) is used.
+    expect(selectRightContentEdge([
+      { right: 0, width: 0, height: 0 },
+      { right: 1380, width: 896, height: 700 },
+    ])).toBe(1380);
+    // When both sign-off panel and Settings dialog are visible, the rightmost edge wins.
+    expect(selectRightContentEdge([
+      { right: 1380, width: 896, height: 700 },
+      { right: 1536, width: 1152, height: 768 },
+    ])).toBe(1536);
+    expect(selectRightContentEdge([{ right: 500, width: 0, height: 200 }])).toBeNull();
   });
 });

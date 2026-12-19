@@ -1,9 +1,12 @@
 import './OpenCodeApiSettings.css';
-import { useCallback, useEffect, type ComponentType, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Switch } from '../ui/switch';
+import {
+  CredentialRows, OPENCODE_CREDENTIAL_KEY, useCredentialStatuses, type CredentialStatusSource,
+} from './CredentialSettings';
 
 export interface OpenCodeMe {
   workspace?: { id?: string; name?: string } | null;
@@ -82,7 +85,7 @@ export interface OpenCodeUsageResponse {
 
 export interface OpenCodeApiClient {
   getStatus(): Promise<OpenCodeStatusResponse>;
-  updateSettings(patch: { use_go?: boolean; api_key?: string }): Promise<OpenCodeStatusResponse>;
+  updateSettings(patch: { use_go: boolean }): Promise<OpenCodeStatusResponse>;
   getModels(options?: { useGo?: boolean; refresh?: boolean }): Promise<OpenCodeModelsResponse>;
   getUsage(range?: '7d' | '30d' | '90d'): Promise<OpenCodeUsageResponse>;
 }
@@ -118,16 +121,9 @@ export const defaultOpenCodeApiClient: OpenCodeApiClient = {
   getUsage: (range = '30d') => fetchJson(`/api/opencode/usage?range=${range}`),
 };
 
-export interface OpenCodeKeyEditorProps {
-  client: OpenCodeApiClient;
-  busy: boolean;
-  copy: { apiKey: string; apiKeyPlaceholder: string; saveKey: string };
-  onSave(save: () => Promise<OpenCodeStatusResponse>): Promise<void>;
-}
-
 export interface OpenCodeApiSettingsProps {
-  KeyEditor?: ComponentType<OpenCodeKeyEditorProps>;
   client?: OpenCodeApiClient;
+  credentials?: CredentialStatusSource | Pick<CredentialStatusSource, 'client'>;
   onToast?(message: string, kind?: 'ok' | 'err'): void;
   onModelsChanged?(): void;
 }
@@ -137,9 +133,6 @@ const COPY = {
     title: 'OpenCode API',
     note: 'Direct Console & Inference integration: Go / pay-as-you-go switch, live models, and quota.',
     apiKey: 'OpenCode API key',
-    apiKeyPlaceholder: 'Enter oc_sk_... key',
-    saveKey: 'Save key',
-    keySaved: 'OpenCode API key saved',
     configured: 'Configured',
     notConfigured: 'Not configured',
     goLabel: 'Go',
@@ -176,9 +169,6 @@ const COPY = {
     title: 'OpenCode API',
     note: '直连 OpenCode Console 与推理接口：支持 Go / 按量切换、模型清单与额度统计。',
     apiKey: 'OpenCode API 密钥',
-    apiKeyPlaceholder: '输入 oc_sk_... 密钥',
-    saveKey: '保存密钥',
-    keySaved: 'OpenCode API 密钥已保存',
     configured: '已配置',
     notConfigured: '未配置',
     goLabel: 'Go 订阅',
@@ -263,35 +253,48 @@ function formatBudgetSummary(policy: Record<string, unknown>): string {
  * Collapsible OpenCode API panel embedded inside CredentialSettings, with collapsible
  * secondary sub-menus for key entry, workspace scopes, live model catalog, and usage/budgets.
  */
-export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEditor, onToast, onModelsChanged }: OpenCodeApiSettingsProps) {
+export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, credentials, onToast, onModelsChanged }: OpenCodeApiSettingsProps) {
   const { locale } = useI18n();
   const copy = COPY[locale];
+  const sharedCredentials = credentials && 'statuses' in credentials ? credentials : null;
+  const credentialClient = credentials?.client;
+  const [ownStatuses, setOwnStatuses] = useCredentialStatuses(sharedCredentials ? undefined : credentialClient);
+  const credentialStatuses = sharedCredentials?.statuses ?? ownStatuses;
+  const onCredentialStatuses = sharedCredentials?.onStatuses ?? setOwnStatuses;
   const [status, setStatus] = useState<OpenCodeStatusResponse | null>(null);
   const [modelsData, setModelsData] = useState<OpenCodeModelsResponse | null>(null);
   const [usageData, setUsageData] = useState<OpenCodeUsageResponse | null>(null);
   const [range, setRange] = useState<'7d' | '30d' | '90d'>('30d');
   const [filter, setFilter] = useState('');
+  const [savingKey, setSavingKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const statusRead = useRef(0);
+  const modelRead = useRef(0);
+  const usageRead = useRef(0);
 
   const loadModels = useCallback(async (useGo?: boolean, refresh = false) => {
+    const read = ++modelRead.current;
     try {
       const result = await client.getModels({ useGo, refresh });
-      setModelsData(result);
-      setError('');
+      if (read === modelRead.current) {
+        setModelsData(result);
+        setError('');
+      }
     } catch (cause) {
-      if (typeof globalThis.fetch === 'function' || client !== defaultOpenCodeApiClient) {
+      if (read === modelRead.current && (typeof globalThis.fetch === 'function' || client !== defaultOpenCodeApiClient)) {
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     }
   }, [client]);
 
   const loadUsage = useCallback(async (nextRange: '7d' | '30d' | '90d') => {
+    const read = ++usageRead.current;
     try {
       const result = await client.getUsage(nextRange);
-      setUsageData(result);
+      if (read === usageRead.current) setUsageData(result);
     } catch (cause) {
-      if (typeof globalThis.fetch === 'function' || client !== defaultOpenCodeApiClient) {
+      if (read === usageRead.current && (typeof globalThis.fetch === 'function' || client !== defaultOpenCodeApiClient)) {
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     }
@@ -299,13 +302,14 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
 
   useEffect(() => {
     let active = true;
+    const read = ++statusRead.current;
     void client.getStatus().then((st) => {
-      if (!active) return;
+      if (!active || read !== statusRead.current) return;
       setStatus(st);
       void loadModels(st.use_go, false);
       if (st.configured) void loadUsage(range);
     }).catch((cause) => {
-      if (active && (typeof globalThis.fetch === 'function' || client !== defaultOpenCodeApiClient)) {
+      if (active && read === statusRead.current && (typeof globalThis.fetch === 'function' || client !== defaultOpenCodeApiClient)) {
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     });
@@ -313,7 +317,8 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
   }, [client, loadModels, loadUsage, range]);
 
   async function handleToggleGo(nextGo: boolean) {
-    if (busy) return;
+    if (busy || savingKey) return;
+    ++statusRead.current;
     setBusy(true);
     setError('');
     try {
@@ -331,23 +336,30 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
     }
   }
 
-  async function handleSaveKey(save: () => Promise<OpenCodeStatusResponse>) {
-    if (busy) return;
+  async function refreshAfterCredentialWrite() {
+    // Responses for the previous credential must not refill the account's usage or model list.
+    const read = ++statusRead.current;
+    ++modelRead.current;
+    ++usageRead.current;
     setBusy(true);
+    setStatus((previous) => previous && {
+      ...previous, me: null, me_error: '', models_count: 0, models_cached_at: null,
+    });
+    setModelsData(null);
+    setUsageData(null);
     setError('');
     try {
-      const updated = await save();
-      setStatus(updated);
-      await loadModels(updated.use_go, true);
-      if (updated.configured) await loadUsage(range);
-      onModelsChanged?.();
-      onToast?.(copy.keySaved, 'ok');
+      const updated = await client.getStatus();
+      if (read === statusRead.current) {
+        setStatus(updated);
+        await loadModels(updated.use_go, true);
+        if (updated.configured) await loadUsage(range);
+      }
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      setError(message);
-      onToast?.(message, 'err');
+      if (read === statusRead.current) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
+      onModelsChanged?.();
     }
   }
 
@@ -363,13 +375,16 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
   }, [filter, modelsData]);
 
   const useGo = status?.use_go ?? true;
+  const credentialStatus = credentialStatuses?.find(({ provider_key }) => provider_key === OPENCODE_CREDENTIAL_KEY);
+  const configured = credentialStatus?.configured ?? status?.configured ?? false;
+  const masked = credentialStatus?.masked ?? status?.api_key_masked ?? '';
   const me = status?.me;
   const scopes = Array.isArray(me?.scopes) ? me.scopes : [];
   const totals = usageData?.usage?.totals;
   const modelCount = modelsData?.models.length ?? status?.models_count ?? 0;
 
   const summaryBadge = [
-    status?.configured ? copy.configured : copy.notConfigured,
+    configured ? copy.configured : copy.notConfigured,
     useGo ? copy.goLabel : copy.paygLabel,
     copy.modelsShort.replace('{count}', String(modelCount)),
   ].join(' · ');
@@ -401,7 +416,7 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
             aria-label={copy.useGo}
             data-opencode-use-go="true"
             checked={useGo}
-            disabled={busy}
+            disabled={busy || savingKey}
             onCheckedChange={(checked) => void handleToggleGo(checked)}
           />
         </div>
@@ -410,15 +425,22 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
           <summary>
             <span className="opencode-settings__sub-title">{copy.apiKey}</span>
             <span className="settings-details__value">
-              {status?.configured ? `${copy.configured}: ${status.api_key_masked}` : copy.notConfigured}
+              {configured ? `${copy.configured}: ${masked}` : copy.notConfigured}
             </span>
           </summary>
           <div className="opencode-settings__sub-body">
-            {KeyEditor && <KeyEditor client={client} busy={busy} copy={copy} onSave={handleSaveKey} />}
+            {credentialClient && credentialStatuses && (
+              <CredentialRows client={credentialClient} statuses={credentialStatuses} onStatuses={onCredentialStatuses}
+                keys={[OPENCODE_CREDENTIAL_KEY]} disabled={busy} onWriteStateChange={setSavingKey}
+                onSaved={() => { void refreshAfterCredentialWrite(); }} onToast={(message, kind) => {
+                  if (kind === 'err') setError(message);
+                  onToast?.(message, kind);
+                }} />
+            )}
           </div>
         </details>
 
-        {status?.configured && (
+        {configured && status && (
           <details className="opencode-settings__sub" data-opencode-section="workspace">
             <summary>
               <span className="opencode-settings__sub-title">{copy.workspace}</span>
@@ -440,7 +462,7 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
                   {scopes.length > 0 && (
                     <div className="opencode-settings__scopes">
                       {scopes.map((scope) => (
-                        <span key={scope} className="opencode-settings__scope">{scope}</span>
+                        <span key={scope} className="opencode-settings__scope-chip">{scope}</span>
                       ))}
                     </div>
                   )}
@@ -469,7 +491,7 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
                 size="sm"
                 variant="outline"
                 data-opencode-refresh-models="true"
-                disabled={busy}
+                disabled={busy || savingKey}
                 onClick={() => void loadModels(useGo, true).then(() => onModelsChanged?.())}
               >
                 {copy.refreshModels}
@@ -510,7 +532,7 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
           </div>
         </details>
 
-        {status?.configured && (
+        {status && configured && (
           <details className="opencode-settings__sub" data-opencode-section="usage">
             <summary>
               <span className="opencode-settings__sub-title">{copy.usageTitle}</span>
@@ -526,6 +548,7 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
                       key={r}
                       type="button"
                       data-opencode-range={r}
+                      disabled={busy || savingKey}
                       aria-pressed={range === r}
                       onClick={() => {
                         setRange(r);
@@ -540,6 +563,7 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, KeyEdit
                   size="sm"
                   variant="outline"
                   data-opencode-refresh-usage="true"
+                  disabled={busy || savingKey}
                   onClick={() => void loadUsage(range)}
                 >
                   {copy.refreshUsage}

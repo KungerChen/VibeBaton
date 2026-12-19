@@ -542,12 +542,14 @@ class RecommendedLineupContractTests(unittest.TestCase):
         self.assertIs(lineup["ready"], True)
         self.assertEqual(lineup["roles"]["brainstorm_and_final_gate"], "agy_sub")
 
-    def test_ready_opencode_alone_cannot_back_dsh_provider(self) -> None:
-        # dsh_opencode runs the `dsh` binary, which an opencode-only host does not have.
+    def test_ready_opencode_alone_backs_opencode_cli_not_dsh_provider(self) -> None:
+        # dsh_opencode runs the `dsh` binary, which an opencode-only host does not have;
+        # `opencode` ready backs `opencode_cli` instead.
         lineup = build_recommended_lineup(self.scan_result({"opencode": "ready"}), self.cfg)  # type: ignore[arg-type]
         self.assert_lineup(lineup)
-        self.assertIs(lineup["ready"], False)
-        self.assertEqual(lineup["roles"], {})
+        self.assertIs(lineup["ready"], True)
+        self.assertEqual(set(lineup["roles"].values()), {"opencode_cli"})
+        self.assertNotIn("dsh_opencode", lineup["roles"].values())
 
     def test_ready_dsh_backs_dsh_provider(self) -> None:
         lineup = build_recommended_lineup(

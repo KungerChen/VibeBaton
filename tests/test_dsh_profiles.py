@@ -1,0 +1,292 @@
+"""Tests for local DeepSeek Harness (DSH) multi-API discovery and integration."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from vibebaton import cli_registry, cli_runner, config, credentials, dsh_profiles, model_catalog, rfc_format
+
+
+_DESKTOP_PATCH = """\
+- id: ui-theme
+  config:
+    preference: dark
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      opencode-go:
+        displayName: OpenCode Go
+        apiKeyEnv: OPENCODE_API_KEY
+        api: openai-completions
+        baseURL: https://opencode.ai/inference/go/v1
+        headers:
+          x-opencode-session: !!js process.env.OPENCODE_SESSION_ID || 'fallback-session'
+        models:
+          - id: deepseek-v4.1-flash
+            name: DeepSeek V4.1 Flash
+            reasoningEfforts:
+              off: null
+              low: low
+              high: high
+              max: max
+          - id: glm-5.3
+            name: GLM-5.3
+      qianwen:
+        displayName: 千问AI平台
+        apiKeyEnv: QIANWEN_API_KEY
+        api: openai-completions
+        baseURL: https://maas.qianwenaiapi.com/compatible-mode/v1
+        apiKey: sk-secret-must-be-stripped
+        models:
+          - id: qwen3.8-max
+            name: Qwen3.8 Max
+            contextWindow: 262144
+            reasoningEfforts:
+              off: null
+              low: low
+              medium: medium
+              high: high
+          - id: qwen3.8-flash
+            name: Qwen3.8 Flash
+            reasoningEfforts:
+              off: null
+              low: low
+              high: high
+      opencode:
+        apiKeyEnv: OPENCODE_API_KEY
+        models:
+          - id: claude-fable-5
+            name: Claude Fable 5
+"""
+
+_WEB_PATCH_EMPTY_OPENCODE = """\
+- id: llm-pi-ai
+  config:
+    providers:
+      opencode:
+        apiKeyEnv: OPENCODE_API_KEY
+      qianwen:
+        displayName: Web Qianwen Override
+        apiKeyEnv: QIANWEN_API_KEY
+        models:
+          - id: qwen-web-only
+            name: Qwen Web Only
+"""
+
+_HEADLESS_PATCH = """\
+- id: llm-pi-ai
+  config:
+    providers:
+      custom-js:
+        displayName: Custom JS Provider
+        apiKeyEnv: CUSTOM_API_KEY
+        headers:
+          x-sig: !!js |
+            (() => {
+              return 'signed';
+            })()
+        models:
+          - id: custom-1
+            name: Custom One
+"""
+
+
+class DshProfilesUnitTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.dsh_home = self.root / "dsh-home"
+        self.overlay_dir = self.root / "overlays"
+        (self.dsh_home / "profiles").mkdir(parents=True)
+        self.orig_env = os.environ.copy()
+        os.environ["VIBEBATON_DSH_HOME"] = str(self.dsh_home)
+        os.environ["VIBEBATON_DSH_OVERLAY_DIR"] = str(self.overlay_dir)
+        os.environ["VIBEBATON_DSH_CREDENTIALS"] = str(self.dsh_home / ".credentials.yaml")
+        self.addCleanup(self._restore_env)
+
+    def _restore_env(self) -> None:
+        os.environ.clear()
+        os.environ.update(self.orig_env)
+
+    def _write_profile(self, name: str, text: str) -> Path:
+        pdir = self.dsh_home / "profiles" / name
+        pdir.mkdir(parents=True, exist_ok=True)
+        path = pdir / "cordis.patch.yml"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_profile_priority_and_empty_model_fallback(self) -> None:
+        # web has empty opencode and a qianwen; desktop has non-empty opencode and qianwen;
+        # headless has custom-js with multiline !!js.
+        self._write_profile("web", _WEB_PATCH_EMPTY_OPENCODE)
+        self._write_profile("desktop", _DESKTOP_PATCH)
+        self._write_profile("headless", _HEADLESS_PATCH)
+
+        providers = {p.vibe_provider_id: p for p in dsh_profiles.discover_dsh_providers()}
+        self.assertEqual(
+            set(providers),
+            {"dsh_deepseek", "dsh_custom_js", "dsh_opencode", "dsh_qianwen", "dsh_opencode_api"},
+        )
+        # Official API is injected at the front even before llm-pi-ai channels.
+        ordered_ids = [p.vibe_provider_id for p in dsh_profiles.discover_dsh_providers()]
+        self.assertEqual(ordered_ids[0], "dsh_deepseek")
+        # headless wins for custom-js; desktop beats web for qianwen;
+        # desktop supplies opencode models because web's opencode had no models.
+        self.assertEqual(providers["dsh_custom_js"].source_profile, "headless")
+        self.assertEqual(providers["dsh_qianwen"].source_profile, "desktop")
+        self.assertEqual(providers["dsh_qianwen"].display_name, "千问AI平台")
+        self.assertEqual(providers["dsh_opencode_api"].source_profile, "desktop")
+        self.assertEqual(providers["dsh_opencode_api"].models[0].id, "claude-fable-5")
+        self.assertEqual(providers["dsh_qianwen"].models[0].context_window, 262144)
+        self.assertIsNone(providers["dsh_qianwen"].models[1].context_window)
+
+        # Empty-model provider in web wins over nothing if desktop also lacked models, and is dropped.
+        (self.dsh_home / "profiles" / "desktop" / "cordis.patch.yml").write_text(
+            "- id: llm-pi-ai\n  config:\n    providers:\n      empty-only:\n        apiKeyEnv: X_KEY\n",
+            encoding="utf-8",
+        )
+        providers_after = {p.vibe_provider_id: p for p in dsh_profiles.discover_dsh_providers()}
+        self.assertNotIn("dsh_empty_only", providers_after)
+        self.assertEqual(providers_after["dsh_opencode_api"].models, ()) if False else None
+        self.assertNotIn("dsh_opencode_api", providers_after)
+
+    def test_overlay_generation_strips_literal_apikey_and_preserves_js_expressions(self) -> None:
+        self._write_profile("desktop", _DESKTOP_PATCH)
+        self._write_profile("headless", _HEADLESS_PATCH)
+        providers = {p.vibe_provider_id: p for p in dsh_profiles.discover_dsh_providers()}
+
+        qianwen_patch = dsh_profiles.ensure_dsh_overlay_patch(providers["dsh_qianwen"])
+        text = qianwen_patch.read_text(encoding="utf-8")
+        self.assertIn("- id: credentials", text)
+        self.assertIn("qianwen:", text)
+        self.assertIn("qwen3.8-max", text)
+        self.assertNotIn("sk-secret-must-be-stripped", text)
+        self.assertNotIn("apiKey:", text)
+        self.assertIn("apiKeyEnv: QIANWEN_API_KEY", text)
+
+        opencode_patch = dsh_profiles.ensure_dsh_overlay_patch(providers["dsh_opencode"])
+        oc_text = opencode_patch.read_text(encoding="utf-8")
+        self.assertIn("!!js process.env.OPENCODE_SESSION_ID", oc_text)
+
+        custom_patch = dsh_profiles.ensure_dsh_overlay_patch(providers["dsh_custom_js"])
+        custom_text = custom_patch.read_text(encoding="utf-8")
+        self.assertIn("x-sig: !!js |", custom_text)
+
+    def test_env_isolation_disables_or_redirects_discovery(self) -> None:
+        self._write_profile("desktop", _DESKTOP_PATCH)
+        self.assertTrue(len(dsh_profiles.discover_dsh_providers()) > 0)
+
+        with patch.dict(os.environ, {"VIBEBATON_DSH_HOME": ""}):
+            self.assertIsNone(dsh_profiles.resolve_dsh_home())
+            self.assertEqual(dsh_profiles.discover_dsh_providers(), [])
+
+        other_creds = self.root / "isolated" / ".credentials.yaml"
+        with patch.dict(os.environ, {"VIBEBATON_DSH_CREDENTIALS": str(other_creds)}):
+            os.environ.pop("VIBEBATON_DSH_HOME", None)
+            self.assertEqual(dsh_profiles.resolve_dsh_home(), other_creds.parent)
+            self.assertEqual(dsh_profiles.discover_dsh_providers(), [])
+
+    def test_load_config_credentials_registry_catalog_runner_and_rfc_format(self) -> None:
+        self._write_profile("desktop", _DESKTOP_PATCH)
+        # Official account + official API + llm-pi-ai channels
+        (self.dsh_home / ".credentials.yaml").write_text(
+            "version: 1\nrecords:\n  deepseek-account-platform/default: local\n"
+            "refs:\n  QIANWEN_API_KEY: local\n  OPENCODE_API_KEY: local\n  DEEPSEEK_API_KEY: local\n",
+            encoding="utf-8",
+        )
+        # Verify builtin account and deepseek API overlays
+        discovered_map = {p.vibe_provider_id: p for p in dsh_profiles.discover_dsh_providers()}
+        self.assertIn("dsh_account", discovered_map)
+        self.assertIn("dsh_deepseek", discovered_map)
+        account_patch = dsh_profiles.ensure_dsh_overlay_patch(discovered_map["dsh_account"]).read_text(encoding="utf-8")
+        self.assertIn("- id: authorization", account_patch)
+        self.assertIn("- id: deepseek-account", account_patch)
+        self.assertIn("provider: deepseek-account", account_patch)
+        self.assertNotIn("llm-pi-ai", account_patch)
+        deepseek_patch = dsh_profiles.ensure_dsh_overlay_patch(discovered_map["dsh_deepseek"]).read_text(encoding="utf-8")
+        self.assertIn("- id: credentials", deepseek_patch)
+        self.assertIn("provider: deepseek-official", deepseek_patch)
+        self.assertNotIn("llm-pi-ai", deepseek_patch)
+
+        # Strip dsh_deepseek from baton.toml to confirm auto-injection when profiles exist
+        example_lines = (Path(__file__).resolve().parents[1] / "baton.example.toml").read_text(encoding="utf-8")
+        without_dsh_deepseek = example_lines.replace("[providers.dsh_deepseek]", "[providers.dsh_deepseek_unused]")
+        baton_toml = self.root / "baton.toml"
+        baton_toml.write_text(without_dsh_deepseek, encoding="utf-8")
+        cfg = config.load_config(baton_toml)
+
+        # Injected channels + upgraded dsh_opencode patch command
+        self.assertIn("dsh_account", cfg.providers)
+        self.assertIn("dsh_deepseek", cfg.providers)
+        self.assertIn("dsh_qianwen", cfg.providers)
+        self.assertIn("dsh_opencode_api", cfg.providers)
+        self.assertIn("dsh_account.patch.yml", " ".join(cfg.providers["dsh_account"].command))
+        self.assertIn("dsh_deepseek.patch.yml", " ".join(cfg.providers["dsh_deepseek"].command))
+        self.assertIn("dsh_qianwen.patch.yml", " ".join(cfg.providers["dsh_qianwen"].command))
+        self.assertIn("dsh_opencode.patch.yml", " ".join(cfg.providers["dsh_opencode"].command))
+        self.assertNotIn("dsh-headless-opencode-go.patch.yml", " ".join(cfg.providers["dsh_opencode"].command))
+
+        # Credentials & lineup readiness
+        self.assertIsNone(credentials.provider_required_keys("dsh_account"))
+        self.assertEqual(credentials.provider_required_keys("dsh_qianwen"), ("QIANWEN_API_KEY",))
+        self.assertTrue(credentials.is_dsh_credential_provider("dsh_qianwen"))
+        self.assertTrue(credentials.is_dsh_credential_provider("dsh_deepseek"))
+        refs = credentials.read_dsh_credential_refs()
+        self.assertTrue(credentials.provider_keys_ready("dsh_account", set(), set()))
+        self.assertTrue(credentials.provider_keys_ready("dsh_deepseek", set(), refs))
+        self.assertTrue(credentials.provider_keys_ready("dsh_qianwen", set(), refs))
+        self.assertFalse(credentials.provider_keys_ready("dsh_qianwen", set(), set()))
+
+        scan: cli_registry.CliScanResult = {
+            "drivers": [{"id": "dsh", "status": "ready", "binary_path": "dsh", "version": "1.0",
+                         "prereq_missing": [], "reason_en": "ok", "reason_zh": "ok"}],
+            "http_api_keys_present": [],
+            "scanned_at": 0.0,
+        }
+        ready = cli_registry.lineup_ready_providers(scan, cfg, refs)
+        self.assertIn("dsh_account", ready)
+        self.assertIn("dsh_deepseek", ready)
+        self.assertIn("dsh_opencode", ready)
+        self.assertIn("dsh_qianwen", ready)
+        self.assertIn("dsh_opencode_api", ready)
+
+        # Model catalog includes local models + per-provider efforts
+        catalog_path = self.root / "catalog.json"
+        catalog = model_catalog.get_model_catalog(cache_path=catalog_path)
+        by_id = {m["id"]: m for m in catalog["models"]}
+        self.assertIn("deepseek-flash", by_id)
+        self.assertIn("dsh_account", by_id["deepseek-flash"]["providers"])
+        self.assertIn("dsh_deepseek", by_id["deepseek-flash"]["providers"])
+        self.assertIn("qwen3.8-max", by_id)
+        self.assertEqual(by_id["qwen3.8-max"]["providers"], ["dsh_qianwen"])
+        self.assertEqual(by_id["qwen3.8-max"]["provider_efforts"]["dsh_qianwen"], ["low", "medium", "high"])
+        self.assertIn("glm-5.3", by_id)
+        self.assertIn("dsh_opencode", by_id["glm-5.3"]["providers"])
+        self.assertEqual(by_id["glm-5.3"]["provider_efforts"]["dsh_opencode"], [])
+
+        # Effort check uses the generated overlay path in provider.command
+        self.assertIsNone(cli_runner.dsh_effort_error(cfg.providers["dsh_qianwen"], "qwen3.8-max@medium"))
+        err = cli_runner.dsh_effort_error(cfg.providers["dsh_qianwen"], "qwen3.8-max@ultra")
+        self.assertIsNotNone(err)
+        self.assertIn("qwen3.8-max", err or "")
+
+        # Read-only launcher supports discovered DSH channels
+        ro_args = rfc_format._read_only_cli_args("dsh", "dsh_qianwen")
+        self.assertIsNotNone(ro_args)
+        self.assertIn("dsh_qianwen.patch.yml", " ".join(ro_args or ()))
+        self.assertIn("read-only", ro_args or ())
+
+        # Display names include localized channel displayName
+        names = dsh_profiles.discovered_dsh_display_names()
+        self.assertEqual(names["dsh_qianwen"], "DeepSeek Harness · 千问AI平台")
+        self.assertEqual(names["dsh_opencode"], "DeepSeek Harness · OpenCode Go")
+
+
+if __name__ == "__main__":
+    unittest.main()

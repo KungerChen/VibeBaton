@@ -39,14 +39,14 @@ describe('ProviderTools login verification badge', () => {
       { driver: driver('claude', 'Claude Code'), entry: entry('claude', 'ready') },
       { driver: driver('codex', 'Codex'), entry: entry('codex', 'ready', true) },
       { driver: driver('gemini', 'Gemini CLI'), entry: entry('gemini', 'ready', false) },
-      { driver: driver('dsh', 'DSH'), entry: entry('dsh', 'installed_unauthenticated', false) },
+      { driver: driver('dsh', 'DeepSeek Harness'), entry: entry('dsh', 'installed_unauthenticated', false) },
     ]);
     const label = MESSAGES.en.guided.setup.loginUnverified;
     expect(html.match(new RegExp(label, 'g'))).toHaveLength(2);
     expect(html).toContain(`Claude Code: ${label}`);
     expect(html).toContain(`Gemini CLI: ${label}`);
     expect(html).not.toContain(`Codex: ${label}`);
-    expect(html).not.toContain(`DSH: ${label}`);
+    expect(html).not.toContain(`DeepSeek Harness: ${label}`);
     expect(html).toContain('data-state="unknown"');
   });
 
@@ -60,11 +60,11 @@ describe('ProviderTools login verification badge', () => {
 
   test('a ready tool that still needs a key gets no unverified-login badge; an empty key list changes nothing', () => {
     const html = render('en', [
-      { driver: driver('dsh', 'DSH'), entry: { ...entry('dsh', 'ready'), keys_needed: ['DEEPSEEK_API_KEY'] } },
+      { driver: driver('dsh', 'DeepSeek Harness'), entry: { ...entry('dsh', 'ready'), keys_needed: ['DEEPSEEK_API_KEY'] } },
       { driver: driver('claude', 'Claude Code'), entry: { ...entry('claude', 'ready'), keys_needed: [] } },
     ]);
     const label = MESSAGES.en.guided.setup.loginUnverified;
-    expect(html).not.toContain(`DSH: ${label}`);
+    expect(html).not.toContain(`DeepSeek Harness: ${label}`);
     expect(html).toContain(`Claude Code: ${label}`);
     expect(html).toContain(MESSAGES.en.guided.setup.keysMissing);
   });

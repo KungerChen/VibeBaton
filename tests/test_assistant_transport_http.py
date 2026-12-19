@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
 from tests.http_mock_server import MockChatCompletionsServer, MockResponse
@@ -20,6 +21,7 @@ from vibebaton.assistant_transport import (
     TransportError,
     TransportResult,
     chat_completions,
+    close_idle_connections,
 )
 
 
@@ -225,7 +227,9 @@ class TestChatCompletionsHTTP(unittest.TestCase):
     def test_stream_reads_usage_from_a_choices_free_chunk(self) -> None:
         script = MockResponse(sse_chunks=[
             _delta(content="Hi"),
-            {"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 4}},
+            {"choices": [], "usage": {
+                "prompt_tokens": 9, "completion_tokens": 4, "prompt_tokens_details": {"cached_tokens": 5},
+            }},
         ])
         with MockChatCompletionsServer([script]) as server:
             result = chat_completions(
@@ -237,7 +241,21 @@ class TestChatCompletionsHTTP(unittest.TestCase):
             )
 
         self.assertEqual(result.text, "Hi")
-        self.assertEqual(result.usage, {"prompt_tokens": 9, "completion_tokens": 4})
+        self.assertEqual(result.usage, {"prompt_tokens": 9, "completion_tokens": 4, "cached_tokens": 5})
+        self.assertEqual(server.requests[0].json_body["stream_options"], {"include_usage": True})
+
+    def test_stream_retries_without_usage_options_if_the_provider_rejects_them(self) -> None:
+        script = MockResponse.from_json({"error": {"message": "stream_options is unsupported"}}, status=400)
+        with MockChatCompletionsServer([script, MockResponse(sse_chunks=[_delta(content="Hello")])]) as server:
+            result = chat_completions(
+                base_url=server.base_url, model="assistant", messages=[ChatMessage(role="user", content="Hi")],
+                stream=True,
+            )
+
+        self.assertEqual(result.text, "Hello")
+        self.assertIsNone(result.usage)
+        self.assertEqual(server.requests[0].json_body["stream_options"], {"include_usage": True})
+        self.assertNotIn("stream_options", server.requests[1].json_body)
 
     def test_cancel_mid_stream_returns_partial_result_and_disconnects(self) -> None:
         script = MockResponse(
@@ -586,7 +604,9 @@ class TestAnthropicMessagesTransport(unittest.TestCase):
 
         self.assertEqual(result.text, "Checking now.")
         self.assertEqual(result.tool_calls, [ToolCall(id="toolu_next", name="list_runs", arguments='{"limit":5}')])
-        self.assertEqual(result.usage, {"prompt_tokens": 120, "completion_tokens": 15})
+        self.assertEqual(result.usage, {
+            "prompt_tokens": 120, "completion_tokens": 15, "cached_tokens": 40, "cache_creation_tokens": 20,
+        })
         self.assertEqual(result.finish_reason, "tool_calls")
 
     def test_streaming_messages_api_reads_text_tool_use_and_usage(self) -> None:
@@ -622,7 +642,9 @@ class TestAnthropicMessagesTransport(unittest.TestCase):
         self.assertEqual(deltas, ["Hello ", "world."])
         self.assertEqual(result.text, "Hello world.")
         self.assertEqual(result.tool_calls, [ToolCall(id="toolu_stream", name="probe_echo", arguments='{"value":"ok"}')])
-        self.assertEqual(result.usage, {"prompt_tokens": 125, "completion_tokens": 33})
+        self.assertEqual(result.usage, {
+            "prompt_tokens": 125, "completion_tokens": 33, "cached_tokens": 100, "cache_creation_tokens": 0,
+        })
         self.assertEqual(result.finish_reason, "tool_calls")
 
     def test_custom_models_uses_anthropic_headers_for_api_anthropic(self) -> None:
@@ -684,4 +706,145 @@ class TestAnthropicMessagesTransport(unittest.TestCase):
         self.assertEqual(streamed.text, "Answer.")
         self.assertEqual(plain.thinking, "quiet thought")
         self.assertEqual(plain.text, "Done.")
+
+    def _start_keep_alive_server(self, handler_factory):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler_factory)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(close_idle_connections)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+        return f"http://127.0.0.1:{port}/v1"
+
+    def test_keep_alive_reuses_connection_for_completion_and_sse_stream(self) -> None:
+        close_idle_connections()
+        connections_seen: list[int] = []
+        client_ports: list[int] = []
+
+        class _KeepAliveHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def setup(self) -> None:
+                super().setup()
+                connections_seen.append(self.client_address[1])
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                client_ports.append(self.client_address[1])
+                if payload.get("stream"):
+                    chunk1 = b'data: {"choices":[{"delta":{"content":"hi "}}]}\n\n'
+                    chunk2 = b'data: {"choices":[{"delta":{"content":"stream"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    for part in (chunk1, chunk2):
+                        self.wfile.write(f"{len(part):x}\r\n".encode("ascii") + part + b"\r\n")
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                else:
+                    body = json.dumps({
+                        "choices": [{"message": {"role": "assistant", "content": "hi plain"}, "finish_reason": "stop"}],
+                    }).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
+
+        base_url = self._start_keep_alive_server(_KeepAliveHandler)
+        r1 = chat_completions(base_url=base_url, model="m", messages=[ChatMessage(role="user", content="1")], stream=False)
+        r2 = chat_completions(base_url=base_url, model="m", messages=[ChatMessage(role="user", content="2")], stream=True)
+        r3 = chat_completions(base_url=base_url, model="m", messages=[ChatMessage(role="user", content="3")], stream=False)
+
+        self.assertEqual(r1.text, "hi plain")
+        self.assertEqual(r2.text, "hi stream")
+        self.assertEqual(r3.text, "hi plain")
+        self.assertEqual(len(client_ports), 3)
+        self.assertEqual(len(set(client_ports)), 1)
+        self.assertEqual(len(connections_seen), 1)
+
+    def test_keep_alive_retries_once_when_reused_connection_is_stale(self) -> None:
+        close_idle_connections()
+        connections_seen: list[int] = []
+        requests_handled = 0
+
+        class _StaleAfterFirstHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def setup(self) -> None:
+                super().setup()
+                connections_seen.append(self.client_address[1])
+
+            def do_POST(self) -> None:
+                nonlocal requests_handled
+                requests_handled += 1
+                length = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(length)
+                body = json.dumps({
+                    "choices": [{"message": {"role": "assistant", "content": f"ok-{requests_handled}"}, "finish_reason": "stop"}],
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+                if requests_handled == 1:
+                    # Drop socket silently without sending Connection: close so client keeps it pooled.
+                    self.close_connection = True
+
+        base_url = self._start_keep_alive_server(_StaleAfterFirstHandler)
+        r1 = chat_completions(base_url=base_url, model="m", messages=[ChatMessage(role="user", content="1")], stream=False)
+        time.sleep(0.05)
+        r2 = chat_completions(base_url=base_url, model="m", messages=[ChatMessage(role="user", content="2")], stream=False)
+
+        self.assertEqual(r1.text, "ok-1")
+        self.assertEqual(r2.text, "ok-2")
+        self.assertEqual(len(connections_seen), 2)
+
+    def test_keep_alive_respects_connection_close_header(self) -> None:
+        close_idle_connections()
+        connections_seen: list[int] = []
+
+        class _CloseHeaderHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def setup(self) -> None:
+                super().setup()
+                connections_seen.append(self.client_address[1])
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                _ = self.rfile.read(length)
+                body = json.dumps({
+                    "choices": [{"message": {"role": "assistant", "content": "closed"}, "finish_reason": "stop"}],
+                }).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+
+        base_url = self._start_keep_alive_server(_CloseHeaderHandler)
+        r1 = chat_completions(base_url=base_url, model="m", messages=[ChatMessage(role="user", content="1")], stream=False)
+        r2 = chat_completions(base_url=base_url, model="m", messages=[ChatMessage(role="user", content="2")], stream=False)
+
+        self.assertEqual(r1.text, "closed")
+        self.assertEqual(r2.text, "closed")
+        self.assertEqual(len(connections_seen), 2)
 

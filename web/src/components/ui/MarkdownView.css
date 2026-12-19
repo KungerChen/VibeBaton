@@ -457,3 +457,80 @@
   font-family: var(--font-mono);
   font-size: var(--fs-body);
 }
+
+
+.markdown-view__code[data-copy-style='icon'] {
+  position: relative;
+}
+
+.markdown-view__code[data-copy-style='icon'] .markdown-view__code-head {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 0.375rem;
+  inset-inline-end: 0.375rem;
+  pointer-events: none;
+}
+
+.markdown-view__code[data-copy-style='icon'] .markdown-view__code-tag,
+.markdown-view__code[data-copy-style='icon'] .markdown-view__code-spacer {
+  display: none;
+}
+
+.markdown-view__code[data-copy-style='icon'] pre {
+  padding: 0.625rem 2.25rem 0.625rem 0.625rem;
+  border-color: var(--card-border, var(--border));
+  border-radius: 0.5rem;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(--fs-meta);
+  line-height: 16px;
+}
+
+.markdown-view__code[data-copy-style='icon'] pre code {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.markdown-view__code[data-copy-style='icon'] .markdown-view__copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 0.375rem;
+  background: var(--background);
+  pointer-events: auto;
+  opacity: 0;
+  transition: background-color 140ms var(--assistant-prototype-ease), border-color 140ms var(--assistant-prototype-ease),
+    color 140ms var(--assistant-prototype-ease), transform 140ms var(--assistant-prototype-ease), opacity 140ms var(--assistant-prototype-ease);
+}
+
+.markdown-view__code[data-copy-style='icon'] .markdown-view__copy:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+.markdown-view__code[data-copy-style='icon'] .markdown-view__copy:active {
+  transform: scale(0.95);
+}
+
+.markdown-view__code[data-copy-style='icon']:is(:hover, :focus-within) .markdown-view__copy,
+.markdown-view__code[data-copy-style='icon'] .markdown-view__copy:is([data-copied='true'], [data-copy-failed='true']) {
+  opacity: 1;
+}
+
+.markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true'] {
+  color: var(--success, var(--foreground));
+}
+
+.markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copy-failed='true'],
+.markdown-view__copy[data-copy-failed='true'] {
+  color: var(--error, var(--status-failed));
+}
+
+@media (hover: none) {
+  .markdown-view__code[data-copy-style='icon'] .markdown-view__copy { opacity: 1; }
+}

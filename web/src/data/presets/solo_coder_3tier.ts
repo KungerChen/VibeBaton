@@ -8,7 +8,7 @@ export const solo_coder_3tier: WorkflowGraph = {
   description: 'Claude plans tasks, DSH implements code, and Codex reviews changes before merging for final human sign-off.',
   recommended_for: ['Personal apps', 'CLI tools', 'Small full-stack projects'],
   category: 'general',
-  required_providers: ['claude_sub', 'dsh_opencode', 'codex_sub'],
+  required_providers: ['claude_sub', 'opencode_cli', 'codex_sub'],
   cost_tier: 'medium',
   inspired_by: 'VibeBaton Stage 1 Golden Example',
   nodes: [
@@ -26,7 +26,7 @@ export const solo_coder_3tier: WorkflowGraph = {
       label: 'Code Execution (DSH)',
       role: 'bulk_worker',
       position: { x: 380, y: 160 },
-      config: { provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@max' },
+      config: { provider: 'opencode_cli', model: 'deepseek-v4.1-flash@max' },
     },
     {
       id: 'gate',

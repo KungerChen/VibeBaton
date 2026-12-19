@@ -177,6 +177,7 @@ const GUIDED_M3_EN = {
     close: 'Close team lineup',
     role: 'Role',
     provider: 'Tool',
+    channel: 'Channel',
     model: 'Model',
     effort: 'Thinking effort',
     defaultModel: 'Tool default',
@@ -801,6 +802,7 @@ const GUIDED_M3_ZH: GuidedM3Messages = {
     close: '关闭团队阵容',
     role: '角色',
     provider: '工具',
+    channel: '渠道',
     model: '模型',
     effort: '思考强度',
     defaultModel: '工具默认',
@@ -1417,6 +1419,7 @@ const SETTINGS_EN = {
     } },
   },
   system: 'Follow system',
+  full: 'Always on',
   reduced: 'Reduce motion',
   lens: 'Term Lens',
   resetWords: 'Reset',
@@ -1462,7 +1465,7 @@ const SETTINGS_EN = {
     deviceNote: 'Changes apply right away and stay in this browser only.',
     themeHelp: 'Light or dark interface.',
     languageHelp: 'The language of Studio and of the summaries it writes.',
-    motionHelp: 'Follow the system setting or turn most animations off.',
+    motionHelp: 'Follow the system setting, keep full animations on, or turn most animations off.',
     soundHelp: 'Plays a sound when a run needs you or finishes, and when you switch between light and dark.',
     typewriterHelp: 'Assistant and brainstorm replies appear as if typed.',
     lensHelp: 'Mark technical terms and explain them when you point at them.',
@@ -1584,6 +1587,7 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
     } },
   },
   system: '跟随系统',
+  full: '始终开启',
   reduced: '减少动效',
   lens: '术语透镜',
   resetWords: '重置',
@@ -3196,6 +3200,7 @@ export interface Messages {
     budget: string;
     rolesTitle: string;
     provider: string;
+    channel: string;
     model: string;
     effort: string;
     customModelOption: string;
@@ -3887,16 +3892,16 @@ export const MESSAGES: Record<Locale, Messages> = {
       doctorTimeout: 'Probe timed out after 5 seconds.',
       latency: (milliseconds) => `${milliseconds} ms latency`,
       installHint: 'Setup hint',
-      dshInstallHint: 'Install the DeepSeek Harness CLI and configure your DSH Gateway Key.',
+      dshInstallHint: 'Install the DeepSeek Harness CLI and configure your DeepSeek Harness Gateway Key.',
       pinModelOverride: 'Pin model override',
     },
     credentials: {
       title: 'Credentials setup',
       keyLabels: {
         GEMINI_API_KEY: 'Gemini API Key',
-        DEEPSEEK_API_KEY: 'DeepSeek API Key (DSH)',
+        DEEPSEEK_API_KEY: 'DeepSeek API Key (DeepSeek Harness)',
         OPENAI_API_KEY: 'OpenAI API Key',
-        OPENCODE_API_KEY: 'DSH Gateway Key',
+        OPENCODE_API_KEY: 'DeepSeek Harness Gateway Key',
         ANTHROPIC_API_KEY: 'Anthropic API Key',
         CLAUDE_CODE_OAUTH_TOKEN: 'Claude Code token (from claude setup-token)',
         VIBEBATON_ASSISTANT_API_KEY: 'Assistant API Key (HTTP endpoint)',
@@ -4964,6 +4969,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       budget: 'Budget profile',
       rolesTitle: 'Role defaults',
       provider: 'Provider',
+      channel: 'Channel',
       model: 'Model',
       effort: 'Effort',
       customModelOption: 'Custom model...',
@@ -5648,16 +5654,16 @@ export const MESSAGES: Record<Locale, Messages> = {
       doctorTimeout: '探测在 5 秒后超时。',
       latency: (milliseconds) => `延迟 ${milliseconds} 毫秒`,
       installHint: '配置提示',
-      dshInstallHint: '请安装 DeepSeek Harness CLI 并配置 DSH 网关密钥。',
+      dshInstallHint: '请安装 DeepSeek Harness CLI 并配置 DeepSeek Harness 网关密钥。',
       pinModelOverride: '固定模型覆盖设置',
     },
     credentials: {
       title: '凭据设置',
       keyLabels: {
         GEMINI_API_KEY: 'Gemini API 密钥',
-        DEEPSEEK_API_KEY: 'DeepSeek API 密钥（DSH）',
+        DEEPSEEK_API_KEY: 'DeepSeek API 密钥（DeepSeek Harness）',
         OPENAI_API_KEY: 'OpenAI API 密钥',
-        OPENCODE_API_KEY: 'DSH 网关密钥',
+        OPENCODE_API_KEY: 'DeepSeek Harness 网关密钥',
         ANTHROPIC_API_KEY: 'Anthropic API 密钥',
         CLAUDE_CODE_OAUTH_TOKEN: 'Claude Code 长期令牌（claude setup-token 生成）',
         VIBEBATON_ASSISTANT_API_KEY: '助手 API 密钥（HTTP 端点）',
@@ -6720,6 +6726,7 @@ export const MESSAGES: Record<Locale, Messages> = {
       budget: '预算档位',
       rolesTitle: '角色默认配置',
       provider: '提供方',
+      channel: '渠道',
       model: '模型',
       effort: '思考强度',
       customModelOption: '自定义模型…',

@@ -11,6 +11,7 @@ import { assistantApi, type AssistantApiClient, type AssistantChat } from './api
 import { AssistantPanel, openAssistantMemory } from './AssistantPanel';
 import { AssistantRoot } from './AssistantRoot';
 import { createAssistantStore, type AssistantStore } from './assistantStore';
+import { PANEL_COPY } from './panelCopy';
 import { ASSISTANT_STRINGS } from './strings';
 import type {
   AssistantProfileResponse, CardView, ChatEvent, ChatRequest, ConfirmCardResult, ConversationMode, DismissCardResult,
@@ -58,12 +59,12 @@ function scriptedChats() {
 }
 
 function findButton(container: TestElement, label: string): TestElement | undefined {
-  return collectElements(container, (element) => element.tagName === 'BUTTON' && element.textContent === label)[0];
+  return collectElements(container, (element) => element.tagName === 'BUTTON' && (element.getAttribute('aria-label') ?? element.textContent) === label)[0];
 }
 
 function primaryLabels(container: TestElement): string[] {
   return collectElements(container, (element) => element.attributes['data-primary'] === 'true')
-    .map((element) => element.textContent);
+    .map((element) => element.getAttribute('aria-label') ?? element.textContent);
 }
 
 function continueControls(container: TestElement): TestElement[] {
@@ -152,12 +153,12 @@ function clickButton(container: TestElement, label: string) {
 }
 
 describe('AssistantPanel', () => {
-  test('shows the channel, model, tier label and data destination from the store', async () => {
+  test('exposes the verified channel, model, tier and data destination', async () => {
     const store = createAssistantStore();
     store.setConnection(STREAM_CONNECTION);
     const { container } = await mountPanel(store);
 
-    // One chip names the endpoint, model and reasoning effort without duplicating it on a second row.
+    // Connection metadata remains available alongside the compact controls.
     const chip = collectElements(container, (element) => element.attributes['data-assistant-model'] === 'true')[0];
     assert(chip, 'Missing the model chip');
     expect(chip.attributes['data-assistant-channel']).toBe('api');
@@ -165,9 +166,8 @@ describe('AssistantPanel', () => {
     expect(chip.attributes.title).toBe('Data sent to model.example');
     expect(chip.textContent).toContain('model.example');
     expect(chip.textContent).toContain('fixture-model');
-    expect(chip.textContent).toContain('Effort Default');
     expect(container.textContent).toContain('Can query the project on demand');
-    expect(collectElements(container, (element) => element.attributes.class === 'assistant-panel__destination')).toHaveLength(0);
+    expect(chip.parentNode).toMatchObject({ className: 'assistant-panel__sr-only' });
   });
 
   test('shows thinking and status before the first delta, then appends each streaming delta', async () => {
@@ -420,7 +420,7 @@ describe('AssistantPanel', () => {
       .toEqual(['#/settings/providers', '#/blueprint']);
   });
 
-  test('gives only the latest pending card the primary style and restores Send after the last card starts', async () => {
+  test('gives only the latest pending card the primary style and locks conflicting controls while confirming', async () => {
     const fixture = scriptedChats();
     const { confirmCard, dismissCard, store } = fixture;
     let finishConfirm!: (receipt: ConfirmCardResult) => void;
@@ -434,7 +434,7 @@ describe('AssistantPanel', () => {
     const cards = () => collectElements(container, (el) => el.hasAttribute('data-card-status'));
     expect(primaryLabels(container)).toEqual(['Confirm']);
     expect(cards()[0].contains(primary()[0])).toBe(true);
-    expect(findButton(container, 'Send')?.className).toContain('bg-card');
+    expect(findButton(container, 'Send')?.hasAttribute('data-primary')).toBe(false);
 
     await showReply(fixture, 'The limits preview.', { type: 'card', session_id: 'session-1', card: NEXT_PREVIEW });
     expect(primaryLabels(container)).toEqual(['Confirm']);
@@ -445,15 +445,20 @@ describe('AssistantPanel', () => {
     expect(cards()[1].getAttribute('data-card-status')).toBe('executing');
     expect(findButton(cards()[1], 'Confirm')?.hasAttribute('disabled')).toBe(true);
     expect(findButton(cards()[1], 'Cancel')?.hasAttribute('disabled')).toBe(true);
+    expect(findButton(cards()[0], 'Cancel')?.hasAttribute('disabled')).toBe(true);
+    expect(findButton(container, 'Send')?.hasAttribute('disabled')).toBe(true);
+    expect(findButton(container, PANEL_COPY.en.enableTemporary)?.hasAttribute('disabled')).toBe(true);
+    expect(collectElements(container, (element) => element.tagName === 'TEXTAREA')[0].hasAttribute('disabled')).toBe(true);
+    expect(primaryLabels(container)).toEqual([]);
+
+    await act(async () => { finishConfirm({ ok: true, data: { status: 'executed', receipt: { limit: 5 } } }); });
+    expect(cards()[1].getAttribute('data-card-status')).toBe('executed');
     expect(primaryLabels(container)).toEqual(['Confirm']);
     expect(cards()[0].contains(primary()[0])).toBe(true);
 
     await clickButton(cards()[0], 'Cancel');
     expect(dismissCard).toHaveBeenCalledExactlyOnceWith(PREVIEW.cardId);
     expect(cards()[0].getAttribute('data-card-status')).toBe('dismissed');
-    expect(primaryLabels(container)).toEqual(['Send']);
-    await act(async () => { finishConfirm({ ok: true, data: { status: 'executed', receipt: { limit: 5 } } }); });
-    expect(cards()[1].getAttribute('data-card-status')).toBe('executed');
     expect(primaryLabels(container)).toEqual(['Send']);
   });
 
@@ -471,7 +476,7 @@ describe('AssistantPanel', () => {
     for (const label of ['Confirm', 'Cancel', 'Refresh preview']) {
       expect(findButton(container, label)?.hasAttribute('disabled'), label).toBe(true);
     }
-    expect(primaryLabels(container)).toEqual(['Confirm']);
+    expect(primaryLabels(container)).toEqual(['Stop generating']);
     expect(findButton(container, 'Stop generating')?.hasAttribute('disabled')).toBe(false);
 
     await act(async () => { await store.stop(); await sending; });
@@ -588,7 +593,7 @@ describe('AssistantPanel', () => {
     expect(container.textContent).not.toContain('Hello back');
   });
 
-  test('shows the persona avatar and name, then refreshes them when the profile loads', async () => {
+  test('shows the VibeBaton title and refreshes the custom persona when its profile loads', async () => {
     const profile = { name: 'Mira', avatar: 'robot', personality: 'warm_companion' } as const;
     let finishProfile!: (response: AssistantProfileResponse) => void;
     const fetchProfile = vi.fn<AssistantApiClient['fetchProfile']>(
@@ -600,15 +605,55 @@ describe('AssistantPanel', () => {
     const avatars = () => collectElements(container, (element) =>
       element.attributes.role === 'img' && element.attributes['aria-label'] === '米拉');
 
-    expect(heading()?.textContent).toBe('助手');
+    expect(heading()?.textContent).toBe('VibeBaton');
     expect(fetchProfile).toHaveBeenCalledExactlyOnceWith('zh');
 
     await act(async () => {
       finishProfile({ profile: { ...profile, name: '米拉' }, path_available: true, scope: 'local' });
       await Promise.resolve();
     });
-    expect(heading()?.textContent).toBe('米拉');
+    expect(heading()?.textContent).toBe('VibeBaton');
+    expect(heading()?.getAttribute('title')).toBe('米拉');
     expect(avatars()).toHaveLength(1);
+  });
+
+  test('shows a short request id in the empty stage and preserves the complete run id on hover', async () => {
+    const store = scriptedChats().store;
+    const id = 'run-request-' + 'a'.repeat(58) + '71d30b';
+    store.setCurrentWorkspace({ path: '/fixture', generation: 1 });
+    store.setView({ run_id: id });
+    const liveSnapshot = {
+      run: { id, status: 'COMPLETED', repo_path: '/fixture' },
+      milestones: [], tasks: [], quotas: [], events: [],
+    };
+    const { container } = await mountAssistant(createElement(AssistantPanel, { store, locale: 'zh', liveSnapshot }));
+    const summary = collectElements(container, (el) => el.tagName === 'P' && el.getAttribute('title')?.includes(id) === true)[0];
+    expect(summary.textContent).toBe('run-71d30b · 已完成');
+    expect(store.getSnapshot().view.run_id).toBe(id);
+    act(() => { store.newConversation('temporary'); });
+    expect(container.textContent).not.toContain('71d30b');
+    expect(collectElements(container, (el) => !!el.getAttribute('title')?.includes(id))).toHaveLength(0);
+  });
+
+  test('shows the matching run status and relative time only in the project empty stage', async () => {
+    const store = scriptedChats().store;
+    store.setCurrentWorkspace({ path: '/fixture', generation: 3 });
+    store.setView({ run_id: 'run-fixture' });
+    const lastUpdate = Date.now() / 1000 - 7200;
+    const liveSnapshot = {
+      run: { id: 'run-fixture', status: 'PAUSED', updated_at: lastUpdate, repo_path: '/fixture' },
+      milestones: [], tasks: [], quotas: [], events: [{ kind: 'milestone_rejected', milestone_id: 'M3', created_at: lastUpdate }],
+    };
+    const { container } = await mountAssistant(createElement(AssistantPanel, { store, locale: 'zh', liveSnapshot }));
+    expect(container.textContent).toMatch(/run-fixture · M3 已退回 · 2\s*小时前/);
+    expect(container.textContent).toContain('M3 为何被退回');
+    act(() => store.setView({ run_id: 'other-run' }));
+    expect(container.textContent).not.toContain('M3');
+    act(() => store.setView({ run_id: 'run-fixture' }));
+    act(() => { store.newConversation('temporary'); });
+    const stage = collectElements(container, (el) => el.className === 'assistant-empty-stage__intro')[0];
+    expect(stage.textContent).not.toContain('M3');
+    expect(stage.textContent).not.toContain('run-fixture');
   });
 
   test.each(MODE_PAIRS)(
@@ -625,24 +670,23 @@ describe('AssistantPanel', () => {
       const markers = () => collectElements(container, (element) =>
         element.attributes['data-assistant-temporary'] === 'true');
       expect(markers().map((element) => element.textContent))
-        .toEqual(from === 'temporary' ? [copy.labels.temporary] : []);
-      const modeHints = () => collectElements(container, (element) =>
-        element.attributes.class === 'assistant-panel__mode-hint').map((element) => element.textContent);
-      const srModeHints = () => collectElements(container, (element) =>
-        element.attributes.class === 'assistant-panel__mode-hint assistant-panel__mode-hint--sr').map((element) => element.textContent);
-      const hintFor = (mode: typeof from) => (mode === 'temporary' ? copy.temporaryHint : copy.projectHint);
-      // Hidden visually once the conversation has messages, while still exposed via aria-describedby.
-      expect(modeHints()).toEqual([]);
-      expect(srModeHints()).toEqual([hintFor(from)]);
+        .toEqual(from === 'temporary' ? [PANEL_COPY.en.temporaryBadge] : []);
+      const switchLabel = (mode: ConversationMode) =>
+        mode === 'temporary' ? PANEL_COPY.en.disableTemporary : PANEL_COPY.en.enableTemporary;
+      const hintFor = (mode: ConversationMode) => mode === 'temporary' ? copy.temporaryHint : copy.projectHint;
+      const describedBy = findButton(container, switchLabel(from))?.getAttribute('aria-describedby');
+      const hint = () => collectElements(container, (el) => el.getAttribute('id') === describedBy)[0]?.textContent;
+      expect(hint()).toBe(hintFor(from));
 
-      await clickButton(container, copy.labels[to]);
+      await clickButton(container, switchLabel(from));
 
       expect(newConversation).toHaveBeenCalledExactlyOnceWith(to);
       expect(fixture.store.getSnapshot()).toMatchObject({ mode: to, sessionId: null, messages: [] });
-      expect(findButton(container, copy.labels[to])?.getAttribute('aria-pressed')).toBe('true');
+      expect(findButton(container, switchLabel(to))?.getAttribute('aria-pressed')).toBe(String(to === 'temporary'));
       expect(markers().map((element) => element.textContent))
-        .toEqual(to === 'temporary' ? [copy.labels.temporary] : []);
-      expect(modeHints()).toEqual([hintFor(to)]);
+        .toEqual(to === 'temporary' ? [PANEL_COPY.en.temporaryBadge] : []);
+      expect(hint()).toBe(hintFor(to));
+      expect(collectElements(container, (el) => el.hasAttribute('data-assistant-empty-stage'))).toHaveLength(1);
       expect(primaryLabels(container)).toEqual(['Send']);
     },
   );
@@ -651,7 +695,7 @@ describe('AssistantPanel', () => {
     const { store } = scriptedChats();
     const { container } = await mountPanel(store);
     const { sending } = await startTurn(store, 'Keep going');
-    const labels = Object.values(ASSISTANT_STRINGS.en.conversationMode.labels);
+    const labels = [PANEL_COPY.en.enableTemporary];
 
     for (const label of labels) {
       expect(findButton(container, label)?.hasAttribute('disabled'), label).toBe(true);
@@ -662,6 +706,189 @@ describe('AssistantPanel', () => {
       expect(findButton(container, label)?.hasAttribute('disabled'), label).toBe(false);
     }
   });
+
+  test('keeps the reading position as the transcript grows and jumps to the previous turn end', async () => {
+    let dispatchResize: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class ResizeObserver {
+      constructor(readonly update: () => void) {}
+      observe(target: TestElement) {
+        if (target.className === 'assistant-panel__messages') dispatchResize = this.update;
+      }
+      disconnect() {}
+    });
+
+    const fixture = scriptedChats();
+    const { container } = await mountPanel(fixture.store, { typewriter: false });
+    for (const reply of ['One', 'Two', 'Three']) await showReply(fixture, reply);
+    const viewport = collectElements(container, (el) => el.className === 'assistant-panel__viewport')[0];
+    const elements = collectElements(container, (el) => el.getAttribute('data-turn-end') === 'true');
+    const geometry = { scrollTop: 0, scrollHeight: 1100, clientHeight: 250 };
+    Object.defineProperties(viewport, {
+      scrollTop: {
+        get: () => geometry.scrollTop,
+        set: (top: number) => { geometry.scrollTop = Math.min(Math.max(top, 0), geometry.scrollHeight - geometry.clientHeight); },
+      },
+      scrollHeight: { get: () => geometry.scrollHeight },
+      clientHeight: { get: () => geometry.clientHeight },
+    });
+    expect(elements).toHaveLength(3);
+    elements.forEach((element, index) => {
+      element.getBoundingClientRect = () => ({
+        ...element.rect,
+        bottom: viewport.rect.top + [300, 650, 1000][index] - geometry.scrollTop,
+      });
+    });
+
+    await act(async () => { dispatchResize?.(); });
+    expect(geometry.scrollTop).toBe(850);
+    expect(findButton(container, ASSISTANT_STRINGS.en.toLatest)?.hasAttribute('inert')).toBe(true);
+
+    await act(async () => {
+      geometry.scrollTop = 450;
+      viewport.dispatchEvent(new Event('scroll'));
+    });
+    expect(findButton(container, PANEL_COPY.en.previousTurn)?.hasAttribute('inert')).toBe(false);
+    expect(findButton(container, ASSISTANT_STRINGS.en.toLatest)?.hasAttribute('inert')).toBe(false);
+
+    await act(async () => {
+      geometry.scrollHeight = 1300;
+      dispatchResize?.();
+    });
+    expect(geometry.scrollTop).toBe(450);
+
+    await clickButton(container, PANEL_COPY.en.previousTurn);
+    expect(geometry.scrollTop).toBe(114);
+    await clickButton(container, ASSISTANT_STRINGS.en.toLatest);
+    expect(geometry.scrollTop).toBe(1050);
+    await act(async () => {
+      geometry.scrollHeight = 1450;
+      dispatchResize?.();
+    });
+    expect(geometry.scrollTop).toBe(1200);
+  });
+
+
+  test('pauses the temporary toast during hover and restores the previous transcript on undo', async () => {
+    vi.useFakeTimers();
+    const fixture = scriptedChats();
+    const { container, document } = await mountPanel(fixture.store, { typewriter: false });
+    await showReply(fixture, 'An answer to keep.');
+    await act(async () => { fixture.store.setDraft('Draft to keep'); });
+
+    await clickButton(container, PANEL_COPY.en.enableTemporary);
+    const toast = collectElements(container, (el) => el.className === 'assistant-panel__toast')[0];
+    expect(toast.getAttribute('data-open')).toBe('true');
+    expect(fixture.store.getSnapshot()).toMatchObject({ mode: 'temporary', messages: [], draft: '' });
+    expect(container.textContent).toContain(PANEL_COPY.en.temporaryQuestions[0]);
+    await act(async () => { vi.advanceTimersByTime(3000); });
+    await act(async () => { (propsOf(toast).onMouseEnter as () => void)(); });
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    expect(toast.getAttribute('data-open')).toBe('true');
+    await act(async () => { (propsOf(toast).onMouseLeave as () => void)(); });
+    await act(async () => { vi.advanceTimersByTime(500); });
+
+    const undo = findButton(toast, PANEL_COPY.en.undo);
+    assert(undo);
+    undo.focus();
+    await clickButton(toast, PANEL_COPY.en.undo);
+    expect(fixture.store.getSnapshot()).toMatchObject({ mode: 'project', sessionId: 'session-1', draft: 'Draft to keep' });
+    expect(container.textContent).toContain('An answer to keep.');
+    expect(toast.hasAttribute('inert')).toBe(true);
+    expect(document.activeElement).toBe(findButton(container, PANEL_COPY.en.enableTemporary));
+
+    await clickButton(container, PANEL_COPY.en.enableTemporary);
+    await act(async () => { vi.advanceTimersByTime(4000); });
+    expect(toast.getAttribute('aria-hidden')).toBe('true');
+    expect(toast.hasAttribute('inert')).toBe(true);
+    expect(fixture.store.getSnapshot().mode).toBe('temporary');
+  });
+
+  test('offers up to three follow-up drafts and lets Tab accept the prediction without sending', async () => {
+    const fixture = scriptedChats();
+    const { container } = await mountPanel(fixture.store, { typewriter: false });
+    const { sending } = await startTurn(fixture.store, 'What changed?');
+    await act(async () => {
+      fixture.turns[0].emit({
+        type: 'done', session_id: 'session-1', text: 'The gate was updated.', stopped: false,
+        tier: 'query_on_demand_stream', references: [], usage: null, reported_cost_usd: null,
+        suggestions: ['Explain the gate', 'Show the diff', 'Check tests', 'Ignore fourth item'],
+      });
+      fixture.turns[0].finish();
+      await sending;
+    });
+    const chips = collectElements(container, (el) => el.className === 'assistant-suggestion');
+    expect(chips.map((el) => el.textContent)).toEqual(['↳ Explain the gate', '↳ Show the diff', '↳ Check tests']);
+
+    const input = collectElements(container, (el) => el.tagName === 'TEXTAREA')[0];
+    Object.assign(input, { selectionStart: 0, selectionEnd: 0 });
+    const dispatchInput = (handler: string, event = {}) =>
+      act(async () => { (propsOf(input)[handler] as (event: object) => void)({ currentTarget: input, ...event }); });
+    const visible = () => input.getAttribute('data-assistant-ghost') === 'true';
+
+    await dispatchInput('onFocus');
+    expect(visible()).toBe(true);
+    expect(input.getAttribute('placeholder')).toBe('');
+
+    const preventDefault = vi.fn();
+    await dispatchInput('onKeyDown', { key: 'Tab', shiftKey: true, preventDefault });
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(fixture.store.getSnapshot().draft).toBe('');
+
+    await dispatchInput('onCompositionStart');
+    expect(visible()).toBe(false);
+    await dispatchInput('onKeyDown', { key: 'Enter', preventDefault });
+    expect(preventDefault).not.toHaveBeenCalled();
+    await dispatchInput('onCompositionEnd');
+    expect(visible()).toBe(true);
+
+    await dispatchInput('onKeyDown', { key: 'Tab', preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(fixture.store.getSnapshot().draft).toBe('Explain the gate');
+    expect(fixture.startChat).toHaveBeenCalledOnce();
+    expect(visible()).toBe(false);
+
+    await act(async () => { (propsOf(chips[1]).onClick as () => void)(); });
+    expect(fixture.store.getSnapshot().draft).toBe('Show the diff');
+    expect(fixture.startChat).toHaveBeenCalledOnce();
+  });
+
+  test('dismisses a visible prediction with Escape and hides it while selecting or blurred', async () => {
+    const fixture = scriptedChats();
+    const { container } = await mountPanel(fixture.store, { typewriter: false });
+    const { sending } = await startTurn(fixture.store, 'Read this');
+    await act(async () => {
+      const turn = fixture.turns[0];
+      turn.emit({ type: 'done', session_id: 'session-1', text: 'Read.',
+        stopped: false, tier: 'query_on_demand_stream', references: [], usage: null, reported_cost_usd: null,
+        suggestions: ['Read the tests'] });
+      turn.finish();
+      await sending;
+      fixture.store.setDraft('Read');
+    });
+    const input = collectElements(container, (el) => el.tagName === 'TEXTAREA')[0];
+    const visible = () => input.getAttribute('data-assistant-ghost') === 'true';
+    const run = (eventName: string, extras = {}) =>
+      act(async () => { (propsOf(input)[eventName] as (event: object) => void)({ currentTarget: input, ...extras }); });
+
+    Object.assign(input, { selectionStart: 1, selectionEnd: 4 });
+    await run('onFocus');
+    expect(visible()).toBe(false);
+    Object.assign(input, { selectionStart: 4, selectionEnd: 4 });
+    await run('onSelect');
+    expect(visible()).toBe(true);
+    await run('onBlur');
+    expect(visible()).toBe(false);
+    await run('onFocus');
+    expect(visible()).toBe(true);
+
+    const stopPropagation = vi.fn();
+    await run('onKeyDown', { key: 'Escape', preventDefault: vi.fn(), stopPropagation });
+    expect(stopPropagation).toHaveBeenCalledOnce();
+    expect(visible()).toBe(false);
+    expect(input.getAttribute('placeholder')).toBe(PANEL_COPY.en.inputPlaceholder);
+    expect(fixture.store.getSnapshot().draft).toBe('Read');
+  });
+
 
   test.each(['project', 'temporary'] as const)('opens the current project drawer and adds memory in %s mode', async (mode) => {
     const { store, startChat } = scriptedChats();

@@ -3,6 +3,7 @@ import type { Locale } from '../../i18n/messages';
 import { ScopeBadge } from '../settings/ScopeBadge';
 import { Button } from '../ui/button';
 import { MarkdownInline } from '../ui/MarkdownView';
+import { PANEL_COPY } from './panelCopy';
 import { ASSISTANT_STRINGS } from './strings';
 import type { CardAction, CardReceipt, CardView, WorkspaceIdentity } from './types';
 
@@ -10,6 +11,7 @@ export interface ConfirmCardProps {
   card: CardView;
   currentWorkspace: WorkspaceIdentity | null;
   generating: boolean;
+  busy?: boolean;
   isPrimary: boolean;
   requestFailed?: boolean;
   awaitingReceipt?: boolean;
@@ -107,6 +109,7 @@ export function ConfirmCard({
   card,
   currentWorkspace,
   generating,
+  busy = false,
   isPrimary,
   requestFailed,
   awaitingReceipt,
@@ -125,11 +128,11 @@ export function ConfirmCard({
   const pending = card.status === 'pending';
   const executing = card.status === 'executing';
   const primary = pending && isPrimary;
-  const disabled = generating || executing;
+  const disabled = generating || busy || executing;
   const retryConfirmation = pending && awaitingReceipt;
 
   return (
-    <article className="assistant-confirm-card" aria-label={title} data-card-status={card.status}>
+    <article className="assistant-confirm-card" aria-label={title} aria-busy={executing || undefined} data-card-status={card.status}>
       <header className="assistant-confirm-card__header">
         <h3 className="assistant-confirm-card__title">{title}</h3>
         {card.scope === 'run' ? (
@@ -196,16 +199,16 @@ export function ConfirmCard({
 
       {pending || executing ? (
         <div className="assistant-confirm-card__actions">
-          <Button variant={primary ? 'default' : 'outline'} primary={primary} disabled={disabled} onClick={onConfirm}>
-            {copy.confirm}
+          <Button variant={primary ? 'default' : 'outline'} primary={primary} size="sm" disabled={disabled} onClick={onConfirm}>
+            {PANEL_COPY[language].execute}
           </Button>
-          <Button variant="ghost" disabled={disabled} onClick={onCancel}>{copy.cancel}</Button>
+          <Button variant="outline" size="sm" disabled={disabled} onClick={onCancel}>{copy.cancel}</Button>
         </div>
       ) : null}
 
       {card.status === 'stale' && sameWorkspace ? (
         <div className="assistant-confirm-card__actions">
-          <Button variant="outline" disabled={generating} onClick={onRefresh}>{copy.refreshPreview}</Button>
+          <Button variant="outline" size="sm" disabled={disabled} onClick={onRefresh}>{copy.refreshPreview}</Button>
         </div>
       ) : null}
     </article>

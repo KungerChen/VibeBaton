@@ -8,7 +8,7 @@ export const flagship_4tier: WorkflowGraph = {
   description: 'Antigravity brainstorm & final sign-off -> Claude planning & milestone gate -> Codex critical execution & micro-review -> DSH parallel bulk execution. Built for commercial full-stack projects and overnight unattended runs.',
   recommended_for: ['Full-stack applications', 'Multi-module backends & CLI tools', 'Overnight unattended runs'],
   category: 'general',
-  required_providers: ['claude_sub', 'codex_sub', 'dsh_opencode'],
+  required_providers: ['claude_sub', 'codex_sub', 'opencode_cli'],
   cost_tier: 'high',
   inspired_by: 'VibeBaton Stage 1 four-tier workflow',
   nodes: [
@@ -49,7 +49,7 @@ export const flagship_4tier: WorkflowGraph = {
       label: 'L3 Bulk Workers (DSH)',
       role: 'bulk_worker',
       position: { x: 920, y: 300 },
-      config: { provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@max', concurrency: 4 },
+      config: { provider: 'opencode_cli', model: 'deepseek-v4.1-flash@max', concurrency: 4 },
     },
     {
       id: 'gate_unit',

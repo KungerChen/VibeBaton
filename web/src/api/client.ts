@@ -3,6 +3,7 @@ import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
 import { buildOfficialStage1Case, parseAndValidateCaseBundle } from '../engine/caseReplay';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
 import type { Locale } from '../i18n/messages';
+import { registerProviderDisplayNames } from '../i18n/presets';
 import type { WorkspaceIdentity } from '../lib/workspaceEvents';
 import {
   derivePreset, gatesForPreset, normalizeGates,
@@ -307,6 +308,8 @@ export interface RolesConfigResponse extends BaseRolesConfigResponse {
   policies?: RolesConfigUpdateResult['policies'];
   /** The workspace these values were read from; form saves send it back so a switched server refuses them. */
   workspace?: WorkspaceIdentity;
+  /** Server-discovered provider display names (e.g. local DSH channels). */
+  provider_display_names?: Record<string, string>;
 }
 
 // Guided Studio payloads. These mirror the M1 backend contracts in
@@ -495,6 +498,7 @@ export interface ModelCatalogResponse {
     last_error?: string | null;
     refresh_interval_hours: number;
   };
+  provider_display_names?: Record<string, string>;
 }
 
 export interface ModelCatalogSyncResponse {
@@ -504,6 +508,7 @@ export interface ModelCatalogSyncResponse {
   added_count: number;
   error: string | null;
   catalog: ModelCatalogResponse;
+  provider_display_names?: Record<string, string>;
 }
 
 export interface CliRegistryScanResponse {
@@ -511,6 +516,7 @@ export interface CliRegistryScanResponse {
   lineup: RecommendedLineup;
   /** Absent on older servers. */
   prereqs?: CliPrereqStatus[];
+  provider_display_names?: Record<string, string>;
 }
 
 /** A tool (`cliId`) or a registered prerequisite (`prereq`); the server picks the command from its registry. */
@@ -1129,6 +1135,7 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
 }) & {
   launch_request_id?: string;
   preset?: string | null;
+  locale?: 'zh' | 'en';
   approval_policy?: ApprovalPolicyInput;
   panelists?: readonly Pick<PanelSpecialist, 'id' | 'provider' | 'model'>[];
   cross_review?: boolean;
@@ -2163,6 +2170,14 @@ export class BatonApiClient {
       };
     }
     const config = await this.requestJson<WireRolesConfigResponse>('/api/config/roles');
+    const providerDisplayNames: Record<string, string> = { ...(config.provider_display_names ?? {}) };
+    for (const [name, entry] of Object.entries(config.providers ?? {})) {
+      const displayName = (entry as { display_name?: unknown }).display_name;
+      if (typeof displayName === 'string' && displayName.trim()) {
+        providerDisplayNames[name] = displayName;
+      }
+    }
+    registerProviderDisplayNames(providerDisplayNames);
     return {
       ...config,
       roles: Object.fromEntries(Object.entries(config.roles).map(([name, role]) => [name, toRoleConfig(role)])),
@@ -2587,11 +2602,13 @@ export class BatonApiClient {
   }
 
   /** `force` skips the server's recent-scan reuse (used when the user asks for a rescan). */
-  scanCliRegistry(repoPath?: string, force?: boolean): Promise<CliRegistryScanResponse> {
-    return this.requestJson('/api/cli-registry/scan', {
+  async scanCliRegistry(repoPath?: string, force?: boolean): Promise<CliRegistryScanResponse> {
+    const res = await this.requestJson<CliRegistryScanResponse>('/api/cli-registry/scan', {
       method: 'POST',
       body: { ...(repoPath === undefined ? {} : { repo_path: repoPath }), ...(force ? { force: true } : {}) },
     });
+    registerProviderDisplayNames(res.provider_display_names);
+    return res;
   }
 
   installCli(request: CliInstallRequest): Promise<CliInstallResult> {
@@ -2772,8 +2789,10 @@ export class BatonApiClient {
     return fingerprints;
   }
 
-  getModelCatalog(): Promise<ModelCatalogResponse> {
-    return this.requestJson('/api/models/catalog');
+  async getModelCatalog(): Promise<ModelCatalogResponse> {
+    const res = await this.requestJson<ModelCatalogResponse>('/api/models/catalog');
+    registerProviderDisplayNames(res.provider_display_names);
+    return res;
   }
 
   refreshModelCatalogInBackground(): Promise<BackgroundRefreshResult> {
@@ -2798,11 +2817,13 @@ export class BatonApiClient {
     return this.requestJson('/api/config/role-models', { method: 'POST', body });
   }
 
-  syncModelCatalog(force = false): Promise<ModelCatalogSyncResponse> {
-    return this.requestJson('/api/models/catalog/sync', {
+  async syncModelCatalog(force = false): Promise<ModelCatalogSyncResponse> {
+    const res = await this.requestJson<ModelCatalogSyncResponse>('/api/models/catalog/sync', {
       method: 'POST',
       body: { force },
     });
+    registerProviderDisplayNames(res.provider_display_names ?? res.catalog?.provider_display_names);
+    return res;
   }
 
   getRunTaskDetail(runId: string, taskId: string, locale?: 'en' | 'zh'): Promise<RunTaskDetail> {

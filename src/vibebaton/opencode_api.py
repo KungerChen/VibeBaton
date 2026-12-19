@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import re
 import tempfile
@@ -13,8 +14,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import studio_settings
@@ -27,7 +30,9 @@ OPENCODE_INFERENCE_BASE = "https://opencode.ai/inference"
 OPENCODE_GO_INFERENCE_BASE = "https://opencode.ai/inference/go"
 OPENCODE_PROVIDER_ID = "opencode_http"
 OPENCODE_API_KEY_ENV = "OPENCODE_API_KEY"
+OPENCODE_SESSION_HEADER = "x-opencode-session"
 SUPPORTED_CHAT_APIS = ("chat-completions", "messages", "responses")
+_DEFAULT_GO_SESSION_ID = str(uuid.uuid4())
 _CACHE_TTL_SEC = 600.0
 _MAX_BYTES = 16 * 1024 * 1024
 _EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
@@ -124,6 +129,35 @@ def is_opencode_url(base_url: str) -> bool:
     except ValueError:
         return False
     return host == OPENCODE_HOST or host.endswith(f".{OPENCODE_HOST}")
+
+
+def is_opencode_go_url(base_url: str) -> bool:
+    """Return True when ``base_url`` targets OpenCode Go inference routes."""
+    if not is_opencode_url(base_url):
+        return False
+    try:
+        path = urllib.parse.urlsplit(base_url.strip()).path.lower().rstrip("/")
+    except ValueError:
+        return False
+    return path == "/inference/go" or path.startswith("/inference/go/")
+
+
+def opencode_go_session_headers(
+    base_url: str,
+    existing_headers: Mapping[str, str] | None = None,
+    *,
+    session_id: str | None = None,
+) -> dict[str, str]:
+    """Return the required ``x-opencode-session`` header for OpenCode Go when absent."""
+    if not is_opencode_go_url(base_url):
+        return {}
+    if existing_headers and any(
+        k.lower() == OPENCODE_SESSION_HEADER and str(v).strip()
+        for k, v in existing_headers.items()
+    ):
+        return {}
+    sid = (session_id or "").strip() or _DEFAULT_GO_SESSION_ID
+    return {OPENCODE_SESSION_HEADER: sid}
 
 
 def resolve_opencode_api_key(credentials_path: Path | None = None) -> str | None:
@@ -485,6 +519,76 @@ def _csv_float(value: object) -> float:
         return 0.0
 
 
+def fetch_go_quota(api_key: str) -> dict[str, object]:
+    """Go reports percent used per rolling, weekly and monthly limit, shared across models."""
+    data = _http_get_json(f"{OPENCODE_GO_INFERENCE_BASE}/v1/usage", api_key, timeout_sec=6.0)
+    usage = data.get("usage") if isinstance(data, dict) else None
+    meters: list[tuple[float, float]] = []
+    blocked: list[float] = []
+    if isinstance(usage, dict):
+        for name in ("rolling", "weekly", "monthly"):
+            meter = usage.get(name)
+            if not isinstance(meter, dict) or meter.get("status") not in ("ok", "rate-limited"):
+                continue
+            used = meter.get("percent")
+            if type(used) not in (int, float) or not 0 <= used <= 100:
+                continue
+            try:
+                reset = datetime.fromisoformat(str(meter.get("resetsAt")).replace("Z", "+00:00"))
+                if reset.tzinfo is None or reset.timestamp() <= time.time():
+                    continue
+            except (ValueError, OSError, OverflowError):
+                continue
+            limited = meter["status"] == "rate-limited"
+            meters.append((0 if limited else 100 - used, reset.timestamp()))
+            if limited:
+                blocked.append(reset.timestamp())
+    if not meters:
+        raise OpenCodeApiError(502, "OpenCode Go did not report a valid usage window")
+    remaining, reset_at = min(meters)
+    return {"remaining_percent": remaining, "reset_at": max(blocked, default=reset_at),
+            "cooldown_until": max(blocked, default=None), "provider_label": "OpenCode Go"}
+
+
+def fetch_console_quota(api_key: str) -> dict[str, object]:
+    """Sum this UTC calendar month only. A successful empty policy list confirms no budget."""
+    today = datetime.now(timezone.utc).date()
+    data = fetch_usage_export(api_key, range_str="90d" if today.day == 31 else "30d", timeout_sec=6.0)
+    days = data.get("by_day")
+    rows = [row for row in days if isinstance(row, dict) and
+            today.replace(day=1).isoformat() <= str(row.get("day")) <= today.isoformat()] if isinstance(days, list) else []
+    cost = round(sum(row["cost_usd"] for row in rows), 6)
+    if not math.isfinite(cost):
+        raise OpenCodeApiError(502, "Invalid Console usage total")
+    result: dict[str, object] = {
+        "monthly_cost_usd": cost, "requests": sum(row["requests"] for row in rows),
+        "provider_label": "OpenCode", "unlimited": False,
+    }
+    try:
+        policies = fetch_budget_policies(api_key, timeout_sec=6.0)
+    except OpenCodeApiError:
+        return result  # Usage and budget policy reads require separate Console scopes.
+    result["unlimited"] = not policies
+    # A model-filtered or per-member budget cannot be compared with the workspace total.
+    limits = []
+    for policy in policies:
+        if policy.get("audience") != {"mode": "workspace"} or not isinstance(policy.get("rules"), list):
+            continue
+        for rule in policy["rules"]:
+            if not isinstance(rule, dict) or rule.get("kind") != "budget" or rule.get("period") != "month":
+                continue
+            limit = rule.get("limitDollars")
+            if (rule.get("per", "set") == "set" and not rule.get("selector") and not rule.get("endsAt")
+                    and type(limit) in (int, float) and math.isfinite(limit) and limit >= 0):
+                limits.append(limit)
+    if limits:
+        limit = min(limits)
+        result["remaining_percent"] = max(0, min(100, round((limit - cost) * 100 / limit))) if limit else 0
+        result["reset_at"] = datetime(today.year + today.month // 12, today.month % 12 + 1, 1,
+                                      tzinfo=timezone.utc).timestamp()
+    return result
+
+
 def fetch_usage_export(
     api_key: str,
     *,
@@ -597,4 +701,4 @@ def fetch_budget_policies(api_key: str, *, timeout_sec: float = 15.0) -> list[di
         return [item for item in policies if isinstance(item, dict)]
     if isinstance(data, dict) and isinstance(rows := data.get("data"), list):
         return [item for item in rows if isinstance(item, dict)]
-    return []
+    raise OpenCodeApiError(502, "Invalid OpenCode budget policy response")

@@ -17,15 +17,6 @@ const DEFAULT_DURATION_MS = 1150;
 
 let nextInstanceSeq = 0;
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  try {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  } catch {
-    return false;
-  }
-}
-
 function resolveOriginCoords(origin: LiquidOrigin, width: number, height: number): { x: number; y: number } {
   const fallback = { x: Math.max(0, width - 140), y: 26 };
   if (!origin) return fallback;
@@ -115,7 +106,7 @@ export function createLiquidThemeController(options: LiquidRevealOptions): Liqui
     (options.audio as StageResetAudio | null | undefined)?.beginTransition?.();
 
     const direction: LiquidDirection = nextTheme === 'dark' ? 'to-dark' : 'to-light';
-    if (deviceReducesMotion() || (options.respectReducedMotion !== false && prefersReducedMotion())) {
+    if (deviceReducesMotion(options.respectReducedMotion !== false)) {
       void options.audio?.unlock();
       options.onCommitTheme(nextTheme);
       options.audio?.playReducedMotionCue(direction);

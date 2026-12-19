@@ -28,7 +28,7 @@ from . import live_output, pricing, quota_parser
 from ._windows_job import _CREATE_SUSPENDED, _WindowsJob, _resume_job_child
 from .cli_output import (  # output parsing moved out; names re-exported for existing importers
     ParsedCLIOutput, _DSH_USAGE_KEYS, _encode_stdin_prompt, _event_error_excerpt, _json_object, _plain_diagnostics,
-    _rate_limit_haystack, parse_cli_output_and_usage, unique_transport_object,
+    _parse_opencode_output, _rate_limit_haystack, parse_cli_output_and_usage, unique_transport_object,
 )
 from .config import PricingSettings, ProviderConfig
 from .gate_log_io import open_gate_log
@@ -364,6 +364,18 @@ def format_command_template(
         model_name, effort = model, ""
     if not model_name or not _SAFE_MODEL_NAME_RE.fullmatch(model_name):
         raise ValueError(f"Invalid model name '{model_name}' in model spec '{model}'.")
+    opencode_model = model_name
+    if "/" not in opencode_model:
+        mapped_name = "deepseek-v4.1-flash" if opencode_model == "deepseek-flash" else opencode_model
+        use_go = True
+        try:
+            from . import credentials, studio_settings
+            use_go = studio_settings.load_opencode_use_go(credentials.default_credentials_path())
+        except (OSError, ValueError, RuntimeError):
+            use_go = True
+        opencode_model = f"{'opencode-go' if use_go else 'opencode'}/{mapped_name}"
+    if effort:
+        opencode_model = f"{opencode_model}#{effort}"
     prompt_arg = (
         prompt
         if len(prompt) <= 20_000
@@ -372,6 +384,7 @@ def format_command_template(
     mapping = {
         "model": model,
         "model_name": model_name,
+        "opencode_model": opencode_model,
         "effort": effort,
         "speed": speed,
         "workdir": str(workdir),
@@ -526,6 +539,17 @@ def resolve_cli_binary(binary: str) -> str | None:
         for candidate in candidates:
             if candidate.is_file():
                 return str(candidate)
+    if found is None and sys.platform == "win32" and binary.lower() in ("opencode", "opencode.exe", "opencode-cli", "opencode-cli.exe"):
+        candidates = []
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            candidates.append(Path(local_app) / "Programs" / "ai.opencode.desktop" / "opencode-cli.exe")
+            candidates.append(Path(local_app) / "opencode" / "opencode.exe")
+        candidates.append(Path.home() / "AppData" / "Local" / "Programs" / "ai.opencode.desktop" / "opencode-cli.exe")
+        candidates.append(Path.home() / ".opencode" / "bin" / "opencode.exe")
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate)
     return found
 
 
@@ -545,20 +569,21 @@ def check_provider_binary(provider: ProviderConfig) -> dict[str, str | bool]:
 
 
 def dsh_effort_error(provider: ProviderConfig, model: str) -> str | None:
-    """A clear error when a command that loads the shipped DSH patch file asks for an effort that file does
-    not define for the model; None otherwise. Uses only repository data, so it also guards Pro-mode and
-    command-line runs that never saw the model catalog."""
+    """A clear error when a command that loads a DSH patch file asks for an effort that file does
+    not define for the model; None otherwise."""
     from . import model_catalog
 
-    if not any(model_catalog.DSH_PATCH_FILE in token for token in provider.command):
+    known = model_catalog.dsh_patch_efforts_for_command(provider.command)
+    if known is None:
         return None
     model_name, _, effort = split_speed(model)[0].partition("@")
-    known = model_catalog._dsh_patch_efforts()
     if not effort or model_name not in known or effort in known[model_name]:
         return None
     allowed = ", ".join(known[model_name]) or "none"
+    patch_arg = model_catalog._dsh_patch_arg_for_command(provider.command) or model_catalog.DSH_PATCH_FILE
+    patch_ref = f"presets/{model_catalog.DSH_PATCH_FILE}" if model_catalog.DSH_PATCH_FILE in patch_arg else patch_arg
     return (f"DSH model '{model_name}' does not support thinking effort '{effort}' "
-            f"(supported: {allowed}; see presets/{model_catalog.DSH_PATCH_FILE}).")
+            f"(supported: {allowed}; see {patch_ref}).")
 
 
 async def _start_cli_process(
@@ -992,7 +1017,7 @@ async def invoke_provider(
         kwargs.pop("recover_startup_errors", None)
         kwargs.pop("review_startup", None)
     from .credentials import (  # credentials imports this module
-        DSH_CREDENTIAL_PROVIDERS, optional_env_for_provider, read_dsh_credential_refs, resolve_env_for_provider,
+        is_dsh_credential_provider, optional_env_for_provider, read_dsh_credential_refs, resolve_env_for_provider,
     )
 
     # Required keys only when nothing else supplies them: not in the environment, not set in the provider's
@@ -1003,7 +1028,7 @@ async def invoke_provider(
     except (OSError, ValueError, RuntimeError):  # RuntimeError: no home directory can be determined
         required_env = {}
     required_env = {key: value for key, value in required_env.items() if not provider.env.get(key)}
-    if required_env and provider.name in DSH_CREDENTIAL_PROVIDERS:
+    if required_env and is_dsh_credential_provider(provider.name):
         refs = read_dsh_credential_refs()
         required_env = {key: value for key, value in required_env.items() if key not in refs}
     optional_env = optional_env_for_provider(provider.name, credentials_path)

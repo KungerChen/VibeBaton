@@ -3,10 +3,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import type { CredentialStatus } from '../../types/graph';
 import {
   OpenCodeApiSettings,
   type OpenCodeApiClient,
   type OpenCodeModelsResponse,
+  type OpenCodeApiSettingsProps,
   type OpenCodeStatusResponse,
   type OpenCodeUsageResponse,
 } from './OpenCodeApiSettings';
@@ -110,7 +112,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function mount(client: OpenCodeApiClient, onModelsChanged = vi.fn()) {
+async function mount(client: OpenCodeApiClient, options: Pick<OpenCodeApiSettingsProps, 'credentials' | 'onToast'> = {}) {
   const doc = new TestDocument();
   const win = Object.assign(new EventTarget(), {
     document: doc,
@@ -124,10 +126,12 @@ async function mount(client: OpenCodeApiClient, onModelsChanged = vi.fn()) {
   doc.body.appendChild(container);
   const root = createRoot(container as unknown as HTMLElement);
   roots.push(root);
+  const onModelsChanged = vi.fn();
   await act(async () => {
     root.render(createElement(I18nProvider, null, createElement(OpenCodeApiSettings, {
       client,
       onModelsChanged,
+      ...options,
     })));
   });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
@@ -142,6 +146,8 @@ function byAttr(container: TestElement, attr: string): TestElement {
 
 describe('OpenCodeApiSettings', () => {
   test('renders as collapsible details with collapsible sub-menus and toggles Go mode', async () => {
+    const unexpectedRequest = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', unexpectedRequest);
     const client: OpenCodeApiClient = {
       getStatus: vi.fn(async () => structuredClone(STATUS)),
       updateSettings: vi.fn(async (patch) => ({ ...structuredClone(STATUS), use_go: patch.use_go ?? true })),
@@ -179,6 +185,68 @@ describe('OpenCodeApiSettings', () => {
     expect(client.getModels).toHaveBeenCalledWith({ useGo: false, refresh: false });
     expect(onModelsChanged).toHaveBeenCalledTimes(1);
     expect(byAttr(container, 'data-opencode-models').textContent).toContain('GPT-6.1 Sol');
+    expect(unexpectedRequest).not.toHaveBeenCalled();
+  });
+
+  test('uses the same write-only credentials editor when mounted alone and refreshes status after save and clear', async () => {
+    let stored: CredentialStatus = {
+      provider_key: 'OPENCODE_API_KEY', configured: true, source: 'local_file', masked: '****6789',
+    };
+    const credentialClient = {
+      listCredentials: vi.fn(async () => [stored]),
+      saveCredentials: vi.fn(async ({ OPENCODE_API_KEY }: Record<string, string>) => {
+        stored = {
+          ...stored, configured: !!OPENCODE_API_KEY, source: OPENCODE_API_KEY ? 'local_file' : 'none',
+          masked: OPENCODE_API_KEY ? '****new' : '',
+        };
+        return [stored];
+      }),
+    };
+    const client: OpenCodeApiClient = {
+      getStatus: vi.fn(async () => ({ ...STATUS, configured: stored.configured, api_key_masked: stored.masked })),
+      updateSettings: vi.fn(),
+      getModels: vi.fn(async () => GO_MODELS),
+      getUsage: vi.fn(async () => USAGE),
+    };
+    const onToast = vi.fn();
+    const { container, onModelsChanged } = await mount(client, { credentials: { client: credentialClient }, onToast });
+    const keySection = collectElements(container, (el) => el.getAttribute('data-opencode-section') === 'key')[0];
+    expect(keySection.textContent).toContain('****6789');
+    const keyValue = 'oc_sk_synthetic-input';
+    const click = async (button: TestElement) => act(async () => (propsOf(button).onClick as () => void)());
+    await click(byAttr(keySection, 'data-credential-edit'));
+    const input = byAttr(keySection, 'data-credential-input');
+    expect(propsOf(input)).toMatchObject({ type: 'password', autoComplete: 'off', value: '' });
+    const submit = async (value: string) => {
+      await act(async () => (propsOf(byAttr(keySection, 'data-credential-input')).onChange as (event: object) => void)({
+        currentTarget: { value },
+      }));
+      const form = collectElements(keySection, (el) => el.tagName === 'FORM')[0];
+      await act(async () => (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }));
+    };
+
+    credentialClient.saveCredentials.mockRejectedValueOnce(new Error('LOCAL_DESKTOP_ONLY'));
+    await submit(keyValue);
+    expect(onToast).toHaveBeenLastCalledWith('LOCAL_DESKTOP_ONLY', 'err');
+    expect(propsOf(byAttr(keySection, 'data-credential-input')).value).toBe('');
+    expect(onModelsChanged).not.toHaveBeenCalled();
+
+    await submit(` ${keyValue} `);
+    expect(credentialClient.saveCredentials).toHaveBeenLastCalledWith({ OPENCODE_API_KEY: keyValue });
+    expect(client.updateSettings).not.toHaveBeenCalled();
+    expect(client.getModels).toHaveBeenLastCalledWith({ useGo: true, refresh: true });
+    expect(client.getUsage).toHaveBeenCalledTimes(2);
+    expect(onModelsChanged).toHaveBeenCalledTimes(1);
+    expect(keySection.textContent).toContain('****new');
+    expect(container.textContent).not.toContain(keyValue);
+    expect(collectElements(keySection, (el) => el.hasAttribute('data-credential-input'))).toHaveLength(0);
+
+    await click(byAttr(keySection, 'data-credential-clear'));
+    expect(credentialClient.saveCredentials).toHaveBeenLastCalledWith({ OPENCODE_API_KEY: '' });
+    expect(onModelsChanged).toHaveBeenCalledTimes(2);
+    expect(client.getUsage).toHaveBeenCalledTimes(2);
+    expect(keySection.textContent).toContain('Not configured');
+    expect(keySection.textContent).not.toContain('****new');
   });
 
   test('CSS avoids gradients, shadows, animations, and status tokens', () => {

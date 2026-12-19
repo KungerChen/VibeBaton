@@ -4,8 +4,9 @@ import { parseHash } from '../../lib/hashRoute';
 import { isWorkspaceIdentity } from '../../lib/workspaceEvents';
 import { DEFAULT_MEMORY_INJECT_CHARS } from './types';
 import type {
-  AddMemoryRequest, AdvancedConfig, AssistantConfig, AssistantConfigUpdate, AssistantExportRequest, AssistantExportResponse,
-  AssistantModelsResponse, AssistantProfile, AssistantProfileResponse, AssistantUsage,
+  AddMemoryRequest, AdvancedConfig, AssistantCompactResult, AssistantConfig, AssistantConfigUpdate, AssistantExportRequest,
+  AssistantExportResponse, AssistantModelsResponse, AssistantProfile, AssistantProfileResponse, AssistantQuota,
+  AssistantSessionTelemetry, AssistantUsage,
   CardError, CardReceipt, CardResult, CardView, ChatEvent, ChatRequest, ChatStopResponse,
   ConfirmCardResult, DismissCardResult, LogRecord, LogSession, MemoryItem, MemoryOverview, PatchMemoryRequest,
   ProbeResponse, RefreshCardResult, StudioDestination, WorkspaceDetails, WorkspaceIdentity,
@@ -36,7 +37,7 @@ function workspaceRequestPath(path: string, expectedWorkspace?: WorkspaceIdentit
 export interface AssistantChat {
   /** Resolves on a terminal event or successful local stop. HTTP and stream failures reject. */
   readonly finished: Promise<void>;
-  /** Stops the accepted server turn and aborts its local stream. Safe to call twice. */
+  /** Aborts the local stream immediately. Sends a server stop for an accepted turn. */
   stop(): Promise<ChatStopResponse | null>;
 }
 
@@ -303,32 +304,47 @@ export class AssistantApiClient {
     return this.json(`${ROOT}/chat/${encodeURIComponent(sessionId)}/stop`, 'POST');
   }
 
+  compactSession(sessionId: string, expectedWorkspace?: WorkspaceIdentity): Promise<AssistantCompactResult> {
+    const body = expectedWorkspace ? { expected_workspace: expectedWorkspace } : undefined;
+    return this.json(`${ROOT}/chat/${encodeURIComponent(sessionId)}/compact`, 'POST', body);
+  }
+
+  fetchSessionTelemetry(sessionId: string, expectedWorkspace?: WorkspaceIdentity): Promise<AssistantSessionTelemetry> {
+    return this.json(workspaceRequestPath(`${ROOT}/chat/${encodeURIComponent(sessionId)}/telemetry`, expectedWorkspace));
+  }
+
+  fetchQuota(provider: string, refresh = false): Promise<AssistantQuota> {
+    const query = new URLSearchParams({ provider });
+    if (refresh) query.set('refresh', '1');
+    return this.json(`${ROOT}/quota?${query}`);
+  }
+
   startChat(request: ChatRequest, onEvent: (event: ChatEvent) => void): AssistantChat {
     const controller = new AbortController();
-    let accept!: (sessionId: string | null) => void;
-    const accepted = new Promise<string | null>((resolve) => { accept = resolve; });
+    let sessionId: string | undefined;
     let closed = false;
     let stopping: Promise<ChatStopResponse | null> | undefined;
 
     const finished = this.streamChat(request, controller.signal, (event) => {
-      accept(event.session_id);
+      sessionId ??= event.session_id;
+      if (event.type === 'done' || event.type === 'error') closed = true;
       onEvent(event);
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) throw error;
+      // HTTP errors can already be on their way when a user clicks Stop.
+      if (!controller.signal.aborted || error instanceof ApiError) throw error;
     }).finally(() => {
       closed = true;
-      accept(null);
-    }).then(async () => { await stopping; });
+    });
 
     return {
       finished,
-      stop: () => stopping ??= accepted.then((sessionId) => {
-        if (closed || sessionId === null) return null;
-        // The first event confirms ownership of this turn and provides new session IDs.
-        const receipt = this.stopChat(sessionId);
+      stop: () => {
+        if (stopping) return stopping;
+        // Only the first event proves acceptance. The requested ID may belong to a competing turn.
+        stopping = !closed && sessionId ? this.stopChat(sessionId) : Promise.resolve(null);
         controller.abort();
-        return receipt;
-      }),
+        return stopping;
+      },
     };
   }
 
@@ -340,6 +356,10 @@ export class AssistantApiClient {
       body: JSON.stringify(request), signal,
     });
     await requireOk(response);
+    if (signal.aborted) {
+      void response.body?.cancel().catch(() => {});
+      return;
+    }
     const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
     if (contentType !== 'text/event-stream' || !response.body) {
       void response.body?.cancel().catch(() => {});

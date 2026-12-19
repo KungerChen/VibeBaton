@@ -9,7 +9,7 @@ from pathlib import Path
 from tests import repair_fixtures as fx
 from tests.test_engine_poll_and_cleanup import EngineHarness
 from vibebaton.cli_runner import CLIResult
-from vibebaton.engine import OrchestrationEngine, _scope_deferral_items
+from vibebaton.engine import OrchestrationEngine, _ZH_OUTPUT_LANGUAGE_NOTE, _scope_deferral_items
 from vibebaton.report import _known_limitations_section
 from vibebaton.rfc_checker import MISSING_BOUNDARIES_WARNING, check_rfc_readiness, extract_boundary_sections
 from vibebaton.schemas import ReviewVerdict, VerdictKind
@@ -88,6 +88,14 @@ class ReviewTierParsingTests(unittest.TestCase):
         feedback = OrchestrationEngine._milestone_review_feedback({**verdict.to_dict(), "fix_round": 1}, "rfc")
         self.assertNotIn("hook race", feedback)
         self.assertIn('"fix_round": 1', feedback)
+        self.assertTrue(feedback.startswith("```json\n"))
+        self.assertTrue(feedback.endswith("\n```"))
+
+    def test_milestone_review_feedback_extends_fence_past_backticks(self) -> None:
+        verdict = ReviewVerdict.from_dict(_review("MAJOR_REWORK", [_issue("bad ```code```", "blocking")]))
+        feedback = OrchestrationEngine._milestone_review_feedback(verdict.to_dict(), "rfc")
+        self.assertTrue(feedback.startswith("````json\n"))
+        self.assertTrue(feedback.endswith("\n````"))
 
 
 class P21ReplayTests(unittest.TestCase):
@@ -255,6 +263,50 @@ class ScopeDeferralTierTests(unittest.TestCase):
 
     def test_a_blocking_issue_still_rejects_the_deferral(self) -> None:
         self.assertEqual(self.deferred([_issue("real"), _issue("hook race", "known_limitation")]), [])
+
+
+class OutputLanguagePromptTests(EngineHarness):
+    def _set_rfc_snapshot(self, run_id: str, text: str) -> None:
+        snap = self.engine._runtime_dir(run_id) / "00_RFC.md"
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        snap.write_text(text, encoding="utf-8")
+        with self.store._connect() as conn:
+            conn.execute("UPDATE runs SET rfc_snapshot_path = ? WHERE id = ?", (str(snap.resolve()), run_id))
+
+    async def test_launch_locale_zh_appends_note_once_even_for_english_rfc(self) -> None:
+        run_id = self.store.create_run(
+            self.repo, self.rfc_path, guided_launch_selection={"locale": "zh"},
+        )
+        self._set_rfc_snapshot(run_id, "# English RFC\nImplement feature X.")
+        once = self.engine._with_output_language(run_id, "# Task\nDo work.")
+        self.assertIn(_ZH_OUTPUT_LANGUAGE_NOTE, once)
+        self.assertEqual(once.count(_ZH_OUTPUT_LANGUAGE_NOTE), 1)
+        twice = self.engine._with_output_language(run_id, once)
+        self.assertEqual(twice, once)
+
+        self.cli.side_effect = [CLIResult("ok", 0, "done", "", 1.0, [])]
+        await self.engine._invoke_role(
+            run_id=run_id, role_name="bulk_worker", prompt="# Task\nDo work.",
+            workdir=Path(self.repo), artifact_key="T1_exec", model_overrides={},
+        )
+        self.assertIn(_ZH_OUTPUT_LANGUAGE_NOTE, self.cli.call_args.kwargs["prompt"])
+
+    def test_launch_locale_en_overrides_chinese_rfc(self) -> None:
+        run_id = self.store.create_run(
+            self.repo, self.rfc_path, guided_launch_selection={"locale": "en"},
+        )
+        self._set_rfc_snapshot(run_id, "# 中文规范\n实现功能 X。")
+        prompt = "# Task\nDo work."
+        self.assertEqual(self.engine._with_output_language(run_id, prompt), prompt)
+
+    def test_missing_launch_locale_falls_back_to_rfc_locale(self) -> None:
+        zh_run = self.store.create_run(self.repo, self.rfc_path)
+        self._set_rfc_snapshot(zh_run, "# 中文规范\n实现功能 X。")
+        self.assertIn(_ZH_OUTPUT_LANGUAGE_NOTE, self.engine._with_output_language(zh_run, "# Task"))
+
+        en_run = self.store.create_run(self.repo, self.rfc_path)
+        self._set_rfc_snapshot(en_run, "# English RFC\nImplement feature X.")
+        self.assertEqual(self.engine._with_output_language(en_run, "# Task"), "# Task")
 
 
 if __name__ == "__main__":

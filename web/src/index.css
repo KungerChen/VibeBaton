@@ -16,6 +16,8 @@
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-press: 140ms;
   --dur-menu: 200ms;
+  --assistant-menu-shadow: 0 10px 15px -3px rgb(0 0 0 / .1), 0 4px 6px -4px rgb(0 0 0 / .1);
+  --assistant-toast-shadow: 0 4px 6px -1px rgb(0 0 0 / .1), 0 2px 4px -2px rgb(0 0 0 / .1);
 }
 
 :root,
@@ -38,6 +40,8 @@
   --selected-fg: #171715;
   --selected-border: #1c1c1a;
   --decor-tier: #a8622b;
+  --assistant-warning: #94600f;
+  --assistant-success: #2e7552;
   --status-progress: #2d5b94;
   --status-progress-soft: #eef2f7;
   --status-progress-border: #c4d2e4;
@@ -120,6 +124,8 @@
   --selected-fg: #f1f0eb;
   --selected-border: #f1f0eb;
   --decor-tier: #cf8a50;
+  --assistant-warning: #d6a85c;
+  --assistant-success: #6fb892;
   --status-progress: #7fa5d8;
   --status-progress-soft: #182230;
   --status-progress-border: #2f4a70;
@@ -445,10 +451,13 @@ html[data-liquid-vt='true']::view-transition-new(root) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-location-highlight='true'] {
+  :root:not([data-motion='full']) [data-location-highlight='true'] {
     animation: none;
   }
-  *, *::before, *::after {
+  :root:not([data-motion='full']),
+  :root:not([data-motion='full']) *,
+  :root:not([data-motion='full']) *::before,
+  :root:not([data-motion='full']) *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

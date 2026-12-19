@@ -184,6 +184,13 @@ async function mountInbox(element: ReactElement) {
     documentObj,
     externalInput,
     click,
+    async dispatchDocument(type: string, event: Record<string, unknown>) {
+      await act(async () => {
+        for (const cb of [...(documentListeners.get(type) ?? [])]) {
+          cb({ type, preventDefault() {}, stopPropagation() {}, ...event });
+        }
+      });
+    },
     trigger(): TestNode {
       const btn = container.find('BUTTON', (node) => node.attrs.has('aria-expanded'));
       assert(btn, 'Expected DecisionInbox trigger button with aria-expanded');
@@ -452,6 +459,22 @@ describe('DecisionInbox', () => {
       expect(decisionInboxSource, `Unexpected action identifier ${identifier}`).not.toContain(identifier);
     }
     expect(decisionInboxSource).not.toMatch(/\b(approve|reject|merge)\b/i);
+  });
+
+  test('stays open when clicking inside .assistant-root while outside clicks still close it', async () => {
+    const mounted = await mountInbox(createElement(DecisionInbox, { items: FIVE_ITEMS, locale: 'en', onOpen: vi.fn() }));
+    activeMount = mounted;
+    await mounted.click(mounted.trigger());
+    expect(mounted.trigger().attrs.get('aria-expanded')).toBe('true');
+
+    // Click inside .assistant-root: popover remains open.
+    const assistantButton = { closest: (sel: string) => (sel === '.assistant-root' ? {} : null) };
+    await mounted.dispatchDocument('mousedown', { target: assistantButton });
+    expect(mounted.trigger().attrs.get('aria-expanded')).toBe('true');
+
+    // Click outside both inbox and assistant: popover closes.
+    await mounted.dispatchDocument('mousedown', { target: mounted.externalInput });
+    expect(mounted.trigger().attrs.get('aria-expanded')).toBe('false');
   });
 });
 

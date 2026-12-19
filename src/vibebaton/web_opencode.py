@@ -2,12 +2,43 @@
 
 from __future__ import annotations
 
+import hashlib
+import threading
+import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import credentials, opencode_api, studio_settings
 
 if TYPE_CHECKING:
     from .web_server import _CanvasHTTPServer
+
+
+class QuotaCache:
+    """One short-lived meter snapshot per Studio instance, invalidated when account or plan changes."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._identity: tuple[bytes, bool] | None = None
+        self._until = 0.0
+        self._data: dict[str, object] = {}
+
+    def read(self, credentials_path: Path, *, refresh: bool) -> dict[str, object]:
+        key = opencode_api.resolve_opencode_api_key(credentials_path)
+        if not key:
+            return {}
+        go = studio_settings.load_opencode_use_go(credentials_path)
+        identity = (hashlib.sha256(key.encode()).digest(), go)
+        with self._lock:
+            if refresh or identity != self._identity or time.time() >= self._until:
+                fetch = opencode_api.fetch_go_quota if go else opencode_api.fetch_console_quota
+                self._data = fetch(key)
+                self._identity = identity
+                self._until = time.time() + 60
+                reset_at = self._data.get("reset_at")
+                if isinstance(reset_at, (int, float)):
+                    self._until = min(self._until, reset_at)
+            return self._data.copy()
 
 
 def get_status(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:

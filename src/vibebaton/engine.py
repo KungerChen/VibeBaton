@@ -105,6 +105,23 @@ from .workflow_recommend import ReadinessSnapshot, plan_flow, provider_hints
 _LOGGER = logging.getLogger(__name__)
 
 
+def _json_markdown_fence(value: Any) -> str:
+    """Serialize *value* as pretty JSON inside a Markdown fence longer than any inner backtick run."""
+    payload = json.dumps(value, indent=2, ensure_ascii=False)
+    max_ticks = max((len(match.group(0)) for match in re.finditer(r"`+", payload)), default=0)
+    fence = "`" * max(3, max_ticks + 1)
+    return f"{fence}json\n{payload}\n{fence}"
+
+
+_ZH_OUTPUT_LANGUAGE_NOTE = (
+    "## Output Language\n"
+    "Write all human-readable prose (summaries, explanations, review messages, "
+    "`suggested_fix`, `escalate_reason`, and progress notes) in Simplified Chinese. "
+    "Keep JSON keys, verdict enums (`PASS`, `MINOR_FIX`, `MAJOR_REWORK`, `PLAN_AMENDMENT`), "
+    "file paths, code, identifiers, and shell commands in English."
+)
+
+
 def is_leaf_task(plan: PlanDAG, milestone_id: str, task_id: str) -> bool:
     """Return whether the task exists and has no dependents in its milestone."""
     for milestone in plan.milestones:
@@ -1604,6 +1621,28 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                     pass
             return res
 
+    def _run_locale(self, run_id: str) -> str:
+        """Resolve the run's output language from its launch selection or RFC snapshot."""
+        for event in reversed(self.store.get_events(run_id, limit=-1)):
+            if event["kind"] == "guided_launch_selection":
+                raw = event.get("payload_json")
+                try:
+                    payload = json.loads(raw) if isinstance(raw, str) and raw else {}
+                except (TypeError, ValueError):
+                    payload = {}
+                if isinstance(payload, dict) and payload.get("locale") in ("zh", "en"):
+                    return str(payload["locale"])
+        run = self.store.get_run(run_id)
+        if run is None:
+            return "en"
+        return diagnosis.rfc_locale(run, self._runtime_dir(run_id))
+
+    def _with_output_language(self, run_id: str, prompt: str) -> str:
+        """Append a scoped Simplified Chinese prose rule when the run language is ``zh``."""
+        if self._run_locale(run_id) == "zh" and _ZH_OUTPUT_LANGUAGE_NOTE not in prompt:
+            return f"{prompt.rstrip()}\n\n{_ZH_OUTPUT_LANGUAGE_NOTE}\n"
+        return prompt
+
     async def _invoke_role(
         self,
         run_id: str,
@@ -1700,6 +1739,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         else:
             system_prefix = self._load_prompt_template(role)
         full_prompt = f"{system_prefix.strip()}\n\n---\n\n{prompt}" if system_prefix.strip() else prompt
+        full_prompt = self._with_output_language(run_id, full_prompt)
 
         def scene_fallback(target: str, reason: str) -> None:
             self.store.log_event(
@@ -2685,6 +2725,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         """panel.InvokeProvider adapter: cooldown waits, concurrency slots and fallback walking."""
         # Keep the transport in sync with the isolation and prompt selected by the panel phase.
         cfg = panel_cfg or self.cfg
+        prompt = self._with_output_language(run_id, prompt)
         targets = [(provider, model)] + [(fb.provider, fb.model) for fb in fallback]
         res: CLIResult | None = None
         for name, target_model in targets:
@@ -3898,7 +3939,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                             step_up_target = None
                             feedback_context = (
                                 "Reviewer requested MAJOR_REWORK and escalated this task:\n"
-                                + json.dumps(verdict.rework_dict(), indent=2, ensure_ascii=False)
+                                + _json_markdown_fence(verdict.rework_dict())
                             )
                             self.store.log_event(
                                 run_id,
@@ -3918,7 +3959,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                         )
                         return False
                     else:
-                        review_json = json.dumps(verdict.rework_dict(), indent=2, ensure_ascii=False)
+                        review_json = _json_markdown_fence(verdict.rework_dict())
                         review_feedback = (
                             f"Reviewer requested {verdict.verdict.value}. Address every blocking_issue:\n"
                             + review_json
@@ -4008,7 +4049,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                             )
                             feedback_context = (
                                 f"Reviewer requested {verdict.verdict.value}. Address every blocking_issue:\n"
-                                + json.dumps(verdict.rework_dict(), indent=2, ensure_ascii=False)
+                                + _json_markdown_fence(verdict.rework_dict())
                             )
                             continue
                         elif malformed:
@@ -4283,7 +4324,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         deferral_ids = [item["deferral_id"] for item in deferrals]
         label = "Scope Deferral Integration" if round_zero else "Remediation"
         deferral_section = (
-            "## Open scope deferrals\n" + json.dumps(deferrals, indent=2, ensure_ascii=False) + "\n\n"
+            "## Open scope deferrals\n" + _json_markdown_fence(deferrals) + "\n\n"
             if deferrals else ""
         )
         retry_section = ""
@@ -4473,7 +4514,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
     @staticmethod
     def _milestone_review_feedback(review: dict[str, Any], rfc_text: str) -> str:
         review = {k: v for k, v in review.items() if k not in ("known_limitations", "downgraded_from")}
-        feedback = json.dumps(review, indent=2, ensure_ascii=False)
+        feedback = _json_markdown_fence(review)
         if review.get("verdict") == VerdictKind.PLAN_AMENDMENT:
             return (
                 "Resolve blockers within the existing RFC. Preserve its requirements and approval scope.\n\n"
@@ -4904,7 +4945,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             deferrals_key += ", `resolved_deferral_ids` (as described above)"
             closure_section = (
                 "## Pending scope deferrals\n"
-                f"{json.dumps(pending_scope_deferrals, indent=2, ensure_ascii=False)}\n\n"
+                f"{_json_markdown_fence(pending_scope_deferrals)}\n\n"
                 "Verify each deferral against the integrated implementation and milestone gate receipts. "
                 "Describe each deferral_id's implementation and verification evidence in `summary`. "
                 "Return `PASS` only if every deferral is closed and include every confirmed ID exactly once "

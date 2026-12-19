@@ -9,6 +9,7 @@ import type { ContextDivider as ContextDividerData } from './types';
 const DIVIDER: ContextDividerData = {
   kind: 'compacted',
   note: 'Kept the recent turns.',
+  released_tokens: 1260,
   archived_messages: [
     { role: 'user', content: 'Old question', tool_calls: [], tool_call_id: null },
     { role: 'assistant', content: 'Old answer', tool_calls: [], tool_call_id: null },
@@ -29,7 +30,8 @@ describe('ContextDivider', () => {
 
     expect(html).toContain('<details');
     expect(html).toContain('<summary');
-    expect(html).toContain('Earlier conversation was tidied automatically');
+    expect(html).toContain('Earlier conversation compacted');
+    expect(html).toContain('Freed 1.3K');
     expect(html).toContain('Kept the recent turns.');
     expect(html).toContain('Old question');
     expect(html).toContain('Old answer');

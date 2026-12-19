@@ -11,7 +11,7 @@ export const deepseek_bulk_factory: WorkflowGraph = {
     'Bulk test generation with DSH',
   ],
   category: 'bulk_batch',
-  required_providers: ['dsh_opencode'],
+  required_providers: ['opencode_cli'],
   cost_tier: 'low',
   nodes: [
     {
@@ -20,7 +20,7 @@ export const deepseek_bulk_factory: WorkflowGraph = {
       label: 'Batch Planning (DSH)',
       role: 'tactical_planner',
       position: { x: 80, y: 160 },
-      config: { provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@max' },
+      config: { provider: 'opencode_cli', model: 'deepseek-v4.1-flash@max' },
     },
     {
       id: 'worker',
@@ -28,7 +28,7 @@ export const deepseek_bulk_factory: WorkflowGraph = {
       label: 'Parallel Batch Workers (DSH)',
       role: 'bulk_worker',
       position: { x: 380, y: 160 },
-      config: { provider: 'dsh_opencode', model: 'deepseek-v4.1-flash@max', concurrency: 4 },
+      config: { provider: 'opencode_cli', model: 'deepseek-v4.1-flash@max', concurrency: 4 },
     },
     {
       id: 'gate',

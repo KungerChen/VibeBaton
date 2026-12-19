@@ -201,6 +201,27 @@ def read_dsh_credential_refs(path: Path | None = None) -> frozenset[str]:
     return frozenset(names)
 
 
+def provider_required_keys(provider: str) -> tuple[str, ...] | None:
+    """Return required env key names for ``provider``, or ``None`` if none are required."""
+    if provider in PROVIDER_KEY_MAP:
+        return PROVIDER_KEY_MAP[provider]
+    from . import dsh_profiles
+
+    discovered = dsh_profiles.get_discovered_dsh_provider(provider)
+    if discovered is not None and discovered.api_key_env:
+        return (discovered.api_key_env,)
+    return None
+
+
+def is_dsh_credential_provider(provider: str) -> bool:
+    """Whether ``provider`` loads keys from DSH's own ``~/.dsh/.credentials.yaml`` store."""
+    if provider in DSH_CREDENTIAL_PROVIDERS:
+        return True
+    from . import dsh_profiles
+
+    return dsh_profiles.get_discovered_dsh_provider(provider) is not None
+
+
 def provider_keys_ready(
     provider: str, present_keys: Collection[str], dsh_refs: Collection[str] = (),
     provider_env: Mapping[str, str] | None = None,
@@ -208,13 +229,13 @@ def provider_keys_ready(
     """Whether ``provider``'s required keys are in place: each in ``present_keys`` or set (non-empty) in the
     provider's configured ``provider_env``, or, for a provider that uses DSH's credential store, all in
     ``dsh_refs``. Providers without required keys are ready."""
-    required = PROVIDER_KEY_MAP.get(provider)
+    required = provider_required_keys(provider)
     if required is None:
         return True
     provider_env = provider_env or {}
     if all(key in present_keys or provider_env.get(key) for key in required):
         return True
-    return provider in DSH_CREDENTIAL_PROVIDERS and all(key in dsh_refs for key in required)
+    return is_dsh_credential_provider(provider) and all(key in dsh_refs for key in required)
 
 
 def _replace_credentials(path: Path, local: dict[str, object]) -> None:
@@ -281,7 +302,7 @@ def resolve_env_for_provider(
         keys = (provider.api_key_env,) if provider.api_key_env else ()
     else:
         name = provider.name if isinstance(provider, ProviderConfig) else provider
-        keys = PROVIDER_KEY_MAP.get(name, ())
+        keys = provider_required_keys(name) or ()
     keys = tuple(key for key in keys if key not in os.environ)
     if not keys:
         return {}
@@ -426,7 +447,8 @@ def probe_role_or_provider(
         return reply(False, "Probe timeout must be positive and finite.")
 
     is_http = provider_cfg.type == "http"
-    credential_keys = SUPPORTED_KEYS
+    extra_required = () if is_http else (provider_required_keys(target) or ())
+    credential_keys = SUPPORTED_KEYS + tuple(k for k in extra_required if k not in SUPPORTED_KEYS)
     if is_http and provider_cfg.api_key_env:
         credential_keys += (provider_cfg.api_key_env,)
     subscription = None if is_http else _SUBSCRIPTION_CLI.get(target)
@@ -447,7 +469,7 @@ def probe_role_or_provider(
                 return
             local = {}
 
-        keys = () if is_http else PROVIDER_KEY_MAP.get(target, ())
+        keys = () if is_http else (provider_required_keys(target) or ())
         missing = [key for key in keys if not _credential_value(key, local)[0]]
         # The same rule as the lineup scan and the readiness snapshot: the provider's configured env and,
         # for a provider that reads it, DSH's own credential store also supply a key.

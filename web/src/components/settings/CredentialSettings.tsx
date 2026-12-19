@@ -5,15 +5,21 @@ import { notifyLandingData } from '../../lib/locationLanding';
 import type { CredentialStatus, CredentialVerifyResult } from '../../types/graph';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { OpenCodeApiSettings, type OpenCodeKeyEditorProps } from './OpenCodeApiSettings';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
 export interface CredentialSettingsProps {
   client: Pick<BatonApiClient, 'listCredentials' | 'saveCredentials'>
     & Partial<Pick<BatonApiClient, 'verifyCredential' | 'getAnthropicWorkspace' | 'updateAnthropicWorkspace'>>;
   onToast(message: string, kind?: 'ok' | 'err'): void;
-  onModelsChanged?(): void;
 }
+
+export interface CredentialStatusSource {
+  client: CredentialSettingsProps['client'];
+  statuses: CredentialStatus[];
+  onStatuses(statuses: CredentialStatus[]): void;
+}
+
+export const OPENCODE_CREDENTIAL_KEY = 'OPENCODE_API_KEY';
 
 /** The keys Studio keeps, as the server reports them; null until loaded or when there is no client. */
 export function useCredentialStatuses(client: CredentialSettingsProps['client'] | undefined) {
@@ -27,45 +33,10 @@ export function useCredentialStatuses(client: CredentialSettingsProps['client'] 
   return [statuses, setStatuses] as const;
 }
 
-function OpenCodeKeyEditor({ client, busy, copy, onSave }: OpenCodeKeyEditorProps) {
-  const id = useId();
-  const [keyInput, setKeyInput] = useState('');
-
-  async function save() {
-    const updated = await client.updateSettings({ api_key: keyInput.trim() });
-    setKeyInput('');
-    return updated;
-  }
-
-  return (
-    <div className="opencode-settings__key-row">
-      <Input
-        id={`${id}-key`}
-        aria-label={copy.apiKey}
-        type="password"
-        autoComplete="off"
-        spellCheck={false}
-        data-opencode-key-input="true"
-        value={keyInput}
-        disabled={busy}
-        placeholder={copy.apiKeyPlaceholder}
-        onChange={(event) => setKeyInput(event.currentTarget.value)}
-      />
-      <Button
-        size="sm"
-        variant="outline"
-        data-opencode-save-key="true"
-        disabled={busy || !keyInput.trim()}
-        onClick={() => void onSave(save)}
-      >
-        {copy.saveKey}
-      </Button>
-    </div>
-  );
-}
-
 /** Enter, replace or clear the keys Studio keeps in the local credentials file. Values are write-only here. */
-export function CredentialSettings({ client, onToast, onModelsChanged }: CredentialSettingsProps) {
+export function CredentialSettings({ client, onToast, renderOpenCode }: CredentialSettingsProps & {
+  renderOpenCode?(credentials: CredentialStatusSource): ReactNode;
+}) {
   const { messages } = useI18n();
   const copy = messages.credentials;
   const [statuses, setStatuses] = useCredentialStatuses(client);
@@ -74,10 +45,11 @@ export function CredentialSettings({ client, onToast, onModelsChanged }: Credent
   useEffect(() => { if (statuses) notifyLandingData(); }, [statuses]);
 
   if (!statuses) return null;
+  const rows = renderOpenCode ? statuses.filter(({ provider_key }) => provider_key !== OPENCODE_CREDENTIAL_KEY) : statuses;
   return (
     <SettingsGroup id="settings-credentials" title={copy.title} scope="device" note={copy.help}>
-      <CredentialRows client={client} onToast={onToast} statuses={statuses} onStatuses={setStatuses} />
-      <OpenCodeApiSettings KeyEditor={OpenCodeKeyEditor} onToast={onToast} onModelsChanged={onModelsChanged} />
+      <CredentialRows client={client} onToast={onToast} statuses={rows} onStatuses={setStatuses} />
+      {renderOpenCode?.({ client, statuses, onStatuses: setStatuses })}
     </SettingsGroup>
   );
 }
@@ -87,19 +59,22 @@ export interface CredentialRowsProps extends CredentialSettingsProps {
   onStatuses(statuses: CredentialStatus[]): void;
   /** Runs after a key was saved or cleared. */
   onSaved?(): void;
+  disabled?: boolean;
+  onWriteStateChange?(busy: boolean): void;
   /** Lists these keys in this order instead of `statuses`; a key without a status renders through `renderOther`. */
   keys?: readonly string[];
   renderOther?(key: string): ReactNode;
 }
 
 /** One editable row per stored key: set, replace, clear and check. Shared by Settings and the blueprint setup. */
-export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved, keys, renderOther }: CredentialRowsProps) {
+export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved, keys, renderOther, disabled, onWriteStateChange }: CredentialRowsProps) {
   const { messages } = useI18n();
   const copy = messages.credentials;
   const id = useId();
   const [editing, setEditing] = useState<string | null>(null);
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
+  const blocked = busy || disabled;
   const [checking, setChecking] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, CredentialVerifyResult>>({});
 
@@ -126,7 +101,9 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved,
   }
 
   async function write(key: string, next: string) {
+    if (blocked) return;
     setBusy(true);
+    onWriteStateChange?.(true);
     // A new or cleared key makes the last check stale.
     setResults(({ [key]: _stale, ...rest }) => rest);
     try {
@@ -139,6 +116,7 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved,
     } finally {
       setValue('');
       setBusy(false);
+      onWriteStateChange?.(false);
     }
   }
 
@@ -161,24 +139,24 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved,
           {editing === key ? (
             <form className="settings-credential-form" onSubmit={(event) => {
               event.preventDefault();
-              if (value.trim() && !busy) void write(key, value.trim());
+              if (value.trim() && !blocked) void write(key, value.trim());
             }}>
               <Input id={fieldId} type="password" autoComplete="off" spellCheck={false} placeholder={copy.placeholder}
-                value={value} onChange={(event) => setValue(event.currentTarget.value)} data-credential-input={key} />
-              <Button type="submit" size="sm" variant="outline" disabled={busy || !value.trim()}>{copy.save}</Button>
-              <Button type="button" size="sm" variant="ghost" disabled={busy}
+                value={value} disabled={blocked} onChange={(event) => setValue(event.currentTarget.value)} data-credential-input={key} />
+              <Button type="submit" size="sm" variant="outline" disabled={blocked || !value.trim()}>{copy.save}</Button>
+              <Button type="button" size="sm" variant="ghost" disabled={blocked}
                 onClick={() => { setEditing(null); setValue(''); }}>{copy.cancel}</Button>
             </form>
           ) : <>
             {status.configured && client.verifyCredential && (
-              <Button size="sm" variant="outline" disabled={busy || checking !== null} data-credential-check={key}
+              <Button size="sm" variant="outline" disabled={blocked || checking !== null} data-credential-check={key}
                 onClick={() => void check(key)}>{checking === key ? copy.checking : copy.check}</Button>
             )}
             {status.source !== 'env' && <>
-            <Button size="sm" variant="outline" disabled={busy} data-credential-edit={key}
+            <Button size="sm" variant="outline" disabled={blocked} data-credential-edit={key}
               onClick={() => { setEditing(key); setValue(''); }}>{status.configured ? copy.replace : copy.set}</Button>
             {status.source === 'local_file' && (
-              <Button size="sm" variant="ghost" disabled={busy} data-credential-clear={key}
+              <Button size="sm" variant="ghost" disabled={blocked} data-credential-clear={key}
                 onClick={() => void write(key, '')}>{copy.clear}</Button>
             )}
             </>}

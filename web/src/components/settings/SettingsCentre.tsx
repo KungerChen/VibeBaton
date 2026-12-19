@@ -1,12 +1,13 @@
 import { TermHostProvider } from '../term/TermHost';
 import './SettingsCentre.css';
-import { Fragment, useEffect, useId, useRef, type RefObject } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, type RefObject } from 'react';
 import { X } from 'lucide-react';
 import type { ApiMode, BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { SETTINGS_SECTIONS, type SettingsSection } from '../../lib/hashRoute';
 import { highlightElement, notifyLandingData, registerLanding, type LandingResult } from '../../lib/locationLanding';
 import { useExclusiveOverlay } from '../../lib/overlay';
+import { syncAssistantHost } from '../assistant/AssistantRoot';
 import { assistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { GuidedSetupStep } from '../guided/GuidedSetupStep';
@@ -22,6 +23,7 @@ import { DataSection } from './DataSection';
 import { AssistantSettings } from './AssistantSettings';
 import { CliScanCacheSetting } from './CliScanCacheSetting';
 import { CredentialSettings } from './CredentialSettings';
+import { OpenCodeApiSettings } from './OpenCodeApiSettings';
 
 export { LANDING_IDS };
 
@@ -63,10 +65,15 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
   useEffect(() => {
     if (local) warmProjectCache(client);
   }, [client, local]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = ref.current;
-    dialog?.showModal();
-    return () => { if (dialog?.open) dialog.close(); };
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    syncAssistantHost();
+    return () => {
+      if (dialog.open) dialog.close();
+      syncAssistantHost();
+    };
   }, []);
   useEffect(() => {
     const dialog = ref.current;
@@ -123,7 +130,10 @@ export function SettingsCentre({ section, onNavigate, onClose, client, mode, per
           {/* Most-used first: the tools and their checks, then keys, then the scan cache. */}
           <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}
             activePrimary={false} onReady={() => {}} onCatalogSynced={onDefaultsSaved} />
-          <CredentialSettings client={client} onToast={onToast} onModelsChanged={onDefaultsSaved} />
+          <CredentialSettings client={client} onToast={onToast}
+            renderOpenCode={(credentials) => (
+              <OpenCodeApiSettings credentials={credentials} onToast={onToast} onModelsChanged={onDefaultsSaved} />
+            )} />
           <CliScanCacheSetting client={client} onToast={onToast} />
         </>}
         {section === 'assistant' && local && <AssistantSettings onToast={onToast} running={running}
