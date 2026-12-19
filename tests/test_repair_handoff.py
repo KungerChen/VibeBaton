@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from tests import test_repair_recovery as golden
+from tests.repair_fixtures import legacy_sample
 from vibebaton import diagnosis
 from vibebaton.db import StateStore, _plan_handoff, handoff_verification
 from vibebaton.diagnosis import DiagnosisError
@@ -71,6 +72,8 @@ class HandoffStoreFixture(unittest.TestCase):
         rfc.write_text("Fixture RFC", encoding="utf-8")
         self.store = StateStore(tmp / "state.db")
         self.run = self.store.create_run(self.repo, rfc, run_id="handoff")
+        if not self.v1:
+            legacy_sample(self.store, self.run)
         self.store.register_plan(self.run, plan(self.shared))
         with self.store._connect() as conn:
             conn.execute("UPDATE milestones SET branch_name='baton/ms' WHERE id='M1'")

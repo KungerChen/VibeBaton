@@ -26,6 +26,7 @@ from unittest.mock import AsyncMock, patch
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.process_tree_probe import require_process_tree_kill
 from tests.test_engine_poll_and_cleanup import EngineHarness
 from vibebaton import cli_runner, gate_log_io, live_output
@@ -950,6 +951,8 @@ class LiveEngineWiringTests(EngineHarness):
     def setUp(self) -> None:
         super().setUp()
         self.run_id = self.store.create_run(self.repo, self.rfc_path)
+        # Direct CLI/HTTP wiring in EngineHarness has no Git checkout or authorized writer.
+        fx.legacy_sample(self.store, self.run_id)
         self.live_dir = self.engine._runtime_dir(self.run_id) / "live"
         self.http = self.enterContext(patch("vibebaton.http_provider.run_http_provider", AsyncMock(return_value=OK)))
         self.at_event: list[tuple[str, bool]] = []

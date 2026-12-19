@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from tests import repair_fixtures as fx
 from tests.test_engine_poll_and_cleanup import EngineHarness
 from vibebaton.cli_runner import CLIResult
 from vibebaton.engine import _ReviewerUnavailable
@@ -51,10 +52,11 @@ class ReviewerFallbackTests(EngineHarness):
         self.assertEqual(self.providers_called(), ["main"])
 
     async def test_a_review_no_reviewer_could_run_stops_instead_of_rejecting(self) -> None:
+        run_id = fx.legacy_sample(self.store, self.run_id())
         self.cli.side_effect = [REVIEW_FAILED, REVIEW_FAILED]
         with self.assertRaises(_ReviewerUnavailable) as raised:
             await self.engine._run_review(
-                run_id=self.run_id(), reviewer_role="milestone_reviewer", target_id="M1", context_title="M1",
+                run_id=run_id, reviewer_role="milestone_reviewer", target_id="M1", context_title="M1",
                 acceptance_criteria=["works"], diff_text="", workdir=Path(self.repo), artifact_key="M1_review",
                 overrides={}, milestone_id="M1",
             )

@@ -660,7 +660,7 @@ class TestTraceResume(PanelEngineTestCase):
         self.assertFalse([role for role, _ in self.calls if role.startswith("panel_")])
 
     def test_resume_with_master_spec_only_writes_no_trace(self) -> None:
-        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        run_id = self._planned_run("panel")
         panel_dir = self.repo / ".baton" / "runs" / run_id / "panel"
         panel_dir.mkdir(parents=True)
         (panel_dir / "master_spec.md").write_text("SAVED-SPEC from an earlier attempt", encoding="utf-8")

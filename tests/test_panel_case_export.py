@@ -13,6 +13,7 @@ from vibebaton.case_export import audit_serialized, export_sanitized_case
 from vibebaton.db import StateStore
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskStatus
 
+from tests import repair_fixtures as fx
 from tests.test_case_export import _GOLDEN_FIXTURE, _GOLDEN_START, _seed_run, _write_role_config
 
 
@@ -28,6 +29,7 @@ def _seed_panel_run(tmp_path: Path) -> tuple[StateStore, str, Path]:
     run_id = store.create_run(
         repo_path, repo_path / "00_RFC.md", mode="panel", run_id="run-panel",
     )
+    fx.legacy_sample(store, run_id)
     store.log_event(run_id, "panel_started", message="Panel started", payload={"member_count": 2})
     store.log_event(run_id, "panel_member_completed", message="Specialist finished", payload={
         "member_id": "safety",

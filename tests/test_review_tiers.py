@@ -6,6 +6,7 @@ import json
 import unittest
 from pathlib import Path
 
+from tests import repair_fixtures as fx
 from tests.test_engine_poll_and_cleanup import EngineHarness
 from vibebaton.cli_runner import CLIResult
 from vibebaton.engine import OrchestrationEngine, _scope_deferral_items
@@ -211,6 +212,7 @@ class ReviewEventTests(EngineHarness):
 
     async def test_a_downgraded_review_is_logged_and_the_prompt_asks_for_tiers(self) -> None:
         run_id = self.store.create_run(self.repo, self.rfc_path)
+        fx.legacy_sample(self.store, run_id)
         self.cli.side_effect = [CLIResult("ok", 0, VERDICT, "", 1.0, [])]
         verdict = await self.engine._run_review(
             run_id=run_id, reviewer_role="milestone_reviewer", target_id="M1", context_title="M1",
@@ -227,6 +229,7 @@ class ReviewEventTests(EngineHarness):
 
     async def test_a_plain_review_logs_nothing(self) -> None:
         run_id = self.store.create_run(self.repo, self.rfc_path)
+        fx.legacy_sample(self.store, run_id)
         self.cli.side_effect = [CLIResult("ok", 0, json.dumps(_review("PASS", [])), "", 1.0, [])]
         await self.engine._run_review(
             run_id=run_id, reviewer_role="milestone_reviewer", target_id="M1", context_title="M1",
