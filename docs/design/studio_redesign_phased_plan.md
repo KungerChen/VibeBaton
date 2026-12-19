@@ -1,23 +1,23 @@
 # VibeBaton Studio 全站重构完整分期落地方案
 
 > **核心原则**：**易用 · 优雅 · 美观**
-> **施工节奏**：衔接当前 Phase 31，本方案规划 Phase 32–37（对应 P0–P5），每期可独立转写为 `.baton/00_RFC.md`。
-> **状态**：立项蓝本（待各期 RFC 细化）
+> **施工节奏**：衔接 Phase 31，本方案规划界面轨 UI-P0–UI-P5（原稿称 Phase 32–37 / P0–P5，已按三方会审决议改名；下文简称 P0–P5 均指 UI-P*），每期可独立转写为 `.baton/00_RFC.md`。
+> **状态**：立项蓝本（待各期 RFC 细化）。**2026-12-19 起，范围以[三方会审决议](TRI_REVIEW_DECISIONS_20261218.md)为准**：期号对照、执行顺序与已取消条目见[执行计划](studio_redesign_ai_execution_plan.md)第〇节，各节开头的「〔决议〕」提示列出受影响的条目；原稿见提交 `6a4cd400`。
 
 ## 1. 顶部元信息
 
 ### 1.1 已定稿交互式原型
 
-| 原型 | 可点击链接 | 可复制 Windows 路径 |
+| 原型 | 链接 | 仓库内路径 |
 |---|---|---|
-| Studio 全站对比原型 | [studio_full_redesign_showcase.html](file:///C:/Users/A/.gemini/antigravity/brain/d60d0bb7-e155-47f4-86f5-5fdfc014ac3a/studio_full_redesign_showcase.html) | `C:\Users\A\.gemini\antigravity\brain\d60d0bb7-e155-47f4-86f5-5fdfc014ac3a\studio_full_redesign_showcase.html` |
-| 助手基准对比原型 | [assistant_full_redesign_before_after.html](file:///C:/Users/A/.gemini/antigravity/brain/d60d0bb7-e155-47f4-86f5-5fdfc014ac3a/assistant_full_redesign_before_after.html) | `C:\Users\A\.gemini\antigravity\brain\d60d0bb7-e155-47f4-86f5-5fdfc014ac3a\assistant_full_redesign_before_after.html` |
+| Studio 全站对比原型 | [studio_full_redesign_showcase.html](studio_full_redesign_showcase.html) | `docs/design/studio_full_redesign_showcase.html` |
+| 助手基准对比原型 | [assistant_full_redesign_before_after.html](assistant_full_redesign_before_after.html) | `docs/design/assistant_full_redesign_before_after.html` |
 
 ### 1.2 命名约定
 
-- **P0–P5** 专指本方案的施工阶段。
+- **P0–P5** 专指本方案的施工阶段，正式期号为 UI-P0–UI-P5C（对照见执行计划第〇节）；`Phase 32–36` 专指功能主线，两者不得混用。
 - **页1–页6** 指 `studio_opus_decisions.json` 的六个页面。终审文档里的 "P1–P6" 在本文一律改称页1–页6，避免与阶段混淆。
-- **A1–A3** 指《助手重构方案书》内部的 Phase 1–3（后端遥测 / 前端重构 / 全量回归）。助手是独立轨道，不占用 Phase 32–37 编号。
+- **A1–A3** 指《助手重构方案书》内部的 Phase 1–3（后端遥测 / 前端重构 / 全量回归）。助手是独立轨道，不占用 UI-P* 编号；其中 A1、A2 已在主工作区实现并撤销重做立项（决议二.1）。
 
 ### 1.3 与《助手重构方案书》的协同与去重
 
@@ -34,7 +34,9 @@
 | 面板宽度 | 各自负责 | 助手面板在工作台外侧（320–480px），Inspector 在工作台内侧（默认 380px）。Inspector 是否退化为底部 sheet 按**工作台容器宽度**判断，不按视口 |
 | 文案 | 各自负责 | 助手继续用 `assistant/strings.ts`，主工作台用 `i18n/messages.ts`，不合并文件，但遵循同一术语表 |
 
-**推荐时序**：A1 是纯后端，可与 P0 并行。A2 在 P0 合入后启动，可与 P1–P5 并行。A3 并入本方案 P5 的全量回归门禁。
+> 〔决议二.1、二.3、二.7、二.10〕上表归属已调整：A1、A2 已实现并撤销重做立项；`providerQuota.ts` 归 Phase 35-M2，区分 `account_quota` / `channel_cooldown` / `assistant_local` 三域；Inspector 退化按扣除助手遮挡的有效宽度判断。以[执行计划](studio_redesign_ai_execution_plan.md) 4.2 为准。
+
+**推荐时序**（已作废）：执行顺序按决议第五节 Step 0–12；A3 并入 UI-P5C。
 
 ### 1.4 前提与待核对项
 
@@ -53,22 +55,18 @@
 
 | 期号 / P 阶段 | 名称与核心目标 | 覆盖页面 / 模块 | 前置依赖 | 规模 | 风险 | 自举并行可行性 |
 |---|---|---|---|---|---|---|
-| **Phase 32 / P0** | 设计系统底座与跨页契约：UI 基元、浮层栈、Token、动效、文案规则。不改页面布局 | `ui/*`、`lib/*`、`index.css`、`i18n/*` | Phase 31 | M | 低 | 可与助手 A1 并行。自身宜单工作树串行，因为它是所有后续期的公共依赖 |
-| **Phase 33 / P1** | 全局外壳与导航：44px 顶栏、溢出菜单、命令面板、收件箱、术语表、全局 Toast、Guided / Lab 切换 | 页1；`HeaderBar`、`palette/*`、`term/*`、`App.tsx` | P0 | M | 中 | 需先于 P2–P5 合入，因为它独占 `App.tsx` 与 `HeaderBar`。可与助手 A2 并行 |
-| **Phase 34 / P2** | 蓝图立项页：微徽章 + popover、52px 动作坞、渐进披露、RFC sheet、设置深链 | 页2；`blueprint/*`、`guided/` 立项相关、`inspector/wizard/*` | P0、P1 | M | 中 | 可与 P3 并行，文件基本不相交，共享点只有 `GuidedWorkbench.tsx` 与 `messages.ts` |
-| **Phase 35 / P3** | 运行监控页：统一 Inspector、日志坞与动作坞合一、实时数据呈现规范 | 页3；`guided/` 运行相关 | P0、P1 | L | 高 | 可与 P2 并行。P4 必须等它合入 |
-| **Phase 36 / P4** | 终审签收页：「结论 → 证据 → 变更」骨架、状态机 primary、批注草稿、破坏性模态 | 页4；`guided/` 签收相关、`signoff_diff.py` | P3 | L | 高 | 串行于 P3 之后。可与 P5 的设置轨并行 |
-| **Phase 37 / P5** | Workflow Lab 与设置中心，以及全站清零收口（`--status-*`、`Badge` 变体、`ScopeBadge`、原生 `<select>`） | 页5、页6；`lab/*`、画布、`settings/*`、`transfer/*` | P0、P1。清零收口需 P2–P4 全部合入 | L | 高（Lab）/ 中（设置） | 拆成 5A（Lab）与 5B（设置）两棵工作树并行，最后做 5C 清零与全量回归 |
+| **UI-P0** | 设计系统底座与跨页契约：UI 基元、浮层栈、Token、动效、文案规则。不改页面布局 | `ui/*`、`lib/*`、`index.css`、`i18n/*` | Phase 31 | M | 低 | 可与助手 A1 并行。自身宜单工作树串行，因为它是所有后续期的公共依赖 |
+| **UI-P1a / UI-P1b** | 全局外壳与导航：44px 顶栏、溢出菜单、命令面板、收件箱、术语表、全局 Toast、Guided / Lab 切换 | 页1；`HeaderBar`、`palette/*`、`term/*`、`App.tsx` | P0 | M | 中 | 需先于 P2–P5 合入，因为它独占 `App.tsx` 与 `HeaderBar`。可与助手 A2 并行 |
+| **UI-P2** | 蓝图立项页：微徽章 + popover、52px 动作坞、渐进披露、RFC sheet、设置深链 | 页2；`blueprint/*`、`guided/` 立项相关、`inspector/wizard/*` | P0、P1 | M | 中 | 可与 P3 并行，文件基本不相交，共享点只有 `GuidedWorkbench.tsx` 与 `messages.ts` |
+| **UI-P3** | 运行监控页：统一 Inspector、日志坞与动作坞合一、实时数据呈现规范 | 页3；`guided/` 运行相关 | P0、P1 | L | 高 | 可与 P2 并行。P4 必须等它合入 |
+| **UI-P4** | 终审签收页：「结论 → 证据 → 变更」骨架、状态机 primary、批注草稿、破坏性模态 | 页4；`guided/` 签收相关、`signoff_diff.py` | P3 | L | 高 | 串行于 P3 之后。可与 P5 的设置轨并行 |
+| **UI-P5A / UI-P5C**（5B 并入 UI-P1b） | Workflow Lab 与设置中心，以及全站清零收口（`--status-*`、`Badge` 变体、`ScopeBadge`、原生 `<select>`） | 页5、页6；`lab/*`、画布、`settings/*`、`transfer/*` | P0、P1。清零收口需 P2–P4 全部合入 | L | 高（Lab）/ 中（设置） | 拆成 5A（Lab）与 5B（设置）两棵工作树并行，最后做 5C 清零与全量回归 |
+
+> 〔决议〕上表的前置依赖与并行关系作废，按决议第五节 Step 0–12 推进；P5 的全站清零范围已收窄，保留 `--status-*`、`ScopeBadge` 与原生 `<select>` / `<details>`（决议二.4、二.5）。
 
 ### 2.2 依赖关系
 
-```
-Phase 31 ─► P0 ─► P1 ─┬─► P2 ───────────────┐
-   │                  ├─► P3 ─► P4 ─────────┼─► P5C 清零收口 + 全量回归（含助手 A3）
-   │                  ├─► P5A Lab ──────────┤
-   │                  └─► P5B 设置 ─────────┘
-   └─► 助手 A1（后端） ─► 助手 A2（前端，需 P0） ─► A3
-```
+原稿的依赖图已作废，执行顺序按决议第五节 Step 0–12（原图见提交 `6a4cd400`）。
 
 ### 2.3 全程硬约束
 
@@ -81,6 +79,8 @@ Phase 31 ─► P0 ─► P1 ─┬─► P2 ───────────�
 
 本章是所有后续期的验收基线，P0 负责把它落成代码。
 
+> 〔决议二.3–二.8〕本章中的 `StatusMark`、`SettingSelect`、`uiPrefs`、`drafts.ts` 已取消；`:root` `--status-*` 色板保留；浮层偏移只用 4px / 8px，不用 `backdrop-filter: blur`；施工页不用无限循环呼吸点；Inspector 退化按扣除助手遮挡的有效宽度判断。与此冲突的内容作废。
+
 ### 3.1 尺寸与几何基线
 
 | 元素 | 规范 |
@@ -89,7 +89,7 @@ Phase 31 ─► P0 ─► P1 ─┬─► P2 ───────────�
 | 底坞 | 52px sticky，顶部 1px 分隔线，不用卡片底色。左侧 24px 摘要胶囊，中部 24px 幽灵 tabs（计数 > 0 才显示），右侧最多一个 ghost 次级 + 唯一 28px primary（带快捷键） |
 | Inspector | 工作台内右侧非模态推挤面板，默认 380px，可拖拽 320–480px，双击复位并记忆。统一 44px 头：标题 + 微徽章 + 24px `← ▭ ✕` 按钮。内容无框分节，同一时间只显示一个。**工作台容器宽度 < 900px 时退化为带遮罩的底部 sheet** |
 | Sheet / 抽屉 | 右侧 380px、44px 头，侧滑进场（不用下拉菜单的进场方向） |
-| 浮层卡 | `rounded-xl`（12px）、1px `--border`、`shadow-lg`。锚定偏移统一 6px 并对齐触发器 |
+| 浮层卡 | `rounded-xl`（12px）、1px `--border`、`shadow-lg`。锚定偏移只用 4px / 8px 并对齐触发器（原稿 6px 已按决议二.8 作废） |
 | 按钮与圆角 | 顶栏与对话框动作 28px，行内操作 24px（悬停或 `focus-within` 显现，`pointer: coarse` 常显）。按钮与行一律 `rounded-lg`（8px），kbd 4px |
 | 微徽章 | 24px，状态统一为「20px 图标 + 短词 + 语义色」。计数为 0 不渲染，一律 `tabular-nums` |
 | 段头 | 32px sticky（标题 + 计数 + 24px 折叠） |
@@ -126,7 +126,7 @@ Phase 31 ─► P0 ─► P1 ─┬─► P2 ───────────�
    | Switch | `role="switch"` + `aria-checked` |
    | 图标按钮 | 必须有 `aria-label`，`title` 不算 |
 
-5. **模态边界**。带遮罩（`--backdrop` + `blur(2px)`）的模态只用于破坏性确认（停止、回滚、丢弃、拒绝、覆盖未保存内容）以及命令面板、发车确认、过夜简报这类居中对话框。其余输入走 Inspector 或 sheet，禁止模态叠模态。
+5. **模态边界**。带遮罩（`--backdrop`，不用 `backdrop-filter: blur`〔决议二.8〕）的模态只用于破坏性确认（停止、回滚、丢弃、拒绝、覆盖未保存内容）以及命令面板、发车确认、过夜简报这类居中对话框。其余输入走 Inspector 或 sheet，禁止模态叠模态。
 6. **动效**。进场 160ms、退场 120ms，统一 `cubic-bezier(0.22,1,0.36,1)`。reduced-motion 下只保留 ≤ 80ms 淡入淡出。
 
 ### 3.3 Token、字号、动效与文案
@@ -154,7 +154,9 @@ Phase 31 ─► P0 ─► P1 ─┬─► P2 ───────────�
 - Python 回归执行 `python scripts/run_tests_parallel.py`，可按模式缩小范围。
 - 每期合入前在真实 Studio 桌面端走查暗 / 亮主题、中 / 英文、reduced-motion 开 / 关。
 
-### 4.1 Phase 32 / P0 — 设计系统底座
+### 4.1 UI-P0 — 设计系统底座
+
+> 〔决议一.2、二.3、二.4、二.7〕本期只交付 `--fs-badge: 0.75rem`、全局 `--warning/--error/--success`、`lib/topLayerHost.ts`、升级版 `lib/overlay.ts`（保留原 5 个导出）以及 `Popover / Menu / IconButton / Tooltip / Segmented`；`Sheet`、`InspectorPanel` 随首个消费页面落地；`SettingSelect`、`StatusMark`、`uiPrefs` 双写迁移、独立 `drafts.ts` 取消；保留 `:root` `--status-*` 色板。下文与此冲突的内容作废。
 
 **目标与业务价值**
 把第 3 章落成可复用的基元和可自动检查的护栏，让后续五期只做"组装"，不再各自发明浮层、底坞和徽章。本期用户几乎无感知，只有分隔线变浅与焦点环统一。
@@ -205,7 +207,9 @@ cd ..
 python scripts/run_tests_parallel.py
 ```
 
-### 4.2 Phase 33 / P1 — 全局外壳与导航（页1）
+### 4.2 UI-P1a / UI-P1b — 全局外壳与导航（页1）
+
+> 〔决议五 Step 2、Step 7〕拆为 UI-P1a（深链协议，Step 2）与 UI-P1b（44px 顶栏与设置轻量收口，Step 7）；`drafts.ts` 草稿检查取消。晨报弹窗并入 `DecisionInbox`、删除 `tour/*`、命令面板去掉 6 个重复开关按决议执行（风险审计 F4 建议执行前再找用户确认）。
 
 **目标与业务价值**
 用户在任何页面都能用同一套方式找到命令、决策、术语和设置。顶栏从多排文字按钮收敛为一行图标，窄窗口下功能不丢失。
@@ -257,7 +261,9 @@ cd ..
 python scripts/run_tests_parallel.py
 ```
 
-### 4.3 Phase 34 / P2 — 蓝图立项页（页2）
+### 4.3 UI-P2 — 蓝图立项页（页2）
+
+> 〔决议二.10、五 Step 4〕`providerQuota.ts` 不在本期建，归 Phase 35-M2；本期首建 `Sheet`、`ActionDock` 与 `guided/launchReadiness.ts`，`SceneModeOffer` 强弹窗改为发车区内联推荐，确认容器预留一行策略位。
 
 **目标与业务价值**
 用户一眼看清"能不能发车、差什么"。主行动永远在同一位置，长内容不再把窄栏撑乱。
@@ -316,7 +322,9 @@ cd ..
 python scripts/run_tests_parallel.py test_guided* test_brainstorm* test_rfc* test_opencode*
 ```
 
-### 4.4 Phase 35 / P3 — 运行监控页（页3）
+### 4.4 UI-P3 — 运行监控页（页3）
+
+> 〔决议二.8、二.9、五 Step 8〕`BatonEdge` 粒子止动与并发上限在本期 M1 完成；施工页不用无限循环呼吸点；本期首建 `InspectorPanel`，收编 `ContextDrawer` / `NodeDetailDrawer`。
 
 **目标与业务价值**
 运行中的一切对象（节点、交接、门禁）用同一个 Inspector 查看，日志与主行动合成一条底坞。失败和暂停不再用横幅打断，用户始终知道下一步按哪个键。
@@ -387,7 +395,9 @@ cd ..
 python scripts/run_tests_parallel.py test_live_output* test_web_server* test_diagnosis* test_gates*
 ```
 
-### 4.5 Phase 36 / P4 — 终审签收页（页4）
+### 4.5 UI-P4 — 终审签收页（页4）
+
+> 〔决议二.3、二.5、五 Step 9〕批注草稿存入 `signoffAnnotations.ts` 扩展的恢复缓冲区（独立 `drafts.ts` 取消）；`StatusMark` 已取消；不做全站清零 `<details>`；拔除 `web_server.py` 兼容补丁前先给 `report.compute_run_telemetry` 补预加载参数。
 
 **目标与业务价值**
 签收人首屏拿到结论，证据与变更按需展开。主行动随状态切换而不是并排，误操作的空间降到最低。
@@ -450,11 +460,15 @@ cd ..
 python scripts/run_tests_parallel.py test_signoff* test_evidence* test_panel* test_web_server*
 ```
 
-### 4.6 Phase 37 / P5 — Workflow Lab、设置中心与全站清零（页5、页6）
+### 4.6 UI-P5 — Workflow Lab、设置中心与全站清零（页5、页6）
+
+> 〔决议〕5A 改为 UI-P5A（Step 11，默认跳过）；5B 并入 UI-P1b（Step 7），只做轻量收口；5C 改为 UI-P5C（Step 12）。
 
 本期分三段：5A 与 5B 并行，5C 在全部前序合入后收口。
 
 #### 5A · Workflow Lab
+
+> 〔决议二.5、二.9〕不清零原生 `<select>`；粒子止动已前移到 UI-P3；`tour/*` 与 `QuickStart` 在 Step 6 前删除（风险审计 F4 建议执行前再找用户确认）。
 
 **目标与业务价值**
 编辑器回归"三栏 + 唯一浮岛"的稳定布局，回放控制与问题列表集中到底坞，画布在大图上依然流畅。
@@ -515,6 +529,8 @@ python scripts/run_tests_parallel.py test_signoff* test_evidence* test_panel* te
 
 #### 5B · 设置中心
 
+> 〔决议二.4、二.6〕取消「本机 / 项目 / 团队」三段导航、全站草稿底坞与运行中项目分区 `inert` 锁死；维持 6 个路由分区，只加「本机与连接 / 当前项目与数据」两级视觉组头；运行中改为非阻塞提示「修改将在下次发车生效」；保留并升级 `ScopeBadge.tsx`；保持干净态 0 主按钮。下文与此冲突的内容作废。
+
 **目标与业务价值**
 设置项"改了就生效"还是"需要保存"一目了然，作用域用图形表达，深链能把用户准确送到某一组设置。
 
@@ -562,6 +578,8 @@ python scripts/run_tests_parallel.py test_signoff* test_evidence* test_panel* te
 
 #### 5C · 全站清零与收口
 
+> 〔决议二.4、二.5〕不清零 `--status-*`（只禁止业务组件新增裸 `var(--status-*)`），不删 `ScopeBadge.tsx`，不清零原生 `<select>` / `<details>`（只核对 9 处模型选择器已由 `<ModelPicker />` 替换）；`settings-pill` 仍被 `ProviderTools.tsx` 使用。下文与此冲突的内容作废。
+
 - **清零对象**：`--status-*` 变量、`ui/badge.tsx` 的多变体、`settings/ScopeBadge.tsx`、`settings-pill` 类、原生 `<select>` 与 `<details>`、各期保留的旧样式与旧 `localStorage` 键、`messages.ts` 中无引用的旧键、P0 护栏白名单。
 - 与助手 A3 合并执行全量回归。
 
@@ -607,10 +625,10 @@ rg -n "ScopeBadge|settings-pill" web/src
 |---|---|---|---|
 | P0 | revert 合并提交 | 基元与护栏消失，页面无变化。若后续期已合入则不可单独回滚，这是唯一的硬前置 | 无 |
 | P1 | revert 合并提交 | 恢复旧顶栏与旧浮层。新旧 Hash 都可用，因为重定向是单向兼容的 | 无 |
-| P2 | revert 合并提交 | 恢复旧蓝图页。`providerQuota.ts` 若已被助手 A2 使用则保留该文件，只回滚页面部分 | 无 |
+| P2 | revert 合并提交 | 恢复旧蓝图页。`providerQuota.ts` 归 Phase 35-M2，不受本期回滚影响 | 无 |
 | P3 | revert 合并提交 | 恢复旧运行页与旧抽屉。后端新增字段可以保留，旧前端会忽略它们 | P4 合入后需先回滚 P4 |
 | P4 | revert 合并提交 | 恢复旧签收页。本地批注草稿被忽略，不影响已提交的数据 | 无 |
-| P5A / P5B | 各自 revert | Lab 与设置互不影响，可单独回滚其一 | 无 |
+| P5A / P5B | 各自 revert | Lab 与设置互不影响，可单独回滚其一。P5B 已并入 UI-P1b，随 UI-P1b 一起回滚 | 无 |
 | P5C | revert 合并提交 | 恢复被清除的旧变量与旧键。因此 5C 应作为独立提交，且放在最后 | 旧 `localStorage` 键一旦在用户机器上被清理就无法恢复，所以清理代码应晚一个版本发布 |
 
 **通用回滚保障**
