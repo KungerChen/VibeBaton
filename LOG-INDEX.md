@@ -504,3 +504,8 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261219-012055-m7-guided-loop | 2026-12-19 | 向导启动预览四例复现，补工作区和顺序校验，定向 278 例通过 | [LOG.md](LOG.md#20261219-012055-m7-guided-loop) | 待独审及正式门禁
 20261219-032000-p32-closeout | 2026-12-19 | Phase 32 收口：拆分超长生产文件，体量检查通过，全量 4139 例与基线逐条一致 | [LOG.md](LOG.md#20261219-032000-p32-closeout) | d4a8e4da
 20261219-041500-p32-closeout-lessons | 2026-12-19 | Phase 32 收口经验入库：TEST-009 拆分模块的测试替换、TEST-010 全量接续与回执复用 | [LOG.md](LOG.md#20261219-041500-p32-closeout-lessons) | c02bb50e
+20261219-004048-design-baseline | 2026-12-19 | 三方会审设计文档入库、执行计划按决议改写、决议事实更正，仅文档 | [LOG.md](LOG.md#20261219-004048-design-baseline) | 已自测，待用户验收
+20261219-012228-design-decisions | 2026-12-19 | 用户逐条拍板 15 项审计待定事项并写入设计文档，仅文档 | [LOG.md](LOG.md#20261219-012228-design-decisions) | 已记录，待用户验收
+20261219-012652-budget-confirmed | 2026-12-19 | 用户知悉更正后确认功能期预算保持净增不超过 0，仅文档 | [LOG.md](LOG.md#20261219-012652-budget-confirmed) | 已记录
+20261219-013517-size-budget-gate | 2026-12-19 | 代码量自动检查脚本 size_budget.py 与 9 项测试 | [LOG.md](LOG.md#20261219-013517-size-budget-gate) | 已自测，待用户验收
+20261219-020322-p32-closeout-handoff | 2026-12-19 | Phase 32 合入前收口的拍板与交接文件，仅文档 | [LOG.md](LOG.md#20261219-020322-p32-closeout-handoff) | 已交接，待其他会话施工
