@@ -1514,6 +1514,9 @@ const SETTINGS_EN = {
   regression: {
     title: 'Advanced',
     label: 'Speed up full Python tests',
+    version: 'Local version', fingerprint: 'Build ID', passed: 'Startup checks passed', unverified: 'Unverified',
+    protections: 'Planning, dispatch, test discovery and receipt verification',
+    verify: 'Start Studio from its desktop shortcut to verify the local version and all four protections.',
     windows: 'Use WSL2 for VibeBaton and run Windows checks locally. If WSL2 is unavailable, run everything on Windows.',
     off: 'Full VibeBaton tests run on Windows. Turn this on to use WSL2.',
     linux: 'Linux already runs tests in parallel. Acceleration stays on.',
@@ -1695,6 +1698,9 @@ const SETTINGS_ZH: StringShape<typeof SETTINGS_EN> = {
   regression: {
     title: '高级',
     label: '加速 Python 全量测试',
+    version: '本地版本', fingerprint: '运行标识', passed: '启动自检通过', unverified: '未验证',
+    protections: '计划生成 · 执行调度 · 测试发现 · 回执签收',
+    verify: '请从桌面快捷方式启动 Studio，核验本地版本和四层防护。',
     windows: '优先用 WSL2 运行 VibeBaton 测试，Windows 专项留在本机。WSL2 不可用时，全部在 Windows 运行。',
     off: 'VibeBaton 全量测试都在 Windows 运行。开启后优先使用 WSL2。',
     linux: 'Linux 已原生支持并行测试，加速始终开启。',

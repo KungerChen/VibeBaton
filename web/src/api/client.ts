@@ -296,6 +296,7 @@ export interface RegressionSettings {
   platform: 'windows' | 'linux' | 'other';
   enabled: boolean;
   can_disable: boolean;
+  runtime?: { revision: string; fingerprint: string; protections: string[] };
 }
 
 export interface StudioSettings {

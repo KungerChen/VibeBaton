@@ -10,7 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request
 
@@ -120,7 +120,9 @@ class StudioLauncherServerTests(WebServerTestCase):
 
 
 class StudioDisconnectExitTests(unittest.TestCase):
+    @patch.dict(os.environ, VIBEBATON_DISABLE_MODEL_SYNC="1")
     def test_server_exits_after_last_stream_client_disconnects(self) -> None:
+        # A real daily CLI scan can keep this isolated test profile open after the SSE client exits.
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         repo = tmp / "repo"
         repo.mkdir()
@@ -218,7 +220,9 @@ class StudioLauncherHelperTests(unittest.TestCase):
             spawn_calls.append(kwargs)
             return None  # type: ignore[return-value]
 
-        with patch.object(studio_launcher.time, "sleep"):
+        with (patch.object(studio_launcher.time, "sleep"),
+              patch.object(studio_launcher, "runtime_snapshot", return_value={"revision": "test"}),
+              patch.object(studio_launcher, "_is_port_listening", return_value=False)):
             rc = studio_launcher.launch_studio(
                 repo_path=repo,
                 port=7899,
@@ -226,7 +230,7 @@ class StudioLauncherHelperTests(unittest.TestCase):
                 credentials_path=creds,
                 stop_existing=lambda _p: None,
                 server_spawner=fake_spawner,
-                health_waiter=lambda _p: None,
+                health_waiter=lambda _p, **kw: self.assertTrue(kw["expected"]),
                 window_opener=fake_opener,
             )
 
@@ -322,9 +326,41 @@ class StudioLauncherHelperTests(unittest.TestCase):
         with patch.object(
             studio_launcher,
             "urlopen",
-            side_effect=HTTPError(url, 401, "Unauthorized", None, None),
+            side_effect=HTTPError(url, 401, "Unauthorized", {studio_launcher.LAUNCH_HEADER: "fresh"}, None),
         ):
-            studio_launcher._wait_for_health(7860, timeout_sec=1.0)
+            studio_launcher._wait_for_health(7860, process=Mock(**{"poll.return_value": None}),
+                                             expected="fresh", timeout_sec=1.0)
+
+    def test_old_instance_wrong_port_and_early_exit_never_open_the_window(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cred = tmp / "credentials.json"
+        for occupied, status, exit_code in [(True, 200, None), (False, 200, 1),
+                                            (False, 200, None), (False, 401, None)]:
+            child = Mock(returncode=exit_code)
+            child.poll.return_value = exit_code
+            spawn = Mock(return_value=child)
+            with (self.subTest(occupied=occupied, status=status, exit=exit_code),
+                  patch.object(studio_launcher, "runtime_snapshot", return_value={}),
+                  patch.object(studio_launcher, "needs_web_build", return_value=False),
+                  patch.object(studio_launcher, "_is_port_listening", return_value=occupied),
+                  patch.object(studio_launcher, "_target_studio_url") as login,
+                  patch.object(studio_launcher, "urlopen") as request):
+                if status == 401:
+                    request.side_effect = HTTPError("http://localhost", status, "", {}, None)
+                else:
+                    request.return_value.__enter__.return_value = Mock(status=200, headers={})
+                code = studio_launcher.launch_studio(repo_path=tmp, credentials_path=cred, no_open=True,
+                                                      stop_existing=Mock(), server_spawner=spawn)
+                self.assertEqual(code, 1)
+                login.assert_not_called()
+                self.assertEqual(spawn.called, not occupied)
+                self.assertEqual(child.terminate.called, not occupied and exit_code is None)
+
+    def test_checkout_precedes_older_pythonpath_entry(self):
+        root = Path.cwd()
+        src = str((root / "src").resolve())
+        with patch.dict(os.environ, PYTHONPATH=os.pathsep.join(["old", src])):
+            self.assertEqual(studio_launcher._build_env(root)["PYTHONPATH"].split(os.pathsep), [src, "old"])
 
 
 if __name__ == "__main__":

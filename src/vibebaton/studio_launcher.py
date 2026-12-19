@@ -17,12 +17,17 @@ import threading
 import time
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
 
 from . import studio_settings, web_auth
+from .studio_build import needs_web_build, record_web_build, web_inputs
+from .studio_startup import LAUNCH_ENV, LAUNCH_HEADER, runtime_snapshot, startup_proof
 from .cli_runner import _which_without_curdir
 from .credentials import default_credentials_path
 from .desktop_app import launch_studio_window
+
+# The launch handshake must always go to this machine, even if a proxy is configured.
+urlopen = build_opener(ProxyHandler({})).open
 
 _SPLASH_TEMPLATE = """<!doctype html>
 <html lang="en" data-motion="__MOTION__">
@@ -553,6 +558,7 @@ _SPLASH_TEMPLATE = """<!doctype html>
     const LABELS = {
       starting: zh ? '正在启动 Studio…' : 'Starting Studio...',
       stopping_old: zh ? '正在清理旧服务进程…' : 'Stopping previous instance...',
+      checking: zh ? '正在核对本地版本和全量测试防护…' : 'Checking the local build and regression protections...',
       building_web: zh ? '正在构建前端资源…' : 'Building Studio assets...',
       starting_server: zh ? '正在启动本地服务…' : 'Starting local server...',
       ready: zh ? '已就绪，正在进入…' : 'Ready, opening Studio...',
@@ -582,8 +588,8 @@ _SPLASH_TEMPLATE = """<!doctype html>
 
     function updateStepper(phase) {
       let activeIdx = 0;
-      if (phase === 'building_web') activeIdx = 1;
-      else if (phase === 'starting_server') activeIdx = 2;
+      if (phase === 'building_web' || phase === 'checking') activeIdx = 1;
+      else if (phase === 'starting_server' || phase === 'stopping_old') activeIdx = 2;
       else if (phase === 'ready') activeIdx = 3;
 
       steps.forEach((step, idx) => {
@@ -691,30 +697,6 @@ def resolve_python_executable(install_root: Path, *, windowed: bool) -> Path:
     return venv_bin if venv_bin.is_file() else Path(sys.executable)
 
 
-def needs_web_build(install_root: Path) -> bool:
-    """Return True when ``web/dist/index.html`` is missing or older than ``web/src`` inputs."""
-    web_dir = install_root / "web"
-    dist_index = web_dir / "dist" / "index.html"
-    if not dist_index.is_file():
-        return True
-    dist_mtime = dist_index.stat().st_mtime
-    for rel in ("index.html", "package.json"):
-        candidate = web_dir / rel
-        if candidate.is_file() and candidate.stat().st_mtime > dist_mtime:
-            return True
-    src_dir = web_dir / "src"
-    if src_dir.is_dir():
-        for root, _, files in os.walk(src_dir):
-            for name in files:
-                path = Path(root) / name
-                try:
-                    if path.stat().st_mtime > dist_mtime:
-                        return True
-                except OSError:
-                    continue
-    return False
-
-
 def _is_port_listening(port: int, host: str = "127.0.0.1") -> bool:
     try:
         with socket.create_connection((host, port), timeout=0.4):
@@ -772,7 +754,9 @@ def _stop_existing_studio_on_port(port: int, timeout_sec: float = 4.0) -> None:
         f"$conns = Get-NetTCPConnection -LocalPort {int(port)} -State Listen -ErrorAction SilentlyContinue; "
         "foreach ($c in $conns) { "
         "$p = Get-CimInstance Win32_Process -Filter \"ProcessId = $($c.OwningProcess)\" -ErrorAction SilentlyContinue; "
-        "if ($p -and $p.CommandLine -match 'vibebaton(\\.exe|\\s+-m\\s+vibebaton|\\s+ui)') { "
+        "if ($p -and $p.Name -match '^pythonw?\\.exe$' "
+        "-and $p.CommandLine -match '\\s-m\\s+vibebaton\\s+ui(?:\\s|$)' "
+        f"-and $p.CommandLine -match '\\s--port[= ]+{int(port)}(?:\\s|$)') {{ "
         "Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue } }"
     )
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -794,8 +778,7 @@ def _build_env(install_root: Path) -> dict[str, str]:
     src_path = str((install_root / "src").resolve())
     existing = env.get("PYTHONPATH", "")
     parts = [p for p in existing.split(os.pathsep) if p] if existing else []
-    if src_path not in parts:
-        env["PYTHONPATH"] = os.pathsep.join([src_path, *parts])
+    env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys([src_path, *parts]))
     env["PYTHONUTF8"] = "1"
     return env
 
@@ -806,7 +789,7 @@ def _run_web_build(install_root: Path, *, show_console: bool, log_file: Path) ->
         "npm.cmd" if sys.platform == "win32" else "npm"
     )
     if not npm:
-        return
+        raise RuntimeError("Studio needs a fresh frontend build but npm is unavailable.")
     creationflags = 0 if show_console else getattr(subprocess, "CREATE_NO_WINDOW", 0)
     node_modules = web_dir / "node_modules"
     log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -841,20 +824,29 @@ def _run_web_build(install_root: Path, *, show_console: bool, log_file: Path) ->
             raise RuntimeError(f"Frontend build failed (exit {res.returncode}). See {log_file}")
 
 
-def _wait_for_health(port: int, timeout_sec: float = 30.0) -> None:
+def _wait_for_health(port: int, *, process: subprocess.Popen[Any], expected: str, timeout_sec: float = 30.0) -> None:
     url = f"http://127.0.0.1:{port}/api/health"
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"New Studio process {process.pid} exited ({process.returncode}). See the startup log.")
         try:
             with urlopen(url, timeout=1.0) as resp:
-                if resp.status == 200:
-                    return
+                if resp.status != 200:
+                    raise RuntimeError(f"Unexpected Studio health status: {resp.status}")
+                headers = resp.headers
         except HTTPError as exc:
-            if exc.code == 401:
-                return
+            with exc:
+                if exc.code != 401:
+                    raise RuntimeError(f"Studio health check failed: HTTP {exc.code}") from exc
+                headers = exc.headers
         except (OSError, URLError):
-            pass
-        time.sleep(0.15)
+            time.sleep(0.15)
+            continue
+        if not expected or not headers or headers.get(LAUNCH_HEADER) != expected:
+            raise RuntimeError(f"Port {port} returned a different Studio instance or build. Close it and relaunch.")
+        if process.poll() is None:
+            return
     raise TimeoutError(f"VibeBaton Studio did not become ready on port {port} within {timeout_sec:.0f}s")
 
 
@@ -888,6 +880,7 @@ def _spawn_studio_server(
     exit_on_disconnect: bool,
     log_file: Path,
     credentials_path: Path | None = None,
+    launch_id: str = "",
 ) -> subprocess.Popen[Any]:
     python_exe = resolve_python_executable(install_root, windowed=not show_console)
     cmd = [
@@ -906,6 +899,10 @@ def _spawn_studio_server(
     if exit_on_disconnect:
         cmd.append("--exit-on-disconnect")
     env = _build_env(install_root)
+    if launch_id:
+        env[LAUNCH_ENV] = launch_id
+        # Ignore pre-checkout bytecode without deleting shared caches or changing other Python jobs.
+        cmd[1:1] = ["-P", "-B", "-X", f"pycache_prefix={log_file.parent / os.urandom(16).hex()}"]
     if show_console and sys.platform == "win32":
         return subprocess.Popen(
             cmd,
@@ -1071,7 +1068,7 @@ def launch_studio(
     stop_existing: Callable[[int], None] = _stop_existing_studio_on_port,
     build_runner: Callable[[Path, bool, Path], None] | None = None,
     server_spawner: Callable[..., subprocess.Popen[Any]] | None = None,
-    health_waiter: Callable[[int], None] | None = None,
+    health_waiter: Callable[..., None] | None = None,
     window_opener: Callable[..., str] = launch_studio_window,
 ) -> int:
     """Start VibeBaton Studio with an immediate splash window and background startup."""
@@ -1099,35 +1096,38 @@ def launch_studio(
                 icon_guard = start_windows_taskbar_icon_guard()
 
     try:
-        splash_state.set("stopping_old")
         if wait_pid > 0:
+            splash_state.set("stopping_old")
             _wait_pid_exit(wait_pid)
-        stop_existing(port)
-
         if needs_web_build(root):
             splash_state.set("building_web")
+            inputs = web_inputs(root)
             if build_runner is not None:
                 build_runner(root, show_console, log_file)
             else:
                 _run_web_build(root, show_console=show_console, log_file=log_file)
+            record_web_build(root, inputs)
 
+        splash_state.set("checking")
+        snapshot = runtime_snapshot(root)
+        launch_id = os.urandom(24).hex()
+        expected = startup_proof(launch_id, repo, cred, snapshot)
+        splash_state.set("stopping_old")
+        stop_existing(port)
+        if _is_port_listening(port):
+            raise RuntimeError(f"Port {port} is still occupied. Close the other service before opening Studio.")
         splash_state.set("starting_server")
-        spawner_kwargs: dict[str, Any] = {
-            "install_root": root,
-            "repo_path": repo,
-            "port": port,
-            "show_console": show_console,
-            "exit_on_disconnect": exit_on_disconnect,
-            "log_file": log_file,
-        }
-        if server_spawner is None:
-            spawner = _spawn_studio_server
-            spawner_kwargs["credentials_path"] = cred
-        else:
-            spawner = server_spawner
-        spawner(**spawner_kwargs)
-        waiter = health_waiter or _wait_for_health
-        waiter(port)
+        process = (server_spawner or _spawn_studio_server)(
+            install_root=root, repo_path=repo, port=port, show_console=show_console,
+            exit_on_disconnect=exit_on_disconnect, log_file=log_file, credentials_path=cred, launch_id=launch_id,
+        )
+        try:
+            (health_waiter or _wait_for_health)(port, process=process, expected=expected)
+        except Exception:
+            if process is not None and process.poll() is None:
+                with suppress(OSError):
+                    process.terminate()
+            raise
 
         target_url = _target_studio_url(port, cred)
         splash_state.set("ready", url=target_url)

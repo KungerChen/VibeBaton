@@ -43,10 +43,27 @@ async function mount(settings: RegressionSettings, failSave = false) {
   const click = () => act(async () => {
     toggle.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
   });
-  return { toggle, save, click, onToast };
+  return { toggle, save, click, onToast, container };
 }
 
 const windows = { platform: 'windows', enabled: true, can_disable: true } as const;
+const runtime = { revision: 'f9e38cc2', fingerprint: '1cf98ba67033', protections: ['plan', 'dispatch', 'discovery', 'receipt'] };
+
+test('the startup check stays verified when acceleration is switched off', async () => {
+  const { container, click } = await mount({ ...windows, runtime });
+  expect(container.textContent).toContain(runtime.revision);
+  expect(container.textContent).toContain(runtime.fingerprint);
+  expect(container.textContent).toContain('Planning, dispatch, test discovery and receipt verification');
+  await click();
+  expect(container.textContent).toContain('Startup checks passed');
+});
+
+test.each([undefined, { ...runtime, fingerprint: '' }, { ...runtime, protections: ['plan', 'dispatch', 'discovery', 'plan'] }])(
+  'missing or incomplete checks never claim success (%#)', async (result) => {
+    const { container } = await mount({ ...windows, runtime: result });
+    expect(container.textContent).toContain('Unverified');
+    expect(container.textContent).not.toContain('Startup checks passed');
+  });
 
 test('Windows can disable and re-enable the device preference', async () => {
   const { toggle, click, save } = await mount(windows);

@@ -160,6 +160,15 @@ def _full_run_root(command: str, workdir: Path, *, in_studio: bool = False) -> P
     return None
 
 
+def managed_gate_root(command: str, workdir: Path, scope: str | None) -> Path | None:
+    intent, given_root, _ = inspect_regression(command, workdir)
+    if intent in ("reject", "standalone") or given_root and given_root != workdir.resolve():
+        raise OSError("Use the registered --milestone command for a full Python gate")
+    if intent == "full" and (scope == "task" or not has_regression_runner(workdir)):
+        raise OSError("Full Python regression requires a milestone checkout with the regression tool")
+    return workdir.resolve() if intent == "full" else None
+
+
 @asynccontextmanager
 async def gate_run_slot(
     command: str, workdir: Path, env: dict[str, str], report: Callable[[str], None],
@@ -169,12 +178,7 @@ async def gate_run_slot(
     registered = gate_db is not None or integrated_sha is not None
     managed = registered and (has_regression_runner(workdir) or project and has_regression_runner(project))
     if managed:
-        intent, given_root, _ = inspect_regression(command, workdir)
-        if intent in ("reject", "standalone") or given_root and given_root != workdir.resolve():
-            raise OSError("Use the registered --milestone command for a full Python gate")
-        if intent == "full" and (scope == "task" or not has_regression_runner(workdir)):
-            raise OSError("Full Python regression requires a milestone checkout with the regression tool")
-        root = workdir.resolve() if intent == "full" else None
+        root = managed_gate_root(command, workdir, scope)
     else:
         root = _full_run_root(command, workdir, in_studio=registered)
     env.pop(STUDIO_GATE, None)

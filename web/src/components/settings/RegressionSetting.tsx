@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import type { BatonApiClient, RegressionSettings } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
@@ -44,6 +45,10 @@ export function RegressionSetting({ client, onToast }: Props) {
     }
   }
 
+  const runtime = settings?.runtime;
+  const verified = runtime && [runtime.revision, runtime.fingerprint].every(value => typeof value === 'string' && value.trim())
+    && Array.isArray(runtime.protections) && runtime.protections.length === 4
+    && ['plan', 'dispatch', 'discovery', 'receipt'].every(key => runtime.protections.includes(key));
   return (
     <SettingsGroup id="settings-advanced" title={copy.title} loading={!settings && !failed}>
       {failed && <SettingsRow label={<span role="alert">{copy.loadFailed}</span>}>
@@ -53,6 +58,11 @@ export function RegressionSetting({ client, onToast }: Props) {
         description={<span id={id + '-help'}>{settings.enabled ? copy[settings.platform] : copy.off} {copy.next}</span>}>
         <Switch id={id} aria-label={copy.label} aria-describedby={id + '-help'} checked={settings.enabled}
           disabled={!settings.can_disable || saving} aria-busy={saving} onCheckedChange={save} />
+      </SettingsRow>}
+      {settings && <SettingsRow label={verified
+        ? <>{copy.version} <code>{runtime.revision}</code> · {copy.fingerprint} <code>{runtime.fingerprint}</code></>
+        : copy.version} description={verified ? copy.protections : copy.verify}>
+        <Badge variant={verified ? 'passed' : 'idle'}>{verified ? copy.passed : copy.unverified}</Badge>
       </SettingsRow>}
     </SettingsGroup>
   );

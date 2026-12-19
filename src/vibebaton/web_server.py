@@ -39,6 +39,7 @@ from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
     handoff, live_output, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, signoff_diff,
     studio_settings,
+    studio_startup,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
 )
 from .approval_policy import (
@@ -3498,6 +3499,8 @@ class _BackgroundApproval:
 
 
 class _CanvasHTTPServer(ThreadingHTTPServer):
+    startup_runtime: dict | None = None
+    startup_proof: str = ""
     allow_reuse_address = sys.platform != "win32"
 
     repo_path: Path
@@ -4041,6 +4044,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     do_DELETE = _dispatch
 
     def _get_health(self) -> None:
+        headers = ({studio_startup.LAUNCH_HEADER: self.server.startup_proof}
+                   if self.server.startup_proof and self._is_loopback_direct() else None)
         if self._remote_auth_required():
             transport_ok = self._transport_allowed()
             session = self._current_remote_session() if transport_ok else None
@@ -4053,6 +4058,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                         "authenticated": False,
                         "transport_allowed": transport_ok,
                     },
+                    extra_headers=headers,
                 )
                 return
         with self.server.config_lock:
@@ -4074,7 +4080,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 "is_remote": True,
                 "allow_remote_finalize": self.server.remote_auth.allow_remote_finalize,
             }
-        self._send_json(200, payload)
+        self._send_json(200, payload, extra_headers=headers)
 
     def _get_remote_auth_session(self) -> None:
         if not self._remote_auth_required():
@@ -4691,7 +4697,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, studio_settings.load(self.server.credentials_path))
 
     def _get_regression_settings(self) -> None:
-        self._send_json(200, studio_settings.regression_settings(self.server.credentials_path))
+        self._send_regression_settings(studio_settings.regression_settings(self.server.credentials_path))
+
+    def _send_regression_settings(self, settings: dict[str, Any]) -> None:
+        if self.server.startup_runtime:
+            settings = {**settings, "runtime": self.server.startup_runtime}
+        self._send_json(200, settings)
 
     def _put_regression_settings(self) -> None:
         payload = self._read_json_body()
@@ -4705,7 +4716,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json(500, {"error": "Regression setting could not be saved"})
             return
-        self._send_json(200, settings)
+        self._send_regression_settings(settings)
 
     def _put_studio_settings(self) -> None:
         payload = self._read_json_body()
@@ -7939,7 +7950,9 @@ def create_server(
     # Read remote access state before binding, so a refusal leaves no listening socket behind.
     remote_auth = web_auth.RemoteAuthManager(web_auth.resolve_remote_auth_path(local_credentials_path))
 
+    startup = studio_startup.server_startup(repo_path, local_credentials_path, static_dir)
     server = _CanvasHTTPServer((host, port))
+    server.startup_runtime, server.startup_proof = startup
     server.bound_host = host
     server.repo_path = repo_path
     server.explicit_config_path = config_path.resolve() if config_path is not None else None

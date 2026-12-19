@@ -2864,14 +2864,18 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         bound = {cmd for binding in plan.criterion_bindings for cmd in binding.gate_commands}
         confirmed = evidence._confirmed_bindings(self.store.get_events(run_id, limit=-1))
         bound.update(cmd for b in confirmed.values() for cmd in b["gate_commands"])
+        self._normalize_regression(self.repo_path, plan, bound, rfc_text)
+
+    @staticmethod
+    def _normalize_regression(repo: Path, plan: PlanDAG, bound: set[str], rfc_text: str) -> None:
         criteria = evidence.acceptance_criteria(rfc_text)
         for milestone in plan.milestones:
             for task in milestone.tasks:
-                if task.verify_cmd and inspect_regression(task.verify_cmd, self.repo_path)[0] in ("full", "standalone"):
+                if task.verify_cmd and inspect_regression(task.verify_cmd, repo)[0] in ("full", "standalone"):
                     raise SchemaValidationError(f"{task.id}: name only relevant tests in verify_cmd; "
                                                 f"use {STUDIO_MILESTONE} in milestone gate_commands")
             full = {cmd: flags for cmd in milestone.gate_commands
-                    for kind, _, flags in [inspect_regression(cmd, self.repo_path)] if kind == "full"}
+                    for kind, _, flags in [inspect_regression(cmd, repo)] if kind == "full"}
             preserve = {cmd for cmd, flags in full.items() if flags or cmd in bound
                         or any(evidence._cites_command(ac["text"], cmd) for ac in criteria)}
             commands = []
