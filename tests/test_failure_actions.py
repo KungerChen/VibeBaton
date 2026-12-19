@@ -26,7 +26,7 @@ from tests.test_failure_diagnosis_web import _RunServerCase
 from vibebaton import diagnosis
 from vibebaton.cli_runner import CLIResult
 from vibebaton.diagnosis import DiagnosisError
-from vibebaton.gates import GateCommandResult, GateSuiteResult
+from vibebaton.gates import GateCommandResult
 from vibebaton.git_ops import _run_git
 from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec
 
@@ -462,14 +462,16 @@ class GateTimeoutRetryTests(PinnedKeysCase):
                                                "gate_timeout_sec": 3600, "note": ""})
         timeouts: list[int] = []
 
-        async def gate(commands: list[str], workdir: Path, timeout_sec: int = 1800,
-                       on_command_start: object = None) -> GateSuiteResult:
+        async def gate(command: str, workdir: Path, timeout_sec: int = 1800,
+                       live_log: Path | None = None) -> GateCommandResult:
+            self.assertEqual(command, "slow-suite")
+            self.assertIsNotNone(live_log)
             timeouts.append(timeout_sec)
             exit_code = 124 if len(timeouts) == 1 else 0
-            result = GateCommandResult(commands[0], exit_code == 0, exit_code, "", "", 1.0)
-            return GateSuiteResult(exit_code == 0, [result])
+            return GateCommandResult(command, exit_code == 0, exit_code, "", "", 1.0)
 
-        with patch("vibebaton.engine.run_gate_suite", new=gate):
+        # Keep the real suite's start callback and candidate-bound receipts.
+        with patch("vibebaton.gates.run_gate_command", new=gate):
             code, run_id = self.cli_run()
             self.assertEqual((code, timeouts), (1, [1800]))
             [completed] = self.payloads(run_id, "failure_diagnosis_completed")

@@ -140,14 +140,26 @@ class TestLineageEndToEnd(GuidedApiTestCase):
         thread = threading.Thread(target=run, daemon=True, name=f"engine-{run_id[-6:]}")
         self.threads[run_id] = thread
         thread.start()
-        self.addCleanup(self._join_engine, run_id, 30)
+        self.addCleanup(self._join_engine, run_id)
         return 4242
 
-    def _join_engine(self, run_id: str, timeout: int) -> None:
+    def _join_engine(self, run_id: str) -> None:
         thread = self.threads[run_id]
+        if not thread.is_alive():
+            return
         with self.timing.diagnose(self.store, run_id):
-            self.timing.mark(f"join engine t{thread.ident} timeout={timeout}")
-            thread.join(timeout=timeout)
+            # Multiple real Git checkpoints can exceed a minute together under contention.
+            # Fail only when the worker is still alive after a whole window without progress.
+            latest = self.store.get_events(run_id, limit=1)
+            while thread.is_alive():
+                self.timing.mark(f"join engine t{thread.ident} after event {latest[-1]['id'] if latest else 0}")
+                thread.join(timeout=60)
+                if not thread.is_alive():
+                    break
+                current = self.store.get_events(run_id, limit=1)
+                if current == latest:
+                    break
+                latest = current
             self.assertFalse(thread.is_alive(), f"Engine did not settle: {run_id}")
 
     def _request(self, request: Request) -> tuple[int, HTTPMessage, Any]:
@@ -160,7 +172,7 @@ class TestLineageEndToEnd(GuidedApiTestCase):
                 return response.status, response.headers, json.loads(response.read())
 
     def wait_for_run(self, run_id: str, status: RunStatus = RunStatus.READY_FOR_FINAL_GATE) -> dict[str, Any]:
-        self._join_engine(run_id, 60)
+        self._join_engine(run_id)
         self.assertEqual(self.outcomes.get(run_id), status, self.store.get_run(run_id))
         row = self.store.get_run(run_id)
         self.assertEqual(row["status"], status.value)

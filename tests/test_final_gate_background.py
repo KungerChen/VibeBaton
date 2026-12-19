@@ -127,7 +127,8 @@ while not sentinel.exists():
             "launch_request_id": key,
         })
         self.assertEqual(status, 201, body)
-        return body["run_id"]
+        # This fixture delivers one or more hand-written commits on the same legacy run.
+        return fx.legacy_sample(self.store, body["run_id"])
 
     def commit_run(self, run_id: str, filename: str, content: str) -> str:
         _git(self.repo, "checkout", "-q", f"baton/runs/{run_id}")
@@ -137,8 +138,6 @@ while not sentinel.exists():
         sha = _git(self.repo, "rev-parse", "HEAD")
         _git(self.repo, "checkout", "-q", "main")
         self.store.set_run_result_sha(run_id, sha)
-        # The delivery is committed by hand rather than by the engine, so this is a legacy-contract run.
-        fx.legacy_sample(self.store, run_id)
         self.store.update_run_status(run_id, RunStatus.READY_FOR_FINAL_GATE)
         return sha
 
