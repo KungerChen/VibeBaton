@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import studio_settings
@@ -188,6 +189,7 @@ class SceneModeApiTests(GuidedApiTestCase):
         self.assertEqual(routed_sel["scenes"]["table"]["frontend_core"]["execute"], [valid_spec])
 
         # 5. Request changes (revision) on scene run -> child inherits identical scenes table
+        fx.legacy_sample(self.store, parent_id)
         _git(self.repo, "checkout", "-q", f"baton/runs/{parent_id}")
         (self.repo / "feature.txt").write_text("v1\n", encoding="utf-8")
         _git(self.repo, "add", "-f", "--", "feature.txt")

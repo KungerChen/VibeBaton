@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import DEFAULT, patch
 
+from tests import repair_fixtures as fx
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
@@ -57,6 +58,8 @@ class EngineHarness(unittest.IsolatedAsyncioTestCase):
         plan = PlanDAG("v1", "M", [MilestoneSpec("M1", "Harness", tasks=[task])])
         plan_path.write_text(json.dumps(plan.to_dict()), encoding="utf-8")
         run_id = self.store.create_run(self.repo, self.rfc_path, plan_path=plan_path)
+        # Both Git and delivery are mocked. Exercise the intended harness path without a real repository.
+        fx.legacy_sample(self.store, run_id)
         return run_id, await self.engine.execute_run(run_id)
 
 
@@ -212,6 +215,7 @@ class TaskBranchSwitchTests(EngineHarness):
         run_id, _ = await self.run_plan(TaskSpec("T1", "Switches branch", reviewer_role=None))
 
         self.assertEqual(self.store.get_task(run_id, "T1")["status"], TaskStatus.FAILED.value)
+        self.cli.assert_awaited()
         self.git["merge_branch_into"].assert_not_called()
 
 

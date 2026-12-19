@@ -16,6 +16,7 @@ from typing import Any
 # The editable install may point to the main checkout, not this worktree.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton.evidence import acceptance_criteria
@@ -99,7 +100,7 @@ class SignoffAnnotationsRevisionTests(GuidedApiTestCase):
         """Launch a parent from PARENT_RFC, give it a result commit and request changes with ``note``."""
         status, body = self._post("/api/runs/start", {"rfc_markdown": PARENT_RFC, "launch_request_id": key})
         self.assertEqual(status, 201, body)
-        parent = body["run_id"]
+        parent = fx.legacy_sample(self.store, body["run_id"])
         _git(self.repo, "checkout", "-q", f"baton/runs/{parent}")
         (self.repo / "hello.py").write_text("print('hello')\n", encoding="utf-8")
         _git(self.repo, "add", "-f", "--", "hello.py")

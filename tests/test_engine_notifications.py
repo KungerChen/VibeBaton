@@ -8,8 +8,8 @@ import sys
 import tempfile
 import threading
 import unittest
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -135,14 +135,29 @@ def _with_role_hook(base: _Runner, role_name: str, callback: Callable[[], None])
     return run
 
 
-def _fixed_provider_cooldown(remaining_sec: float) -> Callable[[str], float]:
-    """Report a fixed cooldown on the first stub-worker query, then zero."""
-    pending = {"stub-worker": remaining_sec}
+@contextmanager
+def _worker_cooldown(engine: OrchestrationEngine, run_id: str, seconds: float) -> Iterator[None]:
+    # Routing also queries availability. Start the simulated wait at dispatch, not at preview.
+    original_slot = engine._provider_slot
+    original_cooldown = engine.store.get_provider_cooldown
 
-    def get_cooldown(provider: str) -> float:
-        return pending.pop(provider, 0.0)
+    def remaining(name: str) -> float:
+        if name != "stub-worker":
+            return original_cooldown(name)
+        events = engine.store.get_events(run_id, limit=-1)
+        return 0.0 if any(e["kind"] == "quota_cooldown_wait" for e in events) else seconds
 
-    return get_cooldown
+    @asynccontextmanager
+    async def slot(provider: ProviderConfig) -> AsyncIterator[None]:
+        async with original_slot(provider):
+            if provider.name == "stub-worker":
+                with patch.object(engine.store, "get_provider_cooldown", remaining):
+                    yield
+            else:
+                yield
+
+    with patch.object(engine, "_provider_slot", slot):
+        yield
 
 
 def _plan_runner(plan: dict[str, Any]) -> _Runner:
@@ -277,8 +292,13 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
             "baton/branch", "milestone/branch", ["src/feature.py"], reason="resolution attempts exhausted",
         )
 
-        with patch("vibebaton.engine.merge_branch_with_resolver", side_effect=conflict):
+        # A v1 task only enters the resolver after the candidate merge detects a conflict.
+        with (
+            patch("vibebaton.engine.prepare_candidate_merge", side_effect=conflict),
+            patch("vibebaton.engine.merge_branch_with_resolver", side_effect=conflict) as resolver,
+        ):
             self.assertEqual(await engine.execute_run(run_id), RunStatus.WAITING_HUMAN)
+        resolver.assert_called_once()
 
         [event] = _attention_events(engine.store, run_id)
         self.assertEqual((event["milestone_id"], event["task_id"]), ("M1", "T1"))
@@ -390,9 +410,7 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
 
-        with patch.object(
-            engine.store, "get_provider_cooldown", side_effect=_fixed_provider_cooldown(0.5),
-        ):
+        with _worker_cooldown(engine, run_id, 0.5):
             self.assertEqual(await engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
 
         self.assertEqual(_events_with_category(engine.store, run_id, "long_cooldown"), [])
@@ -412,9 +430,7 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
 
-        with patch.object(
-            engine.store, "get_provider_cooldown", side_effect=_fixed_provider_cooldown(1.0),
-        ):
+        with _worker_cooldown(engine, run_id, 1.0):
             self.assertEqual(await engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
 
         [event] = _events_with_category(engine.store, run_id, "long_cooldown")
@@ -438,9 +454,7 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
 
-        with patch.object(
-            engine.store, "get_provider_cooldown", side_effect=_fixed_provider_cooldown(0.5),
-        ):
+        with _worker_cooldown(engine, run_id, 0.5):
             self.assertEqual(await engine.execute_run(run_id), RunStatus.READY_FOR_FINAL_GATE)
 
         self.assertEqual(_events_with_category(engine.store, run_id, "long_cooldown"), [])
@@ -456,9 +470,25 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
         timing.mark("repository and run created")
 
+        emit = engine._emit_attention
+
+        async def bounded_attention(*args: Any, **kwargs: Any) -> None:
+            await asyncio.wait_for(emit(*args, **kwargs), timeout=30)
+
+        # Real Git work precedes the notification. Watch for stalling separately from delivery.
         with (timing.diagnose(engine.store, run_id), timing.engine_steps(), timing.watch(notifier, "notify"),
+              patch.object(engine, "_emit_attention", bounded_attention),
               self.assertLogs("vibebaton.engine", level="WARNING")):
-            status = await asyncio.wait_for(engine.execute_run(run_id), timeout=30)
+            async with asyncio.timeout(300), asyncio.TaskGroup() as group:
+                running = group.create_task(engine.execute_run(run_id))
+                latest = engine.store.get_events(run_id, limit=1)
+                while not running.done():
+                    await asyncio.wait([running], timeout=30)
+                    if not running.done():
+                        current = engine.store.get_events(run_id, limit=1)
+                        self.assertNotEqual(current, latest, "No engine progress for 30 seconds")
+                        latest = current
+            status = running.result()
 
         self.assertEqual(status, RunStatus.READY_FOR_FINAL_GATE)
         run = engine.store.get_run(run_id)

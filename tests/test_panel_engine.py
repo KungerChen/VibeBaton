@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from vibebaton import cli
+from tests import repair_fixtures as fx
 from vibebaton.cli_runner import CLIResult
 from vibebaton.config import HotReloadConfig
 from vibebaton.db import StateStore
@@ -91,8 +92,13 @@ class PanelEngineTestCase(unittest.TestCase):
             return _ok(MASTER_SPEC)
         return _ok(f"# {role} report")
 
-    def _execute(self, mode: str) -> tuple[str, RunStatus]:
+    def _planned_run(self, mode: str) -> str:
+        # _resume stubs milestone execution, so this sample has no delivery evidence.
         run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode=mode)
+        return fx.legacy_sample(self.store, run_id)
+
+    def _execute(self, mode: str) -> tuple[str, RunStatus]:
+        run_id = self._planned_run(mode)
         return run_id, self._resume(run_id)
 
     def _resume(self, run_id: str) -> RunStatus:
@@ -138,7 +144,7 @@ class TestPanelEngine(PanelEngineTestCase):
         self.assertEqual(master_spec.read_text(encoding="utf-8"), MASTER_SPEC)
 
     def test_resume_with_existing_master_spec_skips_panel(self) -> None:
-        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        run_id = self._planned_run("panel")
         panel_dir = self.repo / ".baton" / "runs" / run_id / "panel"
         panel_dir.mkdir(parents=True)
         (panel_dir / "master_spec.md").write_text("SAVED-SPEC from an earlier attempt", encoding="utf-8")
@@ -263,7 +269,7 @@ class TestRecordedPanel(PanelEngineTestCase):
                 if e["kind"] in ("panel_member_completed", "panel_synthesized")]
 
     def test_the_engine_runs_the_panel_the_launch_recorded(self) -> None:
-        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        run_id = self._planned_run("panel")
         self.store.log_event(run_id, "guided_launch_selection", payload={"panel": self.PLAN})
         self.assertEqual(self._resume(run_id), RunStatus.READY_FOR_FINAL_GATE)
         events = self._panel_events(run_id)
@@ -273,7 +279,7 @@ class TestRecordedPanel(PanelEngineTestCase):
         self.assertEqual((synthesized["provider"], synthesized["model"]), ("codex_sub", "gpt-5.5-mini"))
 
     def test_a_malformed_record_falls_back_to_the_config(self) -> None:
-        run_id = self.store.create_run(repo_path=self.repo, rfc_path=self.rfc, mode="panel")
+        run_id = self._planned_run("panel")
         self.store.log_event(run_id, "guided_launch_selection", payload={"panel": {"members": "nonsense"}})
         self.assertEqual(self._resume(run_id), RunStatus.READY_FOR_FINAL_GATE)
         members = sorted(e["member_id"] for e in self._panel_events(run_id) if "member_id" in e)

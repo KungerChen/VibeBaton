@@ -111,7 +111,7 @@ def _format_toml_limits(
         "[providers.fake]",
         'type = "cli"',
         "max_concurrency = 2",
-        f'command = ["{sys.executable.replace(chr(92), chr(92) * 2)}", "-c", "pass"]',
+        f'command = ["{sys.executable.replace(chr(92), chr(92) * 2)}", "-c", "pass", "{{model}}"]',
         "",
     ]
     for role in ROLES:
@@ -532,6 +532,8 @@ class TestEngineLimitCircuitBreaker(unittest.IsolatedAsyncioTestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(f"done {call_index}\n", encoding="utf-8")
             stdout = "implemented"
+        elif role.startswith("panel_"):
+            stdout = f"# {role} report"
         else:
             stdout = fx.pass_review(kwargs["prompt"], "Looks good")
 

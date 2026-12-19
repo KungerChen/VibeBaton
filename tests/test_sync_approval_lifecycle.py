@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import Any
 from unittest.mock import patch
 
+from tests import repair_fixtures as fx
 from tests.readiness_fixtures import all_ready_host
 from tests.test_guided_api import GuidedApiTestCase, _git
 from vibebaton import web_server
@@ -20,7 +21,7 @@ class TestSyncApprovalLifecycle(GuidedApiTestCase):
                 "launch_request_id": "sync-approval-lifecycle",
             })
         self.assertEqual(status, 201, body)
-        run_id = body["run_id"]
+        run_id = fx.legacy_sample(self.store, body["run_id"])
         _git(self.repo, "checkout", "-q", f"baton/runs/{run_id}")
         (self.repo / "feature.txt").write_text("Approved feature\n", encoding="utf-8")
         _git(self.repo, "add", "--", "feature.txt")
