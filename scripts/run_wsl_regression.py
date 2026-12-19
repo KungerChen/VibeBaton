@@ -355,7 +355,7 @@ def automatic(root, options):
     if STUDIO_GATE in os.environ:
         return studio(options)
     if "_VIBEBATON_REGRESSION_GATE" in os.environ:
-        return bootstrap(COMMAND)
+        return bootstrap(COMMAND, options)
     return independent(["--repo", str(root)], options)
 
 
@@ -378,23 +378,27 @@ def independent(argv, options=None):
             return dispatch(sha, root, wait, check=args.check, source_ref=args.ref or "HEAD", options=options)
 
 
-def milestone(stage, destination, sha, command, diagnostic=False):
+def milestone(stage, destination, sha, command, diagnostic=False, *, options=None):
     require(re.fullmatch("[a-f0-9]{40}", sha) and ref("HEAD") == sha, "Expected the approved commit")
     active = current_review(stage, sha)
     require(command == active["command"], "Wrong command for open gate")
-    with full_run_slot(Path.cwd(), os.environ, announce) if command in (COMMAND, MILESTONE) else nullcontext():
+    full = command in (COMMAND, MILESTONE)
+    with full_run_slot(Path.cwd(), os.environ, announce) if full else nullcontext() as wait:
         # Validate the same event again after queuing. Never transfer an invocation to a later gate.
         root = destination / f"{active['index']}-{active['gate']}"
-        return execute(sha, root, stage=stage, active=active, diagnostic=diagnostic and command == COMMAND)
+        diagnostic = diagnostic and command == COMMAND
+        if full and not diagnostic:
+            return dispatch(sha, root, wait, stage=stage, active=active, options=options)
+        return execute(sha, root, stage=stage, active=active, diagnostic=diagnostic)
 
 
-def bootstrap(command):
+def bootstrap(command, options=None):
     worktree = Path.cwd().resolve()
     baton = worktree.parent.parent.parent
     require(baton.name == ".baton" and baton.parent.name == "VibeBaton" and worktree.name.startswith("_ms_"),
             "Run --milestone inside an active bootstrap milestone checkout")
     stage = baton.parent.parent
-    return milestone(stage, stage / "evidence/wsl-milestones", ref("HEAD"), command)
+    return milestone(stage, stage / "evidence/wsl-milestones", ref("HEAD"), command, options=options)
 
 
 def main(argv=None):

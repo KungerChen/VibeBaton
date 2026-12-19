@@ -141,6 +141,18 @@ class IndependentRegressionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_group(MILESTONE.replace("--milestone", "--standalone"), ["test_example"])
 
+    def test_bootstrap_explicit_groups_and_diagnostics_keep_their_registered_backend(self):
+        for command, diagnostic in ((COMMAND + " test_example", False), (COMMAND, True)):
+            active = dict(command=command, index=0, gate=2)
+            with patch.object(runner, "ref", return_value=SHA), \
+                    patch.object(runner, "current_review", return_value=active), \
+                    patch.object(runner, "full_run_slot", return_value=nullcontext(0)), \
+                    patch.object(runner, "dispatch") as route, patch.object(runner, "execute") as execute:
+                runner.milestone(Path("stage"), Path("out"), SHA, command, diagnostic)
+                route.assert_not_called()
+                execute.assert_called_once_with(SHA, Path("out/0-2"), stage=Path("stage"),
+                                                active=active, diagnostic=diagnostic)
+
     def test_checkout_report_and_cleanup_on_success_and_error(self):
         # Exercise real Git, lock, branch selection and dependency links. No nested suite.
         base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -308,12 +320,20 @@ class PlatformPlanTests(unittest.TestCase):
                 direct = db.parent / "worktrees/run/_ms_m7"
                 direct.mkdir(parents=True)
                 with chdir(direct), patch.object(runner, "ref", return_value=SHA), \
-                        patch.object(runner, "full_run_slot", return_value=nullcontext()), \
+                        patch.object(runner, "full_run_slot", return_value=nullcontext(0.25)), \
+                        patch.object(runner, "use_wsl", return_value=True) as route, \
                         patch.object(runner, "execute", return_value=0) as call:
                     self.assertEqual(runner.main(["--milestone"]), 0)
+                    route.assert_called_once_with(None)
                     self.assertEqual(call.call_args.kwargs["active"]["command"], MILESTONE)
                     self.assertEqual(call.call_args.kwargs["active"]["gate"], 12)
                     self.assertEqual(call.call_args.args[1], stage.resolve() / "evidence/wsl-milestones/0-12")
+                    route.return_value = False
+                    with patch.object(runner, "git", return_value=b""), \
+                            patch.object(parallel, "main", return_value=1) as native:
+                        self.assertEqual(runner.main(["--milestone"]), 1)
+                        self.assertEqual(native.call_args.kwargs["locked_wait"], 0.25)
+                        call.assert_called_once()
                 with self.assertRaisesRegex(RuntimeError, "Wrong milestone worktree"):
                     current_review(stage, SHA)
                 con.execute("INSERT INTO events VALUES (13,'run','M7','bootstrap_gate_finished',?)",
