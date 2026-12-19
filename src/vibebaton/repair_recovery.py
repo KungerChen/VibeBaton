@@ -8,7 +8,6 @@ from enum import StrEnum
 from typing import Any, Iterable, Literal, Mapping
 
 from .schemas import SchemaValidationError
-from .review_repair import _path, Candidate, Contract, NodeKey, NodeState, repair_trigger, RepairRound
 
 
 # ---------------------------------------------------------------------------
@@ -326,3 +325,7 @@ class RecoveryView:
     def cycle_pending(self) -> bool:
         """An explicit retry was recorded but the ledger has not opened that cycle."""
         return self.state is not None and self.state.cycle != self.cycle
+
+
+# Define the exports before review_repair re-exports them, regardless of import order.
+from .review_repair import _path, Candidate, Contract, NodeKey, NodeState, repair_trigger, RepairRound  # noqa: E402

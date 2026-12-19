@@ -12,7 +12,6 @@ from .model_catalog import CLAUDE_MODEL_ALIASES, find_catalog_model, is_auto_ado
 from .model_speed import split_speed, with_speed
 from .panel_ranking import model_rank
 from .schemas import SchemaValidationError, TaskTier
-from .review_repair import Candidate, NodeState
 
 
 # Repair routing. The caller resolves roles and effective pins, supplies the
@@ -445,3 +444,7 @@ def repair_start(state: NodeState, routing: RepairRouting, *, self_heal: bool = 
                     or (primary.source == "retry" and not self_heal and not state.repairs_used)):
         return primary.target
     return routing.writer
+
+
+# Define the exports before review_repair re-exports them, regardless of import order.
+from .review_repair import Candidate, NodeState  # noqa: E402

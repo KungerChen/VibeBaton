@@ -9,8 +9,6 @@ from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal, Mapping
 
 from .schemas import CriterionBinding, SchemaValidationError, VerdictKind
-from .review_repair import _array, _issue_index, _objects, _path, _review_object, _text, Candidate, CandidateEvidence, CriterionRef, EvidenceRef, Finding, GateSuite, Issue, IssueStatus, MergeIntent, MergePath, NodeKey, NodeState
-from .repair_recovery import registered_dispatch
 
 
 RepairOperation = Literal["create", "modify", "delete", "rename"]
@@ -563,3 +561,11 @@ def require_completion(state: NodeState, facts: ProgressFacts, *, intent: MergeI
     if (state.merge_intent != intent or state.candidate != intent.candidate or not result_sha
             or result_sha != target_sha or target_tree != intent.expected_tree):
         raise SchemaValidationError("Merge result does not match intent")
+
+
+# Define the exports before review_repair re-exports them, regardless of import order.
+from .review_repair import (  # noqa: E402
+    _array, _issue_index, _objects, _path, _review_object, _text, Candidate, CandidateEvidence,
+    CriterionRef, EvidenceRef, Finding, GateSuite, Issue, IssueStatus, MergeIntent, MergePath, NodeKey, NodeState,
+)
+from .repair_recovery import registered_dispatch  # noqa: E402
