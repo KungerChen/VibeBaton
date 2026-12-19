@@ -533,3 +533,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261219-111920-studio-ux | 2026-12-19 | Studio 七项易用性建议及验收和回退 | [LOG.md](LOG.md#20261219-111920-studio-ux) | 只读核对，待评审
 20261219-112050-studio-recovery-count | 2026-12-19 | 人工交还后的累计派修次数 | [LOG.md](LOG.md#20261219-112050-studio-recovery-count) | 只读核对，待评审
 20261219-112905-studio-ux-acceptance | 2026-12-19 | 细化首批七项的插入点、验收和回退 | [LOG.md](LOG.md#20261219-112905-studio-ux-acceptance) | 只读核对，待评审
+20261219-113354-studio-pause | 2026-12-19 | Studio 暂停期间显示在途审核的建议 | [LOG.md](LOG.md#20261219-113354-studio-pause) | 只读核对，待评审
