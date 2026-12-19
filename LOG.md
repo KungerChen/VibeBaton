@@ -6982,3 +6982,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 体量：选 A，用原样摘取的约 300 行样本替换 `p14_p17.json`；`--max-net-total 0`，`--max-net-production 200`，首屏包体积必须严格下降。
   - 「限制代码净增」开关、「换更强模型前确认」放到后续期。
 - 校验：`check_rfc_readiness` 得分 100，无警告，识别出 5 条门禁命令，包括 `run_wsl_regression.py --milestone`。按 AGENTS.md 检索经验库，已把 ENG-001/004/005/006、TEST-002/005/006/009、RFC-001、UI-001/003 写进约束和验收。未改代码，未发车，未推送。
+
+<a id="20261219-111241-studio-recovery-plan"></a>
+## 20261219-111241-studio-recovery-plan  Studio 统一修复窗口独立提案
+
+- 2026-12-19 PST。用户要求将一键排障作为独立方案并评估排期。已写入 [Studio 统一修复窗口](docs/design/STUDIO_UNIFIED_RECOVERY_PROPOSAL_20261219.md)，建议 Phase 33 合入后、Phase 34 开工前独立交付。
+- 依据为 050aff 的无失败子任务情形、cfc096 的材料容量和接管记录。核对前后端扩权校验、交还归属和 Phase 34 M1–M5 依赖，检查 6 个相对链接。仅文档，未改正式排期、运行配置或程序，未运行测试。
+- 状态为独立草案待评审。分支 codex/studio-recovery-proposal，基线 6c65379a。采纳后在 Phase 33 合入版本复核现场及预算，再决定是否立项。未采纳可保留本分支归档。
