@@ -6701,3 +6701,16 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 第 5 项 1683 前端全量中 197 个文件通过，一个文件 4 例失败，3131 例通过。1691 为未通过。单独运行同一文件也是 4 例失败，26 例通过。三例的模拟客户端缺少启动确认时的修复预览，一例把预览和启动都当成启动，误判请求次数。按 Opus 5.5 High 21 筛选，1698 为 T08 精确登记该测试文件。
 - 只改 `guidedLoop.test.ts`，按请求的工作区及开关提供预览。真实客户端测试把预览和启动分成两条路由，逐个核对方法、顺序、源工作区和总次数，切换工作区后仍拒绝启动。保留重放同键、只发一次、刷新、恢复、跨项目拦截断言。未改产品和验收流程。
 - 4 个相关文件 278 例定向通过，含原文件 30 例。TypeScript 5.9.3 仅检查变更文件的语法和类型，零错误。证据在阶段目录 `evidence/20261218-m7/g1683-*`、`opus-high-21-guided-loop` 和 `platform-7da46c6c/3-1681`。新提交待独审与七项正式验证，之前通过的数据仅供追溯。
+
+<a id="20261219-032000-p32-closeout"></a>
+
+## 20261219-032000-p32-closeout  Phase 32 合入前收口：拆分超长生产文件
+
+- 2026-12-19 03:20 PST。按 `docs/design/P32_CLOSEOUT_HANDOFF_20261219.md`，从运行分支 `47a6d9dd` 在独立工作树新建 `chore/p32-closeout`，收口提交 `d4a8e4da`。只搬代码，不改逻辑，测试文件零改动。未合入 `main`，未推送，未碰 `vb-p32` 里等待终审的运行。终审与合入交回 Phase 32 宿主会话。
+- `engine.py` 7,727 → 5,065 行，相对 `6185cf0d` 净增 +854（上限 +1,000）。45 个新方法分到 `engine_repair.py`（1,282 行，`RepairMixin`，定范围修复，另含 12 个新增模块级定义，含 `_REPAIR_NOT_STARTED`）和 `engine_review.py`（1,438 行，`ReviewMixin`，v1 任务、里程碑与复审）。一个模块装不下（2,694 行），所以拆成两个。`OrchestrationEngine(RepairMixin, ReviewMixin)`，模块级名字在 `engine` 原样转出。搬出代码里凡是 `engine` 模块级的项目名，一律改写成调用时的 `_engine.X`，标准库直接导入，以保证 `patch("vibebaton.engine.X")` 仍然生效。新模块在文件末尾导入 `engine`，谁先导入都不会循环失败。逐行核对：搬出的行与原文一致，只多了 `_engine.` 前缀。
+- `review_repair.py` 2,586 → 1,285 行，拆出 `repair_routing.py`（447，目标、席位、回归证明、路由预览）、`repair_recovery.py`（328，恢复契约）、`repair_scope.py`（565，工作范围、回执、变更检查、产物与合并进度）。原模块末尾用星号导入转出，另显式转出 `_execution_seats`、`_locked`、`_primary_seat`、`_repair_slot`，并删去拆分后不再用到的导入。交接文件说 `review_repair` 没有替换，实际测试有 3 处 `patch.object(rr, "preview_repair")`，检查 `choose_repair` 不调用预览。所以 `choose_repair` 留在原模块，替换照样生效。
+- `cli_runner.py` 1,877 → 1,041 行。交接文件列出的新增复审辅助函数只有 347 行，不够降到 1,500 以内，而且 `parse_cli_output_and_usage` 依赖上方各厂商的解析函数，只搬新函数会造成循环导入。因此把 113–952 行整段命令行输出解析（含约 490 行原有代码）搬到 `cli_output.py`（854 行）。这一段不引用任何被测试替换的名字，对文件其余部分也没有反向依赖。`review_template_error` 用到被替换的 `resolve_cli_binary`，留在原文件。
+- `evidence.py` 1,504 → 1,166 行，修复材料段（`freeze_repair_rfc` 到 `build_repair_material`）搬到 `repair_material.py`（363 行）。这段调用测试会替换的 `check_gate_candidate`，所以同样在调用时经 `_evidence.X` 取名字。`ReviewEvidence` 不必搬，保留原位。
+- 验证。体量检查 `--base 6185cf0d --max-net-total 37000 --file-growth src/vibebaton/engine.py=1000` 输出「通过」：生产代码 +13,573，测试代码 +23,365，合计 +36,938。`gen_studio_locations.py --check` 退出 0。自写的未定义名检查：新旧模块均无未定义名，`_engine.X`、`_evidence.X` 全部存在。全量用 `run_wsl_regression.py --standalone --ref chore/p32-closeout`，回执在 `.git/vibebaton-regression/wsl-runs/d4a8e4da4e79-f204d0ee4424/report.json`（SHA256 `4e6b3983…0521`）。结果：278 个模块共 4,139 例，4,132 通过、7 跳过，无失败、重试或未运行。WSL2 274 个模块、Windows 15 个专项模块退出码均为 0，11 个文件的哈希核对一致。
+- 与基线 `47a6d9dd` 的 M7 正式回执 `platform-47a6d9dd/3-1712` 逐条对比 `cases.json`：用例编号完全相同，没有结果变化。7 个跳过及其原因一致，平台覆盖一致（仅 WSL 3,937 例、两端 177 例、仅 Windows 25 例），`native-plan.json` 相同。
+- 过程记录。Windows 上我起的重复基线全量在完成 13 个模块后，用 Ctrl+C 正常停止，13 个模块的用例数与回执一致；锁随之释放，未删锁文件，调度历史未写入。排队中的收口全量还没执行任何模块就撤掉了。定向 9 个模块 281 例：`test_quota_parser` 的 `test_sleep_until_reset_within_limit_logs_event_and_zero_interventions` 在高负载下两次超时（5 秒），独跑通过，记为 FLAKY。同一用例在基线 `47a6d9dd` 上同样超时，两份 WSL 回执里也都通过，判断为负载造成，与本次改动无关。
