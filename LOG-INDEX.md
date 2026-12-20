@@ -530,3 +530,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261219-120000-p33-launch | 2026-12-19 | 立项 Phase 33：无人值守模式与速赢批删减（暂不发车） | [LOG.md](LOG.md#20261219-120000-p33-launch) | 已立项，待发车
 20261219-125510-p33-canvas-model | 2026-12-19 | 画布按改派和实际调用显示模型 | [LOG.md](LOG.md#20261219-125510-p33-canvas-model) | 已自测，等候画面验收
 20261219-213110-studio-opencode-live | 2026-12-19 | Studio 显示 OpenCode CLI 正文、工具状态和后台等待 | [LOG.md](LOG.md#20261219-213110-studio-opencode-live) | 独立分支已自测，待加载和用户验收
+20261219-215855-regression-progress | 2026-12-19 | 并行测试按首轮结果递增编号，复核不重复计数 | [LOG.md](LOG.md#20261219-215855-regression-progress) | 独立分支已自测，待合入

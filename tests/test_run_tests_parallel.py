@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -147,6 +149,20 @@ class TestGit(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("No test_*.py modules found", result.stderr)
 
+    def test_progress_numbers_follow_results_even_when_the_second_job_finishes_first(self) -> None:
+        root = self.module_tree({"test_first": PASS + PADDING, "test_second": PASS})
+        with patch.object(sys, "path", sys.path.copy()):
+            main = runpy.run_path(str(SCRIPT))["main"]
+
+        # Present the newest submission first, independently of machine speed.
+        def newest(active, *, return_when):
+            return [next(reversed(active))], ()
+
+        with patch.dict(main.__globals__, wait=newest), patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(main(["--root", str(root), "-j", "2"]), 0)
+        rows = re.findall(r"(?m)^\[\s*(\d+/\d+)] ok\s+(\S+)", out.getvalue())
+        self.assertEqual(rows, [("1/2", "test_second.py"), ("2/2", "test_first.py")])
+
     def test_all_passing_prints_unittest_style_totals(self) -> None:
         result = self.run_script({"test_one": PASS, "test_two": SKIP})
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -258,6 +274,8 @@ class T(unittest.TestCase):
         ])
         self.assertEqual(summary["tests"], 2)
         self.assertEqual(summary["flaky"], ["test_gates.py", "test_small.py"])
+        tags = re.findall(r"(?m)^\[\s*([^]]+)]\s+(?:ok|FAIL)\s", result.stdout)
+        self.assertEqual(tags, ["1/2", "2/2", "recheck", "recheck", "solo"])
         self.assertIsNone(summary["confirmed_failure_seconds"])
         self.assertGreater(summary["serial_seconds"], 0)
 

@@ -6997,3 +6997,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 独立 Studio 分支基于 0dce70eb。live_output.render_line 增加公开正文、工具名和状态、后台等待数量、结构化错误名。可读视图不追加推理、工具输入输出和后台任务标题，保留原始视图和读取位置。没有改派发、计费或任务判定。
 - 新增解析及 HTTP 分块回归，修复前均复现。test_live_output 与 test_live_output_api 无重试共 67 项，65 通过、2 跳过、0 失败。真实 937,966 字节日志四段回放均保持相同读取位置，从 0 个可读字符变成 1,827 个，包含 59 条工具状态和 1 次后台等待。证据在 .git/p33/evidence 的 opencode-live-red.log、opencode-live-green.log 和 live-1228-replay.json。
 - 未重启提供 7860 的服务，独立自测完成，待合入、加载和用户验收。回退可单独撤销本提交。
+
+<a id="20261219-215855-regression-progress"></a>
+## 20261219-215855-regression-progress  并行回归进度按首轮结果递增
+
+- 2026-12-19 UTC-08:00。Studio 的 Windows 输出把派发序号当成完成进度。先派发的模块耗时长时，肉眼能看到 15/15 后面还有 14/15、2/15。
+- scripts/run_tests_parallel.py 在接收结果时按已给出首轮结果的模块数编号。各执行器独立计数，复查与单独复核运行保留原标识，不增加模块数。并发、调度、断言、失败处理、度量及回执不变。
+- tests/test_run_tests_parallel.py 固定让第二个任务先返回，旧版复现 2/2 后 1/2，修复后为 1/2 后 2/2。覆盖失败后复查不多算。并行执行器 27 项通过。三个模块并行实跑共 41 项通过，实际依次显示 1/3、2/3、3/3。见 .git/p33/evidence 下的 progress-repro.log、progress-green.log 和 progress-demo.log。
+- 尚未更新在途门禁的代码或更改历史记录。目标为采用新脚本的后续运行。回退可撤销本提交。待用户验收。
