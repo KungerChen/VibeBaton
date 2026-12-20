@@ -28,7 +28,12 @@ import {
   type RunDiffResponse,
   type RunEvidenceResponse,
   type RunTranslationsResponse,
+  type UnattendedChecklist,
+  type OutlierResult,
+  type PhaseLimits,
 } from '../../api/client';
+import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
+import { translateEventKind } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
 import {
@@ -190,6 +195,9 @@ async function finalizeRun(runId: string, payload: FinalizeRequest): Promise<Fin
 
 /** The current base SHA must come from an API response, not the historical approval event. */
 export interface SignOffLineage {
+  unattended?: UnattendedChecklist;
+  markOutlier?: () => Promise<OutlierResult>;
+  reportFor?: (id: string) => string;
   status: string;
   lineage: RunLineageFields;
   rootStartSha: string | null;
@@ -282,7 +290,13 @@ async function loadLineage(runId: string): Promise<SignOffLineage> {
   return loadSignOffLineage(client, runId);
 }
 
-export async function loadSignOffLineage(client: Pick<BatonApiClient, 'getLineageRun'>, runId: string): Promise<SignOffLineage> {
+export async function loadSignOffLineage(
+  source: Pick<BatonApiClient, 'getLineageRun'> & Partial<Pick<BatonApiClient, 'withRunWorkspace' | 'runReportUrl'>>,
+  runId: string, workspace?: WorkspaceIdentity,
+): Promise<SignOffLineage> {
+  const scoped = workspace && source.withRunWorkspace?.(workspace);
+  if (workspace && !scoped) throw new Error('Cannot verify the sign-off workspace.');
+  const client = scoped ?? source;
   const snapshot = await client.getLineageRun(runId);
   const run = snapshot.run;
   if (!run || run.id !== runId) throw new Error('Run lineage is unavailable.');
@@ -314,8 +328,17 @@ export async function loadSignOffLineage(client: Pick<BatonApiClient, 'getLineag
   const payload = approval?.kind === 'final_gate_approved'
     ? eventPayload(approval.payload) ?? eventPayload(approval.payload_json) : null;
   const approvalActivity = signOffApprovalActivity(snapshot.events);
+  const { unattended } = snapshot;
+  if (unattended?.actions.some(action => !seen.has(action.run_id))
+    || (!unattended && snapshot.events.some(event => event.kind === 'unattended_snapshot'))) {
+    throw new Error('Missing or unrelated sign-off evidence.');
+  }
   return {
     status, lineage, rootStartSha, chain: chain.reverse(),
+    ...(unattended && {
+      unattended, reportFor: client.runReportUrl?.bind(client),
+      markOutlier: workspace && scoped?.markOutlier?.bind(scoped, runId, workspace),
+    }),
     // GET /runs/{id} contains historical events, but does not report the live base head.
     currentBaseSha: null,
     mergedSha: stringField(payload?.merged_commit),
@@ -611,6 +634,7 @@ export function useGuidedSignOffView({
     errorMessage?: string;
   } | null>(null);
   const [loaded, setLoaded] = useState<{ runId: string; value: SignOffLineage } | null>(null);
+  const [rejected, setRejected] = useState<{ runId: string; sha?: string | null }>();
   const [lineageError, setLineageError] = useState<string | null>(null);
   const [staleRun, setStaleRun] = useState<{ runId: string; superseded: boolean } | null>(null);
   const [guidance, setGuidance] = useState<{ runId: string; text: string; command: string | null } | null>(null);
@@ -672,9 +696,14 @@ export function useGuidedSignOffView({
   const staleNow = useRef(isStale);
   staleNow.current = isStale;
   const isApproved = effectiveStatus === 'COMPLETED';
-  const canApprove = !busy && !isStale && !archived && effectiveStatus === 'READY_FOR_FINAL_GATE'
+  const checklist = context?.unattended;
+  const candidate = checklist?.merge_sha;
+  const changed = rejected?.runId === runId;
+  const ready = !busy && !isStale && !archived && effectiveStatus === 'READY_FOR_FINAL_GATE'
     && context?.status === 'READY_FOR_FINAL_GATE';
-  const canRevise = canApprove && Boolean(priorRfc?.trim() && onRequestRevision);
+  const canApprove = ready && ((!checklist && !changed)
+    || Boolean(candidate && /^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(candidate) && (!changed || candidate !== rejected.sha)));
+  const canRevise = ready && Boolean(priorRfc?.trim() && onRequestRevision);
   // Reverting a revision changes the result commit without changing the run ID.
   const diffHead = context?.lineage.result_sha ?? null;
   const lineagePending = !context && lineageError !== runId;
@@ -882,7 +911,7 @@ export function useGuidedSignOffView({
       });
     }
     return () => { active = false; };
-  }, [runId, suppliedLineage, lineageLoader]);
+  }, [runId, suppliedLineage, lineageLoader, rejected]);
 
   useEffect(() => {
     const unregister = LANDING_IDS.map((locationId) => registerLanding(locationId, ({ route, params, reason }) =>
@@ -1054,6 +1083,10 @@ export function useGuidedSignOffView({
   }
 
   function showFailure(failure: unknown) {
+    if (failure instanceof ApiError && failure.unattendedChange === 'UNATTENDED_CHECKLIST_CHANGED') {
+      setRejected({ runId, sha: candidate });
+      return;
+    }
     if (isStaleRunError(failure)) {
       setStaleRun({ runId, superseded: failure instanceof ApiError && failure.code === 'RUN_SUPERSEDED' });
       setConfirmation(null);
@@ -1065,7 +1098,7 @@ export function useGuidedSignOffView({
   /** The result of a successful approval, from the synchronous answer or a background poll. */
   async function applyApprovalSuccess(operationRunId: string, result: FinalizeResult) {
     if (result.run_id !== operationRunId || result.action !== 'approve' || result.status !== 'COMPLETED'
-      || !result.merged_commit) {
+      || !result.merged_commit || (candidate && result.merged_commit !== candidate)) {
       setStaleRun({ runId: operationRunId, superseded: false });
       throw new Error('Invalid approval response. Refresh the run before retrying.');
     }
@@ -1138,7 +1171,8 @@ export function useGuidedSignOffView({
     }
     if (approval.state === 'failed') {
       if (initial) setLastApproval({ runId: operationRunId, kind: 'failed', startedAt: approval.started_at ?? null });
-      showApprovalFailure(operationRunId, approvalError(approval));
+      if (initial && approval.code === 'UNATTENDED_CHECKLIST_CHANGED') setRejected({ runId: operationRunId });
+      else showApprovalFailure(operationRunId, approvalError(approval));
       return;
     }
     setLastApproval({ runId: operationRunId, kind: 'interrupted', startedAt: approval.started_at ?? null });
@@ -1159,12 +1193,12 @@ export function useGuidedSignOffView({
     setStashRestoreState(null);
     setLastApproval(null);
     try {
-      const result = await finalizer(
-        operationRunId,
-        buildFinalizePayload('approve', '', {
+      const result = await finalizer(operationRunId, {
+        ...buildFinalizePayload('approve', '', {
           stash_dirty: options?.stashDirty, background: Boolean(approvalLoader),
         }),
-      );
+        ...(candidate && { reviewed_merge_sha: candidate }),
+      });
       if (currentRun.current !== operationRunId) return;
       if (isFinalizeAccepted(result)) {
         if (result.run_id !== operationRunId) {
@@ -1404,6 +1438,11 @@ export function useGuidedSignOffView({
           ) : null}
         </div>
 
+        {changed && !isApproved && <p role="alert" className="guided-sign-off__error">
+          {MESSAGES[locale].unattended.UNATTENDED_CHECKLIST_CHANGED}
+        </p>}
+        {checklist && <SignOffChecklist key={runId} data={checklist} locale={locale} reportFor={context?.reportFor}
+          markOutlier={!busy && !archived && !isStale ? context?.markOutlier : undefined} />}
         {context?.approvalActivity ? (
           <div id="signoff-approvals">
             <ApprovalActivity runId={runId} counts={context.approvalActivity} revision={effectiveStatus}
@@ -1842,6 +1881,60 @@ export function useGuidedSignOffView({
       ) : null}
     </section>
   );
+}
+
+function SignOffChecklist({ data, locale, markOutlier, reportFor }: Pick<SignOffLineage, 'markOutlier' | 'reportFor'> & {
+  data: UnattendedChecklist; locale: Locale;
+}) {
+  const { unattended: t, guided, approvalPolicy } = MESSAGES[locale];
+  const { reported, total } = data.coverage;
+  const [result, setResult] = useState<OutlierResult | 'saving' | 'failed'>();
+  const comparison = data.outlier ?? (typeof result === 'object' ? result : undefined);
+  const labels = { ...t, invocations: guided.limits.fields.max_invocations, model_minutes: guided.limits.fields.max_model_minutes };
+  const limits = ({ warn, stop }: PhaseLimits[keyof PhaseLimits]) =>
+    `${t.warn} ${warn} / ${stop === null ? t.warnOnly : `${t.stop} ${stop}`}`;
+  const amount = (usd: number | null) => usd === null ? guided.relay.unknown : formatReportedUsd(usd, locale);
+  const kinds = {
+    retry: translateEventKind('failure_retried', locale),
+    retry_with_scope: translateEventKind('task_scope_extended', locale),
+    retry_with_gate_timeout: translateEventKind('gate_timeout_extended', locale),
+    milestone_amendment: approvalPolicy.eventLabels.auto_approved + ' · ' + approvalPolicy.kindLabels.milestone_amendment,
+  };
+  return <section className="guided-sign-off__verification" aria-label={t.checklist}>
+    <h3 className="guided-sign-off__files-title">{t.checklist}</h3>
+    <code>{data.merge_sha ?? guided.relay.unknown}</code>
+    <p>{t.coverage} {reported}/{total} · {t.reported_cost_usd} {amount(reported ? data.usage.reported_cost_usd : null)}
+      {reported < total && ` · ${total - reported} × ${guided.relay.unknown}`} · {t.costHint}</p>
+    {data.actions.map((action, i) => {
+      const href = sanitizeReportUrl(reportFor?.(action.run_id) ?? '');
+      return <article key={i} className="mt-2">
+        <strong>{kinds[action.kind]}</strong> · {href
+          ? <a href={href} target="_blank" rel="noreferrer" className="underline">{action.run_id}</a>
+          : action.run_id} / {action.node_id} · {amount(action.cost_usd)}
+        <p>{action.reason}</p>
+        {action.model_changes.map(({ from, to }, j) => <p key={j}>{from} → {to}</p>)}
+        {action.added_paths.length > 0 && <ul aria-label={t.addedPaths}>
+          {action.added_paths.map(path => <li key={path}>{t.addedPaths} · <code>{path}</code></li>)}
+        </ul>}
+        {action.flags.map((flag, j) => <p key={j} className="guided-sign-off__error">
+          {t[flag.kind]} · <code>{flag.path} @ {flag.sha}</code>
+          {flag.tags?.map(tag => ` · ${t[tag]}`)}
+        </p>)}
+      </article>;
+    })}
+    {data.unresolved.map((issue, i) => <p key={i}>{t.unresolved} · {issue}</p>)}
+    {comparison ? <ul aria-live="polite">
+      {(Object.keys(comparison.before) as (keyof PhaseLimits)[]).map(key => <li key={key}>
+        {labels[key]} · {t.change(limits(comparison.before[key]), limits(comparison.after[key]))}
+      </li>)}
+    </ul> : markOutlier && <Button className="mt-2 h-auto whitespace-normal" disabled={result === 'saving'}
+      onClick={async () => {
+        setResult('saving');
+        try { setResult(await markOutlier()); }
+        catch { setResult('failed'); }
+      }}>{t.outlier}</Button>}
+    {result === 'failed' && <p role="alert">{guided.m3.errors.unknown}</p>}
+  </section>;
 }
 
 /** The verification result in one of its four states; only "passed" is shown in green. */

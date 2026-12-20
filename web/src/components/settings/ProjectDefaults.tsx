@@ -7,14 +7,14 @@ import {
   formatDshChannelLabel, formatProviderDisplay, groupProvidersForSelect, isDshProvider, translateRole,
 } from '../../i18n/presets';
 import type { BudgetProfile, RoleConfig, RunLimitKey, RunLimits } from '../../types/graph';
-import type { ApprovalGate } from '../../policy/approvalPolicy';
+import { derivePreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import { sameWorkspace } from '../../lib/workspaceEvents';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsRow, SettingsSwitchRow } from './SettingsLayout';
 import { invalidateProjectModelCatalog, invalidateProjectRoles, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
   BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider,
@@ -23,7 +23,8 @@ import {
 
 export interface ProjectDefaultsProps {
   locale?: Locale;
-  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'updateRunLimits'> & Partial<Pick<BatonApiClient, 'getModelCatalog' | 'syncModelCatalog' | 'queryModelUpgrades'>>;
+  client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'updateRunLimits'>
+    & Partial<Pick<BatonApiClient, 'getModelCatalog' | 'syncModelCatalog' | 'queryModelUpgrades' | 'setUnattendedConfig'>>;
   defaultsVersion?: number;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   onSaved?: () => void;
@@ -111,6 +112,11 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   const [editedPolicy, setEditedPolicy] = useState<ApprovalGate[] | null>(null);
   const savedPolicy = config?.policies?.approval_policy;
   const policyGates = savedPolicy && (editedPolicy ?? savedPolicy.gates);
+  const unattended = config?.unattended;
+  const unattendedCopy = messages.unattended;
+  const setUnattended = client.setUnattendedConfig?.bind(client);
+  const customized = unattended && (!unattended.confirm_node_budget || unattended.use_recommended_limits
+    || (policyGates && derivePreset(policyGates) !== 'smart_guard'));
   const inFlight = useRef(false);
   const seenDefaultsVersion = useRef(defaultsVersion);
 
@@ -262,6 +268,28 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                 ))}
               </div>
             </SettingsRow>
+            {unattended && workspace && setUnattended && (
+              <div role="group" aria-label={unattendedCopy.title} className="border-t border-border">
+                {([
+                  ['enabled', unattendedCopy.title],
+                  ['confirm_node_budget', unattendedCopy.confirmNodeBudget],
+                  ['use_recommended_limits', unattendedCopy.useRecommended],
+                ] as const).map(([key, label]) => (
+                  <SettingsSwitchRow key={key} data-unattended-setting={key}
+                    label={<>{label} {key === 'enabled' && customized && (
+                      <span role="status" className="approval-policy-picker__badge">{policyCopy.presets.custom}</span>
+                    )}</>}
+                    description={key === 'enabled' && unattendedCopy.description}
+                    checked={unattended[key]}
+                    disabled={saving !== null || (key !== 'enabled' && !unattended.enabled)}
+                    onCheckedChange={(checked) => void save('unattended', async () => {
+                      const updated = await setUnattended({ ...unattended, [key]: checked }, workspace);
+                      applyConfig((current) => ({ ...current, unattended: updated }));
+                    })}
+                  />
+                ))}
+              </div>
+            )}
             <div className="settings-item" data-stacked>
             <fieldset className="grid min-w-0 gap-3" data-approval-policy>
               {/* The picker's own legend carries the title. */}

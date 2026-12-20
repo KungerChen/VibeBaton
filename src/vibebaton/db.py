@@ -31,7 +31,10 @@ from .review_repair import (
     REPAIR_CONTRACT,
 )
 from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
-from .unattended import PhaseLimits, SNAPSHOT_EVENT, UnattendedSnapshot, inherit_snapshot, read_snapshot, root_snapshot
+from .unattended import (
+    PhaseLimits, SNAPSHOT_EVENT, UnattendedSnapshot, check_offer, confirmation, inherit_snapshot,
+    patch_lines, read_snapshot, root_snapshot,
+)
 from .unattended_meter import phase_state
 
 
@@ -1829,13 +1832,12 @@ class StateStore:
                     raise ValueError(f"Parent run {parent_run_id} has no result SHA")
                 marker = read_snapshot(conn, parent_run_id)
                 if marker:
-                    approval_policy = self._inherited_approval_policy_in_conn(conn, parent_run_id)
-                    if approval_policy is None:
-                        raise ValueError("Missing parent approval baseline")
-                    opening = self._check_phase_limits(conn, parent_run_id, marker, require_settled=True)
-                    marker = inherit_snapshot(marker, approval_policy, limits=PhaseLimits(**opening["limits"]))
-                    if guided_launch_selection and "pause_after_plan" in guided_launch_selection:
-                        marker = replace(marker, pause_after_plan=guided_launch_selection["pause_after_plan"])
+                    selected = guided_launch_selection or {}
+                    marker, opening, token = self._revision_offer(conn, parent, marker, cfg, selected.get("workspace"))
+                    if "unattended" in selected:
+                        check_offer(cfg, selected, token)
+                    if "pause_after_plan" in selected:
+                        marker = replace(marker, pause_after_plan=selected["pause_after_plan"])
                 elif approval_policy is None or approval_policy.source != "explicit":
                     approval_policy = self._inherited_approval_policy_in_conn(conn, parent_run_id) or approval_policy
             effective_base_ref = (parent["base_ref"] if parent and parent.get("base_ref") else base_ref)
@@ -1895,10 +1897,19 @@ class StateStore:
         row = conn.execute("SELECT token FROM run_execution_locks WHERE run_id=?", (run_id,)).fetchone()
         return hashlib.sha256(row[0].encode()).hexdigest() if row else None
 
-    def update_phase_limits(self, run_id: str, limits: PhaseLimits) -> None:
+    def _revision_offer(self, conn, parent, marker, cfg, workspace):
+        """Read the same inheritance data for preview and for the child creation transaction."""
+        rid = parent["id"]
+        policy = self._inherited_approval_policy_in_conn(conn, rid)
+        if policy is None:
+            raise ValueError("Missing parent approval baseline")
+        state = self._check_phase_limits(conn, rid, marker, require_settled=True)
+        child = inherit_snapshot(marker, policy, limits=PhaseLimits(**state["limits"]))
+        child = replace(child, warning=PhaseLimits(**state["warning"]))
+        return child, state, confirmation(cfg, workspace, rid, parent["result_sha"], child, state)
+
+    def update_phase_limits(self, run_id: str, limits: PhaseLimits | dict) -> None:
         """仅由人修改整期上限，保留用量，不启动执行器。"""
-        if not isinstance(limits, PhaseLimits):
-            raise ValueError("请提供完整的整期上限")
         with self._write_transaction(reap=True) as conn:
             row = self._require_decision_run(conn, run_id)
             if row["status"] in _TERMINAL_RUN_STATUSES:
@@ -1906,6 +1917,10 @@ class StateStore:
             state = self._phase_state(conn, run_id)
             if not state:
                 raise ValueError("缺少无人值守快照 unattended_snapshot")
+            warning = state["warning"]
+            if not isinstance(limits, PhaseLimits):
+                updated, limits = patch_lines(warning.copy(), state["limits"].copy(), limits)
+                warning = asdict(updated)
             new = asdict(limits)
             pause = state["limit_pause"] or {}
             # 触顶时的执行者仍需封存候选。停车后新取得的锁不属于这次收尾。
@@ -1917,7 +1932,8 @@ class StateStore:
                 if (value or key in state["required"]) and value <= (state["usage"][key[4:]] or 0):
                     raise ValueError(f"{key} 必须大于本期累计用量")
             self._log_event_in_conn(conn, run_id, "phase_limits_updated", actor="human",
-                                    payload=dict(limits=new, previous=state["limits"]))
+                                    payload=dict(limits=new, previous=state["limits"], warning=warning,
+                                                 previous_warning=state["warning"]))
             previous = pause.get("previous_status")
             if previous in (RunStatus.FAILED, RunStatus.READY_FOR_FINAL_GATE):
                 # A late diagnosis can suspend a pending decision. Only a human may retry or approve it.

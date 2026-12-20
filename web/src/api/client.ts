@@ -109,6 +109,12 @@ export class ApiError extends Error {
   get code(): string | undefined {
     return typeof this.data?.code === 'string' ? this.data.code : undefined;
   }
+
+  get unattendedChange() {
+    if (this.status !== 409) return;
+    const code = this.code;
+    if (code === 'UNATTENDED_PREVIEW_CHANGED' || code === 'UNATTENDED_CHECKLIST_CHANGED') return code;
+  }
 }
 
 type WireRoleConfig = Omit<RoleConfig, 'fallback'> & {
@@ -249,6 +255,7 @@ export interface BlockedScope {
 }
 
 export type RunSnapshot = LiveRunSnapshot & RunApprovalState & {
+  unattended?: UnattendedChecklist;
   human_interventions?: HumanInterventions;
   /** By `decision_id` of each open decision; absent from older servers. */
   decision_blocking?: Record<string, BlockedScope>;
@@ -311,6 +318,7 @@ export interface RestartStudioResult {
 }
 
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
+  unattended?: UnattendedSettings;
   /** Absent on pre-policy servers. */
   policies?: RolesConfigUpdateResult['policies'];
   /** The workspace these values were read from; form saves send it back so a switched server refuses them. */
@@ -572,6 +580,61 @@ export interface BrowseWorkspaceResult {
 export interface InitGitResult extends WorkspaceInfo {
   created: boolean;
 }
+
+export type UnattendedSettings = Record<'enabled' | 'confirm_node_budget' | 'use_recommended_limits', boolean>;
+export type PhaseMetric = 'invocations' | 'model_minutes' | 'reported_cost_usd' | 'rework';
+/** No stop and no remaining amount for a reminder-only metric. */
+export type PhaseLimits = Record<PhaseMetric, { warn: number; stop: number | null }>;
+export interface PhaseBudget {
+  limits: PhaseLimits;
+  usage: Record<PhaseMetric, number>;
+  remaining: Record<PhaseMetric, number | null>;
+  coverage: { reported: number; total: number };
+}
+
+export interface UnattendedOverrides extends Partial<UnattendedSettings> {
+  limits?: Partial<PhaseLimits>;
+}
+export interface UnattendedPreviewRequest extends Pick<GuidedLaunchRunRequest, 'approval_policy' | 'pause_after_plan'> {
+  expected_workspace: WorkspaceIdentity;
+  size?: ProjectSize | null;
+  parent_run_id?: string;
+  unattended?: UnattendedOverrides;
+}
+export interface UnattendedPreview extends PhaseBudget {
+  workspace: WorkspaceIdentity;
+  settings: UnattendedSettings;
+  approval_policy: ApprovalPolicySummary;
+  pause_after_plan: boolean;
+  history_coverage: PhaseBudget['coverage'];
+  confirmation: string;
+}
+
+type UnattendedConfirmation = Pick<UnattendedPreview, 'confirmation'>;
+export type OutlierResult = Record<'before' | 'after', PhaseLimits>;
+export interface UnattendedChecklist extends PhaseBudget {
+  merge_sha: string | null;
+  outlier?: OutlierResult;
+  unresolved: string[];
+  actions: {
+    run_id: string;
+    node_id: string;
+    kind: 'retry' | 'retry_with_scope' | 'retry_with_gate_timeout' | 'milestone_amendment';
+    reason: string;
+    model_changes: { from: string; to: string }[];
+    added_paths: string[];
+    cost_usd: number | null;
+    flags: {
+      sha: string;
+      path: string;
+      kind: 'test_modified' | 'test_deleted' | 'verify_cmd' | 'config' | 'out_of_scope';
+      tags?: ('assertion_removed' | 'skip_added')[];
+    }[];
+  }[];
+}
+
+export type UnattendedClient = Pick<BatonApiClient,
+  'createWorkspace' | 'setUnattendedConfig' | 'previewUnattended' | 'updatePhaseLimits' | 'markOutlier'>;
 
 export interface BrainstormMessage {
   role: 'user' | 'assistant';
@@ -1142,6 +1205,7 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
 }) & {
   launch_request_id?: string;
   preset?: string | null;
+  unattended?: UnattendedOverrides & UnattendedConfirmation;
   locale?: 'zh' | 'en';
   approval_policy?: ApprovalPolicyInput;
   panelists?: readonly Pick<PanelSpecialist, 'id' | 'provider' | 'model'>[];
@@ -1169,7 +1233,7 @@ export interface RoleFallbackWarning extends LaunchNotReadyEntry {
 
 type LaunchWarnings = { warnings?: RoleFallbackWarning[] };
 
-export type StartRunResult = LaunchWarnings & (
+export type StartRunResult = LaunchWarnings & { recommendation_not_saved?: boolean } & (
   | { run_id: string; daemon_pid: number; status: 'STARTED'; reused?: false }
   | { run_id: string; daemon_pid: null; status: string; reused: true }
 );
@@ -1228,6 +1292,8 @@ export interface RestoreStashResult {
 
 export interface FinalizeRequest {
   action: FinalizeAction;
+  reviewed_merge_sha?: string;
+  unattended?: UnattendedConfirmation;
   /** Required (non-blank) for `revise`. */
   note?: string;
   /** When true, safely stash uncommitted changes before approving and merging. */
@@ -1829,6 +1895,7 @@ export type PutNodeModelRequest =
   | { node_kind: 'milestone'; target_id: string; review_model: string | null; fix_model: string | null };
 
 export type RevisionResult = FinalizeResult & LaunchWarnings & {
+  unattended?: PhaseBudget;
   action: 'revise'; status: 'SUPERSEDED'; revisions_path: string;
   revision_run_id: string; revision_status: string; daemon_pid: number;
   approval_policy?: ApprovalPolicySnapshot;
@@ -2177,6 +2244,7 @@ export class BatonApiClient {
       };
     }
     const config = await this.requestJson<WireRolesConfigResponse>('/api/config/roles');
+    if (config.workspace) config.unattended ??= { enabled: false, confirm_node_budget: true, use_recommended_limits: false };
     const providerDisplayNames: Record<string, string> = { ...(config.provider_display_names ?? {}) };
     for (const [name, entry] of Object.entries(config.providers ?? {})) {
       const displayName = (entry as { display_name?: unknown }).display_name;
@@ -2655,6 +2723,26 @@ export class BatonApiClient {
     return this.requestJson('/api/workspace/open', { method: 'POST', body: options });
   }
 
+  createWorkspace(path: string, expected_workspace: WorkspaceIdentity): Promise<WorkspaceInfo & WorkspaceIdentity> {
+    return this.requestJson('/api/workspace/create', { method: 'POST', body: { path, expected_workspace } });
+  }
+
+  setUnattendedConfig(settings: UnattendedSettings, expected_workspace: WorkspaceIdentity): Promise<UnattendedSettings> {
+    return this.requestJson('/api/config/unattended', { method: 'PUT', body: { ...settings, expected_workspace } });
+  }
+
+  previewUnattended(body: UnattendedPreviewRequest, signal?: AbortSignal): Promise<UnattendedPreview> {
+    return this.requestJson('/api/unattended/preview', { method: 'POST', body }, signal);
+  }
+
+  updatePhaseLimits(runId: string, limits: Partial<PhaseLimits>, workspace: WorkspaceIdentity): Promise<PhaseBudget> {
+    return this.withRunWorkspace(workspace).writeRun(runId, 'PATCH', 'phase-limits', { limits });
+  }
+
+  markOutlier(runId: string, workspace: WorkspaceIdentity): Promise<OutlierResult> {
+    return this.withRunWorkspace(workspace).writeRun(runId, 'POST', 'outlier', {});
+  }
+
   initGitWorkspace(expectedWorkspace?: WorkspaceIdentity): Promise<InitGitResult> {
     const body = expectedWorkspace ? { expected_workspace: expectedWorkspace } : {};
     return this.requestJson('/api/workspace/init-git', { method: 'POST', body });
@@ -2953,12 +3041,11 @@ export class BatonApiClient {
   }
 
   finalizeRun(
-    runId: string, { action, note = '', stash_dirty, background }: FinalizeRequest,
+    runId: string, { action, note = '', stash_dirty, background, reviewed_merge_sha, unattended }: FinalizeRequest,
   ): Promise<FinalizeResult | FinalizeAccepted> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/finalize`, {
-      method: 'POST', body: {
-        action, note, ...(stash_dirty ? { stash_dirty: true } : {}), ...(background ? { background: true } : {}),
-      },
+    return this.writeRun(runId, 'POST', 'finalize', {
+      action, note, reviewed_merge_sha, unattended,
+      ...(stash_dirty ? { stash_dirty: true } : {}), ...(background ? { background: true } : {}),
     });
   }
 
@@ -2970,13 +3057,13 @@ export class BatonApiClient {
 
   requestChanges(
     runId: string, note: string, criterionBindings?: CriterionBindingInput[], approvalPolicy?: ApprovalPolicyInput,
+    unattended?: UnattendedConfirmation,
   ): Promise<RevisionResult> {
-    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/request-changes`, {
-      method: 'POST', body: {
-        note,
-        ...(criterionBindings?.length ? { criterion_bindings: criterionBindings } : {}),
-        approval_policy: approvalPolicy,
-      },
+    return this.writeRun(runId, 'POST', 'request-changes', {
+      note,
+      ...(criterionBindings?.length ? { criterion_bindings: criterionBindings } : {}),
+      approval_policy: approvalPolicy,
+      unattended,
     });
   }
 
@@ -3132,6 +3219,10 @@ export class BatonApiClient {
       method: 'POST',
       body: sessionId ? { session_id: sessionId } : {},
     });
+  }
+
+  private writeRun<T>(runId: string, method: 'POST' | 'PATCH', action: string, body: object): Promise<T> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/${action}`, { method, body });
   }
 
   private workspaceRequestPath(path: string): string {

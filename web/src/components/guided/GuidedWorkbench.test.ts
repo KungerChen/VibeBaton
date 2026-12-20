@@ -772,7 +772,8 @@ describe('GuidedWorkbench live interactions', () => {
   test.each([
     { gates: undefined, hasWarnings: false },
     { gates: ['final_merge'] as const, hasWarnings: true },
-  ])('forwards revision bindings and policy and shows the success toast %j', async ({ gates, hasWarnings }) => {
+    { gates: ['final_merge'] as const, hasWarnings: false, unattended: { confirmation: 'inherited' } },
+  ])('forwards revision bindings and policy and shows the success toast %j', async ({ gates, hasWarnings, unattended }) => {
     setup(snapshot({ id: 'r1', status: 'SUPERSEDED' }));
     const toast = vi.fn();
     extra.onToast = toast;
@@ -786,7 +787,7 @@ describe('GuidedWorkbench live interactions', () => {
     };
     stored.active_stage = 'blueprint';
     stored.brainstorm.replan_contexts = { r1: JSON.stringify(context) };
-    stored.workflow.guided_pending_launch = { ...payload, ...(gates ? { approval_policy: gates } : {}) };
+    stored.workflow.guided_pending_launch = { ...payload, ...(gates ? { approval_policy: gates } : {}), unattended };
     const warning: RoleFallbackWarning = {
       code: 'role_fallback_only', role: 'tactical_planner', provider: 'claude_sub', fallback: 'codex_sub',
       reason: 'not_installed', login_cmd: 'claude auth login', api_key_env: null,
@@ -805,10 +806,11 @@ describe('GuidedWorkbench live interactions', () => {
     const result = await (launchProps.api as GuidedBrainstormApi).startRun(payload);
     expect(result).toEqual({ run_id: 'r2', ...warnings });
     const note = `Revised blueprint:\n\n${payload.rfc_markdown}`;
-    expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings, ...(gates ? [gates] : []));
+    expect(requestChanges).toHaveBeenCalledWith('r1', note, payload.criterion_bindings,
+      ...(gates ? [gates] : []), ...(unattended ? [unattended] : []));
     expect(fetchImpl).toHaveBeenCalledWith('/api/runs/r1/request-changes', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings, approval_policy: gates }),
+      body: JSON.stringify({ note, criterion_bindings: payload.criterion_bindings, approval_policy: gates, unattended }),
     });
     await act(async () => {
       (launchProps.onLaunched as (id: string, warnings?: readonly RoleFallbackWarning[]) => void)(result.run_id, result.warnings);
@@ -817,6 +819,32 @@ describe('GuidedWorkbench live interactions', () => {
     if (hasWarnings) expect(toast).toHaveBeenNthCalledWith(2,
       'L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.', 'ok');
     expect(toast).toHaveBeenCalledTimes(hasWarnings ? 2 : 1);
+  });
+
+  test.each([['', false], [' with a preference save warning', true]] as const)(
+    'a saved launch sends the reviewed limits and approval together through the scoped client%s', async (_, warn) => {
+    setup(snapshot(null));
+    const toast = vi.fn();
+    extra.onToast = toast;
+    stored.active_stage = 'blueprint';
+    stored.active_run_id = null;
+    const workspace = { path: '/repo', generation: 7 };
+    const payload: LaunchPayload = { launch_request_id: 'k', rfc_markdown: '# RFC', mode: 'overnight',
+      preset: null, lineup: { roles: readyTeam.roles, model_overrides: {} } };
+    const unattended = { confirmation: 'reviewed', use_recommended_limits: true, limits: { rework: { warn: 4, stop: 8 } } };
+    stored.workflow.guided_pending_launch = JSON.stringify({ ...payload, unattended, approval_policy: ['final_merge'] });
+    api.getGuidedSession = vi.fn(async () => ({ ...structuredClone(stored), workspace }));
+    const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ run_id: 'r2', recommendation_not_saved: warn }));
+    const wire = new BatonApiClient('', send);
+    wire.mode = 'local';
+    api.withRunWorkspace = wire.withRunWorkspace.bind(wire);
+    await mount();
+    const result = await (brainstorm().props.api as GuidedBrainstormApi).startRun(payload);
+    expect(result.run_id).toBe('r2');
+    expect(toast).toHaveBeenCalledTimes(warn ? 1 : 0);
+    if (warn) expect(toast).toHaveBeenCalledWith(MESSAGES.en.unattended.notSaved, 'err');
+    expect(send.mock.calls[0][0]).toBe(`/api/runs/start?expected_workspace=${encodeURIComponent(JSON.stringify(workspace))}`);
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual({ ...payload, unattended, approval_policy: ['final_merge'] });
   });
 
   test('a new launch previews its repair path in the loaded workspace and passes a 409 change back unchanged', async () => {
@@ -918,6 +946,77 @@ describe('GuidedWorkbench live interactions', () => {
     await act(async () => { reading.resolve({ ...structuredClone(stored), active_run_id: 'r2' }); });
     expect(follow).not.toHaveBeenCalledWith('r2');
     expect(api.saveGuidedSession).not.toHaveBeenCalled();
+  });
+
+  test.each(['build', 'signoff'] as const)('only a marked limit pause can raise stops in %s without resuming', async stage => {
+    const workspace = { path: '/repo', generation: 8 };
+    const limit = { warn: 2, stop: 4 };
+    const usage = { invocations: 4, model_minutes: 2, rework: 5, reported_cost_usd: 1 };
+    const unattended: RunSnapshot['unattended'] = {
+      actions: [], merge_sha: null, unresolved: [], usage, coverage: { reported: 1, total: 1 },
+      limits: { invocations: limit, model_minutes: limit, rework: limit, reported_cost_usd: limit },
+      remaining: { invocations: 0, model_minutes: 2, rework: 0, reported_cost_usd: 3 },
+    };
+    const paused = snapshot({ id: 'r1', status: 'PAUSED' }, { telemetry: {
+      elapsed_sec: 4, models: [], stages: [], limit_state: {
+        limit_pause: { limit: 'max_invocations', event_id: 42, limit_value: 4, measured_value: 4 },
+      } as NonNullable<RunSnapshot['telemetry']>['limit_state'],
+    } });
+    setup(paused);
+    mode = 'local';
+    stored.active_stage = stage;
+    api.withRunWorkspace = vi.fn(() => api);
+    api.getGuidedSession = vi.fn(async () => ({ ...stored, workspace }));
+    api.controlRun = vi.fn();
+    api.updateRunLimits = vi.fn();
+    const saving = deferred<typeof unattended>();
+    const save = vi.fn().mockRejectedValueOnce(new Error('usage changed')).mockResolvedValueOnce(unattended)
+      .mockReturnValueOnce(saving.promise);
+    api.updatePhaseLimits = save;
+    const rerender = await mount();
+    const fields = () => elements(view).filter(node => node.type === 'input' && node.props.type === 'number');
+    expect(fields()).toHaveLength(0);
+    extra.liveSnapshot = { ...paused, unattended };
+    await rerender();
+    follow.mockClear();
+    expect(fields().map(node => [node.props.name, node.props.min])).toEqual([['invocations', 5], ['rework', 6]]);
+    const submit = () => act(async () => {
+      const form = find(node => node.type === 'form' && node.props['aria-label'] === MESSAGES.en.unattended.limits);
+      (form.props.onSubmit as (event: unknown) => void)({ preventDefault() {}, currentTarget: { elements: {
+        namedItem: (name: string) => ({ valueAsNumber: name === 'rework' ? 8 : 9 }),
+      } } });
+    });
+    await submit();
+    expect(save).toHaveBeenCalledWith('r1', { invocations: { warn: 2, stop: 9 }, rework: { warn: 2, stop: 8 } }, workspace);
+    expect(find(node => node.props.role === 'alert' && node.props.children === 'usage changed')).toBeTruthy();
+    expect(follow).not.toHaveBeenCalled();
+    await submit();
+    expect(follow).toHaveBeenCalledExactlyOnceWith('r1');
+    await submit();
+    extra.runWorkspace = { ...workspace, generation: 9 };
+    await rerender();
+    await act(async () => saving.resolve(unattended));
+    expect(follow).toHaveBeenCalledTimes(1);
+    extra.liveSnapshot = { ...paused, unattended, telemetry: null };
+    await rerender();
+    expect(fields()).toHaveLength(0);
+    expect(find(node => node.props.children === MESSAGES.en.guided.workbench.resumeRun)).toBeTruthy();
+    expect(api.controlRun).not.toHaveBeenCalled();
+    expect(api.updateRunLimits).not.toHaveBeenCalled();
+  });
+
+  test.each(['live', 'signoff'] as const)('blocks the palette during stop confirmation on %s', async stage => {
+    setup(snapshot({ id: 'r1', status: 'PAUSED' }));
+    stored.active_stage = stage === 'live' ? 'build' : 'signoff';
+    await mount();
+    const label = MESSAGES.en.guided.m3.failed.replan;
+    const step = () => find(node => node.props['data-step'] === stage);
+    const marked = () => elements(step()).some(node => node.props['aria-label'] === label
+      && node.props['data-confirm-open'] === 'true');
+    expect(marked()).toBe(false);
+    const stop = find(node => node.type === 'button' && node.props.children === label);
+    await act(async () => { (stop.props.onClick as () => void)(); });
+    expect(marked()).toBe(true);
   });
 
   test('a workspace switch during Resume does not follow the old workspace run', async () => {
@@ -2269,6 +2368,44 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
     await act(async () => {});
     expect(brainstorm().props.configIsDefault).toBe(config === true);
+  });
+
+  test.each([false, true])('Sign-Off reloads the candidate and binds its reviewed SHA to the workspace (linked %s)', async linked => {
+    const run = { id: 'r1', status: 'READY_FOR_FINAL_GATE' };
+    setup(snapshot(run));
+    stored.active_stage = 'signoff';
+    const workspace = { path: '/repo', generation: 7 };
+    const sha = 'b'.repeat(40);
+    const limit = { warn: 2, stop: 4 };
+    const usage = { invocations: 1, model_minutes: 1, rework: 0, reported_cost_usd: 1 };
+    const unattended: RunSnapshot['unattended'] = {
+      actions: [], merge_sha: sha, unresolved: [], usage, coverage: { reported: 1, total: 1 },
+      limits: { invocations: limit, model_minutes: limit, rework: limit, reported_cost_usd: limit },
+      remaining: { invocations: 3, model_minutes: 3, rework: 4, reported_cost_usd: 3 },
+    };
+    const send = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ...current, unattended }))
+      .mockResolvedValueOnce(Response.json({ run_id: 'r1', approval: null }))
+      .mockResolvedValueOnce(Response.json({ run_id: 'r1', merged_commit: sha }));
+    const wire = new BatonApiClient('', send);
+    wire.mode = 'local';
+    api.getGuidedSession = vi.fn(async () => ({ ...stored, workspace: linked ? { ...workspace, generation: 8 } : workspace }));
+    api.withRunWorkspace = wire.withRunWorkspace.bind(wire);
+    if (linked) extra.runWorkspace = workspace;
+    extra.liveSnapshot = { ...current, unattended: { ...unattended, merge_sha: 'a'.repeat(40) } };
+    const render = await mount();
+    const panel = () => find(node => node.type === GuidedSignOffPanel).props as unknown as GuidedSignOffPanelProps;
+    const before = panel().lineageLoader;
+    extra.liveSnapshot = { ...current, unattended };
+    await render();
+    expect(panel().lineageLoader).not.toBe(before);
+    const lineage = await panel().lineageLoader!('r1');
+    expect(lineage.unattended?.merge_sha).toBe(sha);
+    await panel().approvalLoader!('r1');
+    await panel().finalizer!('r1', { action: 'approve', reviewed_merge_sha: sha });
+    expect(send.mock.calls.map(([path]) => path)).toEqual(['', '/approval', '/finalize'].map(suffix =>
+      `/api/runs/r1${suffix}?expected_workspace=${encodeURIComponent(JSON.stringify(workspace))}`));
+    expect(JSON.parse(String(send.mock.calls[2][1]?.body))).toEqual({ action: 'approve', note: '', reviewed_merge_sha: sha });
   });
 
   test('Sign-Off reads code changes only through a client that can read them', async () => {

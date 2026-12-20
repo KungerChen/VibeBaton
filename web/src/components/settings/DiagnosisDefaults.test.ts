@@ -1,13 +1,14 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { BatonApiClient } from '../../api/client';
+import { BatonApiClient, type RolesConfigResponse, type UnattendedClient } from '../../api/client';
 import type { DiagnosisConfigResponse, DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosis';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, findAncestor, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
+import { clearProjectCache, readProjectCache } from './projectCache';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
 
@@ -28,12 +29,16 @@ async function mount({
   availableModels,
   failRead = false,
   workspace,
+  defaults,
+  setUnattendedConfig,
 }: {
   locale?: Locale;
   initial?: DiagnosisSettings;
   availableModels?: DiagnosisModelOption[];
   failRead?: boolean;
   workspace?: { path: string; generation: number };
+  defaults?: Partial<RolesConfigResponse>;
+  setUnattendedConfig?: UnattendedClient['setUnattendedConfig'];
 } = {}) {
   let stored = { ...initial };
   const writes: unknown[] = [];
@@ -55,9 +60,10 @@ async function mount({
   });
   const client = new BatonApiClient('', fetchImpl as unknown as typeof fetch);
   client.mode = 'local';
-  vi.spyOn(client, 'getRolesConfig').mockResolvedValue({
-    config_path: CONFIG_PATH, budget_profile: 'balanced', model_catalog: [], providers: {}, roles: {},
-  });
+  Object.assign(client, { setUnattendedConfig });
+  vi.spyOn(client, 'getRolesConfig').mockImplementation(async () => ({
+    config_path: CONFIG_PATH, budget_profile: 'balanced', model_catalog: [], providers: {}, roles: {}, ...defaults,
+  }));
   vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
   vi.spyOn(client, 'getLineupProfiles').mockResolvedValue({ profiles: [], last_used: null });
   vi.spyOn(client, 'getPricing').mockResolvedValue({
@@ -79,9 +85,11 @@ async function mount({
   const onToast = vi.fn();
   const props: SettingsCentreProps = {
     section: 'project', client, mode: 'local', permission: 'default', lineup: null, pricingWrite: { current: null },
-    onToast, onNavigate: vi.fn(), onClose: vi.fn(), requestPermission: vi.fn(),
+    onToast, onDefaultsSaved: vi.fn(), onNavigate: vi.fn(), onClose: vi.fn(), requestPermission: vi.fn(),
   };
-  await act(async () => testRoot.render(createElement(I18nProvider, null, createElement(SettingsCentre, props))));
+  const render = (defaultsVersion = 0) => act(async () => testRoot.render(createElement(I18nProvider, null,
+    createElement(SettingsCentre, { ...props, defaultsVersion }))));
+  await render();
 
   const find = (predicate: (el: TestElement) => boolean, label: string) => {
     const [element] = collectElements(container, predicate);
@@ -102,7 +110,9 @@ async function mount({
   };
   const settingsPanel = find((el) => el.getAttribute('data-diagnosis-defaults') === 'true', 'diagnosis settings');
   const puts = () => fetchImpl.mock.calls.filter(([, init]) => init?.method === 'PUT');
-  return { doc, container, props, onToast, writes, puts, settingSwitch, modelSelect, confirmDialogs, button, settingsPanel };
+  return {
+    doc, container, props, onToast, writes, puts, settingSwitch, modelSelect, confirmDialogs, button, settingsPanel, render, find,
+  };
 }
 
 async function selectValue(target: TestElement, value: string) {
@@ -126,6 +136,122 @@ async function escape(target: TestElement) {
 function primaries(scope: TestElement) {
   return collectElements(scope, (el) => el.getAttribute('data-primary') === 'true');
 }
+
+describe('ProjectDefaults unattended settings in SettingsCentre', () => {
+  const workspace = { path: '/project', generation: 3 };
+  const unattended = { enabled: false, confirm_node_budget: true, use_recommended_limits: false };
+  const policies: RolesConfigResponse['policies'] = {
+    approval_policy: { gates: ['milestone_amendment', 'final_merge'], preset: 'smart_guard' },
+  };
+
+  test('opens a legacy project and re-enables the switch after saving defaults and refreshing', async () => {
+    const wire = { workspace, policies, roles: {}, providers: {}, model_catalog: [], budget_profile: 'balanced' };
+    const read = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(wire));
+    const client = new BatonApiClient('', read);
+    client.mode = 'local';
+    const defaults = await client.getRolesConfig();
+    expect(defaults.unattended).toEqual(unattended);
+    const write = vi.fn<UnattendedClient['setUnattendedConfig']>(async next => next);
+    const { find, render } = await mount({ defaults, setUnattendedConfig: write });
+    const master = () => find(el => el.getAttribute('data-unattended-setting') === 'enabled', 'master');
+    expect(write).not.toHaveBeenCalled();
+    await click(master());
+    expect(write).toHaveBeenCalledExactlyOnceWith({ ...unattended, enabled: true }, workspace);
+    await click(master());
+    expect(write).toHaveBeenLastCalledWith(unattended, workspace);
+    Object.assign(defaults, await client.getRolesConfig());
+    await render(1);
+    expect(master().getAttribute('aria-checked')).toBe('false');
+    await click(master());
+    expect(write).toHaveBeenLastCalledWith({ ...unattended, enabled: true }, workspace);
+    expect(write).toHaveBeenCalledTimes(3);
+  });
+
+  test.each(['en', 'zh'] as const)('persists only unattended values and refreshes custom status (%s)', async (locale) => {
+    const defaults: Partial<RolesConfigResponse> = { workspace, unattended, policies };
+    const write = vi.fn<UnattendedClient['setUnattendedConfig']>(async (next) => {
+      defaults.unattended = next;
+      return next;
+    });
+    const { props, container, find, settingSwitch, puts, render, button } = await mount({
+      locale, defaults, setUnattendedConfig: write, initial: { auto_on_failure: true, auto_apply: true },
+    });
+    const { unattended: copy, approvalPolicy } = MESSAGES[locale];
+    const toggle = (key: string) => find((el) => el.getAttribute('data-unattended-setting') === key, key);
+    const group = find((el) => el.getAttribute('aria-label') === copy.title, copy.title);
+    expect(group.textContent).toContain(copy.description);
+    expect(group.textContent).toContain(copy.confirmNodeBudget);
+    expect(group.textContent).toContain(copy.useRecommended);
+    expect(group.textContent).not.toContain(approvalPolicy.presets.custom);
+    expect(toggle('enabled').getAttribute('aria-checked')).toBe('false');
+    expect(toggle('confirm_node_budget').hasAttribute('disabled')).toBe(true);
+    await click(toggle('enabled'));
+    expect(write).toHaveBeenCalledExactlyOnceWith({ ...unattended, enabled: true }, workspace);
+    expect(toggle('confirm_node_budget').hasAttribute('disabled')).toBe(false);
+    await click(toggle('confirm_node_budget'));
+    expect(group.textContent).toContain(approvalPolicy.presets.custom);
+    await click(toggle('confirm_node_budget'));
+    expect(group.textContent).not.toContain(approvalPolicy.presets.custom);
+    await click(toggle('use_recommended_limits'));
+    expect(group.textContent).toContain(approvalPolicy.presets.custom);
+    await click(toggle('enabled'));
+    expect(write).toHaveBeenLastCalledWith({ ...unattended, use_recommended_limits: true }, workspace);
+    expect(props.onDefaultsSaved).toHaveBeenCalledTimes(5);
+    expect(readProjectCache(props.client).rolesConfig?.unattended).toEqual(defaults.unattended);
+    expect(settingSwitch('auto_apply').getAttribute('aria-checked')).toBe('true');
+    expect(puts()).toHaveLength(0);
+
+    defaults.unattended = { ...unattended, enabled: true };
+    await render(1);
+    expect(toggle('enabled').getAttribute('aria-checked')).toBe('true');
+    expect(group.textContent).not.toContain(approvalPolicy.presets.custom);
+    const gate = (value: string) => find((el) => el.tagName === 'INPUT' && propsOf(el).value === value, value);
+    expect(gate('final_merge').checked).toBe(true);
+    expect(gate('final_merge').hasAttribute('disabled')).toBe(true);
+    const save = vi.spyOn(props.client, 'updateRolesConfig').mockResolvedValue({
+      policies: { approval_policy: { gates: ['final_merge'], preset: 'final_gate_only' } },
+    });
+    const change = propsOf(gate('milestone_amendment')).onChange as (e: { currentTarget: { checked: boolean } }) => void;
+    await act(async () => change({ currentTarget: { checked: false } }));
+    expect(group.textContent).toContain(approvalPolicy.presets.custom);
+    await click(button(container, approvalPolicy.save));
+    expect(save).toHaveBeenCalledExactlyOnceWith({ policies: { approval_policy: ['final_merge'] } }, workspace);
+    expect(group.textContent).toContain(approvalPolicy.presets.custom);
+    expect(write).toHaveBeenCalledTimes(5);
+  });
+
+  test('a rejected save keeps the previous setting and a late save cannot overwrite a new generation', async () => {
+    const defaults = { workspace, unattended };
+    let finish!: () => void;
+    const write = vi.fn<UnattendedClient['setUnattendedConfig']>()
+      .mockRejectedValueOnce(new Error('workspace changed'))
+      .mockImplementation((next) => new Promise((resolve) => { finish = () => resolve(next); }));
+    const { props, find, render, onToast } = await mount({ defaults, setUnattendedConfig: write });
+    const master = find((el) => el.getAttribute('data-unattended-setting') === 'enabled', 'master switch');
+    await click(master);
+    expect(onToast).toHaveBeenCalledWith('workspace changed', 'err');
+    expect(master.getAttribute('aria-checked')).toBe('false');
+    expect(props.onDefaultsSaved).not.toHaveBeenCalled();
+    await click(master);
+    clearProjectCache(props.client);
+    defaults.workspace = { ...workspace, generation: 4 };
+    await render(1);
+    await act(async () => finish());
+    expect(readProjectCache(props.client).rolesConfig).toMatchObject(defaults);
+    expect(master.getAttribute('aria-checked')).toBe('false');
+  });
+
+  test.each([
+    ['write capability', { workspace, unattended }, undefined],
+    ['workspace identity', { unattended }, vi.fn<UnattendedClient['setUnattendedConfig']>()],
+    ['server settings', { workspace }, vi.fn<UnattendedClient['setUnattendedConfig']>()],
+  ] as const)('without %s the existing settings remain usable', async (_, defaults, setUnattendedConfig) => {
+    const { container, settingSwitch } = await mount({ defaults, setUnattendedConfig });
+    expect(collectElements(container, (el) => el.hasAttribute('data-unattended-setting'))).toHaveLength(0);
+    if (setUnattendedConfig) expect(setUnattendedConfig).not.toHaveBeenCalled();
+    expect(settingSwitch('auto_on_failure').hasAttribute('disabled')).toBe(false);
+  });
+});
 
 describe('DiagnosisDefaults in the project settings', () => {
   test('shows both switches with the project scope and the server values', async () => {

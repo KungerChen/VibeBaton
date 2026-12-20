@@ -6,9 +6,8 @@ import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
-import { Switch } from '../ui/switch';
 import { Modal } from '../ui/Modal';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsRow, SettingsSwitchRow } from './SettingsLayout';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
 export interface DiagnosisDefaultsProps {
@@ -104,18 +103,13 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
     // Applying a suggestion only follows an automatic diagnosis. The switch stays usable (and focusable);
     // the description says it has no effect until automatic diagnosis is on.
     const needsAuto = key === 'auto_apply' && !config.auto_on_failure;
-    return <SettingsRow key={key} label={<span id={`${id}-${key}`}>{label}</span>}
-      description={<span id={`${id}-${key}-help`}>{needsAuto ? copy.autoApplyNeedsAuto : help}</span>}>
-      <Switch
-        ref={key === 'auto_apply' ? autoApplySwitch : undefined}
-        checked={config[key]}
-        aria-labelledby={`${id}-${key}`}
-        aria-describedby={`${id}-${key}-help`}
-        data-diagnosis-setting={key}
-        disabled={saving}
-        onCheckedChange={() => toggle(key)}
-      />
-    </SettingsRow>;
+    return <SettingsSwitchRow key={key} label={label} description={needsAuto ? copy.autoApplyNeedsAuto : help}
+      ref={key === 'auto_apply' ? autoApplySwitch : undefined}
+      checked={config[key]}
+      data-diagnosis-setting={key}
+      disabled={saving}
+      onCheckedChange={() => toggle(key)}
+    />;
   }
 
   const availableModels = config?.available_models ?? [];

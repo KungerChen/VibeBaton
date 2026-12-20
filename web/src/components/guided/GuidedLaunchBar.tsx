@@ -19,6 +19,7 @@ import { hasBlockMarkdown, MarkdownInline, MarkdownView } from '../ui/MarkdownVi
 import { Switch } from '../ui/switch';
 import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
+import { useLaunchBudget, type LaunchBudgetSource } from './LaunchBudget';
 import { REPAIR_COPY, type RepairPreviewView } from './repairPreview';
 import {
   applySavedLineup, assignRoleModelSpec, assignRoleProvider, coerceEffort,
@@ -320,9 +321,10 @@ export interface LaunchBindings {
   }[];
 }
 
-export type LaunchApprovalFields = Pick<GuidedLaunchRunRequest, 'approval_policy'>;
+export type LaunchApprovalFields = Pick<GuidedLaunchRunRequest, 'approval_policy' | 'unattended'>;
 
 export const LaunchApprovalContext = createContext<{
+  budget?: LaunchBudgetSource;
   policy: ApprovalPolicySummary | null;
   inherited: boolean;
   saved: LaunchApprovalFields | null;
@@ -377,7 +379,7 @@ type UpgradeSelectionBase = Pick<import('./GuidedBrainstormStep').LaunchRequest,
 
 export interface LaunchUpgradeContext {
   client: Pick<BatonApiClient, 'queryModelUpgrades' | 'refreshModelCatalogInBackground' | 'getModelCatalog'
-    | 'applyRoleModelUpgrades' | 'updateSceneMode' | 'dismissModelUpgrades'>;
+    | 'applyRoleModelUpgrades' | 'updateSceneMode' | 'dismissModelUpgrades'> & LaunchBudgetSource['client'];
   request: import('./GuidedBrainstormStep').LaunchRequest;
   workspace: WorkspaceIdentity;
   sceneMode: Pick<SceneModeResponse, 'state' | 'customized' | 'table' | 'saved_table' | 'adjustments'> | (() => Promise<SceneModeResponse>);
@@ -388,6 +390,7 @@ export interface GuidedLaunchBarProps {
   onLineupEditorOpened?(): void;
   upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
   upgradeContext?: LaunchUpgradeContext;
+  budgetSource?: LaunchBudgetSource;
   onSceneModeUpdated?(sceneMode: SceneModeResponse): void;
   onCatalogUpdated?(catalog: ModelCatalogResponse): void;
   onUpgradesApplied?(selection: UpgradedSelection): void;
@@ -796,7 +799,7 @@ export function GuidedLaunchBar({
   flow, leanFlow, leanTeam = false, confirmation: confirmationView, onConfirm, onCancelConfirm, budget, runLimits,
   configIsDefault, onOpenBudget, sceneModeOn, onOpenSceneSettings,
   onBindingRowChange, approvalPolicy: suppliedPolicy, approvalPolicyInherited: suppliedInheritance, savedLaunch: suppliedLaunch,
-  pauseAfterPlan, repairPreview,
+  pauseAfterPlan, repairPreview, budgetSource,
 }: GuidedLaunchBarProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3;
@@ -981,7 +984,11 @@ export function GuidedLaunchBar({
   const legacyInteractive = mode === 'interactive' && !approvalPolicyInherited;
   const baselineGates = legacyInteractive ? APPROVAL_PRESETS.step_by_step : approvalPolicy?.gates;
   const approvalOverride = savedLaunch ? savedLaunch.approval_policy : draftApprovalGates;
-  const effectiveGates = typeof approvalOverride === 'string' ? APPROVAL_PRESETS[approvalOverride] : approvalOverride ?? baselineGates;
+  const phase = useLaunchBudget(confirmationView && !savedLaunch ? budgetSource ?? approval?.budget ?? upgradeContext : undefined,
+    { size: upgradeContext?.request.lineup.size ?? recommendation.size, approval_policy: approvalOverride,
+      pause_after_plan: pauseAfterPlan?.checked || undefined }, approvalPolicyInherited, pending || applying);
+  const effectiveGates = phase.policy?.gates ?? (typeof approvalOverride === 'string'
+    ? APPROVAL_PRESETS[approvalOverride] : approvalOverride ?? baselineGates);
   const effectivePreset = effectiveGates && derivePreset(effectiveGates);
   const canEditPolicy = approvalPolicy !== undefined || draftApprovalGates !== undefined;
   const showPolicyPicker = canEditPolicy && effectiveGates && !pending && !savedLaunch && !confirmationView;
@@ -1048,6 +1055,9 @@ export function GuidedLaunchBar({
 
   return (
     <section ref={cardRef} className="guided-launch-bar" aria-label={copy.launch.title}>
+      {!confirmationView && approval?.budget?.conflict && (
+        <p role="alert">{messages.unattended.UNATTENDED_PREVIEW_CHANGED}</p>
+      )}
       <div className="guided-launch-bar__recommendation">
         <span className="guided-launch-bar__eyebrow">{copy.recommendation.title}</span>
         <p className="guided-launch-bar__headline">{recommendationHeadline(recommendation, copy.recommendation)}</p>
@@ -1482,11 +1492,11 @@ export function GuidedLaunchBar({
             <dt><Term id="budget-profile">{copy.launch.confirmBudget}</Term><span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span></dt>
             <dd>
               {confirmation.budget}
-              {onOpenBudget && confirmation.limits === undefined ? (
+              {onOpenBudget && (phase.policy || confirmation.limits === undefined) ? (
                 <button type="button" data-open-budget className="guided-launch-bar__link" onClick={onOpenBudget}>{copy.launch.changeBudget}</button>
               ) : null}
             </dd>
-            {confirmation.limits !== undefined ? (
+            {!phase.policy && confirmation.limits !== undefined ? (
               <>
                 <dt data-run-limits>{limitsCopy.title}<span className="guided-launch-bar__scope">{copy.launch.projectDefault}</span></dt>
                 <dd data-run-limits>
@@ -1518,7 +1528,8 @@ export function GuidedLaunchBar({
               </>
             ) : null}
           </dl>
-          <p className="guided-launch-bar__hard-floor">{policyCopy.hardFloor}</p>
+          <p className="guided-launch-bar__hard-floor">{phase.policy ? messages.unattended.description : policyCopy.hardFloor}</p>
+          {phase.card}
           {!locked && !savedLaunch && upgradeContext && upgradeSession && onUpgradesApplied ? (
             <UpgradeNotice key={upgradeQueryKey}
               context={upgradeContext} session={upgradeSession}
@@ -1581,9 +1592,12 @@ export function GuidedLaunchBar({
               {copy.launch.back}
             </button>
             <button type="button" className="guided-launch-bar__confirm-start" data-primary="true"
-              autoFocus disabled={launchDisabled}
+              autoFocus disabled={launchDisabled || phase.blocked}
               onClick={() => {
-                const fields = approvalOverride === undefined ? {} : { approval_policy: approvalOverride };
+                const fields: LaunchApprovalFields = savedLaunch ?? {
+                  ...(approvalOverride !== undefined && { approval_policy: approvalOverride }),
+                  ...(phase.fields && { unattended: phase.fields }),
+                };
                 if (!savedLaunch) approval?.prepare(fields);
                 onConfirm?.(fields);
               }}>

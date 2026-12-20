@@ -1411,6 +1411,44 @@ describe('GuidedSetupStep workspace and scan coordination', () => {
     });
   });
 
+  test('creation requires a capable host and a versioned source workspace', async () => {
+    const api = setupApi(['missing', 'ready']);
+    api.getWorkspaceInfo.mockResolvedValueOnce({ ...repo, generation: 1 });
+    const screen = await mountSetup(api);
+    expect(screen.container.textContent).not.toContain(MESSAGES.en.unattended.create);
+    await screen.unmount();
+    const createWorkspace = vi.fn();
+    const legacyApi = { ...api, createWorkspace };
+    const legacy = await mountSetup(legacyApi);
+    expect(legacy.container.textContent).not.toContain(MESSAGES.en.unattended.create);
+    await legacy.click(legacy.button(MESSAGES.en.guided.setup.applyPath));
+    expect(api.selectWorkspace).toHaveBeenCalledWith(repo.path);
+    expect(createWorkspace).not.toHaveBeenCalled();
+  });
+
+  test('creation reports server failures, preserves the path and never falls back to opening or initializing', async () => {
+    const createWorkspace = vi.fn().mockRejectedValue(new ApiError(409, 'Folder contains hidden files'));
+    const api = { ...setupApi(['missing', 'ready']), createWorkspace };
+    api.getWorkspaceInfo.mockResolvedValue({ ...repo, generation: 1 });
+    const onWorkspaceChanged = vi.fn();
+    const screen = await mountSetup(api, vi.fn(), { onWorkspaceChanged });
+    const { create, createHint } = MESSAGES.en.unattended;
+    expect(screen.container.textContent).toContain(createHint);
+    const input = screen.container.find(node => node.tagName === 'input'
+      && node.reactProps()['aria-label'] === MESSAGES.en.guided.setup.currentFolder)!;
+    const change = input.reactProps().onChange as (event: { target: { value: string } }) => void;
+    await act(async () => change({ target: { value: 'relative' } }));
+    expect(screen.button(create).reactProps().disabled).toBe(true);
+    await act(async () => change({ target: { value: 'D:\\Projects\\New Project' } }));
+    await screen.click(screen.button(create));
+    expect(screen.container.find(node => node.getAttribute('role') === 'alert')?.textContent).toContain('Folder contains hidden files');
+    expect(input.reactProps().value).toBe('D:\\Projects\\New Project');
+    expect(screen.button(create).reactProps().disabled).toBe(false);
+    expect(api.selectWorkspace).not.toHaveBeenCalled();
+    expect(api.initGitWorkspace).not.toHaveBeenCalled();
+    expect(onWorkspaceChanged).not.toHaveBeenCalled();
+  });
+
   test('persists a browsed workspace through the session before continuing, preserving both drafts', async () => {
     const { client, sessions, calls } = sessionBackedApi();
     const screen = await mountSetup(client);

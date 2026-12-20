@@ -7,6 +7,7 @@ import { checkRfcReadiness } from '../../api/offlineRfc';
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, propsOf, resolveControlLabelText, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { phasePreview } from '../../testSupport/phasePreview';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { GuidedWorkbench } from './GuidedWorkbench';
 
@@ -139,7 +140,10 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), wo
   vi.spyOn(client, 'refreshModelCatalogInBackground').mockResolvedValue({ ok: true, started: false });
   const startRun = vi.spyOn(client, 'startRun');
   vi.spyOn(client, 'getGuidedSession').mockImplementation(async () => structuredClone({ ...session, workspace }));
-  if (workspace) vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+  if (workspace) {
+    vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+    vi.spyOn(client, 'previewUnattended').mockResolvedValue(phasePreview(workspace, false, 'legacy'));
+  }
   vi.spyOn(client, 'saveGuidedSession').mockImplementation(async (patch: GuidedSessionPatch) => {
     const { lineup: update, ...workflow } = patch.workflow ?? {};
     session = {

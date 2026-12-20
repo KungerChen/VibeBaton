@@ -14,7 +14,9 @@ import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, type ArtifactText, type EvidenceCriterion, type FinalizeResult, type GateCommandResult,
   type HumanInterventions, type LineageRunSnapshot, type RollbackMode, type RunTranslationsResponse,
+  type UnattendedChecklist,
 } from '../../api/client';
+import { TestDocument } from '../../testSupport/reactDom';
 import { MESSAGES } from '../../i18n/messages';
 import { setExpressionStyle } from '../../lib/expressionStyle';
 import { parseHash } from '../../lib/hashRoute';
@@ -205,6 +207,111 @@ afterEach(() => {
   root = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('unattended sign-off', () => {
+  const t = MESSAGES.en.unattended;
+  const limit = { warn: 3, stop: 5 };
+  const limits = { invocations: limit, model_minutes: limit, reported_cost_usd: limit, rework: limit };
+  const usage = { invocations: 2, model_minutes: 1, reported_cost_usd: 0.75, rework: 1 };
+  const retry: UnattendedChecklist['actions'][number] = {
+    run_id: 'run-parent', node_id: 'M1-T1', kind: 'retry_with_scope', reason: 'Missing tests', cost_usd: null,
+    added_paths: ['tests/a', 'tests/b'], model_changes: [{ from: 'small', to: 'large' }],
+    flags: [
+      { sha: A, kind: 'test_modified', path: 'tests/a', tags: ['assertion_removed', 'skip_added'] },
+      { sha: B, kind: 'test_modified', path: 'tests/a' },
+      { sha: B, kind: 'test_deleted', path: 'tests/b' },
+      { sha: B, kind: 'verify_cmd', path: 'plan.json' },
+      { sha: B, kind: 'config', path: '.baton/baton.toml' },
+      { sha: B, kind: 'out_of_scope', path: 'other.py' },
+    ],
+  };
+  const unattended: UnattendedChecklist = {
+    merge_sha: M, usage, limits, remaining: usage, coverage: { reported: 1, total: 2 }, unresolved: ['Check output'],
+    actions: [retry, { ...retry, run_id: 'run-42', node_id: 'M2', kind: 'milestone_amendment', reason: 'Split task',
+      flags: [], added_paths: [], model_changes: [], cost_usd: 0 }],
+  };
+
+  test('mounts chain evidence and excludes the chain in the originating workspace without approving', async () => {
+    const doc = new TestDocument();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', Object.assign(new EventTarget(), doc.defaultView));
+    const workspace = { path: '/original', generation: 7 };
+    const client = new BatonApiClient();
+    const scoped = client.withRunWorkspace(workspace);
+    vi.spyOn(client, 'withRunWorkspace').mockReturnValue(scoped);
+    vi.spyOn(scoped, 'getLineageRun').mockImplementation(async id => ({
+      run: id === 'run-42' ? { id, status: lineage.status, ...lineage.lineage }
+        : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
+      events: [], tasks: [], milestones: [], quotas: [], unattended: id === 'run-42' ? unattended : undefined,
+    }));
+    scoped.markOutlier = vi.fn(async () => ({
+      before: limits, after: { ...limits, rework: { warn: 9, stop: null } },
+    }));
+    const finalizer = vi.fn();
+    root = createRoot(doc.body as unknown as HTMLElement);
+    await act(async () => root!.render(createElement(GuidedSignOffPanel, defaultProps({
+      lineage: undefined, lineageLoader: id => loadSignOffLineage(client, id, workspace), finalizer,
+    }))));
+    const [panel] = doc.body.querySelectorAll(`section[aria-label="${t.checklist}"]`);
+    for (const text of [M, '1/2', '$0.7500', t.costHint, 'small → large', 'Missing tests', 'Check output',
+      MESSAGES.en.approvalPolicy.eventLabels.auto_approved, 'Split task']) expect(panel.textContent).toContain(text);
+    expect(panel.querySelectorAll('article').map(el => el.textContent)).toEqual([
+      expect.stringContaining('Unknown'), expect.stringContaining('$0.0000'),
+    ]);
+    expect(panel.querySelectorAll('li').map(el => el.textContent)).toEqual(retry.added_paths.map(p => t.addedPaths + ' · ' + p));
+    expect(panel.querySelectorAll('.guided-sign-off__error').map(el => el.textContent)).toEqual(
+      retry.flags.map(f => [t[f.kind], f.path + ' @ ' + f.sha, ...f.tags?.map(tag => t[tag]) ?? []].join(' · ')));
+    expect(panel.querySelectorAll('a')[0].getAttribute('href')).toBe(scoped.runReportUrl('run-parent'));
+    const [exclude] = panel.querySelectorAll('button');
+    expect(exclude.textContent).toBe(t.outlier);
+    await act(async () => { exclude.dispatchEvent(new Event('click', { bubbles: true })); });
+    expect(scoped.markOutlier).toHaveBeenCalledExactlyOnceWith('run-42', workspace);
+    expect(panel.textContent).toContain(t.change('Warn at 3 / Pause at 5', 'Warn at 9 / Reminder only'));
+    expect(panel.querySelectorAll('button')).toHaveLength(0);
+    expect(finalizer).not.toHaveBeenCalled();
+  });
+
+  test('requires a second manual approval for the integrated candidate and rejects an unrelated receipt', async () => {
+    const next = deferred<SignOffLineage>();
+    const lineageLoader = vi.fn().mockResolvedValueOnce({ ...lineage, unattended }).mockReturnValueOnce(next.promise);
+    const finalizer = vi.fn().mockRejectedValueOnce(new ApiError(409, 'changed', { code: 'UNATTENDED_CHECKLIST_CHANGED' }))
+      .mockResolvedValueOnce(approval());
+    const onFinalized = vi.fn();
+    await mount({ lineage: undefined, lineageLoader, finalizer, onFinalized });
+    expect(findButton(t.outlier)).toBeUndefined();
+    await click(approveMain);
+    expect(finalizer).toHaveBeenCalledExactlyOnceWith('run-42', { action: 'approve', reviewed_merge_sha: M });
+    expect(button(en.signOff.approve).props.disabled).toBe(true);
+    await act(async () => next.resolve({ ...lineage, unattended: { ...unattended, merge_sha: LATER } }));
+    expect(html()).toContain(t.UNATTENDED_CHECKLIST_CHANGED);
+    expect(html()).toContain(LATER);
+    expect(finalizer).toHaveBeenCalledTimes(1);
+    await click(approveMain);
+    expect(finalizer).toHaveBeenLastCalledWith('run-42', { action: 'approve', reviewed_merge_sha: LATER });
+    expect(onFinalized).not.toHaveBeenCalled();
+    expect(button(approveMain).props.disabled).toBe(true);
+  });
+
+  test('keeps a missing or rejected candidate locked and preserves manual approval with a fresh SHA', async () => {
+    const finalizer = vi.fn().mockRejectedValueOnce(new ApiError(409, 'old', { code: 'UNATTENDED_CHECKLIST_CHANGED' }))
+      .mockResolvedValueOnce(approval(true));
+    const onFinalized = vi.fn();
+    const candidate = (merge_sha: string | null) => ({ ...lineage, unattended: { ...unattended, merge_sha } });
+    const rerender = await mount({ lineage: candidate(null), finalizer, onFinalized,
+      approvalLoader: async run_id => ({ run_id, approval: null }) });
+    expect(button(approveMain).props.disabled).toBe(true);
+    await rerender({ lineage: candidate(C) });
+    await click(approveMain);
+    await rerender({ lineage: candidate(C) });
+    expect(button(approveMain).props.disabled).toBe(true);
+    await rerender({ lineage: candidate(M) });
+    expect(finalizer).toHaveBeenCalledTimes(1);
+    await click(approveMain);
+    expect(finalizer).toHaveBeenLastCalledWith('run-42', { action: 'approve', reviewed_merge_sha: M, background: true });
+    expect(onFinalized).toHaveBeenCalledExactlyOnceWith(approval(true));
+  });
 });
 
 describe('sign-off summary', () => {

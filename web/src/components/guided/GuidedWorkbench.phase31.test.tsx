@@ -2,12 +2,14 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
-  BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type GuidedSessionPatch,
+  ApiError, BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type GuidedSessionPatch, type UnattendedClient,
   type LineupProfilesResponse, type SceneModeResponse, type UpgradeReply,
 } from '../../api/client';
+import { phasePreview } from '../../testSupport/phasePreview';
 import App from '../../App';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { dispatchWorkspaceChanged, subscribeWorkspaceChanged } from '../../lib/workspaceEvents';
 import { collectElements, propsOf, TestDocument, TestNode, type TestElement } from '../../testSupport/reactDom';
 import type { LaunchPayload } from './GuidedBrainstormStep';
 import { GuidedWorkbench } from './GuidedWorkbench';
@@ -104,6 +106,7 @@ function server(options: { draft?: boolean; restored?: boolean; replan?: boolean
   client.mode = 'local';
   const api = {
     withRunWorkspace: vi.fn(() => client),
+    previewUnattended: vi.fn<UnattendedClient['previewUnattended']>(async () => phasePreview(workspace, false, 'legacy')),
     requestChanges: vi.fn<BatonApiClient['requestChanges']>(async () => ({
       ok: true, action: 'revise', run_id: 'parent', status: 'SUPERSEDED', revision_run_id: 'child',
       backup_tag: null, base_branch: 'main', base_head: 'abc', revisions_path: 'revisions',
@@ -175,9 +178,10 @@ describe('Phase 31 workbench', () => {
     onSceneModeUpdated?: (sceneMode: SceneModeResponse) => void) {
     const document = new TestDocument();
     vi.stubGlobal('document', document);
-    vi.stubGlobal('window', { ...document.defaultView, matchMedia: () => ({ matches: true }),
-      addEventListener() {}, removeEventListener() {},
-      localStorage: { getItem: (key: string) => key === 'vibebaton.locale' ? locale : null, setItem() {}, removeItem() {} } });
+    vi.stubGlobal('window', Object.assign(new EventTarget(), document.defaultView, {
+      matchMedia: () => ({ matches: true }),
+      localStorage: { getItem: (key: string) => key === 'vibebaton.locale' ? locale : null, setItem() {}, removeItem() {} },
+    }));
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const container = document.createElement('div');
     root = createRoot(container as unknown as HTMLElement);
@@ -252,6 +256,42 @@ describe('Phase 31 workbench', () => {
     }
     return { api, container, resize };
   }
+
+  test.each(['none', 'create', 'save'])('new project honors a competing switch during %s', async during => {
+    const { api, client, profiles, workspace } = server();
+    profiles.last_used = null;
+    const repo = await api.getWorkspaceInfo();
+    api.getWorkspaceInfo.mockImplementation(async () => ({ ...repo, ...workspace }));
+    const next = { path: '/new', generation: 4 };
+    const pending = deferred<typeof repo & typeof next>();
+    const create = vi.fn(() => pending.promise);
+    client.createWorkspace = create;
+    const saving = deferred<GuidedSession>();
+    if (during === 'save') api.saveGuidedSession.mockReturnValueOnce(saving.promise);
+    const container = await mount(client, 'zh');
+    const changed = vi.fn();
+    const unsubscribe = subscribeWorkspaceChanged(changed);
+    const input = () => collectElements(container, el => propsOf(el)['aria-label'] === MESSAGES.zh.guided.setup.currentFolder)[0];
+    const change = propsOf(input()).onChange as (event: { target: { value: string } }) => void;
+    await act(async () => change({ target: { value: ' /new ' } }));
+    await click(container, MESSAGES.zh.unattended.create);
+    expect(create).toHaveBeenCalledExactlyOnceWith('/new', { path: '/repo', generation: 3 });
+    expect(propsOf(button(container, MESSAGES.zh.guided.setup.pickFolder)).disabled).toBe(true);
+    const active = during === 'none' ? next : { path: '/repo', generation: 5 };
+    if (during === 'save') await act(async () => pending.resolve({ ...repo, ...next }));
+    Object.assign(workspace, active);
+    if (during !== 'none') await act(async () => dispatchWorkspaceChanged(active));
+    await act(async () => {
+      if (during === 'save') saving.reject(new Error('Superseded save'));
+      else pending.resolve({ ...repo, ...next });
+    });
+    expect(changed).toHaveBeenCalledExactlyOnceWith(active);
+    expect(api.getGuidedSession).toHaveBeenCalledTimes(2);
+    expect(propsOf(input()).value).toBe(active.path);
+    if (during === 'create') expect(api.saveGuidedSession).not.toHaveBeenCalled();
+    else expect(api.saveGuidedSession).toHaveBeenCalledExactlyOnceWith({ workspace_path: next.path }, next);
+    unsubscribe();
+  });
 
   test('a custom scene PUT completed in mobile view reaches the next desktop launch', async () => {
     const { api, container, resize } = await mountApp();
@@ -412,6 +452,48 @@ describe('Phase 31 workbench', () => {
     await click(container, copy.action);
     await click(container, copy.confirm);
     expect(api.startRun).toHaveBeenCalledOnce();
+  });
+
+  test('a failed preview blocks launch until the project confirms it uses legacy limits', async () => {
+    const { client, api, workspace } = server({ draft: true });
+    const { guided, unattended } = MESSAGES.en;
+    api.previewUnattended.mockRejectedValueOnce(new Error('offline'));
+    const container = await mount(client, 'en');
+    await click(container, guided.m3.launch.action);
+    expect(propsOf(button(container, guided.m3.launch.confirm)).disabled).toBe(true);
+    expect(api.startRun).not.toHaveBeenCalled();
+    await click(container, `${unattended.limits} · ${guided.relay.retry}`);
+    expect(api.previewUnattended.mock.calls[1][0].expected_workspace).toEqual(workspace);
+    await click(container, guided.m3.launch.confirm);
+    expect(api.startRun).toHaveBeenCalledOnce();
+    expect(api.startRun.mock.calls[0][0]).not.toHaveProperty('unattended');
+  });
+
+  test.each([false, true])('a changed phase preview requires a fresh confirmation (revision %s)', async replan => {
+    const { client, api, workspace } = server({ draft: true, replan });
+    let confirmation = 'first';
+    const preview = api.previewUnattended.mockImplementation(async () => phasePreview(workspace, true, confirmation));
+    const send = replan ? api.requestChanges : api.startRun;
+    send.mockRejectedValueOnce(new ApiError(409, 'changed', { code: 'UNATTENDED_PREVIEW_CHANGED' }));
+    const container = await mount(client, 'en');
+    const copy = MESSAGES.en.guided.m3.launch;
+    await click(container, copy.action);
+    expect(preview.mock.calls[0][0]).toMatchObject({ expected_workspace: workspace, parent_run_id: replan ? 'parent' : undefined });
+    await click(container, copy.confirm);
+    const sent = (i: number) => replan ? api.requestChanges.mock.calls[i][4] : api.startRun.mock.calls[i][0].unattended;
+    expect(sent(0)).toEqual({ confirmation });
+    const workflow = (await api.getGuidedSession()).workflow;
+    expect(workflow.guided_pending_launch).toBeNull();
+    expect(workflow.launch_request_id).toBeNull();
+    expect(container.textContent).toContain(MESSAGES.en.unattended.UNATTENDED_PREVIEW_CHANGED);
+    confirmation = 'second';
+    await click(container, copy.action);
+    expect(container.textContent).toContain(MESSAGES.en.unattended.UNATTENDED_PREVIEW_CHANGED);
+    expect(send).toHaveBeenCalledOnce();
+    await click(container, copy.confirm);
+    expect(sent(1)).toEqual({ confirmation });
+    expect(preview).toHaveBeenCalledTimes(2);
+    if (!replan) expect(api.startRun.mock.calls[1][0].launch_request_id).not.toBe(api.startRun.mock.calls[0][0].launch_request_id);
   });
 
   test('replan keeps the inherited team and requests a child without upgrade writes', async () => {

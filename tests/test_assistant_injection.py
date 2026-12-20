@@ -11,7 +11,7 @@ import textwrap
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests.assistant_fixtures import (
     WORKSPACE_RUN_IDS,
@@ -420,6 +420,39 @@ class ActionDefinitionFenceTests(unittest.TestCase):
                     self.assertTrue(slow, f"{name} does not run its slow step after the locked prepare")
                 for helper in helpers:
                     self.assertIn(helper, manual_calls, f"{helper} has no manual route caller")
+
+    def test_manual_config_routes_check_workspace_before_shared_write_under_lock(self) -> None:
+        handler = object.__new__(web_server._CanvasRequestHandler)
+        lock = threading.Lock()
+        handler.server = Mock(config_lock=lock)
+        body = {"expected_workspace": "project"}
+        handler._read_json_body = Mock(return_value=body)
+        handler._send_json = Mock()
+
+        def check_workspace(request):
+            self.assertTrue(lock.locked())
+            self.assertIs(request, body)
+
+        def write(*args):
+            self.assertTrue(lock.locked())
+            handler._check_config_workspace_locked.assert_called_once_with(body)
+            return 200, {}
+
+        for route, args in (
+            (handler._post_config_roles, ()),
+            (handler._put_config_role, ("planner",)),
+            (handler._put_config_budget, ()),
+        ):
+            with self.subTest(route=route.__name__):
+                handler._check_config_workspace_locked = Mock(side_effect=check_workspace)
+                with patch.object(web_server, route.__name__ + "_locked", side_effect=write) as helper:
+                    route(*args)
+                    helper.assert_called_once_with(handler.server, *args, body)
+                    self.assertFalse(lock.locked())
+                    handler._check_config_workspace_locked.side_effect = web_server._BadRequest("stale")
+                    with self.assertRaises(web_server._BadRequest):
+                        route(*args)
+                    helper.assert_called_once()
 
     def test_actions_do_not_call_state_store_writes_directly(self) -> None:
         writes = self.state_store_writes()

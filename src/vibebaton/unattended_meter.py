@@ -137,7 +137,9 @@ def phase_state(events: list[Event], snapshot: UnattendedSnapshot | None = None)
         elif kind == "limit_warning":
             warned.add(json.loads(event["payload_json"])["limit"])
         elif kind == "phase_limits_updated":
-            limits = asdict(PhaseLimits(**json.loads(event["payload_json"])["limits"]))
+            patch = json.loads(event["payload_json"])
+            limits = asdict(PhaseLimits(**patch["limits"]))
+            warning = asdict(PhaseLimits(**patch.get("warning", warning)))
             limit_id, pause = event["id"], None
         elif kind == "limit_reached":
             pause = dict(json.loads(event["payload_json"]), event_id=event["id"],

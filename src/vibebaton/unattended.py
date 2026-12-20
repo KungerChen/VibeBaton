@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from dataclasses import asdict, dataclass, replace
@@ -9,10 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from .approval_policy import ApprovalPolicy, resolve_launch_policy
-from .config import BatonConfig, LimitSettings, _parse_limits, find_config_path, load_config
-from .unattended_limits import Coverage, Run, is_first_run, recommend
+from .config import BatonConfig, LimitSettings, UnattendedSettings, _parse_limits, find_config_path, load_config
+from .unattended_limits import METRICS, Coverage, Run, is_first_run, recommend
 
 SNAPSHOT_EVENT = "unattended_snapshot"
+WIRE = {("rework" if m == "reworks" else m): m for m in METRICS}
+
+
+class PreviewChanged(ValueError):
+    """The confirmed launch no longer matches the project ledger."""
 
 _UNATTENDED_RESUME = {
     "waiting_human": "无人值守不会替你处理这一项。请在 Studio 处理这条决策，处理前不会自动派发。",
@@ -138,14 +144,40 @@ def project_history(conn: sqlite3.Connection, repo: Path, exclude: str = "") -> 
     return runs
 
 
+def patch_lines(warning: dict, limits: dict, patch: dict) -> tuple[PhaseLimits, PhaseLimits]:
+    if not isinstance(patch, dict) or not patch or patch.keys() - WIRE.keys():
+        raise ValueError("Expected a non-empty phase metric patch")
+    for metric, pair in patch.items():
+        if not isinstance(pair, dict) or pair.keys() != {"warn", "stop"}:
+            raise ValueError("Each phase metric requires warn and stop")
+        warn, stop = pair["warn"], pair["stop"]
+        if type(warn) not in (int, float) or warn <= 0 or (
+            stop is not None and (type(stop) not in (int, float) or stop <= warn)
+        ):
+            raise ValueError("Require 0 < warn < stop, or null stop")
+        key = "max_" + WIRE[metric]
+        warning[key], limits[key] = warn, stop or 0
+    return PhaseLimits(**warning), PhaseLimits(**limits)
+
+
 def root_snapshot(
     conn: sqlite3.Connection, repo: Path, run_id: str, cfg: BatonConfig | None,
     policy: ApprovalPolicy | None, selection: dict[str, Any],
 ) -> UnattendedSnapshot | None:
     """在插入根运行的事务中判定首次资格，失败、归档和旧运行仍占用资格。"""
     cfg = cfg or load_config(find_config_path(repo))
+    if "unattended" in selection:
+        marker, settings, token = studio_offer(conn, repo, run_id, cfg, policy, selection)
+        check_offer(cfg, selection, token)
+        return marker if settings.enabled else None
     if not cfg.unattended.enabled:
         return None
+    return recommended_snapshot(conn, repo, run_id, cfg, policy, selection)
+
+
+def recommended_snapshot(
+    conn: sqlite3.Connection, repo: Path, run_id: str, cfg: BatonConfig, policy: ApprovalPolicy | None, selection: dict,
+) -> UnattendedSnapshot:
     history = project_history(conn, repo, run_id)
     lineup = selection.get("lineup")
     size = lineup.get("size") if isinstance(lineup, dict) else None
@@ -156,6 +188,36 @@ def root_snapshot(
                              limits=PhaseLimits(*(v.stop or 0 for v in lines)))
     assert marker is not None
     return replace(marker, history_coverage=recommendation.coverage)
+
+
+def studio_offer(
+    conn: sqlite3.Connection, repo: Path, run_id: str, cfg: BatonConfig, policy: ApprovalPolicy | None, selection: dict,
+) -> tuple[UnattendedSnapshot, UnattendedSettings, str]:
+    options = selection["unattended"]
+    if not isinstance(options, dict):
+        raise ValueError("Expected unattended options")
+    switches = {k: v for k, v in options.items() if k not in ("confirmation", "limits")}
+    if switches.keys() - asdict(cfg.unattended).keys() or any(type(v) is not bool for v in switches.values()):
+        raise ValueError("Invalid unattended switches")
+    settings = replace(cfg.unattended, **switches)
+    effective = replace(cfg, unattended=replace(settings, enabled=True))
+    base = recommended_snapshot(conn, repo, run_id, effective, policy, selection)
+    marker = base
+    if "limits" in options:
+        warning, limits = patch_lines(asdict(base.warning), asdict(base.limits), options["limits"])
+        marker = replace(base, warning=warning, limits=limits)
+    return marker, settings, confirmation(cfg, selection["workspace"], settings, base, marker)
+
+
+def confirmation(*evidence) -> str:
+    return hashlib.sha256(repr(evidence).encode()).hexdigest()
+
+
+def check_offer(cfg: BatonConfig | None, selection: dict, token: str) -> None:
+    if not cfg or token != selection["unattended"].get("confirmation") or (
+        cfg.source_path and load_config(cfg.source_path) != cfg
+    ):
+        raise PreviewChanged("Confirm the current phase limits and settings")
 
 
 def read_snapshot(conn: sqlite3.Connection, run_id: str) -> UnattendedSnapshot | None:

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, us
 import { useNodesState } from '@xyflow/react';
 import {
   ApiError, cliEntryReady, CrossReviewPlanChangedError, type RepairPreviewRequest, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
-  type FinalizeAction, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
+  type FinalizeAction, type PhaseMetric, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
   type OpenDecision, type RecommendedLineup, type RoleFallbackWarning, type RunHandoff, type RunLineageFields,
   type RunPanelTraceResponse, type RunSnapshot, type SceneModeResponse, type SceneTable, type StopAndReplanResult, type UpdateRunApprovalPolicyResult,
   type WorkflowLineup, type WorkspaceInfo,
@@ -217,6 +217,11 @@ function pendingApproval(session: GuidedSession | null) {
     const fields: LaunchApprovalFields = raw === undefined ? {} : {
       approval_policy: typeof raw === 'string' ? gatesForPreset(raw) : normalizeGates(raw),
     };
+    if (pending.unattended !== undefined) {
+      const budget = asRecord(pending.unattended);
+      if (typeof budget?.confirmation !== 'string' || !budget.confirmation.trim()) return { id, fields, invalid: true };
+      fields.unattended = { ...budget, confirmation: budget.confirmation };
+    }
     return { id, fields };
   } catch { return { id, fields: {}, invalid: true }; }
 }
@@ -568,7 +573,10 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
   }
   const note = revisionNote(latest);
   try {
-    const result = await (payload.approval_policy !== undefined
+    const result = await (payload.unattended
+      ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy,
+        { confirmation: payload.unattended.confirmation })
+      : payload.approval_policy !== undefined
       ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings, payload.approval_policy)
       : payload.criterion_bindings !== undefined
       ? revisionClient.requestChanges(parentId, note, payload.criterion_bindings)
@@ -579,7 +587,8 @@ export async function startReplannedRevision(client: BatonApiClient, parentId: s
     onWarnings?.(result.warnings ?? []);
     return result.revision_run_id;
   } catch (failure) {
-    if (failure instanceof ApiError && (failure.code === 'WORKSPACE_CHANGED' || failure.code === 'LAUNCH_PREFLIGHT')) {
+    if (failure instanceof ApiError && (failure.code === 'WORKSPACE_CHANGED' || failure.code === 'LAUNCH_PREFLIGHT'
+      || failure.unattendedChange === 'UNATTENDED_PREVIEW_CHANGED')) {
       throw failure;
     }
     try {
@@ -798,6 +807,7 @@ export interface GuidedWorkbenchProps {
   client: BatonApiClient;
   /** Run reads opened from an assistant link use the verified workspace. */
   runClient?: BatonApiClient;
+  runWorkspace?: WorkspaceIdentity;
   /** Resolved client mode (`null` while `/api/health` initialization is still running). */
   apiMode?: ApiMode | null;
   /** Reports the identity captured with the workbench's session snapshot. */
@@ -831,7 +841,7 @@ export interface GuidedWorkbenchProps {
 }
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
-export function useGuidedWorkbenchView({ active = true, locale, client, runClient = client, apiMode, liveSnapshot, onFollowRun, onResetSession,
+export function useGuidedWorkbenchView({ active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
@@ -927,6 +937,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const acceptedCrossReview = crossReview.confirmation.enabled ? crossReview.confirmation.snapshot : null;
   const awaitingCrossReview = needsCrossReviewConfirmation(crossReview);
   const launchApproval = useRef<LaunchApprovalFields | undefined>(undefined);
+  const [previewConflict, setPreviewConflict] = useState<ApiError>();
   const saveBlueprint = useCallback((patch: GuidedSessionPatch) => {
     if (switchingWorkspace.current) return;
     const pending = asRecord(patch.workflow?.guided_pending_launch);
@@ -1030,6 +1041,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const quotaNowSec = liveNowSec ?? localQuotaClock;
   const limitPause = snapshot?.telemetry?.limit_state?.limit_pause ?? null;
   const limitsCopy = copy.limits;
+  const phase = snapshot?.run?.status === 'PAUSED' && limitPause ? snapshot.unattended : undefined;
+  const reached = phase ? (Object.keys(phase.limits) as PhaseMetric[]).filter(key => phase.remaining[key] === 0) : [];
   const limitNotice = limitPause ? limitPauseNotice(limitPause, locale) ?? limitPause.message : null;
   const resumeLabel = limitPause && isRunLimitKey(limitPause.limit)
     ? resumeAllowanceLabel(limitPause, projectLimits, locale)
@@ -1552,14 +1565,18 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const replanContext = replanContextFromSession(session);
   const manualRevision = replanContext && asRecord(session?.brainstorm.guided_revision)?.run_id === replanContext.run_id;
   const replanText = replanContext ? formatReplanContext(replanContext) : '';
-  const lineageLoader = useCallback((id: string) => loadSignOffLineage(runClient, id), [runClient]);
+  const signOffWorkspace = runWorkspace ?? loadedWorkspace;
+  const signOffClient = useMemo(() => shownStep === 'signoff' && signOffWorkspace
+    ? runClient.withRunWorkspace(signOffWorkspace) : runClient, [runClient, shownStep, signOffWorkspace]);
+  const lineageLoader = useCallback((id: string) => loadSignOffLineage(runClient, id, signOffWorkspace),
+    [runClient, signOffWorkspace, snapshot?.unattended?.merge_sha]);
   const evidenceLoader = useMemo(() => typeof runClient.getRunEvidence === 'function'
     ? (id: string) => runClient.getRunEvidence(id) : undefined, [runClient]);
   const translationLoader = useMemo(() => typeof runClient.translateRunTexts === 'function'
     ? (id: string, lang: Locale, texts: string[], mode?: 'plain') => runClient.translateRunTexts(id, lang, texts, mode)
     : undefined, [runClient]);
-  const approvalLoader = useMemo(() => typeof runClient.getRunApproval === 'function'
-    ? (id: string) => runClient.getRunApproval(id) : undefined, [runClient]);
+  const approvalLoader = useMemo(() => typeof signOffClient.getRunApproval === 'function'
+    ? (id: string) => signOffClient.getRunApproval(id) : undefined, [signOffClient]);
   const panelTraceLoader = useMemo(() => typeof runClient.getRunPanelTrace === 'function'
     ? (id: string) => runClient.getRunPanelTrace(id) : undefined, [runClient]);
   const panelNodeSelected = Boolean(selectedNode && isPanelNodeId(selectedNode.id));
@@ -1620,6 +1637,13 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
           ? { ...message, content: `${message.content}\n\n${failureText}` } : message) });
     },
     startRun: async (payload) => {
+      function handlePreviewChange(failure: unknown): never {
+        if (!(failure instanceof ApiError) || failure.unattendedChange !== 'UNATTENDED_PREVIEW_CHANGED') throw failure;
+        setPreviewConflict(failure);
+        // Blueprint drops the frozen attempt on preflight refusal. A new confirmation also needs a new key.
+        rawSaveSession({ workflow: { launch_request_id: null } });
+        throw new ApiError(409, failure.message, { code: 'LAUNCH_PREFLIGHT' });
+      }
       const saved = await flushSession();
       const pendingPolicy = pendingApproval(saved);
       if (pendingPolicy?.id === payload.launch_request_id && pendingPolicy.invalid) {
@@ -1640,9 +1664,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
         // Older launch records have no locale. Replaying them keeps their original request shape.
         const launchLocale = recordedLocale === 'en' || recordedLocale === 'zh' ? { locale: recordedLocale } as const : {};
         try {
-          return await launchClient.startRun({ ...request, ...approval, ...launchLocale });
+          const result = await launchClient.startRun({ ...request, ...approval, ...launchLocale });
+          if (result.recommendation_not_saved) onToast?.(MESSAGES[locale].unattended.notSaved, 'err');
+          return result;
         } catch (failure) {
-          if (!(failure instanceof CrossReviewPlanChangedError)) throw failure;
+          if (!(failure instanceof CrossReviewPlanChangedError)) handlePreviewChange(failure);
           if (failure.code === 'ineligible' || !failure.snapshot) {
             dispatchCrossReview({ type: 'ineligible', reason: 'ineligible' });
           } else {
@@ -1660,7 +1686,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
         criterion_bindings: payload.criterion_bindings, ...approval };
       let warnings: readonly RoleFallbackWarning[] = [];
       const runId = await startReplannedRevision(client, replanContext.run_id, revisionPayload, loadedWorkspace,
-        (next) => { warnings = next; });
+        (next) => { warnings = next; }).catch(handlePreviewChange);
       return warnings.length ? { run_id: runId, warnings: [...warnings] } : { run_id: runId };
     },
     // A revision inherits its parent's choices and has no repair confirmation of its own.
@@ -1669,7 +1695,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
         (loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client).previewRepair(body, signal),
     }),
   }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale,
-    loadedWorkspace]);
+    loadedWorkspace, rawSaveSession, onToast]);
 
   // Viewing an older run never writes the session: these two effects only follow the current run.
   useEffect(() => {
@@ -1821,20 +1847,38 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     }
   }
 
-  async function resumeRun() {
-    if (!runId || resumeBusy) return;
+  const pauseKey = JSON.stringify([shownRunId, signOffWorkspace, limitPause?.event_id]);
+  const currentPause = useRef(pauseKey);
+  useLayoutEffect(() => {
+    currentPause.current = pauseKey;
+    setResumeBusy(false);
+    setResumeError(null);
+  }, [pauseKey]);
+
+  async function handlePauseAction(form?: HTMLFormElement) {
+    const current = () => mounted.current && currentPause.current === pauseKey && !switchingWorkspace.current;
+    if (!runId || resumeBusy || !current()) return;
     setResumeBusy(true);
     setResumeError(null);
     try {
-      await runClient.controlRun(runId, 'resume');
-      if (!mounted.current) return;
-      setLastSignOff(null);
-      onFollowRun(runId);
+      if (form) {
+        if (!phase || !signOffWorkspace || !runClient.updatePhaseLimits || !runSynced || controlsBusy) return;
+        const patch = Object.fromEntries(reached.map(key => [key, {
+          warn: phase.limits[key].warn, stop: (form.elements.namedItem(key) as HTMLInputElement).valueAsNumber,
+        }]));
+        await runClient.updatePhaseLimits(runId, patch, signOffWorkspace);
+        if (current()) onToast?.(limitsCopy.saved, 'ok');
+      } else {
+        await runClient.controlRun(runId, 'resume');
+        if (current()) setLastSignOff(null);
+      }
+      if (current()) refreshShownRun(runId);
     } catch (failure) {
+      if (!current()) return;
       if (isStaleRunError(failure)) setStaleRunId(runId);
       else setResumeError(localizeGuidedError(failure, locale));
     } finally {
-      setResumeBusy(false);
+      if (mounted.current && currentPause.current === pauseKey) setResumeBusy(false);
     }
   }
 
@@ -1958,6 +2002,55 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
       setFindingCurrent(false);
     }
   }
+
+  const stopConfirmation = !viewingOther && confirmingStop && !stale && !stopBusy ? (
+    <div className={shownStep === 'live' ? 'guided-workbench__notice' : undefined} role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
+      <span>{locale === 'zh' ? '停止当前运行并返回蓝图？返回后将附上本次运行摘要及失败任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>
+      <button type="button" className={cn('guided-workbench__button', shownStep === 'live' && 'guided-workbench__button--primary')}
+        data-primary={primaryTarget === 'confirm_stop' ? 'true' : undefined} onClick={() => void stopAndReplan()}>
+        {copy.m3.failed.replan}
+      </button>
+      <button type="button" className="guided-workbench__button" onClick={() => setConfirmingStop(false)}>
+        {copy.m3.lineup.cancel}
+      </button>
+    </div>
+  ) : null;
+  const pausedBusy = resumeBusy || (shownStep === 'signoff' && childBusy);
+  const primaryPause = primaryTarget === 'resume_banner' || primaryTarget === 'signoff_resume';
+  const phaseCopy = MESSAGES[locale].unattended;
+  const labels = { ...phaseCopy, invocations: limitsCopy.fields.max_invocations, model_minutes: limitsCopy.fields.max_model_minutes };
+  const pausedBanner = !viewingOther && !isArchived && pausedBannerText && !stale && !stopBusy && !stopPending ? (
+    <div className="guided-workbench__paused" role="status">
+      {limitPause && limitNotice ? (
+        <span data-limit-pause={limitPause.limit}>
+          <Badge variant="waiting">{limitsCopy.badge}</Badge> {phase ? phaseCopy.limits : limitNotice}
+        </span>
+      ) : <span>{pausedBannerText}</span>}
+      <div className="guided-workbench__paused-actions">
+        {phase && reached.length ? (
+          <form key={pauseKey} aria-label={phaseCopy.limits} className="guided-workbench__paused-actions"
+            onSubmit={event => { event.preventDefault(); void handlePauseAction(event.currentTarget); }}>
+            {reached.map(key => <label key={key}>
+              {labels[key]} · {phaseCopy.stop} &gt; {phase.usage[key]}{' '}
+              <input type="number" name={key} required min={Math.floor(phase.usage[key]) + 1}
+                disabled={pausedBusy} style={{ width: '7em' }} />
+            </label>)}
+            <button type="submit" className="guided-workbench__button guided-workbench__button--primary"
+              data-primary={primaryPause ? 'true' : undefined}
+              disabled={pausedBusy || controlsBusy || !runSynced || !signOffWorkspace || !runClient.updatePhaseLimits}>
+              {limitsCopy.save}
+            </button>
+          </form>
+        ) : <button type="button" className="guided-workbench__button guided-workbench__button--primary"
+          data-primary={primaryPause ? 'true' : undefined} disabled={pausedBusy}
+          onClick={() => void handlePauseAction()}>{resumeLabel}</button>}
+        <button type="button" className="guided-workbench__button" disabled={pausedBusy}
+          onClick={() => { setResumeError(null); setConfirmingStop(true); }}>{copy.m3.failed.replan}</button>
+      </div>
+      {shownStep === 'signoff' && stopConfirmation}
+      {resumeError ? <p className="guided-workbench__error" role="alert">{resumeError}</p> : null}
+    </div>
+  ) : null;
 
   return (
     <div className="guided-workbench" ref={workbenchRef} inert={workspaceSwitchPending}>
@@ -2141,6 +2234,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
         {shownStep === 'brainstorm' && lineup && (
           <div ref={setBlueprintPanel} className="guided-workbench__panel guided-workbench__panel--wide">
             <LaunchApprovalContext.Provider value={{
+              budget: loadedWorkspace && mode === 'local' ? {
+                client, workspace: loadedWorkspace, parentRunId: replanContext?.run_id, conflict: previewConflict,
+              } : undefined,
               policy: replanContext ? replanContext.approval_policy ?? null : projectApprovalPolicy,
               inherited: replanContext !== null,
               saved: pendingApproval(session)?.fields ?? null,
@@ -2187,6 +2283,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                   checkReadiness={checkBeforeLaunch}
                   authUnverified={authUnverified}
                   onLaunched={(launchedRunId, warnings) => {
+                    setPreviewConflict(undefined);
                     setStaleRunId(null);
                     setResolvedDecisionKey(null);
                     if (replanContext && onToast) {
@@ -2261,48 +2358,9 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 </button>
               </div>
             ) : null}
-            {!viewingOther && confirmingStop && !stale && !stopBusy ? (
-              <div className="guided-workbench__notice" role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
-                <span>{locale === 'zh' ? '停止当前运行并返回蓝图？返回后将附上本次运行摘要及失败任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>
-                <button type="button" className="guided-workbench__button guided-workbench__button--primary"
-                  data-primary={primaryTarget === 'confirm_stop' ? 'true' : undefined} onClick={() => void stopAndReplan()}>
-                  {copy.m3.failed.replan}
-                </button>
-                <button type="button" className="guided-workbench__button" onClick={() => setConfirmingStop(false)}>
-                  {copy.m3.lineup.cancel}
-                </button>
-              </div>
-            ) : null}
+            {stopConfirmation}
             {!viewingOther && stopError ? <p className="guided-workbench__error" role="alert">{stopError}</p> : null}
-            {!viewingOther && !isArchived && pausedBannerText && !stale && !stopBusy && !stopPending ? (
-              <div className="guided-workbench__paused" role="status">
-                {limitPause && limitNotice ? (
-                  <span data-limit-pause={limitPause.limit}>
-                    <Badge variant="waiting">{limitsCopy.badge}</Badge> {limitNotice}
-                  </span>
-                ) : <span>{pausedBannerText}</span>}
-                <div className="guided-workbench__paused-actions">
-                  <button
-                    type="button"
-                    className="guided-workbench__button guided-workbench__button--primary"
-                    data-primary={primaryTarget === 'resume_banner' ? 'true' : undefined}
-                    disabled={resumeBusy}
-                    onClick={() => void resumeRun()}
-                  >
-                    {resumeLabel}
-                  </button>
-                  <button
-                    type="button"
-                    className="guided-workbench__button"
-                    disabled={resumeBusy}
-                    onClick={() => { setResumeError(null); setConfirmingStop(true); }}
-                  >
-                    {copy.m3.failed.replan}
-                  </button>
-                </div>
-                {resumeError ? <p className="guided-workbench__error" role="alert">{resumeError}</p> : null}
-              </div>
-            ) : null}
+            {pausedBanner}
             {snapshot && relayView && (
               <div className="guided-workbench__live-main">
                 <div className="guided-workbench__canvas" aria-describedby={liveHintId}>
@@ -2490,7 +2548,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         locale={locale}
                         projectLimits={projectLimits}
                         liveNowSec={liveNowSec}
-                        controls={onChangeRun ? {
+                        controls={onChangeRun && !reached.length ? {
                           busy: Boolean(controlsBusy),
                           synced: runSynced,
                           changeRun: (id, action) => void onChangeRun(id, action),
@@ -2561,7 +2619,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                   return result;
                 }}
                 finalizer={async (id, payload) => {
-                  try { return await runClient.finalizeRun(id, payload); }
+                  try { return await signOffClient.finalizeRun(id, payload); }
                   catch (failure) { if (isStaleRunError(failure)) setStaleRunId(id); throw failure; }
                 }}
                 reportFetcher={typeof runClient.getRunReport === 'function' ? (id, lang) => runClient.getRunReport(id, lang) : undefined}
@@ -2585,28 +2643,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 costReported={signOffTaskId ? taskCostReported(snapshot.events, signOffTaskId) : undefined}
                 fetcher={(id, tid) => runClient.getRunTaskDetail(id, tid, locale)}
                 onClose={() => setSignOffTask(null)} />
-              {!viewingOther && !isArchived && snapshot.run?.status === 'PAUSED' && !stale && !stopBusy && !stopPending ? (
-                <div className="guided-workbench__paused" role="status">
-                  {limitPause && limitNotice ? (
-                    <span data-limit-pause={limitPause.limit}>
-                      <Badge variant="waiting">{limitsCopy.badge}</Badge> {limitNotice}
-                    </span>
-                  ) : <span>{pausedBannerText}</span>}
-                  <div className="guided-workbench__paused-actions">
-                    <button type="button" className="guided-workbench__button guided-workbench__button--primary"
-                      data-primary={primaryTarget === 'signoff_resume' ? 'true' : undefined}
-                      disabled={resumeBusy || childBusy} onClick={() => void resumeRun()}>{resumeLabel}</button>
-                    <button type="button" className="guided-workbench__button" disabled={resumeBusy || childBusy}
-                      onClick={() => setConfirmingStop(true)}>{copy.m3.failed.replan}</button>
-                  </div>
-                  {confirmingStop ? <div role="group" data-confirm-open="true" aria-label={copy.m3.failed.replan}>
-                    <span>{locale === 'zh' ? '停止当前运行并返回蓝图？返回后将附上本次运行摘要及失败任务，供重新规划。' : 'Stop this run and return to the blueprint? The blueprint step will show this run\'s summary and failed tasks for replanning.'}</span>{' '}
-                    <button type="button" className="guided-workbench__button" onClick={() => void stopAndReplan()}>{copy.m3.failed.replan}</button>{' '}
-                    <button type="button" className="guided-workbench__button" onClick={() => setConfirmingStop(false)}>{copy.m3.lineup.cancel}</button>
-                  </div> : null}
-                  {resumeError ? <p className="guided-workbench__error" role="alert">{resumeError}</p> : null}
-                </div>
-              ) : null}
+              {pausedBanner}
             </div>
           </div>
         )}

@@ -35,6 +35,10 @@
   justify-content: space-between;
 }
 
+.guided-setup__row--spread > .guided-setup__title {
+  margin-inline-end: auto;
+}
+
 .guided-setup__row--wrap {
   flex-wrap: wrap;
 }

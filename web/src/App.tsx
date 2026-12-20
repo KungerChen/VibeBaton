@@ -838,6 +838,7 @@ function AppContent() {
             locale={locale}
             client={client}
             runClient={activeRunLink?.client}
+            runWorkspace={activeRunLink?.workspace}
             apiMode={mode}
             onWorkspaceLoaded={assistantStore.noteLoadedWorkspace}
             liveSnapshot={openingRunLink ? null : liveSnapshot}

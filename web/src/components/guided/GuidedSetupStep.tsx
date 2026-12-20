@@ -25,7 +25,7 @@ import {
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay, formatProviderIdsInText, translateRole } from '../../i18n/presets';
-import { subscribeWorkspaceReadinessChanged } from '../../lib/workspaceEvents';
+import { isWorkspaceIdentity, sameWorkspace, subscribeWorkspaceChanged, subscribeWorkspaceReadinessChanged } from '../../lib/workspaceEvents';
 import { BlueprintSetupLanding } from '../blueprint/BlueprintSetupLanding';
 import { ProviderTools } from '../settings/ProviderTools';
 import { MarkdownInline } from '../ui/MarkdownView';
@@ -40,7 +40,7 @@ export type GuidedSetupApi = Pick<
   'getWorkspaceInfo' | 'selectWorkspace' | 'initGitWorkspace' | 'getCliRegistry' | 'scanCliRegistry' | 'installCli' | 'loginCli'
 > & Partial<Pick<
   BatonApiClient,
-  'browseWorkspace' | 'getRoles' | 'doctorRole' | 'getModelCatalog' | 'syncModelCatalog'
+  'browseWorkspace' | 'createWorkspace' | 'getRoles' | 'doctorRole' | 'getModelCatalog' | 'syncModelCatalog'
   | 'getLineupProfiles' | 'saveLineupProfile' | 'deleteLineupProfile' | 'saveLastUsedLineup'
   | 'getGuidedSession' | 'saveGuidedSession' | 'resetGuidedSession'
   | 'getWorktreePresets' | 'updateWorktreePresets'
@@ -996,7 +996,8 @@ function GuidedSetupBody({
   // The assistant can initialize Git for this workspace; reread its readiness instead of waiting for a recheck.
   useEffect(() => subscribeWorkspaceReadinessChanged(() => {
     void api.getWorkspaceInfo()
-      .then((info) => setWorkspace((current) => (current && current.path === info.path ? info : current)))
+      .then((info) => setWorkspace(current =>
+        current?.path === info.path && current.generation === info.generation ? info : current))
       .catch(() => {});
   }), [api]);
   const [pathInput, setPathInput] = useState('');
@@ -1041,11 +1042,15 @@ function GuidedSetupBody({
   } | null>(null);
   const scanGeneration = useRef(0);
   const mounted = useRef(true);
+  // An external switch can win before React unmounts the old workbench.
+  const workspaceEpoch = useRef(0);
+  useEffect(() => subscribeWorkspaceChanged(() => { workspaceEpoch.current += 1; }), []);
   const workspacePath = useRef<string | undefined>(undefined);
   const signInRefresh = useRef<{ driverId: string; state: 'starting' | 'waiting' | 'requested' } | null>(null);
   const installInFlight = useRef(false);
   const [logins, setLogins] = useState<Record<string, CliLoginResult>>({});
   const [workspaceFeedback, setWorkspaceFeedback] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [worktreePresets, setWorktreePresets] = useState<WorktreePresetsResponse | null>(null);
   const [modelsFeedback, setModelsFeedback] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -1059,12 +1064,16 @@ function GuidedSetupBody({
 
   const run = useCallback(async (key: string, task: () => Promise<void>) => {
     const generation = ++busyGeneration.current;
+    const epoch = workspaceEpoch.current;
     setBusy(key);
     setError(null);
+    setCreateError(null);
     try {
       await task();
     } catch (failure) {
-      if (mounted.current) setError(errorText(failure, locale));
+      if (!mounted.current || epoch !== workspaceEpoch.current) return;
+      if (key === 'create') setCreateError(errorText(failure, locale));
+      else setError(errorText(failure, locale));
     } finally {
       if (mounted.current && generation === busyGeneration.current) setBusy(null);
     }
@@ -1258,7 +1267,9 @@ function GuidedSetupBody({
     }
   };
 
-  const applyWorkspace = async (info: WorkspaceInfo) => {
+  const applyWorkspace = async (info: WorkspaceInfo, epoch: number) => {
+    const currentSwitch = () => mounted.current && epoch === workspaceEpoch.current;
+    if (!currentSwitch()) return;
     if (workspacePath.current !== info.path) clearProjectCache(api);
     setWorkspaceSaved(false);
     scanGeneration.current += 1;
@@ -1267,6 +1278,8 @@ function GuidedSetupBody({
     setPathInput(info.path);
     setCustomRoles(null);
     setCustomModelOverrides(null);
+    setWorktreePresets(null);
+    setConfiguredProviders(undefined);
     setLineup(null);
     setRecommendationError(null);
     setEntries({});
@@ -1276,36 +1289,43 @@ function GuidedSetupBody({
     try {
       await rememberWorkspace(info);
     } catch (failure) {
+      if (!currentSwitch()) return;
       const current = await api.getWorkspaceInfo().catch(() => info);
+      if (!currentSwitch()) return;
       workspacePath.current = current.path;
       setWorkspace(current);
       setPathInput(current.path);
       onWorkspaceChanged?.(current, errorText(failure, locale));
       throw failure;
     }
+    if (!currentSwitch()) return;
     setWorkspaceSaved(true);
     onWorkspaceChanged?.(info);
+    // The keyed workbench reloads the destination itself after dispatch.
+    if (!currentSwitch()) return;
     await Promise.all([scanRegistry(info.path), refreshRolesConfig(), refreshWorktreePresets()]);
     setWorkspaceFeedback(copy.folderSelected);
   };
 
-  const selectFolder = () => run('workspace', async () => {
+  const createSource = apiMode !== null && apiMode !== 'demo' && typeof api.createWorkspace === 'function'
+    && isWorkspaceIdentity(workspace) && (!guidedSession?.workspace || sameWorkspace(workspace, guidedSession.workspace))
+    ? { path: workspace.path, generation: workspace.generation } : null;
+  const path = pathInput.trim();
+  const canCreate = createSource && path !== createSource.path && /^(?:\/|[a-z]:[\\/]|\\\\)/i.test(path);
+  const selectFolder = (action: 'workspace' | 'browse' | 'create' = 'workspace') => run(action, async () => {
+    const epoch = workspaceEpoch.current;
     setWorkspaceFeedback(null);
     if (guidedSession) await guidedSession.flush();
-    const info = await api.selectWorkspace(pathInput.trim());
-    await applyWorkspace(info);
-  });
-
-  const browseFolder = () => run('browse', async () => {
-    setWorkspaceFeedback(null);
-    if (!api.browseWorkspace) {
-      await selectFolder();
-      return;
+    if (!mounted.current || epoch !== workspaceEpoch.current) return;
+    if (action === 'create') {
+      if (!createSource || !canCreate || !api.createWorkspace) return;
+      await applyWorkspace(await api.createWorkspace(path, createSource), epoch);
+    } else if (action === 'browse' && api.browseWorkspace) {
+      const picked = await api.browseWorkspace();
+      if (!picked.cancelled) await applyWorkspace(picked.workspace, epoch);
+    } else {
+      await applyWorkspace(await api.selectWorkspace(path), epoch);
     }
-    if (guidedSession) await guidedSession.flush();
-    const picked = await api.browseWorkspace();
-    if (picked.cancelled) return;
-    await applyWorkspace(picked.workspace);
   });
 
   const initGit = () => run('git', async () => {
@@ -1613,7 +1633,7 @@ function GuidedSetupBody({
         : primaryDriver ? 'provider' : 'workspace';
   const workspaceBusyLabel = busy === 'browse'
     ? copy.browsing
-    : busy === 'workspace'
+    : busy === 'workspace' || busy === 'create'
       ? copy.switchingFolder
       : busy === 'git'
         ? copy.initializingGit
@@ -1638,25 +1658,39 @@ function GuidedSetupBody({
   return (
     <BlueprintSetupLanding>
       {!providersOnly && <section className="guided-setup__card">
-        <div className="guided-setup__row guided-setup__row--spread">
+        <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap">
           <h3 className="guided-setup__title">{copy.currentFolder}</h3>
           <button
             type="button"
             className="guided-setup__button guided-setup__button--primary"
             data-primary={primaryTarget === 'workspace' ? 'true' : undefined}
             disabled={isBusy || sessionUnavailable}
-            onClick={() => void browseFolder()}
+            onClick={() => void selectFolder(api.browseWorkspace ? 'browse' : 'workspace')}
           >
             {busy === 'browse' ? copy.browsing : copy.pickFolder}
           </button>
+          {createSource && (
+            <button type="button" className="guided-setup__button"
+              disabled={isBusy || sessionUnavailable || !canCreate}
+              onClick={() => void selectFolder('create')}>
+              {MESSAGES[locale].unattended.create}
+            </button>
+          )}
         </div>
+        {createSource && <p className="guided-setup__path">
+          <strong>{MESSAGES[locale].unattended.create}</strong> · {MESSAGES[locale].unattended.createHint}
+        </p>}
         <div className="guided-setup__row">
           <input
             className="guided-setup__input"
             value={pathInput}
+            disabled={busy === 'create'}
             aria-label={copy.currentFolder}
             placeholder={copy.pathPlaceholder}
-            onChange={(event) => setPathInput(event.target.value)}
+            onChange={(event) => {
+              setCreateError(null);
+              setPathInput(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !isBusy && !sessionUnavailable && pathInput.trim() !== '') {
                 event.preventDefault();
@@ -1669,7 +1703,10 @@ function GuidedSetupBody({
               type="button"
               className="guided-setup__button"
               disabled={isBusy || sessionUnavailable}
-              onClick={() => setPathInput(workspace.path)}
+              onClick={() => {
+                setCreateError(null);
+                setPathInput(workspace.path);
+              }}
             >
               {copy.resetPath}
             </button>
@@ -1683,6 +1720,7 @@ function GuidedSetupBody({
             {busy === 'workspace' ? copy.switchingFolder : copy.applyPath}
           </button>
         </div>
+        {createError && <p className="guided-setup__error" role="alert">{createError}</p>}
         {workspaceBusyLabel ? (
           <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
             <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>

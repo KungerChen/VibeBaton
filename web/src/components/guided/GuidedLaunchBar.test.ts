@@ -3,7 +3,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
-  BatonApiClient, type ApprovalPolicySummary, type GuidedSession, type LaunchNotReadyEntry, type ModelCatalogEntry,
+  ApiError, BatonApiClient, type ApprovalPolicySummary, type GuidedSession, type LaunchNotReadyEntry, type ModelCatalogEntry,
+  type UnattendedClient, type UnattendedPreview,
   type RecommendedLineup, type RoleFallbackWarning, type WorkflowRecommendation,
 } from '../../api/client';
 import { I18nProvider } from '../../i18n';
@@ -12,7 +13,7 @@ import { APPROVAL_GATES, gatesForPreset, type ApprovalGate } from '../../policy/
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { CrossReviewLaunchContext } from '../inspector/launchWizard';
 import {
-  applySavedPanelists, assignPanelist, fallbackWarningText, flowLine, GuidedLaunchBar, LaunchNotReadyHints, launchConfirmation,
+  applySavedPanelists, assignPanelist, fallbackWarningText, flowLine, GuidedLaunchBar, LaunchApprovalContext, LaunchNotReadyHints, launchConfirmation,
   mergeTeamRows, notReadyHint, panelEffort, panelistRows, panelistsShareOneModel, panelToggleState, recommendationHeadline,
   recommendationReasons, requestFlow, rfcTitle, synthesizerLabel, teamRows, type GuidedLaunchBarProps, type LaunchApprovalFields,
 } from './GuidedLaunchBar';
@@ -977,7 +978,7 @@ describe('approval policy for this launch', () => {
   }));
   const primaryButtons = (html: string) => html.match(/<button\b[^>]*\sdata-primary="[^"]*"[^>]*>[\s\S]*?<\/button>/g) ?? [];
 
-  async function renderInteractive(overrides: Partial<GuidedLaunchBarProps> = {}) {
+  async function renderInteractive(overrides: Partial<GuidedLaunchBarProps> = {}, prepare?: (fields: LaunchApprovalFields) => void) {
     const document = new TestDocument();
     const window = Object.assign(new EventTarget(), document.defaultView, {
       localStorage: { getItem: () => 'en' },
@@ -990,7 +991,9 @@ describe('approval policy for this launch', () => {
     const root = createRoot(container as unknown as HTMLElement);
     interactiveRoot = root;
     const render = (changes: Partial<GuidedLaunchBarProps> = {}) => act(async () => root.render(createElement(I18nProvider, {
-      children: createElement(GuidedLaunchBar, props({ approvalPolicy: smartGuard, ...overrides, ...changes })),
+      children: createElement(LaunchApprovalContext.Provider, {
+        value: prepare ? { policy: smartGuard, inherited: false, saved: null, prepare } : null,
+      }, createElement(GuidedLaunchBar, props({ approvalPolicy: smartGuard, ...overrides, ...changes }))),
     })));
     await render();
     const find = (predicate: (element: TestElement) => boolean) => collectElements(container, predicate)[0];
@@ -1011,8 +1014,128 @@ describe('approval policy for this launch', () => {
       await render({ confirmation: view });
       await click(m3.launch.confirm);
     };
-    return { container, control, select, click, render, displayedPreset, confirm };
+    return { container, control, select, click, render, displayedPreset, confirm, find };
   }
+
+  const workspace = { path: '/repo', generation: 3 };
+  const preview: UnattendedPreview = {
+    workspace, confirmation: 'reviewed', approval_policy: smartGuard, pause_after_plan: false,
+    settings: { enabled: true, use_recommended_limits: false, confirm_node_budget: true },
+    limits: {
+      invocations: { warn: 12, stop: 20 }, model_minutes: { warn: 42, stop: 70 },
+      reported_cost_usd: { warn: 45, stop: null }, rework: { warn: 4, stop: 6 },
+    },
+    usage: { invocations: 4, model_minutes: 13, reported_cost_usd: 2, rework: 1 },
+    remaining: { invocations: 16, model_minutes: 57, reported_cost_usd: null, rework: 5 },
+    history_coverage: { reported: 3, total: 6 }, coverage: { reported: 3, total: 4 },
+  };
+
+  test('AC13/14 confirms only the reviewed phase edits and preserves the independent launch choices', async () => {
+    const client = new BatonApiClient('');
+    const bound = client.withRunWorkspace(workspace);
+    const load = vi.fn<UnattendedClient['previewUnattended']>(async body => ({
+      ...preview, limits: { ...preview.limits, ...body.unattended?.limits },
+      confirmation: body.unattended?.use_recommended_limits ? 'edited' : 'initial',
+    }));
+    client.previewUnattended = bound.previewUnattended = load;
+    const bind = vi.spyOn(client, 'withRunWorkspace').mockReturnValue(bound);
+    const prepare = vi.fn();
+    const onConfirm = vi.fn();
+    const { container, render, select, find, click } = await renderInteractive({
+      upgradeContext: { client, workspace, request, sceneMode: () => client.getSceneMode() }, onConfirm,
+    }, prepare);
+    await select('final_gate_only');
+    expect(load).not.toHaveBeenCalled();
+    await render({ confirmation: view });
+    expect(bind).toHaveBeenCalledWith(workspace);
+    expect(load.mock.calls[0][0]).toMatchObject({ expected_workspace: workspace, size: 'medium', approval_policy: ['final_merge'] });
+    for (const label of ['3/6 (50%)', '3/4 (75%)', 'Unknown', 'Reminder only', '57', MESSAGES.en.unattended.costHint]) {
+      expect(container.textContent).toContain(label);
+    }
+    const change = (input: TestElement, currentTarget: object) => act(async () => {
+      (propsOf(input).onChange as (e: object) => void)({ currentTarget });
+    });
+    const stop = find(el => propsOf(el)['aria-label'] === 'Model invocations · Pause at');
+    await change(stop, { valueAsNumber: 12 });
+    expect(propsOf(find(el => el.textContent === m3.launch.confirm)).disabled).toBe(true);
+    expect(load).toHaveBeenCalledOnce();
+    await change(stop, { valueAsNumber: 25 });
+    await change(find(el => propsOf(el).type === 'checkbox' && el.parentNode?.textContent === MESSAGES.en.unattended.useRecommended),
+      { checked: true });
+    expect(prepare).not.toHaveBeenCalled();
+    await click(m3.launch.confirm);
+    const fields = { approval_policy: ['final_merge'], unattended: { confirmation: 'edited', use_recommended_limits: true,
+      limits: { invocations: { warn: 12, stop: 25 } } } };
+    expect(prepare).toHaveBeenCalledWith(fields);
+    expect(onConfirm).toHaveBeenCalledWith(fields);
+  });
+
+  test('AC13 rejects stale previews, requires another click after 409 and never re-previews a saved attempt', async () => {
+    let finish!: (value: UnattendedPreview) => void;
+    const load = vi.fn<UnattendedClient['previewUnattended']>().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const budgetSource = { client: { previewUnattended: load }, workspace };
+    const onConfirm = vi.fn();
+    const { container, click, render, find } = await renderInteractive({ confirmation: view, budgetSource, onConfirm });
+    const blocked = () => propsOf(find(el => el.textContent === m3.launch.confirm)).disabled;
+    expect(blocked()).toBe(true);
+    const next = { ...budgetSource, workspace: { ...workspace, generation: 4 } };
+    load.mockResolvedValueOnce(preview);
+    await render({ budgetSource: next });
+    expect(load.mock.calls[0][1]?.aborted).toBe(true);
+    expect(blocked()).toBe(true);
+    const fresh = { ...preview, workspace: next.workspace, settings: { ...preview.settings, use_recommended_limits: true } };
+    load.mockResolvedValueOnce(fresh);
+    await click(`${MESSAGES.en.unattended.limits} · ${MESSAGES.en.guided.relay.retry}`);
+    await act(async () => finish(preview));
+    expect(container.textContent).toContain(`Unattended mode · On · ${policyCopy.presets.custom}`);
+    expect(container.textContent).not.toContain(MESSAGES.en.unattended.useRecommended);
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ unattended: { confirmation: 'reviewed' } });
+    const conflict = new ApiError(409, 'changed', { code: 'UNATTENDED_PREVIEW_CHANGED' });
+    load.mockResolvedValueOnce({ ...fresh, confirmation: 'updated' });
+    await render({ budgetSource: { ...next, conflict } });
+    expect(container.textContent).toContain(MESSAGES.en.unattended.UNATTENDED_PREVIEW_CHANGED);
+    expect(onConfirm).toHaveBeenCalledOnce();
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenLastCalledWith({ unattended: { confirmation: 'updated' } });
+    const savedLaunch = { unattended: { confirmation: 'updated' } };
+    await render({ savedLaunch, locked: true });
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenLastCalledWith(savedLaunch);
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
+  test('AC13 no capability or disabled mode keeps legacy limits and sends no unattended fields', async () => {
+    const load = vi.fn<UnattendedClient['previewUnattended']>().mockResolvedValue({
+      ...preview, settings: { ...preview.settings, enabled: false },
+    });
+    const onConfirm = vi.fn();
+    const { container, render, click } = await renderInteractive({
+      confirmation: { ...view, limits: 'Legacy run limits' }, budgetSource: { client: {}, workspace }, onConfirm,
+    });
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenCalledWith({});
+    await render({ budgetSource: { client: { previewUnattended: load }, workspace } });
+    expect(container.textContent).toContain('Legacy run limits');
+    expect(container.textContent).toContain('Unattended mode · Off');
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenLastCalledWith({});
+  });
+
+  test('AC13 revisions show inherited balances without new limits, preferences or escalation authorization', async () => {
+    const load = vi.fn<UnattendedClient['previewUnattended']>().mockResolvedValue(preview);
+    const budgetSource = { client: { previewUnattended: load }, workspace, parentRunId: 'parent' };
+    const onConfirm = vi.fn();
+    const { container, click } = await renderInteractive({
+      confirmation: view, budgetSource, locked: true, approvalPolicyInherited: true, onConfirm,
+    });
+    expect(load.mock.calls[0][0].parent_run_id).toBe('parent');
+    expect(container.textContent).toContain('57');
+    expect(container.querySelectorAll('input[type="number"]')).toHaveLength(0);
+    expect(container.textContent).not.toContain(MESSAGES.en.unattended.useRecommended);
+    await click(m3.launch.confirm);
+    expect(onConfirm).toHaveBeenCalledWith({ unattended: { confirmation: 'reviewed' } });
+  });
 
   test('shows the project preset and offers the picker for this run', () => {
     const inherited = bar();

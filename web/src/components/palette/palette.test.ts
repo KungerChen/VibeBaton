@@ -1016,7 +1016,8 @@ describe('8. Palette directory source scan', () => {
       ['../guided/InstallConfirmPopover.tsx', 1],
       ['../guided/GuidedLaunchBar.tsx', 1],
       ['../guided/LineageTimeMachine.tsx', 1],
-      ['../guided/GuidedWorkbench.tsx', 3],
+      // Reset and shared stop confirmation. GuidedWorkbench.test exercises both stop locations.
+      ['../guided/GuidedWorkbench.tsx', 2],
       ['../settings/DataSection.tsx', 1],
       ['../transfer/ImportTransferModal.tsx', 1],
     ];

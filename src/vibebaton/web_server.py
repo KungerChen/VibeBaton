@@ -41,7 +41,7 @@ from . import (
     studio_settings,
     studio_startup,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
-    web_workspace_create,
+    web_unattended, web_workspace_create,
 )
 from .approval_policy import (
     ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
@@ -58,6 +58,7 @@ from .config import (
     HotReloadConfig,
     PricingSettings,
     RoleConfig,
+    UnattendedSettings,
     WorktreeSettings,
     _parse_limits,
     approval_policy_of,
@@ -114,6 +115,7 @@ from .mcp_server import _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier
 from . import report as _report_module
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
+from .unattended import PreviewChanged
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
 from .schemas import (
     CriterionBinding, PlanDAG, RunStatus, SchemaValidationError, TaskSpec, TaskStatus, TaskTier, is_worktree_id,
@@ -204,6 +206,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/graph/simulate"), "_post_graph_simulate"),
     ("GET", re.compile(r"/api/config/roles"), "_get_config_roles"),
     ("POST", re.compile(r"/api/config/roles"), "_post_config_roles"),
+    ("PUT", re.compile(r"/api/config/unattended"), "_put_config_unattended"),
+    ("POST", re.compile(r"/api/unattended/preview"), "_post_unattended_preview"),
     ("PUT", re.compile(r"/api/config/roles/([^/]+)"), "_put_config_role"),
     ("PUT", re.compile(r"/api/config/budget"), "_put_config_budget"),
     ("PUT", re.compile(r"/api/config/limits"), "_put_config_limits"),
@@ -327,6 +331,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("PUT", re.compile(r"/api/runs/([^/]+)/node-models"), "_put_run_node_models"),
     ("POST", re.compile(r"/api/runs/([^/]+)/approval-policy"), "_post_run_approval_policy"),
     ("POST", re.compile(r"/api/runs/([^/]+)/finalize"), "_post_run_finalize"),
+    ("PATCH", re.compile(r"/api/runs/([^/]+)/phase-limits"), "_patch_phase_limits"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/outlier"), "_post_outlier"),
     ("POST", re.compile(r"/api/runs/([^/]+)/request-changes"), "_post_run_request_changes"),
     ("POST", re.compile(r"/api/runs/([^/]+)/criterion-bindings/confirm"), "_post_run_confirm_criterion_binding"),
     ("POST", re.compile(r"/api/runs/([^/]+)/rollback"), "_post_run_rollback"),
@@ -1192,6 +1198,7 @@ class _RunSnapshot(_RunApprovalState):
     quotas: list[dict[str, Any]]
     telemetry: dict[str, Any] | None
     human_interventions: NotRequired[dict[str, Any]]
+    unattended: NotRequired[dict[str, Any]]
     decision_blocking: NotRequired[dict[str, dict[str, int]]]
 
 
@@ -1239,6 +1246,24 @@ def _criterion_binding_fields(row: object, label: str) -> tuple[int, str, list[s
 
 
 _OMITTED_CRITERION_BINDINGS = object()
+
+
+def _request_flag(payload: dict[str, Any], key: str) -> bool:
+    value = payload.get(key, False)
+    if not isinstance(value, bool):
+        raise _BadRequest(f"{key} must be a boolean")
+    return value
+
+
+def _launch_scenes(payload: dict[str, Any], lineup: dict[str, Any] | None) -> scene_mode.SceneTable | None:
+    if "scenes" not in payload:
+        return None
+    if lineup is None:
+        raise _BadRequest("scenes requires a lineup")
+    try:
+        return scene_mode.validate_scene_table(payload["scenes"])
+    except ValueError as exc:
+        raise _BadRequest(str(exc)) from exc
 
 
 def _launch_criterion_bindings(rows: object, rfc_text: str) -> list[dict[str, Any]]:
@@ -1709,11 +1734,22 @@ def _record_final_gate_receipts(
     _retry_approval_write(write_batch)
 
 
+def _integrated_target(repo: Path, base_head: str, result_sha: str, worktree_root: Path) -> str:
+    integrated = integrate_in_isolated_worktree(repo, base_head, result_sha, worktree_root=worktree_root)
+    if integrated["conflicts"]:
+        raise _LineageError("INTEGRATION_CONFLICT", "Run conflicts with the current base",
+                            conflicts=integrated["conflicts"], base_head=base_head)
+    if not integrated["integrated_sha"]:
+        raise _LineageError("INTEGRATION_FAILED", "Integration returned no commit")
+    return integrated["integrated_sha"]
+
+
 def _continue_lineage_approval(
     repo: Path, store: StateStore, chain: list[dict[str, Any]], run: dict[str, Any],
     commands: list[str] | _LineageError, worktree_root: Path, gate_timeout_sec: int,
     stashed: dict[str, Any] | None, token: str, *,
     note: str, base_head: str, result_sha: str, commit_guard: AbstractContextManager[object],
+    confirmed_target: str | None = None,
     approval_id: str | None = None, credentials_path: Path | None = None,
     on_command_start: Callable[[int, int, str], Path | None] | None = None,
     worktree_settings: WorktreeSettings | None = None,
@@ -1724,13 +1760,7 @@ def _continue_lineage_approval(
     gates: list[dict[str, Any]] = []
     target = result_sha
     if drifted:
-        integrated = integrate_in_isolated_worktree(repo, base_head, result_sha, worktree_root=worktree_root)
-        if integrated["conflicts"]:
-            raise _LineageError("INTEGRATION_CONFLICT", "Run conflicts with the current base",
-                                conflicts=integrated["conflicts"], base_head=base_head)
-        target = integrated["integrated_sha"]
-        if not target:
-            raise _LineageError("INTEGRATION_FAILED", "Integration returned no commit")
+        target = confirmed_target or _integrated_target(repo, base_head, result_sha, worktree_root)
         if isinstance(commands, _LineageError):
             raise commands
         try:
@@ -2403,9 +2433,9 @@ def _set_toml_table_literals(
 
 
 def _set_toml_table_keys(
-    text: str, table: str | tuple[str, ...], updates: dict[str, str], *, create: bool = False
+    text: str, table: str | tuple[str, ...], updates: dict[str, Any], *, create: bool = False
 ) -> str:
-    """Replace string values in a TOML table while retaining its formatting."""
+    """Replace scalar values or arrays in a TOML table while retaining its formatting."""
     # JSON basic string escapes also work in TOML. TOML additionally requires escaping DEL.
     return _set_toml_table_literals(
         text,
@@ -2706,13 +2736,15 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
     milestones = store.get_milestones(run["id"])
     tasks = store.get_tasks(run["id"])
     approval = _run_approval_state(store, store.get_decision_state(run["id"]))
+    telemetry = compute_run_telemetry(run, milestones, tasks, events)
     return {
         "run": run,
         "milestones": milestones,
         "tasks": tasks,
         "events": events,
         "quotas": store.get_all_quotas(),
-        "telemetry": compute_run_telemetry(run, milestones, tasks, events),
+        "telemetry": telemetry,
+        **web_unattended.checklist(store, run, events, approval["open_decisions"], telemetry),
         "human_interventions": cast(dict[str, Any], count_human_interventions(events)),
         **approval,
         # Kept beside open_decisions: those items are compared whole and shared with the approval routes.
@@ -2914,30 +2946,51 @@ def _post_config_roles_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -
     except ValueError as exc:
         raise _BadRequest(f"Invalid policies.approval_policy ({exc})") from exc
 
+    return _save_defaults(server, "policies", {"require_human_approval_at": gates})
+
+
+def _save_defaults(server: _CanvasHTTPServer, table: str, fields: dict, *, role: str | None = None) -> _JsonResponse:
     loader = server.loader
     if loader.path.suffix.lower() != ".toml":
-        raise _BadRequest("Approval policy editing requires a TOML configuration")
+        raise _BadRequest(f"Editing {table} requires a TOML configuration")
     try:
         config_path = _editable_config_path(server.repo_path, loader.path)
         if loader.path != config_path and config_path.exists():
             return 409, {"error": "A different repo-local baton.toml already exists"}
 
         original = loader.path.read_bytes().decode("utf-8")
-        key = "require_human_approval_at"
-        updated = _set_toml_table_literals(original, "policies", {key: json.dumps(gates)}, create=True)
         expected = tomllib.loads(original, parse_float=str)
-        expected.setdefault("policies", {})[key] = gates
+        if role is None:
+            updated = _set_toml_table_keys(original, table, fields, create=True)
+            section = expected.setdefault(table, {})
+        else:
+            updated = _set_toml_role_keys(original, role, fields)
+            section = expected["roles"][role]
+        if not isinstance(section, dict):
+            raise TypeError(f"{table} is not a TOML table")
+        section.update({k: str(v) if isinstance(v, float) else v for k, v in fields.items()})
         if tomllib.loads(updated, parse_float=str) != expected:
-            raise ValueError(f"The edit did not change exactly policies.{key}")
+            raise ValueError(f"The edit did not change exactly the requested {table} keys")
         _replace_config_file(config_path, updated.encode("utf-8"))
         if loader.path != config_path:
             loader = HotReloadConfig(config_path)
         config = loader.reload(force=True)
-    except (TypeError, ValueError) as exc:
-        raise _BadRequest(f"Cannot edit policies.approval_policy ({exc})") from exc
+        actual = getattr(config, table) if role is None else config.roles[role]
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise _BadRequest(f"Cannot edit {table} ({exc})") from exc
     except OSError as exc:
-        return 500, {"error": f"Cannot save the approval policy ({exc})"}
+        return 500, {"error": f"Cannot save {table} ({exc})"}
+    if any(getattr(actual, key) != value for key, value in fields.items()):
+        return 500, {"error": f"Reloaded {table} did not match the requested values"}
     server.loader = loader
+    if role is not None:
+        return 200, {"role_name": role, "role": _role_payload(actual), "config_path": str(loader.path)}
+    if table == "limits":
+        return 200, {"limits": fields, "config_path": str(loader.path)}
+    if table == "unattended":
+        return 200, fields
+    if "budget_profile" in fields:
+        return 200, _budget_config_payload(server, config)
     return 200, {"policies": {"approval_policy": approval_policy_of(config.policies)}}
 
 
@@ -2968,36 +3021,7 @@ def _put_config_role_locked(server: _CanvasHTTPServer, role: str, body: dict[str
     updates["model"] = model_catalog.normalize_spec_string(
         model.strip(), catalog, default_provider=effective_provider,
     )["spec"]
-    try:
-        config_path = _editable_config_path(server.repo_path, loader.path)
-        if loader.path != config_path and config_path.exists():
-            return 409, {"error": "A different repo-local baton.toml already exists"}
-
-        original_text = loader.path.read_bytes().decode("utf-8")
-        try:
-            updated_text = _set_toml_role_keys(original_text, role, updates)
-            expected = tomllib.loads(original_text, parse_float=str)
-            expected["roles"][role].update(updates)
-            if tomllib.loads(updated_text, parse_float=str) != expected:
-                raise ValueError("The edit did not change exactly the requested role keys")
-            contents = updated_text.encode("utf-8")
-        except (KeyError, ValueError, TypeError, AttributeError) as exc:
-            raise _BadRequest(f"Cannot edit role {role!r} ({exc})") from exc
-
-        _replace_config_file(config_path, contents)
-        if loader.path != config_path:
-            loader = HotReloadConfig(config_path)
-        try:
-            updated_role = loader.reload(force=True).roles[role]
-        except (KeyError, ValueError, TypeError, AttributeError) as exc:
-            raise _BadRequest(f"Cannot reload role {role!r} ({exc})") from exc
-    except OSError as exc:
-        return 500, {"error": f"Cannot save the role configuration ({exc})"}
-
-    if any(getattr(updated_role, key) != value for key, value in updates.items()):
-        return 500, {"error": f"Reloaded values did not match role {role!r}"}
-    server.loader = loader
-    return 200, {"role_name": role, "role": _role_payload(updated_role), "config_path": str(loader.path)}
+    return _save_defaults(server, "roles", updates, role=role)
 
 
 def _put_config_budget_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -> _JsonResponse:
@@ -3005,36 +3029,7 @@ def _put_config_budget_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -
     if not isinstance(profile, str) or profile not in ALLOWED_BUDGET_PROFILES:
         raise _BadRequest(f"budget_profile must be one of {', '.join(ALLOWED_BUDGET_PROFILES)}")
 
-    loader = server.loader
-    if loader.path.suffix.lower() != ".toml":
-        raise _BadRequest("Budget editing requires a TOML configuration")
-    try:
-        config_path = _editable_config_path(server.repo_path, loader.path)
-        if loader.path != config_path and config_path.exists():
-            return 409, {"error": "A different repo-local baton.toml already exists"}
-
-        original = loader.path.read_bytes().decode("utf-8")
-        try:
-            updated = _set_toml_table_keys(original, "policies", {"budget_profile": profile}, create=True)
-            expected = tomllib.loads(original, parse_float=str)
-            expected.setdefault("policies", {})["budget_profile"] = profile
-            if tomllib.loads(updated, parse_float=str) != expected:
-                raise ValueError("The edit did not change exactly policies.budget_profile")
-            contents = updated.encode("utf-8")
-        except (TypeError, ValueError) as exc:
-            raise _BadRequest(f"Cannot edit budget_profile ({exc})") from exc
-
-        _replace_config_file(config_path, contents)
-        if loader.path != config_path:
-            loader = HotReloadConfig(config_path)
-        config = loader.reload(force=True)
-    except OSError as exc:
-        return 500, {"error": f"Cannot save the budget configuration ({exc})"}
-
-    if config.policies.budget_profile != profile:
-        return 500, {"error": "Reloaded budget_profile did not match the requested profile"}
-    server.loader = loader
-    return 200, _budget_config_payload(server, config)
+    return _save_defaults(server, "policies", {"budget_profile": profile})
 
 
 def _put_config_limits_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -> _JsonResponse:
@@ -3046,57 +3041,9 @@ def _put_config_limits_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -
     except ValueError as exc:
         raise _BadRequest(str(exc)) from exc
 
-    max_model_minutes = 0.0 if settings.max_model_minutes == 0 else settings.max_model_minutes
-    max_reported_cost_usd = (
-        0.0 if settings.max_reported_cost_usd == 0 else settings.max_reported_cost_usd
-    )
-    literals = {
-        "max_invocations": str(settings.max_invocations),
-        "max_model_minutes": repr(max_model_minutes),
-        "max_reported_cost_usd": repr(max_reported_cost_usd),
-    }
-
-    loader = server.loader
-    if loader.path.suffix.lower() != ".toml":
-        raise _BadRequest("Limits editing requires a TOML configuration")
-    try:
-        config_path = _editable_config_path(server.repo_path, loader.path)
-        if loader.path != config_path and config_path.exists():
-            return 409, {"error": "A different repo-local baton.toml already exists"}
-
-        original = loader.path.read_bytes().decode("utf-8")
-        try:
-            updated = _set_toml_table_literals(
-                original, "limits", literals, create=True
-            )
-            expected = tomllib.loads(original, parse_float=str)
-            expected_limits = expected.setdefault("limits", {})
-            if not isinstance(expected_limits, dict):
-                raise TypeError("limits is not a TOML table")
-            expected_limits.update(
-                {
-                    "max_invocations": settings.max_invocations,
-                    "max_model_minutes": repr(max_model_minutes),
-                    "max_reported_cost_usd": repr(max_reported_cost_usd),
-                }
-            )
-            if tomllib.loads(updated, parse_float=str) != expected:
-                raise ValueError("The edit did not change exactly the [limits] keys")
-            contents = updated.encode("utf-8")
-        except (TypeError, ValueError) as exc:
-            raise _BadRequest(f"Cannot edit limits ({exc})") from exc
-
-        _replace_config_file(config_path, contents)
-        if loader.path != config_path:
-            loader = HotReloadConfig(config_path)
-        config = loader.reload(force=True)
-    except OSError as exc:
-        return 500, {"error": f"Cannot save the limits configuration ({exc})"}
-
-    if config.limits != settings:
-        return 500, {"error": "Reloaded limits did not match the requested limits"}
-    server.loader = loader
-    return 200, {"limits": asdict(config.limits), "config_path": str(loader.path)}
+    return _save_defaults(server, "limits", dict(max_invocations=settings.max_invocations,
+                                               max_model_minutes=settings.max_model_minutes or 0.0,
+                                               max_reported_cost_usd=settings.max_reported_cost_usd or 0.0))
 
 
 def _worktree_presets_payload(
@@ -3274,6 +3221,17 @@ def _workspace_pricing_settings(server: _CanvasHTTPServer) -> PricingSettings:
         return str(server.repo_path / path) if raw and not path.is_absolute() else raw
 
     return replace(settings, cache_path=anchored(settings.cache_path), custom_path=anchored(settings.custom_path))
+
+
+class _UnknownRun(Exception):
+    """The run was absent from the request's verified workspace."""
+
+
+def _require_run(store: StateStore, run_id: str) -> dict[str, Any]:
+    run = store.get_run(run_id)
+    if run is None:
+        raise _UnknownRun(run_id)
+    return run
 
 
 def _run_not_found(run_id: str) -> _JsonResponse:
@@ -4023,6 +3981,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 self._serve_static(target.path, path)
             else:
                 self._send_json(404, {"error": "Route not found"})
+        except _UnknownRun as exc:
+            self._send_run_not_found(str(exc))
         except _BodyReadError as exc:
             self.close_connection = True
             self._send_json(exc.status, {"error": str(exc), **({"code": exc.code} if exc.code else {})})
@@ -4385,42 +4345,64 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_config_roles(self) -> None:
         with self.server.config_lock:
-            loader = self.server.loader
-            config = loader.current
-            payload = _config_roles_payload(config, loader.path, self.server.credentials_path)
-            # The identity read under the same lock lets a later form save prove it targets this project.
-            workspace = {"path": str(self.server.repo_path), "generation": self.server.workspace_generation}
-        self._send_json(
-            200,
-            {**payload, **_budget_config_payload(self.server, config), "limits": asdict(config.limits),
-             "policies": {"approval_policy": approval_policy_of(config.policies)}, "workspace": workspace},
-        )
+            config = self.server.loader.current
+            payload = _config_roles_payload(config, self.server.loader.path, self.server.credentials_path)
+            payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
+        payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
+                       policies=dict(approval_policy=approval_policy_of(config.policies)))
+        if config.unattended != UnattendedSettings():
+            payload["unattended"] = asdict(config.unattended)
+        self._send_json(200, payload)
 
     def _check_config_workspace_locked(self, body: Mapping[str, Any]) -> None:
-        expected = _expected_workspace(body)
-        if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
-            raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the project defaults could be saved")
+        self._check_run_workspace(_expected_workspace(body))
+
+    def _config_request(self, handle: Callable[[_CanvasHTTPServer, dict[str, Any]], _JsonResponse]) -> None:
+        body = self._read_json_body()
+        with self.server.config_lock:
+            self._check_config_workspace_locked(body)
+            result = handle(self.server, body)
+        self._send_json(*result)
+
+    def _put_config_unattended(self) -> None:
+        def save(server, body):
+            if not body.pop("expected_workspace", None) or body.keys() != asdict(UnattendedSettings()).keys() or any(
+                type(value) is not bool for value in body.values()
+            ):
+                raise _BadRequest("Send expected_workspace and all three unattended switches")
+            return _save_defaults(server, "unattended", body)
+
+        self._config_request(save)
+
+    def _post_unattended_preview(self) -> None:
+        self._config_request(lambda server, body: (200, web_unattended.preview(server, body)))
+
+    def _patch_phase_limits(self, run_id: str) -> None:
+        body = self._read_json_body()
+        if not self._run_expected or body.keys() != {"limits"}:
+            raise _BadRequest("Send limits and expected_workspace")
+        store = self.server.store
+        try:
+            store.update_phase_limits(run_id, body["limits"])
+        except (RunTerminalError, ActiveRunError):
+            raise
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        self._send_json(200, web_unattended.run_budget(store, run_id))
+
+    def _post_outlier(self, run_id: str) -> None:
+        if not self._run_expected or self._read_json_body():
+            raise _BadRequest("Send expected_workspace and an empty object")
+        self._send_json(200, web_unattended.outlier(self.server, run_id))
 
     def _post_config_roles(self) -> None:
-        body = self._read_json_body()
-        with self.server.config_lock:
-            self._check_config_workspace_locked(body)
-            result = _post_config_roles_locked(self.server, body)
-        self._send_json(*result)
+        self._config_request(lambda server, body: _post_config_roles_locked(server, body))
 
     def _put_config_role(self, role_name: str) -> None:
-        body = self._read_json_body()
-        with self.server.config_lock:
-            self._check_config_workspace_locked(body)
-            result = _put_config_role_locked(self.server, role_name, body)
-        self._send_json(*result)
+        self._config_request(lambda server, body: _put_config_role_locked(server, role_name, body))
 
     def _put_config_budget(self) -> None:
-        body = self._read_json_body()
-        with self.server.config_lock:
-            self._check_config_workspace_locked(body)
-            result = _put_config_budget_locked(self.server, body)
-        self._send_json(*result)
+        self._config_request(lambda server, body: _put_config_budget_locked(server, body))
 
     def _put_config_limits(self) -> None:
         body = self._read_json_body()
@@ -5711,7 +5693,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _check_run_workspace(self, expected: tuple[str, int] | None) -> None:
         """Check the selected workspace while holding the launch or configuration lock."""
         if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
-            raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the run could be used")
+            raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the request could be applied")
 
     def _send_run_not_found(self, run_id: str) -> None:
         self._send_json(*_run_not_found(run_id))
@@ -5725,9 +5707,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_report(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
-        if store.get_run(run_id) is None:
-            self._send_run_not_found(run_id)
-            return
+        _require_run(store, run_id)
         lang = parse_qs(urlsplit(self.path).query).get("lang", ["en"])[0]
         self._send_json(
             200,
@@ -5736,9 +5716,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_handoffs(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
-        if store.get_run(run_id) is None:
-            self._send_run_not_found(run_id)
-            return
+        _require_run(store, run_id)
         events = store.get_events(run_id, limit=-1)
         handoffs = evidence.derive_handoffs(events, store.get_milestones(run_id), store.get_tasks(run_id))
         # Every receipt of the run once, oldest first; a handoff repeats the ones that belong to it.
@@ -5746,18 +5724,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_relay_timeline(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
-        if store.get_run(run_id) is None:
-            self._send_run_not_found(run_id)
-            return
+        _require_run(store, run_id)
         events = store.get_events(run_id, limit=-1)
         self._send_json(200, evidence.derive_relay_timeline(events, run_id=run_id))
 
     def _get_run_artifact(self, workspace: _RunReadWorkspace, run_id: str, artifact_key: str) -> None:
         store = workspace.store
-        run = store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(store, run_id)
         run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
         artifact = evidence.read_artifact(run_dir, store.get_events(run_id, limit=-1), artifact_key)
         if artifact is None:
@@ -5768,10 +5741,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_run_gate_log(self, workspace: _RunReadWorkspace, run_id: str, log_key: str) -> None:
         """Tail of the live log of one gate command, named by a recorded ``gate_started`` event."""
         store = workspace.store
-        run = store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(store, run_id)
         recorded = re.fullmatch(r"[A-Za-z0-9._-]+", log_key) is not None and any(
             event.get("kind") == "gate_started" and _json_object(event.get("payload_json")).get("log_key") == log_key
             for event in store.get_events(run_id, limit=-1)
@@ -5790,10 +5760,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_run_live_output(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         """Readable output of one model call from a byte offset, read from the file the runner appends to."""
         # StateStore.get_run may reap stale execution locks; this route only reads.
-        run = _HandoffReadStore(workspace.store).get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(_HandoffReadStore(workspace.store), run_id)
         query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
         targets, call_ids, offsets = query.get("target", []), query.get("call", []), query.get("offset", ["0"])
         if len(targets) + len(call_ids) != 1 or targets == [""]:
@@ -5922,10 +5889,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_panel_trace(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
-        run = store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(store, run_id)
         run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
         self._send_json(
             200,
@@ -5933,10 +5897,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _get_run_rfc(self, workspace: _RunReadWorkspace, run_id: str) -> None:
-        run = workspace.store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(workspace.store, run_id)
         run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
         self._send_json(200, {"run_id": run_id, "rfc": evidence.read_rfc_snapshot(run, run_dir)})
 
@@ -5945,10 +5906,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_handoff(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = _HandoffReadStore(workspace.store)
-        run = store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(store, run_id)
 
         cfg = workspace.loader.current
         info = handoff.inspect_handoff(store, workspace.repo, cfg, run_id)
@@ -6003,10 +5961,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_evidence(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = workspace.store
-        run = store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(store, run_id)
         run_dir = Path(run["repo_path"]) / ".baton" / "runs" / run_id
         rfc_text = _read_run_rfc_snapshot(run, run_dir)
         events = store.get_events(run_id, limit=-1)
@@ -6037,10 +5992,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_diff(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         # StateStore.get_run may reap stale execution locks; this route only reads.
-        run = _HandoffReadStore(workspace.store).get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(_HandoffReadStore(workspace.store), run_id)
         files = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("file")
         if files is not None and len(files) != 1:
             raise _BadRequest("Provide at most one file")
@@ -6054,19 +6006,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_node_models(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         # StateStore.get_run may reap stale execution locks; this route only reads.
-        run = _HandoffReadStore(workspace.store).get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(_HandoffReadStore(workspace.store), run_id)
         cfg = workspace.loader.current
         self._send_json(200, _node_models_body(workspace.store, run, cfg, self._readiness(workspace.repo, cfg)))
 
     def _post_run_confirm_criterion_binding(self, run_id: str) -> None:
         store = self.server.store
-        run = store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(store, run_id)
         if run["status"] == RunStatus.SUPERSEDED.value:
             raise RunTerminalError(run_id, run["status"])
         index, text, commands = _criterion_binding_fields(self._read_json_body(), "binding")
@@ -6272,9 +6218,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest(f"Unknown repair preview field(s): {', '.join(unknown)}")
         if "lineup" not in payload:
             raise _BadRequest("lineup is required")
-        allow = payload.get("allow_repair_effort_step_up", False)
-        if type(allow) is not bool:
-            raise _BadRequest("allow_repair_effort_step_up must be a boolean")
+        allow = _request_flag(payload, "allow_repair_effort_step_up")
         with self.server._launch_lock:
             # The same workspace guard, lineup and scene normalization and readiness check as a launch.
             self._check_run_workspace(self._run_expected)
@@ -6282,12 +6226,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 repo, loader, store = self.server.repo_path, self.server.loader, self.server.store
                 workspace = {"path": str(repo), "generation": self.server.workspace_generation}
             lineup = self._structured_lineup(payload["lineup"], loader.current)
-            validated_scenes = None
-            if "scenes" in payload:
-                try:
-                    validated_scenes = scene_mode.validate_scene_table(payload["scenes"])
-                except ValueError as exc:
-                    raise _BadRequest(str(exc)) from exc
+            validated_scenes = _launch_scenes(payload, lineup)
             self._preflight("overnight", lineup, model_overrides=lineup["model_overrides"])
             snapshot = self._repair_snapshot(lineup, validated_scenes, allow, repo, loader, store, workspace)
         self._send_json(200, {"repair_snapshot": snapshot})
@@ -6439,33 +6378,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return None, readiness.warnings
         return plan, readiness.warnings
 
-    def _custom_panelists(self, run: dict[str, Any]) -> list[dict[str, Any]] | None:
-        """The specialists the user chose when this run was launched; None when the panel was not theirs."""
-        for event in reversed(self.server.store.get_events(run["id"], limit=-1)):
-            if event["kind"] == "guided_launch_selection":
-                panel = _json_object(event["payload_json"]).get("panel")
-                if isinstance(panel, dict) and panel.get("source") == "custom" and isinstance(panel.get("members"), list):
-                    return panel["members"]
-                return None
-        return None
+    def _launch_choices(self, run: dict[str, Any]) -> dict[str, Any]:
+        with self.server.store._connect() as conn:
+            return web_unattended.latest_payload(conn, run["id"], "guided_launch_selection")
 
-    def _run_scenes(self, run: dict[str, Any]) -> dict[str, Any] | None:
-        """The scene-routing snapshot captured when this run was launched, or None."""
-        for event in reversed(self.server.store.get_events(run["id"], limit=-1)):
-            if event["kind"] == "guided_launch_selection":
-                scenes = _json_object(event["payload_json"]).get("scenes")
-                return scenes if isinstance(scenes, dict) else None
-        return None
-
-    def _run_selection(self, run: dict[str, Any]) -> tuple[dict[str, Any], bool, str | None, bool | None]:
-        """``(lineup, managed, preset, lean_flow)``; ``lean_flow`` is None unless the launch chose it."""
-        for event in reversed(self.server.store.get_events(run["id"], limit=-1)):
-            if event["kind"] == "guided_launch_selection":
-                payload = _json_object(event["payload_json"])
-                if isinstance(payload.get("lineup"), dict):
-                    lean_flow = payload.get("lean_flow")
-                    return (payload["lineup"], True, payload.get("preset"),
-                            lean_flow if isinstance(lean_flow, bool) else None)
+    def _run_selection(self, run: dict[str, Any], choices=None) -> tuple[dict[str, Any], bool, str | None, bool | None]:
+        """A persisted lineup is managed. Model overrides alone do not imply a lineup."""
+        if choices is None:
+            choices = self._launch_choices(run)
+        if isinstance(choices.get("lineup"), dict):
+            lean = choices.get("lean_flow")
+            return choices["lineup"], True, choices.get("preset"), lean if isinstance(lean, bool) else None
         try:
             overrides = json.loads(run["model_overrides_json"] or "{}")
             if not isinstance(overrides, dict) or any(
@@ -6578,6 +6501,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _start_run(self, payload: dict[str, Any]) -> None:
         request_id = payload.get("launch_request_id")
+        deterministic_id = None
         if request_id is not None:
             if (not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 256
                     or "\0" in request_id):
@@ -6587,48 +6511,30 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             except UnicodeEncodeError as exc:
                 raise _BadRequest("launch_request_id must be valid UTF-8 text") from exc
             deterministic_id = "run-request-" + hashlib.sha256(request_bytes).hexdigest()
-            existing = self._existing_launch(request_id, deterministic_id)
-            if existing is not None:
-                self._send_existing_launch(existing)
-                return
-        else:
-            deterministic_id = None
+            if (existing := self._existing_launch(request_id, deterministic_id)) is not None:
+                return self._send_existing_launch(existing)
         mode = payload.get("mode", "overnight")
         if mode not in ("overnight", "interactive", "panel"):
             raise _BadRequest("mode must be overnight, interactive or panel")
         approval_policy = self._launch_approval_policy(mode, payload)
-        cross_review = payload.get("cross_review", False)
-        if not isinstance(cross_review, bool):
-            raise _BadRequest("cross_review must be a boolean")
+        cross_review = _request_flag(payload, "cross_review")
         selected_lineup = self._structured_lineup(payload["lineup"]) if "lineup" in payload else None
         if selected_lineup is not None and ("role_providers" in payload or "model_overrides" in payload):
             raise _BadRequest("lineup cannot be combined with role_providers or model_overrides")
         preset = payload.get("preset")
         if preset is not None and not isinstance(preset, str):
             raise _BadRequest("preset must be a string or null")
-        if "lean_flow" in payload:
-            if not isinstance(payload["lean_flow"], bool):
-                raise _BadRequest("lean_flow must be a boolean")
-            if selected_lineup is None:
-                raise _BadRequest("lean_flow requires a lineup")
-        if "pause_after_plan" in payload and not isinstance(payload["pause_after_plan"], bool):
-            raise _BadRequest("pause_after_plan must be a boolean")
+        lean_flow = _request_flag(payload, "lean_flow") if "lean_flow" in payload else None
+        if lean_flow is not None and selected_lineup is None:
+            raise _BadRequest("lean_flow requires a lineup")
+        pause_after_plan = _request_flag(payload, "pause_after_plan")
         launch_locale = payload.get("locale")
         if launch_locale is not None and launch_locale not in ("zh", "en"):
             raise _BadRequest("locale must be zh or en")
-        validated_scenes = None
-        if "scenes" in payload:
-            if selected_lineup is None:
-                raise _BadRequest("scenes requires a lineup")
-            try:
-                validated_scenes = scene_mode.validate_scene_table(payload["scenes"])
-            except ValueError as exc:
-                raise _BadRequest(str(exc)) from exc
+        validated_scenes = _launch_scenes(payload, selected_lineup)
         if "criterion_bindings" in payload and selected_lineup is None:
             raise _BadRequest("criterion_bindings requires a lineup")
-        repair_allow = payload.get("allow_repair_effort_step_up", False)
-        if type(repair_allow) is not bool:
-            raise _BadRequest("allow_repair_effort_step_up must be a boolean")
+        repair_allow = _request_flag(payload, "allow_repair_effort_step_up")
         if selected_lineup is None and {"allow_repair_effort_step_up", "repair_snapshot"} & payload.keys():
             raise _BadRequest("allow_repair_effort_step_up and repair_snapshot require a lineup")
         confirmed_repair = _confirmed_repair_snapshot(payload["repair_snapshot"]) if "repair_snapshot" in payload else None
@@ -6684,9 +6590,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             }
         effective_lineup = selected_lineup or self._effective_lineup(overrides)
         selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
-        if "lean_flow" in payload:
-            selection["lean_flow"] = payload["lean_flow"]
-        if payload.get("pause_after_plan") is True:
+        guided = self._run_expected is not None or selected_lineup is not None
+        if "unattended" in payload or (guided and self.server.loader.current.unattended.enabled):
+            if not self._run_expected:
+                raise _BadRequest("expected_workspace is required")
+            selection.update(unattended=payload.get("unattended", {}), workspace=self._run_expected)
+        if lean_flow is not None:
+            selection["lean_flow"] = lean_flow
+        if pause_after_plan:
             selection["pause_after_plan"] = True
         if launch_locale is not None:
             selection["locale"] = launch_locale
@@ -6749,21 +6660,28 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     scenes=selection.get("scenes"),
                 )
         except (ActiveRunError, ValueError, sqlite3.IntegrityError, GitError) as exc:
-            if request_id is not None:
-                existing = self._existing_launch(request_id, deterministic_id)
-                if existing is not None:
-                    if created_rfc:
-                        rfc_path.unlink(missing_ok=True)
-                    self._send_existing_launch(existing)
-                    return
+            existing = self._existing_launch(request_id, deterministic_id) if request_id is not None else None
             if created_rfc:
                 rfc_path.unlink(missing_ok=True)
+            if existing is not None:
+                return self._send_existing_launch(existing)
             if isinstance(exc, (ActiveRunError, GitError)):
                 raise
+            if isinstance(exc, PreviewChanged):
+                raise _LineageError("UNATTENDED_PREVIEW_CHANGED", str(exc)) from exc
+            if "unattended" in selection and isinstance(exc, ValueError):
+                raise _BadRequest(str(exc)) from exc
             raise _LineageError("LAUNCH_FAILED", f"Could not create run: {exc}") from exc
-        if request_id is not None:
-            self._existing_launch(request_id, deterministic_id)
-        run = store.get_run(run_id)
+        run = self._existing_launch(request_id, deterministic_id) if request_id is not None else store.get_run(run_id)
+        # Only a newly committed launch may change future defaults. Replays return above.
+        saved = True
+        if selection.get("unattended", {}).get("use_recommended_limits") and store.unattended_snapshot(run_id):
+            with self.server.config_lock:
+                self._check_run_workspace(self._run_expected)
+                saved = self.server.loader.current.unattended.use_recommended_limits
+                if not saved:
+                    with suppress(_BadRequest):
+                        saved = _save_defaults(self.server, "unattended", {"use_recommended_limits": True})[0] == 200
         pid = self._spawn_run_daemon(run_id, RunStatus.FAILED)
         if pid is not None:
             store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
@@ -6772,6 +6690,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             except _SessionIOError as exc:
                 raise _SessionIOError(str(exc), run_id=run_id) from exc
             response: dict[str, Any] = {"run_id": run_id, "daemon_pid": pid, "status": "STARTED"}
+            if not saved:
+                response["recommendation_not_saved"] = True
             if warnings:
                 response["warnings"] = warnings
             self._send_json(201, response)
@@ -6811,10 +6731,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
         store, repo, loader = self.server.store, self.server.repo_path, self.server.loader
         if action == "prepare":
-            existing_run = store.get_run(run_id)
-            if existing_run is None:
-                self._send_run_not_found(run_id)
-                return
+            existing_run = _require_run(store, run_id)
             if existing_run.get("archived_at") is not None:
                 raise RunTerminalError(run_id, "ARCHIVED")
             info = handoff.prepare_takeover_worktree(store, repo, loader.current, run_id, actor="human")
@@ -6903,10 +6820,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _post_run_retry(self, run_id: str) -> None:
         """Retry a FAILED run from its failed tasks and milestones, in a fresh detached daemon."""
         store = self.server.store
-        run = store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(store, run_id)
         # An empty body is not even parsed, so it behaves exactly as before Phase 11.
         options = web_diagnosis.retry_options(
             self._read_json_body() if self.headers.get("Content-Length", "0") != "0" else {},
@@ -6949,10 +6863,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_run_resolve(self, run_id: str) -> None:
         store = self.server.store
-        run = store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(store, run_id)
         if run["status"] == RunStatus.SUPERSEDED.value:
             raise RunTerminalError(run_id, run["status"])
         if run["start_sha"]:
@@ -6978,9 +6889,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if decision_id is not None and (not isinstance(decision_id, str) or not decision_id.strip()):
             raise _BadRequest("decision_id must be a non-empty string")
         version, idempotency_key = _approval_request_guards(payload)
-        auto_approve = payload.get("auto_approve_same_kind", False)
-        if not isinstance(auto_approve, bool):
-            raise _BadRequest("auto_approve_same_kind must be a boolean")
+        auto_approve = _request_flag(payload, "auto_approve_same_kind")
         source = payload.get("source", "human")
         if source not in ("human", "policy_apply"):
             raise _BadRequest("source must be human or policy_apply")
@@ -7065,9 +6974,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         self._check_run_workspace(expected)
         store = self.server.store
-        if _HandoffReadStore(store).get_run(run_id) is None:
-            self._send_run_not_found(run_id)
-            return
+        _require_run(_HandoffReadStore(store), run_id)
         cfg = self.server.loader.current
         current = diagnosis.node_models(store.get_events(run_id, limit=-1), node_kind, target_id)
         models = {key: payload[key] for key in fields}
@@ -7112,9 +7019,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_run_task(self, workspace: _RunReadWorkspace, run_id: str, task_id: str) -> None:
         store = workspace.store
-        if store.get_run(run_id) is None:
-            self._send_run_not_found(run_id)
-            return
+        _require_run(store, run_id)
         task = store.get_task(run_id, task_id)
         if task is None:
             self._send_json(404, {"error": f"Unknown task {task_id!r} in run {run_id!r}"})
@@ -7197,7 +7102,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _request_changes(self, run: dict[str, Any], note: str, *, allow_stopped: bool = False,
                          raw_bindings: object = _OMITTED_CRITERION_BINDINGS,
-                         approval_policy: ApprovalPolicy | None = None) -> None:
+                         approval_policy: ApprovalPolicy | None = None, unattended: object = None) -> None:
         store, repo = self.server.store, self.server.repo_path
         run_id = run["id"]
         self.server._ensure_no_local_background_approval(run_id)
@@ -7239,9 +7144,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         child_bindings = None
         if raw_bindings is not _OMITTED_CRITERION_BINDINGS:
             child_bindings = _launch_criterion_bindings(raw_bindings, combined_rfc)
-        lineup, managed, preset, lean_flow = self._run_selection(run)
+        choices = self._launch_choices(run)
+        lineup, managed, preset, lean_flow = self._run_selection(run, choices)
         unmanaged_overrides = json.loads(run["model_overrides_json"] or "{}") if not managed else None
-        custom = self._custom_panelists(run)
+        panel = choices.get("panel")
+        custom = panel.get("members") if isinstance(panel, dict) and panel.get("source") == "custom" else None
+        if not isinstance(custom, list):
+            custom = None
         try:
             # The revision keeps the specialists the user chose, while they can still run.
             panel, warnings = self._preflight(run["mode"], lineup if managed else None, custom,
@@ -7252,27 +7161,18 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             panel, warnings = self._preflight(run["mode"], lineup if managed else None,
                                               model_overrides=unmanaged_overrides)
         selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
+        if store.unattended_snapshot(run_id):
+            if unattended is not None and (not isinstance(unattended, dict) or unattended.keys() - {"confirmation"}):
+                raise _BadRequest("Only the inherited budget can be confirmed on a revision")
+            selection.update(unattended=unattended or {}, workspace=self._run_expected)
         if lean_flow is not None:
             selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
-        # Read the parent's launch directly: _run_selection only reports choices made with a lineup.
-        if next((_json_object(event["payload_json"]).get("pause_after_plan") is True
-                 for event in reversed(store.get_events(run_id, limit=-1))
-                 if event["kind"] == "guided_launch_selection"), False):
+        if choices.get("pause_after_plan") is True:
             selection["pause_after_plan"] = True
-        parent_locale = next(
-            (
-                _json_object(event["payload_json"]).get("locale")
-                for event in reversed(store.get_events(run_id, limit=-1))
-                if event["kind"] == "guided_launch_selection"
-                and _json_object(event["payload_json"]).get("locale") in ("zh", "en")
-            ),
-            None,
-        )
-        if parent_locale is not None:
-            selection["locale"] = parent_locale
-        parent_scenes = self._run_scenes(run)
-        if parent_scenes is not None:
-            selection["scenes"] = parent_scenes
+        if choices.get("locale") in ("zh", "en"):
+            selection["locale"] = choices["locale"]
+        if isinstance(choices.get("scenes"), dict):
+            selection["scenes"] = choices["scenes"]
         if child_bindings is not None:
             selection["criterion_bindings"] = child_bindings
         if panel is not None:
@@ -7311,6 +7211,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                             payload={"revision_run_id": child})
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise _LineageError("REVISION_FAILED", f"Could not create revision: {exc}") from exc
+        except PreviewChanged as exc:
+            raise _LineageError("UNATTENDED_PREVIEW_CHANGED", str(exc)) from exc
         except ValueError as exc:
             if isinstance(exc, (RunTerminalError, ActiveRunError)):
                 raise
@@ -7331,25 +7233,26 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             "revision_run_id": child, "revision_status": store.get_run(child)["status"], "daemon_pid": pid,
             "approval_policy": child_policy.to_dict(),
         }
+        if store.unattended_snapshot(child):
+            response["unattended"] = web_unattended.run_budget(store, child)
         if warnings:
             response["warnings"] = warnings
         self._send_json(200, response)
 
     def _post_run_request_changes(self, run_id: str) -> None:
-        run = self.server.store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(self.server.store, run_id)
         if run.get("archived_at") is not None:
             raise RunTerminalError(run_id, "ARCHIVED")
         payload = self._read_json_body()
+        if not self._run_expected and self.server.store.unattended_snapshot(run_id):
+            raise _BadRequest("expected_workspace is required")
         note = payload.get("note")
         if not isinstance(note, str) or not note.strip():
             raise _BadRequest("note must be a non-empty string")
         if not run["start_sha"]:
             raise _LineageError("RUN_STALE", "Request Changes requires a lineage run")
         approval_policy = self._launch_approval_policy(run["mode"], payload) if "approval_policy" in payload else None
-        self._request_changes(run, note, allow_stopped=True,
+        self._request_changes(run, note, allow_stopped=True, unattended=payload.get("unattended"),
                               raw_bindings=payload.get("criterion_bindings", _OMITTED_CRITERION_BINDINGS),
                               approval_policy=approval_policy)
 
@@ -7402,6 +7305,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _approve_lineage(
         self, run: dict[str, Any], note: str, *, stash_dirty: bool = False, background: bool = False,
+        reviewed_merge_sha: str | None = None,
     ) -> None:
         server = self.server
         store, repo, run_id = server.store, server.repo_path, run["id"]
@@ -7445,7 +7349,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 worktree_root = repo / config.daemon.worktree_root
                 gate_timeout_sec = config.policies.gate_timeout_sec
                 commands: list[str] | _LineageError = []
-                if base_head != resolve_ref_sha(repo, root):
+                drifted = base_head != resolve_ref_sha(repo, root)
+                confirmed_target = None
+                if store.unattended_snapshot(run_id):
+                    confirmed_target = web_unattended.confirm_target(
+                        store, run_id, reviewed_merge_sha, base_head, result_sha,
+                        partial(_integrated_target, repo, base_head, result_sha, worktree_root) if drifted else None,
+                    )
+                if drifted:
                     try:
                         commands = _lineage_gate_commands(store, chain)
                     except _LineageError as exc:
@@ -7457,6 +7368,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     _continue_lineage_approval, repo, store, chain, run, commands,
                     worktree_root, gate_timeout_sec, stashed, token,
                     note=note, base_head=base_head, result_sha=result_sha,
+                    confirmed_target=confirmed_target,
                     worktree_settings=config.worktree, credentials_path=server.credentials_path,
                 )
                 if background:
@@ -7529,12 +7441,18 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         # Report synchronous completion only after releasing the execution lock.
         self._send_json(200, result)
 
+    def _refuse_remote_finalize(self, operation: str) -> bool:
+        if self._is_trusted_local_request() or self.server.remote_auth.allow_remote_finalize:
+            return False
+        self._send_json(403, {
+            "error": f"Remote {operation} is disabled in Desktop Settings.",
+            "code": "REMOTE_FINALIZE_DISABLED",
+        })
+        return True
+
     def _post_run_finalize(self, run_id: str) -> None:
         store = self.server.store
-        run = store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(store, run_id)
         payload = self._read_json_body()
         action = payload.get("action")
         if action not in ("approve", "revise", "rollback"):
@@ -7542,26 +7460,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         note = payload.get("note", "")
         if not isinstance(note, str):
             raise _BadRequest("note must be a string")
-        stash_dirty = payload.get("stash_dirty", False)
-        if not isinstance(stash_dirty, bool):
-            raise _BadRequest("stash_dirty must be a boolean")
-        background = payload.get("background", False)
-        if not isinstance(background, bool):
-            raise _BadRequest("background must be a boolean")
+        stash_dirty = _request_flag(payload, "stash_dirty")
+        background = _request_flag(payload, "background")
         if action == "revise" and not note.strip():
             raise _BadRequest("revise requires a non-empty note")
-        if (
-            action in ("approve", "rollback")
-            and not self._is_trusted_local_request()
-            and not self.server.remote_auth.allow_remote_finalize
-        ):
-            self._send_json(
-                403,
-                {
-                    "error": "Remote final-gate approval is disabled in Desktop Settings.",
-                    "code": "REMOTE_FINALIZE_DISABLED",
-                },
-            )
+        if action in ("approve", "rollback") and self._refuse_remote_finalize("final-gate approval"):
             return
         if run["status"] == RunStatus.SUPERSEDED.value:
             raise RunTerminalError(run_id, run["status"])
@@ -7569,11 +7472,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise RunTerminalError(run_id, "ARCHIVED")
         if store.is_stop_requested(run_id):
             raise ActiveRunError(f"Run {run_id} is stopping for replan")
+        if not self._run_expected and store.unattended_snapshot(run_id):
+            raise _BadRequest("expected_workspace is required")
         if run["start_sha"]:
             if action == "revise":
-                self._request_changes(run, note)
+                self._request_changes(run, note, unattended=payload.get("unattended"))
             elif action == "approve":
-                self._approve_lineage(run, note, stash_dirty=stash_dirty, background=background)
+                self._approve_lineage(run, note, stash_dirty=stash_dirty, background=background,
+                                      reviewed_merge_sha=payload.get("reviewed_merge_sha"))
             else:
                 self._rollback_lineage(run, "undo", note, legacy_response=True)
             return
@@ -7614,21 +7520,29 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 if dirty:
                     self._send_json(409, {"error": f"Commit or stash uncommitted changes first: {', '.join(dirty)}"})
                     return
-                backup_tag = create_backup_tag(repo, run_id, base_branch)
+                marked = store.unattended_snapshot(run_id)
+                if not marked:
+                    backup_tag = create_backup_tag(repo, run_id, base_branch)
                 # The run-start tag may predate later base commits; rollback must return here instead.
                 pre_merge_head = resolve_ref_sha(repo, f"refs/heads/{base_branch}")
                 worktree_root = Path(daemon_cfg.worktree_root)
                 if not worktree_root.is_absolute():
                     worktree_root = repo / worktree_root
                 source_head = resolve_ref_sha(repo, f"refs/heads/{dev_branch}")
-                merged_commit = squash_in_isolated_worktree(
-                    repo, pre_merge_head, source_head, worktree_root,
+                squash = partial(
+                    squash_in_isolated_worktree, repo, pre_merge_head, source_head, worktree_root,
                     f"VibeBaton run {run_id}: merge {dev_branch} into {base_branch}",
                 )
+                if marked:
+                    merged_commit = web_unattended.confirm_target(
+                        store, run_id, payload.get("reviewed_merge_sha"), pre_merge_head, source_head, squash)
+                    backup_tag = create_backup_tag(repo, run_id, base_branch)
+                else:
+                    merged_commit = squash()
                 approved = dict(backup_tag=backup_tag, base_branch=base_branch, dev_branch=dev_branch,
                                 merged_commit=merged_commit, pre_merge_head=pre_merge_head)
                 status = RunStatus.COMPLETED
-                with store._write_transaction(reap=True) if store.unattended_snapshot(run_id) else nullcontext() as conn:
+                with store._write_transaction(reap=True) if marked else nullcontext() as conn:
                     if conn:
                         _check_lineage_approval_in_conn(conn, run, None)
                     _move_base_ref(repo, base_branch, pre_merge_head, merged_commit, verify_run=(dev_branch, source_head))
@@ -7702,18 +7616,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _post_run_rollback(self, run_id: str) -> None:
-        run = self.server.store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
-        if not self._is_trusted_local_request() and not self.server.remote_auth.allow_remote_finalize:
-            self._send_json(
-                403,
-                {
-                    "error": "Remote rollback is disabled in Desktop Settings.",
-                    "code": "REMOTE_FINALIZE_DISABLED",
-                },
-            )
+        run = _require_run(self.server.store, run_id)
+        if self._refuse_remote_finalize("rollback"):
             return
         payload = self._read_json_body()
         mode = payload.get("mode")
@@ -7822,10 +7726,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, response)
 
     def _post_run_stop_and_replan(self, run_id: str) -> None:
-        run = self.server.store.get_run(run_id)
-        if run is None:
-            self._send_run_not_found(run_id)
-            return
+        run = _require_run(self.server.store, run_id)
         if run.get("archived_at") is not None:
             raise RunTerminalError(run_id, "ARCHIVED")
         payload = self._read_json_body()
@@ -7852,9 +7753,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True, "status": "SUPERSEDED", **context, "approval_policy": policy.to_dict()})
 
     def _post_run_archive(self, run_id: str) -> None:
-        if self.server.store.get_run(run_id) is None:
-            self._send_run_not_found(run_id)
-            return
+        _require_run(self.server.store, run_id)
         payload = self._read_json_body(optional=True)
         reason = payload.get("reason")
         if reason is not None and (not isinstance(reason, str) or len(reason) > 500):
@@ -7873,9 +7772,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         )
 
     def _post_run_unarchive(self, run_id: str) -> None:
-        if self.server.store.get_run(run_id) is None:
-            self._send_run_not_found(run_id)
-            return
+        _require_run(self.server.store, run_id)
         run = self.server.store.unarchive_run(run_id, actor="human")
         self._send_json(
             200,

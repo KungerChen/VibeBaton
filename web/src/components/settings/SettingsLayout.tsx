@@ -1,5 +1,6 @@
 import { useId, type ReactNode } from 'react';
 import { STUDIO_LOCATIONS } from '../../lib/locations.gen';
+import { Switch, type SwitchProps } from '../ui/switch';
 import { ScopeBadge } from './ScopeBadge';
 
 /** Every routable settings sub-location, in registry order. */
@@ -61,5 +62,15 @@ export function SettingsRow({ label, description, htmlFor, stacked = false, chil
       </div>
       {children !== undefined && <div className="settings-item__control">{children}</div>}
     </div>
+  );
+}
+
+export function SettingsSwitchRow({ label, description, ...props }: Pick<SettingsRowProps, 'label' | 'description'> & SwitchProps) {
+  const id = useId();
+  return (
+    <SettingsRow label={<span id={id}>{label}</span>}
+      description={description && <span id={`${id}-help`}>{description}</span>}>
+      <Switch {...props} aria-labelledby={id} aria-describedby={description ? `${id}-help` : undefined} />
+    </SettingsRow>
   );
 }
