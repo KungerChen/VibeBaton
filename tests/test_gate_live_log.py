@@ -130,6 +130,30 @@ class GateLiveLogApiTests(GuidedApiTestCase):
         self.assertEqual((body["run_id"], body["log_key"], body["finished"]), (run_id, "milestone-M1-abc-1", False))
         self.assertTrue(body["text"].endswith("Ran 3 tests"))
 
+        # A live run started by an older seed can still print dispatch indices.
+        path = gates / "milestone-M1-abc-1.log"
+        rows = (
+            b"WSL2 [  2/2] ok   test_linux.py       1 tests  0.1s\n"
+            b"Windows [  3/3] FAIL test_first.py   1 tests  0.1s\n"
+            + b"." * 18000 + b"\n"
+            b"Windows [recheck] ok   test_first.py 1 tests  0.2s\n"
+            b"WSL2 [  1/2] ok   test_slow.py       1 tests  0.2s\n"
+            b"Windows [  1/3] ok   test_next.py    1 tests  0.3s\n"
+            b"Windows [  2/3] ok   test_last.py    1 tests  0.4s\n"
+            b"Windows [  3/3] unrelated output\n"
+        )
+        path.write_bytes(rows)
+        status, body = self._get(f"/api/runs/{run_id}/gate-logs/milestone-M1-abc-1")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["truncated"])
+        self.assertIn("WSL2 [  2/2] ok   test_slow.py", body["text"])
+        self.assertIn("Windows [  2/3] ok   test_next.py", body["text"])
+        self.assertIn("Windows [  3/3] ok   test_last.py", body["text"])
+        self.assertIn("Windows [recheck]", body["text"])
+        self.assertIn("Windows [  3/3] unrelated output", body["text"])
+        self.assertIn("Windows [  1/3] ok   test_next.py", read_gate_live_log(path)["text"])
+        self.assertEqual(path.read_bytes(), rows)
+
         self.assert_error(self._get(f"/api/runs/{run_id}/gate-logs/unrecorded"), 404)
         self.assert_error(self._get(f"/api/runs/{run_id}/gate-logs/..%2Fstate"), 404)
         self.assert_error(self._get("/api/runs/run-missing/gate-logs/milestone-M1-abc-1"), 404)

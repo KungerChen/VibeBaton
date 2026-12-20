@@ -7020,3 +7020,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 2026-12-19 UTC-08:00。M4-T04 事件 1218 触发模型已分配、执行授权校验不通过。此前运行分支改用等价实参继续。此次修复默认模板，便于下次直接发车。
 - 仅识别 OpenCode run 的唯一 --model 或 -m 参数，确认 {opencode_model} 同时携带模型与强度。保留速度校验、只读限制和评审权限边界，参数分隔符之后、包装命令、重复选择器和 plan 模式均不放行。
 - 旧代码对随项目提供的配置误报不可执行，见 .git/p33/evidence/opencode-worker-before.log。修复后的 test_repair_routing、test_allocation、test_live_cli_modes 和 test_repair_review_calls 共 230 项通过，见 opencode-worker-after.log。没有启动外部付费调用。独立提交可单独撤回，已自测，待用户验收。
+
+<a id="20261219-223642-p33-gate-live"></a>
+## 20261219-223642-p33-gate-live  Studio 对运行中的旧版门禁按完成顺序显示进度
+
+- 2026-12-19 UTC-08:00。用户要求立即生效。旧版种子在并行结果中输出分配位置。新执行器已由 8dd8443a 改为完成序号，给 7860 的门禁读取接口增加兼容处理。
+- gates.py 和 web_server.py 只在 Studio 的显示副本中按平台与总数给首轮模块结果计数。保留截断前的进度，跳过 recheck、solo 和普通输出。磁盘日志、结果回执、助手原始读取、并发和失败处理均不变。
+- tests/test_gate_live_log.py 先复现截断后读到错误编号。定向验证共 36 项通过。22:36 以独立构建替换 7860 界面服务，进程 89416 → 78152，运行进程 116136 持续运行，四层校验通过。接口重读事件 1332 的 Windows 输出为 1 至 15，1343 在进行中为 1 至 14，WSL2 尾部连续至 295。前端 SHA256 前缀 102c4a359fcfa716。见 .git/p33/evidence/retro-gates-after.log、studio-gate-deployed.json、ui-78152.json。
+- 只核验了实际服务返回值和前端渲染测试，未操作用户桌面。回退可撤销本提交，保留新执行器。已自测，待用户验收。
