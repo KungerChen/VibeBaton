@@ -128,7 +128,8 @@ class StudioDirectoryPromptTests(AssistantChatCase):
                             "question": question, "current_view": {"run_id": RUN_B, "task_id": None},
                         })
                     else:
-                        self.assertEqual(set(current), {"question", "current_view_facts", "studio_directory"})
+                        self.assertEqual(set(current), {"question", "current_view", "current_view_facts", "studio_directory"})
+                        self.assertEqual(current["current_view"], {"run_id": RUN_B, "task_id": None})
                         self.assertEqual(current["question"], question)
                         self.assertEqual(current["current_view_facts"]["get_run_state"]["data"]["run"]["run_id"], RUN_B)
                         self.assertEqual(current["studio_directory"]["active_runs"], [{
