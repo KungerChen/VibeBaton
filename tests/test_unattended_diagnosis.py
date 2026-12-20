@@ -651,7 +651,7 @@ class DiagnosisReceiptTests(_DiagnosisCase):
                         self.assertEqual(result["category"], "deterministic")
                         self.assertEqual(result["root_cause"], "A pinned test outside allowed_paths.")
                         report = diagnosis.read_report(self.repo, self.run_id, result["diagnosis_id"])
-                        self.assertEqual(report.strip(), verdict().partition("```json")[0].strip())
+                        self.assertEqual(report.replace("\r\n", "\n").strip(), verdict().partition("```json")[0].strip())
                 else:
                     status, payload = self.chat()
                     self.assertEqual(status, 200 if scenario in HTTP_TEXT else 502)

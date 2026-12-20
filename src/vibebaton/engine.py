@@ -81,7 +81,8 @@ from .git_ops import (
     revert_disallowed_files,
     validate_worktree_root,
 )
-from .notifier import AttentionEvent, AttentionNotifier, ChannelResult, should_notify
+from .attention_delivery import FailureDelivery
+from .notifier import build_deep_link, AttentionEvent, AttentionNotifier, ChannelResult, should_notify
 from .panel_isolation import read_only_cli_flags
 from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings, panel_settings_from_plan, run_panel_phase
 from .report import compute_run_limit_state
@@ -626,6 +627,7 @@ class _RunAttention:
         self.store = store
         self._attention_config = config
         self.notifier = notifier if notifier is not None else AttentionNotifier(credentials_path=credentials_path)
+        self._failures: dict[str, FailureDelivery] = {}
         self._attention_run_id: str | None = None
         self._notified_episodes: set[tuple[str, str, str]] = set()
 
@@ -661,7 +663,7 @@ class _RunAttention:
             self._attention_run_id = run_id
             self._notified_episodes.clear()
         episode = (category, milestone_id or "", task_id or str((extra or {}).get("limit_event_id", "")))
-        if episode in self._notified_episodes:
+        if category != "failed" and episode in self._notified_episodes:
             return
         if extra and "limit_event_id" in extra and not self._claim_limit_notification(run_id, extra["limit_event_id"]):
             return
@@ -672,6 +674,10 @@ class _RunAttention:
         # Phase warnings share the existing limit notification preference.
         channel = "paused" if category == "limit_warning" else category
         event = AttentionEvent(run_id, channel, severity, title, message, action_hint, milestone_id, task_id)
+        event.deep_link = build_deep_link(run_id)
+        if category == "failed" and run_id in self._failures:
+            self._failures[run_id].record(self.store, event)
+            return
         channels: list[ChannelResult] = []
         try:
             settings = self._attention_config().notifications
@@ -2323,6 +2329,16 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 return RunStatus.FAILED
             raise RunTerminalError(run_id, run["status"])
         token = self.store.claim_run_execution(run_id)
+        pending = self._failures[run_id] = FailureDelivery()
+        try:
+            result_status = await self._execute_locked(run_id, token)
+            if result_status == RunStatus.FAILED:
+                result_status = await self._after_run_failed(run_id, pending) or result_status
+            return result_status
+        finally:
+            await pending.finish(self)
+
+    async def _execute_locked(self, run_id: str, token: str) -> RunStatus:
         self._run_children[run_id] = set()
         normal_exit = False
         result_status: RunStatus | None = None
@@ -2351,13 +2367,11 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     result_status = RunStatus.PAUSED
             finally:
                 self._limited_runs.discard(run_id)
+                self._failures.pop(run_id)
                 self.store.release_run_execution(run_id, token)
-        if result_status == RunStatus.FAILED:
-            # Outside the execution lock so a retry is never blocked by the diagnosis.
-            result_status = await self._after_run_failed(run_id) or result_status
         return result_status
 
-    async def _after_run_failed(self, run_id: str) -> RunStatus | None:
+    async def _after_run_failed(self, run_id: str, pending: FailureDelivery | None = None) -> RunStatus | None:
         """Diagnose a run that just failed, read-only and at most once per failure.
 
         Under ``[diagnosis].auto_apply`` and its guards, the proposal is then applied through the
@@ -2385,6 +2399,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             )
         except Exception:  # noqa: BLE001 - a diagnosis problem must not surface as a run error
             _LOGGER.exception("Failure diagnosis of run %s did not complete", run_id)
+        if pending:
+            pending.diagnosis = result
         if not marker and not self.cfg.diagnosis.auto_apply:
             return None
         if marker:
@@ -2394,7 +2410,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 self._log_auto_apply_skip(run_id, result, "limit_reached")
                 return RunStatus.PAUSED
         try:
-            return await self._auto_apply(run_id, result)
+            return await self._auto_apply(run_id, result, pending)
         except Exception:  # noqa: BLE001 - nor may the auto-apply step
             _LOGGER.exception("Auto-applying the diagnosis of run %s did not complete", run_id)
             run = self.store.get_run(run_id)
@@ -2409,7 +2425,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             payload={**payload, "detail": detail} if detail else payload,
         )
 
-    async def _auto_apply(self, run_id: str, result: dict[str, Any] | None) -> RunStatus | None:
+    async def _auto_apply(self, run_id: str, result: dict[str, Any] | None, pending: FailureDelivery | None) -> RunStatus | None:
         plan, reason = diagnosis.auto_apply_plan(
             self.store, run_id, result, chained=run_id in self._auto_applying,
             policy=self.effective_approval_policy(run_id),
@@ -2435,21 +2451,11 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     plan, reason = None, "already_applied"
         if plan is None:
             self._log_auto_apply_skip(run_id, result, reason, detail)
-            # Marked runs need attention only after diagnosis has ruled out recovery.
-            notified = self._attention_run_id == run_id and any(e[0] == "failed" for e in self._notified_episodes)
-            if not notified and self.store.unattended_snapshot(run_id):
-                run = self.store.get_run(run_id)
-                if run["status"] == RunStatus.FAILED and run["archived_at"] is None and not self.store.has_run_executor(run_id):
-                    cause = {
-                        "repeat_after_auto_apply": "同一节点自动重试后再次失败。",
-                        "auto_apply_chain_limit": "本期剩余自动处理次数不足，未重试本批节点。",
-                        "undetermined": "诊断结论不确定。",
-                        "no_diagnosis": "未能完成诊断。",
-                        "repair_stopped": "修复已停止，请核对回执和节点状态。",
-                    }.get(reason, "没有可自动执行的处置。")
-                    message = cause + (run["summary"] or "")
-                    await self._emit_attention(run_id, "failed", "error", "运行失败", message, "")
+            if pending:
+                pending.reason = reason
             return None
+        if pending:
+            pending.recovered = True
         if self.store.unattended_snapshot(run_id):
             return await self.resume_run(run_id)
         # Legacy runs allow only one continuation.
@@ -2517,6 +2523,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 handoff.cleanup_takeover_worktrees(self.store, self.repo_path, cfg, run_id)
             except (GitError, OSError, handoff.HandoffConflictError) as exc:
                 if self.store.interrupt_retry_for_takeover(run_id, str(exc)):
+                    await self._emit_attention(run_id, "failed", "error", "Run failed",
+                                               self.store.get_run(run_id)["summary"], "")
                     return RunStatus.FAILED
                 raise
 
@@ -2754,8 +2762,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 run_id, "worktree_cleanup_warning", actor="engine", milestone_id=milestone_id,
                 message=f"Could not prepare takeover worktree: {exc}",
             )
-        if not self.store.unattended_snapshot(run_id):
-            await self._emit_attention(run_id, "failed", "error", title, summary, action_hint, milestone_id=milestone_id)
+        await self._emit_attention(run_id, "failed", "error", title, summary, action_hint, milestone_id=milestone_id)
         return status
 
     async def _ensure_panel_spec(self, run_id: str, rfc_text: str) -> str:

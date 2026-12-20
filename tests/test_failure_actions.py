@@ -563,7 +563,14 @@ class AutoApplyEngineTests(PinnedKeysCase):
         """(a) and (e): engine-signed events and prompt, and still no merge without the owner."""
         main_before = _run_git(self.repo, ["rev-parse", "main"]).stdout
 
-        code, run_id = self.cli_run()
+        config = json.loads(self.config_path.read_text(encoding="utf-8"))
+        config["notifications"].update(enabled=True, on_ready_for_final_gate=False)
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        with patch("vibebaton.notifier.AttentionNotifier.notify") as send:
+            code, run_id = self.cli_run()
+        send.assert_not_called()
+        self.assertEqual([p["category"] for p in self.payloads(run_id, "human_attention_required")],
+                         ["failed", "ready_for_final_gate"])
 
         self.assertEqual(code, 0)
         run = self.store.get_run(run_id)

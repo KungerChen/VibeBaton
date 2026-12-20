@@ -108,7 +108,7 @@ class _MandatoryStops:
         self.assertEqual(self.launch(), RunStatus.FAILED)
         self.assertFalse(self.events(self.rid, "failure_retried"))
         self.assertEqual(self.payloads(self.rid, diagnosis.COMPLETED)[0]["category"], "undetermined")
-        self.assertIn("不确定", self.payloads(self.rid, "human_attention_required")[-1]["message"])
+        self.assertIn("不确定", self.payloads(self.rid, "attention_delivery")[-1]["message"])
 
     def test_gate_environment(self):
         error = GateCommandResult("check", False, 127, "", "", 1, environment_error="missing binary")
@@ -238,12 +238,22 @@ class EngineTests(_MandatoryStops, _EngineCase):
         tasks.append(replace(tasks[0], id="T2", allowed_paths=["other.py"]))
         self.cli.reply = verdict("transient", {"kind": "retry"})
         self.faults["critical_executor", "codex_sub"] = CLIResult("error", 1, "", "temporary", 1, [])
-        self.assertEqual(self.launch(), RunStatus.FAILED)
+        self.config["notifications"]["enabled"] = True
+        from vibebaton.notifier import NotificationResult
+        with patch("vibebaton.notifier.AttentionNotifier.notify", return_value=NotificationResult(True, None, [])) as send:
+            self.assertEqual(self.launch(), RunStatus.FAILED)
+        send.assert_called_once()
+        self.assertIn("再次失败", send.call_args.args[0].message)
+        kinds = [e["kind"] for e in self.store.get_events(self.rid, limit=-1)]
+        self.assertEqual([k for k in kinds if k in ("human_attention_required", diagnosis.COMPLETED,
+                                                    "failure_retried", diagnosis.AUTO_APPLY_SKIPPED, "attention_delivery")],
+                         ["human_attention_required", diagnosis.COMPLETED, "failure_retried",
+                          "human_attention_required", diagnosis.COMPLETED, diagnosis.AUTO_APPLY_SKIPPED, "attention_delivery"])
         [retry] = self.payloads(self.rid, "failure_retried")
         self.assertEqual(retry["task_ids"], ["T1", "T2"])
         self.assertEqual(retry["milestone_ids"], [])
         self.assertEqual(len(self.events(self.rid, diagnosis.COMPLETED)), 2)
-        [alert] = self.payloads(self.rid, "human_attention_required")
+        [alert] = self.payloads(self.rid, "attention_delivery")
         self.assertIn("再次失败", alert["message"])
         store = self.engine().store
         self.assertTrue(store.retry_failed_run(self.rid, source="auto_apply",

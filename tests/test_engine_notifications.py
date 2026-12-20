@@ -9,7 +9,7 @@ import tempfile
 import threading
 import unittest
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -31,10 +31,12 @@ class RecordingNotifier(AttentionNotifier):
     def __init__(self, *, raise_on_notify: bool = False) -> None:
         super().__init__()
         self.calls: list[tuple[str, str | None, str | None]] = []
+        self.events: list[AttentionEvent] = []
         self.thread_ids: list[int] = []
         self.raise_on_notify = raise_on_notify
 
     def notify(self, event: AttentionEvent, settings: NotificationSettings) -> NotificationResult:
+        self.events.append(event)
         self.calls.append((event.category, event.milestone_id, event.task_id))
         self.thread_ids.append(threading.get_ident())
         if self.raise_on_notify:
@@ -189,6 +191,38 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.tmp_path = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.rfc_path = self.tmp_path / "rfc.md"
+
+    async def test_failed_delivery_after_diagnosis(self) -> None:
+        notifier = RecordingNotifier()
+        runner = _with_role_result(_pipeline_runner(), "tactical_planner", lambda: _cli_result("{}"))
+        engine = self.enterContext(_make_engine(self.tmp_path, runner, notifier))
+        for title, fault in (("RFC file missing", TimeoutError()), ("Run failed", RuntimeError()),
+                             ("Planning failed", None)):
+            with self.subTest(title=title):
+                if title != "RFC file missing":
+                    self.rfc_path.write_text("# RFC", encoding="utf-8")
+                run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
+                error = (patch.object(engine, "_ensure_plan", side_effect=RuntimeError("unexpected"))
+                         if title == "Run failed" else nullcontext())
+                observed = []
+
+                async def diagnose(*args, **kwargs):
+                    observed.append((len(_attention_events(engine.store, run_id)), len(notifier.events),
+                                     engine.store.has_run_executor(run_id)))
+                    if fault:
+                        raise fault
+                    return {"recommended_action": {"kind": "stop_and_replan"}}
+
+                with error, patch("vibebaton.engine.diagnosis.auto_diagnose_failed_run", diagnose):
+                    self.assertEqual(await engine.execute_run(run_id), RunStatus.FAILED)
+                self.assertEqual(observed, [(1, 0, False)])
+                [event] = notifier.events
+                notifier.events.clear()
+                self.assertEqual(event.title, title)
+                self.assertEqual(event.deep_link, f"#/run/{run_id}/build")
+                self.assertEqual(event.action_hint, "" if fault else "诊断建议：stop_and_replan")
+                [receipt] = [e for e in engine.store.get_events(run_id, limit=-1) if e["kind"] == "attention_delivery"]
+                self.assertTrue(json.loads(receipt["payload_json"])["channels"][0]["ok"])
 
     async def test_missing_rfc_logs_one_failed_attention_when_notifier_raises(self) -> None:
         notifier = RecordingNotifier(raise_on_notify=True)
@@ -356,8 +390,19 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
         self.rfc_path.write_text("# RFC\nAdd the feature.\n\n## Verification & Acceptance Criteria\n1. Add src/feature.py.\n", encoding="utf-8")
         run_id = engine.store.create_run(engine.repo_path, self.rfc_path)
 
-        self.assertEqual(await engine.execute_run(run_id), RunStatus.FAILED)
+        original = notifier.notify
+        def retry(event, settings):
+            self.assertEqual(compute_run_telemetry(engine.store, run_id)["attention"]["category"], "failed")
+            engine.store.retry_failed_run(run_id)
+            return original(event, settings)
 
+        async def diagnose(*args, **kwargs):
+            order.append((len(_attention_events(engine.store, run_id)), len(notifier.calls)))
+
+        order = []
+        with patch.object(notifier, "notify", retry), patch("vibebaton.engine.diagnosis.auto_diagnose_failed_run", diagnose):
+            self.assertEqual(await engine.execute_run(run_id), RunStatus.FAILED)
+        self.assertEqual(order, [(1, 0)])
         [event] = _attention_events(engine.store, run_id)
         self.assertEqual((event["milestone_id"], event["task_id"]), ("M1", None))
         payload = json.loads(event["payload_json"])
@@ -365,7 +410,7 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
             (payload["category"], payload["severity"], payload["title"]), ("failed", "error", "Milestone failed"),
         )
         self.assertEqual(notifier.calls, [("failed", "M1", None)])
-        self.assertEqual(compute_run_telemetry(engine.store, run_id)["attention"]["category"], "failed")
+        self.assertEqual(engine.store.get_run(run_id)["status"], RunStatus.PAUSED)
 
     async def test_dag_deadlock_emits_one_failed_attention(self) -> None:
         notifier = RecordingNotifier()
