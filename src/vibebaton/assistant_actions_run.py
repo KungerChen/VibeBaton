@@ -17,6 +17,8 @@ from .schemas import RunStatus
 PAUSE_ACTION = "pause_run"
 RESUME_ACTION = "resume_run"
 APPROVAL_POLICY_ACTION = "set_run_approval_policy"
+RESOLVE_DECISION_ACTION = "resolve_decision"
+EXECUTE_RECOVERY_ACTION = "execute_recovery"
 
 
 def _workspace_run_id(params: Mapping[str, object], ctx: ActionContext) -> str:
@@ -190,6 +192,10 @@ register_action(ActionDef(
     fingerprint=_status_fingerprint,
     execute=_execute_resume_run,
     lock_mode="launch_only",
+    description=(
+        "Propose resuming a simply paused run. For failed or interrupted runs that need a verified "
+        "unified recovery plan (retry, handoff return, diagnosis, or interrupted resume), use propose_execute_recovery."
+    ),
 ))
 
 register_action(ActionDef(
@@ -212,4 +218,175 @@ register_action(ActionDef(
     fingerprint=_run_approval_policy_fingerprint,
     execute=_execute_run_approval_policy,
     lock_mode="launch_only",
+))
+
+
+def _open_decision_row(ctx: ActionContext, run_id: str, decision_id: str) -> tuple[dict[str, object], dict[str, object]]:
+    store = ctx.server.store
+    run = store.get_run(run_id)
+    if run is None:
+        raise ActionError("unknown_run")
+    if run["status"] == RunStatus.READY_FOR_FINAL_GATE.value:
+        raise ActionError("final_gate_excluded")
+    if run["status"] == RunStatus.SUPERSEDED.value or run["archived_at"] is not None:
+        raise ActionError("run_terminal")
+    row = next((d for d in store.list_open_decisions(run_id) if d["decision_id"] == decision_id), None)
+    if row is None:
+        raise ActionError("decision_not_open")
+    return run, dict(row)
+
+
+def _validate_resolve_decision(params: Mapping[str, object], ctx: ActionContext) -> dict[str, object]:
+    keys = set(params)
+    if not {"run_id", "decision_id", "decision"} <= keys or keys - {"run_id", "decision_id", "decision", "note"}:
+        raise ActionError("invalid_params")
+    run_id = _workspace_run_id(params, ctx)
+    decision_id, decision = params["decision_id"], params["decision"]
+    note = params.get("note", "")
+    if not isinstance(decision_id, str) or not decision_id.strip() or decision not in ("approve", "reject"):
+        raise ActionError("invalid_params")
+    if not isinstance(note, str):
+        raise ActionError("invalid_params")
+    _open_decision_row(ctx, run_id, decision_id)
+    return {"run_id": run_id, "decision_id": decision_id, "decision": decision, "note": note}
+
+
+def _resolve_decision_fingerprint(params: dict[str, object], ctx: ActionContext) -> tuple[str, int, str]:
+    run, row = _open_decision_row(ctx, str(params["run_id"]), str(params["decision_id"]))
+    return str(row["decision_id"]), int(row.get("policy_version") or 0), str(run["status"])
+
+
+def _preview_resolve_decision(params: dict[str, object], ctx: ActionContext) -> Preview:
+    run, row = _open_decision_row(ctx, str(params["run_id"]), str(params["decision_id"]))
+    version = int(row.get("policy_version") or 0)
+    target = row.get("task_id") or row.get("milestone_id") or params["run_id"]
+    label = "待决策处理" if ctx.language == "zh" else "Decision resolution"
+    return Preview(
+        rows=[{"label": label, "before": f"open (v{version})", "after": str(params["decision"])}],
+        notes=[f"{params['run_id']} · {params['decision_id']} · {target}"],
+        fingerprint=(str(row["decision_id"]), version, str(run["status"])),
+        relaxing=False,
+    )
+
+
+def _execute_resolve_decision(
+    params: dict[str, object], ctx: ActionContext, card: Card | None = None,
+) -> tuple[int, dict[str, object]]:
+    from .web_server import _resolve_decision_locked
+
+    if card is None:
+        raise ActionError("card_required")
+    _, version, _ = card.fingerprint
+    run_id, decision_id = str(params["run_id"]), str(params["decision_id"])
+    _, row = _open_decision_row(ctx, run_id, decision_id)
+    task_id = str(row["task_id"]) if row.get("task_id") else None
+    return _resolve_decision_locked(
+        ctx.server, run_id, str(params["decision"]),
+        note=str(params.get("note", "")),
+        decision_id=decision_id,
+        expected_policy_version=int(version),
+        idempotency_key=card.card_id,
+        task_id=task_id,
+    )
+
+
+def _recovery_plan(ctx: ActionContext, run_id: str) -> dict[str, object]:
+    from . import web_recovery
+
+    try:
+        plan = web_recovery._plan(web_recovery._Workspace.capture(ctx.server), run_id)
+    except Exception as exc:
+        raise ActionError("recovery_unavailable") from exc
+    return plan.view
+
+
+def _validate_execute_recovery(params: Mapping[str, object], ctx: ActionContext) -> dict[str, object]:
+    if params.keys() != {"run_id", "plan_id"}:
+        raise ActionError("invalid_params")
+    run_id = _workspace_run_id(params, ctx)
+    plan_id = params["plan_id"]
+    if not isinstance(plan_id, str) or not plan_id.strip():
+        raise ActionError("invalid_params")
+    view = _recovery_plan(ctx, run_id)
+    if not view.get("can_execute") or view.get("plan_id") != plan_id:
+        raise ActionError("recovery_not_ready")
+    return {"run_id": run_id, "plan_id": plan_id}
+
+
+def _execute_recovery_fingerprint(params: dict[str, object], ctx: ActionContext) -> str:
+    view = _recovery_plan(ctx, str(params["run_id"]))
+    if not view.get("can_execute"):
+        raise ValueError("recovery_not_ready")
+    return str(view["plan_id"])
+
+
+def _preview_execute_recovery(params: dict[str, object], ctx: ActionContext) -> Preview:
+    view = _recovery_plan(ctx, str(params["run_id"]))
+    label = "恢复操作" if ctx.language == "zh" else "Recovery action"
+    return Preview(
+        rows=[{"label": label, "before": str(view.get("state") or ""), "after": str(view.get("action") or "")}],
+        notes=[str(view.get("next_step") or ""), str(view.get("preserved") or "")],
+        fingerprint=str(view["plan_id"]),
+        relaxing=False,
+    )
+
+
+def _execute_recovery_action(
+    params: dict[str, object], ctx: ActionContext, card: Card | None = None,
+) -> tuple[int, dict[str, object]]:
+    from . import web_recovery
+
+    return web_recovery.execute_recovery_locked(
+        ctx.server, str(params["run_id"]), str(params["plan_id"]), locale=ctx.language,
+    )
+
+
+register_action(ActionDef(
+    name=RESOLVE_DECISION_ACTION,
+    params_schema={
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string"},
+            "decision_id": {"type": "string"},
+            "decision": {"type": "string", "enum": ["approve", "reject"]},
+            "note": {"type": "string"},
+        },
+        "required": ["run_id", "decision_id", "decision"],
+        "additionalProperties": False,
+    },
+    scope="run",
+    validate=_validate_resolve_decision,
+    preview=_preview_resolve_decision,
+    fingerprint=_resolve_decision_fingerprint,
+    execute=_execute_resolve_decision,
+    lock_mode="all",
+    local_desktop_only=True,
+    description=(
+        "Propose approving or rejecting an open non-final-gate run decision via confirmation card. "
+        "Strictly excludes final-gate (/finalize) approval and rollback."
+    ),
+))
+
+register_action(ActionDef(
+    name=EXECUTE_RECOVERY_ACTION,
+    params_schema={
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string"},
+            "plan_id": {"type": "string"},
+        },
+        "required": ["run_id", "plan_id"],
+        "additionalProperties": False,
+    },
+    scope="run",
+    validate=_validate_execute_recovery,
+    preview=_preview_execute_recovery,
+    fingerprint=_execute_recovery_fingerprint,
+    execute=_execute_recovery_action,
+    lock_mode="all",
+    local_desktop_only=True,
+    description=(
+        "Propose executing a fresh, verified unified recovery plan (bound to plan_id) via confirmation card. "
+        "Distinct from propose_resume_run, which only resumes a simply paused run."
+    ),
 ))

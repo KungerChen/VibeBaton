@@ -172,7 +172,8 @@ class NavigationToolParityTests(AssistantChatCase):
                     "list_repo_files", "search_repo_code", "read_repo_file", "open_view", "report_boundary",
                     "propose_set_budget_profile", "propose_set_project_approval_policy", "propose_set_project_limits",
                     "propose_set_role_model", "propose_save_memory", "propose_pause_run", "propose_resume_run",
-                    "propose_set_run_approval_policy", "propose_run_role_doctor", "propose_scan_cli_registry",
+                    "propose_set_run_approval_policy", "propose_resolve_decision", "propose_execute_recovery",
+                    "propose_run_role_doctor", "propose_scan_cli_registry",
                     "propose_init_git", "propose_switch_workspace",
                 ])
                 schemas = {tool.name: tool.parameters for tool in tools}

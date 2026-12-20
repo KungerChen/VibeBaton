@@ -72,7 +72,7 @@ def _proposal_tool(action: ActionDef) -> ToolDef:
             "rows": card.rows,
         })
 
-    return ToolDef(name=name, description=f"Propose {action.name} for user confirmation.",
+    return ToolDef(name=name, description=action.description or f"Propose {action.name} for user confirmation.",
                    parameters=action.params_schema, handler=handler)
 
 

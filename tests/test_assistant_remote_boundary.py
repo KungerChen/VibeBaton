@@ -121,23 +121,33 @@ class RelayedAssistantRequestTests(unittest.TestCase):
 class DesktopOnlyActionParityTests(unittest.TestCase):
     def test_actions_backed_by_desktop_only_routes_are_marked(self) -> None:
         # Each of these executes the helper behind a route in _LOCAL_DESKTOP_ONLY_HANDLERS.
-        routes = {"switch_workspace": "_post_workspace_select", "init_git": "_post_workspace_init_git"}
+        routes = {
+            "switch_workspace": "_post_workspace_select",
+            "init_git": "_post_workspace_init_git",
+            "execute_recovery": "_post_run_recovery",
+        }
         self.assertLessEqual(set(routes.values()), web_server._LOCAL_DESKTOP_ONLY_HANDLERS)
-        self.assertEqual({name for name, action in ACTIONS.items() if action.local_desktop_only}, set(routes))
+        # resolve_decision is also restricted to local desktop at the assistant-card boundary.
+        self.assertEqual(
+            {name for name, action in ACTIONS.items() if action.local_desktop_only},
+            set(routes) | {"resolve_decision"},
+        )
 
     def test_an_action_that_reaches_a_desktop_only_helper_must_be_marked(self) -> None:
         # What the desktop-only routes call. A new action that names one of these needs the flag.
         helpers = {
-            "_switch_workspace_locked", "_post_workspace_init_git_locked", "install_cli_driver", "launch_cli_login",
-            "save_credentials",
+            "_switch_workspace_locked", "_post_workspace_init_git_locked", "_resolve_decision_locked",
+            "execute_recovery_locked", "install_cli_driver", "launch_cli_login", "save_credentials",
         }
         for name, action in ACTIONS.items():
             execute = getattr(action.execute, "__wrapped__", action.execute)
             reached = helpers & set(execute.__code__.co_names)
             with self.subTest(action=name):
                 self.assertEqual(bool(reached), action.local_desktop_only, sorted(reached))
-        self.assertTrue(all(hasattr(web_server, helper) or helper in ("install_cli_driver", "launch_cli_login", "save_credentials")
-                            for helper in helpers))
+        self.assertTrue(all(
+            hasattr(web_server, helper) or helper in ("execute_recovery_locked", "install_cli_driver", "launch_cli_login", "save_credentials")
+            for helper in helpers
+        ))
 
     def test_assistant_writes_of_host_secrets_are_desktop_only_routes(self) -> None:
         self.assertLessEqual(

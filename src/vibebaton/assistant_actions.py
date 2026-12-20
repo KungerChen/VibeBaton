@@ -95,6 +95,7 @@ class ActionDef:
     lock_mode: LockMode
     # True when the route that does the same thing over HTTP is limited to the local desktop.
     local_desktop_only: bool = False
+    description: str = ""
 
 
 ACTIONS: dict[str, ActionDef] = {}

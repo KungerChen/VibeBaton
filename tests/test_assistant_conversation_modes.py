@@ -339,8 +339,9 @@ class AssistantConversationModesTests(AssistantChatCase):
             index = indexes[0]
             self.assertTrue(lines[index].endswith("."))
             items = lines[index][len(prefix):].removesuffix(".").split(", ")
-            self.assertEqual(items.count("save_memory"), 1)
-            items.remove("save_memory")
+            for added in ("execute_recovery", "resolve_decision", "save_memory"):
+                self.assertEqual(items.count(added), 1)
+                items.remove(added)
             lines[index] = f"{prefix}{', '.join(items)}."
         else:
             heading = "Actions and params (? marks optional fields)"
@@ -350,9 +351,14 @@ class AssistantConversationModesTests(AssistantChatCase):
             while end < len(lines) and re.fullmatch(r"[a-z_]+\([^)]*\)", lines[end]):
                 end += 1
             signatures = lines[start:end]
-            entry = "save_memory(content, tags?)"
-            self.assertEqual(signatures.count(entry), 1)
-            lines[start:end] = [line for line in signatures if line != entry]
+            entries = (
+                "execute_recovery(run_id, plan_id)",
+                "resolve_decision(run_id, decision_id, decision, note?)",
+                "save_memory(content, tags?)",
+            )
+            for entry in entries:
+                self.assertEqual(signatures.count(entry), 1)
+            lines[start:end] = [line for line in signatures if line not in entries]
         return "\n".join(lines)
 
     def test_prompts_without_memory_or_persona_match_phase_14_after_dropping_save_memory(self) -> None:
