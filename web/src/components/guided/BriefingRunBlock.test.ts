@@ -242,4 +242,24 @@ describe('BriefingRunBlock human interventions', () => {
     expect(html).not.toContain('Human interventions');
     expect(html).toContain('人工介入 4 次（决策 3 · 失败处置 1） · 不含在 Studio 外手动改文件或操作 Git');
   });
+
+  test('renders null or NaN timestamps safely and keeps all 13 counts plus notable overflow', () => {
+    const html = renderToStaticMarkup(createElement(BriefingRunBlock, {
+      run: {
+        ...digest,
+        first_event_at: Number.NaN,
+        last_event_at: null as unknown as number,
+        notable_total: 4,
+        notable: [{
+          event_id: 1, type: 'task_failed', kind: 'task_failed',
+          created_at: Number.NaN, milestone_id: 'M1', task_id: 'T1', message: 'ok', exit_code: null,
+        }],
+      },
+      locale: 'en', cursorEventId: since.event_id,
+      onOpenRun: vi.fn(), onOpenItem: vi.fn(), onMarkRead: vi.fn(),
+    }));
+    expect(html).toContain('data-briefing-run="run-plan-check"');
+    expect(html.match(/data-briefing-count="/g)?.length).toBeGreaterThanOrEqual(13);
+    expect(html).toContain('3');
+  });
 });

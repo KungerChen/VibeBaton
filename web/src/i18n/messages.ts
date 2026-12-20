@@ -1843,6 +1843,12 @@ function briefingMessages(locale: Locale) {
     markAria: text('New activity since you left', '离开期间有新动态'),
     entryLabel: text('View since you left', '查看离开期间动态'),
     loading: text('Loading activity...', '正在加载动态…'),
+    loadFailed: text('Could not load updates since you left.', '无法读取离开期间动态。'),
+    inFlightReview: (target: string) => text(`Independent review still running (${target})`, `独立审核仍在进行（${target}）`),
+    staleWorkspace: text('The workspace changed; this decision link is stale.', '工作区已切换，原待办链接已过期。'),
+    stalePolicy: text('Approval policy changed; this decision link is stale.', '审批策略已变更，原待办链接已过期。'),
+    staleHandled: text('This decision was already handled; the link is stale.', '该待办已处理，原链接已过期。'),
+    backToInbox: text('Back to Inbox', '回到收件箱'),
     noCursor: text(
       'No time away is recorded yet. Switch away from or close Studio and come back, and this lists what happened meanwhile.',
       '暂无离开记录。切走或关闭 Studio 后再次返回，将在此汇总期间动态。',

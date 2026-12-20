@@ -97,7 +97,7 @@ from tests.readiness_fixtures import all_ready_host
 from tests.test_cli_registry import HTTP_KEY_ENVS, fake_cli_env, fake_calls
 from tests.test_web_server import WebServerTestCase
 
-WORKSPACE_FIELDS = {"path", "is_git_repo", "branch", "has_commits", "has_rfc"}
+WORKSPACE_FIELDS = {"path", "is_git_repo", "branch", "has_commits", "has_rfc", "workspace_key"}
 WORKSPACE_INFO_FIELDS = WORKSPACE_FIELDS | {"generation", "config_is_default"}
 BLUEPRINT_FIELDS = {
     "title", "summary", "deliverables", "touched_areas", "verification_plan", "readiness_score", "ready_to_launch",

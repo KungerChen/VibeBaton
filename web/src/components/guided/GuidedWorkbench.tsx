@@ -2085,7 +2085,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
       ) : <span>{pausedBannerText}</span>}
       {pausedInFlight && (
         <span data-in-flight-review={pausedInFlight}>
-          {locale === 'zh' ? `独立审核仍在进行（${pausedInFlight}）` : `Independent review still running (${pausedInFlight})`}
+          {copy.briefing.inFlightReview(pausedInFlight)}
         </span>
       )}
       <div className="guided-workbench__paused-actions">
@@ -2540,13 +2540,13 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
               <div className="guided-workbench__notice" role="status" data-decision-stale={target.reason}>
                 <span>
                   {target.reason === 'workspace_changed'
-                    ? (locale === 'zh' ? '工作区已切换，原待办链接已过期。' : 'The workspace changed; this decision link is stale.')
+                    ? copy.briefing.staleWorkspace
                     : target.reason === 'policy_changed'
-                      ? (locale === 'zh' ? '审批策略已变更，原待办链接已过期。' : 'Approval policy changed; this decision link is stale.')
-                      : (locale === 'zh' ? '该待办已处理，原链接已过期。' : 'This decision was already handled; the link is stale.')}
+                      ? copy.briefing.stalePolicy
+                      : copy.briefing.staleHandled}
                 </span>
                 <button type="button" className="guided-workbench__button" onClick={() => openDecisionInbox()}>
-                  {locale === 'zh' ? '回到收件箱' : 'Back to Inbox'}
+                  {copy.briefing.backToInbox}
                 </button>
               </div>
             )}
@@ -2690,6 +2690,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
             <div className="guided-workbench__panel">
               <GuidedSignOffPanel
                 runId={shownRunId}
+                client={runClient}
                 archived={isArchived}
                 primary={primaryTarget === 'signoff'}
                 repair={repairSummary}

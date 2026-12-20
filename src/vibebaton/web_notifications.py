@@ -3,7 +3,7 @@ from datetime import datetime
 
 from . import web_server as web
 from .config import NotificationSettings
-from .notifier import mask_webhook_url, resolve_webhook_url
+from .notifier import mask_webhook_url, resolve_timezone, resolve_webhook_url
 
 FIELDS = (
     "enabled", "desktop_toast", "terminal_bell", "on_waiting_human", "on_ready_for_final_gate",
@@ -31,6 +31,11 @@ def save(server: "web._CanvasHTTPServer", body: dict) -> "web._JsonResponse":
             raise web._BadRequest("Invalid notification setting or type")
     if body.get("on_long_cooldown_sec", 0) < 0:
         raise web._BadRequest("Cooldown must be non-negative")
+    if body.get("quiet_hours_timezone"):
+        try:
+            resolve_timezone(body["quiet_hours_timezone"])
+        except ValueError as exc:
+            raise web._BadRequest(str(exc)) from exc
     try:
         NotificationSettings(**body)
     except ValueError as exc:

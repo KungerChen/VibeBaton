@@ -515,6 +515,8 @@ export interface GuidedSignOffPanelProps {
   summary: SignOffSummary;
   onFinalized: (result: FinalizeResult) => void;
   locale: Locale;
+  /** Optional API client used for loading scope-deferral activity on sign-off. */
+  client?: BatonApiClient;
   /** Overrides the default same-origin `finalizeRun` call, primarily for embedding and tests. */
   finalizer?: SignOffFinalizer;
   /** Optional authoritative snapshot; otherwise the panel reads the run and its ancestors. */
@@ -597,6 +599,7 @@ export function useGuidedSignOffView({
   gateLogLoader,
   approvalPollMs = 3000,
   repair,
+  client,
 }: GuidedSignOffPanelProps) {
   const copy = MESSAGES[locale].guided.signOff;
   const m3 = MESSAGES[locale].guided.m3;
@@ -1443,7 +1446,7 @@ export function useGuidedSignOffView({
         {context?.approvalActivity ? (
           <div id="signoff-approvals">
             <ApprovalActivity runId={runId} counts={context.approvalActivity} revision={effectiveStatus}
-              locale={locale} receipts={gateReceipts} />
+              client={client} locale={locale} receipts={gateReceipts} />
           </div>
         ) : null}
 

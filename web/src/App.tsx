@@ -179,6 +179,8 @@ function AppContent() {
   const [inboxState, setInboxState] = useState<InboxResponse>({ window: 20, items: [] });
   const inboxRequests = useRef({ sent: 0, applied: 0 });
   const [briefing, setBriefing] = useState<BriefingResponse | null>(null);
+  const [briefingFailed, setBriefingFailed] = useState(false);
+  const [inboxWorkspaceKey, setInboxWorkspaceKey] = useState<string | undefined>(undefined);
   const briefingRequests = useRef({ sent: 0, applied: 0 });
   const refreshRequested = useRef(false);
   useEffect(() => {
@@ -445,7 +447,10 @@ function AppContent() {
       briefingRequests.current.applied = Math.max(briefingRequests.current.applied, requestId);
       setInboxState(response.inbox);
       setBriefing(response.briefing);
+      setBriefingFailed(false);
+      if (response.workspace_key) setInboxWorkspaceKey(response.workspace_key);
     } catch {
+      if (requestId > requests.applied) setBriefingFailed(true);
       // Snapshot availability must not interrupt or clear the rest of the workbench.
     }
   });
@@ -566,7 +571,7 @@ function AppContent() {
   }
 
   function openInboxItem(item: InboxResponse['items'][number]) {
-    const wk = assistantStore.getSnapshot().currentWorkspace?.workspace_key;
+    const wk = inboxWorkspaceKey ?? assistantStore.getSnapshot().currentWorkspace?.workspace_key;
     if (item.kind === 'failed') {
       navigate({ ...recoveryRoute(item.run_id), workspaceKey: wk });
       return;
@@ -638,11 +643,12 @@ function AppContent() {
     }
     announcedFingerprints.current.add(episode);
     const source = assistantStore.getSnapshot().currentWorkspace;
+    const wk = inboxWorkspaceKey ?? source?.workspace_key;
     const match = runId ? inboxState.items.find((it) => it.run_id === runId && it.decision_id) : undefined;
     const clickRoute = visibleAttentionAlert.category === 'failed' && runId
-      ? { ...recoveryRoute(runId), workspaceKey: source?.workspace_key }
-      : match && match.decision_id && source?.workspace_key
-        ? decisionLocatorToRoute({ workspaceKey: source.workspace_key, runId: match.run_id, decisionId: match.decision_id, policyVersion: match.policy_version })
+      ? { ...recoveryRoute(runId), workspaceKey: wk }
+      : match && match.decision_id && wk
+        ? decisionLocatorToRoute({ workspaceKey: wk, runId: match.run_id, decisionId: match.decision_id, policyVersion: match.policy_version })
         : null;
     const NotificationCtor = clickRoute && window.Notification ? class extends window.Notification {
       constructor(title: string, options?: NotificationOptions) {
@@ -798,7 +804,7 @@ function AppContent() {
     recentRuns,
     inboxItems: inboxState.items.map((item) => ({
       ...item,
-      workspaceKey: briefingWorkspace?.workspace_key,
+      workspaceKey: inboxWorkspaceKey ?? briefingWorkspace?.workspace_key,
     })),
     prefs: { termLens, theme, locale, sound: soundEnabled, motion: motionPreference, typewriter },
   }, {
@@ -871,8 +877,9 @@ function AppContent() {
                   briefing={{
                     attention: briefing?.has_attention ?? false,
                     data: briefing,
+                    failed: briefingFailed && briefing === null,
                     client,
-                    workspaceKey: briefingWorkspace?.workspace_key,
+                    workspaceKey: inboxWorkspaceKey ?? briefingWorkspace?.workspace_key,
                     onOpen: openBriefing,
                     onOpenRun: (nextRunId, stage) => navigate({ view: 'run', runId: nextRunId, stage }),
                     onMarkRead: markBriefingRead,

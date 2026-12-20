@@ -220,7 +220,10 @@ class TestEngineNotifications(unittest.IsolatedAsyncioTestCase):
                 notifier.events.clear()
                 self.assertEqual(event.title, title)
                 self.assertEqual(event.deep_link, f"#/run/{run_id}/build")
-                self.assertEqual(event.action_hint, "" if fault else "诊断建议：stop_and_replan")
+                if fault:
+                    self.assertNotIn("诊断建议：", event.action_hint)
+                else:
+                    self.assertIn("诊断建议：stop_and_replan", event.action_hint)
                 [receipt] = [e for e in engine.store.get_events(run_id, limit=-1) if e["kind"] == "attention_delivery"]
                 self.assertTrue(json.loads(receipt["payload_json"])["channels"][0]["ok"])
 

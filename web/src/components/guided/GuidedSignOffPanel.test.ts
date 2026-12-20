@@ -2067,3 +2067,32 @@ describe('code changes and line notes', () => {
     expect(html().match(/data-primary="true"/g)).toHaveLength(1);
   });
 });
+
+test('sign-off ApprovalActivity loads scope deferrals through passed BatonApiClient', async () => {
+  const { stubTestDom } = await import('../../testSupport/reactDom');
+  const { createRoot } = await import('react-dom/client');
+  const getBriefingRun = vi.fn(async () => ({
+    run_id: 'run-42',
+    scope_deferrals: [{
+      deferral_id: 'def-1', milestone_id: 'M1', source_task_id: 'M1-T1',
+      criterion_refs: ['AC01'], items: [{ missing_behavior: 'Deferred item' }],
+      resolved_event_id: null, gate_receipt_event_id: null,
+    }],
+  }));
+  const apiClient = { getBriefingRun, getRunHandoffs: vi.fn(async () => ({ run_id: 'run-42', receipts: [] })) };
+  const { container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+  try {
+    await act(async () => {
+      root.render(createElement(GuidedSignOffPanel, defaultProps({
+        client: apiClient as never,
+        lineage: { ...lineage, approvalActivity: { scope_deferred: 1, open_scope_deferrals: 1 } },
+      })));
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(getBriefingRun).toHaveBeenCalledWith('run-42');
+    expect(container.textContent).toContain('Deferred item');
+  } finally {
+    await act(async () => { root.unmount(); });
+    vi.unstubAllGlobals();
+  }
+});

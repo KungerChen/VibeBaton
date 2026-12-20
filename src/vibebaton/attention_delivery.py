@@ -26,8 +26,6 @@ class FailureDelivery:
             return
         payload = dict(category="failed", severity=event.severity, title=event.title,
                        message=event.message, action_hint=event.action_hint, channels=[])
-        if event.deep_link:
-            payload["deep_link"] = event.deep_link
         with store._connect() as conn:
             self.event_id = store._log_event_in_conn(
                 conn, event.run_id, "human_attention_required", message=event.message,
@@ -51,9 +49,10 @@ class FailureDelivery:
                 return
         result = self.diagnosis or {}
         action = result.get("recommended_action") or {}
-        hint = ""
+        diag_hint = ""
         if action.get("kind") and not result.get("superseded"):
-            hint = f"诊断建议：{action['kind']} {action.get('note') or ''}".rstrip()
+            diag_hint = f"诊断建议：{action['kind']} {action.get('note') or ''}".rstrip()
+        hint = " ".join(filter(None, (event.action_hint, diag_hint))) if diag_hint else event.action_hint
         message = event.message
         if store.unattended_snapshot(rid):
             cause = {
@@ -63,8 +62,6 @@ class FailureDelivery:
                 "repair_stopped": "修复已停止，请核对回执和节点状态。",
             }.get(self.reason, "")
             message = cause + message
-            if result:
-                hint = " ".join(filter(None, (event.action_hint, hint)))
         receipt = dict(category="failed", attention_event_id=self.event_id, message=message, action_hint=hint, channels=[])
         try:
             settings = engine._attention_config().notifications

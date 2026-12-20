@@ -356,3 +356,68 @@ test('assistant run links follow the latest workspace check and never use the un
     vi.unstubAllGlobals();
   }
 });
+
+test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorkspaceInfo, and pagehide deduplicates leave', async () => {
+  const item = {
+    id: 'run-1|waiting_human|M1|T1', run_id: 'run-1', kind: 'waiting_human', severity: 'warning',
+    title: 'Decision', message: 'Check', target: { stage: 'build', milestone_id: 'M1', task_id: 'T1' },
+    created_at: 10, decision_id: 'dec-B', policy_version: 2,
+  };
+  const winListeners = new Map<string, Set<() => void>>();
+  const docListeners = new Map<string, Set<() => void>>();
+  const location = { hash: '#/blueprint' };
+  const add = (m: Map<string, Set<() => void>>) => (t: string, fn: () => void) => {
+    if (!m.has(t)) m.set(t, new Set());
+    m.get(t)!.add(fn);
+  };
+  const doc = {
+    visibilityState: 'visible' as DocumentVisibilityState,
+    documentElement: { dataset: {} },
+    addEventListener: add(docListeners),
+    removeEventListener: (t: string, fn: () => void) => docListeners.get(t)?.delete(fn),
+    createElement: (tag: string) => ({ nodeType: 1, tagName: tag, ownerDocument: doc, addEventListener() {}, appendChild() {}, removeChild() {}, setAttribute() {}, removeAttribute() {} }),
+  };
+  const fetchImpl = vi.fn<typeof fetch>(async (path) => {
+    switch (path) {
+      case '/api/health': return Response.json({ status: 'ok' });
+      case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
+      case '/api/runs': return Response.json({ runs: [] });
+      case '/api/inbox-briefing': return Response.json({
+        workspace: { path: '/repo', generation: 1 }, workspace_key: 'snapkey',
+        inbox: { window: 20, items: [item] },
+        briefing: { window: 20, cursor: { event_id: 1, at: 10 }, has_attention: true, runs: [] },
+      });
+      case '/api/briefing/seen': return Response.json({ cursor: { event_id: 1, at: 10 }, run_id: null });
+      default: return Response.json({});
+    }
+  });
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('fetch', fetchImpl);
+  vi.stubGlobal('document', doc);
+  vi.stubGlobal('window', {
+    location, setInterval, clearInterval, HTMLIFrameElement: class {},
+    history: { state: null, replaceState: (_s: unknown, _t: string, h: string) => { location.hash = h; }, pushState: (_s: unknown, _t: string, h: string) => { location.hash = h; } },
+    addEventListener: add(winListeners),
+    removeEventListener: (t: string, fn: () => void) => winListeners.get(t)?.delete(fn),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  });
+  vi.stubGlobal('EventSource', class { addEventListener() {} removeEventListener() {} close() {} });
+  const root = createRoot(doc.createElement('DIV') as unknown as HTMLElement);
+  try {
+    assistantStore.setCurrentWorkspace({ path: '/repo', generation: 0 });
+    await act(async () => root.render(createElement(App)));
+    await act(async () => { await Promise.resolve(); });
+    // Trigger visibilitychange(hidden) followed by pagehide -> only 1 leave request!
+    assistantStore.setCurrentWorkspace({ path: '/repo', generation: 1 });
+    await act(async () => {
+      doc.visibilityState = 'hidden';
+      docListeners.get('visibilitychange')?.forEach((fn) => fn());
+      winListeners.get('pagehide')?.forEach((fn) => fn());
+    });
+    expect(fetchImpl.mock.calls.filter(([u]) => u === '/api/briefing/seen')).toHaveLength(1);
+    expect(location.hash).toBe('#/blueprint');
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

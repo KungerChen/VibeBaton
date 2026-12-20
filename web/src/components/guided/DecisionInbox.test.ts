@@ -13,6 +13,7 @@ import type { LiveRunSnapshot } from '../../types/graph';
 import { HeaderBar } from '../HeaderBar';
 import type { HeaderBarProps } from '../types';
 import { DecisionInbox, openDecisionInbox, type InboxItem } from './DecisionInbox';
+import briefingRunBlockSource from './BriefingRunBlock.tsx?raw';
 import decisionInboxSource from './DecisionInbox.tsx?raw';
 
 vi.mock('./index', async (importOriginal) => ({
@@ -671,9 +672,29 @@ describe('Since-you-left section and paused in-flight review (#09)', () => {
     });
     try {
       expect(emptyMounted.findAttr('data-briefing-state', 'empty')).toHaveLength(1);
+      expect(emptyMounted.findAttr('data-briefing-mark-all', 'true')).toHaveLength(0);
     } finally {
       await act(async () => { emptyMounted.root.unmount(); });
       vi.unstubAllGlobals();
+    }
+
+    const noCursor = await openInbox({
+      locale: 'en', items: [], onOpen: vi.fn(),
+      briefing: { attention: false, data: { window: 20, cursor: null, has_attention: false, runs: [] } },
+    });
+    try {
+      expect(noCursor.findAttr('data-briefing-state', 'no-cursor')).toHaveLength(1);
+      expect(noCursor.findAttr('data-briefing-mark-all', 'true')).toHaveLength(0);
+    } finally {
+      await act(async () => { noCursor.root.unmount(); });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  test('source-scan guard: DecisionInbox and BriefingRunBlock stay free of run mutations and Term imports', () => {
+    for (const src of [decisionInboxSource, briefingRunBlockSource]) {
+      expect(src).not.toMatch(/finalizeRun|rollbackRun|startRun|pauseRun|resumeRun|fetch\(/);
+      expect(src).not.toMatch(/from\s+['"][^'"]*term\//);
     }
   });
 });

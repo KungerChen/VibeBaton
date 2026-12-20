@@ -36,7 +36,8 @@ class NotificationSettingsTests(WebServerTestCase):
         ws = self.get(PATH)[2]["workspace"]
         self.assertEqual(self.send_json(PATH, {"enabled": False}, "PUT")[0], 400)
         for patch in ({"unknown": True}, {"webhook_url": ""}, {"enabled": 1}, {"on_long_cooldown_sec": True},
-                      {"quiet_hours_start": "9:00"}, {"quiet_hours_end": "24:00"}, {"expected_workspace": None}):
+                      {"quiet_hours_start": "9:00"}, {"quiet_hours_end": "24:00"},
+                      {"quiet_hours_timezone": "Invalid/No_Such_Zone"}, {"expected_workspace": None}):
             self.assertEqual(self.send_json(PATH, {"expected_workspace": ws, **patch}, "PUT")[0], 400)
         stale = dict(expected_workspace=dict(ws, generation=ws["generation"] + 1), enabled=False)
         status, _, body = self.send_json(PATH, stale, "PUT")

@@ -173,9 +173,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
                       </span>
                       {inFlight && (
                         <span className="decision-inbox__blocked" data-in-flight-review={inFlight.target_id}>
-                          {locale === 'zh'
-                            ? `独立审核仍在进行（${inFlight.target_id || item.run_id}）`
-                            : `Independent review still running (${inFlight.target_id || item.run_id})`}
+                          {briefingCopy.inFlightReview(inFlight.target_id || item.run_id)}
                         </span>
                       )}
                       {holdsUp ? <span className="decision-inbox__blocked" data-field="blocked">{holdsUp}</span> : null}
@@ -223,7 +221,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
                 {briefingState === 'loading' && <p className="overnight-briefing__empty">{briefingCopy.loading}</p>}
                 {briefingState === 'error' && (
                   <p className="overnight-briefing__empty" role="alert">
-                    {locale === 'zh' ? '无法读取离开期间动态。' : 'Could not load updates since you left.'}
+                    {briefingCopy.loadFailed}
                   </p>
                 )}
                 {briefingState === 'no-cursor' && <p className="overnight-briefing__empty">{briefingCopy.noCursor}</p>}
