@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from .review_parts import ReviewParts, SplitError, local_lineup
 from .schemas import ReviewVerdict
 
 
@@ -998,7 +999,7 @@ class ReviewMixin:
             elif resume_attempts:
                 feedback = gate_feedback
             elif _engine.rr.repair_trigger(state):
-                if state.repairs_used >= state.repair_limit:
+                if state.repairs_used >= self._milestone_limit(state):
                     await self._stop_repair_budget(state, None, spec.id)
                 sample = await self._apply_milestone_fix(
                     run_id=run_id, milestone=spec, milestone_branch=branch, fix_branch=source,
@@ -1039,7 +1040,7 @@ class ReviewMixin:
                 else:
                     sample = self._initial_candidate_review(state, spec, gates, workdir, 256_000)
             if feedback:
-                if not zero and not resume_attempts and state.repairs_used >= state.repair_limit:
+                if not zero and not resume_attempts and state.repairs_used >= self._milestone_limit(state):
                     await self._stop_repair_budget(state, None, spec.id)
                 if not await self._apply_milestone_fix(
                     run_id=run_id, milestone=spec, milestone_branch=branch, fix_branch=source,
@@ -1186,7 +1187,7 @@ class ReviewMixin:
         artifact_key: str, overrides: dict[str, str], milestone_id: str | None = None,
         preferred: Sequence[str] = (), max_rate_limit_waits: int = 4, cfg: _engine.BatonConfig | None = None,
         instructions: str | None = None,
-        context_hash: str | None = None,
+        context_hash: str | None = None, parts: ReviewParts | None = None,
     ) -> tuple[_engine.CLIResult, str]:
         """Dispatch a persisted v1 request. Return raw output and the actual target for validation.
 
@@ -1235,6 +1236,9 @@ class ReviewMixin:
             seats.extend(f"{fb.provider}:{fb.model}" for fb in role.fallback if fb.provider in cfg.providers)
             lineup = tuple(dict.fromkeys(seats))
         template, instructions = self._review_template(node, cfg, reviewer_role, instructions)
+        if parts:
+            lineup = local_lineup(cfg.providers, lineup)
+            parts.verify()
         res, actor = await self._invoke_role(
             node.run_id, reviewer_role, prompt, workdir, artifact_key, overrides,
             task_id=node.target_id if node.node_kind == "task" else None, milestone_id=milestone_id,
@@ -1360,27 +1364,35 @@ class ReviewMixin:
         purpose = "milestone" if milestone else "rereview" if state.issues else "initial"
         for _ in range(request.correction, 2):
             self._check_dispatch_pause(run_id)
+            parts = None
             try:
                 if history:
                     instructions = self._saved_review_template(run_id, history[-1])
                 if request.correction and instructions is None:
                     raise _engine._ReviewerUnavailable(reviewer_role, _engine.CLIResult("error", 2, "", "Missing original instructions", 0, []), category="review_instructions_missing")
                 _, instructions = self._review_template(node, cfg, reviewer_role, instructions)
+                limit = sample.max_chars - len(instructions.strip()) - len("\n\n---\n\n")
                 material = _engine.evidence.build_repair_material(
                     "correction" if request.correction else purpose, run_dir=self._runtime_dir(run_id),
                     expected_hash=sample.expected_hash, recorded=sample.recorded, state=state, spec=sample.spec,
                     evidence=sample.evidence, artifacts=artifacts, tasks=children,
-                    max_chars=sample.max_chars - len(instructions.strip()) - len("\n\n---\n\n"),
+                    max_chars=None,
                     bindings=sample.bindings, impacts=sample.impacts, known_limitations=sample.known_limitations,
                     approvals=approvals, deferrals=deferrals, handoffs=tuple(handoffs),
                     correction_errors=(state.correction_error,) if request.correction else (),
                 )
+                if len(material.content) > limit:
+                    parts = ReviewParts.create(run_dir, material.content, artifacts)
                 result, actor = await self._invoke_review_call(
-                    request=request, reviewer_role=reviewer_role, prompt=material.content, workdir=workdir,
+                    request=request, reviewer_role=reviewer_role, workdir=workdir, parts=parts,
+                    prompt=parts.prompt(limit) if parts else material.content,
                     instructions=instructions, context_hash=material.context_hash,
                     artifact_key=artifact_key, overrides=overrides, milestone_id=milestone_id, preferred=preferred,
                     max_rate_limit_waits=4 if max_rate_limit_waits is None else max_rate_limit_waits, cfg=cfg,
                 )
+            except SplitError as exc:
+                change = _engine.ReviewFailure(request, str(exc), "", unavailable=True)
+                operation = uuid.uuid4().hex
             except _engine._ProviderAuthExpired:
                 raise
             except _engine.evidence.MaterialNeedsSplit as exc:
@@ -1446,6 +1458,11 @@ class ReviewMixin:
                 raise _engine.SchemaValidationError("Changed review artifacts")
             if _engine.evidence._confirmed_bindings(current_events) != _engine.evidence._confirmed_bindings(events):
                 raise _engine.SchemaValidationError("Confirmed bindings changed during review")
+            if parts and not (isinstance(change, _engine.ReviewFailure) and change.unavailable):
+                try:
+                    parts.verify(getattr(change, "summary", None))
+                except SplitError as exc:
+                    change = _engine.ReviewFailure(request, str(exc), change.artifact_key, unavailable=True)
             updated = self.store.commit_repair(
                 node, change, expected_revision=state.revision, request_id=request.review_id,
                 operation_id=f"review-result/{operation}", children=children, deferral_ids=ids if milestone else None,

@@ -325,6 +325,32 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(state.rounds), 1)
                     self.assertEqual(len(state.rounds[0].attempts), 2)
 
+    async def test_handoff_cannot_reopen_two_charged_rounds(self):
+        from vibebaton.schemas import RunStatus
+
+        self.prepare("bad")
+        self.case.engine.cfg.policies.max_review_rejects = 4
+        self.writes = ["bad one", "bad two", "third"]
+        self.assertFalse(await self.execute())
+        self.assertEqual(self.writes, ["third"])
+        self.store.update_run_status("run", RunStatus.FAILED)
+        baseline = self.git("rev-parse", "ms")
+        self.git("switch", "-q", "ms")
+        (self.case.repo / scope.FILE).write_text("bad manual\n")
+        self.git("commit", "-qam", "manual")
+        head = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "-")
+        self.store.return_handoff_run("run", milestone_id="M1", branch_name="ms",
+                                      baseline_sha=baseline, handoff_sha=head, changed_files=[scope.FILE],
+                                      resume_message="go")
+        self.assertFalse(await self.execute())
+        stop = self.case.events("repair_stopped")[-1]
+        self.assertGreater(stop["cycle"], 0)
+        self.assertEqual(stop["repairs_used"], 0)
+        self.assertTrue(stop["evidence_event_ids"])
+        self.assertEqual(stop["attempt_ids"], [e["call_id"] for e in self.case.events("milestone_fix_round")])
+        self.assertEqual(self.writes, ["third"])
+
     async def test_scope_violation_blocks_integration(self):
         self.prepare()
         before = self.git("rev-parse", "ms")
@@ -553,6 +579,16 @@ class MilestoneLoopTests(unittest.IsolatedAsyncioTestCase):
         for field in ("base_sha", "candidate_sha", "tree_sha"):
             wrong = replace(failed.candidate, cycle=retry.event_id, candidate_id="wrong", **{field: "f" * 40})
             self.assertIsNone(rr.repair_trigger(rr.open_cycle(failed, rr.CycleOpening(retry, wrong))))
+        from vibebaton.repair_recovery import milestone_budget
+
+        candidate = replace(failed.candidate, cycle=retry.event_id, candidate_id="retry")
+        opened = rr.open_cycle(failed, rr.CycleOpening(retry, candidate))
+        events = self.store.get_events("run", limit=-1)
+        self.assertEqual(milestone_budget(events, opened), (1, {}))
+        for change in (dict(mode="handoff"), dict(source="auto_apply"), dict(decision_id="approval")):
+            replay = [dict(e, payload={**json.loads(e["payload_json"]), **change})
+                      if e["id"] == retry.event_id else e for e in events]
+            self.assertEqual(milestone_budget(replay, opened)[0], 0)
         self.case.cli.side_effect = self.pass_remaining
         self.assertTrue(await self.execute(), [e["message"] for e in self.store.get_events("run")
                                                if e["kind"] == "milestone_blocked"])

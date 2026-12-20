@@ -1,3 +1,4 @@
+import { receiptCases } from './gateReceipt.testSupport';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -58,6 +59,10 @@ afterEach(() => {
 });
 
 describe('HandoffCard', () => {
+  test.each(receiptCases)('%s receipt', (_, receipts, _state, flag) => {
+    const html = renderToStaticMarkup(createElement(HandoffCard, props({ handoff: { ...recorded, receipts } })));
+    expect(html.match(/data-passed="([^"]+)"/)?.[1]).toBe(flag);
+  });
   test('a recorded handoff shows each recorded value', () => {
     const copy = MESSAGES.en.guided.relay.handoff;
     const html = renderToStaticMarkup(createElement(HandoffCard, props()));

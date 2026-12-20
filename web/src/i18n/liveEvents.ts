@@ -1,3 +1,4 @@
+import { receiptView } from '../components/guided/gateReceipt';
 import type { AttentionCategory } from '../types/graph';
 import { formatDurationSec } from '../engine/liveClock';
 import { ATTENTION_TITLE_KEYS, MESSAGES, type Locale } from './messages';
@@ -936,6 +937,11 @@ export function formatLiveEventMessage(
   payload?: unknown,
 ): FormattedLiveEvent {
   const trimmed = rawMessage.trim();
+  if (kind === 'gate_receipt') {
+    const { label } = receiptView(readEventPayload(payload), locale);
+    const summary = locale === 'zh' ? '门禁回执 · ' + label : 'Gate receipt · ' + label;
+    return { summary, ...(trimmed ? { rawDetail: trimmed } : {}) };
+  }
   if (isApprovalPolicyEventKind(kind)) {
     const summary = MESSAGES[locale].approvalPolicy.eventLabels[kind];
     return { summary, tone: 'neutral', ...(trimmed && trimmed !== summary ? { rawDetail: trimmed } : {}) };

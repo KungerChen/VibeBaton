@@ -1,3 +1,4 @@
+import { gateResult, receiptHistory, unconfirmed, verdict, type Verdict } from './gateReceipt';
 import { Term } from '../term/Term';
 import './GuidedSignOffPanel.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -103,17 +104,13 @@ export interface SignOffDigest {
   allPassed: boolean;
 }
 
-export type VerificationState = 'passed' | 'failed' | 'not_configured' | 'not_returned';
-
-function gatePassed(gate: Partial<GateCommandResult> | null | undefined): boolean {
-  return gate?.passed === true && gate.exit_code === 0;
-}
+export type VerificationState = Verdict | 'not_configured' | 'not_returned';
 
 /** What the checks of a merge step showed. An empty list is "not configured" and never counts as passed. */
 export function verificationState(gates: unknown): VerificationState {
   if (!Array.isArray(gates)) return 'not_returned';
   if (gates.length === 0) return 'not_configured';
-  return gates.every(gatePassed) ? 'passed' : 'failed';
+  return gateResult(gates);
 }
 
 /** Map a sign-off action and note to the exact payload the finalize endpoint expects. */
@@ -1937,22 +1934,23 @@ function SignOffChecklist({ data, locale, markOutlier, reportFor }: Pick<SignOff
   </section>;
 }
 
-/** The verification result in one of its four states; only "passed" is shown in green. */
+/** The verification result in one of its states; only "passed" is shown in green. */
 function VerificationResult({ gates, locale }: { gates: unknown; locale: Locale }) {
   const copy = MESSAGES[locale].guided.m3.signOff;
   const state = verificationState(gates);
-  const label = {
-    passed: copy.verificationPassed, failed: copy.verificationFailed,
+  const labels = {
+    unconfirmed: unconfirmed(locale), passed: copy.verificationPassed, failed: copy.verificationFailed,
     not_configured: copy.noGates, not_returned: copy.verificationNotReturned,
-  }[state];
+  };
+  const label = labels[state];
   const listed = Array.isArray(gates) ? gates as GateCommandResult[] : [];
   return (
     <section className="guided-sign-off__verification" data-verification={state} aria-label={copy.verification}>
       <strong>{copy.verification}{locale === 'zh' ? '：' : ': '}{label}</strong>
       {state === 'not_returned' ? <p>{copy.verificationNotReturnedHint}</p> : null}
-      {listed.length ? <ul>{listed.map((gate, index) => (
+      {listed.length ? <ul>{receiptHistory(listed, locale).map(({ receipt: gate, history }, index) => (
         <li key={`${gate.command}-${index}`}>
-          <code data-term-skip="true">{gate.command}</code> — {gatePassed(gate) ? copy.verificationPassed : copy.verificationFailed}
+          <code data-term-skip="true">{gate.command}</code> — {history}{labels[verdict(gate)]}
           {gate.environment_error ? <> ({copy.background.couldNotRun(gate.environment_error)})</> : <> ({gate.exit_code})</>}
           {(gate.stderr || gate.stdout || gate.output_tail) ? (
             <details><summary>{copy.outcome.originals}</summary><pre>{gate.stderr || gate.stdout || gate.output_tail}</pre></details>

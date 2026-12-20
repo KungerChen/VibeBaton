@@ -1,3 +1,4 @@
+import { gateResult, receiptDetail, receiptHistory, unconfirmed } from './gateReceipt';
 import { engineeringText, isCrossLanguage, type Translations } from './engineeringText';
 import { Term } from '../term/Term';
 import { hasBlockMarkdown, MarkdownInline, MarkdownView, stripInlineMarkdown } from '../ui/MarkdownView';
@@ -9,7 +10,7 @@ import { isStaleRunError } from './guidedErrors';
 
 export type EvidenceLoader = (runId: string) => Promise<RunEvidenceResponse>;
 
-export type EvidenceCell = 'receipt_passed' | 'receipt_failed' | 'receipt_environment_error' | 'files_only' | 'not_linked' | 'bound_not_run';
+export type EvidenceCell = 'receipt_unconfirmed' | 'receipt_passed' | 'receipt_failed' | 'receipt_environment_error' | 'files_only' | 'not_linked' | 'bound_not_run';
 
 export type ConfirmBinding = (body: Omit<CriterionBindingInput, 'source'>) => Promise<void>;
 
@@ -122,17 +123,11 @@ export function evidenceCell(criterion: Pick<EvidenceCriterion, 'state' | 'resul
   if (criterion.state === 'bound_not_run') return 'bound_not_run';
   if (criterion.state === 'receipt' && criterion.receipts.length > 0) {
     if (criterion.result === 'environment_error') return 'receipt_environment_error';
-    return criterion.result === 'passed' && latestReceipts(criterion.receipts).every((receipt) => receipt.exit_code === 0)
-      ? 'receipt_passed' : 'receipt_failed';
+    const result = gateResult(criterion.receipts);
+    if (criterion.result === 'failed' || result === 'failed') return 'receipt_failed';
+    return criterion.result === 'passed' && result === 'passed' ? 'receipt_passed' : 'receipt_unconfirmed';
   }
   return criterion.state === 'files_only' ? 'files_only' : 'not_linked';
-}
-
-/** The latest receipt of each command, in the order the commands first ran. */
-function latestReceipts(receipts: readonly GateReceipt[]): GateReceipt[] {
-  const latest = new Map<string, GateReceipt>();
-  for (const receipt of receipts) latest.set(receipt.command, receipt);
-  return [...latest.values()];
 }
 
 /** The localized name of a gate target: milestones, tasks and the final gate read as words in Chinese. */
@@ -153,19 +148,18 @@ function ReceiptList({ receipts, locale }: { receipts: readonly GateReceipt[]; l
   const evidenceCopy = MESSAGES[locale].guided.evidence;
   return (
     <ul className="evidence-matrix__receipts">
-      {receipts.map((receipt) => {
-        const passed = receipt.exit_code === 0;
+      {receiptHistory(receipts, locale).map(({ receipt, flag, label, suffix }) => {
         const environmentError = receipt.environment_error;
         return (
-          <li key={receipt.event_id} data-field="receipt" data-passed={passed}
+          <li key={receipt.event_id} data-field="receipt" data-passed={flag}
             data-gate-environment-error={environmentError ? 'true' : undefined}>
             <code>{receipt.command}</code>
             <p>
-              <strong className={passed ? 'evidence-matrix__pass' : 'evidence-matrix__fail'}>
-                {passed ? card.receiptPassed : card.receiptFailed}
-              </strong>{' · '}{environmentError ? card.couldNotRun(environmentError) : card.exitCode(receipt.exit_code)}{' '}
-              {environmentError ? null : <span className="evidence-matrix__exit-hint">
-                {passed ? evidenceCopy.exitCodeOkHint : evidenceCopy.exitCodeFailHint}
+              <strong className={'evidence-matrix__' + suffix}>
+                {label}
+              </strong>{' · '}{receiptDetail(receipt, card)}{' '}
+              {environmentError || flag === 'unconfirmed' ? null : <span className="evidence-matrix__exit-hint">
+                {flag ? evidenceCopy.exitCodeOkHint : evidenceCopy.exitCodeFailHint}
               </span>}{' · '}
               <span title={receipt.target_id}>{card.scopes[receipt.scope]}{' '}
                 {formatReceiptTarget(receipt.target_id, locale)}
@@ -296,7 +290,7 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
                       ) : null}
                     </th>
                     <td>
-                      <span className="evidence-matrix__state" data-cell={cell}>{copy.states[cell]}</span>
+                      <span className="evidence-matrix__state" data-cell={cell}>{cell === 'receipt_unconfirmed' ? unconfirmed(locale) : copy.states[cell]}</span>
                       {cell === 'receipt_passed' ? <p className="evidence-matrix__note" data-field="state-note">{copy.passedNote}</p> : null}
                       {cell === 'receipt_failed' ? <p className="evidence-matrix__note" data-field="state-note">{copy.failedNote}</p> : null}
                       {cell === 'receipt_environment_error' ? <p className="evidence-matrix__note" data-field="state-note">{copy.environmentErrorNote}</p> : null}

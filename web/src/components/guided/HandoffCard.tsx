@@ -1,3 +1,4 @@
+import { receiptHistory, receiptDetail } from './gateReceipt';
 import './HandoffCard.css';
 import { useState } from 'react';
 import { ApiError, type ArtifactText, type HandoffInvocation, type RunArtifactResponse, type RunHandoff } from '../../api/client';
@@ -154,15 +155,14 @@ export function HandoffCard({ handoff, fromLabel, toLabel, locale, loadArtifact,
           <h3>{card.gates}</h3>
           {receipts.length ? (
             <ul className="handoff-card__list">
-              {receipts.map((receipt) => {
-                const passed = receipt.exit_code === 0;
+              {receiptHistory(receipts, locale).map(({ receipt, flag, label, suffix }) => {
                 return (
-                  <li key={receipt.event_id} data-field="receipt" data-passed={passed}>
+                  <li key={receipt.event_id} data-field="receipt" data-passed={flag}>
                     <code>{receipt.command}</code>
                     <p>
-                      <strong className={passed ? 'handoff-card__pass' : 'handoff-card__fail'}>
-                        {passed ? card.receiptPassed : card.receiptFailed}
-                      </strong>{' · '}{card.exitCode(receipt.exit_code)}{' · '}{card.scopes[receipt.scope]} {receipt.target_id}
+                      <strong className={'handoff-card__' + suffix}>
+                        {label}
+                      </strong>{' · '}{receiptDetail(receipt, card)}{' · '}{card.scopes[receipt.scope]} {receipt.target_id}
                     </p>
                     {receipt.output_tail ? (
                       <details>

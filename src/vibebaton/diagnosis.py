@@ -2085,8 +2085,14 @@ def list_diagnoses(store: StateStore, run_id: str, *, now: float | None = None) 
     """Every diagnosis of the run from its events, oldest first."""
     events = store.get_events(run_id, limit=-1)
     run = store.get_run(run_id)
+    return diagnosis_entries(events, run is not None and run["status"] == RunStatus.FAILED.value, now=now)
+
+
+def diagnosis_entries(
+    events: list[dict[str, Any]], failed_now: bool, *, now: float | None = None,
+) -> list[dict[str, Any]]:
+    """Use one event snapshot for both the displayed state and retry validation."""
     epoch = failure_epoch(events)
-    failed_now = run is not None and run["status"] == RunStatus.FAILED.value
     now = time.time() if now is None else now
     entries: dict[str, dict[str, Any]] = {}
     for event in events:

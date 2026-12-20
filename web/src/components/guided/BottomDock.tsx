@@ -1,3 +1,4 @@
+import { receiptHistory, receiptDetail, receiptView, closesGate } from './gateReceipt';
 import './BottomDock.css';
 import {
   memo, useEffect, useId, useRef, useState,
@@ -300,7 +301,7 @@ export function BottomDock({
   const [gateSelectionLocked, setGateSelectionLocked] = useState(false);
   const [gateDetailOpen, setGateDetailOpen] = useState(false);
   const [gateAnnouncement, setGateAnnouncement] = useState('');
-  const prevRunningRef = useRef<Array<{ scope: GateScope; target_id: string; event_id: number }>>([]);
+  const prevRunningRef = useRef<ReturnType<typeof runningGates>>([]);
   const liveAsk = useRef(0);
   const timeline = useRef<HTMLOListElement>(null);
   const followTimeline = useRef(true);
@@ -314,7 +315,7 @@ export function BottomDock({
     calls.sort((a, b) => Number(runningIds.has(b.eventId)) - Number(runningIds.has(a.eventId)));
   }
   const activeGates = runningGates(snapshot, receipts);
-  const sortedReceipts = receipts ? [...receipts].reverse() : [];
+  const sortedReceipts = receipts ? [...receipts].sort((a, b) => b.event_id - a.event_id) : [];
 
   useEffect(() => {
     listeners.add(setDock);
@@ -364,17 +365,15 @@ export function BottomDock({
   // Keep gate selection in place when a running gate completes and its receipt lands, and announce transitions.
   useEffect(() => {
     const prevRunning = prevRunningRef.current;
-    prevRunningRef.current = activeGates.map((g) => ({ scope: g.scope, target_id: g.target_id, event_id: g.event_id }));
+    prevRunningRef.current = activeGates;
     for (const prev of prevRunning) {
       const stillRunning = activeGates.some(
         (g) => g.scope === prev.scope && g.target_id === prev.target_id && g.event_id === prev.event_id,
       );
       if (stillRunning) continue;
-      const completed = sortedReceipts.find(
-        (r) => r.scope === prev.scope && r.target_id === prev.target_id && r.event_id > prev.event_id,
-      );
+      const completed = sortedReceipts.find(r => closesGate(r, prev));
       if (completed) {
-        const verdict = completed.exit_code === 0 ? relay.handoff.receiptPassed : relay.handoff.receiptFailed;
+        const verdict = receiptView(completed, locale).label;
         setGateAnnouncement(gateCopy.announced(verdict, relay.handoff.scopes[completed.scope], completed.target_id));
       }
     }
@@ -383,16 +382,15 @@ export function BottomDock({
         (g) => g.scope === gateSelection.scope && g.target_id === gateSelection.targetId && g.event_id === gateSelection.eventId,
       );
       if (!stillLive) {
-        const match = sortedReceipts.find(
-          (r) => r.scope === gateSelection.scope && r.target_id === gateSelection.targetId && r.event_id > gateSelection.eventId,
-        );
+        const start = prevRunning.find(g => g.event_id === gateSelection.eventId);
+        const match = start && sortedReceipts.find(r => closesGate(r, start));
         setGateSelection(match ? { kind: 'receipt', eventId: match.event_id } : null);
       }
     } else if (!gateSelectionLocked && activeGates.length > 0) {
       const top = activeGates[0];
       setGateSelection({ kind: 'live', scope: top.scope, targetId: top.target_id, eventId: top.event_id });
     }
-  }, [activeGates, sortedReceipts, gateSelection, gateSelectionLocked, gateCopy, relay.handoff.receiptFailed, relay.handoff.receiptPassed, relay.handoff.scopes]);
+  }, [activeGates, sortedReceipts, gateSelection, gateSelectionLocked, gateCopy, locale, relay.handoff.scopes]);
 
   // A live view ends with the Terminal tab. Its call is deselected, so opening it again asks afresh
   // whether it still runs instead of following a call that ended meanwhile.
@@ -625,12 +623,14 @@ export function BottomDock({
       : (!gateSelectionLocked ? activeGates[0] : undefined);
     const resolvedReceipt = resolvedLive
       ? undefined
-      : gateSelection?.kind === 'receipt'
+      : gateSelectionLocked && gateSelection?.kind === 'receipt'
         ? sortedReceipts.find((r) => r.event_id === gateSelection.eventId) ?? sortedReceipts[0]
         : sortedReceipts[0];
 
     const hasItems = activeGates.length > 0 || sortedReceipts.length > 0;
-    const detailSummary = resolvedReceipt ? testSummary(resolvedReceipt.output_tail) : null;
+    const history = receiptHistory(sortedReceipts, locale);
+    const detail = history.find(row => row.receipt === resolvedReceipt);
+    const detailSummary = detail ? testSummary(detail.receipt.output_tail ?? '', detail.flag === true) : null;
 
     return (
       <>
@@ -661,12 +661,11 @@ export function BottomDock({
                   </li>
                 );
               })}
-              {sortedReceipts.map((receipt) => {
-                const passed = receipt.exit_code === 0;
+              {history.map(({ receipt, flag, label, suffix }) => {
                 const environmentError = receipt.environment_error;
                 const selected = resolvedReceipt?.event_id === receipt.event_id;
                 return (
-                  <li data-field="receipt" data-passed={passed} key={receipt.event_id}
+                  <li data-field="receipt" data-passed={flag} key={receipt.event_id}
                     data-gate-environment-error={environmentError ? 'true' : undefined}>
                     <button type="button" className="bottom-dock__call bottom-dock__gate-row"
                       aria-pressed={selected}
@@ -675,12 +674,12 @@ export function BottomDock({
                         setGateSelectionLocked(true);
                         setGateDetailOpen(true);
                       }}>
-                      <strong className={passed ? 'bottom-dock__pass' : 'bottom-dock__fail'}>
-                        {passed ? relay.handoff.receiptPassed : relay.handoff.receiptFailed}
+                      <strong className={'bottom-dock__' + suffix}>
+                        {label}
                       </strong>
                       <span>{relay.handoff.scopes[receipt.scope]}</span>
                       <code>{receipt.target_id}</code>
-                      <span>{environmentError ? relay.handoff.couldNotRun(environmentError) : relay.handoff.exitCode(receipt.exit_code)}</span>
+                      <span>{receiptDetail(receipt, relay.handoff)}</span>
                       <span>{formatDurationSec(receipt.duration_sec, locale)}</span>
                       <code className="bottom-dock__gate-cmd">{receipt.command}</code>
                     </button>
@@ -701,16 +700,14 @@ export function BottomDock({
                   <LiveGate runId={runId} gate={resolvedLive} locale={locale}
                     nowSec={nowSec ?? Date.now() / 1000} loadLog={loadGateLog} fillHeight />
                 </div>
-              ) : resolvedReceipt ? (
+              ) : resolvedReceipt && detail ? (
                 <div className="bottom-dock__gate-receipt-detail">
                   <p className="bottom-dock__gate-detail-meta">
-                    <strong className={resolvedReceipt.exit_code === 0 ? 'bottom-dock__pass' : 'bottom-dock__fail'}>
-                      {resolvedReceipt.exit_code === 0 ? relay.handoff.receiptPassed : relay.handoff.receiptFailed}
+                    <strong className={'bottom-dock__' + detail.suffix}>
+                      {detail.label}
                     </strong>
                     {` · ${relay.handoff.scopes[resolvedReceipt.scope]} `}<code>{resolvedReceipt.target_id}</code>
-                    {` · ${resolvedReceipt.environment_error
-                      ? relay.handoff.couldNotRun(resolvedReceipt.environment_error)
-                      : relay.handoff.exitCode(resolvedReceipt.exit_code)} · ${formatDurationSec(resolvedReceipt.duration_sec, locale)}`}
+                    {` · ${receiptDetail(resolvedReceipt, relay.handoff)} · ${formatDurationSec(resolvedReceipt.duration_sec, locale)}`}
                   </p>
                   <code className="bottom-dock__command">{resolvedReceipt.command}</code>
                   {detailSummary ? <p className="bottom-dock__gate-summary">{detailSummary}</p> : null}
@@ -749,7 +746,7 @@ export function BottomDock({
         : copy.relayNote;
 
   const latestItem = latest ? describe(latest) : null;
-  const latestSummary = !signOff && latestItem?.rawDetail && latestItem.rawDetail !== latestItem.summary
+  const latestSummary = !signOff && latest?.kind !== 'gate_receipt' && latestItem?.rawDetail && latestItem.rawDetail !== latestItem.summary
     ? `${latestItem.summary} · ${latestItem.rawDetail}` : latestItem?.summary;
   const maxHeight = maxDockHeight(dockRef.current);
   const dockStyle = open ? ({ '--bottom-dock-body-height': `${bodyHeight}px` } as CSSProperties) : undefined;

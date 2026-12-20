@@ -1,5 +1,6 @@
 import './GuidedWorkbench.css';
-import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { recoveryCopy } from './recoveryCopy';
+import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
 import {
   ApiError, cliEntryReady, CrossReviewPlanChangedError, type RepairPreviewRequest, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
@@ -844,6 +845,8 @@ export interface GuidedWorkbenchProps {
 }
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
+const RecoveryDialog = lazy(() => import('./RecoveryDialog'));
+
 export function useGuidedWorkbenchView({ active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
@@ -1216,6 +1219,19 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const failedDecidable = !viewingOther || (shownRunId !== null && recentRuns?.[0]?.id === shownRunId);
   const failedDecisionOpen = Boolean(failedDecisionKey && onChangeRun && failedDecidable
     && failedDecisionKey !== resolvedDecisionKey && !stale && !stopBusy && !stopPending);
+  const recoveryWorkspace = runWorkspace ?? loadedWorkspace;
+  const supportsRecovery = typeof runClient.getRecovery === 'function';
+  const recoveryClient = useMemo(() => {
+    if (!supportsRecovery || !recoveryWorkspace) return null;
+    if (runWorkspace && loadedWorkspace && !sameWorkspace(runWorkspace, loadedWorkspace)) return null;
+    return runWorkspace ? runClient : runClient.withRunWorkspace(recoveryWorkspace);
+  }, [runClient, supportsRecovery, recoveryWorkspace, runWorkspace, loadedWorkspace]);
+  const recoveryKey = JSON.stringify([shownRunId, recoveryWorkspace?.path, recoveryWorkspace?.generation]);
+  const [recovery, setRecovery] = useState<{ key: string; open: boolean }>();
+  const openRecovery = () => setRecovery({ key: recoveryKey, open: true });
+  const closeRecovery = () => setRecovery({ key: recoveryKey, open: false });
+  const recoveryOpen = active && shownStep === 'live' && recovery?.key === recoveryKey && recovery.open && !stale && !isArchived && !workspaceSwitchPending;
+  useEffect(() => { setRecovery(undefined); }, [recoveryKey, active]);
   const [providerConcurrency, setProviderConcurrency] = useState<Record<string, number> | undefined>();
   const showsLiveCanvas = shownStep === 'live';
   // One roles read serves both the limit-pause resume label and the canvas parallel-workers badge.
@@ -1507,7 +1523,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     const panel = panelLandingFor(
       context.locationId.slice('run.build.'.length),
       shownStatus,
-      { decisionPending: Boolean(decisionOpen || runDecisionOpen), failedDecidable },
+      { decisionPending: Boolean(decisionOpen || runDecisionOpen), failedDecidable: failedDecidable || supportsRecovery },
     );
     if (!panel) return 'unavailable';
     switch (panel.kind) {
@@ -1532,7 +1548,10 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
         highlightTarget('.context-drawer__panel[data-panel="decision"]');
         return 'done';
       case 'failure':
-        // The failure owns the drawer as soon as its snapshot arrives. "Later" leaves the banner.
+        if (supportsRecovery && !isArchived && !stale) {
+          openRecovery();
+          return 'done';
+        }
         if (failedDecisionOpen) highlightTarget('.failure-diagnosis');
         else if (failedDecisionKey === resolvedDecisionKey || !onChangeRun) highlightTarget('.guided-failed-banner');
         else return 'pending';
@@ -1568,7 +1587,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const replanContext = replanContextFromSession(session);
   const manualRevision = replanContext && asRecord(session?.brainstorm.guided_revision)?.run_id === replanContext.run_id;
   const replanText = replanContext ? formatReplanContext(replanContext) : '';
-  const signOffWorkspace = runWorkspace ?? loadedWorkspace;
+  const signOffWorkspace = recoveryWorkspace;
   const signOffClient = useMemo(() => shownStep === 'signoff' && signOffWorkspace
     ? runClient.withRunWorkspace(signOffWorkspace) : runClient, [runClient, shownStep, signOffWorkspace]);
   const lineageLoader = useCallback((id: string) => loadSignOffLineage(runClient, id, signOffWorkspace),
@@ -1791,7 +1810,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   let primaryTarget: 'export_case' | 'setup' | 'brainstorm' | 'back_to_current' | 'go_current' | 'confirm_stop'
     | 'retry_stop' | 'task_decision' | 'run_decision' | 'failed_decision' | 'resume_banner' | 'failed_banner'
     | 'overview' | 'task' | 'drawer_details' | 'signoff' | 'signoff_resume' | null = null;
-  if (route !== null && caseExportRunId !== null) primaryTarget = 'export_case';
+  if (recoveryOpen) primaryTarget = null;
+  else if (route !== null && caseExportRunId !== null) primaryTarget = 'export_case';
   else if (setupShown) primaryTarget = 'setup';
   else if (shownStep === 'brainstorm') primaryTarget = 'brainstorm';
   else if (shownStep === 'live') {
@@ -2022,6 +2042,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const primaryPause = primaryTarget === 'resume_banner' || primaryTarget === 'signoff_resume';
   const phaseCopy = MESSAGES[locale].unattended;
   const labels = { ...phaseCopy, invocations: limitsCopy.fields.max_invocations, model_minutes: limitsCopy.fields.max_model_minutes };
+  const repairExit = executorRecovered && !limitPause && supportsRecovery && shownStep === 'live';
   const pausedBanner = !viewingOther && !isArchived && pausedBannerText && !stale && !stopBusy && !stopPending ? (
     <div className="guided-workbench__paused" role="status">
       {limitPause && limitNotice ? (
@@ -2046,7 +2067,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
           </form>
         ) : <button type="button" className="guided-workbench__button guided-workbench__button--primary"
           data-primary={primaryPause ? 'true' : undefined} disabled={pausedBusy}
-          onClick={() => void handlePauseAction()}>{resumeLabel}</button>}
+          onClick={repairExit ? openRecovery : () => void handlePauseAction()}>
+          {repairExit ? recoveryCopy[locale].title : resumeLabel}</button>}
         <button type="button" className="guided-workbench__button" disabled={pausedBusy}
           onClick={() => { setResumeError(null); setConfirmingStop(true); }}>{copy.m3.failed.replan}</button>
       </div>
@@ -2054,6 +2076,103 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
       {resumeError ? <p className="guided-workbench__error" role="alert">{resumeError}</p> : null}
     </div>
   ) : null;
+
+  const decisionClient = recoveryOpen && recoveryClient ? recoveryClient : runClient;
+  const humanDecision = snapshot && shownRunId && (decisionOpen || runDecisionOpen) ? (
+    <>
+      {/* Every decision goes to the shown run, the same ID its heading names. */}
+      {decision && decisionOpen && (
+        <>
+          <TaskDecisionPolicyEditor
+            runId={shownRunId}
+            locale={locale}
+            policy={policy}
+            decisions={openDecisions}
+            disabled={!runSynced || Boolean(controlsBusy) || isArchived}
+            client={decisionClient}
+            onPolicyUpdated={onPolicyUpdated}
+            onApprovalRefresh={refreshShownRun}
+          />
+          <GuidedDecisionDrawer
+            key={decision.key}
+            open
+            primary={primaryTarget === 'task_decision'}
+            runId={shownRunId}
+            taskId={decision.taskId}
+            decisionId={decision.record?.decision_id}
+            openDecisions={openDecisions}
+            decisionBlocking={snapshot.decision_blocking}
+            approvalPolicy={policy}
+            newlyExemptDecisionIds={newlyExemptDecisionIds}
+            disabled={!runSynced || Boolean(controlsBusy) || isArchived}
+            question={decision.question}
+            options={decision.options}
+            context={decision.context}
+            locale={locale}
+            title={copy.relay.decisionTitle(decision.taskId)}
+            subtitle={<>{copy.relay.inRun} <ShortRunId runId={shownRunId} /></>}
+            submitLabel={copy.relay.replyToTask(decision.taskId)}
+            resolver={(payload) => payload.decisionId !== undefined
+              ? decisionClient.resolveRun(payload.runId, toResolveRunRequest(payload))
+              : decisionClient.resolveRunTask(payload.runId, { taskId: payload.taskId, choice: payload.choice, note: payload.note })}
+            onConflict={() => refreshShownRun(shownRunId)}
+            onStale={viewingOther ? undefined : () => setStaleRunId(shownRunId)}
+            onResolved={() => {
+              setResolvedDecisionKey(decision.key);
+              if (!viewingOther && session?.active_run_id === shownRunId) saveSession({ open_human_gate: null });
+              refreshShownRun(shownRunId);
+            }}
+          />
+        </>
+      )}
+      {runDecision && runDecisionOpen ? (
+        <RunDecisionPanel
+          key={runDecision.key}
+          primary={primaryTarget === 'run_decision'}
+          runId={shownRunId}
+          question={reasonNotice?.text ?? runDecision.question}
+          milestoneId={runDecision.milestoneId}
+          decisionId={runDecision.record?.decision_id}
+          decisionKind={runDecision.record?.decision_kind}
+          approvalPolicy={policy}
+          openDecisions={openDecisions}
+          decisionBlocking={snapshot.decision_blocking}
+          newlyExemptDecisionIds={newlyExemptDecisionIds}
+          client={decisionClient}
+          onPolicyUpdated={onPolicyUpdated}
+          onApprovalRefresh={refreshShownRun}
+          locale={locale}
+          busy={Boolean(controlsBusy)}
+          disabled={!runSynced || isArchived}
+          onDecide={async (id, action, note, options) => {
+            try {
+              const answered = options
+                ? Boolean(await decisionClient.resolveRun(id, { decision: action, note, ...options }))
+                : await onChangeRun?.(id, action, note) ?? false;
+              if (answered) setResolvedDecisionKey(runDecision.key);
+              if (options && answered) refreshShownRun(id);
+              return answered;
+            } catch (failure) {
+              const message = decisionErrorText(failure, locale);
+              throw message ? new Error(message) : failure;
+            }
+          }}
+        />
+      ) : null}
+    </>
+  ) : null;
+  const failurePanel = snapshot && shownRunId && onChangeRun && (failedDecisionKey || recovery?.key === recoveryKey) ? {
+    runId: shownRunId, locale, detail: failureDetail(snapshot), busy: Boolean(controlsBusy),
+    disabled: !runSynced || isArchived || !failedDecidable || stopBusy || stopPending,
+    onRetry: (id: string) => void onChangeRun(id, 'retry'),
+    onStopAndReplan: session && !viewingOther ? () => {
+      if (recoveryOpen) closeRecovery();
+      setConfirmingStop(true);
+    } : undefined,
+    onLater: () => setResolvedDecisionKey(failedDecisionKey),
+    diagnosis: { client: recoveryClient ?? runClient, refreshKey: lastEventId, onRetried: () => refreshShownRun(shownRunId) },
+    repair: repairSummary,
+  } : null;
 
   return (
     <div className="guided-workbench" ref={workbenchRef} inert={workspaceSwitchPending}>
@@ -2343,7 +2462,23 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 ) : null}
               </div>
             ) : null}
-            {failedDecidable && !isArchived && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
+            {recoveryOpen && failurePanel && (
+              <Suspense fallback={<p role="status">{recoveryCopy[locale].loading}</p>}>
+                <RecoveryDialog key={recoveryKey} {...failurePanel} client={recoveryClient} workspacePath={recoveryWorkspace?.path}
+                  onLater={closeRecovery}>
+                  {humanDecision || (limitPause && pausedBanner)}
+                </RecoveryDialog>
+              </Suspense>
+            )}
+            {supportsRecovery && failurePanel && !stale && !isArchived && !stopPending &&
+              !failedDecisionOpen && !repairExit && (
+              <div className="guided-workbench__notice" role="status">
+                <ShortRunId runId={failurePanel.runId} />
+                <button className="guided-workbench__button" aria-haspopup="dialog" onClick={openRecovery}
+                  data-primary={primaryTarget === 'failed_banner' ? 'true' : undefined}>{recoveryCopy[locale].title}</button>
+              </div>
+            )}
+            {!supportsRecovery && failedDecidable && !isArchived && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
               <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy || Boolean(controlsBusy)}
                 primary={primaryTarget === 'failed_banner'}
                 onRetry={onChangeRun && shownRunId ? () => void onChangeRun(shownRunId, 'retry') : undefined}
@@ -2363,7 +2498,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
             ) : null}
             {stopConfirmation}
             {!viewingOther && stopError ? <p className="guided-workbench__error" role="alert">{stopError}</p> : null}
-            {pausedBanner}
+            {!(recoveryOpen && limitPause) && pausedBanner}
             {snapshot && relayView && (
               <div className="guided-workbench__live-main">
                 <div className="guided-workbench__canvas" aria-describedby={liveHintId}>
@@ -2380,101 +2515,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                     </p>
                   ) : null}
                   <DrawerPanel panel="decision" owner={owner}>
-                    {/* Every decision goes to the shown run, the same ID its heading names. */}
-                    {decision && decisionOpen && (
-                      <>
-                        <TaskDecisionPolicyEditor
-                          runId={shownRunId}
-                          locale={locale}
-                          policy={policy}
-                          decisions={openDecisions}
-                          disabled={!runSynced || Boolean(controlsBusy) || isArchived}
-                          client={runClient}
-                          onPolicyUpdated={onPolicyUpdated}
-                          onApprovalRefresh={refreshShownRun}
-                        />
-                        <GuidedDecisionDrawer
-                          key={decision.key}
-                          open
-                          primary={primaryTarget === 'task_decision'}
-                          runId={shownRunId}
-                          taskId={decision.taskId}
-                          decisionId={decision.record?.decision_id}
-                          openDecisions={openDecisions}
-                          decisionBlocking={snapshot.decision_blocking}
-                          approvalPolicy={policy}
-                          newlyExemptDecisionIds={newlyExemptDecisionIds}
-                          disabled={!runSynced || Boolean(controlsBusy) || isArchived}
-                          question={decision.question}
-                          options={decision.options}
-                          context={decision.context}
-                          locale={locale}
-                          title={copy.relay.decisionTitle(decision.taskId)}
-                          subtitle={<>{copy.relay.inRun} <ShortRunId runId={shownRunId} /></>}
-                          submitLabel={copy.relay.replyToTask(decision.taskId)}
-                          resolver={(payload) => payload.decisionId !== undefined
-                            ? runClient.resolveRun(payload.runId, toResolveRunRequest(payload))
-                            : runClient.resolveRunTask(payload.runId, { taskId: payload.taskId, choice: payload.choice, note: payload.note })}
-                          onConflict={() => refreshShownRun(shownRunId)}
-                          onStale={viewingOther ? undefined : () => setStaleRunId(shownRunId)}
-                          onResolved={() => {
-                            setResolvedDecisionKey(decision.key);
-                            if (!viewingOther && session?.active_run_id === shownRunId) saveSession({ open_human_gate: null });
-                            refreshShownRun(shownRunId);
-                          }}
-                        />
-                      </>
+                    {!recoveryOpen && humanDecision}
+                    {failedDecisionKey && failedDecisionOpen && failurePanel && (
+                      <FailedRunDecisionPanel key={failedDecisionKey} {...failurePanel}
+                        primary={primaryTarget === 'failed_decision'} onOpenRecovery={supportsRecovery ? openRecovery : undefined} />
                     )}
-                    {runDecision && runDecisionOpen ? (
-                      <RunDecisionPanel
-                        key={runDecision.key}
-                        primary={primaryTarget === 'run_decision'}
-                        runId={shownRunId}
-                        question={reasonNotice?.text ?? runDecision.question}
-                        milestoneId={runDecision.milestoneId}
-                        decisionId={runDecision.record?.decision_id}
-                        decisionKind={runDecision.record?.decision_kind}
-                        approvalPolicy={policy}
-                        openDecisions={openDecisions}
-                        decisionBlocking={snapshot.decision_blocking}
-                        newlyExemptDecisionIds={newlyExemptDecisionIds}
-                        client={runClient}
-                        onPolicyUpdated={onPolicyUpdated}
-                        onApprovalRefresh={refreshShownRun}
-                        locale={locale}
-                        busy={Boolean(controlsBusy)}
-                        disabled={!runSynced || isArchived}
-                        onDecide={async (id, action, note, options) => {
-                          try {
-                            const answered = options
-                              ? Boolean(await runClient.resolveRun(id, { decision: action, note, ...options }))
-                              : await onChangeRun?.(id, action, note) ?? false;
-                            if (answered) setResolvedDecisionKey(runDecision.key);
-                            if (options && answered) refreshShownRun(id);
-                            return answered;
-                          } catch (failure) {
-                            const message = decisionErrorText(failure, locale);
-                            throw message ? new Error(message) : failure;
-                          }
-                        }}
-                      />
-                    ) : null}
-                    {failedDecisionKey && failedDecisionOpen && onChangeRun ? (
-                      <FailedRunDecisionPanel
-                        key={failedDecisionKey}
-                        primary={primaryTarget === 'failed_decision'}
-                        runId={shownRunId}
-                        detail={failureDetail(snapshot)}
-                        locale={locale}
-                        busy={Boolean(controlsBusy)}
-                        disabled={!runSynced || isArchived}
-                        onRetry={(id) => void onChangeRun(id, 'retry')}
-                        onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined}
-                        onLater={() => setResolvedDecisionKey(failedDecisionKey)}
-                        diagnosis={{ client: runClient, refreshKey: lastEventId, onRetried: () => refreshShownRun(shownRunId) }}
-                        repair={repairSummary}
-                      />
-                    ) : null}
                   </DrawerPanel>
                   <DrawerPanel panel="task" owner={owner}>
                     <NodeDetailDrawer
@@ -2551,14 +2596,14 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                         locale={locale}
                         projectLimits={projectLimits}
                         liveNowSec={liveNowSec}
-                        controls={onChangeRun && !reached.length ? {
+                        controls={onChangeRun && !reached.length && !repairExit ? {
                           busy: Boolean(controlsBusy),
                           synced: runSynced,
                           changeRun: (id, action) => void onChangeRun(id, action),
                         } : undefined}
                         // The existing stop and replan flow, only where it already allows stopping the current run.
                         onStop={!viewingOther && session && !stale && !stopBusy && !stopPending
-                          && (snapshot.run?.status === 'FAILED' || snapshot.run?.status === 'PAUSED')
+                          && ((!supportsRecovery && snapshot.run?.status === 'FAILED') || snapshot.run?.status === 'PAUSED')
                           ? () => { setResumeError(null); setConfirmingStop(true); } : undefined}
                         client={runClient}
                         onToast={onToast}

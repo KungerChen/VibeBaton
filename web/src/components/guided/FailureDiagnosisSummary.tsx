@@ -78,6 +78,7 @@ function errorText(failure: unknown, locale: Locale): string {
 const CONFIRMED: readonly FailureActionId[] = ['retry_with_note', 'retry_with_scope', 'retry_with_gate_timeout'];
 
 export interface FailureDiagnosisSummaryProps {
+  advanced?: boolean;
   runId: string;
   /** The run's short ID, for the dialog title. */
   shortId: string;
@@ -98,7 +99,7 @@ export interface FailureDiagnosisSummaryProps {
  * category and cause are marked as its analysis. Every fix the diagnosis proposes is confirmed before `/retry` runs.
  */
 export function FailureDiagnosisSummary({
-  runId, shortId, locale, blocked, primary, binding, onRetry, onStopAndReplan, onLater,
+  runId, shortId, locale, blocked, primary, advanced, binding, onRetry, onStopAndReplan, onLater,
 }: FailureDiagnosisSummaryProps) {
   const messages = MESSAGES[locale].guided.m3;
   const copy = messages.diagnosis;
@@ -126,6 +127,7 @@ export function FailureDiagnosisSummary({
   const summary = failedTaskSummary(facts);
   const plan = primaryFailureAction(current, facts, Boolean(onStopAndReplan));
   const actions = [plan.primary, ...plan.secondary]
+    .filter((id) => !advanced || id !== 'later')
     .filter((id) => binding || (id !== 'diagnose' && id !== 'view_diagnosis'));
   const diagnosing = starting || current?.status === 'running';
   const usable = current?.status === 'completed' && !current.superseded ? current : null;
@@ -150,7 +152,7 @@ export function FailureDiagnosisSummary({
   }, [confirmOpen]);
 
   async function startDiagnosis(model: string | null) {
-    if (!binding || diagnosing) return;
+    if (!binding || diagnosing || blocked) return;
     setStarting(true);
     setActionError(null);
     try {
@@ -164,7 +166,7 @@ export function FailureDiagnosisSummary({
   }
 
   async function sendChat(message: string): Promise<boolean> {
-    if (!binding || !usable || sending) return false;
+    if (!binding || !usable || sending || blocked) return false;
     setSending(true);
     setChatError(null);
     try {
@@ -202,7 +204,12 @@ export function FailureDiagnosisSummary({
 
   function run(id: FailureActionId) {
     setActionError(null);
-    if (id === 'retry') onRetry();
+    if (id === 'retry' && advanced && binding) {
+      if (submitting || blocked) return;
+      setSubmitting(true);
+      void binding.client.retryRun(runId).then(binding.onRetried, failure => setActionError(errorText(failure, locale)))
+        .finally(() => setSubmitting(false));
+    } else if (id === 'retry') onRetry();
     else if (id === 'replan') onStopAndReplan?.();
     else if (id === 'later') onLater();
     else if (id === 'diagnose') void startDiagnosis(null);
@@ -346,7 +353,7 @@ export function FailureDiagnosisSummary({
               data-primary={primary && id === plan.primary ? 'true' : undefined}
               aria-haspopup={id === 'view_diagnosis' ? 'dialog' : undefined}
               ref={id === 'view_diagnosis' ? viewRef : undefined}
-              disabled={disabled(id) || (CONFIRMED.includes(id) && !usable)}
+              disabled={submitting || disabled(id) || (CONFIRMED.includes(id) && !usable)}
               onClick={() => run(id)}>{label(id)}</button>
           ))}
         </div>
@@ -354,8 +361,8 @@ export function FailureDiagnosisSummary({
       {actionError ? <p className="failure-diagnosis__error" role="alert">{actionError}</p> : null}
 
       {binding && dialogOpen ? (
-        <FailureDiagnosisDialog title={copy.dialog.title(shortId)} locale={locale} data={diagnosis.data} load={diagnosis.load}
-          client={binding.client} diagnosing={diagnosing} sending={sending} error={chatError ?? actionError}
+        <FailureDiagnosisDialog nested={advanced} title={copy.dialog.title(shortId)} locale={locale} data={diagnosis.data} load={diagnosis.load}
+          client={binding.client} diagnosing={diagnosing || blocked} sending={sending || blocked} error={chatError ?? actionError}
           returnFocusTo={viewRef} onRediagnose={(model) => void startDiagnosis(model)} onSend={sendChat}
           onClose={() => setDialogOpen(false)} />
       ) : null}

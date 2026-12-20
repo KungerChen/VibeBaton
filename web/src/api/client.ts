@@ -5,6 +5,7 @@ import { simulateGraph, validateGraph } from '../engine/localSimulator';
 import type { Locale } from '../i18n/messages';
 import { registerProviderDisplayNames } from '../i18n/presets';
 import type { WorkspaceIdentity } from '../lib/workspaceEvents';
+import type { RecoveryPlan } from './recovery';
 import {
   derivePreset, gatesForPreset, normalizeGates,
   type APPROVAL_PRESETS, type ApprovalGate, type ApprovalPreset,
@@ -2597,6 +2598,20 @@ export class BatonApiClient {
     return this.requestJson(`/api/runs/${encodeURIComponent(id)}/control`, { method: 'POST', body: { action } });
   }
 
+  /** Use a client bound to the displayed run's workspace for both legs of recovery. */
+  async getRecovery(runId: string): Promise<RecoveryPlan> {
+    if (!this.runWorkspace) throw new ApiError(409, 'Missing workspace', { code: 'WORKSPACE_CHANGED' });
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/recovery`);
+  }
+
+  async executeRecovery(runId: string, planId: string, locale?: Locale): Promise<RecoveryPlan> {
+    if (!this.runWorkspace) throw new ApiError(409, 'Missing workspace', { code: 'WORKSPACE_CHANGED' });
+    if (this.remoteAuthInfo?.is_remote) throw new ApiError(403, 'Desktop only');
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/recovery`, {
+      method: 'POST', locale, body: { plan_id: planId, expected_workspace: this.runWorkspace },
+    });
+  }
+
   /** Reopen a FAILED run from its failed tasks and milestones; the optional fields carry a confirmed diagnosis action. */
   retryRun(id: string, body?: RetryRunRequest): Promise<RetryRunResult> {
     return this.requestJson(`/api/runs/${encodeURIComponent(id)}/retry`, { method: 'POST', body: body ?? {} });
@@ -3258,7 +3273,7 @@ export class BatonApiClient {
 
   private async requestJson<T>(
     path: string,
-    write?: { method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: object },
+    write?: { method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: object; locale?: Locale },
     signal?: AbortSignal,
     plainGet = false,
   ): Promise<T> {
@@ -3268,12 +3283,13 @@ export class BatonApiClient {
     const init = write ? {
       method: write.method,
       ...(write.body !== undefined ? {
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(write.locale ? { 'X-Baton-Locale': write.locale } : {}) },
         body: JSON.stringify(write.body),
       } : {}),
       ...(signal ? { signal } : {}),
     } : plainGet && !signal ? undefined : { method: 'GET' as const, ...(signal ? { signal } : {}) };
-    const requestPath = this.workspaceRequestPath(path);
+    // Recovery POST binds its source in the strict JSON body. Other run writes use the query.
+    const requestPath = write?.method === 'POST' && /^\/api\/runs\/[^/]+\/recovery$/.test(path) ? path : this.workspaceRequestPath(path);
     const response = await this.fetchImpl(`${this.baseUrl}${requestPath}`, requestPath === path ? init : { ...init, cache: 'no-store' });
 
     if (!response.ok) {

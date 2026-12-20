@@ -233,7 +233,7 @@ def repair_criteria(expected_hash: str, sections: dict[str, list[str]], clauses:
 def build_repair_material(
     purpose: Literal["initial", "rereview", "repair", "correction", "milestone"],
     *, run_dir: Path, expected_hash: str, state: _evidence.NodeState, spec: _evidence.TaskSpec | _evidence.MilestoneSpec,
-    evidence: _evidence.CandidateEvidence, artifacts: Mapping[str, str], max_chars: int,
+    evidence: _evidence.CandidateEvidence, artifacts: Mapping[str, str], max_chars: int | None,
     recorded: str | None = None, tasks: tuple[_evidence.NodeState, ...] = (),
     bindings: Iterable[_evidence.CriterionBinding] = (), impacts: Mapping[str, _evidence.IssueImpact] | None = None,
     constraints: tuple[str, ...] = (), known_limitations: tuple[str, ...] = (),
@@ -355,7 +355,7 @@ def build_repair_material(
         payload["correction_errors"] = correction_errors
         payload["instruction"] = "Correct the review response only. Do not edit code."
     content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    if len(content) > max_chars:
+    if max_chars is not None and len(content) > max_chars:
         raise _evidence.MaterialTooLarge(f"Complete material needs {len(content)} chars, manual split required")
     return _evidence.RepairMaterial(criteria, content, context_hash)
 

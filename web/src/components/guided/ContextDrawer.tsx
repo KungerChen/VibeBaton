@@ -1,4 +1,5 @@
 import './ContextDrawer.css';
+import { recoveryCopy } from './recoveryCopy';
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ApiError, type ApprovalPolicySnapshot, type BatonApiClient, type BlockedScope, type DecisionKind, type OpenDecision, type ResolveRunRequest,
@@ -933,6 +934,8 @@ export interface RunDecisionPanelProps extends DrawerApprovalProps {
 }
 
 export interface FailedRunDecisionPanelProps {
+  onOpenRecovery?: () => void;
+  advanced?: boolean;
   runId: string;
   detail: string | null;
   locale: Locale;
@@ -951,10 +954,21 @@ export interface FailedRunDecisionPanelProps {
 
 /** A FAILED run asks what to do next; its failure diagnosis decides which action leads. */
 export function FailedRunDecisionPanel({
-  runId, detail, locale, busy, disabled = false, primary = true, onRetry, onStopAndReplan, onLater, diagnosis, repair,
+  runId, detail, locale, busy, disabled = false, primary = true, onOpenRecovery, advanced, onRetry, onStopAndReplan, onLater, diagnosis, repair,
 }: FailedRunDecisionPanelProps) {
   const copy = MESSAGES[locale].guided.m3.failed;
   const blocked = busy || disabled;
+  if (onOpenRecovery) return (
+    <div className="run-decision" data-run={runId} data-failed="true">
+      <h2 className="context-drawer__title">{copy.decisionTitle(shortRunId(runId))}</h2>
+      <div className="context-drawer__actions">
+        <button className="context-drawer__button" data-primary={primary ? 'true' : undefined} aria-haspopup="dialog"
+          onClick={onOpenRecovery}>{recoveryCopy[locale].title}</button>
+        <button className="context-drawer__button" onClick={onLater}>{recoveryCopy[locale].later}</button>
+      </div>
+      <p className="run-decision__question" data-tone="failed">{detail?.trim() || copy.noDetails}</p>
+    </div>
+  );
   return (
     <div className="run-decision" data-run={runId} data-failed="true">
       <header className="context-drawer__head">
@@ -963,7 +977,7 @@ export function FailedRunDecisionPanel({
       <div className="context-drawer__upper">
         {/* The decision leads: the raw output below repeats the failure banner and would push it out of view. */}
         <FailureDiagnosisSummary runId={runId} shortId={shortRunId(runId)} locale={locale} blocked={blocked}
-          primary={primary} binding={diagnosis} onRetry={() => onRetry(runId)} onStopAndReplan={onStopAndReplan}
+          primary={primary} advanced={advanced} binding={diagnosis} onRetry={() => onRetry(runId)} onStopAndReplan={onStopAndReplan}
           onLater={onLater} />
         <FailureRecoverySection key={runId} runId={runId} locale={locale} blocked={blocked} diagnosis={diagnosis}
           repair={repair} />

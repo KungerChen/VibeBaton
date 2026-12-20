@@ -2470,12 +2470,6 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
 
             marker = self.store.unattended_snapshot(run_id)
             cfg = self.cfg if marker else self.config_loader.reload(force=True)
-            try:
-                handoff.cleanup_takeover_worktrees(self.store, self.repo_path, cfg, run_id)
-            except (GitError, OSError, handoff.HandoffConflictError) as exc:
-                if self.store.interrupt_retry_for_takeover(run_id, str(exc)):
-                    return RunStatus.FAILED
-                raise
             events = self.store.get_events(run_id, limit=-1)
             prior_state = compute_run_limit_state(events)
             is_resume = (
@@ -2515,6 +2509,16 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 self._limited_runs.add(run_id)
             else:
                 self._limited_runs.discard(run_id)
+
+            from .milestone_recovery import run_pending
+
+            await run_pending(self, run_id)
+            try:
+                handoff.cleanup_takeover_worktrees(self.store, self.repo_path, cfg, run_id)
+            except (GitError, OSError, handoff.HandoffConflictError) as exc:
+                if self.store.interrupt_retry_for_takeover(run_id, str(exc)):
+                    return RunStatus.FAILED
+                raise
 
             if self._attention_run_id == run_id:
                 self._notified_episodes.difference_update(

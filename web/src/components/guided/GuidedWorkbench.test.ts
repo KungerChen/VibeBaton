@@ -617,6 +617,26 @@ describe('GuidedWorkbench live interactions', () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ locationId: 'run.signoff.task', reason: 'item_missing' }));
   });
 
+  test('a failure landing and the canvas use the same workspace-bound dialog without retrying', async () => {
+    setup(snapshot({ id: 'r1', status: 'FAILED' }));
+    const client = new BatonApiClient();
+    const workspace = { path: '/repo', generation: 7 };
+    api.getRecovery = vi.fn();
+    api.withRunWorkspace = vi.fn(() => client);
+    api.getGuidedSession = vi.fn(async () => ({ ...stored, workspace }));
+    extra.onChangeRun = vi.fn();
+    const rerender = await mount();
+    const panel = find(node => node.type === FailedRunDecisionPanel);
+    await act(async () => { (panel.props.onOpenRecovery as () => void)(); });
+    const dialog = () => find(node => node.props.client === client && node.props.runId === 'r1' && !!node.props.onLater);
+    const first = dialog();
+    expect(api.withRunWorkspace).toHaveBeenCalledWith(workspace);
+    await act(async () => { (first.props.onLater as () => void)(); });
+    await land('#/run/r1/build?panel=failure', rerender);
+    expect(dialog().type).toBe(first.type);
+    expect(extra.onChangeRun).not.toHaveBeenCalled();
+  });
+
   test('scrolls a failure landing to diagnosis, then to the banner after Later', async () => {
     setup(snapshot({ id: 'r1', status: 'FAILED' }));
     extra.onChangeRun = vi.fn();

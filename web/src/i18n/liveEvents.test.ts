@@ -1,3 +1,4 @@
+import { receiptCases } from '../components/guided/gateReceipt.testSupport';
 import { describe, expect, test } from 'vitest';
 import { LEGACY_REPAIR_EVENTS, V1_REPAIR_EVENTS, type RepairFixtureEvent } from '../engine/repairEvents.fixture';
 import { formatLiveEventMessage, localizeFinalGateSummary, translateCallPurpose, translateEventKind, translateTier } from './liveEvents';
@@ -56,7 +57,7 @@ describe('liveEvents i18n', () => {
     ['executor_recovered', '后台进程意外中断，已暂停并保留进度'],
     ['human_resolved', '已处理人工裁决'],
     ['human_decision', '已记录人工决定'],
-    ['gate_receipt', '已记录门禁回执'],
+    ['gate_receipt', '门禁回执 · 未确认'],
     ['plan_flow_selected', '已选择执行流程'],
     ['run_completed', '运行已完成'],
     ['run_failed', '运行失败'],
@@ -821,4 +822,13 @@ describe('translateCallPurpose', () => {
       expect(translateCallPurpose(value, 'zh')).toBeNull();
     }
   });
+});
+
+test.each(receiptCases)('%s live gate verdict preserves the original note', (_, receipts, state) => {
+  const [en, zh] = state === 'passed' ? ['Passed', '通过'] : state === 'failed' ? ['Failed', '未通过'] : ['Unconfirmed', '未确认'];
+  for (const locale of ['en', 'zh'] as const) {
+    const result = formatLiveEventMessage('gate_receipt', 'original', locale, JSON.stringify(receipts[0]));
+    expect(result.summary).toBe(locale === 'zh' ? '门禁回执 · ' + zh : 'Gate receipt · ' + en);
+    expect(result.rawDetail).toBe('original');
+  }
 });
