@@ -604,7 +604,10 @@ def parse_cli_output_and_usage(
     if not review:
         return parsed
 
-    error = _review_transport_failure(events, output_format)
+    # A result-shaped record alone isn't sufficient to identify the provider.
+    retry_ok = (output_format == "claude" and not (bare or damaged or truncated)
+                and _detect_cli_format([], provider_type, command, provider_name) == "claude")
+    error = _review_transport_failure(events, output_format, allow_retry=retry_ok)
     if error:
         return replace(parsed, text="", structured=True, error=error)
     if bare or damaged or truncated:
@@ -726,7 +729,24 @@ def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> s
     return answer
 
 
-def _review_transport_failure(events: list[_JSONEvent], driver: _CLIFormat | None) -> str:
+def _recovered_claude_retry(record: _JSONEvent, events: list[_JSONEvent]) -> bool:
+    """A retry notice is provisional only when the same CLI session ended successfully."""
+    allowed = {"type", "subtype", "attempt", "max_retries", "retry_delay_ms", "error_status",
+               "error", "session_id", "uuid"}
+    if record.keys() != allowed or record["type"] != "system" or record["subtype"] != "api_retry":
+        return False
+    session = record["session_id"]
+    last = events[-1]
+    return (isinstance(session, str) and bool(session) and session == last.get("session_id")
+            and type(record["attempt"]) is int and type(record["max_retries"]) is int
+            and 0 < record["attempt"] <= record["max_retries"]
+            and last.get("type") == "result" and last.get("subtype") == "success"
+            and last.get("is_error") is False and not last.get("error") and not last.get("errors")
+            and isinstance(last.get("result"), str) and bool(last["result"].strip())
+            and not any(e.get("type") == "result" for e in events[:-1]))
+
+
+def _review_transport_failure(events: list[_JSONEvent], driver: _CLIFormat | None, *, allow_retry: bool = False) -> str:
     """Classify terminal states before reading a verdict. Keep only provider diagnostics."""
     failures = []
     pending_turn = False
@@ -737,6 +757,8 @@ def _review_transport_failure(events: list[_JSONEvent], driver: _CLIFormat | Non
     for record in events:
         kind = record.get("type")
         if kind in ("tool_call", "tool_result"):
+            continue
+        if allow_retry and kind == "system" and _recovered_claude_retry(record, events):
             continue
         if driver == "gemini" and kind == "error" and record.get("severity") == "warning" and not record.get("error"):
             continue

@@ -67,6 +67,32 @@ print('{"type":"result","subtype":"success","result":"signed","usage":{"input_to
                 self.assertNotEqual(review(notice | extra, result).text, answer)
         self.assertNotEqual(review(dict(type="system", subtype="other", summary="PASS"), result).text, answer)
 
+    def test_only_a_completed_claude_retry_can_recover_the_same_review(self):
+        retry = dict(type="system", subtype="api_retry", error="authentication_failed",
+                     attempt=1, max_retries=10, retry_delay_ms=593, error_status=401, session_id="review", uuid="a")
+        verdict = json.dumps({"verdict": "MINOR_FIX", "summary": "repair required"})
+        done = dict(type="result", subtype="success", is_error=False, session_id="review", result=verdict)
+
+        def parse(*records, driver="claude", truncated=False):
+            return parse_cli_output_and_usage(
+                "\n".join(map(json.dumps, records)), "", None, review=True, truncated=truncated,
+                provider_type="cli", provider_name=driver, command=([driver, "--output-format", "stream-json"]
+                                                                 if driver == "claude" else [driver]),
+            )
+
+        self.assertEqual(parse(retry, done), parse(done))
+        self.assertEqual(parse(retry, retry | {"attempt": 2}, done).text, verdict)
+        for stream in ((retry,), (done, retry), (retry, done, done), (retry, done, {"type": "usage"}),
+                       (retry, done | {"session_id": "another"}), (retry, done | {"is_error": True}),
+                       (retry, done | {"subtype": "error"}), (retry, {"type": "error"}, done),
+                       (retry | {"subtype": "other"}, done), (retry | {"status": "failed"}, done),
+                       (retry | {"attempt": 0}, done), (retry | {"summary": verdict}, done)):
+            with self.subTest(stream=stream):
+                self.assertNotEqual(parse(*stream).text, verdict)
+        self.assertNotEqual(parse(retry, done, truncated=True).text, verdict)
+        self.assertNotEqual(parse(retry, done, driver="codex").text, verdict)
+        self.assertNotEqual(parse(retry, done, driver="wrapper").text, verdict)
+
     def test_cli_modes_are_idempotent_and_do_not_edit_prompts_or_wrappers(self):
         for template, expected in (
             ([r"C:\Apps\claude.exe", "-p", "--output-format=json"], ["--output-format=stream-json", "--verbose"]),
