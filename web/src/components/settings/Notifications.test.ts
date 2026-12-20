@@ -33,7 +33,7 @@ async function mount(client: BatonApiClient, local = true, onSaved?: () => void)
   await act(async () => {
     mountedRoot!.render(createElement(
       I18nProvider,
-      { initialLocale: 'en', children: createElement(Notifications, { client, permission: 'granted', requestPermission: async () => {}, local, onSaved }) },
+      { children: createElement(Notifications, { client, permission: 'granted', requestPermission: async () => {}, local, onSaved }) },
     ));
   });
   await act(async () => { await Promise.resolve(); });
@@ -65,7 +65,7 @@ describe('Notifications settings quiet hours', () => {
   });
 
   test('409 WORKSPACE_CHANGED preserves local edits and refreshes workspace identity', async () => {
-    const refreshSpy = vi.spyOn(assistantStore, 'refreshWorkspaceInfo').mockResolvedValue();
+    const refreshSpy = vi.spyOn(assistantStore, 'refreshWorkspaceInfo').mockResolvedValue(undefined as never);
     const client = {
       getNotificationSettings: vi.fn(async () => sampleSettings()),
       putNotificationSettings: vi.fn(async () => { throw new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' }); }),

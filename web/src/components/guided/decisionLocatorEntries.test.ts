@@ -22,7 +22,7 @@ describe('#05 decision locator across entry points and stale handling', () => {
     const nav = vi.fn();
     const handlers = { navigate: nav } as unknown as PaletteHandlers;
     const cmds = buildPaletteCommands({
-      locale: 'en', mode: 'local', inLab: false, serverConnected: true, dockMounted: false,
+      followedRun: null, inLab: false, serverConnected: true, dockMounted: false,
       prefs: { termLens: true, theme: 'light', locale: 'en', sound: false, motion: 'system', typewriter: false },
       inboxItems: [{
         id: 'i-b', run_id: runId, kind: 'waiting_human', target: { stage: 'build' },

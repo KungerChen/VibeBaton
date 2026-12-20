@@ -649,7 +649,7 @@ function AppContent() {
         super(title, options);
         this.onclick = () => {
           window.focus();
-          navigate(clickRoute);
+          if (clickRoute) navigate(clickRoute);
         };
       }
     } : window.Notification;
