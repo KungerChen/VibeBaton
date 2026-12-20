@@ -25,7 +25,10 @@ arrays blocking_issues, issue_checks and change_checks, even when empty.
   In change_checks explain each flagged or newly suspicious block exactly once with
   id, result (related or unrelated), evidence and associated issue_ids. For unrelated
   changes cite an unresolved issue or use new_issue_index (zero-based position of a
-  blocker in the original blocking_issues array). With no doubts use [].
+  blocker in the original blocking_issues array). Each related entry needs nonempty issue_ids from the
+  supplied issues. If there are no supplied issues, no flagged blocks and the
+  changes are wholly related, return change_checks: [] and explain the comparison
+  in summary. Never invent IDs or omit a flagged block.
 - PASS requires all prior issues closed, no new blockers, complete acceptable delta,
   required gates passed and all applicable scope obligations verified. Otherwise
   reject actionable defects with MINOR_FIX or MAJOR_REWORK. Suggestions and known

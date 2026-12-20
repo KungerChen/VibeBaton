@@ -520,6 +520,11 @@ def _review_documents(raw: str) -> tuple[list[object], bool]:
     return documents, damaged
 
 
+def _claude_task_notice(record: _JSONEvent) -> bool:
+    """Claude uses summary for background task status, independent of the review answer."""
+    return record.get("type") == "system" and record.get("subtype") in ("task_summary", "task_notification")
+
+
 def parse_cli_output_and_usage(
     stdout: str,
     stderr: str,
@@ -569,7 +574,8 @@ def parse_cli_output_and_usage(
                           "confidence", "blocking_issues", "issue_checks", "change_checks", "delta_result",
                           "deferred_items", "resolved_deferral_ids", "nitpicks", "escalate_reason", "known_limitations"}
         envelopes = [e for e in events if (verdict_fields.isdisjoint(e)
-                     or e.get("type") in ("turn.failed", "error", "rate_limit_event")
+                     or (e.get("type") in ("turn.failed", "error", "rate_limit_event")
+                         or driver == "claude" and _claude_task_notice(e))
                      and (verdict_fields - {"summary"}).isdisjoint(e)) and (
             e.get("type") in _KNOWN_STREAM_BENIGN_TYPES or e.get("event") in _KNOWN_AGY_EVENTS
             or e.get("role") == "assistant" or "response" in e or "result" in e
@@ -672,7 +678,9 @@ def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> s
     turn_closed = False
     for record in events:
         kind = record.get("type")
-        if driver == "claude" and kind == "system" and record.get("subtype") == "task_summary":
+        if driver == "claude" and _claude_task_notice(record):
+            if answer is None:
+                answer = ""
             continue
         if not _review_source(record, driver):
             # Standalone progress/usage must not erase an independently completed answer.

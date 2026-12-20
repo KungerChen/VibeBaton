@@ -50,7 +50,10 @@ that prevents confirmation as a blocking issue and leave that obligation unresol
   suspicious block exactly once with id, result (related or unrelated), evidence and
   associated issue_ids. For unrelated changes cite an unresolved issue or use
   new_issue_index (zero-based position of a blocker in the original blocking_issues
-  array). With no doubts use [].
+  array). Each related entry needs nonempty issue_ids from the
+  supplied issues. If there are no supplied issues, no flagged blocks and the
+  changes are wholly related, return change_checks: [] and explain the comparison
+  in summary. Never invent IDs or omit a flagged block.
 - Verify each pending scope deferral against the integrated implementation and
   current milestone gate receipts. Confirm every closed deferral by its exact
   supplied deferral_id in resolved_deferral_ids, include every confirmed ID exactly

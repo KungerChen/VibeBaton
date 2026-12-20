@@ -7028,3 +7028,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - gates.py 和 web_server.py 只在 Studio 的显示副本中按平台与总数给首轮模块结果计数。保留截断前的进度，跳过 recheck、solo 和普通输出。磁盘日志、结果回执、助手原始读取、并发和失败处理均不变。
 - tests/test_gate_live_log.py 先复现截断后读到错误编号。定向验证共 36 项通过。22:36 以独立构建替换 7860 界面服务，进程 89416 → 78152，运行进程 116136 持续运行，四层校验通过。接口重读事件 1332 的 Windows 输出为 1 至 15，1343 在进行中为 1 至 14，WSL2 尾部连续至 295。前端 SHA256 前缀 102c4a359fcfa716。见 .git/p33/evidence/retro-gates-after.log、studio-gate-deployed.json、ui-78152.json。
 - 只核验了实际服务返回值和前端渲染测试，未操作用户桌面。回退可撤销本提交，保留新执行器。已自测，待用户验收。
+
+<a id="20261219-232735-p33-claude-notices"></a>
+## 20261219-232735-p33-claude-notices  Claude 审核通知与最终判定分离
+
+- 2026-12-19 23:27 PST。Phase 33 的 M5 首审产生 340 条流式事件。任务通知中的 `summary` 与判定同名，解析器把整份日志交给评审校验。格式重交又因 H2 未关联问题而停下。
+- `src/vibebaton/cli_output.py` 只识别 Claude 的两种系统任务通知。保留最终结果、传输错误及计费校验，出现额外判定字段仍按混合来源处理。任务和里程碑模板写清关联要求，不影响任何必查项或驳回条件。
+- 新增用例在修改前复现。修改后 7 个模块 277 项中 276 通过、1 跳过。回放事件 1376 对应的原日志，最终判定 `MINOR_FIX` 和原文摘要一致，输入、输出、缓存计数逐一相同。证据见本机 `.git/p33/evidence/M5-1380/real-replay-product.json`、`notice-tests.log`。执行器已用同类修复补签 1387，仍然驳回，未抹去问题。
+- Studio 7860 已读到 Fable 5.2 Medium 的真实执行文本和工具状态。事件 1400 执行时，原始顺序 2、1、5、4、9，API 按 1 到 97 连续显示。证据见 `studio-Fable-live-1374.json`、`studio-gate-live-1400.json`。未接管用户窗口。
+- 已自测，待用户验收。集成前可将本独立分支的本条提交单独撤回，前一提交为 `e09ec36f`。
