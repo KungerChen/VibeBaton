@@ -3331,6 +3331,15 @@ def _resolve_decision_locked(
     return 200, {"run_id": run_id, "decision_id": decision_id, "decision": decision, "status": run_status, "daemon_pid": pid}
 
 
+def _execute_recovery_locked(
+    server: _CanvasHTTPServer, run_id: str, plan_id: str, *, locale: str = "zh",
+) -> _JsonResponse:
+    """Execute one verified recovery plan with server._launch_lock and config_lock already held."""
+    from . import web_recovery
+
+    return web_recovery.execute_recovery_locked(server, run_id, plan_id, locale=locale)
+
+
 def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[str, Any]) -> _JsonResponse:
     store = server.store
     run = store.get_run(run_id)
@@ -6109,9 +6118,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, recovery(self, run_id))
 
     def _post_run_recovery(self, run_id: str) -> None:
-        from .web_recovery import recovery
-
-        self._send_json(200, recovery(self, run_id))
+        body = self._read_json_body()
+        expected = _expected_workspace(body)
+        if (body.keys() != {"expected_workspace", "plan_id"} or not isinstance(body["plan_id"], str)
+                or set(body["expected_workspace"]) != {"path", "generation"} or urlsplit(self.path).query):
+            raise _BadRequest("Send only plan_id and expected_workspace")
+        locale = "en" if self.headers.get("X-Baton-Locale") == "en" else "zh"
+        with self.server._launch_lock, self.server.config_lock:
+            self._check_run_workspace(expected)
+            status, payload = _execute_recovery_locked(self.server, run_id, body["plan_id"], locale=locale)
+        self._send_json(status, payload)
 
     def _get_run_handoff(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = _HandoffReadStore(workspace.store)
@@ -7054,6 +7070,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if issue is not None:
                 self._send_json(409, {"code": "PROVIDER_STILL_NOT_READY", **issue})
                 return
+
+        if (
+            not legacy and not auto_approve and source == "human" and paths_digest is None
+            and decision_id is not None and version is not None and idempotency_key is not None
+        ):
+            status, body = _resolve_decision_locked(
+                self.server, run_id, decision, note=note, decision_id=decision_id,
+                expected_policy_version=version, idempotency_key=idempotency_key, task_id=task_id,
+            )
+            if status != 200:
+                self._send_json(status, body)
+                return
+            if guided:
+                self._send_json(200, {"ok": True, "run_id": run_id, "task_id": task_id, "status": body["status"]})
+                return
+            self._send_json(200, {"run_id": run_id, "decision": decision, "daemon_pid": body["daemon_pid"]})
+            return
 
         if not legacy or decision_id is not None:
             try:

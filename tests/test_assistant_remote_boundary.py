@@ -137,7 +137,7 @@ class DesktopOnlyActionParityTests(unittest.TestCase):
         # What the desktop-only routes call. A new action that names one of these needs the flag.
         helpers = {
             "_switch_workspace_locked", "_post_workspace_init_git_locked", "_resolve_decision_locked",
-            "execute_recovery_locked", "install_cli_driver", "launch_cli_login", "save_credentials",
+            "_execute_recovery_locked", "install_cli_driver", "launch_cli_login", "save_credentials",
         }
         for name, action in ACTIONS.items():
             execute = getattr(action.execute, "__wrapped__", action.execute)
@@ -145,7 +145,7 @@ class DesktopOnlyActionParityTests(unittest.TestCase):
             with self.subTest(action=name):
                 self.assertEqual(bool(reached), action.local_desktop_only, sorted(reached))
         self.assertTrue(all(
-            hasattr(web_server, helper) or helper in ("execute_recovery_locked", "install_cli_driver", "launch_cli_login", "save_credentials")
+            hasattr(web_server, helper) or helper in ("install_cli_driver", "launch_cli_login", "save_credentials")
             for helper in helpers
         ))
 

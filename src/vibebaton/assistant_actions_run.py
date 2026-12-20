@@ -266,7 +266,7 @@ def _preview_resolve_decision(params: dict[str, object], ctx: ActionContext) -> 
     target = row.get("task_id") or row.get("milestone_id") or params["run_id"]
     label = "待决策处理" if ctx.language == "zh" else "Decision resolution"
     return Preview(
-        rows=[{"label": label, "before": f"open (v{version})", "after": str(params["decision"])}],
+        rows=[{"label": label, "before": f"pending (v{version})", "after": str(params["decision"])}],
         notes=[f"{params['run_id']} · {params['decision_id']} · {target}"],
         fingerprint=(str(row["decision_id"]), version),
         relaxing=False,
@@ -338,9 +338,9 @@ def _preview_execute_recovery(params: dict[str, object], ctx: ActionContext) -> 
 def _execute_recovery_action(
     params: dict[str, object], ctx: ActionContext, card: Card | None = None,
 ) -> tuple[int, dict[str, object]]:
-    from . import web_recovery
+    from .web_server import _execute_recovery_locked
 
-    return web_recovery.execute_recovery_locked(
+    return _execute_recovery_locked(
         ctx.server, str(params["run_id"]), str(params["plan_id"]), locale=ctx.language,
     )
 
