@@ -561,7 +561,34 @@ export interface CliLoginResult {
   message_zh: string;
 }
 
+export interface NotificationSettings {
+  enabled: boolean;
+  desktop_toast: boolean;
+  terminal_bell: boolean;
+  on_waiting_human: boolean;
+  on_ready_for_final_gate: boolean;
+  on_failed: boolean;
+  on_paused: boolean;
+  on_long_cooldown_sec: number;
+  quiet_hours_enabled: boolean;
+  quiet_hours_start: string;
+  quiet_hours_end: string;
+  quiet_hours_timezone: string;
+}
+export interface NotificationSettingsResponse extends NotificationSettings {
+  readonly workspace: WorkspaceIdentity;
+  readonly webhook_url_masked: string;
+  readonly server_timezone: string;
+}
+export interface MergeTargetInfo {
+  project: string;
+  run_id: string;
+  base_ref: string | null;
+  merge_sha: string | null;
+}
+
 export interface WorkspaceInfo {
+  readonly workspace_key?: string;
   path: string;
   /** The local server includes the generation when reading or selecting the workspace. */
   generation?: number;
@@ -2500,6 +2527,17 @@ export class BatonApiClient {
     return this.requestJson('/api/runs/latest');
   }
 
+  async getMergeTarget(runId: string): Promise<MergeTargetInfo> {
+    if (this.mode === 'demo') return { project: 'demo', run_id: runId, base_ref: 'main', merge_sha: 'a'.repeat(40) };
+    const workspace = this.runWorkspace ?? await this.requestJson<WorkspaceIdentity>('/api/workspace/info?identity=1');
+    const { run, unattended } = await this.withRunWorkspace(workspace).getLineageRun(runId);
+    return {
+      project: workspace.path.split(/[\\/]/).pop() || workspace.path, run_id: runId,
+      base_ref: run?.base_ref || null,
+      merge_sha: (unattended ? unattended.merge_sha : run?.result_sha) || null,
+    };
+  }
+
   getRun(id: string): Promise<RunSnapshot> {
     return this.requestJson(`/api/runs/${encodeURIComponent(id)}`);
   }
@@ -2670,6 +2708,25 @@ export class BatonApiClient {
 
   getStudioSettings(): Promise<StudioSettings> {
     return this.requestJson('/api/studio-settings');
+  }
+
+  async getNotificationSettings(): Promise<NotificationSettingsResponse> {
+    if (this.mode === 'local') return this.requestJson('/api/notifications/settings');
+    return {
+      enabled: true, desktop_toast: true, terminal_bell: true, on_waiting_human: true,
+      on_ready_for_final_gate: true, on_failed: true, on_paused: true, on_long_cooldown_sec: 300,
+      quiet_hours_enabled: false, quiet_hours_start: '22:00', quiet_hours_end: '08:00', quiet_hours_timezone: '',
+      workspace: { path: '/demo', generation: 1 }, webhook_url_masked: '', server_timezone: 'UTC',
+    };
+  }
+
+  async putNotificationSettings(patch: Partial<NotificationSettings>, expectedWorkspace: WorkspaceIdentity):
+    Promise<NotificationSettingsResponse> {
+    if (this.mode === 'demo') return { ...await this.getNotificationSettings(), ...patch };
+    const { path, generation } = expectedWorkspace;
+    return this.requestJson('/api/notifications/settings', {
+      method: 'PUT', body: { ...patch, expected_workspace: { path, generation } },
+    });
   }
 
   getRegressionSettings(): Promise<RegressionSettings> {

@@ -99,6 +99,30 @@ async function localClient(...responses: unknown[]) {
   return { client, fetchImpl };
 }
 
+test('notification settings retry failures and bind edits to the original workspace', async () => {
+  const demo = new BatonApiClient();
+  const settings = await demo.getNotificationSettings();
+  const patch = { quiet_hours_enabled: true };
+  const saved = await demo.putNotificationSettings(patch, settings.workspace);
+  const { client, fetchImpl } = await localClient(new Response(null, { status: 500 }), settings, saved);
+  await expect(client.getNotificationSettings()).rejects.toBeInstanceOf(ApiError);
+  expect(await client.getNotificationSettings()).toEqual(settings);
+  expect(await client.putNotificationSettings(patch, settings.workspace)).toEqual({ ...settings, ...patch });
+  expect(fetchImpl).toHaveBeenLastCalledWith('/api/notifications/settings',
+    expect.objectContaining(jsonRequest('PUT', { ...patch, expected_workspace: settings.workspace })));
+});
+
+test('merge target uses the scoped review candidate and leaves unknown targets empty', async () => {
+  const workspace = { path: 'D:\\projects\\repo', generation: 2 };
+  const { client, fetchImpl } = await localClient(workspace,
+    { run: { base_ref: 'release', result_sha: 'source' }, unattended: { merge_sha: 'candidate' } }, { run: {} });
+  expect(await client.getMergeTarget('r')).toEqual({
+    project: 'repo', run_id: 'r', base_ref: 'release', merge_sha: 'candidate',
+  });
+  expect(fetchImpl.mock.calls[2][0]).toBe('/api/runs/r?expected_workspace=' + encodeURIComponent(JSON.stringify(workspace)));
+  expect(await client.withRunWorkspace(workspace).getMergeTarget('old')).toMatchObject({ base_ref: null, merge_sha: null });
+});
+
 function jsonRequest(method: 'POST' | 'PUT', body: object): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }

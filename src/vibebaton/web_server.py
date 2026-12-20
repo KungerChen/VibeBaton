@@ -41,7 +41,7 @@ from . import (
     studio_settings,
     studio_startup,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
-    web_unattended, web_workspace_create,
+    web_notifications, web_unattended, web_workspace_create,
 )
 from .approval_policy import (
     ApprovalPolicy, normalize_gates, resolve_launch_policy, resolve_preset_name, validate_idempotency_key,
@@ -112,7 +112,7 @@ from .graph_engine import SCENARIOS, simulate_graph
 from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .interventions import count_human_interventions
 from .mcp_server import _spawn_detached_daemon
-from .notifier import AttentionEvent, AttentionNotifier
+from .notifier import AttentionEvent, AttentionNotifier, workspace_key
 from . import report as _report_module
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .unattended import PreviewChanged
@@ -258,6 +258,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/opencode/usage"), "_get_opencode_usage"),
     ("GET", re.compile(r"/api/attention/dismissed"), "_get_attention_dismissed"),
     ("POST", re.compile(r"/api/attention/dismiss"), "_post_attention_dismiss"),
+    ("GET", re.compile(r"/api/notifications/settings"), "_get_notification_settings"),
+    ("PUT", re.compile(r"/api/notifications/settings"), "_put_notification_settings"),
     ("POST", re.compile(r"^/api/notifications/test$"), "_post_notifications_test"),
     ("GET", re.compile(r"/api/lineup-profiles"), "_get_lineup_profiles"),
     ("POST", re.compile(r"/api/lineup-profiles/last-used"), "_post_lineup_last_used"),
@@ -915,6 +917,7 @@ _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
 _RELAY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-IP")
 _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
+    "_put_notification_settings",
     "_post_run_recovery",
     "_get_remote_auth_config",
     "_put_remote_auth_config",
@@ -1942,6 +1945,7 @@ def _workspace_info(repo: Path, *, config_path: Path | None = None) -> dict[str,
         has_commits = verify is not None and verify.returncode == 0
     info: dict[str, Any] = {
         "path": str(repo),
+        "workspace_key": workspace_key(repo),
         "is_git_repo": is_git,
         "branch": branch,
         "has_commits": has_commits,
@@ -4903,6 +4907,14 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             self._send_json(500, {"error": "Dismissed notifications could not be saved"})
             return
         self._send_json(200, {"fingerprints": fingerprints})
+
+    def _get_notification_settings(self) -> None:
+        with self.server.config_lock:
+            payload = web_notifications.settings(self.server)
+        self._send_json(200, payload)
+
+    def _put_notification_settings(self) -> None:
+        self._config_request(web_notifications.save)
 
     def _post_notifications_test(self) -> None:
         self._read_json_body()
