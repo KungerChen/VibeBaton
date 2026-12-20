@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict
 
 from ._windows_job import _CREATE_SUSPENDED, _WindowsJob
+from .cli_output import _text_from_parts
 from .cli_runner import CLIResult, _DSH_USAGE_KEYS, _json_object, invoke_provider, kill_process_tree
 from .config import ProviderConfig
 from .rfc_format import _READ_ONLY_CLI_ARGS, _agy_markdown, _read_only_cli_args
@@ -95,6 +96,8 @@ def _reported_usage(stdout: str, tool: str) -> bool:
     if tool == "gemini":
         for event in events:
             stats = event.get("stats")
+            if isinstance(stats, dict) and event.get("type") == "result" and "input_tokens" in stats:
+                return True
             models = stats.get("models") if isinstance(stats, dict) else None
             if isinstance(models, dict) and any(
                 isinstance(entry, dict) and isinstance(entry.get("tokens"), dict) for entry in models.values()
@@ -366,6 +369,27 @@ def run_read_only_cli(
         if event is None:
             return
         event_type = event.get("type")
+        # Only public reply fragments go to the conversation, never tool payloads or
+        # a duplicate terminal result. The caller falls back to the final text if none arrived.
+        if tool not in ("dsh", "opencode"):
+            text = None
+            if tool == "claude" and event_type == "assistant":
+                message = event.get("message")
+                if isinstance(message, dict) and message.get("role", "assistant") == "assistant":
+                    text = _text_from_parts(message.get("content"))
+            elif tool == "codex" and event_type == "item.completed":
+                item = event.get("item")
+                if isinstance(item, dict) and item.get("type") == "agent_message":
+                    text = item.get("text")
+            elif tool == "gemini" and event_type == "message" and event.get("role") == "assistant":
+                text = event.get("content")
+            elif tool == "agy" and event.get("event") == "step_update":
+                step = event.get("step_update")
+                if isinstance(step, dict) and step.get("step_type") == "agent_response":
+                    text = step.get("text_delta")
+            if isinstance(text, str) and text and on_delta is not None and (cancel is None or not cancel.cancelled):
+                on_delta(text)
+            return
         if tool == "opencode":
             part = event.get("part")
             text_val = part.get("text") if isinstance(part, dict) else None
@@ -399,7 +423,7 @@ def run_read_only_cli(
 
     stream_hook = (
         _on_stream_chunk
-        if tool in ("dsh", "opencode") and (on_delta is not None or on_thinking_delta is not None)
+        if on_delta is not None or on_thinking_delta is not None
         else None
     )
 

@@ -3140,6 +3140,7 @@ export interface Messages {
       noCall: string;
       unavailable: string;
       waiting: string;
+      receiving: string;
       ended: string;
       capped: string;
       earlierOmitted: string;
@@ -4901,6 +4902,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         noCall: 'No model call has started here yet.',
         unavailable: 'This call has no live output.',
         waiting: 'The call is running but has printed nothing yet. Some tools only print when they finish.',
+        receiving: 'Receiving events. Waiting for text or a tool call.',
         ended: 'This call has ended.',
         capped: 'The output is too long. The rest was not recorded.',
         earlierOmitted: 'Earlier output is not shown.',
@@ -6660,6 +6662,7 @@ export const MESSAGES: Record<Locale, Messages> = {
         noCall: '暂无模型调用。',
         unavailable: '本次调用无实时输出。',
         waiting: '运行中，暂无输出（部分工具仅在结束时输出）',
+        receiving: '已收到模型事件，正在等待正文或工具调用。',
         ended: '本次调用已结束。',
         capped: '输出过长，后续内容已截断',
         earlierOmitted: '较早的输出已省略。',

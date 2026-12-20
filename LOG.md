@@ -7005,3 +7005,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - scripts/run_tests_parallel.py 在接收结果时按已给出首轮结果的模块数编号。各执行器独立计数，复查与单独复核运行保留原标识，不增加模块数。并发、调度、断言、失败处理、度量及回执不变。
 - tests/test_run_tests_parallel.py 固定让第二个任务先返回，旧版复现 2/2 后 1/2，修复后为 1/2 后 2/2。覆盖失败后复查不多算。并行执行器 27 项通过。三个模块并行实跑共 41 项通过，实际依次显示 1/3、2/3、3/3。见 .git/p33/evidence 下的 progress-repro.log、progress-green.log 和 progress-demo.log。
 - 尚未更新在途门禁的代码或更改历史记录。目标为采用新脚本的后续运行。回退可撤销本提交。待用户验收。
+
+<a id="20261219-222155-live-cli-transport"></a>
+## 20261219-222155-live-cli-transport  Studio 内置 CLI 过程事件与助手最终答复
+
+- 2026-12-19 UTC-08:00。M4 事件 1266 的 Fable 5.2 Medium 评审运行 410 秒。运行配置只取最终 JSON。M5 之前单独把运行配置改成流式输出，未改用户配置、权限、模型或用量口径。7860 的实时接口在调用 1282、1288 中分别观察到 Opus Medium 和 High 的可读正文与工具行，1322 也读到 Codex 输出。旧后端对调用 1284 已经收到的 27 次 OpenCode 工具调用显示 0 行。独立分支回放后续同次日志能显示 73 次。
+- 在 cli_runner.py 请求实时事件时按标准可执行文件及参数切换输出。兼容旧 JSON 模板、绝对路径和分隔符。未订阅过程事件的调用及自定义包装程序保持原参数。cli_output.py 识别 Gemini 分段消息、末次工具后的终态和总用量。live_output.py 展示公开文本与调用，过滤输入和工具返回。前端区分未收到输出和已收到事件但还没有可显示正文。助手原有 OpenCode、DSH 通道之外接入 Claude、Codex、Gemini 与 AGY，操作卡只接受最终答复。
+- 复现证据见 .git/p33/evidence/live-cli-before.log、assistant-live-before.log 和 studio-live-before.log。首版误显示畸形消息，且预览和最终答复不同时可能漏掉确认卡，均已修正并补测。11 个定向模块 327 项，325 通过、2 跳过，包含评审错误处理、用量、流式界面及操作卡。前端 40 项通过，类型检查通过。见 live-cli-final.log、studio-live-after.log、studio-live-ts.log、studio-live-sample-*.json 和 live-replay-*.json。
+- 回归覆盖注册表 9 个 CLI 的命令，含本机未安装的 Qwen、Aider 和 Copilot。未对所有模型发起真实付费请求。无实时输出协议的 HTTP 施工通道、旧运行及已删除的日志不追溯。新后端在 Phase 33 完成后加载。回退可独立撤销此提交。已自测，待用户验收。

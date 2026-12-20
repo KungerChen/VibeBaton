@@ -175,6 +175,53 @@ class TestAssistantCli(unittest.TestCase):
                 self.assertEqual(result.text, "Zero")
                 self.assertEqual(result.usage, expected)
 
+    def test_cli_text_streams_without_echoes_or_duplicate_terminal_answers(self) -> None:
+        cases = {
+            "codex": [
+                {"type":"item.started", "item":{"type":"command_execution", "command":"private"}},
+                {"type":"item.completed", "item":{"type":"agent_message", "text":"完成"}},
+                {"type":"turn.completed"},
+            ],
+            "claude": [
+                {"type":"user", "message":{"content":"private"}},
+                {"type":"assistant", "message":{"content":[{"type":"thinking","text":"private"},
+                    {"type":"text","text":"完成"}]}},
+                {"type":"result", "result":"完成", "usage":{"input_tokens":4,"output_tokens":2}},
+            ],
+            "gemini": [
+                {"type":"init", "model":"gemini"},
+                {"type":"message", "role":"user", "content":"private"},
+                {"type":"message", "role":"assistant", "content":"完", "delta":True},
+                {"type":"message", "role":"assistant", "content":"成", "delta":True},
+                {"type":"result", "status":"success", "stats":{"input_tokens":4,"output_tokens":2}},
+            ],
+            "agy": [
+                {"event":"step_update", "step_update":{"step_type":"tool","text_delta":"private"}},
+                {"event":"step_update", "step_update":{"step_type":"agent_response","text_delta":"完成"}},
+                {"event":"result", "result":{"status":"SUCCESS", "response":"完成"}},
+            ],
+        }
+        for tool, events in cases.items():
+            with self.subTest(tool=tool), ExitStack() as stack:
+                script = self.directory / f"{tool}_stream.py"
+                script.write_text(
+                    "import sys\nsys.stdin.read()\n"
+                    "if sys.argv[1:].count('--output-format') and 'stream-json' not in sys.argv: sys.exit(7)\n"
+                    f"for line in {list(map(json.dumps, events))!r}: print(line, flush=True)\n", encoding="utf8",
+                )
+                binary = self._provider(tool).command[0]
+                launcher = _write_launcher(self.directory, script, binary)
+                stack.enter_context(patch.object(cli_runner, "resolve_cli_binary", return_value=str(launcher)))
+                # The stub is a batch launcher. The native tools accept quoted read-only settings.
+                stack.enter_context(patch.object(cli_runner, "_windows_batch_arg_error", return_value=None))
+                deltas: list[str] = []
+                result = run_read_only_cli(self._provider(tool), "test-model", None, "Respond", None,
+                                           on_delta=deltas.append)
+                self.assertEqual("".join(deltas), "完成")
+                self.assertEqual(result.text, "完成")
+                if tool in ("claude", "gemini"):
+                    self.assertEqual(result.usage["prompt_tokens"], 4)
+
     def test_antigravity_stream_yields_the_markdown_reply(self) -> None:
         script = self.directory / "stub_agy.py"
         script.write_text(
@@ -396,6 +443,10 @@ class TestAssistantCliSession(unittest.TestCase):
                 nonlocal proposal_pending
                 # The fixture answers from prefetched facts; wrap one turn to exercise the
                 # fenced proposal channel without changing the shared stub.
+                if "request-proposal-7f3a" not in prompt and kwargs.get("on_delta"):
+                    # A proposal in a draft that is absent from the final result must not emit a card.
+                    kwargs["on_delta"]('draft only\n```vibebaton-action\n'
+                                       '{"action":"set_budget_profile","params":{"profile":"eco"}}\n```\n')
                 result = original_run(provider, model, effort, prompt, cancel, **kwargs)
                 if proposal_pending and "request-proposal-7f3a" in prompt:
                     proposal_pending = False
@@ -426,6 +477,7 @@ class TestAssistantCliSession(unittest.TestCase):
                     self.assertTrue(all(row["channel"] == "cli" for row in case.usage_rows()))
                     self.assertNotIn(question.encode("utf-8"), case.ledger.read_bytes())
                     if index == 0:
+                        self.assertNotIn("draft only", done["text"])
                         self.assertIn(f"```sh\n{ALPHA_COMMAND}\n```", done["text"])
                         self.assertFalse(any(kind == "card" for kind, _ in events))
                     elif index == 1:
