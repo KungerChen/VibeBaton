@@ -37,6 +37,12 @@ def run(root, report, options):
                HOME=str(home), USERPROFILE=str(home), TMPDIR=str(tmp), TEMP=str(tmp), TMP=str(tmp),
                GIT_TERMINAL_PROMPT="0", PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1",
                PYTHONPATH=str(source / "src"), VIBEBATON_DSH_CREDENTIALS=str(home / ".absent"))
+    selection = options.get("selection") if options["mode"] == "selection" else None
+    if selection:
+        env.update(selection.get("env", {}))
+        if selection["tool"] == "pytest":
+            cache = f"-o cache_dir={tmp / 'pytest-cache'}"
+            env["PYTEST_ADDOPTS"] = " ".join(filter(None, [env.get("PYTEST_ADDOPTS", ""), cache]))
     def git(*args, data=None):
         return subprocess.check_output(["git", *args], cwd=source, input=data, env=env).strip()
 
@@ -61,12 +67,15 @@ def run(root, report, options):
         batches = [["-c", "import time; time.sleep(60)"]]
     elif options["mode"] == "cases":
         batches = [["-m", "unittest", "-v", *group] for group in options["cases"]]
+    elif options["mode"] == "selection":
+        batches = [["-m", selection["tool"], *selection["args"]]]
     else:
         env.update(VB_PILOT_REPORT=str(records), VB_PILOT_REPO=str(source),
                    PYTHONPATH=f"{source}/src:{monitor}")
         batches = [["-c", options["partition"], "-j", str(options["jobs"]),
                     "--heavy-jobs", str(options["heavy"]), "--metrics-dir", str(measurements),
-                    "--keep-going", *(["--no-retry"] if options["no_retry"] else []), *options["modules"]]]
+                    *(["--keep-going"] if options.get("keep_going", True) else []),
+                    *(["--no-retry"] if options["no_retry"] else []), *options["modules"]]]
     report["runs"] = []
     start = time.monotonic()
     for i, args in enumerate(batches):
@@ -74,9 +83,17 @@ def run(root, report, options):
         batch_home.mkdir()
         before = time.monotonic()
         log = root / f"trial-{i}.log"
+        cwd = source
+        batch_env = dict(env, HOME=str(batch_home), USERPROFILE=str(batch_home))
+        if selection:
+            cwd = (source / selection["cwd"]).resolve()
+            if not cwd.is_relative_to(source.resolve()) or not cwd.is_dir():
+                raise RuntimeError("Invalid selection working directory")
+            cases = records / "selected"
+            batch_env.update(_VIBEBATON_WSL_SELECTION="1", _VIBEBATON_CASES=str(cases))
         with log.open("wb") as out:
-            proc = subprocess.Popen([sys.executable, "-B", *args], cwd=source,
-                                    env=dict(env, HOME=str(batch_home), USERPROFILE=str(batch_home)),
+            proc = subprocess.Popen([sys.executable, "-B", *args], cwd=cwd,
+                                    env=batch_env,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     start_new_session=True)
             try:
@@ -91,7 +108,9 @@ def run(root, report, options):
                 watcher.start()
                 for line in proc.stdout:
                     out.write(line)
-                    if line.startswith(b"[") and b" tests " in line and len(line) < 190:
+                    if selection:
+                        print("VB " + line.decode("utf-8", "replace").rstrip("\n"), flush=True)
+                    elif line.startswith(b"[") and b" tests " in line and len(line) < 190:
                         print("VB WSL2", line.decode("utf-8", "replace").rstrip(), flush=True)
                 code = proc.wait()
                 finished.set()
@@ -110,6 +129,8 @@ def run(root, report, options):
         report["runs"].append(dict(seconds=time.monotonic()-before, rc=code, lingering=len(unclosed),
                                    remaining=len(read_processes(proc.pid)),
                                    log=log.read_text(encoding="utf8",errors="replace")))
+    if selection and (not code or cases.exists()):
+        report["selected"] = json.loads(cases.read_bytes())
     report["execution_s"] = time.monotonic()-start
     report["max_child_rss_kib"] = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     report["measurements"] = [json.loads(line) for m in measurements.glob("*.jsonl")

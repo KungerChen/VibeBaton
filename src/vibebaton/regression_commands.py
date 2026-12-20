@@ -1,4 +1,4 @@
-"""Identify full Python regressions without running commands or importing test modules."""
+"""Identify full suites and exact modules without running commands or importing tests."""
 
 from __future__ import annotations
 
@@ -9,13 +9,15 @@ from itertools import groupby
 from pathlib import Path
 
 _Inspection = tuple[str, Path | None, list[str] | None]
+DISCOVERY_FLAGS = ("--keep-going", "--no-retry")
+_PYTEST_SOURCE = re.compile(rb"(?m)^(?:async )?def test_|^class Test\w*\s*:|^\s*(?:from|import) pytest\b")
 
 
 def _selection(paths: list[str], tests: Path) -> str:
     """An explicit module remains targeted, even in a one-module checkout."""
     if not paths:
         return "full"
-    if len(paths) == 1:
+    if len(set(paths)) == 1:
         return "targeted"
     inventory = set(tests.glob("test_*.py"))
     names = {tests / (Path(p.replace("\\", "/")).stem + ".py") for p in paths}
@@ -78,8 +80,9 @@ def classify_discovery(tool: str, args: list[str], workdir: Path, *, repo: Path 
     return "reject" if unsafe and (result == "full" or not any(p.endswith(".py") or "test_" in p for p in paths)) else result
 
 
-def _parallel(args: list[str], script: Path, workdir: Path) -> _Inspection:
-    root = (workdir / script).resolve().parents[1]
+def _parallel(args: list[str], script: Path, workdir: Path, named: list[str]) -> _Inspection:
+    entry = (workdir / script).resolve()
+    root = entry.parent.parent
     flags, modules = [], []
     tokens = iter(args)
     for arg in tokens:
@@ -99,22 +102,56 @@ def _parallel(args: list[str], script: Path, workdir: Path) -> _Inspection:
             return "reject", None, None
         if option == "--root":
             root = (workdir / value.replace("\\", "/")).resolve()
-    intent = _selection(modules, root / "tests")
+    paths = [m.replace("\\", "/") for m in modules]
+    intent = _selection([Path(m).stem + ".py" for m in paths], root / "tests")
     if intent == "full" and root != workdir.resolve():
         return "other", root, flags
+    if intent == "targeted" and entry == workdir.resolve() / "scripts/run_tests_parallel.py":
+        if root != workdir.resolve() or not all(re.fullmatch(r"(?:\./)?(?:tests/)?test_\w+(?:\.py)?", p) for p in paths):
+            return "reject", None, None
+        named.extend(dict.fromkeys(Path(p).stem + ".py" for p in paths))
     return intent, None if modules else root, flags
 
 
-def _invocation(words: list[str], workdir: Path) -> _Inspection:
+def discovery_modules(tool: str, args: list[str], workdir: Path) -> list[str]:
+    """Only plain module lists. Preserve discovery filters, repeats and plugin options in the CLI."""
+    tests = workdir if workdir.name == "tests" else workdir / "tests"
+    names = []
+    for arg in args:
+        if arg in ("--verbose", "--quiet") or re.fullmatch("-[vq]+", arg):
+            continue
+        path = arg.replace("\\", "/")
+        if tool == "unittest" and re.fullmatch(r"tests\.test_\w+", path):
+            path = path.replace(".", "/") + ".py"
+        if workdir.name == "tests":
+            if tool == "unittest" and re.fullmatch(r"test_\w+", path):
+                path += ".py"
+            path = "tests/" + path.removeprefix("./")
+        if not re.fullmatch(r"(?:\./)?tests/test_\w+\.py", path):
+            return []
+        name = Path(path).name
+        module = tests / name
+        if name in names or not module.is_file() or module.resolve() != module.absolute():
+            return []
+        if tool == "pytest" and _PYTEST_SOURCE.search(module.read_bytes()):
+            return []  # Native pytest functions, fixtures and marks need pytest collection.
+        names.append(name)
+    return names
+
+
+def _invocation(words: list[str], workdir: Path, named: list[str]) -> _Inspection:
     """Return intent, legacy direct lock root, native parallel options."""
     tokens = iter(words)
     script = Path(next(tokens).replace("\\", "/"))
-    if re.fullmatch(r"(?:py|python[\d.]*)(?:\.exe)?", script.name, re.I):
+    python = re.fullmatch(r"(?:py|python[\d.]*)(?:\.exe)?", script.name, re.I)
+    via_module = False
+    if python:
         for word in tokens:
             if word in ("-X", "-W"):
                 next(tokens, None)
             elif not re.fullmatch(r"-(?:[BuEsSIqOv]+|[XW].+|3(?:\.\d+)?)", word):
                 if word == "-m":
+                    via_module = True
                     word = next(tokens, "")
                     if word.startswith("scripts."):
                         word = word.replace(".", "/") + ".py"
@@ -123,10 +160,14 @@ def _invocation(words: list[str], workdir: Path) -> _Inspection:
     name = script.name.lower().removesuffix(".exe")
     args = list(tokens)
     if name in ("pytest", "py.test", "unittest"):
-        return classify_discovery(name.replace("py.test", "pytest"), args, workdir), None, None
+        tool = name.replace("py.test", "pytest")
+        intent = classify_discovery(tool, args, workdir)
+        if intent == "targeted" and script.parent == Path(".") and (not python or via_module):
+            named.extend(discovery_modules(tool, args, workdir))
+        return intent, None, list(DISCOVERY_FLAGS) if named else None
     if script.parent.name.lower() == "scripts":
         if name == "run_tests_parallel.py":
-            return _parallel(args, script, workdir)
+            return _parallel(args, script, workdir, named)
         if name == "run_wsl_regression.py":
             if args == ["--milestone"]:
                 return "full", workdir.resolve(), None
@@ -135,7 +176,7 @@ def _invocation(words: list[str], workdir: Path) -> _Inspection:
     return "other", None, None
 
 
-def inspect_regression(command: str, workdir: Path) -> _Inspection:
+def _inspect(command: str, workdir: Path, named: list[str]) -> _Inspection:
     if not re.search(r"py\.?test|unittest|run_tests_parallel|run_wsl_regression", command, re.I):
         return "other", None, None
     separators = "&|;<>\r\n"
@@ -155,12 +196,22 @@ def inspect_regression(command: str, workdir: Path) -> _Inspection:
                 part.pop(1)
             if len(part) > 1 and classify_regression(" ".join(part[1:]), workdir) in ("full", "standalone", "reject"):
                 return "reject", None, None
-        result = _invocation(part, workdir)
+        result = _invocation(part, workdir, named if len(part) == len(words) else [])
         if len(part) == len(words):
             return result
         if result[0] in ("full", "standalone", "reject"):
             return "reject", None, None
     return "other", None, None
+
+
+def inspect_regression(command: str, workdir: Path) -> _Inspection:
+    return _inspect(command, workdir, [])
+
+
+def targeted_modules(command: str, workdir: Path) -> list[str]:
+    names: list[str] = []
+    _inspect(command, workdir, names)
+    return names
 
 
 def classify_regression(command: str, workdir: Path) -> str:

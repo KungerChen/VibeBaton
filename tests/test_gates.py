@@ -99,6 +99,13 @@ publish("finished", str(time.monotonic_ns()))
 
 @unittest.skipUnless(sys.platform == "win32", "Requires cmd.exe")
 class WindowsPythonGateTests(unittest.IsolatedAsyncioTestCase):
+    async def check_shell(self, command, expected, workdir=_REPO):
+        result = await run_gate_command(command, workdir, timeout_sec=30)
+        self.assertEqual(result.command, command)
+        self.assertTrue(result.passed, result.stderr)
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.stdout.strip(), expected)
+
     async def test_saved_gate_validates_the_golden_case_graph(self) -> None:
         command = (
             r'cmd /c "set PYTHONPATH=src&& set PYTHONUTF8=1&& '
@@ -111,12 +118,7 @@ class WindowsPythonGateTests(unittest.IsolatedAsyncioTestCase):
             r'\""'
         )
 
-        result = await run_gate_command(command, _REPO, timeout_sec=30)
-
-        self.assertEqual(result.command, command)
-        self.assertTrue(result.passed, result.stderr)
-        self.assertEqual(result.exit_code, 0)
-        self.assertEqual(result.stdout.strip(), "golden graph valid for both validators")
+        await self.check_shell(command, "golden graph valid for both validators")
 
     async def test_saved_gate_reports_the_python_assertion(self) -> None:
         command = (
@@ -196,11 +198,7 @@ class WindowsPythonGateTests(unittest.IsolatedAsyncioTestCase):
                 r'echo "web\" >NUL && web/node_modules/.bin/check.cmd tests/sub',
             ):
                 with self.subTest(command=command):
-                    result = await run_gate_command(command, workdir, timeout_sec=30)
-                    self.assertEqual(result.command, command)
-                    self.assertTrue(result.passed, result.stderr)
-                    self.assertEqual(result.exit_code, 0)
-                    self.assertEqual(result.stdout.strip(), "WIN_FORWARD_OK tests/sub")
+                    await self.check_shell(command, "WIN_FORWARD_OK tests/sub", workdir)
 
     async def test_cmd_switches_escaped_arguments_and_inline_literals(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -221,10 +219,7 @@ class WindowsPythonGateTests(unittest.IsolatedAsyncioTestCase):
                 ("python -c \"print('$(printf hit)')\"", "$(printf hit)"),
             ):
                 with self.subTest(command=command):
-                    result = await run_gate_command(command, workdir, timeout_sec=30)
-                    self.assertEqual(result.command, command)
-                    self.assertTrue(result.passed, result.stderr)
-                    self.assertEqual(result.stdout.strip(), expected)
+                    await self.check_shell(command, expected, workdir)
 
     def test_utf8_mode_decodes_local_and_utf8_gate_errors_in_receipts_and_live_logs(self) -> None:
         # Exercise the interpreter setting used by Studio, including on non-Chinese Windows hosts.
@@ -310,27 +305,13 @@ class PosixGateDetectionAndDecodingTests(unittest.TestCase):
             self.assertEqual(_normalize_windows_cmd_executables(command, worktree), r"tools\check tests/sub")
 
     def test_normalize_windows_cmd_executables(self) -> None:
-        self.assertEqual(
-            _normalize_windows_cmd_executables(".venv/Scripts/python.exe -m unittest discover -s tests/sub -v"),
-            r".venv\Scripts\python.exe -m unittest discover -s tests/sub -v",
-        )
-        self.assertEqual(
-            _normalize_windows_cmd_executables("a/b.exe && ./c/d.cmd"),
-            r"a\b.exe && .\c\d.cmd",
-        )
-        self.assertEqual(
-            _normalize_windows_cmd_executables('".venv/Scripts/python.exe" -m unittest discover -s tests/sub'),
-            r'".venv\Scripts\python.exe" -m unittest discover -s tests/sub',
-        )
-        self.assertEqual(
-            _normalize_windows_cmd_executables('cmd /c ".venv/Scripts/python.exe -V"'),
-            'cmd /c ".venv/Scripts/python.exe -V"',
-        )
-        self.assertEqual(
-            _normalize_windows_cmd_executables("python -c \"print('https://a/b')\""),
-            "python -c \"print('https://a/b')\"",
-        )
+        for python, suffix in ((".venv/Scripts/python.exe", " -m unittest discover -s tests/sub -v"),
+                               ('".venv/Scripts/python.exe"', " -m unittest discover -s tests/sub")):
+            self.assertEqual(_normalize_windows_cmd_executables(python + suffix), python.replace("/", "\\") + suffix)
+        self.assertEqual(_normalize_windows_cmd_executables("a/b.exe && ./c/d.cmd"), r"a\b.exe && .\c\d.cmd")
         for unchanged in (
+            'cmd /c ".venv/Scripts/python.exe -V"',
+            "python -c \"print('https://a/b')\"",
             "dir/b tools",
             "echo value ^& tools/a.cmd",
             'powershell -Command "Write-Output tools/a.cmd"',

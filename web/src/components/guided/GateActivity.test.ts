@@ -144,6 +144,48 @@ describe('GateActivity', () => {
     expect(html).toContain('This check has finished.');
     expect(html).toContain('Earlier output is cut');
   });
+
+  test('keeps targeted WSL2 and Windows platforms and scope visible in the existing live output', () => {
+    const gate = runningGate([started(1, 'task', 'T1')], [], 'task', 'T1')!;
+    const lines = [
+      'WSL2 · 2 modules · targeted · SHA 0123456789ab',
+      'Windows · 1 modules · SHA 0123456789ab',
+      '2 modules, 2 WSL2, 1 Windows. Actual totals: passed',
+      'Ran 42 tests in 12.345s',
+      '',
+      'OK',
+    ];
+    const html = renderToStaticMarkup(createElement(LiveGateView, {
+      gate, locale: 'zh', nowSec: 1012, failed: false,
+      log: { run_id: 'r', log_key: gate.log_key, text: lines.join('\n'), size: 300, truncated: false, finished: true, exit_code: 0 },
+    }));
+    expect(html).toContain('data-field="gate-live-output"');
+    for (const line of lines.filter(Boolean)) expect(html).toContain(line);
+    expect(html).toContain('Ran 42 tests in 12.345s · OK');
+    expect(html).toContain('正在执行第 1/1 项检查');
+  });
+
+  test('a failed targeted check keeps its fallback reason and platform without an intermediate OK summary', () => {
+    const gate = runningGate([started(1, 'task', 'T1')], [], 'task', 'T1')!;
+    const fallback = 'WSL2 preflight unavailable (Ubuntu-24.04 is not installed). Using Windows parallel regression before testing.';
+    const output = `${fallback}\nWindows · 2 modules · targeted · SHA 0123\nRan 5 tests in 1.0s\n\nOK`;
+    const live = renderToStaticMarkup(createElement(LiveGateView, {
+      gate, locale: 'en', nowSec: 1012, failed: false,
+      log: { run_id: 'r', log_key: gate.log_key, text: output, size: 160, truncated: false, finished: true, exit_code: 1 },
+    }));
+    expect(live).toContain(fallback);
+    expect(live).toContain('Windows · 2 modules · targeted');
+    expect(live).not.toContain('Ran 5 tests in 1.0s · OK');
+    const html = renderToStaticMarkup(createElement(GateActivity, {
+      runId: 'r', scope: 'task', targetId: 'T1', events: [started(1, 'task', 'T1')], active: false, locale: 'en',
+      receipts: [{ ...receipt(2, 'T1', 1, output), scope: 'task' }],
+    }));
+    expect(html).toContain('Failed');
+    expect(html).not.toContain('gate-activity__pass');
+    expect(html).toContain(fallback);
+    expect(html).toContain('Windows · 2 modules · targeted');
+    expect(html).not.toContain('Ran 5 tests in 1.0s · OK');
+  });
 });
 
 describe('pollGateLog', () => {

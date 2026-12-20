@@ -3,8 +3,9 @@ import argparse
 from contextlib import closing
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+from runpy import run_path
 import sqlite3
 import subprocess
 import sys
@@ -36,6 +37,41 @@ def validate_group(command, modules):
     allowed = command.split()[2:]
     if not modules or len(set(modules)) != len(modules) or (allowed and not set(modules) <= set(allowed)):
         raise ValueError("Group must be a nonempty subset of the active gate")
+
+
+def load_selection(parser, path):
+    try:
+        spec = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        parser.error("Invalid selection specification")
+    allowed = {"tool", "args", "cwd", "env", "check"}
+    if (not isinstance(spec, dict) or not {"tool", "args", "cwd"} <= spec.keys()
+            or not set(spec) <= allowed):
+        parser.error("Invalid selection specification")
+    tool, args, cwd = spec["tool"], spec["args"], spec["cwd"]
+    check = spec.get("check", args)
+    extra = spec.get("env", {})
+    if (tool not in ("unittest", "pytest") or not isinstance(args, list) or not isinstance(check, list)
+            or len(args) > 256 or len(check) > 256
+            or not all(isinstance(a, str) and a and "\x00" not in a for a in [*args, *check])):
+        parser.error("Invalid selection arguments")
+    if (not isinstance(cwd, str) or not cwd or "\\" in cwd or "\x00" in cwd
+            or PurePosixPath(cwd).is_absolute() or ".." in PurePosixPath(cwd).parts):
+        parser.error("Invalid selection directory")
+    if (not isinstance(extra, dict) or not set(extra) <= {"PYTEST_ADDOPTS"}
+            or not all(isinstance(v, str) and "\x00" not in v for v in extra.values())):
+        parser.error("Invalid selection environment")
+    root = Path(__file__).resolve().parents[1]
+    classifier = root / "src/vibebaton/regression_commands.py"
+    if classifier.is_file():
+        workdir = (root / cwd).resolve()
+        classify = run_path(str(classifier))["classify_discovery"]
+        if not workdir.is_relative_to(root.resolve()) or classify(tool, check, workdir, repo=root) != "targeted":
+            parser.error("Selection must stay targeted inside the checkout")
+    result = dict(tool=tool, args=args, cwd=cwd, env=extra)
+    if check != args:
+        result["check"] = check
+    return result
 
 
 def git(*args, data=None, cwd=None):
@@ -91,16 +127,21 @@ def current_review(stage, sha):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["cases", "modules", "cancel", "full", "group", "studio", "standalone"])
+    parser.add_argument("mode", choices=["cases", "modules", "cancel", "full", "group", "studio",
+                                          "standalone", "selection"])
     parser.add_argument("candidate")
     parser.add_argument("stage", type=Path, nargs="?")
     parser.add_argument("out", type=Path)
     parser.add_argument("--cases", type=Path)
+    parser.add_argument("--selection", type=Path)
     parser.add_argument("--modules", nargs="+", default=[])
     parser.add_argument("-j", type=int, default=8)
     parser.add_argument("--heavy-jobs", type=int, default=4)
     parser.add_argument("--no-retry", action="store_true")
+    parser.add_argument("--fail-fast", action="store_true")
     args = parser.parse_args()
+    if args.fail_fast and args.mode != "modules":
+        parser.error("Only named modules support fail-fast")
     if (args.stage is None) != (args.mode == "standalone"):
         parser.error("Only standalone runs omit the gate stage")
     start = time.monotonic()
@@ -109,8 +150,14 @@ def main():
     sha = ref(args.candidate + "^{commit}")
     if sha != args.candidate:
         parser.error("Resolved object differs from candidate")
-    batches = []
-    if args.mode == "cases":
+    batches, selection = [], None
+    if args.selection is not None and args.mode != "selection":
+        parser.error("Selection options are only valid in selection mode")
+    if args.mode == "selection":
+        if args.selection is None or args.modules or args.cases:
+            parser.error("Selection mode requires exactly one --selection specification")
+        selection = load_selection(parser, args.selection)
+    elif args.mode == "cases":
         batches = json.loads(args.cases.read_text(encoding="utf-8"))
         if not (batches and all(batches) and 0 < sum(map(len, batches)) <= 100 and
                 all(re.fullmatch(r"tests\.test_\w+\.\w+\.test_\w+", name)
@@ -149,8 +196,10 @@ def main():
     guest = Path(__file__).with_name("wsl_trial_guest.py").read_bytes()
     observer = Path(__file__).with_name("wsl_trial_observer.py").read_text(encoding="utf-8")
     config = dict(mode=args.mode, candidate=sha, baseline=old, tree=tree, cases=batches,
-                  report_blob=report_blob, modules=args.modules, no_retry=args.no_retry,
+                  report_blob=report_blob, modules=args.modules, no_retry=args.no_retry, keep_going=not args.fail_fast,
                   jobs=args.j, heavy=args.heavy_jobs, observer=observer, partition=PARTITION, pack_size=len(payload))
+    if selection is not None:
+        config["selection"] = selection
     args.out.mkdir(parents=True, exist_ok=False)
     command = ["wsl.exe", "--distribution", DISTRO, "--cd", "/", "--exec",
                "/usr/bin/env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8",
@@ -201,6 +250,9 @@ def main():
         return 2
     if args.mode == "cancel":
         return int(data["runs"][0]["rc"] != -15)
+    if args.mode == "selection":
+        rc = data["runs"][0]["rc"]
+        return rc if 0 <= rc <= 255 else 1
     return int(any(row["rc"] for row in data["runs"]))
 
 

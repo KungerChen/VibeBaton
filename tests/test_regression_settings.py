@@ -37,8 +37,10 @@ class RegressionSettingTests(WebServerTestCase):
             self.assertNotIn("runtime", studio_settings._document(self.credentials_path))
 
     def test_broken_receipt_guard_fails_the_startup_probe(self):
-        with patch("vibebaton.evidence._successful", return_value=True), self.assertRaisesRegex(RuntimeError, "receipt"):
-            studio_startup.check_protections(Path(__file__).resolve().parents[1])
+        for path, value, step in (("evidence._successful", True, "receipt"),
+                                  ("regression_lock.targeted_modules", [], "dispatch")):
+            with patch("vibebaton." + path, return_value=value), self.assertRaisesRegex(RuntimeError, step):
+                studio_startup.check_protections(Path(__file__).resolve().parents[1])
 
     def test_windows_device_default_persistence_and_validation(self):
         with patch.object(studio_settings, "sys", platform="win32"):

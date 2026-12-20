@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping
 
 from .git_ops import GitError, check_sealed_candidate, repair_checkout
-from .regression_lock import STUDIO_MILESTONE, has_regression_runner
-from .regression_commands import classify_regression
+from .regression_lock import STUDIO_MILESTONE, has_regression_runner, register_targeted
+from .regression_commands import classify_regression, targeted_modules
 from .regression_proof import verify_regression
 from .review_repair import (
     AcceptedReview, Candidate, CandidateEvidence, CommandReceipt, CriterionRef, EvidenceRef, GateSuite, IssueImpact,
@@ -170,8 +170,6 @@ def record_gate_started(store: Any, validation: ValidationRound, index: int, tot
                         owner: str | None = None) -> str:
     """Use from run_gate_suite's one-based start callback. Return the live log key."""
     payload = _gate_metadata(validation, index)
-    if has_regression_runner(workdir) and classify_regression(command, workdir) == "full":
-        payload["regression_required"] = True
     if owner:
         payload["execution_owner"] = owner
     node = validation.candidate.node
@@ -180,6 +178,11 @@ def record_gate_started(store: Any, validation: ValidationRound, index: int, tot
         raise SchemaValidationError("Gate dispatch does not match validation round")
     payload["checkout"] = check_gate_candidate(validation.candidate, workdir)
     payload["source"] = check_gate_candidate(validation.candidate, source) if source else payload["checkout"]
+    if has_regression_runner(workdir):
+        if targeted_modules(command, workdir):
+            payload["targeted"] = register_targeted(payload["log_key"])
+        if "targeted" in payload or classify_regression(command, workdir) == "full":
+            payload["regression_required"] = True
     store.log_event(node.run_id, "gate_started",
                     task_id=node.target_id if node.node_kind == "task" else None,
                     milestone_id=node.target_id if node.node_kind == "milestone" else milestone_id,
@@ -301,7 +304,7 @@ def _index_gate_events(validation: ValidationRound, events: Iterable[dict[str, A
     refs = []
     artifacts = {}
     started = 0
-    full = {}
+    regression = {}
     source = checkout = None
     last_id = 0
     for event in events:
@@ -332,28 +335,38 @@ def _index_gate_events(validation: ValidationRound, events: Iterable[dict[str, A
         if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
             raise SchemaValidationError("Invalid gate event binding")
         if kind == "gate_started":
-            if payload.get("regression_required") or (workdir and has_regression_runner(workdir)
-                    and classify_regression(payload["command"], workdir) == "full"):
-                full[index] = event_id
+            managed = workdir and has_regression_runner(workdir)
+            modules = targeted_modules(payload["command"], workdir) if managed else []
+            if (payload.get("regression_required") or modules or "targeted" in payload
+                    or managed and classify_regression(payload["command"], workdir) == "full"):
+                regression[index] = event_id, modules, payload.get("targeted")
             started += 1
             continue
         key = f"G{index}"
-        if index in full:
+        if index in regression:
+            start_id, modules, registration = regression[index]
             proof = payload.get("regression") or {}
             if (not payload.get("regression_required") or not isinstance(proof, dict)
-                    or proof.get("suite") != validation.gate_suite_id or proof.get("gate") != full[index]
+                    or proof.get("suite") != validation.gate_suite_id or type(proof.get("gate")) is not int
+                    or proof["gate"] != start_id
                     or proof.get("candidate") != validation.candidate.candidate_sha):
-                raise SchemaValidationError(f"Wrong full regression receipt {key}")
+                raise SchemaValidationError(f"Wrong regression receipt {key}")
             if workdir:
                 try:
                     ticket = proof["report"].partition("-")[2]
-                    if not re.fullmatch("[a-f0-9]{32}", ticket) or proof != verify_regression(dict(
+                    if modules or registration is not None:
+                        if (not modules or registration["ticket"] != ticket
+                                or registration["enabled"] is not proof["enabled"]
+                                or payload["output_tail"].splitlines()[-1:] != ["VB-REGRESSION " + proof["sha256"]]):
+                            raise ValueError("wrong targeted registration or completion digest")
+                    if proof != verify_regression(dict(
                         root=workdir, sha=proof["candidate"], command=payload["command"], enabled=proof["enabled"],
+                        modules=modules, index=index,
                         ticket=ticket, integrated=None, log=Path(node.run_id)/"gates"/(payload["log_key"]+".log"),
                     )):
                         raise ValueError("mismatch")
                 except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
-                    raise SchemaValidationError(f"Invalid full regression evidence {key}: {exc}") from exc
+                    raise SchemaValidationError(f"Invalid regression evidence {key}: {exc}") from exc
         if (payload.get("receipt_id") != key or not _successful(payload)
                 or index > started):
             raise SchemaValidationError(f"Failed or unpaired gate receipt {key}")
