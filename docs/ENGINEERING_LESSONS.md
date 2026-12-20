@@ -114,6 +114,11 @@
 - 先按驱动、事件类型和子类型识别通知。只让已完成的答复提供判定，通知夹带额外判定字段时继续拒绝混合输入。
 - 用真实事件回放比对正文摘要、输入、输出和缓存计数，再测通知前置、后置、独立出现和夹带字段。见 `20261219-232735-p33-claude-notices`。
 
+<!-- lesson: CLI-005 | 区分 Claude 重试通知和最终失败 | api_retry system result 同一会话 审核误判 | src/vibebaton/cli_output.py, tests/test_live_cli_modes.py | CLI-004 ENG-001 -->
+- 已经恢复的 `system/api_retry` 通知含错误字段。只按这个字段判断，会把随后成功的独立审核打成服务失败。
+- 先识别 Claude 驱动和完整事件流。仅当通知字段、次数合法，同一会话最后一条是唯一成功结果且有正文时，才略过该通知。其他错误照常阻断。
+- 回放 144 条真实事件，核对答复和用量。再测跨会话、缺少终态和夹带错误。见 [20261220-052200-studio-wsl-signoff](../LOG.md#20261220-052200-studio-wsl-signoff)。
+
 ---
 
 ## 三、Windows 平台与子进程专项避坑
@@ -254,6 +259,13 @@
 - 全量可能由自动发现或列完所有模块触发。`unittest discover -s tests` 跳过起点目录的 `__init__.py`，还需要子包的 `load_tests`。单模块、筛选和只收集用例要单独验证。
 - 正式全量由宿主指定入口和本轮报告位置，核对候选提交、门禁事件、逐例结果和完整性。用户关闭加速后也要留存原生报告。恢复时重新核验，不能只看退出码或输出摘要。
 - 用隔离小仓库运行 `python scripts/check_regression_discovery.py` 检查命令分流，安装 pytest 时一并检查 pytest 路径。修改已通过报告的逐例文件后，恢复签收被拒绝。见 [20261219-072813-regression-policy](../LOG.md#20261219-072813-regression-policy)。
+
+### 9. 定向加速使用当前内容
+
+<!-- lesson: TEST-014 | WSL2 定向验证工作区快照与并发去重 | 未提交修改 旧种子备份 single_flight 预检 共享失败 | scripts/wsl_trial_snapshot.py, scripts/wsl_trial_targeted.py, tests/test_wsl_snapshot.py | TEST-011 TEST-013 -->
+- 干净工作树通过后，带旧种子备份的主工作区仍可能拒绝生成快照。按实际生成规则排除根目录备份，保留对任意嵌套仓库、越界链接和敏感文件的检查。
+- 独立定向要包含暂存、修改、删除和新增的输入。相同快照、选择、选项、平台策略与门禁上下文才共享在途执行，失败也要传给等待者。执行中输入改变时禁止签收新内容。
+- 用未提交的故障用例、并发提交、执行中改动、预检失败和关闭开关分别验证。拿原门禁逐例对照通过结果，见 [20261220-052200-studio-wsl-signoff](../LOG.md#20261220-052200-studio-wsl-signoff)。
 
 ---
 
