@@ -536,3 +536,9 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261219-223642-p33-gate-live | 2026-12-19 | Studio 对运行中的旧版门禁按完成顺序显示进度 | [LOG.md](LOG.md#20261219-223642-p33-gate-live) | 已加载 7860，待用户验收
 20261219-232735-p33-claude-notices | 2026-12-19 | Claude 审核通知与最终判定分离 | [LOG.md](LOG.md#20261219-232735-p33-claude-notices) | 独立分支已自测，待合入
 20261219-234100-p33-final | 2026-12-19 | Phase 33 五项里程碑终审与 Studio 修复集成 | [LOG.md](LOG.md#20261219-234100-p33-final) | 已终审，待用户验收
+20261219-111241-studio-recovery-plan | 2026-12-19 | Studio 统一修复窗口与排期建议 | [LOG.md](LOG.md#20261219-111241-studio-recovery-plan) | 独立草案待评审
+20261219-111354-studio-recovery-order | 2026-12-19 | 统一修复窗口将在 Phase 33 合入后独立交付 | [LOG.md](LOG.md#20261219-111354-studio-recovery-order) | 顺序已确认，待 Phase 33 合入
+20261219-111920-studio-ux | 2026-12-19 | Studio 七项易用性建议及验收和回退 | [LOG.md](LOG.md#20261219-111920-studio-ux) | 只读核对，待评审
+20261219-112050-studio-recovery-count | 2026-12-19 | 人工交还后的累计派修次数 | [LOG.md](LOG.md#20261219-112050-studio-recovery-count) | 只读核对，待评审
+20261219-112905-studio-ux-acceptance | 2026-12-19 | 细化首批七项的插入点、验收和回退 | [LOG.md](LOG.md#20261219-112905-studio-ux-acceptance) | 只读核对，待评审
+20261219-113354-studio-pause | 2026-12-19 | Studio 暂停期间显示在途审核的建议 | [LOG.md](LOG.md#20261219-113354-studio-pause) | 只读核对，待评审
