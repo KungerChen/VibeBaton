@@ -68,6 +68,7 @@ class LogEntry(TypedDict):
     card: NotRequired[dict[str, object]]
     code: NotRequired[str]
     route: NotRequired[str]
+    run_id: NotRequired[str]
 
 
 class LogRecord(LogEntry):
@@ -81,6 +82,7 @@ class LogSession(TypedDict):
     updated_at: str
     message_count: int
     preview: str
+    run_id: NotRequired[str]
 
 
 def _require_id(value: object, field: str) -> str:
@@ -120,7 +122,7 @@ def _log_record(record: object) -> LogRecord:
     if (record.keys() - LogRecord.__annotations__.keys()
             or not isinstance(record.get("at"), str) or not record["at"]
             or record.get("role") not in get_args(LogRole)
-            or any(key in record and not isinstance(record[key], str) for key in ("text", "code", "route"))
+            or any(key in record and not isinstance(record[key], str) for key in ("text", "code", "route", "run_id"))
             or ("card" in record and not isinstance(record["card"], dict))):
         raise ValueError("Invalid assistant log record")
     return cast(LogRecord, record)
@@ -304,10 +306,14 @@ class MemoryStore:
                 records = self._read_records(self._storage_path("logs", path.name))
                 if records:
                     preview = next((record.get("text", "")[:80] for record in records if record["role"] == "user"), "")
-                    sessions.append(LogSession(
+                    run_id = next((record["run_id"] for record in reversed(records) if record.get("run_id")), None)
+                    summary = LogSession(
                         session_id=path.stem, started_at=records[0]["at"], updated_at=records[-1]["at"],
                         message_count=len(records), preview=preview,
-                    ))
+                    )
+                    if run_id:
+                        summary["run_id"] = run_id
+                    sessions.append(summary)
             return sorted(sessions, key=itemgetter("updated_at"), reverse=True)
 
     def read_session(self, session_id: str) -> list[LogRecord]:

@@ -109,6 +109,10 @@ export function EmptyStage({ locale, temporary, dimmed, workspace, run, snapshot
         </div>
         <SuggestionChips label={copy.quickPrompts} suggestions={questions}
           disabled={disabled} onPick={onPick} />
+        {!temporary && run && (
+          <SuggestionChips label={copy.runRecipesLabel} suggestions={copy.runRecipes}
+            disabled={disabled} onPick={onPick} />
+        )}
       </section>
     </li>
   );

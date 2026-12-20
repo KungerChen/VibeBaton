@@ -1080,10 +1080,13 @@ def _tool_answer(
     return calls.request(prompt, ()).text
 
 
-def _turn_log_entries(turn: TurnState, message: str, text: str, *, interrupted: bool) -> list[LogEntry]:
-    entries = [LogEntry(role="user", text=message)]
+def _turn_log_entries(
+    turn: TurnState, message: str, text: str, *, interrupted: bool, run_id: str | None = None,
+) -> list[LogEntry]:
+    extra: dict[str, str] = {"run_id": run_id} if isinstance(run_id, str) and run_id else {}
+    entries = [LogEntry(role="user", text=message, **extra)]  # type: ignore[typeddict-item]
     if text:
-        entries.append(LogEntry(role="assistant", text=text))
+        entries.append(LogEntry(role="assistant", text=text, **extra))  # type: ignore[typeddict-item]
     elif interrupted:
         return entries
     for event, payload in chain(turn.emitted_events, turn.events):
@@ -1334,6 +1337,7 @@ def answer(
     references: list[_Reference] = []
     tier: TierDecision = assistant_probe.OFFLINE
     scope = None
+    selected: AssistantView | None = None
     text = ""
     project = project_config
     log_failure: dict[str, str] = {}
@@ -1373,19 +1377,20 @@ def answer(
                         "provider": calls.provider, "model": calls.model})
 
         tool_tier = tier in _TOOL_TIERS
-        scope = (repo_root, turn.workspace_generation, selected.get("run_id"), selected.get("task_id"), tool_tier)
+        scope = (repo_root, turn.workspace_generation, selected.get("run_id"))
         with session.lock:
             session.view = selected
-            # A changed selection must never bring earlier project facts into prefetch.
+            # A changed workspace or run must never bring earlier project facts into prefetch.
             previous = session._prompt_history if session._prompt_scope == scope else []
+            if not tool_tier:
+                previous = [m for m in previous if m.role in ("user", "assistant") and not m.tool_calls and m.content]
             calls.historical_users = {id(msg) for msg in session.messages if msg.role == "user"}
         context = ToolContext(evidence, repo_root, project, selected, readiness, turn=turn,
                               credentials_path=credentials_path)
         data: dict[str, object] = {"question": message}
-        if tool_tier:
-            if selected.get("run_id"):
-                data["current_view"] = {"run_id": selected["run_id"], "task_id": selected.get("task_id")}
-        else:
+        if selected.get("run_id"):
+            data["current_view"] = {"run_id": selected["run_id"], "task_id": selected.get("task_id")}
+        if not tool_tier:
             facts = _prefetch(context, failed, calls, references)
             if REPO_READ_TOOLS.intersection(facts) or _has_gate_output(facts):
                 turn.after_repo_read = True
@@ -1429,7 +1434,10 @@ def answer(
         stopped = cancel.cancelled
         if session.mode == "project":
             try:
-                entries = _turn_log_entries(turn, message, text, interrupted=stopped or error is not None)
+                run_id = selected.get("run_id") if selected is not None else view.get("run_id")
+                entries = _turn_log_entries(
+                    turn, message, text, interrupted=stopped or error is not None, run_id=run_id,
+                )
                 append_log_entries(
                     turn.workspace_path, session.session_id, entries,
                     server=action_context.server if action_context is not None else None,

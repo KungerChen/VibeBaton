@@ -1,5 +1,5 @@
 import './App.css';
-import { Component, lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type NotificationSettings, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
@@ -8,7 +8,7 @@ import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/gui
 import { recoveryRoute } from './components/guided/recoveryCopy';
 import { decisionLocatorToRoute } from './lib/decisionLocator';
 import { openDecisionInbox } from './components/guided/DecisionInbox';
-import { taskIdFromNodeId, type ModelUpgradeSession } from './components/guided/GuidedWorkbench';
+import type { ModelUpgradeSession } from './components/guided/GuidedWorkbench';
 import { MobileWorkbench, useMobileViewport } from './components/guided/MobileWorkbench';
 import { RemoteLoginView } from './components/guided/RemoteLoginView';
 import { SceneModeOffer } from './components/guided/SceneModeOffer';
@@ -155,6 +155,9 @@ function AppContent() {
   const effectiveRoute = openingRunLink ? BLUEPRINT_ROUTE : requestedView;
   const inLab = effectiveRoute.view === 'lab';
   const guidedView = useRef<HTMLDivElement>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const effectiveRunId = effectiveRoute.view === 'run' ? effectiveRoute.runId : null;
+  useEffect(() => { setSelectedTaskId(null); }, [effectiveRunId]);
   const [hasOpenedGuided, setHasOpenedGuided] = useState(!inLab);
   const [hasOpenedLab, setHasOpenedLab] = useState(inLab);
   const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' | 'settings' }>>({ view: 'blueprint' });
@@ -358,31 +361,16 @@ function AppContent() {
     return () => window.removeEventListener?.('keydown', onGlobalShortcut, true);
   }, []);
 
-  useLayoutEffect(() => {
-    const workbench = guidedView.current;
+  useEffect(() => {
     const selectedRun = effectiveRoute.view === 'run' ? effectiveRoute : null;
     const hash = route.view === 'none' ? '' : formatRoute(route);
-    const syncView = () => {
-      let taskId: string | null = null;
-      // The dock identifies the rendered run while a route can already point at the next one.
-      if (selectedRun && workbench?.querySelector?.('.bottom-dock')?.getAttribute('data-run') === selectedRun.runId) {
-        if (selectedRun.stage === 'build') {
-          const nodeId = workbench.querySelector('.guided-relay__node--selected')?.getAttribute('data-id');
-          taskId = nodeId ? taskIdFromNodeId(nodeId) : null;
-        } else {
-          taskId = workbench.querySelector('.node-detail-drawer__task-id')?.textContent ?? null;
-        }
-      }
-      assistantStore.setView({ route: hash, run_id: selectedRun?.runId ?? null, task_id: taskId, locale });
-    };
-    syncView();
-    if (!selectedRun || !workbench || typeof MutationObserver === 'undefined') return;
-    const observer = new MutationObserver(syncView);
-    observer.observe(workbench, {
-      subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'data-id', 'data-run'],
+    assistantStore.setView({
+      route: hash,
+      run_id: selectedRun?.runId ?? null,
+      task_id: selectedRun ? selectedTaskId : null,
+      locale,
     });
-    return () => observer.disconnect();
-  }, [route, effectiveRoute, locale]);
+  }, [route, effectiveRoute, selectedTaskId, locale]);
 
   useEffect(() => {
     if (mode === 'demo' && route.view === 'none') navigate({ view: 'lab' }, { replace: true });
@@ -908,6 +896,7 @@ function AppContent() {
             liveNowSec={liveNowSec}
             controlsBusy={controlsBusy}
             onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
+            onSelectedTaskChange={setSelectedTaskId}
             onChangeRun={runStore.changeRun}
             onRunArchivedChange={() => { refreshInbox(); void refreshBriefing(); void runStore.refresh(); }}
             onToast={push}

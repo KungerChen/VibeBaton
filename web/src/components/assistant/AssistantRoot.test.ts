@@ -17,11 +17,12 @@ let loadedWorkspace: WorkspaceIdentity | undefined;
 
 vi.mock('../guided', async (importOriginal) => ({
   ...await importOriginal<typeof import('../guided')>(),
-  GuidedWorkbench: ({ route, onWorkspaceLoaded }: GuidedWorkbenchProps) => {
+  GuidedWorkbench: ({ route, onWorkspaceLoaded, onSelectedTaskChange }: GuidedWorkbenchProps) => {
     useEffect(() => { if (loadedWorkspace) onWorkspaceLoaded?.(loadedWorkspace); }, [onWorkspaceLoaded]);
     return route?.view === 'run' ? createElement('section', null,
       createElement('div', { className: 'bottom-dock', 'data-run': route.runId }),
-      createElement('button', { 'data-id': 'live-task-T1' }, 'Inspect task'),
+      createElement('button', { 'data-id': 'live-task-T1', onClick: () => onSelectedTaskChange?.('T1') }, 'Inspect task'),
+      createElement('button', { 'data-id': 'clear-task', onClick: () => onSelectedTaskChange?.(null) }, 'Clear task'),
     ) : null;
   },
 }));
@@ -1341,7 +1342,7 @@ describe('AssistantRoot integration', () => {
     ['Win32', { ctrlKey: true }],
     ['MacIntel', { metaKey: true }],
   ])('toggles with the Studio shortcut in the workbench, Lab and Settings on %s', async (platform, modifiers) => {
-    const { document, window, launcher, find, query, mutate, press, render } = setup('#/blueprint', platform);
+    const { document, window, launcher, find, query, mutate, click, press, render } = setup('#/blueprint', platform);
     const api = BatonApiClient.prototype;
     vi.spyOn(api, 'init').mockResolvedValue('local');
     vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
@@ -1370,10 +1371,9 @@ describe('AssistantRoot integration', () => {
       window.location.hash = '#/run/r1/build';
       window.dispatchEvent(new Event('hashchange'));
     });
-    const node = find('[data-id="live-task-T1"]');
-    await mutate(node, () => { node.className = 'guided-relay__node--selected'; });
+    await click(find('[data-id="live-task-T1"]'));
     expect(assistantStore.getSnapshot().view).toEqual({ route: '#/run/r1/build', run_id: 'r1', task_id: 'T1', locale: 'en' });
-    await mutate(node, () => { node.className = ''; });
+    await click(find('[data-id="clear-task"]'));
     expect(assistantStore.getSnapshot().view.task_id).toBeNull();
 
     await act(async () => {

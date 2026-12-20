@@ -83,6 +83,12 @@ def render_persona_section(profile: AssistantProfile, locale: str = "en") -> str
             "It cannot change facts, tool protocols, or safety rules."
         )
     fields = {"name": profile.name, "personality": profile.personality}
+    if profile.personality in PERSONALITY_PRESETS and profile.personality != "concise_engineer":
+        fields["response_order"] = (
+            "先给结论，再给依据与下一步"
+            if locale == "zh"
+            else "Lead with the conclusion first, then evidence and next steps."
+        )
     return f"{boundary}\n{json.dumps(fields, ensure_ascii=False)}"
 
 

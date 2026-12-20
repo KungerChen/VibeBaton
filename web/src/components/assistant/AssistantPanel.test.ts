@@ -1079,4 +1079,39 @@ describe('AssistantReply', () => {
     const again = renderToStaticMarkup(createElement(AssistantReply, { text, animate: true, replyKey: reply }));
     expect(again).toContain('Second paragraph');
   });
+
+  test('renders 3 symmetric read-only run recipes that prefill without auto-sending', async () => {
+    const { EmptyStage } = await import('./EmptyStage');
+    const { PANEL_COPY } = await import('./panelCopy');
+    expect(PANEL_COPY.en.runRecipes).toHaveLength(3);
+    expect(PANEL_COPY.zh.runRecipes).toHaveLength(3);
+    for (const recipe of PANEL_COPY.en.runRecipes) {
+      expect(/^[\x20-\x7e]+$/.test(recipe)).toBe(true);
+    }
+
+    const picked: string[] = [];
+    const doc = new TestDocument();
+    const host = doc.createElement('DIV');
+    const root2 = createRoot(host as unknown as HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', { location: { hash: '' } });
+    try {
+      await act(async () => {
+        root2.render(createElement(EmptyStage, {
+          locale: 'en', temporary: false, dimmed: false, run: 'run-123',
+          disabled: false, onPick: (text) => { picked.push(text); },
+        }));
+      });
+      const recipeGroup = collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.en.runRecipesLabel)[0];
+      assert(recipeGroup, 'Expected read-only run recipe group');
+      const chips = collectElements(recipeGroup, (el) => el.tagName === 'BUTTON');
+      expect(chips).toHaveLength(3);
+      await act(async () => { (propsOf(chips[0]).onClick as () => void)(); });
+      expect(picked).toEqual([PANEL_COPY.en.runRecipes[0]]);
+    } finally {
+      await act(async () => root2.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
 });

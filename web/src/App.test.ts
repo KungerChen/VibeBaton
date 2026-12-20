@@ -6,6 +6,8 @@ import { assistantStore } from './components/assistant/assistantStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
 import { GlossaryDrawer } from './components/guided';
 import { GlossaryDrawer as RealGlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
+import appSource from './App.tsx?raw';
+import { HeaderBar } from './components/HeaderBar';
 import type { HeaderBarProps } from './components/types';
 import * as hashRoute from './lib/hashRoute';
 import { LANDING_TIMEOUT_MS } from './lib/locationLanding';
@@ -375,6 +377,8 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
     documentElement: { dataset: {} },
     addEventListener: add(docListeners),
     removeEventListener: (t: string, fn: () => void) => docListeners.get(t)?.delete(fn),
+    createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
+    createElementNS: (_ns: string, tag: string) => doc.createElement(tag),
     createElement: (tag: string) => ({ nodeType: 1, tagName: tag, ownerDocument: doc, addEventListener() {}, appendChild() {}, removeChild() {}, setAttribute() {}, removeAttribute() {} }),
   };
   const fetchImpl = vi.fn<typeof fetch>(async (path) => {
@@ -388,7 +392,11 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
         briefing: { window: 20, cursor: { event_id: 1, at: 10 }, has_attention: true, runs: [] },
       });
       case '/api/briefing/seen': return Response.json({ cursor: { event_id: 1, at: 10 }, run_id: null });
-      default: return Response.json({});
+      case '/api/workspace/info': return Response.json({ path: '/repo', generation: 1, workspace_key: 'snapkey' });
+      default:
+        return String(path).startsWith('/api/runs/run-1')
+          ? Response.json({ run: { id: 'run-1', status: 'WAITING_HUMAN' }, milestones: [], tasks: [], events: [] })
+          : Response.json({});
     }
   });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -416,8 +424,20 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
     });
     expect(fetchImpl.mock.calls.filter(([u]) => u === '/api/briefing/seen')).toHaveLength(1);
     expect(location.hash).toBe('#/blueprint');
+    // Verify snapkey from /api/inbox-briefing enters the hash route when opening an inbox item (34a note #1).
+    const headerCalls = vi.mocked(HeaderBar).mock.calls;
+    const lastInbox = headerCalls[headerCalls.length - 1]?.[0]?.inbox as { props?: { onOpen?: (x: typeof item) => void } } | undefined;
+    expect(typeof lastInbox?.props?.onOpen).toBe('function');
+    await act(async () => { lastInbox?.props?.onOpen?.(item); });
+    expect(location.hash).toContain('snapkey');
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+test('App.tsx no longer uses DOM scraper MutationObserver or node CSS selectors', () => {
+  expect(appSource).not.toContain('MutationObserver');
+  expect(appSource).not.toContain('.guided-relay__node--selected');
+  expect(appSource).not.toContain('.node-detail-drawer__task-id');
 });

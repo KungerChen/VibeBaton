@@ -88,8 +88,10 @@ def _markdown_sessions(
             f"- Started: {sanitize(summary['started_at'])}",
             f"- Updated: {sanitize(summary['updated_at'])}",
             f"- Messages: {summary['message_count']}",
-            "",
         ))
+        if summary.get("run_id"):
+            lines.append(f"- Run: {sanitize(summary['run_id'])}")
+        lines.append("")
         for record in records:
             lines.extend((
                 f"#### Message {sanitize(record['id'])}", "",
