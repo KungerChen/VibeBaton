@@ -2475,22 +2475,22 @@ export class BatonApiClient {
     return this.requestJson('/api/briefing');
   }
 
-  markBriefingSeen(runId?: string): Promise<BriefingSeenResponse> {
+  markBriefingSeen(runId?: string, expectedWorkspace?: WorkspaceIdentity): Promise<BriefingSeenResponse> {
     if (this.mode === 'demo') {
       return Promise.resolve({ cursor: { event_id: 0, at: 0 }, run_id: runId ?? null });
     }
     return this.requestJson<BriefingSeenResponse>('/api/briefing/seen', {
       method: 'POST',
-      body: runId === undefined ? {} : { run_id: runId },
+      body: { run_id: runId, ...(expectedWorkspace && { expected_workspace: expectedWorkspace }) },
     });
   }
 
-  recordBriefingLeave(): void {
-    if (this.mode !== 'local') return;
+  recordBriefingLeave(expectedWorkspace?: WorkspaceIdentity): void {
+    if (this.mode !== 'local' || !expectedWorkspace) return;
     void this.fetchImpl(`${this.baseUrl}/api/briefing/seen`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: '{}',
+      body: JSON.stringify({ expected_workspace: expectedWorkspace }),
       keepalive: true,
     }).catch(() => {});
   }

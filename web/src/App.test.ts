@@ -214,8 +214,16 @@ test('the inbox and briefing are not polled while the tab is hidden and are read
     expect(reads('/api/inbox')).toBe(inbox + 1);
     expect(reads('/api/briefing')).toBe(briefing + 1);
 
-    await show('hidden');
-    // Hiding the tab still records the leave, once.
+    const source = { path: '/project-a', generation: 1 };
+    await act(async () => { assistantStore.setCurrentWorkspace(source); });
+    await act(async () => {
+      assistantStore.setCurrentWorkspace({ path: '/project-b', generation: 2 });
+      documentObj.visibilityState = 'hidden';
+      visibility.forEach((listener) => listener());
+    });
+    expect(fetchImpl).toHaveBeenCalledWith('/api/briefing/seen', expect.objectContaining({
+      body: JSON.stringify({ expected_workspace: source }),
+    }));
     expect(reads('/api/briefing/seen')).toBe(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
     expect(reads('/api/inbox')).toBe(inbox + 1);

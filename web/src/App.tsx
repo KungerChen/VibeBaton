@@ -1,5 +1,5 @@
 import './App.css';
-import { Component, lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
@@ -525,13 +525,16 @@ function AppContent() {
     };
   }, [mode]);
 
+  const briefingWorkspace = useSyncExternalStore(
+    assistantStore.subscribe, () => assistantStore.getSnapshot().currentWorkspace ?? undefined, () => undefined,
+  );
   useEffect(() => {
     if (mode !== 'local' || authRequired) return;
     let sent = false;
     const leave = () => {
       if (sent) return;
       sent = true;
-      client.recordBriefingLeave();
+      client.recordBriefingLeave(briefingWorkspace);
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -547,7 +550,7 @@ function AppContent() {
       document.removeEventListener?.('visibilitychange', onVisibility);
       window.removeEventListener?.('pagehide', leave);
     };
-  }, [client, mode]);
+  }, [client, mode, authRequired, briefingWorkspace]);
 
   function openBriefing() {
     closeTermLensPopover();
@@ -606,8 +609,7 @@ function AppContent() {
 
   async function markBriefingRead(runId?: string) {
     try {
-      if (runId === undefined) await client.markBriefingSeen();
-      else await client.markBriefingSeen(runId);
+      await client.markBriefingSeen(runId, briefingWorkspace);
       await refreshBriefing();
     } catch (error) {
       push(errorMessage(error), 'err');

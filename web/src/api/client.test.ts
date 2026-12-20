@@ -1758,10 +1758,9 @@ test('Guided endpoints surface backend errors and stay unavailable in demo mode'
   expect(demoFetch).not.toHaveBeenCalled();
 });
 
-test('requestJson converts 2xx non-JSON responses into ApiError instead of raw SyntaxError, and recordBriefingLeave sends JSON headers and empty object body', async () => {
+test('requestJson converts 2xx non-JSON responses into ApiError instead of raw SyntaxError', async () => {
   const fetchImpl = healthyFetch()
-    .mockResolvedValueOnce(new Response('<html>Gateway Page</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }))
-    .mockResolvedValueOnce(Response.json({ cursor: { event_id: 1, at: 1 }, run_id: null }));
+    .mockResolvedValueOnce(new Response('<html>Gateway Page</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }));
   const client = new BatonApiClient('http://localhost', fetchImpl);
   await client.init();
 
@@ -1770,14 +1769,27 @@ test('requestJson converts 2xx non-JSON responses into ApiError instead of raw S
     status: 502,
     message: expect.stringContaining('/api/workspace/info'),
   });
+});
 
+test('晨报已读兼容旧请求，离开上报仅在有工作区身份时发送', async () => {
+  const workspace = { path: '/project', generation: 2 };
+  const seen = { cursor: { event_id: 1, at: 1 }, run_id: null };
+  const { client, fetchImpl } = await localClient(seen, seen, seen, seen, seen);
+  const url = '/api/briefing/seen';
+  await client.markBriefingSeen();
+  await client.markBriefingSeen('run-1');
+  await client.markBriefingSeen(undefined, workspace);
+  await client.markBriefingSeen('run-1', workspace);
   client.recordBriefingLeave();
-  expect(fetchImpl).toHaveBeenLastCalledWith('http://localhost/api/briefing/seen', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-    keepalive: true,
-  });
+  expect(fetchImpl).toHaveBeenCalledTimes(5);
+  client.recordBriefingLeave(workspace);
+  expect(fetchImpl.mock.calls.slice(1)).toEqual([
+    [url, jsonRequest('POST', {})],
+    [url, jsonRequest('POST', { run_id: 'run-1' })],
+    [url, jsonRequest('POST', { expected_workspace: workspace })],
+    [url, jsonRequest('POST', { run_id: 'run-1', expected_workspace: workspace })],
+    [url, { ...jsonRequest('POST', { expected_workspace: workspace }), keepalive: true }],
+  ]);
 });
 
 test('finalizeRun forwards stash_dirty only when true and restoreWorkspaceStash posts stash_sha', async () => {
