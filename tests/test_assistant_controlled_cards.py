@@ -143,19 +143,47 @@ class ControlledCardsTests(unittest.TestCase):
 
         # Policy/decision change after proposal returns stale card.
         d2 = self.server.store.open_decision(
-            "run-dec", "task_scope_amendment", "M1", "T1", None, reason="second decision",
+            "run-dec", "general", "M1", None, None, reason="policy version test",
         )
+        # B1: raising policy version AFTER proposing must return CARD_STALE (not CARD_FAILED).
         stale_card = propose(
             RESOLVE_DECISION_ACTION,
             {"run_id": "run-dec", "decision_id": d2, "decision": "reject"},
             self.ctx, self.server.card_registry, after_repo_read=True,
         )
-        self.server.store.resolve_decision(
-            "run-dec", "reject", "closed elsewhere", decision_id=d2,
-            expected_policy_version=stale_card.fingerprint[1], idempotency_key="other-actor", task_id="T1",
-        )
+        self.server.store.append_policy_baseline("run-dec", ("milestone_signoff", "final_merge"), 0, "bump-1")
         status, body = confirm_card(
             self.server, self.server.card_registry, self.server.assistant_sessions, stale_card.card_id, local_desktop=True,
+        )
+        self.assertEqual((status, body["code"]), (409, "CARD_STALE"))
+
+        # B1: proposing AFTER policy version was raised binds current version (1) and executes cleanly.
+        fresh_card = propose(
+            RESOLVE_DECISION_ACTION,
+            {"run_id": "run-dec", "decision_id": d2, "decision": "reject", "note": "after bump"},
+            self.ctx, self.server.card_registry, after_repo_read=True,
+        )
+        self.assertEqual(fresh_card.fingerprint[1], 1)
+        with patch.object(self.server.store, "launch_after_resolution", return_value=(4242, "RUNNING", None)):
+            status, body = confirm_card(
+                self.server, self.server.card_registry, self.server.assistant_sessions, fresh_card.card_id, local_desktop=True,
+            )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["status"], "executed")
+
+        # Transitioning to READY_FOR_FINAL_GATE after proposal must return CARD_STALE.
+        d3 = self.server.store.open_decision(
+            "run-dec", "general", "M1", None, None, reason="before final gate",
+        )
+        fg_card = propose(
+            RESOLVE_DECISION_ACTION,
+            {"run_id": "run-dec", "decision_id": d3, "decision": "approve"},
+            self.ctx, self.server.card_registry, after_repo_read=True,
+        )
+        with self.server.store._connect() as conn:
+            conn.execute("UPDATE runs SET status = ? WHERE id = ?", (RunStatus.READY_FOR_FINAL_GATE.value, "run-dec"))
+        status, body = confirm_card(
+            self.server, self.server.card_registry, self.server.assistant_sessions, fg_card.card_id, local_desktop=True,
         )
         self.assertEqual((status, body["code"]), (409, "CARD_STALE"))
 
@@ -184,16 +212,19 @@ class ControlledCardsTests(unittest.TestCase):
         self.assertIn("propose_execute_recovery", resume_desc)
         self.assertIn("propose_resume_run", rec_desc)
 
-        # Remote refusal.
+        # Remote refusal across confirm, refresh, and dismiss.
         card = propose(
             EXECUTE_RECOVERY_ACTION,
             {"run_id": "run-rec", "plan_id": plan_id},
             self.ctx, self.server.card_registry, after_repo_read=True,
         )
-        status, body = confirm_card(
-            self.server, self.server.card_registry, self.server.assistant_sessions, card.card_id, local_desktop=False,
-        )
-        self.assertEqual((status, body["code"]), (403, "LOCAL_DESKTOP_ONLY"))
+        for fn in (
+            lambda: confirm_card(self.server, self.server.card_registry, self.server.assistant_sessions, card.card_id, local_desktop=False),
+            lambda: refresh_card(self.server, self.server.card_registry, self.server.assistant_sessions, card.card_id, local_desktop=False),
+            lambda: dismiss_card(self.server.card_registry, self.server.assistant_sessions, card.card_id, local_desktop=False),
+        ):
+            status, body = fn()
+            self.assertEqual((status, body["code"]), (403, "LOCAL_DESKTOP_ONLY"))
 
         # Confirm on local desktop executes cleanly without deadlock.
         with patch.object(self.server.store, "launch_after_resolution", return_value=(4242, "RUNNING", None)):

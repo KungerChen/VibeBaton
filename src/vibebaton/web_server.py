@@ -3252,12 +3252,16 @@ def _retry_failed_for_server(
         if readiness_fn is not None:
             snapshot = readiness_fn(repo, cfg)
         else:
-            cache = _model_catalog_cache_path(server.credentials_path)
-            models = model_catalog.get_model_catalog(cache_path=cache)["models"]
-            ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
-            snapshot = build_readiness_snapshot(
-                repo, cfg, server.credentials_path, models=models, panel_ranking=ranking, scan_max_age_sec=0.0,
-            )
+            try:
+                cache = _model_catalog_cache_path(server.credentials_path)
+                models = model_catalog.get_model_catalog(cache_path=cache)["models"]
+                ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
+                snapshot = build_readiness_snapshot(
+                    repo, cfg, server.credentials_path, models=models, panel_ranking=ranking, scan_max_age_sec=0.0,
+                )
+            except (OSError, ValueError) as exc:
+                raise _SessionIOError(f"Provider readiness could not be checked: {exc}",
+                                      code="READINESS_UNAVAILABLE") from exc
         if provider not in _ready_providers(snapshot):
             raise _LineageError("PROVIDER_NOT_READY", f"Provider {provider!r} is not ready")
     return web_diagnosis.retry_failed_run(

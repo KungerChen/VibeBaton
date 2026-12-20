@@ -302,7 +302,8 @@ def execute_recovery_locked(
                 raise db.ActiveRunError("请等待旧执行者交锁后再试。")
             plan = _plan(origin, rid)
             plan.check(plan_id)
-        return 200, _execute_server(server, origin, plan, locale=locale)
+        result = _execute_server(server, origin, plan, locale=locale)
+        return (409, result) if result.get("state") == "blocked" else (200, result)
     except web._UnknownRun as exc:
         return 404, {"error": str(exc)}
     except (web._LineageError, db.ActiveRunError) as exc:

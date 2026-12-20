@@ -221,7 +221,9 @@ register_action(ActionDef(
 ))
 
 
-def _open_decision_row(ctx: ActionContext, run_id: str, decision_id: str) -> tuple[dict[str, object], dict[str, object]]:
+def _open_decision_row(
+    ctx: ActionContext, run_id: str, decision_id: str,
+) -> tuple[dict[str, object], dict[str, object], int]:
     store = ctx.server.store
     run = store.get_run(run_id)
     if run is None:
@@ -230,10 +232,13 @@ def _open_decision_row(ctx: ActionContext, run_id: str, decision_id: str) -> tup
         raise ActionError("final_gate_excluded")
     if run["status"] == RunStatus.SUPERSEDED.value or run["archived_at"] is not None:
         raise ActionError("run_terminal")
-    row = next((d for d in store.list_open_decisions(run_id) if d["decision_id"] == decision_id), None)
+    state = store.get_decision_state(run_id)
+    if state is None:
+        raise ActionError("decision_not_open")
+    row = next((d for d in state["open_decisions"] if d["decision_id"] == decision_id), None)
     if row is None:
         raise ActionError("decision_not_open")
-    return run, dict(row)
+    return run, dict(row), int(state["policy_version"])
 
 
 def _validate_resolve_decision(params: Mapping[str, object], ctx: ActionContext) -> dict[str, object]:
@@ -251,20 +256,19 @@ def _validate_resolve_decision(params: Mapping[str, object], ctx: ActionContext)
     return {"run_id": run_id, "decision_id": decision_id, "decision": decision, "note": note}
 
 
-def _resolve_decision_fingerprint(params: dict[str, object], ctx: ActionContext) -> tuple[str, int, str]:
-    run, row = _open_decision_row(ctx, str(params["run_id"]), str(params["decision_id"]))
-    return str(row["decision_id"]), int(row.get("policy_version") or 0), str(run["status"])
+def _resolve_decision_fingerprint(params: dict[str, object], ctx: ActionContext) -> tuple[str, int]:
+    _, row, version = _open_decision_row(ctx, str(params["run_id"]), str(params["decision_id"]))
+    return str(row["decision_id"]), version
 
 
 def _preview_resolve_decision(params: dict[str, object], ctx: ActionContext) -> Preview:
-    run, row = _open_decision_row(ctx, str(params["run_id"]), str(params["decision_id"]))
-    version = int(row.get("policy_version") or 0)
+    _, row, version = _open_decision_row(ctx, str(params["run_id"]), str(params["decision_id"]))
     target = row.get("task_id") or row.get("milestone_id") or params["run_id"]
     label = "待决策处理" if ctx.language == "zh" else "Decision resolution"
     return Preview(
         rows=[{"label": label, "before": f"open (v{version})", "after": str(params["decision"])}],
         notes=[f"{params['run_id']} · {params['decision_id']} · {target}"],
-        fingerprint=(str(row["decision_id"]), version, str(run["status"])),
+        fingerprint=(str(row["decision_id"]), version),
         relaxing=False,
     )
 
@@ -276,9 +280,9 @@ def _execute_resolve_decision(
 
     if card is None:
         raise ActionError("card_required")
-    _, version, _ = card.fingerprint
+    _, version = card.fingerprint
     run_id, decision_id = str(params["run_id"]), str(params["decision_id"])
-    _, row = _open_decision_row(ctx, run_id, decision_id)
+    _, row, _ = _open_decision_row(ctx, run_id, decision_id)
     task_id = str(row["task_id"]) if row.get("task_id") else None
     return _resolve_decision_locked(
         ctx.server, run_id, str(params["decision"]),
