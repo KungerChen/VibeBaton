@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 from . import review_repair as rr
+from .unattended_meter import unchanged_attempts
 from .review_repair import ReviewRequest
 from .schemas import RunLimitPause, TaskTier
 
@@ -106,6 +107,7 @@ class _RepairCall:
     active: rr.NodeState | None = None
     heal_limit: int = 0
     offset: int = 0
+    quota_resume: bool = False
 
 
 class RepairGateFailed(RepairStopped):
@@ -401,7 +403,10 @@ class RepairMixin:
                  and confirmed.get("allow_repair_effort_step_up") is True)
         return allow, shown
 
-    def _check_repair_control(self, run_id: str) -> None:
+    def _check_repair_control(self, run_id: str, *, settling: bool = False) -> None:
+        if (settling and self.store.get_run(run_id)["status"] == _engine.RunStatus.PAUSED
+                and not self.store.is_stop_requested(run_id) and self._phase_stopped(run_id)):
+            return
         self._check_dispatch_pause(run_id)
         if self.store.get_run(run_id)["status"] not in (_engine.RunStatus.PENDING, _engine.RunStatus.PLANNING, _engine.RunStatus.RUNNING):
             raise _engine.RunLimitPause()
@@ -579,6 +584,102 @@ class RepairMixin:
         return _engine.evidence.index_gate_suite(validation, self.store.get_events(node.run_id, limit=-1),
                                          workdir=workdir, require_receipts=require_receipts)
 
+    def _read_repair_receipt(self, row: dict, baseline: _engine.rr.RepairBaseline) -> tuple[_engine.rr.RepairReceipt, bytes]:
+        key = row.get("evidence_key", "")
+        if not re.fullmatch(r"repair/[0-9a-f]{32}", key):
+            raise _engine.RepairStopped("invalid_receipt_key")
+        root = self._runtime_dir(baseline.candidate.node.run_id)
+        path = root / (key + ".json")
+        try:
+            if path.resolve().parent != root.resolve() / "repair" or path.is_symlink():
+                raise _engine.RepairStopped("wrong_receipt_path")
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != row.get("details_digest"):
+                raise _engine.RepairStopped("changed_repair_receipt")
+            raw = json.loads(data)["receipt"]
+            receipt = _engine.rr.RepairReceipt(baseline, tuple(_engine.rr.RepairItem(**{**r, "files": tuple(r["files"])})
+                                                       for r in raw["repairs"]))
+            if raw["baseline"] != asdict(baseline):
+                raise _engine.RepairStopped("changed_repair_baseline")
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise _engine.RepairStopped("unreadable_repair_receipt") from exc
+        return receipt, data
+
+    def _verify_milestone_attempt(self, rid, mid, result, workdir):
+        state = self.store.get_repair_state(_engine.NodeKey(rid, "milestone", mid))
+        if state and _engine.rr.registered_dispatch(state):
+            _engine.git_ops.check_sealed_candidate(workdir, state.candidate)
+            self.store.log_event(rid, "phase_repair_unchanged", milestone_id=mid,
+                                 payload=dict(call_id=result.call_id, status=result.status))
+
+    def _paused_repair_calls(self, state, item, events, history) -> list:
+        """Take only the settled, proven unchanged suffix of a registered repair."""
+        if not item or not self.store.unattended_snapshot(state.node.run_id):
+            return []
+        calls = unchanged_attempts(events, history, state, item, _engine._REPAIR_NOT_STARTED)
+        return [_engine.rr.RepairAttempt(c["attempt"], c["provider"] + ":" + c["model"], c["artifact_key"])
+                for c in calls]
+
+    async def _integrate_milestone(
+        self, active: _engine.rr.NodeState, workdir: Path, source: str, target: str, before: str,
+        output: _engine.rr.Candidate, staged: _engine.rr.RepairRound | None = None,
+    ) -> tuple[_engine.rr.NodeState, _engine.rr.Candidate]:
+        """Preview just the current increment. Preserve the delivery base for full re-review."""
+        node = active.node
+        async with self._merge_lock:
+            self._check_repair_control(node.run_id, settling=True)
+            local = (output if output.base_sha == before else
+                     replace(output, candidate_id=uuid.uuid4().hex, base_sha=before))
+            if active.current_rounds:
+                item = replace(staged or active.current_rounds[-1], output_candidate=local)
+                preview = _engine.rr.apply_round(active, item)
+            else:
+                preview = replace(active, candidate=local, gate_suite=None)
+            ids = tuple(d["deferral_id"] for d in self.store.open_scope_deferrals(node.run_id, node.target_id))
+            facts = _engine.rr.ProgressFacts(local, (), None, (), ids, local if staged else None)
+            _engine.git_ops.seal_candidate_ref(self.repo_path, local)
+            recorded, facts, proof, _ = await self._publish_candidate(
+                preview, facts, _engine.rr.MergePath.INTERNAL, workdir, source, target,
+                f"fix({node.target_id}): integrate repair", node.target_id, {}, active=active)
+            intent = recorded.merge_intent
+            ready = _engine.rr.prepare_merge(preview, facts, intent)
+            # Squash integration changes the commit identity, never the checked tree.
+            _engine._run_git(workdir, ["update-ref", intent.source_ref, proof.result_sha, intent.source_sha])
+            integrated = self._integrated_candidate(active, intent, proof.result_sha)
+            _engine.git_ops.check_sealed_candidate(workdir, integrated)
+            _engine.git_ops.seal_candidate_ref(self.repo_path, integrated)
+            return self.store.finish_internal_merge(recorded, integrated, scoped=bool(staged),
+                                                    preview=ready, facts=facts), integrated
+
+    def _milestone_targets(
+        self, state: _engine.rr.NodeState, events: list[dict[str, Any]], *, offset: int = 0,
+    ) -> tuple[_engine.rr.RepairTarget, ...]:
+        """Ordinary fixes and round zero use the same authority as scoped milestone writers."""
+        snapshot = _engine.rr.decode_repair_snapshot(self._repair_snapshots(state.node.run_id)["milestone:"])
+        if snapshot.authorization.workspace != str(self.repo_path):
+            raise _engine.RepairStopped("wrong_milestone_workspace")
+        call = _engine._RepairCall(state, snapshot, "", _engine.TaskTier.CRITICAL, (), None, None,
+                                   active=state if offset else None, offset=offset, quota_resume=bool(offset))
+        route = self._repair_route(call, events, set())
+        auth = route.authorization
+        primary = _engine.rr._primary_seat(auth, True)
+        if not primary or route.control:
+            raise _engine.RepairStopped("milestone_authority_unavailable")
+        seats = (primary,) if _engine.rr._locked(primary, auth.seats, True) else _engine.rr._execution_seats(auth)
+        authorized = tuple(dict.fromkeys(
+            seat.target for seat in seats
+            if seat.target.role == "critical_executor" and _engine._retained_repair_seat(self.cfg, seat)
+        ))
+        targets = tuple(t for t in authorized if route.availability.get(t) == "ready")
+        if not targets:
+            maximum = self.cfg.policies.max_quota_sleep_sec
+            cooling = [(self.store.get_provider_cooldown(t.provider), t) for t in authorized
+                       if route.availability.get(t) == "cooldown"]
+            targets = tuple(t for seconds, t in sorted(cooling, key=lambda p: p[0]) if 0 <= seconds <= maximum)
+        if not targets:
+            raise _engine.RepairStopped("milestone_writer_unavailable")
+        return targets
+
     @staticmethod
     def _repair_review_data(
         state: _engine.rr.NodeState, delta: _engine.rr.DeltaManifest, receipt: _engine.rr.RepairReceipt,
@@ -619,6 +720,7 @@ class RepairMixin:
         grants: tuple[_engine.rr.ExactGrant, ...] = (), operations: Mapping[str, _engine.rr.RepairOperation] | None = None,
         regression: _engine.rr.RegressionProof | None = None,
         integration: tuple[str, str] | None = None,
+        _quota_resume: bool = False,
         _resumed_heal: tuple[_engine.rr.Candidate, tuple[_engine.rr.RepairAttempt, ...], str] | None = None,
     ) -> _engine.evidence.ReviewSample | _engine.rr.ScopeRequest:
         """Execute one v1 rejection through mechanical validation. M5 owns review dispatch and merge."""
@@ -636,7 +738,7 @@ class RepairMixin:
         if _resumed_heal:
             item = _engine.rr.registered_dispatch(origin)
             current, prior_attempts, failure = _resumed_heal
-            if (not milestone or not integration or not item or not item.issue_ids or not prior_attempts
+            if (milestone != bool(integration) or not item or not item.issue_ids or not prior_attempts
                     or current.node != node or current.cycle != origin.cycle or not failure):
                 raise _engine.RepairStopped("unconfirmed_gate_heal")
             # Recreate the original scope and routing input. The persisted state still
@@ -708,7 +810,9 @@ class RepairMixin:
                                   == origin.gate_suite.gate_suite_id], ensure_ascii=False)
         attempts = ()
         if _resumed_heal:
-            attempts, gate_result = prior_attempts, failure
+            attempts = prior_attempts
+            if not _quota_resume or current != origin.candidate:
+                gate_result = failure
         try:
             while True:
                 state = self.store.get_repair_state(node)
@@ -727,7 +831,9 @@ class RepairMixin:
                 result, _ = await self.invoke_repair(
                     node, prompt=prompt, workdir=workdir, artifact_key="repair_" + uuid.uuid4().hex,
                     allowed_files=scope.allowed_files, unchanged=unchanged, regression=regression,
-                    _origin=origin, _template=template, _offset=len(attempts), _heal_limit=limit)
+                    _origin=origin, _template=template, _offset=len(attempts), _heal_limit=limit,
+                    _quota_resume=_quota_resume)
+                _quota_resume = False
                 state = self.store.get_repair_state(node)
                 item = state.rounds[-1]
                 events = self.store.get_events(rid, limit=-1)
@@ -769,9 +875,18 @@ class RepairMixin:
                     charge = next(p for p in reversed(calls) if p.get("artifact_key") in
                                   {a.artifact_key for a in attempts} and (p["attempt"] == 1 or p.get("self_heal")))
                     used = state.repairs_used if milestone else self.store.get_task(rid, task_id)["self_heal_count"]
+                    parked = {}
+                    # Another call may settle the last slot during any wait before the next dispatch.
+                    if task_id and not exc.suite.environment_error and used < limit and self.store.unattended_snapshot(rid):
+                        _engine.git_ops.seal_candidate_ref(self.repo_path, current)
+                        parked = dict(heal_revision=state.revision, attempts=[asdict(a) for a in attempts],
+                                      reason=str(exc))
                     log("gate_failed", terminal=not exc.suite.environment_error and used >= limit,
                         receipt=asdict(receipt), charge_id=charge["call_id"],
-                        environment_error=bool(exc.suite.environment_error))
+                        environment_error=bool(exc.suite.environment_error), **parked)
+                    if parked:
+                        await _engine.wait_for_settlement(self.store, rid, self._phase_calls)
+                        self._check_repair_control(rid)
                     if milestone and exc.suite.environment_error:
                         if charge.get("self_heal"):
                             if not self.store.void_repair_heal(state, charge["call_id"], "gate_environment"):
@@ -836,6 +951,7 @@ class RepairMixin:
         self, node: _engine.NodeKey, *, prompt: str, workdir: Path, artifact_key: str, allowed_files: tuple[str, ...],
         regression: _engine.rr.RegressionProof | None = None, unchanged: Callable[[], bool] | None = None,
         _origin: _engine.rr.NodeState | None = None, _template: str = "", _offset: int = 0, _heal_limit: int = 0,
+        _quota_resume: bool = False,
     ) -> tuple[_engine.CLIResult, str]:
         """Dispatch a pending v1 rejection. The caller seals the round after checking the output.
 
@@ -874,12 +990,12 @@ class RepairMixin:
             raise _engine.RepairStopped("stale_self_heal")
         if _origin and not _offset and state != _origin:
             raise _engine.RepairStopped("stale_repair")
-        if state.repairs_used >= state.repair_limit and not (_offset and task_id):
+        if state.repairs_used >= state.repair_limit and not (_offset and (task_id or _quota_resume)):
             self._stop_repair_budget(state, task_id, milestone_id)
         plans = self._repair_snapshots(node.run_id)
         snapshot = _engine.rr.decode_repair_snapshot(plans[node.node_kind + ":" + (task_id or domain)])
         call = _engine._RepairCall(_origin or state, snapshot, domain, tier, allowed_files, regression, unchanged,
-                           _template, state if _offset else None, _heal_limit, _offset)
+                           _template, state if _offset else None, _heal_limit, _offset, _quota_resume)
         return await self._invoke_role(
             node.run_id, snapshot.authorization.escalate_role, prompt, workdir, artifact_key, {},
             task_id=task_id, milestone_id=milestone_id, repair_call=call,
@@ -936,6 +1052,8 @@ class RepairMixin:
                   and data.get("candidate_id") == state.candidate.candidate_id
                   and data.get("attempt", 0) <= call.offset):
                 if data.get("call_id") in voided:
+                    continue
+                if call.quota_resume and data["status"] == "rate_limited":
                     continue
                 if data["status"] != "ok":
                     failed.add(_engine.rr.RepairTarget.from_spec(data["role"], data["provider"], data["model"]))
@@ -1016,6 +1134,10 @@ class RepairMixin:
         heal_charge = None
         void_reason = ""
         stepped_up = took_over = False
+        healing = bool(active) and (not call.quota_resume or any(
+            p.get("self_heal") and p.get("cycle") == state.cycle and p.get("round") == item.round
+            and p.get("target_id") == node.target_id for e in self.store.get_events(rid, limit=-1)
+            if e["kind"] == "role_invoked" and (p := _engine.evidence._payload(e))))
         if active:
             prior_events = self.store.get_events(rid, limit=-1)
             voided = self._voided_heal_calls(prior_events, node)
@@ -1033,7 +1155,7 @@ class RepairMixin:
                         failed.add(_engine.rr.RepairTarget(**data["candidate_target"]))
 
         def choose(route: _engine.rr.RepairRouting) -> _engine.rr.RepairDecision:
-            decision = _engine.rr.choose_repair(state, route, self_heal=bool(call.active))
+            decision = _engine.rr.choose_repair(state, route, self_heal=healing)
             planned = decision.planned
             while decision.action == "wait":
                 waiting = decision.wait_target or decision.planned
@@ -1044,7 +1166,7 @@ class RepairMixin:
                 available = {t: "unavailable" if t.provider == waiting.provider else value
                              for t, value in route.availability.items()}
                 route = replace(route, availability=available)
-                decision = _engine.rr.choose_repair(state, route, self_heal=bool(call.active))
+                decision = _engine.rr.choose_repair(state, route, self_heal=healing)
                 if decision.action == "stop":
                     return replace(decision, reason="cooldown_exceeded", planned=planned)
             return decision
@@ -1087,7 +1209,7 @@ class RepairMixin:
             option = decision.option
             target = option.target if option else decision.wait_target or decision.planned
             plan_id = uuid.uuid4().hex
-            start = _engine.rr.repair_start(state, route, self_heal=bool(call.active))
+            start = _engine.rr.repair_start(state, route, self_heal=healing)
             details = dict(
                 routing_id=plan_id, node_kind=node.node_kind, target_id=node.target_id,
                 candidate_id=state.candidate.candidate_id, cycle=state.cycle, round=len(state.rounds) + 1,
@@ -1175,7 +1297,7 @@ class RepairMixin:
                     if call.template:
                         payload.update(template="prompts/repair_v1_worker.md", template_version=1,
                                        template_sha256=hashlib.sha256(call.template.encode()).hexdigest())
-                    if active and attempt == call.offset + 1:
+                    if active and not call.quota_resume and attempt == call.offset + 1:
                         payload.update(self_heal=True, heal_limit=call.heal_limit)
                     expected = active or (_engine.rr.apply_round(state, item) if attempt > 1 else state)
                     dispatched = self.store.register_repair_call(
@@ -1222,6 +1344,8 @@ class RepairMixin:
                         refund()
                     reason = status if status in _engine._REPAIR_NOT_STARTED and not call.unchanged else "unknown_write"
                     raise _engine.RepairStopped(reason)
+                if self.store.unattended_snapshot(rid):
+                    reason = "verified_unchanged"
                 refundable = refundable and status in (*_engine._REPAIR_NOT_STARTED, "auth_failed")
                 void_reason = status
                 if (status != "rate_limited" or res.quota_kind == "billing_exhausted"

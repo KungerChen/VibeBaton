@@ -425,9 +425,12 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     if args.repair_paths_digest is not None:
         print("[error] --repair-paths-digest requires --decision-id", file=sys.stderr)
         return 1
-    store.record_human_decision(args.run_id, args.decision, args.note)
+    result = store.record_human_decision(args.run_id, args.decision, args.note)
     print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
     if args.decision == "approve" and args.resume:
+        if store.unattended_snapshot(args.run_id) and result["run_status"] != RunStatus.RUNNING:
+            print(f"Run remains {result['run_status']}. Check pending decisions and phase limits.", file=sys.stderr)
+            return 1
         with store.daemon_launch(args.run_id, RunStatus.PAUSED):
             pid = _spawn_detached_daemon(repo, cfg_path, args.run_id)
         print(f"[ok] Resumed detached daemon (pid={pid})")

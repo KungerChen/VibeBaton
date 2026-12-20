@@ -1680,15 +1680,16 @@ def _lineage_approval_result(
 
 
 def _check_lineage_approval_in_conn(
-    conn: sqlite3.Connection, run: dict[str, Any], token: str,
+    conn: sqlite3.Connection, run: dict[str, Any], token: str | None,
 ) -> None:
     run_id = run["id"]
-    current = conn.execute("SELECT status, result_sha FROM runs WHERE id = ?", (run_id,)).fetchone()
+    current = conn.execute("SELECT status, result_sha FROM runs WHERE id = ? AND archived_at IS NULL", (run_id,)).fetchone()
     stop = conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
     owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
     if (not current or current["status"] != RunStatus.READY_FOR_FINAL_GATE.value
-            or current["result_sha"] != run["result_sha"] or stop or not owner or owner["token"] != token):
+            or current["result_sha"] != run["result_sha"] or stop or (owner["token"] if owner else None) != token):
         raise _LineageError("RUN_STALE", "Run changed during approval")
+    StateStore._check_phase_limits(conn, run_id, require_settled=True)
 
 
 def _record_final_gate_receipts(
@@ -7624,15 +7625,21 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     repo, pre_merge_head, source_head, worktree_root,
                     f"VibeBaton run {run_id}: merge {dev_branch} into {base_branch}",
                 )
-                _move_base_ref(repo, base_branch, pre_merge_head, merged_commit, verify_run=(dev_branch, source_head))
-                changed = _git_stdout(repo, "diff", "--name-only", pre_merge_head, merged_commit).splitlines()
-                extra.update(merged_commit=merged_commit, changed_files=changed)
+                approved = dict(backup_tag=backup_tag, base_branch=base_branch, dev_branch=dev_branch,
+                                merged_commit=merged_commit, pre_merge_head=pre_merge_head)
                 status = RunStatus.COMPLETED
-                store.update_run_status(run_id, status)
-                store.log_event(run_id, "final_gate_approved", actor="human", message=note,
-                                payload={"backup_tag": backup_tag, "base_branch": base_branch,
-                                         "dev_branch": dev_branch, "merged_commit": merged_commit,
-                                         "pre_merge_head": pre_merge_head})
+                with store._write_transaction(reap=True) if store.unattended_snapshot(run_id) else nullcontext() as conn:
+                    if conn:
+                        _check_lineage_approval_in_conn(conn, run, None)
+                    _move_base_ref(repo, base_branch, pre_merge_head, merged_commit, verify_run=(dev_branch, source_head))
+                    changed = _git_stdout(repo, "diff", "--name-only", pre_merge_head, merged_commit).splitlines()
+                    extra.update(merged_commit=merged_commit, changed_files=changed)
+                    if conn:
+                        conn.execute("UPDATE runs SET status=?, finished_at=? WHERE id=?", (status, time.time(), run_id))
+                        store._log_event_in_conn(conn, run_id, "final_gate_approved", actor="human", message=note, payload=approved)
+                    else:
+                        store.update_run_status(run_id, status)
+                        store.log_event(run_id, "final_gate_approved", actor="human", message=note, payload=approved)
             else:
                 # Only undo our own approved merge, and only while it is still the base head:
                 # a hard reset must never drop later user commits or other runs' merges.

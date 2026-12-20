@@ -1,0 +1,1407 @@
+"""Phase 33 §5. Exercise real executor locks and dispatches with an offline CLI."""
+import asyncio
+import json
+import multiprocessing
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tests import repair_fixtures as fx
+from tests.lineage_fixtures import LineageFixture
+from tests.test_limit_circuit_breaker import _format_toml_limits, _single_task_plan
+from vibebaton import cli, mcp_server
+from vibebaton.cli_runner import CLIResult
+from vibebaton.config import HotReloadConfig
+from vibebaton.db import ActiveRunError, StateStore
+from vibebaton.engine import OrchestrationEngine
+from vibebaton.report import compute_run_limit_state
+from vibebaton.schemas import RunLimitPause
+from vibebaton.unattended import PhaseLimits
+
+
+def compete(repo, rid, barrier, key):
+    store = StateStore(repo / ".baton/state.sqlite", workspace=repo)
+    engine = OrchestrationEngine(repo, HotReloadConfig(repo / ".baton/baton.toml"), store)
+    barrier.wait(timeout=30)
+    try:
+        asyncio.run(engine._invoke_role(rid, "tactical_planner", "plan", repo, key, {}))
+    except RunLimitPause:
+        pass
+
+
+class DispatchTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        fixture = self.enterContext(LineageFixture())
+        self.git = fixture.git
+        self.enterContext(patch.dict(os.environ, HOME=str(fixture.root), USERPROFILE=str(fixture.root),
+                                     GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                                     VIBEBATON_DISABLE_MODEL_SYNC="1"))
+        self.repo = fixture.repo.resolve()
+        baton = self.repo / ".baton"
+        baton.mkdir()
+        self.rfc = baton / "00_RFC.md"
+        self.rfc.write_text("# Feature\n## Verification & Acceptance Criteria\n1. Write output.\n")
+        self.config = baton / "baton.toml"
+        self.config.write_text(_format_toml_limits(max_invocations=1) + "\n[unattended]\nenabled = true\n")
+        self.store = StateStore(baton / "state.sqlite", workspace=self.repo)
+        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        self.plan = _single_task_plan()
+        self.calls = []
+        self.enterContext(patch("vibebaton.engine.run_provider_cli", self.provider))
+        self.enterContext(patch("vibebaton.engine.pricing.trigger_background_pricing_sync"))
+
+    async def provider(self, provider, *, extra_env, workdir, prompt, **kwargs):
+        role = extra_env["VIBEBATON_ROLE"]
+        self.calls.append(role)
+        if role.startswith("panel_"):
+            text = "# Report"
+        elif role == "tactical_planner":
+            text = json.dumps(self.plan)
+        elif role == "critical_executor":
+            (workdir / "fixed.txt").write_text("fixed")
+            text = "repaired"
+        elif role == "bulk_worker":
+            await asyncio.sleep(0.1)
+            output = workdir / "out"
+            output.mkdir(exist_ok=True)
+            (output / (extra_env["VIBEBATON_TASK_ID"] + ".txt")).write_text("done")
+            text = "implemented"
+        else:
+            text = fx.pass_review(prompt)
+            if role == "milestone_reviewer" and (workdir / "fixed.txt").exists():
+                text = json.dumps(dict(json.loads(text), delta_result="related"))
+        return CLIResult("ok", 0, text, "", 30, [], cost_usd=0.75)
+
+    def events(self, rid, kind):
+        return [json.loads(e["payload_json"]) for e in self.store.get_events(rid, limit=-1) if e["kind"] == kind]
+
+    def state(self, rid):
+        self.assertFalse(self.events(rid, "limits_in_force"))
+        return compute_run_limit_state(self.store.get_events(rid, limit=-1))
+
+    async def test_two_processes_one_slot_and_live_executor_exclusion(self):
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        ctx = multiprocessing.get_context("spawn")
+        barrier = ctx.Barrier(2)
+        workers = [ctx.Process(target=compete, args=(self.repo, rid, barrier, key)) for key in ("left", "right")]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(45)
+            self.assertEqual(worker.exitcode, 0)
+        self.assertEqual(len(self.events(rid, "role_invoked")), 1)
+        self.assertEqual(len(self.events(rid, "role_completed")), 1)
+        self.assertEqual(self.state(rid)["hits"], ["max_invocations"])
+        token = self.store.claim_run_execution(rid)
+        try:
+            self.store.update_phase_limits(rid, PhaseLimits(2, 0, 0, 0))
+            with self.assertRaises(ActiveRunError):
+                await self.engine.resume_run(rid)
+        finally:
+            self.store.release_run_execution(rid, token)
+        other = StateStore(self.store.db_path, workspace=self.repo.parent)
+        self.assertIsNone(other.unattended_snapshot(rid))
+        with self.assertRaises(ValueError):
+            other.resume_run(rid)
+        self.store.resume_run(rid)
+        self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
+
+    async def test_panel_reuses_settled_members_and_counts_synthesis_once(self):
+        rid = self.engine.create_run(self.rfc, mode="panel")
+        for n in range(1, 6):
+            self.store.update_phase_limits(rid, PhaseLimits(n, 0, 0, 0))
+            execute = self.engine.execute_run if n == 1 else self.engine.resume_run
+            self.assertEqual(await execute(rid), "PAUSED")
+            self.assertEqual(len(self.calls), n)
+            usage = self.state(rid)["usage"]
+            self.assertEqual((usage["invocations"], usage["reported_cost_usd"]), (n, n * 0.75))
+        self.assertEqual(len(set(self.calls)), 5)
+        self.assertEqual(self.calls[-2:], ["panel_synthesizer", "tactical_planner"])
+        self.assertEqual([p["purpose"] for p in self.events(rid, "role_invoked")], ["panel"] * 4 + ["planning"])
+        for n in (6, 7):
+            self.store.update_phase_limits(rid, PhaseLimits(n, 0, 0, 0))
+            await self.engine.stop_run_for_replan(rid)
+            rid = self.engine.create_run(self.rfc, parent_run_id=rid)
+            self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+            self.store = StateStore(self.store.db_path, workspace=self.repo)
+            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            self.assertEqual(self.state(rid)["usage"]["invocations"], n)
+            self.assertEqual(len(self.calls), n)
+
+    async def test_two_ready_tasks_drain_last_writer_before_lock_handoff(self):
+        tasks = self.plan["milestones"][0]["tasks"]
+        tasks.append(dict(tasks[0], id="T2"))
+        tasks[0]["reviewer_role"] = None
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(2, 1, 1, 0))
+        self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+        self.assertFalse(self.store.has_run_executor(rid))
+        self.assertEqual(self.calls, ["tactical_planner", "bulk_worker"])
+        self.assertEqual(len(self.events(rid, "role_completed")), 2)
+        self.assertEqual(self.state(rid)["hits"], ["max_invocations", "max_model_minutes", "max_reported_cost_usd"])
+        self.assertEqual(self.state(rid)["usage"]["reported_cost_usd"], 1.5)
+        self.assertEqual(len(self.events(rid, "phase_task_sealed")), 1)
+        for limits in (PhaseLimits(3, 1, 2, 0), PhaseLimits(3, 2, 1.5, 0)):
+            with self.assertRaises(ValueError):
+                self.store.update_phase_limits(rid, limits)
+        with self.assertRaises(ActiveRunError):
+            await self.engine.resume_run(rid)
+        self.store.update_phase_limits(rid, PhaseLimits(10, 10, 10, 0))
+        self.assertEqual(await self.engine.resume_run(rid), "READY_FOR_FINAL_GATE",
+                         (self.store.get_run(rid)["summary"], self.events(rid, "repair_stopped")))
+        self.assertEqual(self.calls.count("bulk_worker"), 2)
+        self.assertEqual(self.state(rid)["usage"]["invocations"], len(self.calls))
+
+    async def test_phase_stop_after_failed_first_gate_resumes_sealed_self_heals(self):
+        task = self.plan["milestones"][0]["tasks"][0]
+        task.update(max_self_heal=2, verify_cmd=f'"{sys.executable}" -c "assert open(\'out/T1.txt\').read() == \'3\'"')
+        rid = self.engine.create_run(self.rfc)
+        writes = []
+
+        async def writer(provider, **kwargs):
+            path = kwargs["workdir"] / "out/T1.txt"
+            if kwargs["extra_env"]["VIBEBATON_ROLE"] == "bulk_worker":
+                writes.append((path.read_text() if path.exists() else "", kwargs["prompt"]))
+            result = await self.provider(provider, **kwargs)
+            if kwargs["extra_env"]["VIBEBATON_ROLE"] == "bulk_worker":
+                path.write_text(str(len(writes)))
+            return result
+
+        await self._resume_two_writes(rid, writer)
+        self.assertEqual([content for content, _ in writes], ["", "1", "2"])
+        for _, prompt in writes[1:]:
+            self.assertIn("Mechanical verification gate FAILED", prompt)
+
+    async def _resume_two_writes(self, rid, writer):
+        with patch("vibebaton.engine.run_provider_cli", writer):
+            for n in (1, 2, 3):
+                self.store.update_phase_limits(rid, PhaseLimits(n + 1 if n < 3 else 10, 0, 0, 0))
+                run = self.engine.execute_run if n == 1 else self.engine.resume_run
+                self.assertEqual(await run(rid), "PAUSED" if n < 3 else "READY_FOR_FINAL_GATE",
+                                 (self.store.get_run(rid)["summary"], self.events(rid, "repair_stopped")))
+                self.assertEqual(self.store.get_task(rid, "T1")["attempts"], n)
+                self.assertEqual(len(self.events(rid, "task_allocated")), n)
+                self.assertEqual(self.state(rid)["usage"]["invocations"], len(self.calls))
+                self.assertEqual(self.state(rid)["usage"]["reworks"], n - 1)
+                self.store = StateStore(self.store.db_path, workspace=self.repo)
+                self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        self.assertIn("task_review", [p["purpose"] for p in self.events(rid, "role_invoked")])
+
+    async def test_whitelist_parks_clean_then_mixed_writes_before_self_healing(self):
+        task = self.plan["milestones"][0]["tasks"][0]
+        task.update(max_self_heal=2, verify_cmd=f'"{sys.executable}" -c "assert open(\'out/T1.txt\').read() == \'done\'"')
+        rid = self.engine.create_run(self.rfc)
+        inputs = []
+
+        async def writer(provider, **kwargs):
+            if kwargs["extra_env"]["VIBEBATON_ROLE"] == "bulk_worker":
+                path = kwargs["workdir"] / "out/T1.txt"
+                forbidden = kwargs["workdir"] / "forbidden.txt"
+                self.assertFalse(forbidden.exists())
+                inputs.append((path.read_text() if path.exists() else None, kwargs["prompt"]))
+                if len(inputs) < 3:
+                    forbidden.write_text("unwanted")
+                    if len(inputs) == 2:
+                        path.parent.mkdir(exist_ok=True)
+                        path.write_text("partial")
+                    self.calls.append("bulk_worker")
+                    return CLIResult("ok", 0, "attempt", "", 1, [])
+            return await self.provider(provider, **kwargs)
+
+        await self._resume_two_writes(rid, writer)
+        self.assertEqual([content for content, _ in inputs], [None, None, "partial"])
+        self.assertTrue(all("forbidden.txt" in prompt for _, prompt in inputs[1:]))
+
+    async def test_parked_failed_executor_resumes_takeover_only_once(self):
+        rid = self.engine.create_run(self.rfc)
+
+        async def writer(provider, **kwargs):
+            role = kwargs["extra_env"]["VIBEBATON_ROLE"]
+            if role in ("bulk_worker", "critical_executor"):
+                self.calls.append(role)
+                file = kwargs["workdir"] / "out/T1.txt"
+                if role == "bulk_worker":
+                    return CLIResult("error", 1, "", "interrupted", 1, ["offline"])
+                self.assertIn("interrupted", kwargs["prompt"])
+                file.parent.mkdir(exist_ok=True)
+                file.write_text("done")
+                return CLIResult("ok", 0, "done", "", 1, [])
+            return await self.provider(provider, **kwargs)
+
+        with patch("vibebaton.engine.run_provider_cli", writer):
+            self.store.update_phase_limits(rid, PhaseLimits(2, 0, 0, 0))
+            self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+            self.assertEqual(self.store.get_task(rid, "T1")["attempts"], 1)
+            self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 0))
+            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            self.assertEqual(await self.engine.resume_run(rid), "READY_FOR_FINAL_GATE",
+                             (self.calls, self.store.get_task(rid, "T1")["last_error"]))
+        self.assertEqual(self.calls[1:3], ["bulk_worker", "critical_executor"])
+        self.assertEqual(self.store.get_task(rid, "T1")["attempts"], 2)
+        self.assertEqual(self.events(rid, "task_escalated")[0]["reason"], "execution_failed")
+
+    async def test_paused_failed_gate_preserves_user_changes(self):
+        task = self.plan["milestones"][0]["tasks"][0]
+        task.update(max_self_heal=1, verify_cmd=f'"{sys.executable}" -c "raise SystemExit(1)"')
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(2, 0, 0, 0))
+        self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+        output = Path(self.store.get_task(rid, "T1")["worktree_path"]) / "out/T1.txt"
+        output.write_text("user edit")
+        self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 0))
+        self.assertEqual(await self.engine.resume_run(rid), "FAILED")
+        self.assertEqual(output.read_text(), "user edit")
+        self.assertEqual(self.calls, ["tactical_planner", "bulk_worker"])
+
+    async def test_gate_failure_waits_for_last_reserved_slot(self):
+        await self._check_parallel_writers("T1", "mechanical_gate_caught")
+
+    async def test_whitelist_failure_waits_for_last_reserved_slot(self):
+        await self._check_parallel_writers("T2", "whitelist_violation")
+
+    async def _check_parallel_writers(self, first, failure):
+        tasks = self.plan["milestones"][0]["tasks"]
+        tasks[0].update(max_self_heal=1, verify_cmd=f'"{sys.executable}" -c "assert open(\'out/T1.txt\').read() == \'done\'"')
+        tasks.append(dict(tasks[0], id="T2", verify_cmd=None))
+        rid = self.engine.create_run(self.rfc)
+        second, failed = asyncio.Event(), asyncio.Event()
+        log = self.store.log_event
+
+        def observe(*args, **kwargs):
+            result = log(*args, **kwargs)
+            if args[1] == failure:
+                failed.set()
+            return result
+
+        async def writer(provider, **kwargs):
+            if kwargs["extra_env"]["VIBEBATON_ROLE"] != "bulk_worker":
+                return await self.provider(provider, **kwargs)
+            folder = kwargs["workdir"]
+            task = kwargs["extra_env"]["VIBEBATON_TASK_ID"]
+            if task == first:
+                await asyncio.wait_for(second.wait(), 10)
+            else:
+                second.set()
+                await asyncio.wait_for(failed.wait(), 10)
+            if task == "T1":
+                (folder / "out").mkdir(exist_ok=True)
+                (folder / "out/T1.txt").write_text("partial")
+            else:
+                (folder / "forbidden.txt").write_text("out of scope")
+            return CLIResult("ok", 0, "attempt", "", 1, [])
+
+        self.store.update_phase_limits(rid, PhaseLimits(3, 0, 0, 0))
+        with patch("vibebaton.engine.run_provider_cli", writer), patch.object(self.store, "log_event", observe):
+            self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+        self.assertEqual(len(self.events(rid, "task_allocated")), 2)
+        self.assertEqual(len(self.events(rid, "phase_task_heal")), 2)
+        self.store.update_phase_limits(rid, PhaseLimits(12, 0, 0, 0))
+        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        self.assertEqual(await self.engine.resume_run(rid), "READY_FOR_FINAL_GATE")
+        self.assertEqual(self.state(rid)["usage"]["reworks"], 2)
+
+    async def test_cooldown_across_phase_stop_keeps_the_logical_write(self):
+        await self._check_cooling_writer("fake")
+
+    async def test_cooling_writer_parks_again_after_gate_failure(self):
+        await self._cooling_writer_then_heal(violation=False)
+
+    async def test_cooling_writer_parks_again_after_mixed_whitelist_violation(self):
+        await self._cooling_writer_then_heal(violation=True)
+
+    async def _cooling_writer_then_heal(self, *, violation):
+        task = self.plan["milestones"][0]["tasks"][0]
+        task.update(max_self_heal=1, verify_cmd=f'"{sys.executable}" -c "assert open(\'out/T1.txt\').read() == \'done\'"')
+        rid = self.engine.create_run(self.rfc)
+        feedback = "forbidden.txt" if violation else "Mechanical verification gate FAILED"
+        writes = []
+
+        async def writer(provider, **kwargs):
+            if kwargs["extra_env"]["VIBEBATON_ROLE"] == "bulk_worker":
+                path = kwargs["workdir"] / "out/T1.txt"
+                forbidden = kwargs["workdir"] / "forbidden.txt"
+                self.assertFalse(forbidden.exists())
+                writes.append((path.read_text() if path.exists() else None, kwargs["prompt"]))
+                if len(writes) == 1:
+                    return CLIResult("rate_limited", 1, "", "cooldown", 1, ["offline"], retry_after_sec=180)
+                if len(writes) == 2:
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text("partial")
+                    if violation:
+                        forbidden.write_text("unwanted")
+                    return CLIResult("ok", 0, "partial", "", 1, [])
+            return await self.provider(provider, **kwargs)
+
+        with patch("vibebaton.engine.run_provider_cli", writer):
+            for limit in (2, 3):
+                self.store.update_phase_limits(rid, PhaseLimits(limit, 0, 0, 0))
+                run = self.engine.execute_run if limit == 2 else self.engine.resume_run
+                self.assertEqual(await run(rid), "PAUSED")
+                self.assertEqual(self.store.get_task(rid, "T1")["attempts"], 1)
+                usage = self.state(rid)["usage"]
+                self.assertEqual((usage["invocations"], usage["reworks"]), (limit, 0))
+                self.store = StateStore(self.store.db_path, workspace=self.repo)
+                self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+                self.store.reset_provider_backoff("fake")
+            self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 0))
+            self.assertEqual(await self.engine.resume_run(rid), "READY_FOR_FINAL_GATE",
+                             self.events(rid, "repair_stopped"))
+        self.assertEqual([text for text, _ in writes], [None, None, "partial"])
+        self.assertIn(feedback, writes[-1][1])
+        parked = self.events(rid, "phase_task_heal")
+        self.assertEqual([(p["attempt"], p["resume_writer"], p["self_heal_count"]) for p in parked],
+                         [(1, True, 0), (1, False, 1)])
+        self.assertIn(feedback, parked[-1]["feedback"])
+        self.assertEqual(len(self.events(rid, "whitelist_violation" if violation else "mechanical_gate_caught")), 1)
+        self.assertEqual(self.store.get_task(rid, "T1")["attempts"], 2)
+        self.assertEqual(len(self.events(rid, "task_allocated")), 2)
+        usage = self.state(rid)["usage"]
+        self.assertEqual((usage["invocations"], usage["reworks"]), (6, 1))
+
+    async def test_fallback_across_phase_stop_keeps_the_logical_write(self):
+        self._configure_writer_backup()
+        await self._check_cooling_writer("backup")
+
+    def _configure_writer_backup(self):
+        config = self.config.read_text()
+        backup = config[config.index("[providers.fake]"):config.index("[roles.")].replace("providers.fake", "providers.backup")
+        self.config.write_text(config.replace("[roles.bulk_worker]", backup + "[roles.bulk_worker]\n"
+                                              'fallback = [{provider="backup", model="backup-model"}]'))
+        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+
+    async def _check_cooling_writer(self, expected):
+        rid = self.engine.create_run(self.rfc)
+
+        async def limited(provider, **kwargs):
+            if kwargs["extra_env"]["VIBEBATON_ROLE"] == "bulk_worker":
+                return CLIResult("rate_limited", 1, "", "cooldown", 1, ["offline"], retry_after_sec=10)
+            return await self.provider(provider, **kwargs)
+
+        self.store.update_phase_limits(rid, PhaseLimits(2, 0, 0, 0))
+        with patch("vibebaton.engine.run_provider_cli", limited):
+            self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+        if expected == "fake":
+            self.store.reset_provider_backoff("fake")
+        self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 1))
+        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+
+        async def recovered(provider, **kwargs):
+            self.store.reset_provider_backoff("fake")
+            return await self.provider(provider, **kwargs)
+
+        with patch("vibebaton.engine.run_provider_cli", recovered):
+            self.assertEqual(await self.engine.resume_run(rid), "READY_FOR_FINAL_GATE")
+        calls = [p["provider"] for p in self.events(rid, "role_invoked") if p["purpose"] == "task_execute"]
+        self.assertEqual(calls, ["fake", expected])
+        self.assertEqual(self.state(rid)["usage"]["reworks"], 0)
+        self.assertEqual(self.store.get_task(rid, "T1")["attempts"], 1)
+        self.assertEqual(len(self.events(rid, "task_allocated")), 1)
+
+    async def test_task_repair_gate_pause_resumes_same_round(self):
+        await self._paused_repair_gate(dirty=False)
+
+    async def test_task_repair_gate_pause_protects_user_edit(self):
+        await self._paused_repair_gate(dirty=True)
+
+    async def test_task_repair_gate_pauses_after_other_writer_settles(self):
+        await self._paused_repair_gate(dirty=False, overlap=True)
+
+    async def _paused_repair_gate(self, *, dirty, overlap=False, cooldown=None,
+                                  primary_failure=None, charged_error=False):
+        from tests.test_repair_task_sequences import TaskSequenceTests
+        from vibebaton.engine import RepairGateFailed
+        from vibebaton.review_repair import NodeKey
+
+        task = self.plan["milestones"][0]["tasks"][0]
+        task.update(max_self_heal=1, verify_cmd=f'"{sys.executable}" -c "assert open(\'out/T1.txt\').read() != \'broken\'"')
+        rid = self.engine.create_run(self.rfc)
+        limit = 5 if overlap or primary_failure == "auth_failed" else 4
+        self.store.update_phase_limits(rid, PhaseLimits(limit, 0, 0, 0))
+        node = NodeKey(rid, "task", "T1")
+        writes = []
+        if overlap:
+            validate = self.engine.validate_candidate
+            pending = asyncio.get_running_loop().create_future()
+            other = dict(purpose="task_execute", call_id="other", node_kind="task", target_id="T2", cycle=0,
+                         artifact_key="T2_exec_1", role="bulk_worker", provider="fake", model="fake-model")
+
+            def settle():
+                self.store.log_event(rid, "role_completed", task_id="T2", payload=dict(other, status="ok"))
+                self.engine._phase_calls.pop(pending)
+                pending.set_result(None)
+
+            async def competing_gate(*args, **kwargs):
+                try:
+                    return await validate(*args, **kwargs)
+                except RepairGateFailed:
+                    self.store.log_event(rid, "role_invoked", task_id="T2", payload=other)
+                    self.engine._phase_calls[pending] = rid
+                    self.assertEqual(self.state(rid)["hits"], ["max_invocations"])
+                    self.assertIsNone(self.state(rid)["limit_pause"])
+                    asyncio.get_running_loop().call_soon(settle)
+                    raise
+
+            self.engine.validate_candidate = competing_gate
+
+        async def provider(target, **kwargs):
+            call = self.events(rid, "role_invoked")[-1]
+            if call["purpose"] == "task_review":
+                state = self.store.get_repair_state(node)
+                if writes:
+                    reply = TaskSequenceTests.review_raw(self, state, "PASS")
+                else:
+                    reply = json.loads(fx.pass_review(kwargs["prompt"]))
+                    verdict = "MINOR_FIX" if cooldown == "backup" else "MAJOR_REWORK"
+                    reply.update(verdict=verdict, blocking_issues=[dict(
+                        file="out/T1.txt", tier="blocking", category="content", line=1,
+                        criterion="AC-1", message="Incomplete output", suggested_fix="Finish output",
+                        verification="Inspect contents")])
+            elif call["purpose"] == "task_repair":
+                path = kwargs["workdir"] / "out/T1.txt"
+                if primary_failure and call["attempt"] == 1:
+                    if primary_failure == "auth_failed":
+                        return CLIResult("auth_failed", 1, "", "expired", 1, ["offline"])
+                    return CLIResult("error", 127, "", "missing", 0, [], failure_kind="startup_error")
+                writes.append(path.read_text())
+                if cooldown and len(writes) == 1:
+                    return self._repair_failure_at_limit(charged_error)
+                if cooldown:
+                    self.store.reset_provider_backoff("fake")
+                path.write_text("broken" if len(writes) == 1 else "complete")
+                reply = dict(candidate_id=call["candidate_id"], repairs=[dict(
+                    id="B001", action="as_suggested", files=["out/T1.txt"],
+                    reason="Finish output", verification="Inspect contents")])
+            elif call["purpose"] == "milestone_review":
+                reply = json.loads(fx.pass_review(kwargs["prompt"]))
+                reply["issue_checks"] = [dict(id="task/T1/B001", result="resolved", refs=["H1"],
+                                              evidence="The final output is complete")]
+            else:
+                return await self.provider(target, **kwargs)
+            return CLIResult("ok", 0, json.dumps(reply), "", 1, [])
+
+        with patch("vibebaton.engine.run_provider_cli", provider):
+            self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+            path = Path(self.store.get_task(rid, "T1")["worktree_path"]) / "out/T1.txt"
+            self.assertEqual(writes, ["done"])
+            if cooldown:
+                self.assertEqual(path.read_text(), "done")
+                self.assertEqual(self.state(rid)["usage"]["invocations"], limit)
+                if charged_error:
+                    self.assertAlmostEqual(self.state(rid)["usage"]["reported_cost_usd"], 1.8)
+                if primary_failure:
+                    first, second = [p for p in self.events(rid, "role_completed") if p.get("purpose") == "task_repair"]
+                    outcome = first["failure_kind"] if primary_failure == "startup_error" else first["status"]
+                    self.assertEqual((outcome, second["status"]), (primary_failure, "rate_limited"))
+                    self.store.reset_provider_backoff("backup")
+                elif cooldown == "fake":
+                    self.store.reset_provider_backoff("fake")
+            if dirty:
+                path.write_text("user edit")
+            self.store = StateStore(self.store.db_path, workspace=self.repo)
+            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            self.store.update_phase_limits(rid, PhaseLimits(12, 0, 0, 0))
+            result = await self.engine.resume_run(rid)
+        if dirty:
+            self.assertEqual(path.read_text(), "user edit")
+            self.assertEqual(writes, ["done"])
+            self.assertNotEqual(result, "READY_FOR_FINAL_GATE")
+            return
+        self.assertEqual(result, "READY_FOR_FINAL_GATE", (self.store.get_run(rid)["summary"], self.events(rid, "repair_stopped")))
+        self.assertEqual(writes, ["done", "done" if cooldown else "broken"])
+        if cooldown:
+            self.assertEqual(self.state(rid)["usage"]["reworks"], 1)
+        calls = [p for p in self.events(rid, "role_completed") if p.get("purpose") == "task_repair"]
+        if charged_error:
+            self.assertEqual([p["status"] for p in calls], ["error", "ok"])
+            self.assertAlmostEqual(self.state(rid)["usage"]["reported_cost_usd"], 1.8)
+        if cooldown:
+            expected = ["fake", "backup", "backup"] if primary_failure else ["fake", cooldown]
+            self.assertEqual([p["provider"] for p in calls], expected)
+        attempts = [(1, 1), (1, 2), (1, 3)] if primary_failure else [(1, 1), (1, 2)]
+        self.assertEqual([(p["round"], p["attempt"]) for p in calls], attempts)
+        self.assertEqual(len({p["candidate_id"] for p in calls}), 1)
+        self.assertEqual(self.store.get_repair_state(node).rounds[0].allowed_files, ("out/T1.txt",))
+        refunds = 1 if primary_failure == "startup_error" else 0
+        self.assertEqual(self.state(rid)["usage"]["invocations"], len(self.events(rid, "role_invoked")) - refunds)
+
+    async def test_expert_repair_consumes_one_rework_and_parks_before_recheck(self):
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 1))
+
+        async def reject_then_repair(provider, **kwargs):
+            call = self.events(rid, "role_invoked")[-1]
+            if call["purpose"] == "task_review":
+                reply = json.loads(fx.pass_review(kwargs["prompt"]))
+                reply.update(verdict="MAJOR_REWORK", blocking_issues=[dict(
+                    file="out/T1.txt", tier="blocking", category="content", line=1,
+                    criterion="AC-1", message="Incomplete output", suggested_fix="Finish output",
+                    verification="Inspect contents")])
+            elif call["purpose"] == "task_repair":
+                (kwargs["workdir"] / "out/T1.txt").write_text("complete")
+                reply = dict(candidate_id=call["candidate_id"], repairs=[dict(
+                    id="B001", action="as_suggested", files=["out/T1.txt"],
+                    reason="Finish output", verification="Inspect contents")])
+            else:
+                return await self.provider(provider, **kwargs)
+            return CLIResult("ok", 0, json.dumps(reply), "", 1, [])
+
+        with patch("vibebaton.engine.run_provider_cli", reject_then_repair):
+            self.assertEqual(await self.engine.execute_run(rid), "PAUSED", self.store.get_run(rid)["summary"])
+        self.assertEqual([e["purpose"] for e in self.events(rid, "role_completed")],
+                         ["planning", "task_execute", "task_review", "task_repair"])
+        self.assertEqual(self.state(rid)["hits"], ["max_reworks"])
+        self.assertEqual(self.state(rid)["usage"]["reworks"], 1)
+        self.assertTrue(self.events(rid, "task_escalated"))
+
+    async def test_exhausted_daemon_and_approval_cannot_restart(self):
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        args = ["--repo", str(self.repo), "--run-id", rid]
+        for _ in range(2):
+            daemon = subprocess.run([sys.executable, "-P", "-m", "vibebaton", "daemon", *args], cwd=self.repo,
+                                    env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")),
+                                    capture_output=True, timeout=60)
+            self.assertEqual(daemon.returncode, 0, daemon.stderr)
+            self.assertEqual(self.store.get_run(rid)["status"], "PAUSED")
+            self.assertEqual([p["purpose"] for p in self.events(rid, "role_invoked")], ["planning"])
+        with patch("vibebaton.engine.diagnosis.auto_diagnose_failed_run") as diagnose:
+            self.assertEqual(await self.engine._after_run_failed(rid), "PAUSED")
+            diagnose.assert_not_called()
+        server = mcp_server.VibeBatonMCPServer(self.repo)
+        with patch.object(mcp_server, "_spawn_detached_daemon") as spawn, patch.object(cli, "_spawn_detached_daemon", spawn):
+            with self.assertRaises(ActiveRunError):
+                server.dispatch_tool("baton_control", dict(run_id=rid, action="resume"))
+            server.dispatch_tool("baton_resolve", dict(run_id=rid, decision="approve"))
+            cli.main(["resolve", *args, "--decision", "approve", "--resume"])
+            spawn.assert_not_called()
+        self.assertEqual(self.store.get_run(rid)["status"], "PAUSED")
+        self.assertFalse(self.store.has_run_executor(rid))
+        self.assertEqual(len(self.events(rid, "role_invoked")), 1)
+        attention, = self.events(rid, "human_attention_required")
+        self.assertIn("max_invocations", attention["message"])
+        self.assertIn("manually", attention["action_hint"])
+
+    async def test_milestone_repair_cooldown_resumes_same_round(self):
+        await self._paused_milestone_repair()
+
+    async def test_milestone_repair_cooldown_protects_user_edit(self):
+        await self._paused_milestone_repair(dirty=True)
+
+    async def test_milestone_repair_cooldown_allows_authorized_fallback(self):
+        await self._milestone_with_backup(auth_failed=False)
+
+    async def test_milestone_repair_cooldown_after_primary_auth_failure(self):
+        await self._milestone_with_backup(auth_failed=True)
+
+    async def _milestone_with_backup(self, *, auth_failed=False, charged_error=False):
+        from tests.test_repair_routing import entry
+        from vibebaton.review_repair import RepairTarget
+
+        self._configure_writer_backup()
+        self.config.write_text(self.config.read_text().replace("[roles.critical_executor]",
+            '[roles.critical_executor]\nfallback = [{provider="backup", model="backup-model"}]'))
+        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        target = RepairTarget.from_spec("critical_executor", "backup", "backup-model")
+        with patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": [entry(target)]}):
+            await self._paused_milestone_repair(expected="backup", auth_failed=auth_failed, charged_error=charged_error)
+
+    async def test_milestone_repair_failed_gate_resumes_after_integration(self):
+        await self._paused_milestone_repair(gate=True)
+
+    async def test_milestone_repair_failed_gate_protects_user_edit(self):
+        await self._paused_milestone_repair(gate=True, dirty=True)
+
+    async def _paused_milestone_repair(self, *, dirty=False, expected="fake", auth_failed=False,
+                                       gate=False, charged_error=False):
+        milestone = self.plan["milestones"][0]
+        milestone["tasks"][0]["reviewer_role"] = None
+        milestone["gate_commands"] = [f'"{sys.executable}" -c "open(\'out/T1.txt\').close()"']
+        if gate:
+            milestone["gate_commands"] = [f'"{sys.executable}" -c "assert open(\'out/T1.txt\').read() != \'broken\'"']
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(5 if auth_failed else 4, 0, 0, 0))
+        attempts = []
+
+        async def provider(target, **kwargs):
+            call = self.events(rid, "role_invoked")[-1]
+            if call["purpose"] == "milestone_review":
+                reply = json.loads(fx.pass_review(kwargs["prompt"]))
+                if attempts:
+                    issue = "milestone/M1/B001"
+                    reply.update(delta_result="related", issue_checks=[dict(
+                        id=issue, result="resolved", refs=["H1"], evidence="Output is complete")],
+                        change_checks=[dict(id="H1", issue_ids=[issue], result="related", evidence="Output completed")])
+                else:
+                    reply.update(verdict="MINOR_FIX", blocking_issues=[dict(
+                        file="out/T1.txt", tier="blocking", category="content", line=1, criterion="AC-1",
+                        message="Incomplete output", suggested_fix="Finish output", verification="Inspect contents")])
+            elif call["purpose"] == "milestone_repair":
+                path = kwargs["workdir"] / "out/T1.txt"
+                if auth_failed and call["attempt"] == 1:
+                    return CLIResult("auth_failed", 1, "", "expired", 1, ["offline"])
+                attempts.append(path)
+                if len(attempts) == 1 and not gate:
+                    return self._repair_failure_at_limit(charged_error)
+                self.store.reset_provider_backoff("fake")
+                path.write_text("broken" if gate and len(attempts) == 1 else "complete")
+                reply = dict(candidate_id=call["candidate_id"], repairs=[dict(
+                    id="B001", action="as_suggested", files=["out/T1.txt"],
+                    reason="Finish output", verification="Inspect contents")])
+            else:
+                return await self.provider(target, **kwargs)
+            return CLIResult("ok", 0, json.dumps(reply), "", 1, [])
+
+        with patch("vibebaton.engine.run_provider_cli", provider):
+            self.assertEqual(await self.engine.execute_run(rid), "PAUSED", self.events(rid, "milestone_blocked"))
+            path, = attempts
+            self.assertEqual(path.read_text(), "broken" if gate else "done")
+            if gate:
+                self.assertEqual(len(self.events(rid, "milestone_fix_applied")), 1)
+                self.assertFalse(self.events(rid, "gate_receipt")[-1]["passed"])
+            self.assertEqual(self.state(rid)["usage"]["invocations"], 5 if auth_failed else 4)
+            if charged_error:
+                self.assertAlmostEqual(self.state(rid)["usage"]["reported_cost_usd"], 1.8)
+            if dirty:
+                path.write_text("user edit")
+            self.store = StateStore(self.store.db_path, workspace=self.repo)
+            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            if auth_failed or expected == "fake":
+                self.store.reset_provider_backoff(expected)
+            self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 0))
+            result = await self.engine.resume_run(rid)
+        if dirty:
+            self.assertEqual(path.read_text(), "user edit")
+            self.assertEqual(attempts, [path])
+            self.assertNotEqual(result, "READY_FOR_FINAL_GATE")
+            return
+        self.assertEqual(result, "READY_FOR_FINAL_GATE", self.events(rid, "milestone_blocked"))
+        calls = [p for p in self.events(rid, "role_completed") if p.get("purpose") == "milestone_repair"]
+        sequence = [(1, 1, "fake"), (1, 2, expected)]
+        if auth_failed:
+            sequence.append((1, 3, "backup"))
+        self.assertEqual([(p["round"], p["attempt"], p["provider"]) for p in calls], sequence)
+        self.assertEqual(len({p["candidate_id"] for p in calls}), 1)
+        statuses = ["auth_failed", "rate_limited", "ok"] if auth_failed else ["rate_limited", "ok"]
+        if charged_error:
+            statuses = ["error", "ok"]
+            self.assertAlmostEqual(self.state(rid)["usage"]["reported_cost_usd"], 1.8)
+        if gate:
+            statuses = ["ok", "ok"]
+            self.assertTrue(calls[-1]["self_heal"])
+            self.assertTrue(self.events(rid, "gate_receipt")[-1]["passed"])
+        self.assertEqual([p["status"] for p in calls], statuses)
+        self.assertEqual(len(self.events(rid, "milestone_fix_round")), 2 if gate else 1)
+        self.assertEqual(len(self.events(rid, "milestone_fix_applied")), 2 if gate else 1)
+        usage = self.state(rid)["usage"]
+        # The first logical write of this milestone is free, including its cooldown retry.
+        self.assertEqual((usage["invocations"], usage["reworks"]), (7 if auth_failed else 6, 1 if gate else 0))
+
+    async def test_mechanical_fix_resumes_cooling_writer(self):
+        await self._cooling_mechanical_fix()
+
+    async def test_mechanical_fix_preserves_user_edit_during_cooldown(self):
+        await self._cooling_mechanical_fix(dirty=True)
+
+    async def test_mechanical_fix_resumes_with_authorized_backup(self):
+        self._authorize_fix_backup()
+        await self._cooling_mechanical_fix(expected="backup")
+
+    def _authorize_fix_backup(self):
+        from tests.test_repair_routing import entry
+        from vibebaton.review_repair import RepairTarget
+
+        self._configure_writer_backup()
+        self.config.write_text(self.config.read_text().replace("[roles.critical_executor]",
+            '[roles.critical_executor]\nfallback = [{provider="backup", model="backup-model"}]'))
+        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        target = RepairTarget.from_spec("critical_executor", "backup", "backup-model")
+        self.enterContext(patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": [entry(target)]}))
+
+    async def _cooling_mechanical_fix(self, *, dirty=False, expected="fake"):
+        milestone = self.plan["milestones"][0]
+        milestone["tasks"][0]["reviewer_role"] = None
+        milestone["gate_commands"] = [f'"{sys.executable}" -c "open(\'fixed.txt\').close()"']
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(3, 0, 0, 0))
+        writes = []
+
+        async def worker(provider, **kwargs):
+            if kwargs["extra_env"]["VIBEBATON_ROLE"] == "critical_executor":
+                writes.append(kwargs["workdir"] / "fixed.txt")
+                if len(writes) == 1:
+                    return CLIResult("rate_limited", 1, "", "cooldown", 1, ["offline"], retry_after_sec=180)
+                self.store.reset_provider_backoff("fake")
+            return await self.provider(provider, **kwargs)
+
+        with patch("vibebaton.engine.run_provider_cli", worker):
+            self.assertEqual(await self.engine.execute_run(rid), "PAUSED")
+            path, = writes
+            self.assertEqual(self.state(rid)["usage"]["invocations"], 3)
+            if dirty:
+                path.write_text("user edit")
+            self.store = StateStore(self.store.db_path, workspace=self.repo)
+            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            if expected == "fake":
+                self.store.reset_provider_backoff("fake")
+            self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 0))
+            status = await self.engine.resume_run(rid)
+        if dirty:
+            self.assertNotEqual(status, "READY_FOR_FINAL_GATE")
+            self.assertEqual(path.read_text(), "user edit")
+            self.assertEqual(writes, [path])
+            self.assertFalse(self.events(rid, "milestone_fix_applied"))
+            return
+        self.assertEqual(status, "READY_FOR_FINAL_GATE", self.events(rid, "milestone_blocked"))
+        calls = [p for p in self.events(rid, "role_completed") if p["purpose"] == "milestone_repair"]
+        self.assertEqual([(p["round"], p["attempt"], p["provider"]) for p in calls], [(1, 1, "fake"), (1, 2, expected)])
+        self.assertEqual(calls[0]["candidate_id"], calls[1]["candidate_id"])
+        self.assertEqual([p["status"] for p in calls], ["rate_limited", "ok"])
+        self.assertEqual(len(self.events(rid, "milestone_fix_round")), 1)
+        self.assertEqual(len(self.events(rid, "milestone_fix_applied")), 1)
+        self.assertEqual([p["passed"] for p in self.events(rid, "gate_receipt") if p["scope"] == "milestone"],
+                         [False, True])
+        self.assertEqual(self.events(rid, "role_completed")[-1]["purpose"], "milestone_review")
+        usage = self.state(rid)["usage"]
+        self.assertEqual((usage["invocations"], usage["reworks"]), (5, 0))
+
+    async def test_human_amendment_resumes_cooling_writer(self):
+        await self._cooling_amendment(human=True)
+
+    async def test_policy_amendment_uses_backup_after_prior_gate_failure(self):
+        self._authorize_fix_backup()
+        await self._cooling_amendment(human=False, prior_gate=True)
+
+    async def test_amendment_preserves_user_edit_during_cooldown(self):
+        await self._cooling_amendment(human=True, dirty=True)
+
+    async def test_missing_unattended_keeps_legacy_milestone_events(self):
+        await self._legacy_milestone_events("")
+
+    async def test_disabled_unattended_keeps_legacy_milestone_events(self):
+        await self._legacy_milestone_events("\n[unattended]\nenabled = false\n")
+
+    async def _legacy_milestone_events(self, section):
+        from vibebaton.approval_policy import resolve_launch_policy
+
+        self.config.write_text(_format_toml_limits() + section)
+        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        milestone = self.plan["milestones"][0]
+        milestone["tasks"][0]["reviewer_role"] = None
+        milestone["gate_commands"] = [f'"{sys.executable}" -c "open(\'fixed.txt\').close()"']
+        policy = resolve_launch_policy("overnight", "final_gate_only", [])
+        rid = self.engine.create_run(self.rfc, approval_policy=policy)
+
+        async def worker(provider, **kwargs):
+            call = self.events(rid, "role_invoked")[-1]
+            if call.get("purpose") == "milestone_review" and not self.events(rid, "auto_approved"):
+                review = json.loads(fx.pass_review(kwargs["prompt"], "Restore the original default"))
+                review.update(verdict="PLAN_AMENDMENT", changes_rfc=False)
+                return CLIResult("ok", 0, json.dumps(review), "", 1, [])
+            if call.get("decision_kind") == "milestone_amendment":
+                (kwargs["workdir"] / "out/T1.txt").write_text("restored")
+            return await self.provider(provider, **kwargs)
+
+        with patch("vibebaton.engine.run_provider_cli", worker):
+            self.assertEqual(await self.engine.execute_run(rid), "READY_FOR_FINAL_GATE")
+        # Payloads recorded on 80c9639e. Bind generated IDs to the corresponding round and approval.
+        self.assertFalse(self.events(rid, "unattended_snapshot"))
+        self.assertEqual(self.events(rid, "milestone_gate_failed"), [{}])
+        approval, = self.events(rid, "auto_approved")
+        self.assertEqual(approval["decision_kind"], "milestone_amendment")
+        rounds = self.events(rid, "milestone_fix_round")
+        sent = [p for p in self.events(rid, "role_invoked") if p.get("purpose") == "milestone_repair"]
+        done = [p for p in self.events(rid, "role_completed") if p.get("purpose") == "milestone_repair"]
+        for n, (kind, item, call, receipt) in enumerate(zip(
+            ("gate", "milestone_amendment"), rounds, sent, done, strict=True,
+        ), 1):
+            self.assertEqual(item, dict(round=n, decision_kind=kind, call_id=call["call_id"]))
+            candidate = approval["candidate_id"] if n == 2 else call["candidate_id"]
+            expected = dict(item, purpose="milestone_repair", artifact_key=f"milestone_M1_fix_r{n}",
+                            role="critical_executor", provider="fake", model="fake-model", attempt=1,
+                            cycle=0, candidate_id=candidate, node_kind="milestone", target_id="M1")
+            self.assertEqual(call, expected)
+            self.assertEqual(receipt, dict(expected, duration_sec=30.0, status="ok", exit_code=0, cost_usd=0.75))
+
+    async def _cooling_amendment(self, *, human, prior_gate=False, dirty=False):
+        from vibebaton.approval_policy import resolve_launch_policy
+        from vibebaton.review_repair import NodeKey
+
+        milestone = self.plan["milestones"][0]
+        milestone["tasks"][0]["reviewer_role"] = None
+        if prior_gate:
+            milestone["gate_commands"] = [f'"{sys.executable}" -c "open(\'fixed.txt\').close()"']
+        policy = resolve_launch_policy("overnight", "smart_guard" if human else "final_gate_only", [])
+        rid = self.engine.create_run(self.rfc, approval_policy=policy)
+        limit = 4 + int(prior_gate)
+        self.store.update_phase_limits(rid, PhaseLimits(limit, 0, 0, 0))
+        attempts = []
+
+        async def worker(provider, **kwargs):
+            call = self.events(rid, "role_invoked")[-1]
+            if call["purpose"] == "milestone_review" and not attempts:
+                review = json.loads(fx.pass_review(kwargs["prompt"], "Restore the original default"))
+                review.update(verdict="PLAN_AMENDMENT", changes_rfc=False)
+                return CLIResult("ok", 0, json.dumps(review), "", 1, [])
+            if call["purpose"] == "milestone_repair" and call["round"] == 1 + prior_gate:
+                path = kwargs["workdir"] / "out/T1.txt"
+                attempts.append((path, kwargs["prompt"]))
+                if len(attempts) == 1:
+                    return CLIResult("rate_limited", 1, "", "cooldown", 1, ["offline"], retry_after_sec=180)
+                self.store.reset_provider_backoff("fake")
+                path.write_text("restored")
+            return await self.provider(provider, **kwargs)
+
+        with patch("vibebaton.engine.run_provider_cli", worker):
+            status = await self.engine.execute_run(rid)
+            if human:
+                self.assertEqual(status, "WAITING_HUMAN")
+                decision, = self.store.list_open_decisions(rid)
+                self.assertEqual(decision["decision_kind"], "milestone_amendment")
+                self.store.resolve_decision(rid, "approve", "Restore the default", decision_id=decision["decision_id"])
+                status = await self.engine.resume_run(rid)
+            self.assertEqual(status, "PAUSED")
+            self.assertEqual(self.state(rid)["usage"]["invocations"], limit)
+            (user_file, _), = attempts
+            if dirty:
+                user_file.write_text("user edit")
+            self.store = StateStore(self.store.db_path, workspace=self.repo)
+            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+            if human:
+                self.store.reset_provider_backoff("fake")
+            self.store.update_phase_limits(rid, PhaseLimits(10, 0, 0, 0))
+            status = await self.engine.resume_run(rid)
+        approvals = self.events(rid, "human_decision") + self.events(rid, "auto_approved")
+        approval, = [p for p in approvals if p["decision_kind"] == "milestone_amendment"]
+        self.assertEqual(approval["source"], "human" if human else "policy")
+        if dirty:
+            self.assertNotEqual(status, "READY_FOR_FINAL_GATE")
+            self.assertEqual(user_file.read_text(), "user edit")
+            self.assertEqual(len(attempts), 1)
+            self.assertFalse(self.events(rid, "milestone_fix_applied"))
+            return
+        self.assertEqual(status, "READY_FOR_FINAL_GATE", self.events(rid, "milestone_blocked"))
+        repairs = [p for p in self.events(rid, "role_completed") if p["purpose"] == "milestone_repair"]
+        self.assertEqual([p["decision_kind"] for p in repairs], ["gate"] * prior_gate + ["milestone_amendment"] * 2)
+        calls = repairs[-2:]
+        self.assertEqual([p["attempt"] for p in calls], [1, 2])
+        self.assertEqual([p["provider"] for p in calls], ["fake", "fake" if human else "backup"])
+        self.assertEqual([p["status"] for p in calls], ["rate_limited", "ok"])
+        for call, (_, prompt) in zip(calls, attempts, strict=True):
+            self.assertEqual(call["candidate_id"], approval["candidate_id"])
+            self.assertEqual(call["round"], 1 + prior_gate)
+            self.assertIn("Restore the original default", prompt)
+            if human:
+                self.assertIn(approval["note"], prompt)
+            self.assertNotIn("Milestone mechanical gate FAILED", prompt)
+        self.assertEqual(self.store.get_repair_state(NodeKey(rid, "milestone", "M1")).repairs_used, 1 + prior_gate)
+        self.assertEqual(self.events(rid, "role_completed")[-1]["purpose"], "milestone_review")
+        usage = self.state(rid)["usage"]
+        self.assertEqual((usage["invocations"], usage["reworks"]), (limit + 2, int(prior_gate)))
+
+    async def test_milestone_fix_and_review_settle_once_across_stops(self):
+        self.plan["milestones"][0]["tasks"][0]["reviewer_role"] = None
+        self.plan["milestones"][0]["gate_commands"] = ['python -c "open(\'fixed.txt\').close()"']
+        rid = self.engine.create_run(self.rfc)
+        for limit in (3, 4, 5):
+            self.store.update_phase_limits(rid, PhaseLimits(limit, 0, 0, 0))
+            execute = self.engine.execute_run if limit == 3 else self.engine.resume_run
+            expected = "READY_FOR_FINAL_GATE" if limit == 5 else "PAUSED"
+            self.assertEqual(await execute(rid), expected, (self.calls, self.events(rid, "milestone_blocked")))
+            self.assertFalse(self.store.has_run_executor(rid))
+        self.assertEqual([p["purpose"] for p in self.events(rid, "role_invoked")],
+                         ["planning", "task_execute", "milestone_repair", "milestone_review"])
+        self.assertEqual(len(self.events(rid, "milestone_fix_applied")), 1)
+        owners = {e["call_id"]: e["executor_id"] for e in self.events(rid, "role_invoked")}
+        self.assertEqual({e["call_id"]: e["executor_id"] for e in self.events(rid, "role_completed")}, owners)
+
+    async def test_pause_during_provider_settles_once_and_allows_resume_after_raise(self):
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        entered = asyncio.Event()
+
+        async def blocked(*args, **kwargs):
+            entered.set()
+            await asyncio.Future()
+
+        with patch("vibebaton.engine.invoke_provider", blocked):
+            task = asyncio.create_task(self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, "plan", {}))
+            await asyncio.wait_for(entered.wait(), 10)
+            self.assertEqual(self.state(rid)["pending"], 1)
+            self.store.pause_run(rid)
+            self.assertTrue(await self.engine._stop_if_paused(self.store.get_run(rid), [task]))
+        self.assertTrue(task.cancelled())
+        self.assertEqual(self.state(rid)["pending"], 0)
+        self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
+        completion, = self.events(rid, "role_completed")
+        self.assertEqual(completion["call_id"], self.events(rid, "role_invoked")[0]["call_id"])
+        self.assertEqual(completion["status"], "error")
+        self.assertEqual(len(self.events(rid, "limit_reached")), 1)
+        self.store.update_phase_limits(rid, PhaseLimits(2, 0, 0, 0))
+        self.store.resume_run(rid)
+        self.assertEqual(self.state(rid)["pending"], 0)
+
+    async def test_execute_run_recovers_rolled_back_completion(self):
+        await self._rollback_planner_receipt("role_completed")
+
+    async def test_execute_run_recovers_rolled_back_limit_pause(self):
+        await self._rollback_planner_receipt("limit_reached")
+
+    async def test_rolled_back_completion_leaves_independent_diagnosis_pending(self):
+        await self._rollback_planner_receipt("role_completed", overlap=True)
+
+    async def test_cost_only_stop_survives_two_completion_rollbacks(self):
+        await self._rollback_planner_receipt("role_completed", failures=2)
+
+    async def test_cost_only_stop_survives_two_pause_rollbacks(self):
+        await self._rollback_planner_receipt("limit_reached", failures=2)
+
+    async def test_three_completion_rollbacks_preserve_independent_diagnosis(self):
+        await self._rollback_planner_receipt("role_completed", failures=3, overlap=True)
+
+    async def _rollback_planner_receipt(self, fail_at, *, overlap=False, failures=1):
+        import sqlite3
+        from dataclasses import replace
+
+        rid = self.engine.create_run(self.rfc)
+        cost = 2.5 if failures > 1 else 0.75
+        limits = PhaseLimits(0, 0, 0.75, 0) if overlap else PhaseLimits(1, 0, 0, 0)
+        self.store.update_phase_limits(rid, PhaseLimits(0, 0, 1, 0) if failures > 1 else limits)
+        record = self.store._log_event_in_conn
+        injected = 0
+        diagnostic = None
+
+        def fail_before_commit(conn, run_id, kind, **kwargs):
+            nonlocal injected
+            event = record(conn, run_id, kind, **kwargs)
+            if kind == fail_at and injected < failures:
+                injected += 1
+                raise sqlite3.OperationalError("injected write failure before commit")
+            return event
+
+        async def planner(provider, **kwargs):
+            nonlocal diagnostic
+            if overlap:
+                # Recreate a still-live reservation from an earlier version that permitted overlap.
+                diagnostic = dict(call_id="manual", purpose="diagnosis", role="failure_diagnostician",
+                                  provider="fake", model="model", artifact_key="manual")
+                self.store.log_event(rid, "role_invoked", payload=diagnostic)
+            return replace(await self.provider(provider, **kwargs), cost_usd=cost)
+
+        with (patch.object(self.store, "_log_event_in_conn", fail_before_commit),
+              patch("vibebaton.engine.run_provider_cli", planner)):
+            status = await self.engine.execute_run(rid)
+        self.assertEqual(injected, failures)
+        self.store = StateStore(self.store.db_path, workspace=self.repo)
+        self.assertFalse(self.store.has_run_executor(rid))
+        state = self.state(rid)
+        usage = state["usage"]
+        self.assertEqual((status, state["pending"], usage["reported_cost_usd"], usage["model_minutes"]),
+                         ("PAUSED", int(overlap), cost, 0.5))
+        self.assertEqual(usage["coverage"]["reported"], 1)
+        self.assertEqual(usage["coverage"]["completed"], 1)
+        if failures > 1:
+            self.assertEqual(state["settled_hits"], ["max_reported_cost_usd"])
+        self.assertEqual(usage["invocations"], 1 + overlap)
+        self.assertEqual(self.calls, ["tactical_planner"])
+        receipt, = self.events(rid, "role_completed")
+        self.assertEqual(receipt["call_id"], self.events(rid, "role_invoked")[0]["call_id"])
+        self.assertEqual(receipt["status"], "ok")
+        self.assertEqual(len(self.events(rid, "limit_reached")), 1)
+        if overlap:
+            self.store.log_event(rid, "role_completed", payload=dict(diagnostic, status="ok", cost_usd=1, duration_sec=15))
+            self.assertEqual(self.state(rid)["usage"]["reported_cost_usd"], cost + 1)
+        self.assertEqual(self.state(rid)["pending"], 0)
+        self.store.update_phase_limits(rid, PhaseLimits(10, 0, 10, 0))
+        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        self.assertEqual(await self.engine.resume_run(rid), "READY_FOR_FINAL_GATE")
+        self.assertEqual([r["call_id"] for r in self.events(rid, "role_completed")].count(receipt["call_id"]), 1)
+
+    async def test_provider_exception_propagates_after_settlement(self):
+        rid = self.engine.create_run(self.rfc)
+        with patch("vibebaton.engine.invoke_provider", side_effect=RuntimeError("provider disconnected")):
+            with self.assertRaisesRegex(RuntimeError, "provider disconnected"):
+                await self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, "plan", {})
+        state = self.state(rid)
+        self.assertEqual(state["pending"], 0)
+        self.assertEqual(state["usage"]["invocations"], 1)
+        self.assertIsNone(state["usage"]["reported_cost_usd"])
+        self.assertEqual(len(self.events(rid, "role_completed")), 1)
+
+    async def test_pending_last_slot_refunded_to_waiter(self):
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+
+        async def provider(*args, **kwargs):
+            if len(self.events(rid, "role_invoked")) == 1:
+                await asyncio.sleep(0.05)
+                self.assertFalse(self.events(rid, "limit_reached"))
+                return CLIResult("error", 127, "", "missing", 0, [], failure_kind="startup_error")
+            return CLIResult("ok", 0, "plan", "", 10, [])
+
+        with patch("vibebaton.engine.run_provider_cli", provider):
+            await asyncio.gather(*(self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, key, {})
+                                   for key in ("first", "second")))
+        self.assertEqual([p["status"] for p in self.events(rid, "role_completed")], ["error", "ok"])
+        self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
+        self.assertEqual(len(self.events(rid, "limit_reached")), 1)
+
+    async def _http_planner(self, rid, provider):
+        return await self.engine._dispatch_provider(
+            rid, self.engine.cfg, "tactical_planner", provider, "test", "plan", self.repo, "planning", record_role=True,
+        )
+
+    async def test_http_preflight_planning_and_panel_reuse_only_slot(self):
+        from tests.test_unattended_diagnosis import HTTP_LOCAL_ERRORS, http_transport, rejected_http
+
+        rid = self.engine.create_run(self.rfc, mode="panel")
+        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        cfg = self.engine.cfg
+        provider = cfg.providers["fake"]
+        for scenario in HTTP_LOCAL_ERRORS:
+            with self.subTest(scenario=scenario), rejected_http(self, self.store, rid, provider, "planning", scenario):
+                self.assertEqual((await self._http_planner(rid, provider)).status, "error")
+            with self.subTest(scenario=scenario), rejected_http(self, self.store, rid, provider, "panel", scenario):
+                result = await self.engine._invoke_panel_provider(
+                    rid, provider="fake", model="test", prompt="read", artifact_key="panel_member",
+                    fallback=[], cwd=self.repo, panel_cfg=cfg,
+                )
+                self.assertEqual(result.status, "error")
+        self.assertEqual(self.state(rid)["usage"]["coverage"], dict(reported=0, completed=0, rate=None))
+        with http_transport(self, provider, "text", "chat/completions"):
+            self.assertEqual((await self._http_planner(rid, provider)).status, "ok")
+        self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
+        self.assertEqual(self.state(rid)["hits"], ["max_invocations"])
+
+    async def test_http_preflight_review_refunds_only_slot(self):
+        from dataclasses import replace
+        from tests.test_unattended_diagnosis import HTTP_LOCAL_ERRORS, http_transport, rejected_http
+        from vibebaton.engine import _ReviewCall
+        from vibebaton.schemas import MilestoneSpec, PlanDAG, TaskSpec
+
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        node = replace(fx.TASK, run_id=rid)
+        self.store.register_plan(rid, PlanDAG("1", "small", [
+            MilestoneSpec("M1", "Example", tasks=[TaskSpec(node.target_id, "Task")]),
+        ]))
+        workdir = self.repo.parent / "review"
+        self.git("worktree", "add", "--detach", str(workdir), "HEAD")
+        self.addCleanup(self.git, "worktree", "remove", str(workdir))
+        head, tree = self.git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
+        state = fx.awaiting_review(node=node)
+        candidate = replace(state.candidate, candidate_sha=head, tree_sha=tree)
+        request = replace(state.pending.request, candidate=candidate)
+        state = replace(state, candidate=candidate, pending=fx.Pending("review", request),
+                        gate_suite=replace(state.gate_suite, candidate=candidate))
+        self.store.commit_repair(node, state, expected_revision=None, request_id=None, operation_id="start")
+        cfg = self.engine.cfg
+        provider = cfg.providers["fake"]
+
+        async def review():
+            call = _ReviewCall(request, "task_review", "review.md", "review", "a" * 64,
+                               ("fake:test",), self.engine._review_history(request))
+            return await self.engine._dispatch_provider(
+                rid, cfg, "micro_orchestrator", provider, "test", "review", workdir, "review",
+                record_role=True, task_id=node.target_id, milestone_id="M1", review_call=call,
+            )
+
+        for scenario in HTTP_LOCAL_ERRORS:
+            with self.subTest(scenario=scenario), rejected_http(self, self.store, rid, provider, "task_review", scenario):
+                self.assertEqual((await review()).status, "error")
+        self.assertEqual(self.state(rid)["usage"]["invocations"], 0)
+        with http_transport(self, provider, "text", "chat/completions"):
+            self.assertEqual((await review()).status, "ok")
+        self.assertEqual(self.state(rid)["hits"], ["max_invocations"])
+
+    async def test_http_preflight_identical_value_error_after_send_still_counts(self):
+        import http.client as client
+        import socket
+        import urllib.request as request
+
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        provider = self.engine.cfg.providers["fake"]
+        writer, reader = socket.socketpair()
+        reader.settimeout(1)
+        error = ValueError("Invalid header value b'Bearer offline-key\\n'")
+        with (
+            writer, reader,
+            patch.multiple(provider, type="http", base_url="https://example.invalid/v1", api_key_env="VB_TEST_HTTP_KEY"),
+            patch.dict(os.environ, VB_TEST_HTTP_KEY="offline-key"),
+            patch.object(request, "_opener", request.build_opener(request.ProxyHandler({}))),
+            patch.object(client.HTTPSConnection, "connect", lambda conn: setattr(conn, "sock", writer)),
+            patch.object(client.HTTPConnection, "getresponse", side_effect=error),
+        ):
+            result = await self._http_planner(rid, provider)
+            self.assertIn(b"POST /v1/chat/completions", reader.recv(8192))
+        self.assertEqual(result.status, "error")
+        self.assertIn("Invalid header value", result.stderr)
+        self.assertEqual(self.state(rid)["usage"]["coverage"], dict(reported=0, completed=1, rate=0.0))
+        self.assertEqual(self.state(rid)["hits"], ["max_invocations"])
+        self.assertEqual(self.store.get_run(rid)["status"], "PAUSED")
+
+    async def test_unmarked_http_preflight_planning_keeps_legacy_receipts(self):
+        from tests.test_unattended_diagnosis import HTTP_LOCAL_ERRORS, rejected_http
+
+        self.config.write_text(_format_toml_limits())
+        self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        rid = self.engine.create_run(self.rfc)
+        provider = self.engine.cfg.providers["fake"]
+        for scenario in HTTP_LOCAL_ERRORS:
+            with self.subTest(scenario=scenario), rejected_http(self, self.store, rid, provider, None, scenario):
+                result = await self._http_planner(rid, provider)
+                self.assertEqual((result.status, result.exit_code), ("error", 1))
+                self.assertIn("HTTP request failed", result.stderr)
+
+    async def test_http_preflight_refunds_both_paths_but_sent_errors_still_count(self):
+        from dataclasses import replace
+        from vibebaton import diagnosis, http_provider
+
+        rid = self.engine.create_run(self.rfc)
+        self.store.update_phase_limits(rid, PhaseLimits(1, 0, 0, 0))
+        cfg = self.engine.cfg
+        provider = replace(cfg.providers["fake"], type="http", base_url="https://example.invalid/v1")
+
+        async def planning(p):
+            return await self.engine._dispatch_provider(
+                rid, cfg, "tactical_planner", p, "model", "plan", self.repo, "planning", record_role=True,
+            )
+
+        async def diagnostic(p):
+            from vibebaton.schemas import RunStatus
+            self.store.update_run_status(rid, RunStatus.FAILED)
+            return await diagnosis._invoke_metered(self.store, cfg, rid, self.repo, p, "model", "check", self.repo,
+                                                    "diagnostic", credentials_path=None, cli_executor=None)
+
+        with (
+            patch.object(http_provider, "resolve_http_api_key") as key,
+            patch.object(http_provider, "_post_chat_completions_with_headers", side_effect=OSError("lost")) as send,
+        ):
+            for invoke in (planning, diagnostic):
+                key.return_value = None
+                self.assertEqual((await invoke(provider)).status, "error")
+                key.return_value = "fixture"
+                self.assertEqual((await invoke(replace(provider, base_url="invalid"))).status, "error")
+                send.assert_not_called()
+                self.assertEqual(self.state(rid)["usage"]["invocations"], 0)
+                self.assertEqual(self.state(rid)["usage"]["coverage"]["completed"], 0)
+                self.assertFalse(self.events(rid, "limit_reached"))
+            self.store.retry_failed_run(rid, resume_message="Retry after local rejection")
+            self.assertEqual((await planning(provider)).status, "error")
+            send.assert_called_once()
+            self.assertEqual(self.state(rid)["usage"]["invocations"], 1)
+            self.assertEqual(len(self.events(rid, "limit_reached")), 1)
+
+    async def test_planner_nonstart_and_fallback(self):
+        rid = self.engine.create_run(self.rfc)
+        unavailable = CLIResult("error", 127, "", "missing", 2, [], failure_kind="startup_error")
+        ok = CLIResult("ok", 0, "plan", "", 10, [], cost_usd=45)
+        with patch("vibebaton.engine.run_provider_cli", side_effect=[unavailable, ok]):
+            await self.engine._invoke_role(rid, "tactical_planner", "plan", self.repo, "plan_attempt_1", {},
+                                           preferred=["fake:preferred"])
+        self.assertEqual(len(self.events(rid, "role_invoked")), 2)
+        usage = self.state(rid)["usage"]
+        self.assertEqual((usage["invocations"], usage["model_duration_sec"], usage["reworks"]), (1, 10, 0))
+        warning, = self.events(rid, "human_attention_required")
+        self.assertEqual(warning["category"], "limit_warning")
+        self.assertFalse(self.state(rid)["hits"])
+
+    async def test_task_repair_cooldown_resumes_same_round(self):
+        await self._paused_repair_gate(dirty=False, cooldown="fake")
+
+    async def test_task_repair_cooldown_protects_user_edit(self):
+        await self._paused_repair_gate(dirty=True, cooldown="fake")
+
+    async def test_task_repair_cooldown_allows_authorized_fallback(self):
+        await self._repair_with_backup()
+
+    async def test_task_repair_cooldown_after_primary_nonstart(self):
+        await self._repair_with_backup("startup_error")
+
+    async def test_task_repair_cooldown_after_primary_auth_failure(self):
+        await self._repair_with_backup("auth_failed")
+
+    async def _repair_with_backup(self, primary_failure=None, *, charged_error=False):
+        from tests.test_repair_routing import entry
+        from vibebaton.review_repair import RepairTarget
+
+        self._configure_writer_backup()
+        target = RepairTarget.from_spec("bulk_worker", "backup", "backup-model")
+        with patch("vibebaton.model_catalog.get_model_catalog", return_value={"models": [entry(target)]}):
+            await self._paused_repair_gate(dirty=False, cooldown="backup", primary_failure=primary_failure,
+                                           charged_error=charged_error)
+
+    @staticmethod
+    def _repair_failure_at_limit(charged_error):
+        if charged_error:
+            return CLIResult("error", 1, "", "provider failed", 1, ["offline"], cost_usd=0.3)
+        return CLIResult("rate_limited", 1, "", "cooldown", 1, ["offline"], retry_after_sec=180)
+
+    async def test_task_repair_error_at_limit_uses_authorized_backup(self):
+        await self._repair_with_backup(charged_error=True)
+
+    async def test_milestone_repair_error_at_limit_uses_authorized_backup(self):
+        await self._milestone_with_backup(charged_error=True)
+
+    async def test_http_planning_refusals(self):
+        from tests.test_unattended_diagnosis import HTTP_REFUSALS
+
+        await self._http_planning_replies(HTTP_REFUSALS)
+
+    async def test_http_planning_text(self):
+        await self._http_planning_replies(("text",))
+
+    async def test_http_planning_missing_text(self):
+        await self._http_planning_replies(("missing",))
+
+    async def test_http_planning_messages_missing_text(self):
+        await self._http_planning_replies(("missing",), protocol="messages")
+
+    async def test_http_planning_responses_missing_text(self):
+        await self._http_planning_replies(("missing",), protocol="responses")
+
+    async def test_http_planning_responses_text(self):
+        await self._http_planning_replies(("text",), protocol="responses")
+
+    async def test_http_planning_responses_split_json(self):
+        await self._http_planning_replies(("split_json",), protocol="responses")
+
+    async def test_http_planning_responses_refusal(self):
+        await self._http_planning_replies(("refusal",), protocol="responses")
+
+    async def test_http_review_responses_retains_only_final_message(self):
+        from tests.test_unattended_diagnosis import http_transport, response_parts
+        from vibebaton.cli_runner import invoke_provider
+        from vibebaton.unattended_meter import invoke_with_receipt
+
+        provider = self.engine.cfg.providers["fake"]
+        with http_transport(self, provider, "split_json", "responses") as model:
+            result = await invoke_with_receipt(
+                invoke_provider, provider, True, model=model, effort=None, prompt="review",
+                cwd=self.repo, output_file=None, review_startup=True,
+            )
+        self.assertEqual(result.status, "ok")
+        self.assertEqual(result.text, response_parts("split_json")[-1])
+        self.assertEqual((result.prompt_tokens, result.completion_tokens, result.cost_usd), (400000, 50000, 2.5))
+
+    async def test_unmarked_http_planning_refusal(self):
+        await self._http_planning_replies(("refusal",), marked=False)
+
+    async def _http_planning_replies(self, scenarios, *, protocol="chat/completions", marked=True):
+        from tests.test_failure_diagnosis import verdict
+        from tests.test_unattended_diagnosis import HTTP_TEXT, http_reply
+
+        if not marked:
+            self.config.write_text(_format_toml_limits())
+            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        rid = self.engine.create_run(self.rfc)
+        self.assertEqual(self.store.unattended_snapshot(rid) is not None, marked)
+        if marked:
+            self.store.update_phase_limits(rid, PhaseLimits(0, 0, 1, 0))
+        cfg = self.engine.cfg
+        provider = cfg.providers["fake"]
+        purpose = "planning" if marked else None
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario), http_reply(
+                self, self.store, rid, provider, purpose, scenario, protocol,
+            ) as model:
+                result = await self.engine._dispatch_provider(
+                    rid, cfg, "tactical_planner", provider, model, "plan", self.repo, "planning", record_role=True,
+                )
+                self.assertEqual(result.status, "ok" if scenario in HTTP_TEXT else "error")
+                if scenario in HTTP_TEXT:
+                    self.assertEqual(result.text, verdict())
+
+    async def test_http_planning_output_directory_failure(self):
+        await self._failed_http_planning_output("mkdir")
+
+    async def test_http_planning_output_write_failure(self):
+        await self._failed_http_planning_output("write_bytes")
+
+    async def test_unmarked_http_planning_keeps_legacy_output_failure(self):
+        await self._failed_http_planning_output("write_bytes", marked=False)
+
+    async def _failed_http_planning_output(self, operation, *, marked=True):
+        from tests.test_unattended_diagnosis import http_output_failure
+
+        if not marked:
+            self.config.write_text(_format_toml_limits())
+            self.engine = OrchestrationEngine(self.repo, HotReloadConfig(self.config), self.store)
+        rid = self.engine.create_run(self.rfc)
+        self.assertEqual(self.store.unattended_snapshot(rid) is not None, marked)
+        if marked:
+            self.store.update_phase_limits(rid, PhaseLimits(0, 0, 1, 0))
+        cfg = self.engine.cfg
+        provider = cfg.providers["fake"]
+        purpose = "planning" if marked else None
+        for cost in ((None, 0, 2.5) if marked else (2.5,)):
+            with self.subTest(cost=cost), http_output_failure(self, self.store, rid, provider, purpose, operation, cost):
+                result = await self.engine._dispatch_provider(
+                    rid, cfg, "tactical_planner", provider, "test", "plan", self.repo, "planning", record_role=True,
+                )
+                self.assertEqual(result.status, "error")
+                self.assertIn("Could not write output file", result.stderr)
+
+    async def test_first_write_retries_rolled_back_task_update(self):
+        await self._rollback_task_allocation("_update_task_in_conn", attempt=1)
+
+    async def test_first_write_retries_rolled_back_allocation_event(self):
+        await self._rollback_task_allocation("_log_event_in_conn", attempt=1)
+
+    async def test_gate_heal_retries_rolled_back_task_update(self):
+        await self._rollback_task_allocation("_update_task_in_conn", attempt=2)
+
+    async def test_gate_heal_retries_rolled_back_allocation_event(self):
+        await self._rollback_task_allocation("_log_event_in_conn", attempt=2)
+
+    async def _rollback_task_allocation(self, method, *, attempt):
+        import sqlite3
+
+        task = self.plan["milestones"][0]["tasks"][0]
+        task.update(max_self_heal=1, verify_cmd=f'"{sys.executable}" -c "assert open(\'out/T1.txt\').read() == \'done\'"')
+        rid = self.engine.create_run(self.rfc)
+        expected_calls = attempt + 3  # Planner, writers, task and milestone reviewers.
+        self.store.update_phase_limits(rid, PhaseLimits(expected_calls + 1, 0, 0, 2))
+        original = getattr(self.store, method)
+        snapshots = []
+        writes = []
+
+        def fail_once(conn, run_id, key, **fields):
+            result = original(conn, run_id, key, **fields)
+            if (key == "task_allocated" or (key == "T1" and "attempts" in fields)) and len(writes) == attempt - 1:
+                # A different connection must see none of this allocation, even on retry.
+                snapshots.append((self.store.get_task(rid, "T1")["attempts"],
+                                  len(self.events(rid, "task_allocated")), len(self.events(rid, "role_invoked"))))
+                if len(snapshots) == 1:
+                    raise sqlite3.OperationalError("injected allocation rollback")
+            return result
+
+        async def writer(provider, **kwargs):
+            if kwargs["extra_env"]["VIBEBATON_ROLE"] != "bulk_worker":
+                return await self.provider(provider, **kwargs)
+            path = kwargs["workdir"] / "out/T1.txt"
+            writes.append((path.read_text() if path.exists() else None, kwargs["prompt"]))
+            result = await self.provider(provider, **kwargs)
+            if attempt == 2 and len(writes) == 1:
+                path.write_text("partial")
+            return result
+
+        with patch.object(self.store, method, fail_once), patch("vibebaton.engine.run_provider_cli", writer):
+            status = await self.engine.execute_run(rid)
+        self.assertEqual(snapshots, [(attempt - 1, attempt - 1, attempt)] * 2)
+        self.assertEqual(status, "READY_FOR_FINAL_GATE", self.store.get_run(rid)["summary"])
+        self.assertEqual([text for text, _ in writes], [None, "partial"][:attempt])
+        if attempt == 2:
+            self.assertIn("Mechanical verification gate FAILED", writes[-1][1])
+        self.assertEqual(self.store.get_task(rid, "T1")["attempts"], attempt)
+        self.assertEqual(len(self.events(rid, "task_allocated")), attempt)
+        self.assertEqual(len(self.calls), expected_calls)
+        self.assertFalse(self.events(rid, "limit_reached"))
+        state = self.state(rid)
+        usage = state["usage"]
+        self.assertEqual((state["pending"], usage["invocations"], usage["reworks"]), (0, expected_calls, attempt - 1))
+        self.assertEqual((usage["coverage"]["reported"], usage["coverage"]["completed"]), (expected_calls, expected_calls))

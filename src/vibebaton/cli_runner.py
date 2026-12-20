@@ -36,6 +36,10 @@ from .live_output import MAX_LIVE_OUTPUT_BYTES
 from .model_speed import split_speed
 
 
+# The platform codes specific to executable loading can also identify an old panel rejection.
+EXECUTABLE_ERRNOS = (errno.ENOEXEC, errno.ETXTBSY, errno.E2BIG)
+EXECUTABLE_WINERRORS = (193, 216, 740)
+
 CLIStatus = Literal["ok", "timeout", "stalled", "rate_limited", "auth_failed", "error"]
 
 
@@ -715,8 +719,8 @@ async def run_provider_cli(
             raise
         winerror = getattr(exc, "winerror", None)
         if (review_startup and not isinstance(exc, (FileNotFoundError, PermissionError, IsADirectoryError))
-                and exc.errno not in (errno.E2BIG, errno.ENAMETOOLONG, errno.ENOEXEC, errno.ENOTDIR, errno.ETXTBSY)
-                and winerror not in (2, 3, 5, 193, 206, 216, 740)):
+                and exc.errno not in (*EXECUTABLE_ERRNOS, errno.ENAMETOOLONG, errno.ENOTDIR)
+                and winerror not in (*EXECUTABLE_WINERRORS, 2, 3, 5, 206)):
             raise
         if exc.errno in (errno.E2BIG, errno.ENAMETOOLONG) or winerror == 206:
             exit_code = 126
@@ -1008,6 +1012,8 @@ async def invoke_provider(
             http_kwargs["pricing_settings"] = pricing_settings
         if kwargs.get("review_startup"):
             http_kwargs["review"] = True
+        if kwargs.get("meter_http"):
+            http_kwargs["metered"] = True
         return await http_provider.run_http_provider(provider, **http_kwargs)
 
     if output_file is None:

@@ -85,6 +85,7 @@ from .notifier import AttentionEvent, AttentionNotifier, ChannelResult, should_n
 from .panel_isolation import read_only_cli_flags
 from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings, panel_settings_from_plan, run_panel_phase
 from .report import compute_run_limit_state
+from .unattended_meter import completion_payload, invoke_with_receipt, interruption_kind, is_launch_rejection, phase_state, wait_for_settlement
 from .rfc_checker import extract_boundary_sections, extract_verification_commands
 from .schemas import (
     BlockingIssue,
@@ -608,7 +609,110 @@ def record_model_upgrades(
             store.log_event(run_id, "model_upgrade_available", payload={"upgrades": upgrades})
 
 
-class OrchestrationEngine(RepairMixin, ReviewMixin):
+class _RunAttention:
+    """Share notification preferences and phase receipts with standalone diagnostics."""
+
+    def __init__(
+        self, store: StateStore, config: Callable[[], BatonConfig], credentials_path: Path | None,
+        notifier: AttentionNotifier | None = None,
+    ) -> None:
+        self.store = store
+        self._attention_config = config
+        self.notifier = notifier if notifier is not None else AttentionNotifier(credentials_path=credentials_path)
+        self._attention_run_id: str | None = None
+        self._notified_episodes: set[tuple[str, str, str]] = set()
+
+    def _claim_limit_notification(self, run_id: str, event_id: int) -> bool:
+        # Manual diagnostics and the daemon can observe the same receipt concurrently.
+        # Commit the claim before contacting any channel, never hold the writer during delivery.
+        with self.store._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute(
+                "SELECT 1 FROM events WHERE run_id=? AND kind='phase_attention_claimed' "
+                "AND json_extract(payload_json, '$.limit_event_id')=?", (run_id, event_id),
+            ).fetchone():
+                return False
+            self.store._log_event_in_conn(conn, run_id, "phase_attention_claimed", payload={"limit_event_id": event_id})
+            return True
+
+    async def _emit_attention(
+        self,
+        run_id: str,
+        category: str,
+        severity: str,
+        title: str,
+        message: str,
+        action_hint: str,
+        milestone_id: str | None = None,
+        task_id: str | None = None,
+        wait_sec: float | None = None,
+        *,
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        """Record an attention episode and the outcomes of any enabled deliveries."""
+        if self._attention_run_id != run_id:
+            self._attention_run_id = run_id
+            self._notified_episodes.clear()
+        episode = (category, milestone_id or "", task_id or str((extra or {}).get("limit_event_id", "")))
+        if episode in self._notified_episodes:
+            return
+        if extra and "limit_event_id" in extra and not self._claim_limit_notification(run_id, extra["limit_event_id"]):
+            return
+        # Claim the episode before dispatch can yield to a second caller.
+        self._notified_episodes.add(episode)
+        # Phase warnings share the existing limit notification preference.
+        channel = "paused" if category == "limit_warning" else category
+        event = AttentionEvent(run_id, channel, severity, title, message, action_hint, milestone_id, task_id)
+        channels: list[ChannelResult] = []
+        try:
+            settings = self._attention_config().notifications
+            if should_notify(channel, settings, wait_sec):
+                result = await asyncio.to_thread(self.notifier.notify, event, settings)
+                channels = result.channels
+        except Exception:
+            _LOGGER.warning("Attention notification failed for run %s (%s)", run_id, category)
+        finally:
+            self.store.log_event(
+                run_id,
+                "human_attention_required",
+                task_id=task_id,
+                milestone_id=milestone_id,
+                message=message,
+                payload={
+                    "category": category,
+                    "severity": severity,
+                    "title": title,
+                    "message": message,
+                    "action_hint": action_hint,
+                    "channels": channels,
+                    **(extra or {}),
+                },
+            )
+
+    async def _phase_attention(self, run_id: str, *, stopping: bool = False) -> None:
+        events = self.store.get_events(run_id, limit=-1)
+        sent = {evidence._payload(e).get("limit_event_id") for e in events if e["kind"] == "human_attention_required"}
+        for event in events:
+            if event["kind"] != "limit_warning" or event["id"] in sent:
+                continue
+            warning = evidence._payload(event)
+            await self._emit_attention(
+                run_id, "limit_warning", "warning", "Phase usage warning",
+                f"{warning['limit']} reached the warning threshold of {warning['limit_value']}.",
+                "Check cumulative usage and the remaining phase allowance.",
+                extra=dict(warning, limit_event_id=event["id"]),
+            )
+        if stopping:
+            pause = compute_run_limit_state(events)["limit_pause"]
+            if pause and pause["event_id"] not in sent:
+                await self._emit_attention(
+                    run_id, "paused", "warning", "Phase limit reached", pause["message"],
+                    "Raise all reached limits above cumulative usage and resume manually.",
+                    extra=dict(limit_event_id=pause["event_id"], hits=pause["hits"]),
+                )
+
+
+class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
     """Self-hosting 4-tier DAG orchestration engine with hot-reload & quota awareness."""
 
     def __init__(
@@ -623,15 +727,14 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
     ) -> None:
         self.repo_path = repo_path.resolve()
         self.config_loader = config_loader
-        self.store = store
+        super().__init__(store, lambda: config_loader.current, credentials_path, notifier)
         self.package_root = (package_root or RESOURCE_ROOT).resolve()
         self.credentials_path = credentials_path
-        self.notifier = notifier if notifier is not None else AttentionNotifier(credentials_path=self.credentials_path)
-        self._attention_run_id: str | None = None
-        self._notified_episodes: set[tuple[str, str, str]] = set()
         self._provider_slots: dict[str, set[asyncio.Future[None]]] = {}
         self._merge_lock = asyncio.Lock()
         self._run_children: dict[str, set[asyncio.Task[bool]]] = {}
+        self._phase_calls: dict[asyncio.Future[None], str] = {}
+        self._phase_allocations: dict[tuple[str, str], tuple[dict, dict]] = {}
         self._limited_runs: set[str] = set()
         self._auto_applying: set[str] = set()  # runs continuing after an auto-applied retry
         self._validate_worktree_root(self.cfg.daemon.worktree_root)
@@ -811,55 +914,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             "run_summary": self.store.get_run(run_id)["summary"],
         }
 
-    async def _emit_attention(
-        self,
-        run_id: str,
-        category: str,
-        severity: str,
-        title: str,
-        message: str,
-        action_hint: str,
-        milestone_id: str | None = None,
-        task_id: str | None = None,
-        wait_sec: float | None = None,
-        *,
-        extra: dict[str, Any] | None = None,
-    ) -> None:
-        """Record an attention episode and the outcomes of any enabled deliveries."""
-        if self._attention_run_id != run_id:
-            self._attention_run_id = run_id
-            self._notified_episodes.clear()
-        episode = (category, milestone_id or "", task_id or "")
-        if episode in self._notified_episodes:
-            return
-        # Claim the episode before dispatch can yield to a second caller.
-        self._notified_episodes.add(episode)
-        event = AttentionEvent(run_id, category, severity, title, message, action_hint, milestone_id, task_id)
-        channels: list[ChannelResult] = []
-        try:
-            settings = self.cfg.notifications
-            if should_notify(category, settings, wait_sec):
-                result = await asyncio.to_thread(self.notifier.notify, event, settings)
-                channels = result.channels
-        except Exception:
-            _LOGGER.warning("Attention notification failed for run %s (%s)", run_id, category)
-        finally:
-            self.store.log_event(
-                run_id,
-                "human_attention_required",
-                task_id=task_id,
-                milestone_id=milestone_id,
-                message=message,
-                payload={
-                    "category": category,
-                    "severity": severity,
-                    "title": title,
-                    "message": message,
-                    "action_hint": action_hint,
-                    "channels": channels,
-                    **(extra or {}),
-                },
-            )
+    def _phase_stopped(self, run_id: str) -> bool:
+        marker = self.store.unattended_snapshot(run_id)
+        return bool(marker and phase_state(self.store.get_events(run_id, limit=-1), marker)["limit_pause"])
 
     async def _stop_if_paused(
         self, run: dict[str, Any] | None, in_flight: Iterable[asyncio.Task[bool]] = (),
@@ -870,12 +927,14 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         # Replanning drains workers instead of cancelling a gate or merge
         # subprocess that could continue writing after its coroutine exits.
         replan = self.store.is_stop_requested(run["id"])
-        if not replan:
+        # Keep the executor lock until every admitted writer has settled.
+        limited = self._phase_stopped(run["id"])
+        if not replan and not limited:
             for task in pending:
                 task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
-        if replan:
+        if replan or limited:
             return True
         await self._emit_attention(
             run["id"], "paused", "warning", "Run paused", "The run was paused by the user or host.",
@@ -1081,7 +1140,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         return path
 
     @asynccontextmanager
-    async def _provider_slot(self, provider: ProviderConfig) -> AsyncIterator[None]:
+    async def _provider_slot(self, provider: ProviderConfig) -> AsyncIterator[asyncio.Future[None]]:
         """Count existing holders against the current limit, including after a configuration reload."""
         active = self._provider_slots.setdefault(provider.name, set())
         while len(active) >= self.cfg.providers.get(provider.name, provider).max_concurrency:
@@ -1089,8 +1148,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         released = asyncio.get_running_loop().create_future()
         active.add(released)
         try:
-            yield
+            yield released
         finally:
+            self._phase_calls.pop(released, None)
             active.remove(released)
             released.set_result(None)
 
@@ -1207,6 +1267,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
         metadata: dict[str, Any] = {}
+        marker = self.store.unattended_snapshot(run_id)
+        marked = marker is not None
+        record_role = record_role or marked
 
         def skipped_quota(reason: str) -> None:
             if review_call:
@@ -1239,7 +1302,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                 return CLIResult("error", 2, "", error, 0, [], failure_kind="template_error")
         rt_dir = self._runtime_dir(run_id)
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
-        async with self._provider_slot(active_provider):
+        async with self._provider_slot(active_provider) as released:
             self._check_dispatch_pause(run_id)
             if review_call and self._provider_is_billing_exhausted(active_provider.name):
                 skipped_quota("billing_exhausted")
@@ -1381,7 +1444,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                 skipped_quota("billing_exhausted")
                 return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
                                  quota_kind="billing_exhausted", failure_kind="billing_skipped")
-            if not review_call and run_id in self._limited_runs:
+            if marked:
+                await wait_for_settlement(self.store, run_id, self._phase_calls)
+                self._check_dispatch_pause(run_id)
+            elif not review_call and run_id in self._limited_runs:
                 state = compute_run_limit_state(self.store.get_events(run_id, limit=-1))
                 if state["reached"] is not None:
                     await self._pause_for_limit(
@@ -1428,7 +1494,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                         role_name=role_name, task_id=task_id, milestone_id=milestone_id,
                     )
                     raise RunLimitPause()
-            elif preserve_artifacts:
+            elif preserve_artifacts or (marked and task_id and artifact_key.startswith(f"{task_id}_exec_")):
                 # Keep the logical key for the first dispatch. Reserve a new prompt file
                 # for each later dispatch, including when an interrupted attempt resumes.
                 base_key = artifact_key
@@ -1501,39 +1567,63 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                                     node_kind="task", target_id=task_id, selection_source="scene" if scene_writer else "lineup",
                                     cycle=cycle,
                                     role=role_name, provider=active_provider.name, model=active_model)
+                if marked and not metadata:
+                    purpose = "planning" if role_name == "tactical_planner" else "panel"
+                    metadata = dict(call_id=uuid.uuid4().hex, purpose=purpose, artifact_key=artifact_key,
+                                    role=role_name, provider=active_provider.name, model=active_model)
+                pending_allocation = (self._phase_allocations.get((run_id, task_id))
+                                      if marked and metadata.get("purpose") == "task_execute" and task_id else None)
                 self.store.log_event(
-                    run_id,
-                    "role_invoked",
-                    actor=f"{role_name}:{active_model}",
+                    run_id, "role_invoked", actor=f"{role_name}:{active_model}",
                     task_id=task_id,
                     milestone_id=milestone_id,
                     message=f"Invoking {role_name} ({active_provider.name}/{active_model})",
                     # Names this call's prompt and output files under the run directory.
                     payload=metadata or {"artifact_key": artifact_key},
+                    **({"allocation": pending_allocation} if pending_allocation else {}),
                 )
-            res = await invoke_provider(
-                active_provider,
-                model=transport_model,
-                effort=effort,
-                prompt=full_prompt,
-                cwd=workdir,
-                prompt_file=prompt_file,
-                output_file=None if review_call and active_provider.type == "http" else provider_output,
-                credentials_path=self.credentials_path,
-                cli_executor=None if run_provider_cli is _default_cli_executor else run_provider_cli,
-                pricing_settings=cfg.pricing,
-                default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
-                default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
-                extra_env={
-                    "VIBEBATON_RUN_ID": run_id,
-                    "VIBEBATON_ROLE": role_name,
-                    "VIBEBATON_TASK_ID": task_id or "",
-                    "VIBEBATON_MILESTONE_ID": milestone_id or "",
-                },
-                **({"recover_startup_errors": True} if recover_cli_startup_errors else {}),
-                **({"review_startup": True} if review_call else {}),
-                **({} if active_provider.type == "http" else {"live_file": live_file}),
-            )
+                if pending_allocation:
+                    self._phase_allocations.pop((run_id, task_id))
+            if marked:
+                self._phase_calls[released] = run_id
+                started = time.monotonic()
+            try:
+                res = await invoke_with_receipt(
+                    invoke_provider, active_provider, marked,
+                    model=transport_model,
+                    effort=effort,
+                    prompt=full_prompt,
+                    cwd=workdir,
+                    prompt_file=prompt_file,
+                    output_file=None if review_call and active_provider.type == "http" else provider_output,
+                    credentials_path=self.credentials_path,
+                    cli_executor=None if run_provider_cli is _default_cli_executor else run_provider_cli,
+                    pricing_settings=cfg.pricing,
+                    default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
+                    default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
+                    extra_env={
+                        "VIBEBATON_RUN_ID": run_id,
+                        "VIBEBATON_ROLE": role_name,
+                        "VIBEBATON_TASK_ID": task_id or "",
+                        "VIBEBATON_MILESTONE_ID": milestone_id or "",
+                    },
+                    **({"recover_startup_errors": True} if recover_cli_startup_errors or marked else {}),
+                    **({"review_startup": True} if review_call else {}),
+                    **({} if active_provider.type == "http" else {"live_file": live_file}),
+                )
+            except (Exception, asyncio.CancelledError) as exc:
+                if marked:
+                    # A lost response does not prove the provider never started. Close its reservation.
+                    self.store.log_event(
+                        run_id, "role_completed", actor=f"{role_name}:{active_model}",
+                        task_id=task_id, milestone_id=milestone_id,
+                        payload=dict(metadata, status="error", exit_code=-1, failure_kind=interruption_kind(exc),
+                                     duration_sec=round(time.monotonic() - started, 3)),
+                    )
+                raise
+
+            if marked and is_launch_rejection(active_provider, res):
+                res = replace(res, failure_kind="template_error")
 
             def save_reply() -> None:
                 # Some CLIs only reply on stdout. Keep the actual reply used by the engine.
@@ -1553,9 +1643,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             if not review_call:
                 if metadata:
                     res = replace(res, call_id=metadata["call_id"], artifact_key=artifact_key)
-                    if (reserve_repair or metadata.get("purpose") == "task_execute") and res.failure_kind:
+                    if (marked or reserve_repair or metadata.get("purpose") == "task_execute") and res.failure_kind:
                         metadata["failure_kind"] = res.failure_kind
-                if not reserve_repair:
+                if not reserve_repair and not marked:
                     save_reply()
             else:
                 kind = res.failure_kind or {
@@ -1566,26 +1656,6 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                               failure_kind=kind if res.status != "ok" else "")
                 metadata["failure_kind"] = res.failure_kind
             if record_role:
-                payload: dict[str, str | int | float] = {
-                    **metadata,
-                    "role": role_name,
-                    "provider": active_provider.name,
-                    "model": active_model,
-                    "duration_sec": round(float(res.duration_sec), 3),
-                    "status": res.status,
-                    "exit_code": res.exit_code,
-                }
-                has_cli_usage = active_provider.type != "http" and any((
-                    res.prompt_tokens, res.completion_tokens, res.cached_tokens,
-                ))
-                if has_cli_usage or res.prompt_tokens > 0:
-                    payload["prompt_tokens"] = res.prompt_tokens
-                if has_cli_usage or res.completion_tokens > 0:
-                    payload["completion_tokens"] = res.completion_tokens
-                if has_cli_usage or res.cached_tokens > 0:
-                    payload["cached_tokens"] = res.cached_tokens
-                if res.cost_usd is not None:
-                    payload["cost_usd"] = res.cost_usd
                 self.store.log_event(
                     run_id,
                     "role_completed",
@@ -1596,15 +1666,17 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                         f"Completed {role_name} ({active_provider.name}/{active_model}) "
                         f"in {float(res.duration_sec):.1f}s ({res.status})"
                     ),
-                    payload=payload,
+                    payload={**metadata, **completion_payload(res, active_provider, active_model, role_name)},
                 )
+                if marked:
+                    await self._phase_attention(run_id)
             if writer_base and res.status != "ok":
                 try:
                     if res.status in ("timeout", "stalled") or git_ops.writer_snapshot(workdir) != writer_base:
                         raise _WriterChanged("failed_worker_may_have_written")
                 except (OSError, GitError) as exc:
                     raise _WriterChanged("unverifiable_worker_output") from exc
-            if reserve_repair:
+            if reserve_repair or (marked and not review_call):
                 save_reply()
             if review_call:
                 save_reply()
@@ -1981,6 +2053,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                     correction=review_call.request.correction, provider=active_provider.name,
                     model=active_model, call_id=res.call_id, status=res.status)))
             if milestone_targets is not None and res.call_id:
+                if res.status != "ok" and self.store.unattended_snapshot(run_id):
+                    self._verify_milestone_attempt(run_id, milestone_id, res, workdir)
                 attempted_writers[rr.RepairTarget.from_spec(role_name, active_provider.name, active_model)] = res
             if res.status == "auth_failed":
                 last_auth = active_provider.name
@@ -2292,7 +2366,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                 children = self._run_children.pop(run_id, set())
                 if children:
                     replan = self.store.is_stop_requested(run_id)
-                    if not replan and (not normal_exit or result_status == RunStatus.PAUSED):
+                    if (not replan and (not normal_exit or result_status == RunStatus.PAUSED)
+                            and not self._phase_stopped(run_id)):
                         for child in children:
                             if not child.done():
                                 child.cancel()
@@ -2303,6 +2378,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                             if not child.done():
                                 child.cancel()
                         raise
+                if self.store.get_run(run_id)["status"] == RunStatus.PAUSED and self._phase_stopped(run_id):
+                    await self._phase_attention(run_id, stopping=True)
+                    result_status = RunStatus.PAUSED
             finally:
                 self._limited_runs.discard(run_id)
                 self.store.release_run_execution(run_id, token)
@@ -2323,6 +2401,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         except (ValueError, sqlite3.Error):
             _LOGGER.exception("Cannot read unattended snapshot for run %s", run_id)
             return None
+        if marker and self._phase_stopped(run_id):
+            await self._phase_attention(run_id, stopping=True)
+            return RunStatus.PAUSED
         result = None
         try:
             cfg = self.cfg
@@ -2331,19 +2412,34 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             result = await diagnosis.auto_diagnose_failed_run(
                 self.store, cfg, self.repo_path, run_id,
                 credentials_path=self.credentials_path,
-                # Late-bound so the engine's CLI hook also serves the diagnosis call.
-                cli_executor=lambda provider, **kwargs: run_provider_cli(provider, **kwargs),
+                # Wrapping the default adapter would suppress its structured startup failures.
+                cli_executor=None if run_provider_cli is _default_cli_executor else run_provider_cli,
             )
         except Exception:  # noqa: BLE001 - a diagnosis problem must not surface as a run error
             _LOGGER.exception("Failure diagnosis of run %s did not complete", run_id)
         if not marker and not self.cfg.diagnosis.auto_apply:
             return None
+        if marker:
+            stopped = self._phase_stopped(run_id)
+            await self._phase_attention(run_id, stopping=stopped)
+            if stopped:
+                self._log_auto_apply_skip(run_id, result, "limit_reached")
+                return RunStatus.PAUSED
         try:
             return await self._auto_apply(run_id, result)
         except Exception:  # noqa: BLE001 - nor may the auto-apply step
             _LOGGER.exception("Auto-applying the diagnosis of run %s did not complete", run_id)
             run = self.store.get_run(run_id)
             return RunStatus(run["status"]) if run and run["status"] != RunStatus.FAILED.value else None
+
+    def _log_auto_apply_skip(
+        self, run_id: str, result: dict[str, Any] | None, reason: str | None, detail: str = "",
+    ) -> None:
+        payload = {"diagnosis_id": result["diagnosis_id"] if result else None, "reason": reason}
+        self.store.log_event(
+            run_id, diagnosis.AUTO_APPLY_SKIPPED, message=f"Auto-apply skipped: {reason}",
+            payload={**payload, "detail": detail} if detail else payload,
+        )
 
     async def _auto_apply(self, run_id: str, result: dict[str, Any] | None) -> RunStatus | None:
         plan, reason = diagnosis.auto_apply_plan(
@@ -2370,11 +2466,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                 if retried.replayed:
                     plan, reason = None, "already_applied"
         if plan is None:
-            payload = {"diagnosis_id": result["diagnosis_id"] if result else None, "reason": reason}
-            self.store.log_event(
-                run_id, diagnosis.AUTO_APPLY_SKIPPED, message=f"Auto-apply skipped: {reason}",
-                payload={**payload, "detail": detail} if detail else payload,
-            )
+            self._log_auto_apply_skip(run_id, result, reason, detail)
             return None
         # Only this one continuation: a failure inside it is diagnosed but never auto-applied again.
         self._auto_applying.add(run_id)
@@ -2718,7 +2810,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             rfc_text=rfc_text,
             invoke_provider=lambda **kwargs: self._invoke_panel_provider(run_id, panel_cfg=panel_cfg, **kwargs),
             run_dir=run_dir,
-            metered_dispatch=settings.cross_review or run_id in self._limited_runs,
+            metered_dispatch=(settings.cross_review or run_id in self._limited_runs
+                              or self.store.unattended_snapshot(run_id) is not None),
         )
         self.store.log_event(
             run_id, "stage_completed", actor="panel", message=f"Stage {STAGE_PANEL} completed",
@@ -3191,7 +3284,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             raise
         finally:
             if in_flight and cancel_on_unwind:
-                if not self.store.is_stop_requested(run_id):
+                if not self.store.is_stop_requested(run_id) and not self._phase_stopped(run_id):
                     for remaining_task in in_flight.values():
                         if not remaining_task.done():
                             remaining_task.cancel()
@@ -3418,6 +3511,18 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
             )
             return True
 
+        def seal_writer() -> rr.Candidate:
+            try:
+                commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
+                                        base_ref=task_base, allowed_paths=allowed_paths)
+            except GitError as exc:
+                raise _TaskCommitError(str(exc)) from exc
+            sealed = rr.Candidate(task_key, cycle, uuid.uuid4().hex, task_base, resolve_ref_sha(worktree_dir, "HEAD"),
+                                  _run_git(worktree_dir, ["rev-parse", "HEAD^{tree}"]).stdout.strip())
+            if git_ops.check_sealed_candidate(worktree_dir, sealed) != "refs/heads/" + branch_name:
+                raise GitError("Task branch changed before validation")
+            return sealed
+
         candidate_sha: str | None = None
         scene_candidate_sha: str | None = None
         attempt = int(previous.get("attempts") or 0)
@@ -3436,8 +3541,45 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                     task_key, spec, milestone_id, branch_name, worktree_dir, start_time,
                     plan=plan, milestone_branch=milestone_branch, overrides=overrides,
                     actor=current_role, allowed_paths=allowed_paths)
+            phase = repair_v1 and self.store.unattended_snapshot(run_id) is not None
+            parked = next((e for e in reversed(events) if e["kind"] in ("phase_task_sealed", "phase_task_heal")
+                           and e["task_id"] == spec.id and e["id"] > cycle), None) if phase else None
+            writer_returned = resume_writer = False
+            if parked and parked["kind"] == "phase_task_sealed":
+                state = rr.decode_state(parked["payload_json"])
+                if state.node != task_key or state.cycle != cycle or state.review_required or duty.sources:
+                    raise RepairStopped("stale_phase_candidate")
+                git_ops.restore_candidate_checkout(self.repo_path, worktree_dir, branch_name, state.candidate,
+                                                   self.cfg.worktree)
+                restart = True
+                # _finish_v1_task reindexes any required gate receipts before merge.
+                return await self._finish_v1_task(
+                    state, evidence.GateEvidence(state.gate_suite, (), {}), spec, worktree_dir, branch_name,
+                    milestone_id, milestone_branch, overrides, current_role, "", start_time, plan, allowed_paths)
             async with self._merge_lock:
-                if obligation:
+                if parked:
+                    saved = evidence._payload(parked)
+                    state = rr.decode_state(json.dumps(saved["state"]))
+                    if (state.node != task_key or state.cycle != cycle or saved["attempt"] != attempt
+                            or parked["milestone_id"] != milestone_id or saved["command"] != spec.verify_cmd
+                            or any(e["task_id"] == spec.id and e["kind"] == "role_invoked"
+                                   for e in events if e["id"] > parked["id"])):
+                        raise RepairStopped("stale_phase_candidate")
+                    git_ops.restore_candidate_checkout(self.repo_path, worktree_dir, branch_name, state.candidate,
+                                                       self.cfg.worktree)
+                    duty = replace(duty, sources=duty.sources + state.duty.sources,
+                                   takeover_reason=state.duty.takeover_reason or duty.takeover_reason)
+                    feedback_context = saved["feedback"]
+                    resume_writer = saved.get("resume_writer", False)
+                    self_heal_count = saved["self_heal_count"]
+                    tried_targets.update(tuple(t) for t in saved["tried"])
+                    pending_step = saved["pending_step"]
+                    pending_escalation = saved["pending_escalation"]
+                    step_up_target = tuple(saved["target"]) if saved["target"] else None
+                    if pending_escalation:
+                        escalated = escalated_in_retry = review_after_escalation = True
+                        current_role = spec.escalate_role
+                elif obligation:
                     if stored:
                         git_ops.check_candidate_ref(self.repo_path, stored.candidate)
                         if stored.merge_intent or rr.registered_dispatch(stored):
@@ -3486,7 +3628,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                         worktree_settings=self.cfg.worktree,
                     )
                 created_checkout = True
-                task_base = resolve_ref_sha(worktree_dir, "HEAD") if repair_v1 else milestone_branch
+                task_base = (state.candidate.base_sha if parked else
+                             resolve_ref_sha(worktree_dir, "HEAD") if repair_v1 else milestone_branch)
                 if obligation and task_base != sha:
                     raise RepairStopped("handoff_commit_missing")
 
@@ -3506,8 +3649,27 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                 return await self._finish_v1_task(
                     state, gates, spec, worktree_dir, branch_name, milestone_id, milestone_branch, overrides,
                     current_role, "Verified manual handoff", start_time, plan, allowed_paths, resume=sample)
+            candidate = None
             while True:
-                attempt += 1
+                # Every retry, step-up and takeover rejoins here before allocating a writer.
+                if phase:
+                    await wait_for_settlement(self.store, run_id, self._phase_calls)
+                if phase and self._phase_stopped(run_id):
+                    if writer_returned or resume_writer:
+                        candidate = candidate or seal_writer()
+                        git_ops.seal_candidate_ref(self.repo_path, candidate)
+                        retain_failed_writer = True
+                        state = rr.NodeState(task_key, cycle, max_rejects, candidate, duty=duty)
+                        self.store.log_event(
+                            run_id, "phase_task_heal", task_id=spec.id, milestone_id=milestone_id,
+                            payload=dict(state=asdict(state), attempt=attempt, command=spec.verify_cmd,
+                                         resume_writer=resume_writer,
+                                         feedback=feedback_context, self_heal_count=self_heal_count,
+                                         tried=sorted(tried_targets), target=step_up_target,
+                                         pending_step=pending_step, pending_escalation=pending_escalation))
+                    raise RunLimitPause()
+                next_attempt = attempt if resume_writer else attempt + 1
+                candidate = None
                 candidate_sha = None
                 scene_candidate_sha = None
                 scene_id = scene_mode.scene_for(domain, current_role) if table is not None else None
@@ -3581,40 +3743,46 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                 tried_targets.add(worker_target)
                 spec.assigned_model = ":".join(worker_target)
                 spec.allocation_reason = reason
-                self.store.update_task(
-                    run_id,
-                    spec.id,
-                    status=TaskStatus.RUNNING,
-                    attempts=attempt,
-                    current_role=current_role,
-                    self_heal_count=self_heal_count,
-                    review_reject_count=review_reject_count,
-                    escalated=1 if escalated else 0,
-                    spec_json=json.dumps(spec.to_dict(), ensure_ascii=False),
-                )
-                allocation_payload = {
-                    "task_id": spec.id, "provider": provider, "model": model, "reason": reason,
-                    "budget_profile": cfg.policies.budget_profile, "pinned": spec.pinned,
-                }
+
+                update = dict(status=TaskStatus.RUNNING, attempts=next_attempt, current_role=current_role,
+                              self_heal_count=self_heal_count, review_reject_count=review_reject_count,
+                              escalated=int(escalated), spec_json=json.dumps(spec.to_dict(), ensure_ascii=False))
+                allocation_payload = dict(task_id=spec.id, provider=provider, model=model, reason=reason,
+                                          budget_profile=cfg.policies.budget_profile, pinned=spec.pinned)
                 if scene_id is not None:
                     allocation_payload.update(scene=scene_id, domain=domain)
-                self.store.log_event(
-                    run_id, "task_allocated", task_id=spec.id, milestone_id=milestone_id,
-                    message=f"Allocated {spec.id} to {spec.assigned_model}",
-                    payload=allocation_payload,
-                )
-                res, actor = await self._invoke_role(
-                    run_id=run_id,
-                    role_name=current_role,
-                    prompt=task_prompt,
-                    workdir=worktree_dir,
-                    artifact_key=f"{spec.id}_exec_{attempt}",
-                    model_overrides=dispatch_overrides,
-                    task_id=spec.id,
-                    milestone_id=milestone_id,
-                    preferred=exec_specs,
-                    **({"recover_lineup_cli_errors": True} if snapshot else {}),
-                )
+                event = dict(task_id=spec.id, milestone_id=milestone_id, payload=allocation_payload,
+                             message=f"Allocated {spec.id} to {spec.assigned_model}")
+                if not phase:
+                    attempt = next_attempt
+                    self.store.update_task(run_id, spec.id, **update)
+                    self.store.log_event(run_id, "task_allocated", **event)
+                elif not resume_writer:
+                    self._phase_allocations[run_id, spec.id] = update, event
+                try:
+                    res, actor = await self._invoke_role(
+                        run_id=run_id,
+                        role_name=current_role,
+                        prompt=task_prompt,
+                        workdir=worktree_dir,
+                        artifact_key=f"{spec.id}_exec_{next_attempt}",
+                        model_overrides=dispatch_overrides,
+                        task_id=spec.id,
+                        milestone_id=milestone_id,
+                        preferred=exec_specs,
+                        **({"recover_lineup_cli_errors": True} if snapshot else {}),
+                    )
+                except RunLimitPause:
+                    if not phase or not self._phase_stopped(run_id):
+                        raise
+                    # A cooldown or fallback continues the paid logical write after a restart.
+                    resume_writer = (run_id, spec.id) not in self._phase_allocations
+                    continue
+                finally:
+                    if phase and self._phase_allocations.pop((run_id, spec.id), None) is None:
+                        attempt = next_attempt
+                writer_returned = True  # A resumed writer can finish without incrementing the attempt.
+                resume_writer = False
                 # A quota fallback may have actually executed this attempt on another model.
                 actual_provider, _, actual_model = actor.partition(":")
                 if actual_provider in cfg.providers and actual_model:
@@ -3727,19 +3895,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                 gate_res: GateSuiteResult | None = None
                 gate_failure: str | None = None
                 if repair_v1:
-                    self._check_repair_control(run_id)
+                    # A paid writer needs a sealed candidate before the next
+                    # review can pause. An ordinary user pause still wins.
+                    self._check_repair_control(run_id, settling=True)
                     self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
                     # Even an unchanged HEAD must run its first gate on a sealed, isolated checkout.
-                    try:
-                        commit_worktree_changes(worktree_dir, f"baton({spec.id}): {spec.title}",
-                                                base_ref=task_base, allowed_paths=allowed_paths)
-                    except GitError as exc:
-                        raise _TaskCommitError(str(exc)) from exc
-                    candidate_sha = resolve_ref_sha(worktree_dir, "HEAD")
-                    candidate = rr.Candidate(task_key, rr.node_cycle(events, task_key), uuid.uuid4().hex, task_base, candidate_sha,
-                                             _run_git(worktree_dir, ["rev-parse", "HEAD^{tree}"]).stdout.strip())
-                    if git_ops.check_sealed_candidate(worktree_dir, candidate) != "refs/heads/" + branch_name:
-                        raise GitError("Task branch changed before validation")
+                    candidate = seal_writer()
+                    candidate_sha = candidate.candidate_sha
                     try:
                         gates = await self.validate_candidate(candidate, worktree_dir)
                     except RepairGateFailed as exc:
@@ -4357,7 +4519,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
     async def _apply_milestone_fix(
         self, *, run_id: str, milestone: MilestoneSpec, milestone_branch: str, fix_branch: str,
         workdir: Path, fix_round: int, feedback: str, deferrals: list[dict[str, Any]], overrides: dict[str, str],
-        amendment_remediation: bool, active: rr.NodeState | None = None,
+        amendment_remediation: bool, active: rr.NodeState | None = None, resume_attempts: int = 0,
     ) -> bool | evidence.ReviewSample | rr.ScopeRequest:
         if self.store.repair_contract(run_id) == Contract.V1 and (
                 not active or active.node != NodeKey(run_id, "milestone", milestone.id)
@@ -4369,7 +4531,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                                                 integration=(fix_branch, milestone_branch))
         round_zero = fix_round == 0
         if active and (active.unresolved or (active.pending and active.pending.kind != "amendment")
-                       or amendment_remediation != bool(active.pending)
+                       or (not resume_attempts and amendment_remediation != bool(active.pending))
                        or round_zero and (active.pending or active.reviews or active.rounds or not deferrals)):
             raise RepairStopped("invalid_milestone_fix")
         deferral_ids = [item["deferral_id"] for item in deferrals]
@@ -4387,10 +4549,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
         retry_model = diagnosis.milestone_retry_model(events, milestone.id)
         fix_model = diagnosis.node_models(events, "milestone", milestone.id).fix_model
         dispatch_config = self.cfg
-        targets = ()
+        writers = partial(self._milestone_targets, offset=resume_attempts)
         if active:
-            targets = self._milestone_targets(active, events)
-            overrides = {**overrides, "critical_executor": targets[0].provider + ":" + targets[0].spec}
+            primary = writers(active, events)[0]
+            overrides = {**overrides, "critical_executor": primary.provider + ":" + primary.spec}
         elif retry_model and retry_model.partition(":")[0] in self.cfg.providers:
             overrides = {**overrides, "critical_executor": retry_model}
         elif fix_model and fix_model.partition(":")[0] in self.cfg.providers:
@@ -4423,8 +4585,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                 run_id, "scope_deferred_fix_started" if round_zero else "milestone_fix_round",
                 milestone_id=milestone.id, message=f"Started milestone {label.lower()} round {fix_round}", payload=payload,
             )
-        item = None
-        attempt = 0
+        item = rr.registered_dispatch(active) if resume_attempts else None
+        attempt = resume_attempts
 
         wait_deadline = None
 
@@ -4436,7 +4598,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                     or any(e["kind"] == "failure_retried" and e["id"] > events[-1]["id"] for e in fresh)):
                 raise RepairStopped("milestone_context_changed")
             target = rr.RepairTarget.from_spec("critical_executor", provider, model)
-            eligible = self._milestone_targets(active, fresh)
+            eligible = writers(active, fresh)
             selected = target if target in eligible else eligible[0]
             remaining = self.store.get_provider_cooldown(selected.provider)
             if waiting or remaining > 0:
@@ -4490,7 +4652,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin):
                 run_id=run_id, role_name="critical_executor", prompt=prompt, workdir=workdir,
                 artifact_key=f"milestone_{milestone.id}_fix_r{fix_round}", model_overrides=overrides,
                 milestone_id=milestone.id, reserve_milestone=reserve if active else None,
-                milestone_targets=(lambda: self._milestone_targets(active, self.store.get_events(run_id, limit=-1)))
+                milestone_targets=(lambda: writers(active, self.store.get_events(run_id, limit=-1)))
                                   if active else None,
                 milestone_wake=wake if active else None,
                 recover_lineup_cli_errors=bool(active),

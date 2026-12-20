@@ -31,7 +31,8 @@ from .review_repair import (
     REPAIR_CONTRACT,
 )
 from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
-from .unattended import SNAPSHOT_EVENT, UnattendedSnapshot, inherit_snapshot, read_snapshot, root_snapshot
+from .unattended import PhaseLimits, SNAPSHOT_EVENT, UnattendedSnapshot, inherit_snapshot, read_snapshot, root_snapshot
+from .unattended_meter import phase_state
 
 
 def registered_candidates(state: NodeState) -> tuple[Candidate, ...]:
@@ -223,6 +224,20 @@ CREATE TABLE IF NOT EXISTS run_execution_locks (
     token TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS phase_receipts (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    call_id TEXT NOT NULL,
+    fields_json TEXT NOT NULL,
+    PRIMARY KEY (run_id, call_id)
+);
+
+CREATE TABLE IF NOT EXISTS diagnosis_dispatch_locks (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    call_id TEXT NOT NULL,
+    token TEXT NOT NULL,
+    PRIMARY KEY (run_id, call_id)
+);
+
 CREATE TABLE IF NOT EXISTS run_background_approvals (
     run_id TEXT PRIMARY KEY REFERENCES run_execution_locks(run_id) ON DELETE CASCADE,
     started_event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE
@@ -361,6 +376,11 @@ def _pid_is_alive(pid: int) -> bool:
     except OSError:
         pass
     return True
+
+
+def _new_lock_token() -> str:
+    pid = os.getpid()
+    return f"pid:{pid}:{_get_process_creation_marker(pid)}:{uuid.uuid4().hex}"
 
 
 def _is_lock_token_alive(token: str) -> bool:
@@ -661,6 +681,15 @@ class StateStore:
         finally:
             conn.close()
 
+    @contextmanager
+    def _write_transaction(self, *, reap: bool = False) -> Iterator[sqlite3.Connection]:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._publish_receipts(conn)
+            if reap:
+                self._reap_stale_locks_in_conn(conn)
+            yield conn
+
     def _init_schema(self) -> None:
         with self._connect() as conn:
             # Switching a legacy database to WAL can return SQLITE_BUSY without
@@ -696,6 +725,18 @@ class StateStore:
             ):
                 if col_name not in quota_columns:
                     conn.execute(f"ALTER TABLE provider_quotas ADD COLUMN {col_name} {col_def}")
+
+            self._publish_receipts(conn)
+
+    def _publish_receipts(self, conn: sqlite3.Connection) -> None:
+        """Publish each saved result, its limit decision and any diagnosis unlock atomically."""
+        for row in conn.execute("SELECT rowid,* FROM phase_receipts ORDER BY rowid").fetchall():
+            rid = row["run_id"]
+            if self.workspace and not self._find_run_row(conn, rid):
+                continue
+            self._log_event_in_conn(conn, rid, "role_completed", **json.loads(row["fields_json"]))
+            self._settle_phase(conn, rid)
+            conn.execute("DELETE FROM phase_receipts WHERE rowid=?", (row["rowid"],))
 
     @staticmethod
     def _repair_contract(conn: sqlite3.Connection, run_id: str) -> Contract:
@@ -751,8 +792,7 @@ class StateStore:
 
         node = request.candidate.node
         rid = node.run_id
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if self._repair_contract(conn, rid) != Contract.V1:
                 raise SchemaValidationError("Review dispatch requires repair_contract=1")
             state = self._repair_state(conn, node)
@@ -767,7 +807,10 @@ class StateStore:
             events = [dict(row) for row in conn.execute(
                 "SELECT id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (rid,)
             )]
-            if compute_run_limit_state(events)["reached"] is not None:
+            limits = compute_run_limit_state(events)
+            if limits.get("hits"):
+                raise RunLimitPause()
+            if limits["reached"] is not None:
                 yield None
                 return
             binding = dict(node_kind=node.node_kind, target_id=node.target_id, cycle=state.cycle,
@@ -822,13 +865,17 @@ class StateStore:
                 "SELECT id,run_id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (node.run_id,),
             )]
         period = compute_run_limit_state(events)
-        # Without limit events there is no baseline, so the same metering covers the whole run.
-        cumulative = compute_run_limit_state(
-            [e for e in events if e["kind"] not in ("limit_reached", "limits_in_force")])["usage"]
+        usage = period["usage"]
+        if "hits" in period:
+            # v1 修复预算即使没有费用报告也使用数值合计。
+            cumulative = usage = dict(usage, reported_cost_usd=usage["reported_cost_usd"] or 0.0)
+        else:
+            cumulative = compute_run_limit_state(
+                [e for e in events if e["kind"] not in ("limit_reached", "limits_in_force")])["usage"]
         cycle = node_cycle(events, node)
         current = state if state and state.cycle == cycle else None
         budget = RepairBudget(
-            Usage.from_usage(cumulative), Usage.from_usage(period["usage"]), period["baseline_event_id"],
+            Usage.from_usage(cumulative), Usage.from_usage(usage), period["baseline_event_id"],
             cycle, current.valid_rejects if current else 0, current.repairs_used if current else 0,
             state.repair_limit if state else None,
         )
@@ -878,8 +925,7 @@ class StateStore:
 
         node = state.node
         rid = node.run_id
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if (self._repair_contract(conn, rid) != Contract.V1 or self._repair_state(conn, node) != state
                     or self._cycle_superseded(conn, state.candidate)):
                 raise SchemaValidationError("Stale repair dispatch")
@@ -890,7 +936,8 @@ class StateStore:
             events = [dict(row) for row in conn.execute(
                 "SELECT id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (rid,)
             )]
-            if compute_run_limit_state(events)["reached"] is not None:
+            limits = compute_run_limit_state(events)
+            if limits["reached"] or limits.get("hits"):
                 raise RunLimitPause()
             if any(e["id"] > last_event and e["kind"] in ("failure_retried", "node_model_updated")
                    for e in events):
@@ -920,6 +967,8 @@ class StateStore:
                             or not state.approval or state.approval.purpose != ApprovalPurpose.SCOPE
                             or not self.read_approval(state.approval)):
                         raise SchemaValidationError("Missing milestone amendment approval")
+                    if read_snapshot(conn, rid):
+                        payload["scope_decision_id"] = state.approval.decision_id
                     state = replace(state, pending=None, approval=None)
                     conn.execute("UPDATE review_repair_state SET state_json=? WHERE run_id=? AND node_kind=? AND target_id=?",
                                  (json.dumps(asdict(state)), rid, node.node_kind, node.target_id))
@@ -1018,8 +1067,7 @@ class StateStore:
                 or evidence["evidence_key"] != "repair/" + str(evidence.get("operation_id"))
                 or not re.fullmatch("[0-9a-f]{64}", evidence.get("details_digest", ""))):
             return False
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if (self._repair_state(conn, node) != expected or self._cycle_superseded(conn, expected.candidate)
                     or self._repair_contract(conn, node.run_id) != Contract.V1):
                 return False
@@ -1097,8 +1145,7 @@ class StateStore:
             return True
 
     def void_unstarted_task(self, state: NodeState) -> bool:
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if self._repair_state(conn, state.node) != state:
                 return False
             proof = self._task_void_credential(conn, state)
@@ -1168,8 +1215,7 @@ class StateStore:
 
     def void_unstarted_milestone(self, state: NodeState, reason: str | None = None) -> bool:
         """Never refund a fallback chain that already contains a real execution."""
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if state.node.node_kind != "milestone" or self._repair_state(conn, state.node) != state:
                 raise SchemaValidationError("Stale milestone charge")
             item = registered_dispatch(state)
@@ -1197,8 +1243,7 @@ class StateStore:
         key = (node.run_id, node.node_kind, node.target_id)
         if not registered_dispatch(state) or state.merge_intent:
             return False
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if self._repair_state(conn, node) != state:
                 return False
             calls, starts = {}, {}
@@ -1550,42 +1595,80 @@ class StateStore:
     # Runs
     # ------------------------------------------------------------------
 
+    def _settle_exited_executor(self, conn: sqlite3.Connection, run_id: str, token: str) -> None:
+        """仅收尾该执行者的未结算调用。没有未启动证据，保留预占的调用和返工。"""
+        if not read_snapshot(conn, run_id):
+            return
+        executor_id = hashlib.sha256(token.encode()).hexdigest()
+        pending = {}
+        for event in conn.execute(
+            "SELECT kind,actor,task_id,milestone_id,payload_json FROM events WHERE run_id=? "
+            "AND kind IN ('role_invoked','role_completed') ORDER BY id", (run_id,),
+        ):
+            payload = json.loads(event["payload_json"])
+            key = payload.get("call_id")
+            if event["kind"] == "role_completed":
+                pending.pop(key, None)
+            elif key and payload.get("executor_id") == executor_id:
+                pending[key] = event, payload
+        for event, payload in pending.values():
+            self._log_event_in_conn(
+                conn, run_id, "role_completed", actor=event["actor"], task_id=event["task_id"],
+                milestone_id=event["milestone_id"], message="Executor exited before reporting a result",
+                payload=dict(payload, status="error", failure_kind="executor_exited"),
+            )
+        if pending:
+            self._settle_phase(conn, run_id)
+
     @staticmethod
-    def _reap_stale_locks_in_conn(conn: sqlite3.Connection) -> bool:
+    def _release_busy_tasks(conn, run_id, run, now, *, legacy=False):
+        statuses = (*_BUSY_TASK_STATUSES, "IN_PROGRESS") if legacy else _BUSY_TASK_STATUSES
+        busy = ", ".join("?" for _ in statuses)
+        if run and run["status"] == RunStatus.FAILED:
+            conn.execute(f"UPDATE tasks SET status = ?, last_error = COALESCE(NULLIF(last_error, ''), ?), updated_at = ? "
+                         f"WHERE run_id = ? AND status IN ({busy})",
+                         (TaskStatus.FAILED.value, run["summary"] or "Run failed", now, run_id, *statuses))
+        else:
+            conn.execute(f"UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status IN ({busy})",
+                         (TaskStatus.PENDING.value, now, run_id, *statuses))
+
+    def _reap_stale_locks_in_conn(self, conn: sqlite3.Connection) -> bool:
         """Clean up lock rows owned by dead OS processes and recover stranded state."""
-        rows = conn.execute("SELECT run_id, token FROM run_execution_locks").fetchall()
-        dead = [(r["run_id"], r["token"]) for r in rows if not _is_lock_token_alive(r["token"])]
+        rows = conn.execute(
+            "SELECT run_id, token, NULL FROM run_execution_locks UNION ALL "
+            "SELECT run_id, token, call_id FROM diagnosis_dispatch_locks"
+        )
+        dead = [row for row in rows if not _is_lock_token_alive(row["token"])]
         if not dead:
             return False
         if not conn.in_transaction:
             conn.execute("BEGIN IMMEDIATE")
+        self._publish_receipts(conn)
         now = time.time()
         reaped_any = False
-        busy_statuses = (*(s.value for s in _BUSY_TASK_STATUSES), "IN_PROGRESS")
-        busy_placeholders = ", ".join("?" for _ in busy_statuses)
-        for rid, tok in dead:
-            current_lock = conn.execute(
-                "SELECT token FROM run_execution_locks WHERE run_id = ?", (rid,)
-            ).fetchone()
-            if not current_lock or current_lock["token"] != tok:
+        for rid, tok, call_id in dead:
+            if self.workspace and not self._find_run_row(conn, rid):
+                continue
+            if call_id is not None:
+                # 诊断不持有运行执行权。只处理仍归这个进程的调用，不改变在途任务。
+                removed = conn.execute(
+                    "DELETE FROM diagnosis_dispatch_locks WHERE run_id=? AND call_id=? AND token=?",
+                    (rid, call_id, tok),
+                )
+                if removed.rowcount:
+                    self._settle_exited_executor(conn, rid, tok)
+                    reaped_any = True
+                continue
+            removed = conn.execute("DELETE FROM run_execution_locks WHERE run_id = ? AND token = ?", (rid, tok))
+            if not removed.rowcount:
                 continue
             reaped_any = True
-            conn.execute("DELETE FROM run_execution_locks WHERE run_id = ? AND token = ?", (rid, tok))
             run = conn.execute("SELECT status, summary FROM runs WHERE id = ?", (rid,)).fetchone()
             stop = conn.execute("SELECT had_executor FROM run_stop_requests WHERE run_id = ?", (rid,)).fetchone()
             if stop:
                 conn.execute("UPDATE run_stop_requests SET had_executor = 1 WHERE run_id = ?", (rid,))
-            elif run and run["status"] == RunStatus.FAILED.value:
-                conn.execute(
-                    f"UPDATE tasks SET status = ?, last_error = COALESCE(NULLIF(last_error, ''), ?), updated_at = ? "
-                    f"WHERE run_id = ? AND status IN ({busy_placeholders})",
-                    (TaskStatus.FAILED.value, run["summary"] or "Run failed", now, rid, *busy_statuses),
-                )
             else:
-                conn.execute(
-                    f"UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status IN ({busy_placeholders})",
-                    (TaskStatus.PENDING.value, now, rid, *busy_statuses),
-                )
+                self._release_busy_tasks(conn, rid, run, now, legacy=True)
             if run and run["status"] in (RunStatus.RUNNING.value, RunStatus.PLANNING.value):
                 msg = "Recovered after unexpected executor exit"
                 conn.execute(
@@ -1596,12 +1679,12 @@ class StateStore:
                     "INSERT INTO events (run_id, kind, message, created_at) VALUES (?, 'executor_recovered', ?, ?)",
                     (rid, msg, now),
                 )
+            self._settle_exited_executor(conn, rid, tok)
         return reaped_any
 
-    @staticmethod
-    def _conflicting_run(conn: sqlite3.Connection, run: sqlite3.Row) -> str | None:
+    def _conflicting_run(self, conn: sqlite3.Connection, run: sqlite3.Row) -> str | None:
         """Find other reservations or executors in the same repository."""
-        StateStore._reap_stale_locks_in_conn(conn)
+        self._reap_stale_locks_in_conn(conn)
         placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
         status_test = f"(archived_at IS NULL AND status IN ({placeholders}))"
         if not run["start_sha"]:
@@ -1636,9 +1719,7 @@ class StateStore:
         snapshot = run_directory(repo_path, rid) / "00_RFC.md"
         made_snapshot = False
         try:
-            with self._connect() as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                self._reap_stale_locks_in_conn(conn)
+            with self._write_transaction(reap=True) as conn:
                 placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
                 active = conn.execute(
                     f"SELECT id FROM runs WHERE repo_path = ? AND "
@@ -1704,9 +1785,7 @@ class StateStore:
         repo = str(repo_path.resolve())
         if plan_path is not None:
             plan_path = resolve_plan_file(repo_path, plan_path)
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            self._reap_stale_locks_in_conn(conn)
+        with self._write_transaction(reap=True) as conn:
             placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
             active = conn.execute(
                 f"SELECT id FROM runs WHERE repo_path = ? AND ((archived_at IS NULL AND status IN ({placeholders})) "
@@ -1756,7 +1835,8 @@ class StateStore:
                     approval_policy = self._inherited_approval_policy_in_conn(conn, parent_run_id)
                     if approval_policy is None:
                         raise ValueError("Missing parent approval baseline")
-                    marker = inherit_snapshot(marker, approval_policy)
+                    opening = self._check_phase_limits(conn, parent_run_id, marker, require_settled=True)
+                    marker = inherit_snapshot(marker, approval_policy, limits=PhaseLimits(**opening["limits"]))
                     if guided_launch_selection and "pause_after_plan" in guided_launch_selection:
                         marker = replace(marker, pause_after_plan=guided_launch_selection["pause_after_plan"])
                 elif approval_policy is None or approval_policy.source != "explicit":
@@ -1778,6 +1858,9 @@ class StateStore:
             if parent_run_id is None:
                 marker = root_snapshot(conn, repo_path, run_id, cfg, approval_policy, guided_launch_selection or {})
             self._log_run_creation(conn, run_id, mode, approval_policy, guided_launch_selection, marker)
+            if parent_run_id and marker:
+                self._log_event_in_conn(conn, run_id, "phase_usage_inherited",
+                                        payload=dict(usage=opening["usage"], warned=opening["warned"]))
         return run_id
 
     def unattended_snapshot(self, run_id: str) -> UnattendedSnapshot | None:
@@ -1785,6 +1868,64 @@ class StateStore:
             if self.workspace and self._find_run_row(conn, run_id) is None:
                 return None
             return read_snapshot(conn, run_id)
+
+    @staticmethod
+    def _phase_state(
+        conn: sqlite3.Connection, run_id: str, marker: UnattendedSnapshot | None = None,
+    ) -> dict[str, Any]:
+        marker = marker or read_snapshot(conn, run_id)
+        if not marker:
+            return {}
+        events = [dict(row) for row in conn.execute(
+            "SELECT id,kind,created_at,message,payload_json FROM events WHERE run_id=? ORDER BY id", (run_id,)
+        )]
+        return phase_state(events, marker)
+
+    @classmethod
+    def _check_phase_limits(
+        cls, conn: sqlite3.Connection, run_id: str, marker: UnattendedSnapshot | None = None,
+        *, require_settled: bool = False,
+    ) -> dict[str, Any]:
+        state = cls._phase_state(conn, run_id, marker)
+        if require_settled and state.get("pending"):
+            raise ActiveRunError("还有未结算的调用，请等待结算后再继续")
+        if state.get("hits") or state.get("limit_pause"):
+            raise ActiveRunError("请等待在途调用结算，并将所有已触顶的上限调高到累计用量以上")
+        return state
+
+    @staticmethod
+    def _phase_executor_id(conn: sqlite3.Connection, run_id: str) -> str | None:
+        row = conn.execute("SELECT token FROM run_execution_locks WHERE run_id=?", (run_id,)).fetchone()
+        return hashlib.sha256(row[0].encode()).hexdigest() if row else None
+
+    def update_phase_limits(self, run_id: str, limits: PhaseLimits) -> None:
+        """仅由人修改整期上限，保留用量，不启动执行器。"""
+        if not isinstance(limits, PhaseLimits):
+            raise ValueError("请提供完整的整期上限")
+        with self._write_transaction(reap=True) as conn:
+            row = self._require_decision_run(conn, run_id)
+            if row["status"] in _TERMINAL_RUN_STATUSES:
+                raise RunTerminalError(run_id, row["status"])
+            state = self._phase_state(conn, run_id)
+            if not state:
+                raise ValueError("缺少无人值守快照 unattended_snapshot")
+            new = asdict(limits)
+            pause = state["limit_pause"] or {}
+            # 触顶时的执行者仍需封存候选。停车后新取得的锁不属于这次收尾。
+            if pause:
+                owner = self._phase_executor_id(conn, run_id)
+                if state["pending"] or (owner and pause.get("executor_id", owner) == owner):
+                    raise ActiveRunError("整期停车正在收尾，请等在途调用结算、执行者退出后再调整上限")
+            for key, value in new.items():
+                if (value or key in state["required"]) and value <= (state["usage"][key[4:]] or 0):
+                    raise ValueError(f"{key} 必须大于本期累计用量")
+            self._log_event_in_conn(conn, run_id, "phase_limits_updated", actor="human",
+                                    payload=dict(limits=new, previous=state["limits"]))
+            previous = pause.get("previous_status")
+            if previous in (RunStatus.FAILED, RunStatus.READY_FOR_FINAL_GATE):
+                # A late diagnosis can suspend a pending decision. Only a human may retry or approve it.
+                conn.execute("UPDATE runs SET status=?, summary=? WHERE id=? AND status='PAUSED'",
+                             (previous, pause.get("previous_summary"), run_id))
 
     def _log_run_creation(
         self, conn: sqlite3.Connection, run_id: str, mode: str,
@@ -1808,12 +1949,8 @@ class StateStore:
 
     def claim_run_execution(self, run_id: str) -> str:
         """Claim an executor across processes; reap dead-process locks safely."""
-        pid = os.getpid()
-        ctime = _get_process_creation_marker(pid)
-        token = f"pid:{pid}:{ctime}:{uuid.uuid4().hex}"
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            self._reap_stale_locks_in_conn(conn)
+        token = _new_lock_token()
+        with self._write_transaction(reap=True) as conn:
             row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
             if not row:
                 raise ValueError(f"Run '{run_id}' not found")
@@ -1832,29 +1969,23 @@ class StateStore:
                 raise ActiveRunError(f"Repository already has active run {conflict}")
             if row["status"] == RunStatus.READY_FOR_FINAL_GATE:
                 self._require_final_delivery(conn, run_id, row["result_sha"])
+            if row["status"] != RunStatus.PAUSED:
+                self._check_phase_limits(conn, run_id)
             conn.execute("INSERT INTO run_execution_locks (run_id, token) VALUES (?, ?)", (run_id, token))
         return token
 
     def release_run_execution(self, run_id: str, token: str) -> None:
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
             run = conn.execute("SELECT status, summary FROM runs WHERE id = ?", (run_id,)).fetchone()
-            if owner and owner["token"] == token and run and run["status"] == RunStatus.FAILED:
-                busy = ", ".join("?" for _ in _BUSY_TASK_STATUSES)
-                conn.execute(
-                    f"UPDATE tasks SET status = ?, last_error = COALESCE(NULLIF(last_error, ''), ?), updated_at = ? "
-                    f"WHERE run_id = ? AND status IN ({busy})",
-                    (TaskStatus.FAILED.value, run["summary"] or "Run failed", time.time(), run_id,
-                     *(s.value for s in _BUSY_TASK_STATUSES)),
-                )
-            elif (owner and owner["token"] == token and run and run["status"] == RunStatus.PAUSED
-                  and not conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()):
-                # The owner cancelled and awaited its workers before leaving a paused run, so
-                # nothing is in flight; a later stop must not wait for these tasks forever.
-                busy = ", ".join("?" for _ in _BUSY_TASK_STATUSES)
-                conn.execute(f"UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND status IN ({busy})",
-                             (TaskStatus.PENDING.value, time.time(), run_id, *(s.value for s in _BUSY_TASK_STATUSES)))
+            if not owner or owner["token"] != token:
+                return
+            self._settle_exited_executor(conn, run_id, token)
+            # A paused executor already drained its workers. A stop request owns its own cleanup.
+            if run and (run["status"] == RunStatus.FAILED or (
+                    run["status"] == RunStatus.PAUSED and not conn.execute(
+                        "SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone())):
+                self._release_busy_tasks(conn, run_id, run, time.time())
             conn.execute("DELETE FROM run_execution_locks WHERE run_id = ? AND token = ?", (run_id, token))
 
     def has_run_executor(self, run_id: str) -> bool:
@@ -1891,8 +2022,7 @@ class StateStore:
 
     def try_dispatch_task(self, run_id: str, task_id: str, *, resume_existing: bool = False) -> bool:
         """Order task dispatch against a cross-process stop request."""
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             row = conn.execute("SELECT status, archived_at FROM runs WHERE id = ?", (run_id,)).fetchone()
             if (not row or row["archived_at"] is not None or row["status"] == RunStatus.PAUSED
                 or row["status"] in _TERMINAL_RUN_STATUSES
@@ -1918,8 +2048,7 @@ class StateStore:
             return bool(conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone())
 
     def request_run_stop(self, run_id: str) -> None:
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             self._ensure_no_background_approval(conn, run_id)
             self._reap_stale_locks_in_conn(conn)
             row = conn.execute("SELECT status, archived_at FROM runs WHERE id = ?", (run_id,)).fetchone()
@@ -1932,6 +2061,8 @@ class StateStore:
                 raise RunTerminalError(run_id, row["status"])
             if existing:
                 return
+            if self._phase_state(conn, run_id).get("limit_pause"):
+                raise ActiveRunError("请先调高已触顶的上限，再重新规划")
             has_executor = bool(conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone())
             # Give a just-spawning RUNNING/PLANNING daemon a brief grace window to claim or abort;
             # after that grace expires with no executor lock, allow replan stop to settle cleanly.
@@ -1950,6 +2081,8 @@ class StateStore:
             stop = conn.execute("SELECT had_executor FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
             if not stop or conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone():
                 return False
+            if self._phase_state(conn, run_id).get("pending"):
+                return False
             had_exec = int(stop["had_executor"])
             if had_exec < 0:
                 if not _untracked_grace_expired(had_exec):
@@ -1966,9 +2099,7 @@ class StateStore:
             return not task or bool(had_exec)
 
     def complete_run_stop(self, run_id: str, sha: str) -> None:
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            self._reap_stale_locks_in_conn(conn)
+        with self._write_transaction(reap=True) as conn:
             row = conn.execute("SELECT status, summary FROM runs WHERE id = ?", (run_id,)).fetchone()
             stop = conn.execute("SELECT had_executor FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone()
             if not row or not stop:
@@ -1977,6 +2108,7 @@ class StateStore:
                 return
             if conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone():
                 raise ActiveRunError(f"Run {run_id} still has an executor")
+            self._check_phase_limits(conn, run_id, require_settled=True)
             had_exec = int(stop["had_executor"])
             if had_exec < 0:
                 if not _untracked_grace_expired(had_exec):
@@ -2003,9 +2135,10 @@ class StateStore:
     def abort_run_stop(self, run_id: str, reason: str) -> None:
         """Clear an uncompletable stop request and mark the run FAILED so the repository is not stranded."""
         now = time.time()
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             conn.execute("DELETE FROM run_stop_requests WHERE run_id = ?", (run_id,))
+            if self._phase_state(conn, run_id).get("limit_pause"):
+                return
             conn.execute(
                 "UPDATE runs SET status = ?, summary = ?, updated_at = ?, finished_at = COALESCE(finished_at, ?) "
                 "WHERE id = ? AND status NOT IN (?, ?)",
@@ -2242,8 +2375,7 @@ class StateStore:
             self._require_final_delivery(conn, run_id, sha)
 
     def mark_run_ready(self, run_id: str, sha: str | None, summary: str) -> bool:
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             self._require_final_delivery(conn, run_id, sha)
             updated = conn.execute(
                 "UPDATE runs SET status = ?, result_sha = ?, summary = ?, updated_at = ? "
@@ -2263,7 +2395,7 @@ class StateStore:
         try:
             self._reap_stale_locks_in_conn(conn)
         except sqlite3.OperationalError:
-            pass
+            conn.rollback()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
@@ -2293,9 +2425,7 @@ class StateStore:
     def archive_run(self, run_id: str, *, reason: str | None = None, actor: str = "human") -> dict[str, Any]:
         """Archive a settled/blocked run without deleting worktrees or losing audit history."""
         clean_reason = reason.strip() if isinstance(reason, str) and reason.strip() else None
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            self._reap_stale_locks_in_conn(conn)
+        with self._write_transaction(reap=True) as conn:
             row = self._find_run_row(conn, run_id)
             if row is None:
                 raise ValueError(f"Run '{run_id}' not found")
@@ -2304,6 +2434,8 @@ class StateStore:
             self._ensure_no_background_approval(conn, run_id)
             if self._executor_or_stop_pending(conn, run_id):
                 raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
+            if self._phase_state(conn, run_id).get("pending"):
+                raise ActiveRunError(f"Run {run_id} has unsettled calls")
             status = row["status"]
             if status in (RunStatus.RUNNING.value, RunStatus.PLANNING.value, RunStatus.PENDING.value):
                 raise ActiveRunError(f"Run {run_id} must be paused before archiving")
@@ -2356,9 +2488,7 @@ class StateStore:
             current = (state.candidate, state.merge_intent.candidate if state.merge_intent else None)
             for candidate in dict.fromkeys(c for c in current if c):
                 git_ops.check_candidate_ref(Path(row["repo_path"]), candidate)
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            self._reap_stale_locks_in_conn(conn)
+        with self._write_transaction(reap=True) as conn:
             row = self._find_run_row(conn, run_id)
             if row is None:
                 raise ValueError(f"Run '{run_id}' not found")
@@ -2379,6 +2509,8 @@ class StateStore:
             self._log_event_in_conn(
                 conn, run_id, "run_unarchived", actor=actor, message="Run unarchived", payload={},
             )
+            # Older archives could receive a final diagnosis receipt without recording its limit pause.
+            self._settle_phase(conn, run_id)
             updated = self._find_run_row(conn, run_id)
             assert updated is not None
             return dict(updated)
@@ -2485,27 +2617,24 @@ class StateStore:
     ) -> None:
         now = time.time()
         finished_at = now if status in (RunStatus.COMPLETED, RunStatus.FAILED, RunStatus.SUPERSEDED) else None
-        fields = ["status = ?", "updated_at = ?"]
-        values: list[Any] = [status.value, now]
-        if summary is not None:
-            fields.append("summary = ?")
-            values.append(summary)
-        if human_prompt is not None:
-            fields.append("human_prompt = ?")
-            values.append(human_prompt)
-        if plan_path is not None:
-            fields.append("plan_path = ?")
-            values.append(plan_path)
-        if finished_at is not None:
-            fields.append("finished_at = ?")
-            values.append(finished_at)
-        values.append(run_id)
+        fields = dict(status=status.value, updated_at=now, summary=summary, human_prompt=human_prompt,
+                      plan_path=plan_path, finished_at=finished_at)
+        changes = {key: value for key, value in fields.items() if value is not None}
+        assignments = ", ".join(f"{key} = ?" for key in changes)
+        values: list[Any] = [*changes.values(), run_id]
         with self._connect() as conn:
             if status == RunStatus.READY_FOR_FINAL_GATE and self._repair_contract(conn, run_id) == Contract.V1:
                 raise SchemaValidationError("Use mark_run_ready for verified delivery")
             if status in (RunStatus.RUNNING, RunStatus.SUPERSEDED):
                 conn.execute("BEGIN IMMEDIATE")
                 self._reap_stale_locks_in_conn(conn)
+            if status not in (RunStatus.PLANNING, RunStatus.RUNNING, RunStatus.PAUSED):
+                # 在途调用的迟到状态不能覆盖已经提交的停车。
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
+                if (conn.execute("SELECT 1 FROM runs WHERE id=? AND status='PAUSED'", (run_id,)).fetchone()
+                        and self._phase_state(conn, run_id).get("limit_pause")):
+                    return
             if status == RunStatus.RUNNING:
                 current = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
                 if current and current["status"] not in _TERMINAL_RUN_STATUSES:
@@ -2513,6 +2642,7 @@ class StateStore:
                     if conflict:
                         raise ActiveRunError(f"Repository already has active run {conflict}")
             if status == RunStatus.SUPERSEDED:
+                self._check_phase_limits(conn, run_id, require_settled=True)
                 placeholders = ", ".join("?" for _ in _ACTIVE_RUN_STATUSES)
                 where = (f"archived_at IS NULL AND status IN ({placeholders}) AND NOT EXISTS "
                          "(SELECT 1 FROM run_stop_requests WHERE run_id = runs.id) AND NOT EXISTS "
@@ -2529,7 +2659,7 @@ class StateStore:
                     values.extend((RunStatus.COMPLETED.value, RunStatus.FAILED.value))
                 if status != RunStatus.PAUSED:
                     where += " AND NOT EXISTS (SELECT 1 FROM run_stop_requests WHERE run_id = runs.id)"
-            updated = conn.execute(f"UPDATE runs SET {', '.join(fields)} WHERE id = ? AND {where}", values)
+            updated = conn.execute(f"UPDATE runs SET {assignments} WHERE id = ? AND {where}", values)
             if updated.rowcount == 0:
                 row = conn.execute("SELECT status, archived_at FROM runs WHERE id = ?", (run_id,)).fetchone()
                 if row and row["archived_at"] is not None:
@@ -2561,8 +2691,7 @@ class StateStore:
 
     def pause_run(self, run_id: str, summary: str | None = None) -> None:
         """Pause a live run without reopening an approved, failed or superseded run."""
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             self._ensure_no_background_approval(conn, run_id)
             updated = conn.execute(
                 "UPDATE runs SET status = ?, summary = COALESCE(?, summary), updated_at = ? WHERE id = ? "
@@ -2584,9 +2713,7 @@ class StateStore:
         try:
             yield
         except Exception as exc:
-            with self._connect() as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                self._reap_stale_locks_in_conn(conn)
+            with self._write_transaction(reap=True) as conn:
                 self._record_daemon_spawn_failure(conn, run_id, failure_status, exc)
             raise
 
@@ -2612,6 +2739,7 @@ class StateStore:
         self._repair_contract(conn, run_id)
         self._ensure_no_background_approval(conn, run_id)
         self._reap_stale_locks_in_conn(conn)
+        self._check_phase_limits(conn, run_id, require_settled=True)
         if self._executor_or_stop_pending(conn, run_id):
             raise ActiveRunError(f"Run {run_id} is stopping or still has an executor")
         open_decisions = self._list_open_decisions_in_conn(conn, run_id)
@@ -2628,13 +2756,8 @@ class StateStore:
 
     def resume_run(self, run_id: str) -> None:
         """Atomically resume a settled run after any pending milestone signoff."""
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = self._find_run_row(conn, run_id)
-            if not row:
-                raise ValueError(f"Run '{run_id}' not found")
-            if row["archived_at"] is not None:
-                raise RunTerminalError(run_id, "ARCHIVED")
+        with self._write_transaction() as conn:
+            row = self._require_decision_run(conn, run_id)
             if row["status"] in _TERMINAL_RUN_STATUSES:
                 raise RunTerminalError(run_id, row["status"])
             self._ensure_resume_admission(conn, row)
@@ -2677,14 +2800,8 @@ class StateStore:
                    retry_task_ids)
         extended = source != "human" or any(option is not None for option in options)
         now = time.time()
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            self._reap_stale_locks_in_conn(conn)
-            row = self._find_run_row(conn, run_id)
-            if not row:
-                raise ValueError(f"Run '{run_id}' not found")
-            if row["archived_at"] is not None:
-                raise RunTerminalError(run_id, "ARCHIVED")
+        with self._write_transaction(reap=True) as conn:
+            row = self._require_decision_run(conn, run_id)
             contract = self._repair_contract(conn, run_id)
             events = [dict(r) for r in conn.execute(
                 "SELECT * FROM events WHERE run_id = ? ORDER BY id", (run_id,),
@@ -2701,6 +2818,11 @@ class StateStore:
             if row["status"] != RunStatus.FAILED.value:
                 raise RunNotFailedError(f"Run {run_id} is {row['status']}, not FAILED")
             self._ensure_resume_admission(conn, row)
+            if source == "auto_apply" and any(e["kind"] == SNAPSHOT_EVENT for e in events):
+                latest = next((e["kind"] for e in reversed(events)
+                               if e["kind"] in ("limit_reached", "failure_retried", "run_resumed")), None)
+                if latest == "limit_reached":
+                    raise ActiveRunError("触顶停车后需要人工重试")
             if source == "auto_apply" and diagnosis.parked_failures(events, {
                 r["id"] for r in conn.execute("SELECT id FROM tasks WHERE run_id=? AND status='FAILED'", (run_id,))
             }):
@@ -2807,8 +2929,7 @@ class StateStore:
         """Restore failure targets when takeover cleanup blocks execution before dispatch."""
         from . import diagnosis  # diagnosis imports this module
 
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             run = self._find_run_row(conn, run_id)
             if run is None or run["status"] not in (RunStatus.PENDING.value, RunStatus.RUNNING.value):
                 return False
@@ -2884,8 +3005,7 @@ class StateStore:
 
         if rerun_failed_tasks is not None and type(rerun_failed_tasks) is not bool:
             raise diagnosis.DiagnosisError("invalid_handoff_option", "rerun_failed_tasks must be a boolean.")
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if idempotency_key is not None:
                 try:
                     validate_idempotency_key(idempotency_key)
@@ -2897,11 +3017,7 @@ class StateStore:
                 )
             clean_note = (note.strip() or None) if note is not None else None
 
-            row = self._find_run_row(conn, run_id)
-            if not row:
-                raise ValueError(f"Run '{run_id}' not found")
-            if row["archived_at"] is not None:
-                raise RunTerminalError(run_id, "ARCHIVED")
+            row = self._require_decision_run(conn, run_id)
             self._repair_contract(conn, run_id)
             if idempotency_key is not None:
                 events = [dict(r) for r in conn.execute(
@@ -3110,8 +3226,7 @@ class StateStore:
         verified_state: NodeState | None = None,
     ) -> bool:
         """Only a verified, unchanged manual candidate can complete without a second merge."""
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if self._repair_contract(conn, run_id) != Contract.V1:
                 raise SchemaValidationError("Handoff verification requires repair_contract=1")
             run = self._find_run_row(conn, run_id)
@@ -3177,8 +3292,12 @@ class StateStore:
         rid = node.run_id
         task = path == MergePath.TASK
         run = self._find_run_row(conn, rid)
+        # Only settle an admitted milestone writer on its internal branch.
+        settling = (run and path == MergePath.INTERNAL and run["status"] == RunStatus.PAUSED
+                    and conn.execute("SELECT 1 FROM run_execution_locks WHERE run_id=?", (rid,)).fetchone()
+                    and self._phase_state(conn, rid).get("limit_pause"))
         if (not run or run["archived_at"] is not None or self._cycle_superseded(conn, state.candidate)
-                or run["status"] not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
+                or not settling and run["status"] not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
                 or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
             raise SchemaValidationError("Run cannot advance")
         if task:
@@ -3236,8 +3355,7 @@ class StateStore:
         """A scoped round stays open across integrated gate failures and its bounded heals."""
         node = active.node
         intent = active.merge_intent
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if (not intent or intent.path != MergePath.INTERNAL or integrated.tree_sha != intent.expected_tree
                     or self._repair_state(conn, node) != active):
                 raise SchemaValidationError("Stale internal merge")
@@ -3268,8 +3386,7 @@ class StateStore:
         """Persist once before touching the target ref. A retry must reconcile the existing intent."""
         node = state.node
         task = node.node_kind == "task"
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             lean = task and not state.review_required
             expected_state = None if lean else (active or state)
             if self._repair_contract(conn, node.run_id) != Contract.V1 or self._repair_state(conn, node) != expected_state:
@@ -3343,8 +3460,7 @@ class StateStore:
         candidate = request.baseline.candidate
         node = candidate.node
         task = node.node_kind == "task"
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if self._cycle_superseded(conn, candidate):
                 raise SchemaValidationError("Superseded scope request")
             current = self._repair_state(conn, node)
@@ -3445,11 +3561,39 @@ class StateStore:
                           for item in data["missing"])
         return tuple(dict.fromkeys(grants))
 
+    def resumed_milestone_feedback(self, state: NodeState, events) -> tuple[dict | None, str]:
+        """Replay the cause of this registered round without spending its scope approval again."""
+        node, candidate = state.node, state.candidate
+        item = registered_dispatch(state)
+        bound = dict(cycle=state.cycle, candidate_id=candidate.candidate_id, round=item.round)
+        decision = scope = approval = None
+        for event in reversed(events):
+            if event["milestone_id"] != node.target_id or event["task_id"] or event["id"] <= state.cycle:
+                continue
+            data = json.loads(event["payload_json"])
+            if event["kind"] == "role_invoked" and bound.items() <= data.items() and data.get("attempt") == 1:
+                decision = data.get("decision_kind")
+                scope = data.get("scope_decision_id")
+            elif decision == "gate" and event["kind"] == "milestone_gate_failed":
+                if bound == data:
+                    return None, "Milestone mechanical gate FAILED:\n" + event["message"]
+                break
+            elif decision == "milestone_amendment" and scope and data.get("decision_id") == scope:
+                if event["kind"] in ("human_decision", "auto_approved"):
+                    expected = dict(decision="approve", purpose=ApprovalPurpose.SCOPE, decision_kind=decision,
+                                    candidate_sha=candidate.candidate_sha, candidate_id=candidate.candidate_id,
+                                    cycle=state.cycle, policy_version=self.get_decision_state(node.run_id)["policy_version"])
+                    if not expected.items() <= data.items():
+                        break
+                    approval = dict(decision="approve", note=data["note"].strip(), source=data["source"])
+                elif approval and event["kind"] == "waiting_human_decision":
+                    return dict(approval, prior_reason=event["message"].strip()), ""
+        raise SchemaValidationError("Missing registered milestone repair feedback")
+
     def milestone_amendment(self, state: NodeState, prompt: str) -> bool:
         """Return True only for a policy-authorized, ordinary amendment of this candidate."""
         rid, mid = state.node.run_id, state.node.target_id
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             run = self._require_decision_run(conn, rid)
             if (state.node.node_kind != "milestone" or self._repair_state(conn, state.node) != state
                     or not state.pending or state.pending.kind != "amendment"
@@ -3480,8 +3624,7 @@ class StateStore:
 
         The opening event carries optional reason and remediation details.
         """
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             return self._open_decision_in_conn(
                 conn, run_id, kind, milestone_id, task_id, candidate_sha, prompt=prompt, duration_sec=duration_sec,
                 reason=reason, details=details,
@@ -3748,8 +3891,7 @@ class StateStore:
         named = decision_id is not None
         if idempotency_key is not None:
             validate_idempotency_key(idempotency_key)
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             self._require_decision_run(conn, run_id)
             replay = self._read_idempotent_response(conn, run_id, idempotency_key, "run_status")
             if replay is not None:
@@ -3859,8 +4001,7 @@ class StateStore:
         self, run_id: str, spawn: Callable[[], int], *, idempotency_key: str | None,
     ) -> ResolveDaemonResult:
         """Serialize the detached spawn against pause, stop, executor claims, and keyed retries."""
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             cached = self._read_idempotent_response(conn, run_id, idempotency_key, "run_status")
             if cached is not None and "daemon_launch" in cached:
                 return ResolveDaemonResult(*cached["daemon_launch"])
@@ -4017,8 +4158,7 @@ class StateStore:
     ) -> dict[str, object]:
         """Append a baseline and optionally return its snapshot of decisions and new exemptions."""
         _validate_policy_version(expected_policy_version)
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             current = self._require_decision_run(conn, run_id)
             replay = self._read_idempotent_response(conn, run_id, idempotency_key, "gates")
             if replay is None:
@@ -4061,9 +4201,7 @@ class StateStore:
         now = time.time()
         payload = json.dumps({"decision": decision, "note": note, "at": now, "task_id": task_id}, ensure_ascii=False)
         next_status = RunStatus.RUNNING if decision == "approve" else RunStatus.PAUSED
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            self._reap_stale_locks_in_conn(conn)
+        with self._write_transaction(reap=True) as conn:
             current = self._find_run_row(conn, run_id)
             if current is None:
                 raise ValueError(f"Run '{run_id}' not found")
@@ -4097,7 +4235,9 @@ class StateStore:
                     "WHERE run_id = tasks.run_id AND task_id = tasks.id AND status = 'open')",
                     (TaskStatus.PENDING.value, now, run_id, TaskStatus.WAITING_HUMAN.value, task_id, task_id),
                 )
-                if preserve_pause and current["status"] == RunStatus.PAUSED.value:
+                if current["status"] == RunStatus.PAUSED.value and (
+                    preserve_pause or self._phase_state(conn, run_id).get("limit_pause")
+                ):
                     next_status = RunStatus.PAUSED
                 elif remaining or self._has_waiting_tasks(conn, run_id):
                     next_status = RunStatus.WAITING_HUMAN
@@ -4229,8 +4369,7 @@ class StateStore:
         candidate_sha: str | None = None,
     ) -> bool:
         """Record the amendment and both waiting states before notifying the owner."""
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if not self._can_wait_for_milestone(conn, run_id):
                 return False
             self._open_decision_in_conn(conn, run_id, "milestone_amendment", milestone_id, None, candidate_sha, prompt=prompt)
@@ -4257,8 +4396,7 @@ class StateStore:
 
     def wait_for_milestone_signoff(self, run_id: str, milestone_id: str, prompt: str, *, commit_sha: str) -> bool:
         """Atomically publish the run-level signoff for a passed milestone."""
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if not self._can_wait_for_milestone(conn, run_id):
                 return False
             self._open_decision_in_conn(conn, run_id, "milestone_signoff", milestone_id, None, commit_sha, prompt=prompt)
@@ -4278,8 +4416,7 @@ class StateStore:
         ``decided``: the run already had one, open or settled, and nothing changes. ``cannot_wait``:
         the run is not RUNNING or is stopping, so a pause or stop that just arrived is not passed over.
         """
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             if conn.execute(
                 "SELECT 1 FROM run_decisions WHERE run_id = ? AND decision_kind = 'plan_signoff'", (run_id,),
             ).fetchone():
@@ -4295,8 +4432,7 @@ class StateStore:
         verified_state: NodeState | None = None, facts: ProgressFacts | None = None,
     ) -> None:
         """Finish a merged milestone and close its confirmed deferrals atomically."""
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             result_sha = None
             open_deferrals = self._open_scope_deferrals_in_conn(conn, run_id, milestone_id)
             if self._repair_contract(conn, run_id) == Contract.V1:
@@ -4383,8 +4519,7 @@ class StateStore:
                 payload["merge_base_sha"] = merge_base_sha
         if summary:
             payload["summary"] = summary
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             node = NodeKey(run_id, "task", task_id)
             current = self._repair_state(conn, node)
             if self._repair_contract(conn, run_id) == Contract.V1 or current or verified_state:
@@ -4429,13 +4564,8 @@ class StateStore:
 
     def escalate_task(self, run_id: str, task_id: str) -> str:
         """Assign a settled or pending task to its configured escalation role."""
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            run = self._find_run_row(conn, run_id)
-            if run is None:
-                raise ValueError(f"Run '{run_id}' not found")
-            if run["archived_at"] is not None:
-                raise RunTerminalError(run_id, "ARCHIVED")
+        with self._write_transaction() as conn:
+            run = self._require_decision_run(conn, run_id)
             if run["status"] in _TERMINAL_RUN_STATUSES:
                 raise RunTerminalError(run_id, run["status"])
             if conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id = ?", (run_id,)).fetchone():
@@ -4469,8 +4599,7 @@ class StateStore:
         engine reads the events, or wakes immediately from COOLDOWN when reassigned. A milestone
         changes until it settles; its next review or fix reads the choice. Dead executors' locks are left alone.
         """
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write_transaction() as conn:
             run = self._find_run_row(conn, run_id)
             if run is None:
                 return "not_found"
@@ -4661,14 +4790,61 @@ class StateStore:
         task_id: str | None = None,
         milestone_id: str | None = None,
         payload: dict[str, Any] | None = None,
+        *, allocation: tuple[dict, dict] | None = None,
     ) -> None:
         if kind == SNAPSHOT_EVENT:
             raise ValueError("unattended_snapshot can only be recorded at launch")
-        with self._connect() as conn:
-            self._log_event_in_conn(
-                conn, run_id, kind, message=message, actor=actor, task_id=task_id,
-                milestone_id=milestone_id, payload=payload,
-            )
+        if kind in ("phase_limits_updated", "phase_usage_inherited"):
+            raise ValueError("整期计量事件必须由对应事务写入")
+        fields = dict(message=message, actor=actor, task_id=task_id, milestone_id=milestone_id, payload=payload)
+        receipt = kind == "role_completed" and payload and payload.get("executor_id")
+
+        def commit() -> None:
+            with self._connect() as conn:
+                if receipt:
+                    conn.execute("INSERT OR IGNORE INTO phase_receipts SELECT ?, ?, ? WHERE NOT EXISTS ("
+                                 "SELECT 1 FROM events WHERE run_id=? AND kind='role_completed' "
+                                 "AND json_extract(payload_json,'$.call_id')=?)",
+                                 (run_id, payload["call_id"], json.dumps(fields), run_id, payload["call_id"]))
+                    conn.commit()
+                    conn.execute("BEGIN IMMEDIATE")
+                    self._publish_receipts(conn)
+                    return
+                if kind in ("role_invoked", "limits_in_force"):
+                    conn.execute("BEGIN IMMEDIATE")
+                    self._publish_receipts(conn)
+                    state = self._phase_state(conn, run_id)
+                    if state:
+                        if kind == "limits_in_force":
+                            raise ValueError("无人值守运行只使用整期上限")
+                        row = self._require_decision_run(conn, run_id)
+                        if payload and "failure_epoch" in payload:
+                            from .diagnosis import DiagnosisError
+                            retries = conn.execute("SELECT count(*) FROM events WHERE run_id=? AND kind='failure_retried'",
+                                                   (run_id,)).fetchone()[0]
+                            if row["status"] != RunStatus.FAILED or retries != payload["failure_epoch"]:
+                                raise DiagnosisError("diagnosis_stale", "本次失败已失效，未派发诊断")
+                        if (row["status"] in (RunStatus.PAUSED, RunStatus.SUPERSEDED, RunStatus.COMPLETED)
+                                or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (run_id,)).fetchone()
+                                or state["hits"] or state["limit_pause"]):
+                            raise RunLimitPause()
+                self._log_event_in_conn(conn, run_id, kind, **fields)
+                if allocation:
+                    update, event = allocation
+                    self._update_task_in_conn(conn, run_id, task_id, **update)
+                    self._log_event_in_conn(conn, run_id, "task_allocated", **event)
+                if kind in ("role_completed", "panel_member_completed", "panel_synthesized"):
+                    self._settle_phase(conn, run_id)
+
+        # Retry only the local transaction. A saved provider result survives a restart.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                return commit()
+            except sqlite3.OperationalError:
+                if not (receipt or allocation) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
 
     @staticmethod
     def _log_event_in_conn(
@@ -4676,6 +4852,24 @@ class StateStore:
         actor: str = "engine", task_id: str | None = None, milestone_id: str | None = None,
         payload: dict[str, Any] | None = None,
     ) -> int:
+        if kind == "role_invoked" and payload and payload.get("call_id") and read_snapshot(conn, run_id):
+            # 同一进程释放运行锁后，诊断和追问仍可继续。每笔诊断独立持锁至结算。
+            # 调度方用同一份调用身份写入完成回执，审核会逐项核对启动时的字段。
+            payload.pop("executor_id", None)
+            if payload.get("purpose") in ("diagnosis", "diagnosis_chat"):
+                token = _new_lock_token()
+                conn.execute("INSERT INTO diagnosis_dispatch_locks (run_id,call_id,token) VALUES (?,?,?)",
+                             (run_id, payload["call_id"], token))
+            else:
+                owner = conn.execute("SELECT token FROM run_execution_locks WHERE run_id=?", (run_id,)).fetchone()
+                token = owner[0] if owner and owner[0].startswith(f"pid:{os.getpid()}:") else None
+                if token and not _is_lock_token_alive(token):
+                    token = None
+            if token:
+                payload["executor_id"] = hashlib.sha256(token.encode()).hexdigest()
+        elif kind == "role_completed" and payload and payload.get("purpose") in ("diagnosis", "diagnosis_chat"):
+            conn.execute("DELETE FROM diagnosis_dispatch_locks WHERE run_id=? AND call_id=?",
+                         (run_id, payload.get("call_id")))
         now = time.time()
         cursor = conn.execute(
             "INSERT INTO events (run_id, task_id, milestone_id, kind, actor, message, payload_json, created_at) "
@@ -4685,6 +4879,34 @@ class StateStore:
         conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
         assert cursor.lastrowid is not None
         return cursor.lastrowid
+
+    def _settle_phase(self, conn: sqlite3.Connection, run_id: str) -> None:
+        """回执与停车在同一事务中提交，暂停后仍允许在途调用结算。"""
+        state = self._phase_state(conn, run_id)
+        if not state:
+            return
+        for key, value in state["warnings"].items():
+            self._log_event_in_conn(
+                conn, run_id, "limit_warning", message=f"本期用量已到提醒线（{key}），当前用量 {value}。",
+                payload=dict(limit=key, limit_value=state["warning"][key], measured_value=value),
+            )
+        if not state["settled_hits"]:
+            return
+        row = self._find_run_row(conn, run_id)
+        if not row or row["archived_at"] is not None or row["status"] in (RunStatus.COMPLETED, RunStatus.SUPERSEDED):
+            return
+        pause = (state["limit_pause"] or {}) if row["status"] == RunStatus.PAUSED else {}
+        if not set(state["settled_hits"]).difference(pause.get("hits", ())):
+            return
+        message = f"整期用量已触顶（{', '.join(state['settled_hits'])}），请调高所有已触顶的上限后手动继续。"
+        conn.execute("UPDATE runs SET status='PAUSED',summary=? WHERE id=?", (message, run_id))
+        self._log_event_in_conn(
+            conn, run_id, "limit_reached", message=message,
+            payload=dict(state["reached"], hits=state["settled_hits"], usage=state["usage"], limits=state["limits"],
+                         executor_id=self._phase_executor_id(conn, run_id),
+                         baseline_event_id=0, previous_status=pause.get("previous_status", row["status"]),
+                         previous_summary=pause.get("previous_summary", row["summary"])),
+        )
 
     def _log_approval_policy_in_conn(
         self, conn: sqlite3.Connection, run_id: str, policy: ApprovalPolicy,

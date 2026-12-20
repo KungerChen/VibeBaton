@@ -86,6 +86,8 @@ def post_run_diagnosis(
     if run is None:
         return _not_found(run_id)
     if run["status"] != RunStatus.FAILED.value:
+        if diagnosis.phase_limit_paused(store, run_id):
+            raise _LineageError("RUN_LIMIT_REACHED", f"Run {run_id} has reached its limits")
         raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {run['status']}, not FAILED")
     repo = Path(run["repo_path"])
     target = None

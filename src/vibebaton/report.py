@@ -13,6 +13,7 @@ from typing import Any, NotRequired, TypedDict
 
 from . import pricing
 from .blocking import blocked_scope
+from .cli_runner import EXECUTABLE_ERRNOS, EXECUTABLE_WINERRORS
 from .db import DECISION_DETAIL_KEYS, StateStore
 from .evidence import ReviewEvidence
 from .interventions import count_human_interventions
@@ -196,6 +197,8 @@ def _compute_run_attention(
                     "title": "Run limit reached",
                     "message": limit_pause["message"],
                     "action_hint": (
+                        "请将全部已触顶的上限调高到实际累计用量以上，再手动继续。"
+                        if "hits" in limit_state else
                         "Resume the run to grant one more allowance, or change the limit in Settings."
                     ),
                     "milestone_id": None,
@@ -311,7 +314,9 @@ _REVIEW_PURPOSES = ("task_review", "task_scope_review", "milestone_review")
 _REPAIR_PURPOSES = ("task_repair", "milestone_repair")
 
 
-def unstarted_call(start: dict[str, Any], result: dict[str, Any], *, allow_auth: bool = False) -> bool:
+def unstarted_call(
+    start: dict[str, Any], result: dict[str, Any], *, allow_auth: bool = False, phase: bool = False,
+) -> bool:
     """Only a fully bound, proven non-start can release a dispatch reservation."""
     identity = ("call_id", "purpose", "role", "provider", "model", "target_id", "artifact_key", "cycle")
     purpose = start.get("purpose")
@@ -321,7 +326,12 @@ def unstarted_call(start: dict[str, Any], result: dict[str, Any], *, allow_auth:
     elif purpose in _REPAIR_PURPOSES:
         identity += ("candidate_id", "round", "attempt")
     elif purpose != "task_execute":
-        return False
+        if not phase or not purpose:
+            return False
+        # 规划、面板、冲突解决和诊断没有节点周期。
+        identity = ("call_id", "purpose", "role", "provider", "model", "artifact_key")
+        if not all(isinstance(start.get(k), str) and start[k] for k in identity):
+            return False
     identity += tuple(k for k in ("node_kind", "review_id", "self_heal") if k in start or k in result)
     return bool(((result.get("status") == "error" and result.get("failure_kind") in ("startup_error", "template_error"))
                  or (allow_auth and result.get("status") == "auth_failed"))
@@ -330,10 +340,71 @@ def unstarted_call(start: dict[str, Any], result: dict[str, Any], *, allow_auth:
                         and start[k] == result[k] for k in identity))
 
 
+# Legacy panels stored only the flattened exception. Match evidence of received bytes,
+# never infer a response from a connection failure or a generic socket exception.
+_HTTP_RESPONSE_FAILURE = re.compile(
+    r"HTTP provider redirected to an unsupported URL\.|HTTP response exceeded \d+ bytes\."
+    r"|IncompleteRead\(\d+ bytes read(?:, \d+ more expected)?\)"
+    r"|got more than \d+ (?:headers|bytes when reading (?:status line|header line|chunk size|trailer line))"
+    r"|HTTP/\d+(?:\.\d+)?(?: .*)?"
+)
+
+
+def _legacy_panel_call(kind: str, payload: dict[str, Any]) -> bool | None:
+    """True 表示已派发，False 表示明确未派发；证据不足的旧回执保留原费用口径。"""
+    if kind == "panel_synthesized":
+        return True if _parse_token_count(payload.get("succeeded_count")) or payload.get("master_spec_path") else None
+    if payload.get("ok") is not False:
+        return True if payload.get("ok") is True else None
+    if (_parse_token_count(payload.get("tokens_in")) or _parse_token_count(payload.get("tokens_out"))
+            or _parse_cost_usd(payload.get("cost_usd")) is not None):
+        return True
+    error = str(payload.get("error"))
+    rejected = re.match(r"OSError: \[(Errno|WinError) ([0-9]+)\]", error)
+    if rejected:
+        codes = EXECUTABLE_ERRNOS if rejected[1] == "Errno" else EXECUTABLE_WINERRORS
+        return False if int(rejected[2]) in codes else None
+    if error in (
+        "missing template", "ValueError: embedded null byte", "ValueError: embedded null character",
+        "ValueError: illegal environment variable name",
+    ) or error.startswith((
+        "error (exit 1): API key not configured (", "error (exit 1): Provider base_url must be an http(s) URL",
+        "error (exit 127): CLI executable not found", "error (exit 126): CLI executable could not start:",
+        "error (exit 126): CLI command line or filename is too long", "error (exit 2): DSH model '",
+        "error (exit 2): Refusing to pass unsafe batch metacharacter",
+        "error (exit 2): Refusing to pass unsafe quoted argument to Windows batch script",
+        "error (exit 2): Refusing to pass unquoted parenthesis to Windows batch script",
+        "FileNotFoundError: Panel prompt template not found:", "ValueError: Invalid panel prompt template path:",
+        "ValueError: Unsafe panel prompt template path:", "ValueError: Panel prompt template escapes allowed root",
+        "RuntimeError: No configured provider for panel call ",
+        "No configured provider for panel call ", "Could not prepare panel worktree:",
+        "Invalid panel run ID ", "Invalid panel member ID ", "Invalid panel round name ",
+    )) or re.fullmatch(r"error \(exit -1\): Provider '.*' has an empty command template", error):
+        return False
+    if re.match(r"(?:ValueError|error \(exit 2\)): (?:Invalid (?:model name|speed|effort) '|Model spec ')", error):
+        return False
+    prefix = "error (exit 1): HTTP request failed: "
+    if error.startswith(prefix):
+        return True if _HTTP_RESPONSE_FAILURE.fullmatch(error[len(prefix):]) else None
+    if error == "read_only_violation" or re.match(r"(?:auth_failed|rate_limited|timeout|stalled) \(exit -?[0-9]+\):", error):
+        return True
+    if not (result := re.fullmatch(r"error \(exit (-?[0-9]+)\): *(.*)", error)):
+        return None
+    code, detail = result.groups()
+    if (detail.startswith("HTTP ") and not re.match(rf"HTTP {code}(?::|$)", detail)
+            or detail.startswith("Could not write output file:") and not re.fullmatch(r"2[0-9]{2}", code)):
+        return None
+    return True
+
+
 def _meter_usage(
-    events: list[dict[str, Any]], after_event_id: int,
+    events: list[dict[str, Any]], after_event_id: int, *, settled: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], float, Decimal, list[dict[str, Any]]]:
-    """Meter calls after ``after_event_id``; also return the counted ``role_invoked`` payloads."""
+    """Meter calls after ``after_event_id``; also return the counted dispatch payloads."""
+    # 传入 settled 时使用整期口径，另收集已结算的派发，预占仍在 calls 中。
+    phase = settled is not None
+    completed = 0
+    anonymous = []
     calls: list[dict[str, Any]] = []
     pending_calls: dict[str, dict[str, Any]] = {}
     raw_duration_sec = 0.0
@@ -343,20 +414,29 @@ def _meter_usage(
         if int(event["id"]) <= after_event_id:
             continue
         kind = str(event.get("kind") or "")
+        if kind not in ("role_invoked", "role_completed", "panel_member_completed", "panel_synthesized"):
+            continue
         payload = _parse_json_payload(event.get("payload_json"))
         if kind == "role_invoked":
             calls.append(payload)
-            if (payload.get("purpose") in ("task_execute", *_REPAIR_PURPOSES, *_REVIEW_PURPOSES)
+            if ((phase or payload.get("purpose") in ("task_execute", *_REPAIR_PURPOSES, *_REVIEW_PURPOSES))
                     and isinstance(payload.get("call_id"), str) and payload["call_id"]):
                 pending_calls[payload["call_id"]] = payload
+            elif phase:
+                anonymous.append(payload)
         elif kind == "role_completed":
             # A reservation counts immediately, including while the call is in
             # flight. Release it once only on a matching, proven non-start.
             call_id = payload.get("call_id")
             start = pending_calls.pop(call_id, None) if isinstance(call_id, str) else None
-            if start and unstarted_call(start, payload):
+            if start and unstarted_call(start, payload, phase=phase):
                 calls.remove(start)
                 continue
+            if settled is not None:
+                if start is not None:
+                    settled.append(start)
+                elif not call_id and anonymous:
+                    settled.append(anonymous.pop(0))
             duration = payload.get("duration_sec")
             if isinstance(duration, (int, float)) and not isinstance(duration, bool):
                 try:
@@ -368,8 +448,18 @@ def _meter_usage(
                         raw_duration_sec += max(0.0, parsed_duration)
 
         if kind in ("role_completed", "panel_member_completed", "panel_synthesized"):
-            if kind != "role_completed" and payload.get("metered_dispatch") is True:
-                continue
+            if kind != "role_completed":
+                if panel_billing_usage(payload) is None:
+                    continue
+                if settled is not None:
+                    dispatched = _legacy_panel_call(kind, payload)
+                    if dispatched is False:
+                        continue
+                    if dispatched:
+                        # 旧面板没有预占，整期回放时直接结算。综合的 elapsed_sec 是全组墙钟时间。
+                        calls.append(payload)
+                        settled.append(payload)
+            completed += 1
             cost_val = _parse_cost_usd(payload.get("cost_usd"))
             if cost_val is not None:
                 raw_cost_usd += Decimal(str(cost_val))
@@ -383,12 +473,17 @@ def _meter_usage(
         "reported_cost_usd": round(float(raw_cost_usd), 6),
         "unreported_cost_invocations": unreported_cost_invocations,
     }
+    if phase:
+        usage["completed"] = completed
     return usage, raw_duration_sec, raw_cost_usd, calls
 
 
 def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
     """Derive active run limits, metered usage, and limit-pause state from events."""
-    marked = any(event.get("kind") == SNAPSHOT_EVENT for event in events)
+    if any(event.get("kind") == SNAPSHOT_EVENT for event in events):
+        from .unattended_meter import phase_state
+
+        return phase_state(events)
     had_limits_event = False
     latest_limits_raw: dict[str, Any] | None = None
     limits_event_id = 0
@@ -404,7 +499,7 @@ def compute_run_limit_state(events: list[dict[str, Any]]) -> dict[str, Any]:
             pending_limit_pause = True
             last_limit_reached_event = event
             pause_superseded_after_limit = False
-        elif kind == "limits_in_force" and not marked:
+        elif kind == "limits_in_force":
             had_limits_event = True
             limits_event_id = ev_id
             payload = _parse_json_payload(event.get("payload_json"))
@@ -515,7 +610,9 @@ def compute_repair_usage(
     if state is not None and node is not None and state.node != node:
         raise ValueError("Repair state belongs to another node")
     limit_state = compute_run_limit_state(events)
-    cumulative, _, _, calls = _meter_usage(events, 0)
+    cumulative, _, _, calls = _meter_usage(events, 0, settled=[] if "hits" in limit_state else None)
+    if "hits" in limit_state:
+        cumulative = limit_state["usage"]
     if node is not None:
         calls = [c for c in calls if (c.get("node_kind", "task" if c.get("purpose") == "task_execute" else None),
                                       c.get("target_id")) == (node.node_kind, node.target_id)]

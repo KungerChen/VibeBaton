@@ -77,54 +77,47 @@ def build_chat_completions_request(
     credentials_path: Path | None = None,
 ) -> tuple[str, bytes, dict[str, str]]:
     """Build the target URL, JSON bytes, and configured request headers."""
-    effective_base_url = provider.base_url.strip()
-    use_responses = False
-    if opencode_api.is_opencode_url(effective_base_url):
-        protocol, effective_base_url = opencode_api.resolve_opencode_target(
-            model, base_url=effective_base_url, credentials_path=credentials_path,
+    return _prepare_request(provider, model, prompt, effort, credentials_path)[:3]
+
+
+def _prepare_request(
+    provider: ProviderConfig, model: str, prompt: str, effort: str | None, credentials_path: Path | None,
+) -> tuple[str, bytes, dict[str, str], str, str]:
+    """Resolve the protocol once for the request, preflight, and response parser."""
+    target = provider.base_url.strip()
+    if opencode_api.is_opencode_url(target):
+        protocol, target = opencode_api.resolve_opencode_target(
+            model, base_url=target, credentials_path=credentials_path,
         )
-        anthropic = protocol == "messages"
-        use_responses = protocol == "responses"
     else:
-        anthropic = anthropic_messages.is_anthropic_api(effective_base_url)
+        protocol = "messages" if anthropic_messages.is_anthropic_api(target) else "chat"
+    base = urllib.parse.urlsplit(target)
+    headers = {"Content-Type": "application/json", **provider.headers}
+    if protocol in ("messages", "responses"):
+        if protocol == "messages":
+            resource = anthropic_messages.messages_resource_path
+            builder = anthropic_messages.build_messages_payload
+            if not any(name.lower() == "anthropic-version" for name in headers):
+                headers["anthropic-version"] = anthropic_messages.ANTHROPIC_VERSION
+        else:
+            resource = openai_responses.responses_resource_path
+            builder = openai_responses.build_responses_payload
+        message = SimpleNamespace(role="user", content=prompt, tool_calls=(), tool_call_id=None)
+        payload = builder(model=model, messages=(message,), effort=effort)
+    else:
+        resource = _chat_path
+        payload = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+        if effort:
+            payload["reasoning_effort"] = effort
+    url = base._replace(path=resource(base.path), fragment="").geturl()
+    safe, _ = http_endpoint_detail(target)
+    display = urllib.parse.urlsplit(safe or http_endpoint_detail(provider.base_url)[0])
+    endpoint = display._replace(path=resource(display.path)).geturl()
+    return url, json.dumps(payload).encode("utf-8"), headers, protocol, endpoint
 
-    base = urllib.parse.urlsplit(effective_base_url)
-    if anthropic:
-        path = anthropic_messages.messages_resource_path(base.path)
-        url = base._replace(path=path, fragment="").geturl()
-        payload = anthropic_messages.build_messages_payload(
-            model=model,
-            messages=(SimpleNamespace(role="user", content=prompt, tool_calls=(), tool_call_id=None),),  # type: ignore[arg-type]
-            effort=effort,
-        )
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        headers.update(provider.headers)
-        if not any(name.lower() == "anthropic-version" for name in headers):
-            headers["anthropic-version"] = anthropic_messages.ANTHROPIC_VERSION
-        return url, json.dumps(payload).encode("utf-8"), headers
 
-    if use_responses:
-        path = openai_responses.responses_resource_path(base.path)
-        url = base._replace(path=path, fragment="").geturl()
-        payload = openai_responses.build_responses_payload(
-            model=model,
-            messages=(SimpleNamespace(role="user", content=prompt, tool_calls=(), tool_call_id=None),),  # type: ignore[arg-type]
-            effort=effort,
-        )
-        headers = {"Content-Type": "application/json"}
-        headers.update(provider.headers)
-        return url, json.dumps(payload).encode("utf-8"), headers
-
-    url = base._replace(path=f"{base.path.rstrip('/')}/chat/completions", fragment="").geturl()
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-    }
-    if effort:
-        payload["reasoning_effort"] = effort
-    headers = {"Content-Type": "application/json"}
-    headers.update(provider.headers)
-    return url, json.dumps(payload).encode("utf-8"), headers
+def _chat_path(path: str) -> str:
+    return f"{path.rstrip('/')}/chat/completions"
 
 
 def _missing_api_key_message(provider: ProviderConfig) -> str:
@@ -293,6 +286,10 @@ def _chat_usage(usage: object) -> tuple[int, int, int, bool]:
     return prompt_tokens, completion_tokens, cached_tokens, reported
 
 
+class HTTPNotSent(CLIResult):
+    """Local configuration prevented dispatch. Preserve the original error fields for legacy callers."""
+
+
 async def run_http_provider(
     provider: ProviderConfig,
     *,
@@ -305,6 +302,7 @@ async def run_http_provider(
     hard_timeout_sec: float | None = None,
     pricing_settings: PricingSettings | None = None,
     review: bool = False,
+    metered: bool = False,
 ) -> CLIResult:
     """Run blocking urllib transport via asyncio.to_thread and return a CLIResult."""
     started = time.monotonic()
@@ -314,25 +312,14 @@ async def run_http_provider(
     def cost(prompt_tokens: int, completion_tokens: int, cached_tokens: int, reported: bool) -> float | None:
         if not reported:
             return None
-        elif pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
+        counts = (model, prompt_tokens, completion_tokens, cached_tokens)
+        table = provider.model_pricing or None
+        if pricing_settings and (pricing_settings.custom or pricing_settings.cache_path or pricing_settings.custom_path):
             return pricing.compute_token_cost_usd(
-                model,
-                prompt_tokens,
-                completion_tokens,
-                cached_tokens,
-                pricing_table=provider.model_pricing or None,
-                custom_pricing=pricing_settings.custom,
-                cache_path=pricing_settings.cache_path,
-                custom_path=pricing_settings.custom_path,
+                *counts, pricing_table=table, custom_pricing=pricing_settings.custom,
+                cache_path=pricing_settings.cache_path, custom_path=pricing_settings.custom_path,
             )
-        else:
-            return compute_token_cost_usd(
-                model,
-                prompt_tokens,
-                completion_tokens,
-                cached_tokens,
-                pricing_table=provider.model_pricing or None,
-            )
+        return compute_token_cost_usd(*counts, pricing_table=table)
 
     error_usage = (0, 0, 0, False)
 
@@ -346,6 +333,7 @@ async def run_http_provider(
         reset_at: float | None = None,
         quota_summary: str = "",
         reliable_reset: bool = False,
+        result_type: type[CLIResult] = CLIResult,
     ) -> CLIResult:
         tokens_in, tokens_out, cached, reported = error_usage
         try:
@@ -353,7 +341,7 @@ async def run_http_provider(
         except (ValueError, OverflowError):
             tokens_in = tokens_out = cached = 0
             billed = None
-        return CLIResult(
+        return result_type(
             status=status,
             prompt_tokens=tokens_in, completion_tokens=tokens_out, cached_tokens=cached, cost_usd=billed,
             exit_code=exit_code,
@@ -370,46 +358,34 @@ async def run_http_provider(
         )
 
     if not api_key:
-        return failure("error", _missing_api_key_message(provider))
-    endpoint, error = http_endpoint_detail(provider.base_url)
+        return failure("error", _missing_api_key_message(provider), result_type=HTTPNotSent)
+    _, error = http_endpoint_detail(provider.base_url)
     if error:
-        return failure("error", _INVALID_BASE_URL)
+        return failure("error", _INVALID_BASE_URL, result_type=HTTPNotSent)
 
-    if opencode_api.is_opencode_url(provider.base_url):
-        protocol, effective_base_url = opencode_api.resolve_opencode_target(
-            model, base_url=provider.base_url, credentials_path=credentials_path,
-        )
-        anthropic = protocol == "messages"
-        use_responses = protocol == "responses"
-    else:
-        effective_base_url = provider.base_url
-        anthropic = anthropic_messages.is_anthropic_api(effective_base_url)
-        use_responses = False
-    url, payload, headers = build_chat_completions_request(
-        provider, model, prompt, effort, credentials_path=credentials_path,
-    )
-    sanitized_base, _ = http_endpoint_detail(effective_base_url)
-    target_base = sanitized_base or endpoint
+    url, payload, headers, protocol, target = _prepare_request(provider, model, prompt, effort, credentials_path)
+    anthropic, use_responses = protocol == "messages", protocol == "responses"
     if anthropic:
         headers = anthropic_messages.apply_anthropic_headers(
             headers, api_key=api_key, url=url, credentials_path=credentials_path,
         )
-        endpoint_parts = urllib.parse.urlsplit(target_base)
-        target_endpoint = endpoint_parts._replace(
-            path=anthropic_messages.messages_resource_path(endpoint_parts.path),
-        ).geturl()
-        command.append(_sanitize(f"POST {target_endpoint}", provider, api_key))
-    elif use_responses:
-        headers = {"Authorization": f"Bearer {api_key}", **headers}
-        endpoint_parts = urllib.parse.urlsplit(target_base)
-        target_endpoint = endpoint_parts._replace(
-            path=openai_responses.responses_resource_path(endpoint_parts.path),
-        ).geturl()
-        command.append(_sanitize(f"POST {target_endpoint}", provider, api_key))
     else:
         headers = {"Authorization": f"Bearer {api_key}", **headers}
-        headers.update(studio_settings.anthropic_workspace_headers(url, credentials_path, headers))
-        command.append(_sanitize(f"POST {target_base.rstrip('/')}/chat/completions", provider, api_key))
+        if not use_responses:
+            headers.update(studio_settings.anthropic_workspace_headers(url, credentials_path, headers))
+    if metered:
+        # Exercise the same stdlib encoders in memory. Only endheaders/send would open a socket.
+        try:
+            request = urllib.request.Request(url, data=payload, method="POST")
+            probe = http.client.HTTPConnection(request.host)
+            probe.putrequest("POST", request.selector)
+            for name, value in headers.items():
+                if "\r" in value or "\n" in value:
+                    raise ValueError
+                probe.putheader(name.title(), value)
+        except (ValueError, http.client.InvalidURL):
+            return failure("error", "Invalid HTTP request target or headers", result_type=HTTPNotSent)
+    command.append(_sanitize(f"POST {target}", provider, api_key))
     timeout_sec = hard_timeout_sec if hard_timeout_sec is not None else provider.hard_timeout_sec
     if timeout_sec is None:
         timeout_sec = _DEFAULT_HARD_TIMEOUT_SEC
@@ -433,31 +409,32 @@ async def run_http_provider(
     message = f"HTTP {http_status}"
     error_detail = ""
     diagnostics: list[str] = []
-    if review:
+    if review or metered:
         # Only a transport envelope can supply a service error or usage.
         # Keep partial model output out of quota/authentication matching.
         try:
             doc = json.loads(raw, object_pairs_hook=unique_transport_object)
             if not isinstance(doc, dict):
-                raise ValueError("Invalid review response")
-            incomplete = doc.get("status") not in (None, "completed", "success", "ok")
-            diagnostics.extend(_service_diagnostics(doc.get("error")))
-            if http_status != 200 or incomplete or doc.get("error"):
-                diagnostics.extend(_service_diagnostics(doc.get("message")))
-                diagnostics.extend(_service_diagnostics(doc.get("detail")))
-            error_detail = "\n".join(diagnostics)
-            if doc.get("error") and not error_detail:
-                error_detail = "Provider error"
+                raise ValueError("Invalid provider response")
+            if review:
+                incomplete = doc.get("status") not in (None, "completed", "success", "ok")
+                diagnostics.extend(_service_diagnostics(doc.get("error")))
+                if http_status != 200 or incomplete or doc.get("error"):
+                    diagnostics.extend(_service_diagnostics(doc.get("message")))
+                    diagnostics.extend(_service_diagnostics(doc.get("detail")))
+                error_detail = "\n".join(diagnostics)
+                if doc.get("error") and not error_detail:
+                    error_detail = "Provider error"
             if use_responses:
                 error_usage = openai_responses._parse_usage(doc.get("usage"))
             elif anthropic:
                 error_usage = anthropic_messages._parse_messages_usage(doc.get("usage"))
-                if (doc.get("role", "assistant") != "assistant"
-                        or doc.get("stop_reason", "end_turn") not in ("end_turn", "stop_sequence")):
+                if review and (doc.get("role", "assistant") != "assistant"
+                               or doc.get("stop_reason", "end_turn") not in ("end_turn", "stop_sequence")):
                     error_detail = error_detail or "Messages generation incomplete"
             else:
                 choices = doc.get("choices")
-                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                if review and isinstance(choices, list) and choices and isinstance(choices[0], dict):
                     choice = choices[0]
                     content = choice.get("message")
                     # Keep all explicit service diagnostics. Neither a generic outer
@@ -473,7 +450,7 @@ async def run_http_provider(
                                                              or content.get("refusal"))):
                         error_detail = error_detail or "Chat completion did not finish"
                 error_usage = _chat_usage(doc.get("usage"))
-            if incomplete and not error_detail:
+            if review and incomplete and not error_detail:
                 error_detail = "Provider did not complete the review"
             if error_usage[2] > error_usage[0]:
                 error_usage = (0, 0, 0, False)
@@ -490,6 +467,8 @@ async def run_http_provider(
                 completion = openai_responses.parse_responses_completion_for_http(raw, review=review)
             else:
                 completion = _parse_completion_with_usage(raw)
+            if metered and not review and not completion[0].strip():
+                return failure("error", "Provider returned no text.", http_status)
         except (ValueError, RecursionError) as exc:
             kind = "Messages" if anthropic else ("Responses" if use_responses else "Chat Completions")
             message = f"Malformed {kind} response: {exc}"
@@ -536,9 +515,9 @@ async def run_http_provider(
     try:
         cost_usd = cost(prompt_tokens, completion_tokens, cached_tokens, reported)
     except (ValueError, OverflowError):
-        if not review:
+        if not (review or metered):
             raise
-        return failure("error", "Invalid review token counts", http_status)
+        return failure("error", "Invalid review token counts" if review else "Invalid token counts", http_status)
 
     if output_file is not None:
         try:

@@ -8,11 +8,14 @@ and checked against the run's ``[limits]`` before dispatch.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import tempfile
 import threading
 import time
+import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -30,7 +33,9 @@ from .model_speed import split_speed, with_speed
 from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
 from .report import compute_run_limit_state
 from .review_repair import Contract, NodeKey, compatibility_projection, node_cycle
-from .schemas import RunStatus, TaskStatus, is_worktree_id
+from .schemas import RunLimitPause, RunStatus, TaskStatus, is_worktree_id
+from .unattended import SNAPSHOT_EVENT
+from .unattended_meter import completion_payload, invoke_with_receipt, interruption_kind, is_launch_rejection
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -133,6 +138,7 @@ class DiagnosisStart:
     locale: str
     expression_style: dict[str, str]
     facts: dict[str, Any]
+    unattended: bool = False
 
 
 # ----------------------------------------------------------------------
@@ -1628,6 +1634,30 @@ def _limit_reached(events: list[dict[str, Any]]) -> bool:
     return compute_run_limit_state(events)["reached"] is not None
 
 
+def phase_limit_paused(store: StateStore, run_id: str) -> bool:
+    """带标记的运行在诊断或追问中触顶后停在 PAUSED，入口按触顶拒绝，而不是报「未失败」。"""
+    run = store.get_run(run_id)
+    return bool(run and run["status"] == RunStatus.PAUSED.value and store.unattended_snapshot(run_id)
+                and compute_run_limit_state(store.get_events(run_id, limit=-1))["limit_pause"])
+
+
+def _reserve(store: StateStore, run_id: str, provider: str, model: str, artifact_key: str, purpose: str,
+             epoch: int = 0) -> dict:
+    """写入 role_invoked。带标记的运行由同一事务预占，触顶时抛出 RunLimitPause。
+
+    返回调用身份，结算回执须原样带上；不带标记的运行保持旧载荷并返回空字典。
+    """
+    identity = {}
+    if store.unattended_snapshot(run_id) is not None:
+        identity = dict(call_id=uuid.uuid4().hex, purpose=purpose, role=ROLE, provider=provider, model=model,
+                        artifact_key=artifact_key, failure_epoch=epoch)
+    store.log_event(
+        run_id, "role_invoked", actor=f"{ROLE}:{model}", message=f"Invoking {ROLE} ({provider}/{model})",
+        payload=identity or {"artifact_key": artifact_key},
+    )
+    return identity
+
+
 def start_failure_diagnosis(
     store: StateStore,
     cfg: BatonConfig,
@@ -1647,6 +1677,8 @@ def start_failure_diagnosis(
     """
     run = store.get_run(run_id)
     if run is None or run["status"] != RunStatus.FAILED.value:
+        if phase_limit_paused(store, run_id):
+            raise DiagnosisSkipped("limit_reached")
         raise DiagnosisError("run_not_failed", f"Run {run_id} is not FAILED")
     events = store.get_events(run_id, limit=-1)
     epoch = failure_epoch(events)
@@ -1671,7 +1703,7 @@ def start_failure_diagnosis(
     return DiagnosisStart(
         run_id=run_id, diagnosis_id=diagnosis_id, number=number, trigger=trigger, target=dict(target),
         failure_epoch=epoch, locale=locale, expression_style=dict(expression_style or DEFAULT_EXPRESSION_STYLE),
-        facts=facts,
+        facts=facts, unattended=any(e["kind"] == SNAPSHOT_EVENT for e in events),
     )
 
 
@@ -1692,62 +1724,70 @@ def _start_point(repo: Path, run: Mapping[str, Any], facts: Mapping[str, Any]) -
     return "HEAD"
 
 
-def _completed_payload(provider: ProviderConfig, model: str, res: CLIResult) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "role": ROLE, "provider": provider.name, "model": model,
-        "duration_sec": round(float(res.duration_sec), 3), "status": res.status, "exit_code": res.exit_code,
-    }
-    has_cli_usage = provider.type != "http" and any((res.prompt_tokens, res.completion_tokens, res.cached_tokens))
-    for key in ("prompt_tokens", "completion_tokens", "cached_tokens"):
-        if has_cli_usage or getattr(res, key) > 0:
-            payload[key] = getattr(res, key)
-    if res.cost_usd is not None:
-        payload["cost_usd"] = res.cost_usd
-    return payload
+def _settle(
+    store: StateStore, run_id: str, provider: ProviderConfig, model: str, identity: dict, res: CLIResult,
+) -> None:
+    payload = completion_payload(res, provider, model, ROLE)
+    if identity:
+        rejected = is_launch_rejection(provider, res)
+        payload.update(identity, failure_kind="template_error" if rejected else res.failure_kind)
+    store.log_event(
+        run_id, "role_completed", actor=f"{ROLE}:{model}",
+        message=f"Completed {ROLE} ({provider.name}/{model}) in {float(res.duration_sec):.1f}s ({res.status})",
+        payload=payload,
+    )
 
 
 async def _invoke_metered(
     store: StateStore, cfg: BatonConfig, run_id: str, run_dir: Path, provider: ProviderConfig, model: str,
     prompt: str, cwd: Path, artifact_key: str, *, credentials_path: Path | None, cli_executor: CliExecutor | None,
+    epoch: int = 0,
 ) -> CLIResult:
     """One metered call, recorded like an engine dispatch (``role_invoked`` / ``role_completed``)."""
     prompt_file = run_dir / "prompts" / f"{artifact_key}.md"
     output_file = run_dir / "out" / f"{artifact_key}.json"
-    actor = f"{ROLE}:{model}"
-    store.log_event(
-        run_id, "role_invoked", actor=actor, message=f"Invoking {ROLE} ({provider.name}/{model})",
-        payload={"artifact_key": artifact_key},
-    )
-    transport_model, effort = model, None
-    if provider.type == "http":
-        transport_model, _, effort_suffix = model.partition("@")
-        effort = effort_suffix or None
-        prompt_file.parent.mkdir(parents=True, exist_ok=True)
-        prompt_file.write_text(prompt, encoding="utf-8")
-    else:
-        from .engine import _panel_read_only_provider
-
-        provider = _panel_read_only_provider(provider, read_only_cli_flags(provider))
-    started = time.monotonic()
+    identity = _reserve(store, run_id, provider.name, model, artifact_key, "diagnosis", epoch)
+    started = None
     try:
-        res = await invoke_provider(
-            provider, model=transport_model, effort=effort, prompt=prompt, cwd=cwd, prompt_file=prompt_file,
+        transport_model, effort = model, None
+        if provider.type == "http":
+            transport_model, _, effort_suffix = model.partition("@")
+            effort = effort_suffix or None
+            prompt_file.parent.mkdir(parents=True, exist_ok=True)
+            prompt_file.write_text(prompt, encoding="utf-8")
+        else:
+            from .engine import _panel_read_only_provider
+
+            provider = _panel_read_only_provider(provider, read_only_cli_flags(provider))
+        started = time.monotonic()
+        res = await invoke_with_receipt(
+            invoke_provider, provider, bool(identity), model=transport_model, effort=effort, prompt=prompt, cwd=cwd, prompt_file=prompt_file,
             output_file=output_file, credentials_path=credentials_path, cli_executor=cli_executor,
             pricing_settings=cfg.pricing, default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
             default_hard_timeout=cfg.daemon.default_hard_timeout_sec,
             extra_env={"VIBEBATON_RUN_ID": run_id, "VIBEBATON_ROLE": ROLE, "VIBEBATON_TASK_ID": "",
                        "VIBEBATON_MILESTONE_ID": ""},
+            # 带标记的运行需要启动失败的证据，才能退回预占。
+            **({"recover_startup_errors": True} if identity else {}),
         )
-    except Exception as exc:  # noqa: BLE001 - a transport failure is a failed diagnosis, not a crash
-        res = CLIResult("error", -1, "", f"{type(exc).__name__}: {exc}", time.monotonic() - started, [])
+    except BaseException as exc:
+        if started is None or not isinstance(exc, Exception):
+            if identity:
+                kind = "template_error" if started is None else "interrupted"
+                elapsed = 0 if started is None else time.monotonic() - started
+                aborted = CLIResult("error", -1, "", "", elapsed, [], failure_kind=kind)
+                _settle(store, run_id, provider, model, identity, aborted)
+            raise
+        res = CLIResult("error", -1, "", f"{type(exc).__name__}: {exc}", time.monotonic() - started, [],
+                        failure_kind=interruption_kind(exc) if identity else "")
+    # A local reply-write failure must not strand an already billed invocation.
+    if identity:
+        _settle(store, run_id, provider, model, identity, res)
     if res.text.strip() and not (output_file.is_file() and output_file.stat().st_size):
         output_file.parent.mkdir(parents=True, exist_ok=True)
         output_file.write_text(res.text, encoding="utf-8")
-    store.log_event(
-        run_id, "role_completed", actor=actor,
-        message=f"Completed {ROLE} ({provider.name}/{model}) in {float(res.duration_sec):.1f}s ({res.status})",
-        payload=_completed_payload(provider, model, res),
-    )
+    if not identity:
+        _settle(store, run_id, provider, model, identity, res)
     return res
 
 
@@ -1797,6 +1837,12 @@ def is_superseded(store: StateStore, run_id: str, epoch: int) -> bool:
             or failure_epoch(store.get_events(run_id, limit=-1)) != epoch)
 
 
+async def _phase_attention(store: StateStore, cfg: BatonConfig, run_id: str, credentials_path: Path | None) -> None:
+    from .engine import _RunAttention
+
+    await _RunAttention(store, lambda: cfg, credentials_path)._phase_attention(run_id, stopping=True)
+
+
 async def finish_failure_diagnosis(
     store: StateStore,
     cfg: BatonConfig,
@@ -1821,6 +1867,9 @@ async def finish_failure_diagnosis(
             payload={"diagnosis_id": start.diagnosis_id, "reason": "provider_error"},
         )
         return None
+    finally:
+        if start.unattended and start.trigger == "manual":
+            await _phase_attention(store, cfg, start.run_id, credentials_path)
 
 
 async def _finish(
@@ -1868,12 +1917,20 @@ async def _finish(
     try:
         res = await _invoke_metered(
             store, cfg, run_id, run_dir, provider, start.target["model"], prompt, tree.path, key,
-            credentials_path=credentials_path, cli_executor=cli_executor,
+            credentials_path=credentials_path, cli_executor=cli_executor, epoch=start.failure_epoch,
         )
         if tree_is_dirty(tree):
             reason = "read_only_violation"
         elif res.status != "ok":
             reason, detail = "provider_error", res.failure_excerpt(300)
+    except asyncio.CancelledError:
+        if store.unattended_snapshot(run_id):
+            fail("interrupted")
+        raise
+    except RunLimitPause:
+        reason = "limit_reached"
+    except DiagnosisError as exc:
+        reason = exc.code
     except IsolationError as exc:
         reason, detail = "isolation_error", exc.reason
     finally:
@@ -2091,6 +2148,32 @@ def _chat_lock(repo: Path, run_id: str, diagnosis_id: str) -> threading.Lock:
         return _CHAT_LOCKS.setdefault((str(repo.resolve()), run_id, diagnosis_id), threading.Lock())
 
 
+def _chat_request(provider: ProviderConfig, prompt: str) -> tuple[ProviderConfig, str, str]:
+    """Use the same launcher allowlist as dispatch_read_only, discarding every execution-role argument."""
+    from .rfc_format import _read_only_cli_args
+
+    if provider.type == "http":
+        return provider, prompt, ""
+    if provider.type != "cli" or not provider.command:
+        raise ValueError("The selected provider has no read-only transport.")
+    executable = provider.command[0]
+    tool = Path(executable.replace("\\", "/")).name.lower()
+    for suffix in (".exe", ".cmd", ".bat", ".ps1"):
+        tool = tool.removesuffix(suffix)
+    args = _read_only_cli_args(tool, provider.name)
+    if args is None:
+        raise ValueError("The selected CLI has no read-only launcher.")
+    provider = replace(provider, command=[executable, *args], prompt_via="stdin")
+    if tool == "claude":
+        provider = replace(provider, env={
+            **provider.env, "CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP": "1",
+            "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1", "CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1",
+        })
+    elif tool == "agy":
+        prompt = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
+    return provider, prompt, tool
+
+
 def run_diagnosis_chat(
     store: StateStore,
     cfg: BatonConfig,
@@ -2114,6 +2197,8 @@ def run_diagnosis_chat(
     if entry is None or entry["status"] != "completed":
         raise DiagnosisError("unknown_diagnosis", f"Run {run_id} has no completed diagnosis {diagnosis_id!r}")
     if entry["superseded"]:
+        if phase_limit_paused(store, run_id):
+            raise DiagnosisSkipped("limit_reached")
         raise DiagnosisError("diagnosis_stale", f"Diagnosis {diagnosis_id} no longer matches the run's failure")
     result = read_result(repo, run_id, diagnosis_id)
     report = read_report(repo, run_id, diagnosis_id)
@@ -2123,12 +2208,8 @@ def run_diagnosis_chat(
     provider = cfg.providers.get(provider_name)
     if provider is None:
         raise DiagnosisError("provider_error", f"Provider {provider_name!r} is no longer configured")
-    if dispatch is None:
-        from functools import partial
-
-        from .rfc_format import dispatch_read_only
-
-        dispatch = partial(dispatch_read_only, cfg, credentials_path=credentials_path)
+    from . import cli_runner
+    from .rfc_format import _agy_markdown, dispatch_read_only
 
     with _chat_lock(repo, run_id, diagnosis_id):
         events = store.get_events(run_id, limit=-1)
@@ -2152,29 +2233,59 @@ def run_diagnosis_chat(
         prompt_file = run_dir / "prompts" / f"{artifact_key}.md"
         prompt_file.parent.mkdir(parents=True, exist_ok=True)
         prompt_file.write_text(prompt, encoding="utf-8")
-        actor = f"{ROLE}:{model}"
-        store.log_event(
-            run_id, "role_invoked", actor=actor, message=f"Invoking {ROLE} ({provider_name}/{model})",
-            payload={"artifact_key": artifact_key},
-        )
-        started = time.monotonic()
-        error: Exception | None = None
         try:
-            responding_model, reply = dispatch(
-                provider=provider, model=model, prompt=prompt, fallback=[], allow_workspace_write=False,
-            )
+            identity = _reserve(store, run_id, provider_name, model, artifact_key, "diagnosis_chat", entry["failure_epoch"])
+        except RunLimitPause as exc:
+            _log_skipped(store, run_id, "limit_reached", "chat", failure_epoch(events), diagnosis_id=diagnosis_id)
+            raise DiagnosisSkipped("limit_reached") from exc
+        started = time.monotonic()
+        receipt = None
+        preparing = bool(identity) and dispatch is None
+        error: BaseException | None = None
+        try:
+            if preparing:
+                # dispatch_read_only returns only text. Capture the original receipt before parsing the reply.
+                target, request, tool = _chat_request(provider, prompt)
+                transport_model, _, effort = model.partition("@") if target.type == "http" else (model, "", "")
+                with tempfile.TemporaryDirectory(prefix="vibebaton-chat-") as tmp:
+                    workspace = Path(tmp) / "workspace"
+                    workspace.mkdir()
+                    preparing = False
+                    receipt = asyncio.run(invoke_with_receipt(
+                        cli_runner.invoke_provider, target, True, model=transport_model, effort=effort or None, prompt=request, cwd=workspace,
+                        prompt_file=Path(tmp) / "prompt.md", output_file=Path(tmp) / "out.json",
+                        credentials_path=credentials_path, pricing_settings=cfg.pricing,
+                        default_stall_timeout=cfg.daemon.default_stall_timeout_sec,
+                        default_hard_timeout=cfg.daemon.default_hard_timeout_sec, recover_startup_errors=True,
+                    ))
+                if receipt.status != "ok":
+                    raise RuntimeError(f"{provider.name} returned {receipt.status}: {receipt.failure_excerpt(200)}")
+                responding_model = model
+                reply = _agy_markdown(receipt.text) if tool == "agy" else receipt.text
+            else:
+                options = dict(provider=provider, model=model, prompt=prompt, fallback=[], allow_workspace_write=False)
+                if dispatch is None:
+                    responding_model, reply = dispatch_read_only(cfg, credentials_path=credentials_path, **options)
+                else:
+                    responding_model, reply = dispatch(**options)
             if not isinstance(reply, str) or not reply.strip():
                 raise RuntimeError("The model returned an empty reply.")
-        except Exception as exc:  # noqa: BLE001 - reported to the caller as a provider error
+        except BaseException as exc:
+            if not identity and not isinstance(exc, Exception):
+                raise
             error = exc
-        duration = round(time.monotonic() - started, 3)
-        store.log_event(
-            run_id, "role_completed", actor=actor,
-            message=f"Completed {ROLE} ({provider_name}/{model}) in {duration:.1f}s ({'error' if error else 'ok'})",
-            payload={"role": ROLE, "provider": provider_name, "model": model, "duration_sec": duration,
-                     "status": "error" if error else "ok", "exit_code": 1 if error else 0},
-        )
+        if receipt is None:
+            kind = "template_error" if preparing else interruption_kind(error) if error else ""
+            receipt = CLIResult("error" if error else "ok", 1 if error else 0, "", "",
+                                round(time.monotonic() - started, 3), [], failure_kind=kind)
+        elif error and receipt.status == "ok":
+            receipt = replace(receipt, status="error", exit_code=1)
+        _settle(store, run_id, provider, model, identity, receipt)
+        if identity:
+            asyncio.run(_phase_attention(store, cfg, run_id, credentials_path))
         if error is not None:
+            if not isinstance(error, Exception):
+                raise error
             raise DiagnosisError("provider_error", f"The model could not answer: {error}"[:500]) from error
         output_file = run_dir / "out" / f"{artifact_key}.json"
         output_file.parent.mkdir(parents=True, exist_ok=True)

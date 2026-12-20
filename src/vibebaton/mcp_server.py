@@ -529,9 +529,9 @@ class VibeBatonMCPServer:
                 return {"run_id": rid, "decision": decision, "resumed_daemon_pid": pid}
             if args.get("repair_paths_digest") is not None:
                 raise ValueError("repair_paths_digest requires decision_id")
-            store.record_human_decision(rid, decision, note)
+            result = store.record_human_decision(rid, decision, note)
             pid = None
-            if decision == "approve":
+            if decision == "approve" and (not store.unattended_snapshot(rid) or result["run_status"] == RunStatus.RUNNING):
                 with store.daemon_launch(rid, RunStatus.PAUSED):
                     pid = _spawn_detached_daemon(repo, cfg_path, rid)
             return {"run_id": rid, "decision": decision, "resumed_daemon_pid": pid}

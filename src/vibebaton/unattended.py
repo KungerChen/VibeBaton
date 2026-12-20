@@ -10,6 +10,7 @@ from typing import Any
 
 from .approval_policy import ApprovalPolicy, resolve_launch_policy
 from .config import BatonConfig, LimitSettings, _parse_limits, find_config_path, load_config
+from .unattended_limits import Coverage, Run, is_first_run, recommend
 
 SNAPSHOT_EVENT = "unattended_snapshot"
 
@@ -50,6 +51,7 @@ class UnattendedSnapshot:
     warning: PhaseLimits
     limits: PhaseLimits
     first_run: bool = False
+    history_coverage: Coverage = Coverage(0, 0)
 
     def __post_init__(self) -> None:
         if type(self.metering_version) is not int or self.metering_version != 1:
@@ -65,12 +67,14 @@ class UnattendedSnapshot:
             raise ValueError("Invalid unattended switches.")
 
     def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "approval_policy": self.approval_policy.to_dict()}
+        return {**asdict(self), "approval_policy": self.approval_policy.to_dict(),
+                "history_coverage": self.history_coverage._asdict()}
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> UnattendedSnapshot:
         try:
             data = {**payload}
+            data["history_coverage"] = Coverage(**data.get("history_coverage", {"reported": 0, "completed": 0}))
             data["approval_policy"] = ApprovalPolicy.from_dict(data["approval_policy"])
             for key in ("warning", "limits"):
                 data[key] = PhaseLimits(**data[key])
@@ -100,6 +104,24 @@ def launch_snapshot(
     )
 
 
+def project_history(conn: sqlite3.Connection, repo: Path, exclude: str = "") -> dict[str, Run]:
+    """按运行读取项目历史，保留已归档和被取代的父运行。"""
+    runs = {}
+    for rid, parent, status, finished in conn.execute(
+        "SELECT id,parent_run_id,status,finished_at FROM runs WHERE repo_path=? AND id!=?",
+        (str(repo.resolve()), exclude),
+    ):
+        events = [dict(row) for row in conn.execute(
+            "SELECT id,kind,payload_json FROM events WHERE run_id=? AND kind IN "
+            "('run_created','failure_retried','role_invoked','role_completed','panel_member_completed',"
+            "'panel_synthesized','repair_round_voided','repair_heal_voided','unattended_abnormal') ORDER BY id", (rid,)
+        )]
+        abnormal = next((json.loads(e["payload_json"])["abnormal"] for e in reversed(events)
+                         if e["kind"] == "unattended_abnormal"), False)
+        runs[rid] = Run(events, parent, status, finished, abnormal)
+    return runs
+
+
 def root_snapshot(
     conn: sqlite3.Connection, repo: Path, run_id: str, cfg: BatonConfig | None,
     policy: ApprovalPolicy | None, selection: dict[str, Any],
@@ -108,14 +130,16 @@ def root_snapshot(
     cfg = cfg or load_config(find_config_path(repo))
     if not cfg.unattended.enabled:
         return None
-    first = conn.execute(
-        "SELECT 1 FROM runs WHERE repo_path = ? AND parent_run_id IS NULL AND id != ? LIMIT 1",
-        (str(repo.resolve()), run_id),
-    ).fetchone() is None
+    history = project_history(conn, repo, run_id)
     lineup = selection.get("lineup")
     size = lineup.get("size") if isinstance(lineup, dict) else None
-    return launch_snapshot(cfg, policy, pause_after_plan=selection.get("pause_after_plan", False),
-                           size=size, first_run=first)
+    recommendation = recommend(history, size if isinstance(size, str) else None)
+    lines = recommendation.limits.values()
+    marker = launch_snapshot(cfg, policy, pause_after_plan=selection.get("pause_after_plan", False),
+                             size=size, first_run=is_first_run(history), warning=PhaseLimits(*(v.warn for v in lines)),
+                             limits=PhaseLimits(*(v.stop or 0 for v in lines)))
+    assert marker is not None
+    return replace(marker, history_coverage=recommendation.coverage)
 
 
 def read_snapshot(conn: sqlite3.Connection, run_id: str) -> UnattendedSnapshot | None:
