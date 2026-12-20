@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Locale } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom } from '../../testSupport/reactDom';
 import { ModeToggle } from './ModeToggle';
 import { PANEL_COPY } from './panelCopy';
 import type { ConversationMode } from './types';
@@ -17,15 +17,9 @@ afterEach(() => {
 });
 
 async function mountToggle(mode: ConversationMode, disabled = false) {
-  const document = new TestDocument();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', {
-    document, HTMLIFrameElement: class HTMLIFrameElement {}, addEventListener: vi.fn(), removeEventListener: vi.fn(),
-  });
+  const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
   const onChange = vi.fn();
-  const container = document.createElement('div');
-  root = createRoot(container as unknown as HTMLElement);
+  root = mounted as unknown as Root;
   await act(async () => {
     root!.render(createElement(ModeToggle, { mode, onChange, locale: 'en', disabled }));
   });

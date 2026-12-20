@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { MESSAGES } from '../i18n/messages';
-import { collectElements, TestDocument, type TestElement } from '../testSupport/reactDom';
+import { collectElements, stubTestDom, type TestElement } from '../testSupport/reactDom';
 import { QuickStartModal, type QuickStartStepId } from './QuickStartModal';
 
 const en = MESSAGES.en;
@@ -17,13 +17,8 @@ afterEach(() => {
 
 async function mount() {
   const onStartTour = vi.fn();
-  const doc = new TestDocument();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', { ...doc.defaultView, localStorage: { getItem: () => 'en' } });
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  const testRoot = createRoot(container as unknown as HTMLElement);
+  const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
+  const testRoot = mounted as unknown as Root;
   root = testRoot;
   await act(async () => {
     testRoot.render(createElement(I18nProvider, null, createElement(QuickStartModal, {

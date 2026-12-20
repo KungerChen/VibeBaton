@@ -4,7 +4,7 @@ import { afterEach, assert, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { APPROVAL_GATES, APPROVAL_PRESETS, type ApprovalGate } from '../../policy/approvalPolicy';
-import { collectElements, propsOf, resolveControlLabelText, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, resolveControlLabelText, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { ApprovalPolicyPicker, type ApprovalPolicyPickerProps } from './ApprovalPolicyPicker';
 
 let root: Root | undefined;
@@ -16,15 +16,8 @@ afterEach(async () => {
 });
 
 async function renderPicker(scope: ApprovalPolicyPickerProps['scope'], locale: Locale, disabled = false) {
-  const document = new TestDocument();
-  const window = Object.assign(new EventTarget(), {
-    document, HTMLIFrameElement: class {}, localStorage: { getItem: () => locale },
-  });
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', window);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = document.createElement('div');
-  root = createRoot(container as unknown as HTMLElement);
+  const { container, root: mounted } = stubTestDom(createRoot, { locale, stubGlobal: vi.stubGlobal });
+  root = mounted as unknown as Root;
   const onChange = vi.fn<(gates: ApprovalGate[]) => void>();
 
   function ControlledPicker() {

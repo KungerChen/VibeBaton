@@ -1,7 +1,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import type { AssistantApiClient } from './api';
 import { createAssistantStore } from './assistantStore';
 import { CompactBanner } from './CompactBanner';
@@ -16,12 +16,8 @@ const connection = {
 } as const;
 
 function mount() {
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', { document, HTMLIFrameElement: class HTMLIFrameElement {} });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = document.createElement('div') as TestElement;
-  root = createRoot(container as unknown as HTMLElement);
+  const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+  root = mounted as unknown as Root;
   return container;
 }
 

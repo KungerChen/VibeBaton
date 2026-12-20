@@ -5,7 +5,7 @@ import { BatonApiClient, type RolesConfigResponse, type UnattendedClient } from 
 import type { DiagnosisConfigResponse, DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosis';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, findAncestor, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, findAncestor, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { clearProjectCache, readProjectCache } from './projectCache';
@@ -71,16 +71,8 @@ async function mount({
     cache: { path: '', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24, auto_sync: false, source_url: '' },
   });
 
-  const doc = new TestDocument();
-  const win = Object.assign(new EventTarget(), {
-    document: doc, HTMLIFrameElement: class {}, localStorage: { getItem: () => locale },
-  });
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', win);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  const testRoot = createRoot(container as unknown as HTMLElement);
+  const { doc, container, root: mounted } = stubTestDom(createRoot, { locale, stubGlobal: vi.stubGlobal });
+  const testRoot = mounted as unknown as Root;
   root = testRoot;
   const onToast = vi.fn();
   const props: SettingsCentreProps = {

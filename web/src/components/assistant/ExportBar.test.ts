@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import type { Locale } from '../../i18n/messages';
-import { TestDocument, collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, type TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { ExportBar, type ExportBarProps } from './ExportBar';
 import { ASSISTANT_STRINGS } from './strings';
 import type { AssistantExportResponse } from './types';
@@ -26,21 +26,10 @@ afterEach(() => {
 });
 
 async function mountExportBar(props: Partial<ExportBarProps> = {}) {
-  const document = new TestDocument();
+  const { doc: document, win, container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
   testDocument = document;
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', {
-    document,
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-    matchMedia: () => ({ matches: false }),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  });
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
+  Object.assign(win, { matchMedia: () => ({ matches: false }) });
+  root = mounted as unknown as Root;
   await act(async () => {
     root!.render(createElement(ExportBar, { locale: 'en', ...props }));
   });

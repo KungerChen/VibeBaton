@@ -9,6 +9,7 @@ import { syncAssistantHost } from '../assistant/AssistantRoot';
 import {
   CATEGORY_LABELS,
   GLOSSARY_CATEGORIES,
+  GLOSSARY_INDEX_BY_ID,
   searchGlossary,
   type GlossaryCategory,
   type GlossaryEntry,
@@ -135,7 +136,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
     <TermHostProvider><dialog data-term-host="true"
       ref={dialogRef}
       className="glossary-drawer"
-      data-glossary-term={active?.id}
+      data-glossary-term={active?.id ?? (activeId && GLOSSARY_INDEX_BY_ID[activeId] ? activeId : undefined)}
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();

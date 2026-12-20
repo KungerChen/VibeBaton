@@ -5,7 +5,7 @@ import { useGlossary } from '../../data/useGlossary';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { closeActiveOverlay, openExclusiveOverlay } from '../../lib/overlay';
-import { TestDocument, TestElement, collectElements } from '../../testSupport/reactDom';
+import { TestElement, collectElements, stubTestDom } from '../../testSupport/reactDom';
 import { matchScopeText } from './matcher';
 import { Term } from './Term';
 import { TermHost } from './TermHost';
@@ -22,15 +22,8 @@ afterEach(() => {
 });
 
 function mount() {
-  const doc = new TestDocument();
-  const values = new Map<string, string>();
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 375, innerHeight: 667,
-    localStorage: { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => values.set(k, v) } }));
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
+  const { doc, root: mounted } = stubTestDom(createRoot, { innerWidth: 375, innerHeight: 667, stubGlobal: vi.stubGlobal });
+  root = mounted as unknown as Root;
   return {
     doc,
     render: (children: ReactNode) => act(async () => { root!.render(children); }),

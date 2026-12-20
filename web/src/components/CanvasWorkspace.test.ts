@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import type { ReactFlowProps } from '@xyflow/react';
 import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient } from '../api/client';
-import { collectElements, TestDocument, type TestElement } from '../testSupport/reactDom';
+import { collectElements, stubTestDom, type TestElement } from '../testSupport/reactDom';
 import { CanvasWorkspace, updateWorkspaceReadiness, type CanvasWorkspaceProps } from './CanvasWorkspace';
 import { LeftSidebar } from './LeftSidebar';
 import { useLabState } from './lab/useLabState';
@@ -35,16 +35,9 @@ let container: TestElement;
 let root: Root;
 
 beforeEach(() => {
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', {
-    HTMLIFrameElement: document.defaultView.HTMLIFrameElement,
-    localStorage: { getItem: () => null, setItem() {} },
-  });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
+  const mounted = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+  container = mounted.container;
+  root = mounted.root as unknown as Root;
   renderedNodes.clear();
   screenToFlowPosition.mockClear();
   initializeViewport = true;

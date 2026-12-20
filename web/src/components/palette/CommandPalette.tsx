@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useGlossary } from '../../data/useGlossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { optionId, paletteMatches, PaletteResults, selectionIndex, usePaletteDialog } from './PaletteLauncher';
 import type { PaletteCommand } from './registry';
@@ -21,7 +22,8 @@ export function CommandPalette({ open, initialQuery = '', initialSelection, excl
   const listId = `${id}-results`;
   const [query, setQuery] = useState(initialQuery);
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const matches = open ? paletteMatches({ commands, onOpenTerm, locale }, query) : [];
+  const glossary = useGlossary(open && Boolean(onOpenTerm));
+  const matches = open ? paletteMatches({ commands, onOpenTerm, locale, glossaryEntries: glossary.entries }, query) : [];
   const activeIndex = Math.min(selectedIndex, matches.length - 1);
   const active = matches[activeIndex];
 

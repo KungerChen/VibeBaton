@@ -2,7 +2,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { TestDocument, collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { ContextDivider } from './ContextDivider';
 import type { ContextDivider as ContextDividerData } from './types';
 
@@ -40,12 +40,8 @@ describe('ContextDivider', () => {
   });
 
   test('expands to the archived messages when its summary is activated', async () => {
-    const document = new TestDocument();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', { document, HTMLIFrameElement: class HTMLIFrameElement {} });
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
+    const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    root = mounted as unknown as Root;
 
     await act(async () => {
       root!.render(createElement(ContextDivider, { divider: DIVIDER, locale: 'en' }));

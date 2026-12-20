@@ -1,6 +1,6 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { collectElements, propsOf, TestDocument } from '../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom } from '../testSupport/reactDom';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test, vi } from 'vitest';
 import { MESSAGES } from '../i18n/messages';
@@ -75,12 +75,8 @@ describe('PlaybackBar mode clarity and transport controls', () => {
       },
     };
     expect(renderBar({ ...overrides, replayActive: true })).not.toContain('data-switch-preset-scenario');
-    const document = new TestDocument();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', document.defaultView);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = document.createElement('div');
-    const root = createRoot(container as unknown as HTMLElement);
+    const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    const root = mounted as unknown as ReturnType<typeof createRoot>;
     try {
       await act(async () => root.render(createElement(PlaybackBar, barProps(overrides))));
       expect(container.textContent).toContain('"Starter 2-Tier Flow" ' + reason);

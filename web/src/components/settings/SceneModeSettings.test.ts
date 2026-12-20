@@ -3,7 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { emptySceneTable, type SceneModeResponse, type SceneTable } from '../../api/client';
 import { I18nProvider } from '../../i18n';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { SceneModeSettings } from './SceneModeSettings';
 
 let root: Root | undefined;
@@ -90,13 +90,8 @@ async function mountSettings(initial: SceneModeResponse | Promise<SceneModeRespo
   });
   const onSaved = vi.fn();
 
-  const doc = new TestDocument();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', { ...doc.defaultView, localStorage: { getItem: () => 'en' } });
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  const testRoot = createRoot(container as unknown as HTMLElement);
+  const { doc, container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
+  const testRoot = mounted as unknown as Root;
   root = testRoot;
   await act(async () => {
     testRoot.render(

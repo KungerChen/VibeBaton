@@ -7,7 +7,7 @@ import {
 } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom } from '../../testSupport/reactDom';
 import { CrossReviewLaunchContext, initialCrossReviewLaunch } from '../inspector/launchWizard';
 import type { LaunchRequest } from './GuidedBrainstormStep';
 import { GuidedLaunchBar, launchConfirmation, type GuidedLaunchBarProps, type UpgradedSelection } from './GuidedLaunchBar';
@@ -69,12 +69,8 @@ afterEach(async () => {
 });
 
 function card() {
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', Object.assign(new EventTarget(), document.defaultView, { localStorage: { getItem: () => 'en' } }));
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = document.createElement('div');
-  root = createRoot(container as unknown as HTMLElement);
+  const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
+  root = mounted as unknown as Root;
   const scenes = emptySceneTable();
   scenes.backend_core.review.push(sol.slots[3].from_spec, 'untouched');
   const request: LaunchRequest = {

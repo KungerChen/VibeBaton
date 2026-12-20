@@ -9,7 +9,7 @@ import {
   type GlossaryEntry,
 } from '../../data/glossary';
 import { MESSAGES } from '../../i18n/messages';
-import { TestDocument, collectElements } from '../../testSupport/reactDom';
+import { TestDocument, collectElements, stubTestDom } from '../../testSupport/reactDom';
 import { filterGlossary, GlossaryDrawer, nextRelated } from './GlossaryDrawer';
 
 const GLOSSARY = await loadGlossary();
@@ -100,21 +100,8 @@ describe('GlossaryDrawer', () => {
     const load = vi.spyOn(glossary, 'loadGlossary').mockRejectedValueOnce(new Error('offline'));
     const { GlossaryDrawer: ColdDrawer } = await import('./GlossaryDrawer');
 
-    const doc = new TestDocument();
-    const storage = new Map<string, string>();
-    vi.stubGlobal('document', doc);
-    vi.stubGlobal('window', Object.assign(new EventTarget(), {
-      innerWidth: 1024,
-      innerHeight: 768,
-      localStorage: {
-        getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => { storage.set(key, value); },
-      },
-    }));
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = doc.createElement('div');
-    doc.body.appendChild(container);
-    root = createRoot(container as unknown as HTMLElement);
+    const { doc, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    root = mounted as unknown as Root;
 
     const view = (open: boolean) => createElement(ColdDrawer, { open, locale: 'en', onClose: () => {} });
     await act(async () => {

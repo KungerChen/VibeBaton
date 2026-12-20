@@ -7,7 +7,7 @@ import {
 } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { ProjectLineups } from './ProjectLineups';
 
 let root: Root | undefined;
@@ -72,16 +72,8 @@ async function mount({ locale = 'en', lastUsed = null }: {
   Object.assign(client, { getLineupProfiles, saveLastUsedLineup, getRolesConfig, getSceneMode });
   const onSaved = vi.fn();
 
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', {
-    ...document.defaultView,
-    localStorage: { getItem: () => locale, setItem() {}, removeItem() {} },
-  });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
+  const { container, root: mounted } = stubTestDom(createRoot, { locale, stubGlobal: vi.stubGlobal });
+  root = mounted as unknown as Root;
   await act(async () => {
     root!.render(createElement(
       I18nProvider,

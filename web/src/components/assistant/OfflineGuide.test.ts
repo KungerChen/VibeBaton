@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { loadGlossary } from '../../data/glossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { TestDocument, collectElements, propsOf, type TestNode } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, type TestNode } from '../../testSupport/reactDom';
 import { OfflineGuide, providerReadinessLabel, searchGuideGlossary } from './OfflineGuide';
 import type { AssistantProviderReadiness } from './types';
 
@@ -27,24 +27,14 @@ function countByClass(container: TestNode, className: string): number {
 }
 
 async function mount(locale: Locale, readiness = READINESS) {
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', document.defaultView);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = document.createElement('div');
-  const root = createRoot(container as unknown as HTMLElement);
-
+  const { container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
   await act(async () => {
     root.render(createElement(OfflineGuide, { locale, readiness }));
   });
-
   const input = collectElements(container, (element) => element.tagName === 'INPUT')[0]!;
   const type = (value: string) => act(async () => {
-    (propsOf(input).onChange as (event: { currentTarget: { value: string } }) => void)(
-      { currentTarget: { value } },
-    );
+    (propsOf(input).onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value } });
   });
-
   return { container, root, input, type };
 }
 
@@ -189,24 +179,13 @@ describe('OfflineGuide', () => {
   });
 
   test('shows the failure notice with a working retry button and keeps the rest of the guide', async () => {
-    const document = new TestDocument();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', document.defaultView);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.resetModules();
     let attempts = 0;
     vi.doMock('../../data/glossary', async () => {
       const actual = await vi.importActual<typeof import('../../data/glossary')>('../../data/glossary');
-      return {
-        ...actual,
-        loadGlossary: () => {
-          attempts += 1;
-          return attempts === 1 ? Promise.reject(new Error('offline')) : Promise.resolve(entries);
-        },
-      };
+      return { ...actual, loadGlossary: () => (++attempts === 1 ? Promise.reject(new Error('offline')) : Promise.resolve(entries)) };
     });
-    const container = document.createElement('div');
-    const root = createRoot(container as unknown as HTMLElement);
+    const { container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
     try {
       const { OfflineGuide: FreshGuide } = await import('./OfflineGuide');
       await act(async () => {

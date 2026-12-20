@@ -1,4 +1,4 @@
-import { searchGlossary } from '../../data/glossary';
+import { GLOSSARY_INDEX, searchGlossary, searchGlossaryBilingual, type GlossaryEntry } from '../../data/glossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { Route, SettingsSection } from '../../lib/hashRoute';
 import type { MotionPreference } from '../../lib/motion';
@@ -311,25 +311,28 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
   return commands;
 }
 
-export function buildTermCommands(query: string, openTerm: (termId: string) => void, locale: Locale = 'en'): PaletteCommand[] {
+export function buildTermCommands(
+  query: string,
+  openTerm: (termId: string) => void,
+  locale: Locale = 'en',
+  loadedEntries?: readonly GlossaryEntry[] | null,
+): PaletteCommand[] {
   if (!query.trim()) return [];
-
-  const secondary: Locale = locale === 'en' ? 'zh' : 'en';
-  const entries = searchGlossary(query, locale);
-  const seen = new Set(entries.map((entry) => entry.id));
-  for (const entry of searchGlossary(query, secondary)) {
-    if (!seen.has(entry.id)) {
-      entries.push(entry);
-      seen.add(entry.id);
-    }
+  if (loadedEntries) {
+    return searchGlossaryBilingual(loadedEntries, query, locale).slice(0, PALETTE_LIST_CAP).map((entry) => ({
+      id: `term.${entry.id}`,
+      group: 'terms',
+      label: { en: entry.term, zh: entry.term },
+      description: { en: entry.oneLiner_en, zh: entry.oneLiner_zh },
+      keywords: [entry.id, ...(entry.aliases ?? []), entry.oneLiner_en, entry.oneLiner_zh, entry.plainExplain_en, entry.plainExplain_zh],
+      run: () => openTerm(entry.id),
+    }));
   }
-  return entries.slice(0, PALETTE_LIST_CAP).map((entry) => ({
+  return searchGlossary(GLOSSARY_INDEX, query).slice(0, PALETTE_LIST_CAP).map((entry) => ({
     id: `term.${entry.id}`,
     group: 'terms',
     label: { en: entry.term, zh: entry.term },
-    description: { en: entry.oneLiner_en, zh: entry.oneLiner_zh },
-    // Include localized explanations in keywords so matchPaletteCommands retains every entry returned by searchGlossary.
-    keywords: [entry.id, ...(entry.aliases ?? []), entry.oneLiner_en, entry.oneLiner_zh, entry.plainExplain_en, entry.plainExplain_zh],
+    keywords: [entry.id, ...(entry.aliases ?? [])],
     run: () => openTerm(entry.id),
   }));
 }

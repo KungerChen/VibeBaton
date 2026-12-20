@@ -4,7 +4,7 @@ import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { CrossReviewSnapshot, PanelSpecialist } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
-import { collectElements, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { buildSnapshot } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
 import type { TeamRow } from './GuidedLaunchBar';
@@ -108,13 +108,8 @@ async function mountModal({
     );
   }
 
-  const doc = new TestDocument();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', { ...doc.defaultView, localStorage: { getItem: () => locale } });
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  const testRoot = createRoot(container as unknown as HTMLElement);
+  const { doc, container, root: mounted } = stubTestDom(createRoot, { locale, stubGlobal: vi.stubGlobal });
+  const testRoot = mounted as unknown as Root;
   root = testRoot;
   await act(async () => {
     testRoot.render(createElement(I18nProvider, null, createElement(LaunchCard)));

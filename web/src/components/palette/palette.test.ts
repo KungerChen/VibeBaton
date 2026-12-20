@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import App from '../../App';
 import { BatonApiClient, type GuidedSession, type InboxItem } from '../../api/client';
-import { GLOSSARY_BY_ID } from '../../data/glossary';
+import { loadGlossary } from '../../data/glossary';
 import { I18nProvider, useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { STUDIO_LOCATIONS } from '../../lib/locations.gen';
@@ -1521,31 +1521,37 @@ describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens 
     expect(openTerm).not.toHaveBeenCalled();
   });
 
-  test('finds terms in English, Chinese, and by alias, capped at 8 with one-line descriptions', () => {
+  test('finds terms in English, Chinese, and by alias, capped at 8 with one-line descriptions', async () => {
+    const entries = await loadGlossary();
+    const byId = Object.fromEntries(entries.map((entry) => [entry.id, entry]));
     const openTerm = vi.fn();
 
-    const rfcCmds = buildTermCommands('rfc', openTerm);
+    const indexOnlyRfc = buildTermCommands('rfc', openTerm);
+    expect(indexOnlyRfc[0]?.id).toBe('term.rfc');
+    expect(indexOnlyRfc[0]?.description).toBeUndefined();
+
+    const rfcCmds = buildTermCommands('rfc', openTerm, 'en', entries);
     expect(rfcCmds.length).toBeGreaterThan(0);
     expect(rfcCmds[0].id).toBe('term.rfc');
     expect(rfcCmds[0].group).toBe('terms');
     expect(rfcCmds[0].label).toEqual({ en: 'RFC', zh: 'RFC' });
     expect(rfcCmds[0].description).toEqual({
-      en: GLOSSARY_BY_ID.rfc!.oneLiner_en,
-      zh: GLOSSARY_BY_ID.rfc!.oneLiner_zh,
+      en: byId.rfc!.oneLiner_en,
+      zh: byId.rfc!.oneLiner_zh,
     });
     rfcCmds[0].run();
     expect(openTerm).toHaveBeenCalledWith('rfc');
 
-    const milestoneZh = buildTermCommands('里程碑', openTerm);
+    const milestoneZh = buildTermCommands('里程碑', openTerm, 'en', entries);
     expect(milestoneZh[0]?.id).toBe('term.milestone');
-    expect(milestoneZh[0]?.description?.zh).toBe(GLOSSARY_BY_ID.milestone!.oneLiner_zh);
+    expect(milestoneZh[0]?.description?.zh).toBe(byId.milestone!.oneLiner_zh);
     milestoneZh[0]?.run();
     expect(openTerm).toHaveBeenCalledWith('milestone');
 
-    const briefZh = buildTermCommands('任务书', openTerm);
+    const briefZh = buildTermCommands('任务书', openTerm, 'en', entries);
     expect(briefZh.map((c) => c.id)).toContain('term.rfc');
 
-    const aliasMatches = buildTermCommands('task map', openTerm);
+    const aliasMatches = buildTermCommands('task map', openTerm, 'en', entries);
     expect(aliasMatches[0]?.id).toBe('term.plan-dag');
 
     // Exact alias match in searchGlossary stays ahead of mere label-prefix terms through matchPaletteCommands (B2)
@@ -1612,17 +1618,18 @@ describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens 
     expect(matchPaletteCommands(manyTerms, 'shared-term-key')).toHaveLength(PALETTE_LIST_CAP);
   });
 
-  test('works identically when Term Lens is off and terms are marked known', () => {
+  test('works identically when Term Lens is off and terms are marked known', async () => {
     setupDomEnv();
+    const entries = await loadGlossary();
     const openTermDefault = vi.fn();
     const openTermHidden = vi.fn();
 
-    const baselineEn = buildTermCommands('rfc', openTermDefault).map((c) => ({
+    const baselineEn = buildTermCommands('rfc', openTermDefault, 'en', entries).map((c) => ({
       id: c.id,
       label: c.label,
       description: c.description,
     }));
-    const baselineZh = buildTermCommands('里程碑', openTermDefault).map((c) => ({
+    const baselineZh = buildTermCommands('里程碑', openTermDefault, 'en', entries).map((c) => ({
       id: c.id,
       label: c.label,
       description: c.description,
@@ -1633,8 +1640,8 @@ describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens 
     markTermKnown('milestone');
     expect(isTermLensOn()).toBe(false);
 
-    const hiddenEn = buildTermCommands('rfc', openTermHidden);
-    const hiddenZh = buildTermCommands('里程碑', openTermHidden);
+    const hiddenEn = buildTermCommands('rfc', openTermHidden, 'en', entries);
+    const hiddenZh = buildTermCommands('里程碑', openTermHidden, 'en', entries);
 
     expect(hiddenEn.map((c) => ({ id: c.id, label: c.label, description: c.description }))).toEqual(baselineEn);
     expect(hiddenZh.map((c) => ({ id: c.id, label: c.label, description: c.description }))).toEqual(baselineZh);
@@ -1942,7 +1949,9 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     const termOption = collectElements(dialog, (el) => el.getAttribute('data-palette-option') === 'term.rfc')[0];
     assert(termOption, 'term.rfc option missing');
     const termMeta = collectElements(termOption, (el) => el.tagName === 'SPAN' && el.getAttribute('data-palette-meta') === 'true')[0];
-    expect(termMeta?.textContent).toBe(GLOSSARY_BY_ID.rfc!.oneLiner_en);
+    const entries = await loadGlossary();
+    const rfc = entries.find((entry) => entry.id === 'rfc');
+    expect(termMeta?.textContent).toBe(rfc!.oneLiner_en);
 
     await act(async () => {
       (propsOf(input).onChange as (e: { target: { value: string }; currentTarget: { value: string } }) => void)({

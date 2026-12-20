@@ -4,7 +4,7 @@ import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { emptySceneTable, type SceneModeResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { SceneModeOffer } from './SceneModeOffer';
 
 let root: Root | undefined;
@@ -96,17 +96,11 @@ async function mountOffer({
     );
   }
 
-  const doc = new TestDocument();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', { ...doc.defaultView, localStorage: { getItem: () => locale } });
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
+  const { doc, container, root: mounted } = stubTestDom(createRoot, { locale, stubGlobal: vi.stubGlobal });
   const triggerProbe = doc.createElement('button');
   doc.body.appendChild(triggerProbe);
   triggerProbe.focus();
-
-  const testRoot = createRoot(container as unknown as HTMLElement);
+  const testRoot = mounted as unknown as Root;
   root = testRoot;
   await act(async () => {
     testRoot.render(createElement(I18nProvider, null, createElement(Host)));

@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type RunArtifactResponse, type RunHandoff } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom } from '../../testSupport/reactDom';
 import { HandoffCard, type HandoffCardProps } from './HandoffCard';
 
 const recorded: RunHandoff = {
@@ -142,12 +142,8 @@ describe('HandoffCard', () => {
       : Promise.reject(new ApiError(404, 'not found')));
     const handoff: RunHandoff = { ...recorded, invocations: [...recorded.invocations,
       { ...recorded.invocations[0], event_id: 14, artifact_key: 'T1_gone', side: 'to' }] };
-    const doc = new TestDocument();
-    vi.stubGlobal('document', doc);
-    vi.stubGlobal('window', { ...doc.defaultView, HTMLIFrameElement: class HTMLIFrameElement {}, localStorage: { getItem: () => null, setItem: () => {} } });
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = doc.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
+    const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    root = mounted as unknown as Root;
     await act(async () => { root!.render(createElement(HandoffCard, props({ handoff, loadArtifact }))); });
     expect(loadArtifact).not.toHaveBeenCalled();
 
@@ -188,12 +184,8 @@ describe('HandoffCard', () => {
       ...recorded,
       invocations: [{ ...recorded.invocations[0], event_id: 99, artifact_key: protoKey }],
     };
-    const doc = new TestDocument();
-    vi.stubGlobal('document', doc);
-    vi.stubGlobal('window', { ...doc.defaultView, HTMLIFrameElement: class HTMLIFrameElement {}, localStorage: { getItem: () => null, setItem: () => {} } });
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = doc.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
+    const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    root = mounted as unknown as Root;
     await act(async () => { root!.render(createElement(HandoffCard, props({ handoff, loadArtifact }))); });
 
     const call = () => collectElements(container, (node) => node.attributes['data-field'] === 'invocation')[0];

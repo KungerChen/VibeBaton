@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import { CredentialRows, CredentialSettings } from './CredentialSettings';
 
@@ -40,13 +40,8 @@ function fakeClient() {
 }
 
 async function mount(element: ReturnType<typeof createElement>) {
-  const doc = new TestDocument();
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', Object.assign(new EventTarget(), { document: doc, HTMLIFrameElement: class {}, localStorage: { getItem: () => 'en' } }));
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  const testRoot = createRoot(container as unknown as HTMLElement);
+  const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
+  const testRoot = mounted as unknown as Root;
   root = testRoot;
   await act(async () => testRoot.render(createElement(I18nProvider, null, element)));
   const byAttr = (name: string, key: string) => collectElements(container, (el) => el.getAttribute(name) === key)[0] as TestElement | undefined;

@@ -8,8 +8,7 @@ import type { LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
-import { findAncestor } from '../../testSupport/reactDom';
+import { collectElements, findAncestor, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import {
   BottomDock,
@@ -410,14 +409,10 @@ describe('dock interactions', () => {
   });
 
   async function renderDock(stored: Record<string, string>, extra: Partial<BottomDockProps> = {}) {
-    const document = new TestDocument();
+    const { container, win, root: mounted } = stubTestDom(createRoot, { innerHeight: 0, stubGlobal: vi.stubGlobal });
     const storage = memoryStorage(stored);
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', { ...document.defaultView, localStorage: storage });
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container as unknown as HTMLElement);
+    Object.assign(win, { localStorage: storage });
+    root = mounted as unknown as Root;
     let dockProps = props(extra);
     await act(async () => { root!.render(createElement(BottomDock, dockProps)); });
     const rerender = async (next: Partial<BottomDockProps>) => {

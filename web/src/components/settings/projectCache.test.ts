@@ -4,7 +4,7 @@ import { afterEach, assert, expect, test, vi } from 'vitest';
 import { BatonApiClient, type LineupProfilesResponse, type RolesConfigResponse, type RolesConfigUpdateResult } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import type { PricingStatusResponse } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
@@ -38,15 +38,8 @@ afterEach(async () => {
 });
 
 function setup() {
-  const document = new TestDocument();
-  const window = Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {},
-    localStorage: { getItem: () => 'en' },
-  });
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', window);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = document.createElement('div');
-  root = createRoot(container as unknown as HTMLElement);
+  const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
+  root = mounted as unknown as Root;
   const client = new BatonApiClient();
   const config = vi.spyOn(client, 'getRolesConfig').mockResolvedValue(initial);
   const catalogs = vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);

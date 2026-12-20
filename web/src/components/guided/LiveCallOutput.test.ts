@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, resolveControlLabelText, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, resolveControlLabelText, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import {
   applyLiveChunk, createLiveOutputPoller, EMPTY_LIVE_OUTPUT, LIVE_OUTPUT_MAX_CHARS, LIVE_OUTPUT_POLL_MS, LiveCallOutput,
   LiveCallOutputView, type LiveCallOutputProps, type LiveOutputView,
@@ -466,13 +466,8 @@ describe('LiveCallOutput', () => {
 
   async function mount(initial: LiveCallOutputProps) {
     vi.useFakeTimers();
-    const document = new TestDocument();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', document.defaultView);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container as unknown as HTMLElement);
+    const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    root = mounted as unknown as Root;
     let props = initial;
     await act(async () => { root!.render(createElement(LiveCallOutput, props)); });
     const all = (predicate: (el: TestElement) => boolean) => collectElements(container, predicate);

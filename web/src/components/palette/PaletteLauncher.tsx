@@ -1,5 +1,6 @@
 import './CommandPalette.css';
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType } from 'react';
+import { cachedGlossary, type GlossaryEntry } from '../../data/glossary';
 import { MESSAGES } from '../../i18n/messages';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import type { CommandPaletteProps } from './CommandPalette';
@@ -11,8 +12,13 @@ const CommandPalette = lazy(() => import('./CommandPalette').then(({ CommandPale
 type Props = Omit<CommandPaletteProps, 'open' | 'initialQuery' | 'initialSelection'>;
 const start = { offset: 0, confirmedId: undefined as string | undefined };
 
-export function paletteMatches({ commands, onOpenTerm, locale }: Pick<Props, 'commands' | 'onOpenTerm' | 'locale'>, query: string) {
-  const all = onOpenTerm && query.trim() ? [...commands, ...buildTermCommands(query, onOpenTerm, locale)] : commands;
+export function paletteMatches(
+  { commands, onOpenTerm, locale, glossaryEntries }: Pick<Props, 'commands' | 'onOpenTerm' | 'locale'> & { glossaryEntries?: readonly GlossaryEntry[] | null },
+  query: string,
+) {
+  const all = onOpenTerm && query.trim()
+    ? [...commands, ...buildTermCommands(query, onOpenTerm, locale, glossaryEntries)]
+    : commands;
   return matchPaletteCommands(all, query);
 }
 
@@ -25,7 +31,7 @@ export function PaletteLauncher({ content: Panel = CommandPalette, ...props }: P
   function queueKey(key: string) {
     setDraft((prev) => {
       if (prev.confirmedId !== undefined) return prev;
-      const matches = paletteMatches(props, prev.query);
+      const matches = paletteMatches({ ...props, glossaryEntries: cachedGlossary() }, prev.query);
       if (!matches.length) return prev;
       if (key === 'Enter') {
         const selected = matches[selectionIndex(prev.offset, matches.length)];
@@ -57,7 +63,7 @@ function QuickNavigation({ query, offset, confirmedId, onQuery, onKey, ...props 
   onKey(key: string): void;
 }) {
   const { locale, exclusive, onClose } = props;
-  const matches = paletteMatches(props, query);
+  const matches = paletteMatches({ ...props, glossaryEntries: cachedGlossary() }, query);
   const active = confirmedId === undefined
     ? matches[selectionIndex(offset, matches.length)]
     : matches.find(({ id }) => id === confirmedId);

@@ -368,8 +368,11 @@ describe('1. Exports, API client, DecisionInbox & palette contract', () => {
     await expect(localClient.init()).resolves.toBe('local');
     await expect(localClient.getBriefing()).resolves.toEqual(digest);
     await expect(localClient.markBriefingSeen()).resolves.toEqual(seenAll);
+    const workspace = { path: '/project', generation: 2 };
     await expect(localClient.markBriefingSeen('run-a')).resolves.toEqual(seenRun);
     localClient.recordBriefingLeave();
+    expect(localFetch).toHaveBeenCalledTimes(4);
+    localClient.recordBriefingLeave(workspace);
 
     expect(localFetch.mock.calls.slice(1, 4)).toEqual([
       ['/api/briefing', { method: 'GET' }],
@@ -382,7 +385,7 @@ describe('1. Exports, API client, DecisionInbox & palette contract', () => {
     expect(leaveInit).toEqual({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: '{}',
+      body: JSON.stringify({ expected_workspace: workspace }),
       keepalive: true,
     });
 
@@ -951,7 +954,7 @@ describe('3. Mounted <App /> briefing integration', () => {
     await act(async () => {
       app.find('[data-briefing-mark-run="true"]', runA).dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
     });
-    expect(app.markBriefingSeenSpy).toHaveBeenCalledWith('run-a');
+    expect(app.markBriefingSeenSpy).toHaveBeenCalledWith('run-a', undefined);
     expect(app.getBriefingSpy.mock.calls.length).toBeGreaterThan(initialGetCount);
 
     // Mark all as read clears the inbox mark
@@ -962,7 +965,7 @@ describe('3. Mounted <App /> briefing integration', () => {
         new Event('click', { bubbles: true, cancelable: true }),
       );
     });
-    expect(app.markBriefingSeenSpy).toHaveBeenLastCalledWith();
+    expect(app.markBriefingSeenSpy).toHaveBeenLastCalledWith(undefined, undefined);
     expect(app.getBriefingSpy.mock.calls.length).toBeGreaterThan(countBeforeAll);
     expect(collectElements(app.find('.decision-inbox'), (el) => el.hasAttribute('data-briefing-mark'))).toHaveLength(0);
   });

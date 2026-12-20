@@ -64,18 +64,18 @@ export const CATEGORY_LABELS: Readonly<Record<GlossaryCategory, Record<Locale, s
 };
 
 /** Entries whose term, aliases, id, or localized text contains `query`; term matches rank first. */
-export function searchGlossary(entries: Entries, query: string, locale: Locale): GlossaryEntry[] {
+export function searchGlossary<T extends GlossaryIndexEntry>(entries: readonly T[], query: string, locale?: Locale): T[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [...entries];
-  const rank = (entry: GlossaryEntry): number => {
+  const rank = (entry: T): number => {
     const term = entry.term.toLowerCase();
     const aliases = (entry.aliases ?? []).map((item) => item.toLowerCase());
     if (term === needle || entry.id === needle || aliases.includes(needle)) return 0;
     if (term.startsWith(needle) || aliases.some((item) => item.startsWith(needle))) return 1;
     if (term.includes(needle) || entry.id.includes(needle) || aliases.some((item) => item.includes(needle))) return 2;
-    const text = locale === 'zh'
-      ? `${entry.oneLiner_zh}\n${entry.plainExplain_zh}`
-      : `${entry.oneLiner_en}\n${entry.plainExplain_en}`;
+    if (!locale || !('oneLiner_en' in entry)) return -1;
+    const full = entry as unknown as GlossaryEntry;
+    const text = locale === 'zh' ? `${full.oneLiner_zh}\n${full.plainExplain_zh}` : `${full.oneLiner_en}\n${full.plainExplain_en}`;
     return text.toLowerCase().includes(needle) ? 3 : -1;
   };
   return entries
@@ -83,4 +83,12 @@ export function searchGlossary(entries: Entries, query: string, locale: Locale):
     .filter(({ score }) => score >= 0)
     .sort((left, right) => left.score - right.score || left.index - right.index)
     .map(({ entry }) => entry);
+}
+
+/** Search full entries in the active locale first, then append unique hits from the other locale. */
+export function searchGlossaryBilingual(entries: readonly GlossaryEntry[], query: string, locale: Locale): GlossaryEntry[] {
+  const matches = searchGlossary(entries, query, locale);
+  if (!query.trim()) return matches;
+  const seen = new Set(matches.map((entry) => entry.id));
+  return [...matches, ...searchGlossary(entries, query, locale === 'zh' ? 'en' : 'zh').filter((entry) => !seen.has(entry.id))];
 }

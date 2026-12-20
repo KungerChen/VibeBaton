@@ -10,7 +10,7 @@ import App from '../../App';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { dispatchWorkspaceChanged, subscribeWorkspaceChanged } from '../../lib/workspaceEvents';
-import { collectElements, propsOf, TestDocument, TestNode, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, TestDocument, TestNode, type TestElement } from '../../testSupport/reactDom';
 import type { LaunchPayload } from './GuidedBrainstormStep';
 import { GuidedWorkbench } from './GuidedWorkbench';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
@@ -176,15 +176,12 @@ describe('Phase 31 workbench', () => {
 
   async function mount(client: BatonApiClient, locale: 'en' | 'zh', sceneTable?: LaunchPayload['scenes'],
     onSceneModeUpdated?: (sceneMode: SceneModeResponse) => void) {
-    const document = new TestDocument();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', Object.assign(new EventTarget(), document.defaultView, {
+    const { container, win, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    Object.assign(win, {
       matchMedia: () => ({ matches: true }),
       localStorage: { getItem: (key: string) => key === 'vibebaton.locale' ? locale : null, setItem() {}, removeItem() {} },
-    }));
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
+    });
+    root = mounted as unknown as Root;
     await renderWorkbench(client, locale, sceneTable, onSceneModeUpdated);
     return container;
   }

@@ -1,9 +1,10 @@
 import './OfflineGuide.css';
 import { useId, useMemo, useState } from 'react';
-import { searchGlossary, type GlossaryEntry } from '../../data/glossary';
+import { searchGlossaryBilingual, type GlossaryEntry } from '../../data/glossary';
 import { useGlossary } from '../../data/useGlossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
+import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { MarkdownInline } from '../ui/MarkdownView';
 import { ASSISTANT_STRINGS } from './strings';
@@ -19,17 +20,7 @@ export interface OfflineGuideProps {
  * one locale, so a Chinese query still finds a term while the interface is in English (and the
  * other way around).
  */
-export function searchGuideGlossary(
-  entries: readonly GlossaryEntry[],
-  query: string,
-  locale: Locale,
-): GlossaryEntry[] {
-  const matches = searchGlossary(entries, query, locale);
-  if (!query.trim()) return matches;
-  const other = searchGlossary(entries, query, locale === 'zh' ? 'en' : 'zh');
-  const seen = new Set(matches.map((entry) => entry.id));
-  return [...matches, ...other.filter((entry) => !seen.has(entry.id))];
-}
+export const searchGuideGlossary = searchGlossaryBilingual;
 
 /** The checklist status for one provider, worded for a CLI tool or an HTTP endpoint. */
 export function providerReadinessLabel(provider: AssistantProviderReadiness, locale: Locale): string {
@@ -118,11 +109,7 @@ export function OfflineGuide({ locale, readiness = [] }: OfflineGuideProps) {
         {!entries ? (
           <p className="offline-guide__empty" role="status">
             {failed ? labels.loadFailed : labels.loading}
-            {failed ? (
-              <button type="button" className="offline-guide__retry" onClick={retry}>
-                {labels.retry}
-              </button>
-            ) : null}
+            {failed ? <Button variant="ghost" size="sm" onClick={retry}>{labels.retry}</Button> : null}
           </p>
         ) : results.length === 0 ? (
           <p className="offline-guide__empty" role="status">{copy.offlineGuide.noMatchingTerms}</p>

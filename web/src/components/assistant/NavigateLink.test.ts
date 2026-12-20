@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { Locale } from '../../i18n/messages';
 import { formatRoute } from '../../lib/hashRoute';
-import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom } from '../../testSupport/reactDom';
 import { AssistantApiClient } from './api';
 import { NavigateLink, type NavigateLinkProps } from './NavigateLink';
 import { ASSISTANT_STRINGS } from './strings';
@@ -43,24 +43,15 @@ test.each<[Locale, StudioDestination, string]>([
 });
 
 function testWindow() {
-  const document = new TestDocument();
+  const { doc: document, win } = stubTestDom(() => ({ render() {}, unmount() {} }), { stubGlobal: vi.stubGlobal });
   const location = { hash: '#/blueprint' };
   const pushState = vi.fn();
   const replaceState = vi.fn();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', {
-    document,
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    location,
-    history: { pushState, replaceState },
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  });
+  Object.assign(win, { location, history: { pushState, replaceState } });
   return { document, location, pushState, replaceState };
 }
 
-function mountLink(document: TestDocument, props: NavigateLinkProps) {
+function mountLink(document: ReturnType<typeof testWindow>['document'], props: NavigateLinkProps) {
   const container = document.createElement('div');
   root = createRoot(container as unknown as HTMLElement);
   act(() => root!.render(createElement(NavigateLink, props)));

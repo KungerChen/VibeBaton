@@ -10,7 +10,7 @@ import {
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { APPROVAL_GATES, gatesForPreset, type ApprovalGate } from '../../policy/approvalPolicy';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { CrossReviewLaunchContext } from '../inspector/launchWizard';
 import {
   applySavedPanelists, assignPanelist, fallbackWarningText, flowLine, GuidedLaunchBar, LaunchApprovalContext, LaunchNotReadyHints, launchConfirmation,
@@ -187,16 +187,8 @@ describe('default project lineup notice', () => {
 
   test('the project-config link calls onOpenBudget', async () => {
     const onOpenBudget = vi.fn();
-    const document = new TestDocument();
-    const window = Object.assign(new EventTarget(), document.defaultView, {
-      localStorage: { getItem: () => 'en' },
-    });
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', window);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container as unknown as HTMLElement);
+    const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
+    const root = mounted as unknown as Root;
     try {
       await act(async () => root.render(createElement(I18nProvider, {
         children: createElement(GuidedLaunchBar, props({ configIsDefault: true, onOpenBudget })),
@@ -444,12 +436,8 @@ describe('pause after planning switch', () => {
 
   test('reports its change, shows when on, and is absent when not given (a revision)', async () => {
     const onChange = vi.fn();
-    const document = new TestDocument();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', { document, HTMLIFrameElement: class HTMLIFrameElement {} });
-    const container = document.createElement('div');
-    const root = createRoot(container as unknown as HTMLElement);
+    const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    const root = mounted as unknown as Root;
     const pauseSwitch = () => {
       const [block] = collectElements(container, (el) => el.getAttribute('data-pause-after-plan') !== null);
       return block && collectElements(block, (el) => el.tagName === 'INPUT')[0];
@@ -979,16 +967,8 @@ describe('approval policy for this launch', () => {
   const primaryButtons = (html: string) => html.match(/<button\b[^>]*\sdata-primary="[^"]*"[^>]*>[\s\S]*?<\/button>/g) ?? [];
 
   async function renderInteractive(overrides: Partial<GuidedLaunchBarProps> = {}, prepare?: (fields: LaunchApprovalFields) => void) {
-    const document = new TestDocument();
-    const window = Object.assign(new EventTarget(), document.defaultView, {
-      localStorage: { getItem: () => 'en' },
-    });
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', window);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container as unknown as HTMLElement);
+    const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
+    const root = mounted as unknown as Root;
     interactiveRoot = root;
     const render = (changes: Partial<GuidedLaunchBarProps> = {}) => act(async () => root.render(createElement(I18nProvider, {
       children: createElement(LaunchApprovalContext.Provider, {
