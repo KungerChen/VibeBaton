@@ -543,3 +543,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261219-112905-studio-ux-acceptance | 2026-12-19 | 细化首批七项的插入点、验收和回退 | [LOG.md](LOG.md#20261219-112905-studio-ux-acceptance) | 只读核对，待评审
 20261219-113354-studio-pause | 2026-12-19 | Studio 暂停期间显示在途审核的建议 | [LOG.md](LOG.md#20261219-113354-studio-pause) | 只读核对，待评审
 20261220-000013-recovery-launch | 2026-12-20 | Phase 33 合入后单独交付统一修复窗口 | [LOG.md](LOG.md#20261220-000013-recovery-launch) | 进行中
+20261220-041635-recovery-evidence | 2026-12-20 | 统一修复窗口的五道门禁与宿主实测 | [LOG.md](LOG.md#20261220-041635-recovery-evidence) | 已自测，待独立审核及最终合入
+20261220-045200-recovery-signoff | 2026-12-20 | 统一修复窗口独立审核与正式签收 | [LOG.md](LOG.md#20261220-045200-recovery-signoff) | 已自测，待用户验收
