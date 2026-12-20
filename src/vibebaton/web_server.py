@@ -3160,6 +3160,173 @@ def _launch_resolved(server: _CanvasHTTPServer, run_id: str, key: str | None = N
     )
 
 
+def _return_handoff_for_server(
+    server: _CanvasHTTPServer, store: StateStore, run_id: str, key: str | None,
+    note: str | None = None, rerun_failed_tasks: bool | None = None,
+):
+    repo, loader = server.repo_path, server.loader
+    with store._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = store._find_run_row(conn, run_id)
+        if row is None:
+            raise _UnknownRun(run_id)
+        if row["archived_at"] is not None:
+            raise RunTerminalError(run_id, "ARCHIVED")
+        if row["status"] != RunStatus.FAILED.value:
+            raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {row['status']}, not FAILED")
+        store._ensure_resume_admission(conn, row)
+    if row["start_sha"]:
+        _validate_run_branch(repo, dict(row))
+
+    cfg = loader.current
+    info = handoff.inspect_handoff(store, repo, cfg, run_id)
+    if info is None:
+        raise _LineageError("HANDOFF_UNAVAILABLE", "The run has no failed milestone available for handoff")
+    if info["dirty"]:
+        raise _LineageError("WORKTREE_DIRTY", "Takeover worktree has uncommitted changes",
+                            dirty_files=info["dirty_files"])
+    if not info["valid_base"]:
+        raise _LineageError("INVALID_HANDOFF_BASE", "The takeover worktree is not based on the run branch")
+    branch_name, head_sha, baseline_sha = info["branch_name"], info["head_sha"], info["baseline_sha"]
+
+    def handoff_ref_conflict(actual_sha: str | None) -> _LineageError:
+        if actual_sha == baseline_sha:
+            return _LineageError("NO_HANDOFF_COMMIT", "Commit your changes in the takeover worktree before returning it")
+        return _LineageError("INVALID_HANDOFF_BASE", "The milestone branch changed during handoff. Please refresh and try again.")
+
+    if head_sha == baseline_sha:
+        raise handoff_ref_conflict(head_sha)
+
+    dev_branch = f"baton/runs/{run_id}" if row["start_sha"] else cfg.daemon.dev_branch
+    with ExitStack() as ref_hold:
+        def release_takeover() -> None:
+            # Admission holds the SQLite writer lock. Keep the verified ref through its commit.
+            ref_hold.enter_context(_hold_verified_ref(
+                repo, f"refs/heads/{branch_name}", head_sha, on_moved=handoff_ref_conflict,
+            ))
+            dev_probe = _git(repo, "rev-parse", "--verify", "--end-of-options", f"refs/heads/{dev_branch}^{{commit}}")
+            if dev_probe is not None and dev_probe.returncode == 0:
+                dev_sha = dev_probe.stdout.strip()
+                if not handoff._is_ancestor(repo, dev_sha, head_sha):
+                    raise _LineageError(
+                        "INVALID_HANDOFF_BASE", "The takeover worktree is not based on the run branch",
+                    )
+            handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True)
+
+        changed_files = handoff.changed_files_between(repo, baseline_sha, head_sha)
+        try:
+            retried = store.return_handoff_run(
+                run_id, milestone_id=info["milestone_id"], branch_name=branch_name,
+                baseline_sha=baseline_sha, handoff_sha=head_sha, note=note, idempotency_key=key,
+                rerun_failed_tasks=rerun_failed_tasks, changed_files=changed_files,
+                before_return=release_takeover, resume_message="Run resumed after manual handoff",
+            )
+        except diagnosis.DiagnosisError as exc:
+            if not exc.code.startswith("handoff_"):
+                raise
+            # The handed-back commit cannot be attributed. Nothing was written or released.
+            raise _LineageError(exc.code.upper(), str(exc), changed_files=list(changed_files)) from exc
+    return info, retried
+
+
+def _retry_failed_for_server(
+    server: _CanvasHTTPServer, store: StateStore, run: dict[str, Any], options: dict[str, Any],
+    *, workspace: _RunReadWorkspace | None = None,
+    readiness_fn: Callable[[Path, BatonConfig], ReadinessSnapshot] | None = None,
+):
+    run_id = run["id"]
+    repo, cfg = ((workspace.repo, workspace.loader.current) if workspace
+                 else (server.repo_path, server.loader.current))
+    handoff.assert_takeover_worktrees_clean(store, repo, cfg, run_id)
+    if run["status"] != RunStatus.FAILED.value:
+        raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {run['status']}, not FAILED")
+    if run["start_sha"]:
+        _validate_run_branch(repo, run)
+    if "retry_model" in options:
+        needs_edits = (
+            any(task["status"] == TaskStatus.FAILED.value for task in store.get_tasks(run_id))
+            or any(milestone["status"] == TaskStatus.FAILED.value for milestone in store.get_milestones(run_id))
+        )
+        retry_model = diagnosis.validate_retry_model(options["retry_model"], cfg, needs_worktree_edits=needs_edits)
+        provider = retry_model.partition(":")[0]
+        if readiness_fn is not None:
+            snapshot = readiness_fn(repo, cfg)
+        else:
+            cache = _model_catalog_cache_path(server.credentials_path)
+            models = model_catalog.get_model_catalog(cache_path=cache)["models"]
+            ranking = panel_ranking.read_panel_ranking(panel_ranking.resolve_ranking_cache_path(cache))
+            snapshot = build_readiness_snapshot(
+                repo, cfg, server.credentials_path, models=models, panel_ranking=ranking, scan_max_age_sec=0.0,
+            )
+        if provider not in _ready_providers(snapshot):
+            raise _LineageError("PROVIDER_NOT_READY", f"Provider {provider!r} is not ready")
+    return web_diagnosis.retry_failed_run(
+        store, run_id, options, cfg=cfg,
+        before_retry=lambda: handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True),
+        resume_message="Run retry requested from the canvas",
+    )
+
+
+def _resolve_decision_locked(
+    server: _CanvasHTTPServer,
+    run_id: str,
+    decision: str,
+    *,
+    note: str = "",
+    decision_id: str,
+    expected_policy_version: int,
+    idempotency_key: str,
+    task_id: str | None = None,
+) -> _JsonResponse:
+    """Resolve one open non-final-gate decision with server._launch_lock and config_lock already held."""
+    store = server.store
+    run = store.get_run(run_id)
+    if run is None:
+        return 404, {"error": f"Unknown run {run_id!r}"}
+    if run["status"] == RunStatus.SUPERSEDED.value or run["archived_at"] is not None:
+        return 409, {"code": "RUN_TERMINAL", "error": f"Run {run_id} is terminal"}
+    if run["status"] == RunStatus.READY_FOR_FINAL_GATE.value:
+        return 409, {"code": "FINAL_GATE_EXCLUDED", "error": "Final gate approval/rollback is excluded from decision cards"}
+    if decision not in ("approve", "reject"):
+        return 400, {"error": "decision must be approve or reject"}
+    if run["start_sha"]:
+        try:
+            _validate_run_branch(server.repo_path, run)
+        except (_LineageError, GitError) as exc:
+            return 409, {"code": "RUN_STATE_CONFLICT", "error": str(exc)}
+    auth_target = None
+    if decision == "approve":
+        try:
+            auth_target = _auth_approval_target(
+                store, run_id, decision_id=decision_id, task_id=task_id,
+                version=expected_policy_version, idempotency_key=idempotency_key,
+            )
+        except (DecisionConflictError, ValueError) as exc:
+            return 409, {"code": "DECISION_CONFLICT", "error": str(exc)}
+    if auth_target is not None:
+        decision_id, event = auth_target
+        if run["status"] == RunStatus.WAITING_HUMAN.value:
+            _await_executor_exit(store, run_id)
+        issue = rescan_auth_decision(event, server.repo_path, server.loader.current, server.credentials_path)
+        if issue is not None:
+            return 409, {"code": "PROVIDER_STILL_NOT_READY", **issue}
+    try:
+        result = store.resolve_decision(
+            run_id, decision, note, decision_id=decision_id, expected_policy_version=expected_policy_version,
+            idempotency_key=idempotency_key, task_id=task_id, require_idle_executor=auth_target is not None,
+        )
+    except (DecisionConflictError, ActiveRunError, RunTerminalError) as exc:
+        return 409, {"code": "DECISION_CONFLICT", "error": str(exc)}
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+    pid, run_status = None, result["run_status"]
+    if result["should_start_daemon"]:
+        pid, run_status, error = _launch_resolved(server, run_id, idempotency_key)
+        if error is not None:
+            return 500, {"run_id": run_id, "error": error}
+    return 200, {"run_id": run_id, "decision_id": decision_id, "decision": decision, "status": run_status, "daemon_pid": pid}
+
+
 def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[str, Any]) -> _JsonResponse:
     store = server.store
     run = store.get_run(run_id)
@@ -6789,69 +6956,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _return_handoff(self, store: StateStore, run_id: str, key: str | None,
                         note: str | None = None, rerun_failed_tasks: bool | None = None):
-        repo, loader = self.server.repo_path, self.server.loader
-        with store._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = store._find_run_row(conn, run_id)
-            if row is None:
-                raise _UnknownRun(run_id)
-            if row["archived_at"] is not None:
-                raise RunTerminalError(run_id, "ARCHIVED")
-            if row["status"] != RunStatus.FAILED.value:
-                raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {row['status']}, not FAILED")
-            store._ensure_resume_admission(conn, row)
-        if row["start_sha"]:
-            _validate_run_branch(repo, dict(row))
-
-        cfg = loader.current
-        info = handoff.inspect_handoff(store, repo, cfg, run_id)
-        if info is None:
-            raise _LineageError("HANDOFF_UNAVAILABLE", "The run has no failed milestone available for handoff")
-        if info["dirty"]:
-            raise _LineageError("WORKTREE_DIRTY", "Takeover worktree has uncommitted changes",
-                                dirty_files=info["dirty_files"])
-        if not info["valid_base"]:
-            raise _LineageError("INVALID_HANDOFF_BASE", "The takeover worktree is not based on the run branch")
-        branch_name, head_sha, baseline_sha = info["branch_name"], info["head_sha"], info["baseline_sha"]
-
-        def handoff_ref_conflict(actual_sha: str | None) -> _LineageError:
-            if actual_sha == baseline_sha:
-                return _LineageError("NO_HANDOFF_COMMIT", "Commit your changes in the takeover worktree before returning it")
-            return _LineageError("INVALID_HANDOFF_BASE", "The milestone branch changed during handoff. Please refresh and try again.")
-
-        if head_sha == baseline_sha:
-            raise handoff_ref_conflict(head_sha)
-
-        dev_branch = f"baton/runs/{run_id}" if row["start_sha"] else cfg.daemon.dev_branch
-        with ExitStack() as ref_hold:
-            def release_takeover() -> None:
-                # Admission holds the SQLite writer lock. Keep the verified ref through its commit.
-                ref_hold.enter_context(_hold_verified_ref(
-                    repo, f"refs/heads/{branch_name}", head_sha, on_moved=handoff_ref_conflict,
-                ))
-                dev_probe = _git(repo, "rev-parse", "--verify", "--end-of-options", f"refs/heads/{dev_branch}^{{commit}}")
-                if dev_probe is not None and dev_probe.returncode == 0:
-                    dev_sha = dev_probe.stdout.strip()
-                    if not handoff._is_ancestor(repo, dev_sha, head_sha):
-                        raise _LineageError(
-                            "INVALID_HANDOFF_BASE", "The takeover worktree is not based on the run branch",
-                        )
-                handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True)
-
-            changed_files = handoff.changed_files_between(repo, baseline_sha, head_sha)
-            try:
-                retried = store.return_handoff_run(
-                    run_id, milestone_id=info["milestone_id"], branch_name=branch_name,
-                    baseline_sha=baseline_sha, handoff_sha=head_sha, note=note, idempotency_key=key,
-                    rerun_failed_tasks=rerun_failed_tasks, changed_files=changed_files,
-                    before_return=release_takeover, resume_message="Run resumed after manual handoff",
-                )
-            except diagnosis.DiagnosisError as exc:
-                if not exc.code.startswith("handoff_"):
-                    raise
-                # The handed-back commit cannot be attributed. Nothing was written or released.
-                raise _LineageError(exc.code.upper(), str(exc), changed_files=list(changed_files)) from exc
-        return info, retried
+        return _return_handoff_for_server(self.server, store, run_id, key, note=note, rerun_failed_tasks=rerun_failed_tasks)
 
     def _post_run_retry(self, run_id: str) -> None:
         """Retry a FAILED run from its failed tasks and milestones, in a fresh detached daemon."""
@@ -6873,27 +6978,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _retry_failed(self, store: StateStore, run: dict[str, Any], options: dict[str, Any],
                       *, workspace: _RunReadWorkspace | None = None):
-        run_id = run["id"]
-        repo, cfg = ((workspace.repo, workspace.loader.current) if workspace
-                     else (self.server.repo_path, self.server.loader.current))
-        handoff.assert_takeover_worktrees_clean(store, repo, cfg, run_id)
-        if run["status"] != RunStatus.FAILED.value:
-            raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {run['status']}, not FAILED")
-        if run["start_sha"]:
-            _validate_run_branch(repo, run)
-        if "retry_model" in options:
-            needs_edits = (
-                any(task["status"] == TaskStatus.FAILED.value for task in store.get_tasks(run_id))
-                or any(milestone["status"] == TaskStatus.FAILED.value for milestone in store.get_milestones(run_id))
-            )
-            retry_model = diagnosis.validate_retry_model(options["retry_model"], cfg, needs_worktree_edits=needs_edits)
-            provider = retry_model.partition(":")[0]
-            if provider not in _ready_providers(self._readiness(repo, cfg, force_refresh=True)):
-                raise _LineageError("PROVIDER_NOT_READY", f"Provider {provider!r} is not ready")
-        return web_diagnosis.retry_failed_run(
-            store, run_id, options, cfg=cfg,
-            before_retry=lambda: handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True),
-            resume_message="Run retry requested from the canvas",
+        return _retry_failed_for_server(
+            self.server, store, run, options, workspace=workspace,
+            readiness_fn=lambda repo, cfg: self._readiness(repo, cfg, force_refresh=True),
         )
 
     def _send_retried(self, run_id: str, task_ids: list[str], **extra: Any) -> None:

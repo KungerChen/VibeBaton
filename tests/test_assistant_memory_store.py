@@ -453,7 +453,7 @@ class AssistantMemoryApiTests(unittest.TestCase):
         session = sessions.create(mode="temporary")
         ctx = ActionContext(self.server, session.session_id, "en", 1, session.mode)
         original = propose("set_budget_profile", {"profile": "eco"}, ctx, registry, after_repo_read=True)
-        status, event = refresh_card(self.server, registry, sessions, original.card_id)
+        status, event = refresh_card(self.server, registry, sessions, original.card_id, local_desktop=True)
         self.assertEqual(status, 200, event)
         fresh = registry.get(event["card_id"])
         assert fresh is not None

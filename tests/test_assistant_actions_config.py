@@ -498,7 +498,7 @@ class SaveMemoryActionTests(_ConfigActionTestCase):
 
         card = self.proposal(MEMORY_ACTION, {"content": self.CONTENT}, ctx)
         self.assertIs(card.fingerprint, True)
-        status, body = confirm_card(server, self.registry, server.assistant_sessions, card.card_id)
+        status, body = confirm_card(server, self.registry, server.assistant_sessions, card.card_id, local_desktop=True)
         self.assertEqual((status, body["code"]), (409, "CARD_FAILED"))
         self.assertIn("500-item store", body["reason"])
         stored = self.registry.get(card.card_id)
@@ -534,7 +534,7 @@ class SaveMemoryActionTests(_ConfigActionTestCase):
         server = self.server(self.repo_a)
         ctx = self.context(server)
         card = self.proposal(MEMORY_ACTION, {"content": "Remember sk-fixture-only-123456789"}, ctx)
-        status, body = confirm_card(server, self.registry, server.assistant_sessions, card.card_id)
+        status, body = confirm_card(server, self.registry, server.assistant_sessions, card.card_id, local_desktop=True)
         self.assertEqual((status, body["code"]), (409, "CARD_FAILED"))
         self.assertIn("suspected secret", body["reason"])
         stored = self.registry.get(card.card_id)

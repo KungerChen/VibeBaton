@@ -227,8 +227,10 @@ class _Admission(web._HandoffReadStore):
             self._log_event_in_conn(conn, run_id, kind, **fields)
 
 
-def _execute(handler: web._CanvasRequestHandler, origin: _Workspace, plan: _Plan) -> dict[str, Any]:
-    server, view = handler.server, plan.view
+def _execute_server(
+    server: web._CanvasHTTPServer, origin: _Workspace, plan: _Plan, *, locale: str = "zh",
+) -> dict[str, Any]:
+    view = plan.view
     rid, key, action = view["run_id"], view["plan_id"], view["action"]
     store, repo, cfg = origin.store, origin.repo, origin.loader.current
     admission = _Admission(origin, plan)
@@ -244,7 +246,6 @@ def _execute(handler: web._CanvasRequestHandler, origin: _Workspace, plan: _Plan
         if not response["should_start_daemon"]:
             return result
     elif action == "diagnose":
-        locale = "en" if handler.headers.get("X-Baton-Locale") == "en" else "zh"
         credentials = server.credentials_path
 
         def finish(start: diagnosis.DiagnosisStart) -> None:
@@ -254,7 +255,7 @@ def _execute(handler: web._CanvasRequestHandler, origin: _Workspace, plan: _Plan
                     current = _plan(origin, rid)
                     if (current.context == plan.context and current.view["action"] == "retry"
                             and current.options.get("diagnosis_id") == start.diagnosis_id):
-                        _execute(handler, origin, current)
+                        _execute_server(server, origin, current, locale=locale)
             except Exception:
                 logging.exception("恢复未能自动接续 %s", rid)
 
@@ -268,9 +269,9 @@ def _execute(handler: web._CanvasRequestHandler, origin: _Workspace, plan: _Plan
     elif action == "resume":
         admission.resume_run(rid)
     elif action == "handoff":
-        handler._return_handoff(admission, rid, key)
+        web._return_handoff_for_server(server, admission, rid, key)
     elif action == "retry":
-        handler._retry_failed(admission, web._require_run(admission, rid), plan.options, workspace=origin)
+        web._retry_failed_for_server(server, admission, web._require_run(admission, rid), plan.options, workspace=origin)
     else:
         raise web._LineageError("RECOVERY_STALE", "需要人工处理。")
     pid, status, error = web._launch_resolved(server, rid, workspace=origin)
@@ -280,6 +281,32 @@ def _execute(handler: web._CanvasRequestHandler, origin: _Workspace, plan: _Plan
         owner = f"pid:{pid}:{db._get_process_creation_marker(pid)}:recovery"
         store.log_event(rid, "recovery_dispatched", payload=dict(plan_id=key, owner=owner))
     return result
+
+
+def _execute(handler: web._CanvasRequestHandler, origin: _Workspace, plan: _Plan) -> dict[str, Any]:
+    locale = "en" if handler.headers.get("X-Baton-Locale") == "en" else "zh"
+    return _execute_server(handler.server, origin, plan, locale=locale)
+
+
+def execute_recovery_locked(
+    server: web._CanvasHTTPServer, rid: str, plan_id: str, *, locale: str = "zh",
+) -> tuple[int, dict[str, Any]]:
+    """Execute one verified recovery plan with server._launch_lock and config_lock already held."""
+    try:
+        origin = _Workspace.capture(server)
+        plan = _plan(origin, rid)
+        plan.check(plan_id)
+        if plan.view["action"] != "resume" and server.store.has_run_executor(rid):
+            web._await_executor_exit(server.store, rid)
+            if server.store.has_run_executor(rid):
+                raise db.ActiveRunError("请等待旧执行者交锁后再试。")
+            plan = _plan(origin, rid)
+            plan.check(plan_id)
+        return 200, _execute_server(server, origin, plan, locale=locale)
+    except web._UnknownRun as exc:
+        return 404, {"error": str(exc)}
+    except (web._LineageError, db.ActiveRunError) as exc:
+        return 409, {"code": getattr(exc, "code", "RUN_BUSY"), "error": str(exc)}
 
 
 def recovery(handler: web._CanvasRequestHandler, rid: str) -> dict[str, Any]:

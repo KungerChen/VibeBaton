@@ -404,7 +404,7 @@ def _refused_for_remote(card: Card, local_desktop: bool) -> CardResponse | None:
 
 def confirm_card(
     server: _CanvasHTTPServer, registry: CardRegistry, sessions: SessionRegistry, card_id: str,
-    *, local_desktop: bool = True,
+    *, local_desktop: bool,
 ) -> CardResponse:
     """Confirm once and hold the card lock until the result can be replayed."""
     sessions.reclaim_idle()
@@ -469,7 +469,7 @@ def _confirm_locked(
 
 def refresh_card(
     server: _CanvasHTTPServer, registry: CardRegistry, sessions: SessionRegistry, card_id: str,
-    *, local_desktop: bool = True,
+    *, local_desktop: bool,
 ) -> CardResponse:
     """Create a replacement against the current state of the same workspace."""
     sessions.reclaim_idle()
@@ -501,7 +501,7 @@ def refresh_card(
 
 
 def dismiss_card(
-    registry: CardRegistry, sessions: SessionRegistry, card_id: str, *, local_desktop: bool = True,
+    registry: CardRegistry, sessions: SessionRegistry, card_id: str, *, local_desktop: bool,
 ) -> CardResponse:
     sessions.reclaim_idle()
     pending = registry.get(card_id)
