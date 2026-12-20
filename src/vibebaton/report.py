@@ -1095,6 +1095,37 @@ def compute_run_telemetry(
     return telemetry
 
 
+def derive_in_flight_review(events: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the latest active review call whose completion has not been logged yet (#09)."""
+    def _pl(ev: dict[str, Any]) -> dict[str, Any]:
+        raw = ev.get("payload_json")
+        if isinstance(raw, str) and raw:
+            try:
+                parsed = json.loads(raw)
+                return parsed if isinstance(parsed, dict) else {}
+            except ValueError:
+                return {}
+        return {}
+    completed = {cid for ev in events if ev.get("kind") == "role_completed"
+                 and isinstance((cid := _pl(ev).get("call_id")), str) and cid}
+    for ev in reversed(events):
+        if ev.get("kind") != "role_invoked":
+            continue
+        p = _pl(ev)
+        role, cid = p.get("role"), p.get("call_id")
+        if role in ("milestone_reviewer", "micro_orchestrator") or p.get("purpose") == "review":
+            if isinstance(cid, str) and cid and cid in completed:
+                continue
+            return {
+                "status": "running",
+                "target_id": ev.get("task_id") or ev.get("milestone_id") or p.get("target_id") or "",
+                "role": str(role or ""),
+                "call_id": str(cid or ""),
+                "started_at": float(ev.get("created_at") or 0.0),
+            }
+    return None
+
+
 def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None) -> dict[str, Any]:
     """List current attention items from the most recent runs, newest attention first."""
     items: list[dict[str, Any]] = []
@@ -1131,6 +1162,9 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
                 milestone_id, task_id = decision["milestone_id"], decision["task_id"]
                 created_at = decision["created_at"]
                 details = {key: opening[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in opening}
+            details.setdefault("decision_id", decision["decision_id"])
+            if decision.get("policy_version") is not None:
+                details.setdefault("policy_version", decision["policy_version"])
         item = {
             "id": f"{run_id}|{kind}|{milestone_id or ''}|{task_id or ''}",
             "run_id": run_id,
@@ -1145,6 +1179,8 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
             ),
             **details,
         }
+        if kind == "paused":
+            item["in_flight_review"] = derive_in_flight_review(store.get_events(run_id, limit=-1))
         if isinstance(attention.get("limit"), dict):
             item["limit"] = attention["limit"]
         items.append(item)

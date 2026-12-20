@@ -2283,3 +2283,15 @@ test('golden legacy events keep the role-based reading and carry no purpose', ()
     expect(item.seat).toBe(['micro_orchestrator', 'milestone_reviewer'].includes(item.actual.role) ? 'reviewer' : 'executor');
   }
 });
+
+test('getInboxBriefing and getBriefingRun hit the expected endpoints', async () => {
+  const { client, fetchImpl } = await localClient(
+    { workspace: { path: '/repo', generation: 1 }, workspace_key: 'wk', inbox: { window: 20, items: [] }, briefing: { window: 20, cursor: null, has_attention: false, runs: [] } },
+    { run_id: 'run-1', scope_deferrals: [] },
+  );
+  const merged = await client.getInboxBriefing();
+  expect(merged.workspace_key).toBe('wk');
+  const run = await client.getBriefingRun<{ run_id: string }>('run-1');
+  expect(run.run_id).toBe('run-1');
+  expect(fetchImpl.mock.calls.slice(1).map((c) => c[0])).toEqual(['/api/inbox-briefing', '/api/briefing?run_id=run-1']);
+});

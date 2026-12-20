@@ -299,6 +299,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/guided/propose-bindings"), "_post_guided_propose_bindings"),
     ("POST", re.compile(r"/api/brainstorm/chat"), "_post_brainstorm_chat"),
     ("POST", re.compile(r"/api/brainstorm/confirm"), "_post_brainstorm_confirm"),
+    ("GET", re.compile(r"/api/inbox-briefing$"), "_get_inbox_briefing"),
     ("GET", re.compile(r"/api/inbox"), "_get_inbox"),
     ("GET", re.compile(r"/api/briefing"), "_get_briefing"),
     ("POST", re.compile(r"/api/briefing/seen"), "_post_briefing_seen"),
@@ -5607,6 +5608,21 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_inbox(self) -> None:
         self._send_json(200, derive_inbox(self.server.store))
+
+    def _get_inbox_briefing(self) -> None:
+        with self.server.config_lock:
+            repo_path = self.server.repo_path
+            generation = self.server.workspace_generation
+            store = self.server.store
+        workspace = str(repo_path.resolve())
+        with _BRIEFING_CURSORS_LOCK:
+            cursors = _read_briefing_cursors(_briefing_cursors_path(self.server.credentials_path))
+        self._send_json(200, {
+            "workspace": {"path": str(repo_path), "generation": generation},
+            "workspace_key": workspace_key(repo_path),
+            "inbox": derive_inbox(store),
+            "briefing": derive_briefing(store, cursors.get(workspace)),
+        })
 
     def _get_briefing(self) -> None:
         with self.server.config_lock:

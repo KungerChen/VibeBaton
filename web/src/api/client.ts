@@ -1500,6 +1500,21 @@ export interface RunHandoffsResponse {
   receipts?: GateReceipt[];
 }
 
+export interface InFlightReviewInfo {
+  status: 'running';
+  target_id: string;
+  role: string;
+  call_id: string;
+  started_at: number;
+}
+
+export interface InboxBriefingResponse {
+  workspace: WorkspaceIdentity;
+  workspace_key: string;
+  inbox: InboxResponse;
+  briefing: BriefingResponse;
+}
+
 export interface InboxItem extends OpenDecisionDetail {
   id: string;
   run_id: string;
@@ -1513,6 +1528,9 @@ export interface InboxItem extends OpenDecisionDetail {
     task_id: string | null;
   };
   created_at: number;
+  decision_id?: string;
+  policy_version?: number;
+  in_flight_review?: InFlightReviewInfo | null;
   limit?: RunLimitAttention;
   /** Absent from older servers. */
   blocked?: BlockedScope;
@@ -2500,6 +2518,25 @@ export class BatonApiClient {
       return Promise.resolve({ window: 20, cursor: null, has_attention: false, runs: [] });
     }
     return this.requestJson('/api/briefing');
+  }
+
+  getInboxBriefing(): Promise<InboxBriefingResponse> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({
+        workspace: { path: 'demo', generation: 0 },
+        workspace_key: 'demo',
+        inbox: { window: 20, items: [] },
+        briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+      });
+    }
+    return this.requestJson('/api/inbox-briefing');
+  }
+
+  getBriefingRun<T = unknown>(runId: string): Promise<T> {
+    if (this.mode === 'demo') {
+      return Promise.resolve({ run_id: runId, scope_deferrals: [] } as T);
+    }
+    return this.requestJson(`/api/briefing?run_id=${encodeURIComponent(runId)}`);
   }
 
   markBriefingSeen(runId?: string, expectedWorkspace?: WorkspaceIdentity): Promise<BriefingSeenResponse> {
