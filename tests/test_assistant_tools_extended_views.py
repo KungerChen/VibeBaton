@@ -138,6 +138,7 @@ class ExtendedAssistantViewsTests(unittest.TestCase):
             "get_run_events",
             "get_run_artifact",
             "get_run_diff",
+            "get_run_facts",
             "get_inbox_and_briefing",
             "get_guided_blueprint",
             "get_git_diff",

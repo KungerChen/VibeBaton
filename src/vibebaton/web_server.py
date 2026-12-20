@@ -37,7 +37,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from vibebaton import RESOURCE_ROOT
 from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
-    handoff, live_output, model_catalog, panel_ranking, presets, pricing, rfc_format, scene_mode, signoff_diff,
+    handoff, live_output, model_catalog, panel_ranking, presets, pricing, rfc_format, run_queries, scene_mode, signoff_diff,
     studio_settings,
     studio_startup,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
@@ -2813,17 +2813,7 @@ def _resolve_rfc_path(repo: Path, supplied_path: str) -> Path:
 
 
 def _read_run_rfc_snapshot(run: Mapping[str, Any], run_dir: Path) -> str | None:
-    snapshot = evidence.run_snapshot_path(run_dir, run.get("rfc_snapshot_path"))
-    try:
-        if snapshot is None or not snapshot.is_file():
-            return None
-        with snapshot.open("rb") as handle:
-            data = handle.read(evidence.ARTIFACT_MAX_BYTES + 1)
-        if len(data) > evidence.ARTIFACT_MAX_BYTES:
-            return None
-        return data.decode("utf-8")
-    except (OSError, ValueError):
-        return None
+    return run_queries.read_rfc_snapshot(run, run_dir)
 
 
 def _read_run_plan(run: Mapping[str, Any], repo: Path | None = None) -> PlanDAG | None:

@@ -18,11 +18,10 @@ import sys
 from collections.abc import Mapping, Sequence
 from itertools import islice
 from pathlib import Path, PureWindowsPath
-from sqlite3 import Connection
 from threading import Lock
 from typing import Any, BinaryIO, TypedDict
 
-from . import brainstorm, credentials, diagnosis, evidence, guided_session, live_output, report, signoff_diff
+from . import brainstorm, diagnosis, evidence, guided_session, live_output, report, run_queries, signoff_diff
 from .assistant_tools import (
     REGISTRY,
     RepoPathError,
@@ -68,24 +67,8 @@ _log_encodings: dict[tuple[Path, int, int, int, int, str], str] = {}
 _log_encodings_lock = Lock()
 
 
-class _RunEvidenceStore(StateStore):
-    """Use the existing workspace-scoped readers without running executor recovery."""
-
-    def __init__(self, store: StateStore) -> None:
-        # The caller already opened the database and initialized its schema.
-        self.db_path = store.db_path
-        self.workspace = store.workspace
-
-    def _reap_stale_locks_safely(self, conn: Connection) -> None:
-        """Leave executor recovery to callers responsible for run state changes."""
-
-
-def _payload(event: Mapping[str, Any]) -> dict[str, Any]:
-    try:
-        value = json.loads(str(event.get("payload_json") or "{}"))
-    except ValueError:
-        return {}
-    return value if isinstance(value, dict) else {}
+_RunEvidenceStore = run_queries.ReadOnlyRunStore
+_payload = run_queries.event_payload
 
 
 def _run_id_of(arguments: Mapping[str, object]) -> str | None:
@@ -1333,80 +1316,7 @@ def _get_run_artifact(context: ToolContext, arguments: Mapping[str, object]) -> 
     })
 
 
-def _approval_summary(
-    store: StateStore,
-    run_id: str,
-    run: Mapping[str, Any],
-    events: Sequence[Mapping[str, Any]],
-) -> dict[str, Any] | None:
-    start = next((event for event in reversed(events) if event.get("kind") == "final_gate_started"), None)
-    if start is None:
-        return None
-    started = _payload(start)
-    approval_id = started.get("approval_id")
-    start_id = int(start["id"])
-
-    terminal: tuple[str, dict[str, Any]] | None = None
-    gate: dict[str, Any] | None = None
-    gates: list[dict[str, Any]] = []
-    superseded = False
-    for event in events:
-        if int(event["id"]) <= start_id:
-            continue
-        kind = event.get("kind")
-        if kind in ("final_gate_rolled_back", "lineage_rolled_back"):
-            superseded = True
-            continue
-        payload = _payload(event)
-        if kind in ("final_gate_approved", "final_gate_failed"):
-            if terminal is None and payload.get("approval_id") == approval_id:
-                terminal = (str(kind), payload)
-            elif kind == "final_gate_approved":
-                superseded = True
-        elif terminal is None and payload.get("scope") == "final" and payload.get("target_id") == run_id:
-            if kind == "gate_receipt":
-                gates.append({
-                    "command": payload.get("command"),
-                    "exit_code": payload.get("exit_code"),
-                    "duration_sec": payload.get("duration_sec"),
-                })
-            elif kind == "gate_started" and payload.get("approval_id") == approval_id:
-                gate = {
-                    key: payload.get(key)
-                    for key in ("index", "total", "command", "log_key", "timeout_sec")
-                }
-                gate.update(started_at=event["created_at"], event_id=event["id"])
-
-    live_running = False
-    if terminal is None:
-        with store._connect() as conn:
-            live_running = any(row["id"] == start_id for row in store._live_background_approvals(conn, run_id))
-
-    summary: dict[str, Any] = {
-        "approval_id": approval_id,
-        "started_at": start["created_at"],
-        "result_sha": started.get("result_sha"),
-        "gates": gates,
-    }
-    if live_running:
-        summary["state"] = "running"
-        summary["phase"] = "gating" if gate is not None else "integrating"
-        if gate is not None:
-            summary["gate"] = gate
-    elif terminal is not None and terminal[0] == "final_gate_approved" and not superseded:
-        summary["state"] = "succeeded"
-    elif terminal is not None and terminal[0] == "final_gate_failed" and not superseded:
-        summary["state"] = "failed"
-        for key in ("code", "error", "details"):
-            if key in terminal[1]:
-                summary[key] = terminal[1][key]
-    elif superseded:
-        summary["state"] = "superseded"
-    elif run["status"] == RunStatus.READY_FOR_FINAL_GATE.value and run["result_sha"] == started.get("result_sha"):
-        summary["state"] = "interrupted"
-    else:
-        summary["state"] = "unknown"
-    return summary
+_approval_summary = run_queries.approval_summary
 
 
 def _get_run_diff(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
@@ -1463,20 +1373,8 @@ def _get_run_diff(context: ToolContext, arguments: Mapping[str, object]) -> Tool
     return ToolResult(ok=True, data={**body, "available": True, "approval": approval})
 
 
-def _read_workspace_briefing_cursor(credentials_path: Path | None, workspace: Path) -> dict[str, Any]:
-    cursor_file = credentials.default_credentials_path(credentials_path).parent / "briefing_cursors.json"
-    try:
-        raw = json.loads(cursor_file.read_text(encoding="utf-8"))
-        entry = raw.get(str(workspace.resolve())) if isinstance(raw, dict) else None
-        if isinstance(entry, dict) and type(entry.get("event_id")) is int and isinstance(entry.get("at"), (int, float)):
-            return entry
-    except (OSError, ValueError, RecursionError):
-        pass
-    return {"event_id": 0, "at": 0.0}
-
-
 def _get_inbox_and_briefing(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
-    """Read the Studio attention inbox, recent run briefing, and optional run scope deferrals."""
+    """Read the Studio attention inbox, recent run briefing, 4-state triage, and optional scope deferrals."""
     name = "get_inbox_and_briefing"
     problem = _reject_unknown(arguments, {"run_id"})
     if problem is not None:
@@ -1494,15 +1392,27 @@ def _get_inbox_and_briefing(context: ToolContext, arguments: Mapping[str, object
             return reject(name, f"Run {run_id!r} not found.")
         deferrals = report.list_scope_deferrals(store, run_id)
 
-    cursor = _read_workspace_briefing_cursor(context.credentials_path, context.repo_root)
-    data: dict[str, object] = {
-        "inbox": report.derive_inbox(store),
-        "briefing": report.derive_briefing(store, cursor),
-    }
+    cursor = run_queries.read_workspace_briefing_cursor(context.credentials_path, context.repo_root)
+    data: dict[str, object] = dict(run_queries.triage_snapshot(store, cursor))
     if deferrals is not None:
         data["run_id"] = run_id
         data["scope_deferrals"] = deferrals
     return ToolResult(ok=True, data=data)
+
+
+def _get_run_facts(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
+    """Read strictly read-only facts for one run (evidence, quotas, handoff, node models, recovery preview)."""
+    name = "get_run_facts"
+    problem = _reject_unknown(arguments, {"run_id"})
+    if problem is not None:
+        return reject(name, problem)
+    run_id = _run_id_of(arguments)
+    if run_id is None:
+        return reject(name, "run_id must be a non-empty string.")
+    facts = run_queries.run_facts(context.store, context.repo_root, context.config, run_id)
+    if facts is None:
+        return reject(name, f"Run {run_id!r} not found.")
+    return ToolResult(ok=True, data=facts)
 
 
 def _get_guided_blueprint(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
@@ -1799,10 +1709,26 @@ REGISTRY.update({
         },
         handler=_get_run_diff,
     ),
+    "get_run_facts": ToolDef(
+        name="get_run_facts",
+        description=(
+            "Read-only summary of a run's acceptance evidence, provider quotas/cooldowns, "
+            "handoff status, per-node model overrides, triage state, and recovery preview."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "run_id": _RUN_ID_SCHEMA,
+            },
+            "required": ["run_id"],
+            "additionalProperties": False,
+        },
+        handler=_get_run_facts,
+    ),
     "get_inbox_and_briefing": ToolDef(
         name="get_inbox_and_briefing",
         description=(
-            "Read the Studio attention inbox, recent run briefing digest, and optional run scope deferrals."
+            "Read the Studio attention inbox, recent run briefing digest, 4-state triage, and optional run scope deferrals."
         ),
         parameters={
             "type": "object",

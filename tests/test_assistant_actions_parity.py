@@ -161,6 +161,7 @@ class NavigationToolParityTests(AssistantChatCase):
                     "get_live_output": ["run_id"], "get_task_diff": ["run_id", "task_id"],
                     "read_task_file": ["run_id", "task_id", "path"], "get_run_events": ["run_id"],
                     "get_run_artifact": ["run_id", "kind"], "get_run_diff": ["run_id"],
+                    "get_run_facts": ["run_id"],
                     "get_inbox_and_briefing": [], "get_guided_blueprint": [],
                 }
                 self.assertCountEqual([tool.name for tool in tools], [
