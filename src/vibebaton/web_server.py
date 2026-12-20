@@ -3281,6 +3281,7 @@ def _resolve_decision_locked(
     expected_policy_version: int,
     idempotency_key: str,
     task_id: str | None = None,
+    reraise_conflicts: bool = False,
 ) -> _JsonResponse:
     """Resolve one open non-final-gate decision with server._launch_lock and config_lock already held."""
     store = server.store
@@ -3320,8 +3321,12 @@ def _resolve_decision_locked(
             idempotency_key=idempotency_key, task_id=task_id, require_idle_executor=auth_target is not None,
         )
     except (DecisionConflictError, ActiveRunError, RunTerminalError) as exc:
+        if reraise_conflicts:
+            raise
         return 409, {"code": "DECISION_CONFLICT", "error": str(exc)}
     except ValueError as exc:
+        if reraise_conflicts:
+            raise _BadRequest(str(exc)) from exc
         return 400, {"error": str(exc)}
     pid, run_status = None, result["run_status"]
     if result["should_start_daemon"]:
@@ -7078,6 +7083,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             status, body = _resolve_decision_locked(
                 self.server, run_id, decision, note=note, decision_id=decision_id,
                 expected_policy_version=version, idempotency_key=idempotency_key, task_id=task_id,
+                reraise_conflicts=True,
             )
             if status != 200:
                 self._send_json(status, body)
