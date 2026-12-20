@@ -965,6 +965,26 @@ class TestBriefingHttpApi(unittest.TestCase):
         status, _ = self._post_json(base, "/api/briefing/seen", {})
         self.assertEqual(status, 200)
 
+        url = "/api/briefing/seen"
+        workspace = {"path": str(repo), "generation": 1}
+        store.log_event("run-valid", "task_passed")
+        before = cursor_path.read_bytes()
+        for stale in (dict(workspace, path=str(repo.parent)), dict(workspace, generation=2)):
+            with self.subTest(stale=stale):
+                status, body = self._post_json(base, url, {"expected_workspace": stale})
+                self.assertEqual(status, 409, body)
+                self.assertEqual(body["code"], "WORKSPACE_CHANGED")
+                self.assertEqual(cursor_path.read_bytes(), before)
+        for invalid in (str(repo), {"path": str(repo)}, dict(workspace, generation=0), dict(workspace, generation=True)):
+            with self.subTest(invalid=invalid):
+                status, _ = self._post_json(base, url, {"expected_workspace": invalid})
+                self.assertEqual(status, 400)
+                self.assertEqual(cursor_path.read_bytes(), before)
+        status, body = self._post_json(base, url, {"expected_workspace": workspace})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["cursor"]["event_id"], _max_event_id(store))
+        self.assertEqual(json.loads(cursor_path.read_bytes())[str(repo)]["event_id"], _max_event_id(store))
+
         # 400 for disallowed keys.
         for bad_payload in (
             {"event_id": 5},

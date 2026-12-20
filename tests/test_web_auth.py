@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from tests import repair_fixtures as fx
@@ -356,6 +357,28 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         st_adm, _, body_adm = self._raw_http("GET", "/api/remote-auth/config", headers=authed_tunnel)
         self.assertEqual(st_adm, 403)
         self.assertEqual(body_adm["code"], "LOCAL_DESKTOP_ONLY")
+
+        store = self.server.store
+        store.update_run_status(run_id, RunStatus.PAUSED)
+        store.log_event(run_id, "daemon_spawn_failed")
+        workspace = {"path": str(self.server.repo_path), "generation": self.server.workspace_generation}
+        url = f"/api/runs/{run_id}/recovery"
+        query = urlencode({"expected_workspace": json.dumps(workspace)})
+        before = store.get_events_after(0)
+        with patch.object(self.server, "daemon_spawner") as spawn:
+            status, _, plan = self._raw_http("GET", f"{url}?{query}", headers=authed_tunnel)
+            self.assertEqual(status, 200, plan)
+            self.assertEqual(plan["action"], "resume", plan)
+            self.assertTrue(plan["can_execute"])
+            self.assertEqual(store.get_events_after(0), before)
+            status, _, denied = self._raw_http(
+                "POST", url, headers=authed_tunnel, body={"expected_workspace": workspace, "plan_id": plan["plan_id"]},
+            )
+            self.assertEqual(status, 403, denied)
+            self.assertEqual(denied["code"], "LOCAL_DESKTOP_ONLY")
+            self.assertEqual(store.get_events_after(0), before)
+            spawn.assert_not_called()
+        store.update_run_status(run_id, RunStatus.READY_FOR_FINAL_GATE, summary="Ready")
 
         # Remote can read live-output, diff, and evidence even when allow_remote_finalize=False.
         st_live, _, _ = self._raw_http("GET", f"/api/runs/{run_id}/live-output?target=T1", headers=authed_tunnel)

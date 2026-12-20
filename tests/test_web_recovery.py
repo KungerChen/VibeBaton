@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 from tests.test_failure_diagnosis import verdict
 from tests.test_failure_diagnosis_web import _RunServerCase
+from vibebaton import web_server
 from vibebaton.db import StateStore
 from vibebaton.schemas import RunStatus
 
@@ -37,6 +38,10 @@ class _RecoveryCase(_RunServerCase):
 
 class RecoveryTests(_RecoveryCase):
     def test_delegate_once_then_wait_for_actual_dispatch(self):
+        self.assertIn("_post_run_recovery", web_server._LOCAL_DESKTOP_ONLY_HANDLERS)
+        self.assertNotIn("_get_run_recovery", web_server._LOCAL_DESKTOP_ONLY_HANDLERS)
+        for name in ("_get_run_recovery", "_post_run_recovery"):
+            self.assertIn(name, web_server._SELF_GUARDED_WORKSPACE_HANDLERS)
         diagnosed, finish, dispatched = (threading.Event() for _ in range(3))
         self.addCleanup(finish.set)
         self.fake.write = lambda _: diagnosed.set() or self.assertTrue(finish.wait(120))

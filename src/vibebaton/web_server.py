@@ -318,8 +318,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/node-models"), "_get_run_node_models"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
     ("GET", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_get_run_diagnosis"),
-    ("GET", re.compile(r"/api/runs/([^/]+)/recovery"), "_run_recovery"),
-    ("POST", re.compile(r"/api/runs/([^/]+)/recovery"), "_run_recovery"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/recovery"), "_get_run_recovery"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/recovery"), "_post_run_recovery"),
     ("GET", re.compile(r"/api/runs/([^/]+)/handoff"), "_get_run_handoff"),
     ("POST", re.compile(r"/api/runs/([^/]+)/handoff"), "_post_run_handoff"),
     ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_post_run_diagnosis"),
@@ -909,12 +909,13 @@ def _expected_workspace(payload: Mapping[str, Any]) -> tuple[str, int] | None:
 # These handlers check the expected workspace inside their own lock.
 _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
     "_post_run_control", "_post_run_approval_policy", "_post_run_translations", "_post_run_start",
-    "_post_run_repair_preview", "_run_recovery",
+    "_post_run_repair_preview", "_get_run_recovery", "_post_run_recovery",
     "_post_run_diagnosis", "_post_run_diagnosis_chat", "_post_workspace_open", "_get_run_case_export",
 })
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
 _RELAY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Forwarded", "X-Real-IP")
 _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
+    "_post_run_recovery",
     "_get_remote_auth_config",
     "_put_remote_auth_config",
     "_post_remote_auth_pair",
@@ -5618,8 +5619,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_briefing_seen(self) -> None:
         payload = self._read_json_body(optional=True)
-        if set(payload) - {"run_id"}:
-            raise _BadRequest("Only run_id is accepted")
+        if set(payload) - {"run_id", "expected_workspace"}:
+            raise _BadRequest("Only run_id and expected_workspace are accepted")
+        expected = _expected_workspace(payload)
 
         run_id: str | None = None
         if "run_id" in payload:
@@ -5633,6 +5635,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             run_id = raw_run_id
 
         with self.server.config_lock:
+            self._check_run_workspace(expected)
             repo_path = self.server.repo_path
             store = self.server.store
         if run_id is not None and store.get_run(run_id) is None:
@@ -5915,7 +5918,12 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_run_diagnosis(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         self._send_json(*web_diagnosis.get_run_diagnosis(workspace.store, run_id, self.path))
 
-    def _run_recovery(self, run_id: str) -> None:
+    def _get_run_recovery(self, run_id: str) -> None:
+        from .web_recovery import recovery
+
+        self._send_json(200, recovery(self, run_id))
+
+    def _post_run_recovery(self, run_id: str) -> None:
         from .web_recovery import recovery
 
         self._send_json(200, recovery(self, run_id))
