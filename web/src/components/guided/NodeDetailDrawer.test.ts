@@ -18,7 +18,6 @@ import {
   type NodeDetailDrawerProps,
   type NodeDetailFetcher,
 } from './NodeDetailDrawer';
-import { OvernightBriefingDialog } from './OvernightBriefingDialog';
 
 const RUN_ID = 'run-42';
 const TASK_ID = 'M1/T1';
@@ -537,10 +536,6 @@ describe('NodeDetailDrawer overlay keyboard and focus behavior', () => {
     })],
     ['Glossary', (onClose: () => void) => createElement(GlossaryDrawer, { key: 'top', open: true, locale: 'en', onClose })],
     ['Modal', (onClose: () => void) => createElement(Modal, { key: 'top', open: true, title: 'Confirm', onClose, children: null })],
-    ['Overnight briefing', (onClose: () => void) => createElement(OvernightBriefingDialog, {
-      key: 'top', open: true, locale: 'en', briefing: null, onClose,
-      onOpenRun: vi.fn(), onOpenItem: vi.fn(), onMarkRead: vi.fn(),
-    })],
     ['Guided tour', (onClose: () => void) => createElement(GuidedTourOverlay, {
       key: 'top', steps: [TOUR_STEPS[6]], stepIndex: 0, onStepChange: vi.fn(), onClose,
     })],

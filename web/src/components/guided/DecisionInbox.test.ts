@@ -507,6 +507,10 @@ describe('App decision inbox', () => {
         case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
         case '/api/runs': return Response.json({ runs: [] });
         case `/api/runs/${RUN_ID}`: return Response.json(runA);
+        case '/api/inbox-briefing': return Response.json({
+          workspace: { path: '/repo', generation: 1 }, workspace_key: 'wk',
+          inbox: { window: 20, items }, briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+        });
         case '/api/inbox': return Response.json({ window: 20, items });
         default: throw new Error(`Unexpected request ${path}`);
       }
@@ -574,6 +578,101 @@ describe('App decision inbox', () => {
     } finally {
       await act(async () => root.unmount());
       vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('Since-you-left section and paused in-flight review (#09)', () => {
+  const sampleDigest = {
+    run_id: 'run-overnight-1',
+    status: 'PAUSED' as const,
+    since: { event_id: 1, at: 1764460800 },
+    event_count: 2,
+    first_event_id: 2,
+    last_event_id: 3,
+    first_event_at: 1764460801,
+    last_event_at: 1764460802,
+    counts: {
+      run_completed: 0, run_failed: 0, run_paused: 1, run_resumed: 0,
+      milestones_passed: 0, milestones_rejected: 0, tasks_passed: 1, tasks_failed: 0,
+      tasks_escalated: 0, gate_passed: 1, gate_failed: 0, decisions_resolved: 0, other: 0,
+    },
+    notable_total: 0, notable: [], waiting: [], has_failure: false, has_waiting: false,
+    target: { stage: 'build' as const },
+  };
+
+  async function openInbox(props: ComponentProps<typeof DecisionInbox>) {
+    const { collectElements, propsOf, TestDocument } = await import('../../testSupport/reactDom');
+    const doc = new TestDocument();
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', { ...doc.defaultView, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } });
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const el = doc.createElement('div');
+    doc.body.appendChild(el);
+    const root = createRoot(el as unknown as HTMLElement);
+    await act(async () => { root.render(createElement(DecisionInbox, props)); });
+    const btn = collectElements(el, (node) => node.tagName === 'BUTTON')[0];
+    await act(async () => { btn.dispatchEvent(new Event('click', { bubbles: true })); });
+    const findAttr = (attr: string, value?: string) => collectElements(el, (node) => {
+      const got = node.attributes[attr] ?? propsOf(node)[attr];
+      return value === undefined ? got !== undefined : got === value;
+    });
+    return { el, root, findAttr };
+  }
+
+  test('renders digest, mark-all secondary button, loading/error/empty states, and #09 in-flight review', async () => {
+    const onMarkRead = vi.fn();
+    const pausedItem = makeItem('paused', 'run-p1', { stage: 'build', milestone_id: 'M1', task_id: null }, {
+      in_flight_review: { status: 'running', target_id: 'M1', role: 'milestone_reviewer', call_id: 'c1', started_at: 10 },
+    });
+    const plainPaused = makeItem('paused', 'run-p2', { stage: 'build', milestone_id: 'M2', task_id: null }, {
+      in_flight_review: null,
+    });
+    const { el, root, findAttr } = await openInbox({
+      locale: 'en',
+      items: [pausedItem, plainPaused],
+      onOpen: vi.fn(),
+      briefing: {
+        attention: true,
+        data: { window: 20, cursor: { event_id: 1, at: 1764460800 }, has_attention: true, runs: [sampleDigest] },
+        onOpenRun: vi.fn(),
+        onMarkRead,
+      },
+    });
+    try {
+      expect(findAttr('data-briefing-run', 'run-overnight-1')).toHaveLength(1);
+      expect(el.textContent).toContain('Independent review still running (M1)');
+      expect(findAttr('data-in-flight-review')).toHaveLength(1);
+      expect(findAttr('data-primary', 'true')).toHaveLength(0);
+      const markAll = findAttr('data-briefing-mark-all', 'true')[0];
+      expect(markAll).toBeTruthy();
+      await act(async () => { markAll.dispatchEvent(new Event('click', { bubbles: true })); });
+      expect(onMarkRead).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => { root.unmount(); });
+      vi.unstubAllGlobals();
+    }
+
+    const errMounted = await openInbox({
+      locale: 'en', items: [], onOpen: vi.fn(),
+      briefing: { attention: false, failed: true, data: null },
+    });
+    try {
+      expect(errMounted.findAttr('data-briefing-state', 'error')).toHaveLength(1);
+    } finally {
+      await act(async () => { errMounted.root.unmount(); });
+      vi.unstubAllGlobals();
+    }
+
+    const emptyMounted = await openInbox({
+      locale: 'en', items: [], onOpen: vi.fn(),
+      briefing: { attention: false, data: { window: 20, cursor: { event_id: 1, at: 1764460800 }, has_attention: false, runs: [] } },
+    });
+    try {
+      expect(emptyMounted.findAttr('data-briefing-state', 'empty')).toHaveLength(1);
+    } finally {
+      await act(async () => { emptyMounted.root.unmount(); });
       vi.unstubAllGlobals();
     }
   });

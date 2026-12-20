@@ -1701,6 +1701,11 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
     vi.spyOn(api, 'getGuidedSession').mockResolvedValue(session);
     vi.spyOn(api, 'saveGuidedSession').mockResolvedValue(session);
     vi.spyOn(api, 'getDismissedAttention').mockResolvedValue([]);
+    vi.spyOn(api, 'getInboxBriefing').mockResolvedValue({
+      workspace: { path: '/repo', generation: 1 }, workspace_key: 'wk',
+      inbox: { items: inboxItems, window: 20 },
+      briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+    });
     vi.spyOn(api, 'getInbox').mockResolvedValue({ items: inboxItems, window: 20 });
     vi.spyOn(api, 'listRuns').mockResolvedValue(runs);
     vi.spyOn(api, 'getWorkspaceInfo').mockResolvedValue({

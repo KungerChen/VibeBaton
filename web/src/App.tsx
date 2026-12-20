@@ -8,7 +8,6 @@ import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/gui
 import { recoveryRoute } from './components/guided/recoveryCopy';
 import { openDecisionInbox } from './components/guided/DecisionInbox';
 import { taskIdFromNodeId, type ModelUpgradeSession } from './components/guided/GuidedWorkbench';
-import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDialog';
 import { MobileWorkbench, useMobileViewport } from './components/guided/MobileWorkbench';
 import { RemoteLoginView } from './components/guided/RemoteLoginView';
 import { SceneModeOffer } from './components/guided/SceneModeOffer';
@@ -179,7 +178,6 @@ function AppContent() {
   const [inboxState, setInboxState] = useState<InboxResponse>({ window: 20, items: [] });
   const inboxRequests = useRef({ sent: 0, applied: 0 });
   const [briefing, setBriefing] = useState<BriefingResponse | null>(null);
-  const [briefingOpen, setBriefingOpen] = useState(false);
   const briefingRequests = useRef({ sent: 0, applied: 0 });
   const refreshRequested = useRef(false);
   useEffect(() => {
@@ -470,7 +468,6 @@ function AppContent() {
       && route.view !== 'settings'
       && !paletteOpen
       && !glossaryState.open
-      && !briefingOpen
       && !hasActiveOverlay()
       && !isPaletteBlocked(typeof document !== 'undefined' ? document.body : null)
     ) {
@@ -563,7 +560,7 @@ function AppContent() {
 
   function openBriefing() {
     closeTermLensPopover();
-    setBriefingOpen(true);
+    openDecisionInbox('briefing');
     void refreshBriefing();
   }
 
@@ -856,7 +853,15 @@ function AppContent() {
               graphName={effectiveRoute.view === 'run' ? effectiveRoute.runId : messages.guided.steps[0].title}
               inbox={mode === 'local' ? (
                 <DecisionInbox locale={locale} items={inboxState.items} window={inboxState.window}
-                  briefing={{ attention: briefing?.has_attention ?? false, onOpen: openBriefing }}
+                  briefing={{
+                    attention: briefing?.has_attention ?? false,
+                    data: briefing,
+                    client,
+                    workspaceKey: briefingWorkspace?.workspace_key,
+                    onOpen: openBriefing,
+                    onOpenRun: (nextRunId, stage) => navigate({ view: 'run', runId: nextRunId, stage }),
+                    onMarkRead: markBriefingRead,
+                  }}
                   onArchive={archiveInboxItem}
                   onOpen={openInboxItem} />
               ) : undefined}
@@ -956,23 +961,6 @@ function AppContent() {
         resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
       <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
         onClose={() => setGlossaryState({ open: false })} locale={locale} />
-      {mode === 'local' && (
-        <OvernightBriefingDialog
-          open={briefingOpen}
-          locale={locale}
-          briefing={briefing}
-          onClose={() => setBriefingOpen(false)}
-          onOpenRun={(nextRunId, stage) => {
-            setBriefingOpen(false);
-            navigate({ view: 'run', runId: nextRunId, stage });
-          }}
-          onOpenItem={(item) => {
-            setBriefingOpen(false);
-            openInboxItem(item);
-          }}
-          onMarkRead={markBriefingRead}
-        />
-      )}
       {mode === 'local' && sceneOfferOpen && sceneMode?.state === 'unset' && (
         <SceneModeOffer
           locale={locale}

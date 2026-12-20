@@ -3,24 +3,36 @@ import { useExclusiveOverlay } from '../../lib/overlay';
 import './DecisionInbox.css';
 import { Archive, Inbox } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { InboxItem } from '../../api/client';
+import type { BatonApiClient, BriefingResponse, InboxItem } from '../../api/client';
 import { formatBlockedScope } from '../../i18n/blockedScope';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { limitPauseNotice } from '../../i18n/runLimits';
 import { syncAssistantHost } from '../assistant/AssistantRoot';
 import { Button } from '../ui/button';
 import { MarkdownInline } from '../ui/MarkdownView';
+import { BriefingRunBlock } from './BriefingRunBlock';
 import { ShortRunId } from './ContextDrawer';
 import { decisionReasonNotice } from './GuidedDecisionModal';
 
 export type { InboxItem } from '../../api/client';
 
-const openRequests = new Set<() => void>();
+const openRequests = new Set<(section?: 'briefing') => void>();
 
-/** Opens a mounted decision inbox; a landing retries once the inbox exists. */
-export function openDecisionInbox(): void | 'pending' {
+/** Opens a mounted decision inbox (optionally focusing the Since-you-left section); retries on mount. */
+export function openDecisionInbox(section?: 'briefing'): void | 'pending' {
   if (openRequests.size === 0) return 'pending';
-  openRequests.forEach((request) => request());
+  openRequests.forEach((request) => request(section));
+}
+
+export interface DecisionInboxBriefingProp {
+  attention: boolean;
+  data?: BriefingResponse | null;
+  failed?: boolean;
+  client?: BatonApiClient;
+  workspaceKey?: string;
+  onOpen?(): void;
+  onOpenRun?(runId: string, stage: 'build' | 'signoff'): void;
+  onMarkRead?(runId?: string): void | Promise<void>;
 }
 
 interface DecisionInboxProps {
@@ -29,10 +41,7 @@ interface DecisionInboxProps {
   window?: number;
   onOpen(item: InboxItem): void;
   onArchive?(item: InboxItem): void | Promise<void>;
-  briefing?: {
-    attention: boolean;
-    onOpen(): void;
-  };
+  briefing?: DecisionInboxBriefingProp;
 }
 
 export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArchive, briefing }: DecisionInboxProps) {
@@ -44,13 +53,18 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
   const archivingRef = useRef(new Set<string>());
   const container = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const briefingRef = useRef<HTMLElement>(null);
   const popoverId = useId();
   useExclusiveOverlay(popoverId, open, () => setOpen(false));
 
   useEffect(() => {
-    const request = () => setOpen(true);
+    const request = (section?: 'briefing') => {
+      setOpen(true);
+      if (section === 'briefing') {
+        queueMicrotask(() => briefingRef.current?.scrollIntoView?.({ block: 'nearest' }));
+      }
+    };
     openRequests.add(request);
-    // A landing dispatched before this mount retries now that the inbox can consume it.
     notifyLandingData();
     return () => { openRequests.delete(request); };
   }, []);
@@ -97,6 +111,25 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
     }
   }
 
+  const data = briefing?.data;
+  const cursor = data?.cursor ?? null;
+  const briefingState = briefing?.failed
+    ? 'error'
+    : data === undefined || data === null
+      ? 'loading'
+      : cursor === null
+        ? 'no-cursor'
+        : data.runs.length === 0
+          ? 'empty'
+          : 'digest';
+  const cursorText = cursor
+    ? briefingCopy.since(new Date(cursor.at * 1000).toLocaleString(locale, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }))
+    : null;
+  const showBriefingSection = Boolean(briefing && (briefing.data !== undefined || briefing.failed || briefing.onOpenRun || briefing.onMarkRead));
+
   return (
     <div className="decision-inbox" ref={container}>
       <Button ref={trigger} size="sm" aria-expanded={open ? 'true' : 'false'} aria-controls={open ? popoverId : undefined}
@@ -119,6 +152,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
                   : stage === 'signoff' ? copy.targetSignOff : copy.targetRun;
                 const notice = item.limit ? null : decisionReasonNotice(item, locale);
                 const holdsUp = formatBlockedScope(item.blocked, locale);
+                const inFlight = item.kind === 'paused' ? item.in_flight_review : null;
                 return (
                   <li key={item.id} className="decision-inbox__row">
                     <button type="button" className="decision-inbox__item" data-inbox-run={item.run_id}
@@ -137,6 +171,13 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
                         {notice ? <MarkdownInline text={notice.text} locale={locale} disableLinks />
                           : <MarkdownInline text={item.limit ? limitPauseNotice(item.limit, locale) ?? item.message : item.message} locale={locale} disableLinks />}
                       </span>
+                      {inFlight && (
+                        <span className="decision-inbox__blocked" data-in-flight-review={inFlight.target_id}>
+                          {locale === 'zh'
+                            ? `独立审核仍在进行（${inFlight.target_id || item.run_id}）`
+                            : `Independent review still running (${inFlight.target_id || item.run_id})`}
+                        </span>
+                      )}
                       {holdsUp ? <span className="decision-inbox__blocked" data-field="blocked">{holdsUp}</span> : null}
                     </button>
                     {onArchive && (
@@ -158,12 +199,68 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
             </ul>
           ) : <p className="decision-inbox__note">{copy.empty}</p>}
           {runWindow !== undefined && <p className="decision-inbox__note">{copy.windowNote(runWindow)}</p>}
-          {briefing && (
+          {showBriefingSection && briefing ? (
+            <section
+              ref={briefingRef}
+              className="decision-inbox__since"
+              data-briefing-section="true"
+              data-briefing-state={briefingState}
+              aria-label={briefingCopy.title}
+            >
+              <header className="overnight-briefing__header">
+                <div className="overnight-briefing__heading">
+                  <h3 className="overnight-briefing__section-title">{briefingCopy.title}</h3>
+                  {cursorText && <p className="overnight-briefing__cursor">{cursorText}</p>}
+                </div>
+                {briefingState === 'digest' && briefing.onMarkRead && (
+                  <Button size="sm" variant="outline" data-briefing-mark-all="true"
+                    onClick={() => void briefing.onMarkRead?.()}>
+                    {briefingCopy.markAll}
+                  </Button>
+                )}
+              </header>
+              <div className="overnight-briefing__body">
+                {briefingState === 'loading' && <p className="overnight-briefing__empty">{briefingCopy.loading}</p>}
+                {briefingState === 'error' && (
+                  <p className="overnight-briefing__empty" role="alert">
+                    {locale === 'zh' ? '无法读取离开期间动态。' : 'Could not load updates since you left.'}
+                  </p>
+                )}
+                {briefingState === 'no-cursor' && <p className="overnight-briefing__empty">{briefingCopy.noCursor}</p>}
+                {briefingState === 'empty' && <p className="overnight-briefing__empty">{briefingCopy.empty}</p>}
+                {briefingState === 'digest' && data && cursor && (
+                  <div className="overnight-briefing__runs">
+                    {data.runs.map((run) => (
+                      <BriefingRunBlock
+                        key={run.run_id}
+                        run={run}
+                        cursorEventId={cursor.event_id}
+                        locale={locale}
+                        client={briefing.client}
+                        workspaceKey={briefing.workspaceKey}
+                        onOpenRun={(nextRunId, stage) => {
+                          setOpen(false);
+                          trigger.current?.focus();
+                          briefing.onOpenRun?.(nextRunId, stage);
+                        }}
+                        onOpenItem={(item) => {
+                          setOpen(false);
+                          trigger.current?.focus();
+                          onOpen(item);
+                        }}
+                        onMarkRead={(runId) => briefing.onMarkRead?.(runId)}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          ) : briefing?.onOpen ? (
             <button type="button" className="decision-inbox__briefing" data-briefing-entry="true"
-              onClick={() => { trigger.current?.focus(); setOpen(false); briefing.onOpen(); }}>
+              onClick={() => { trigger.current?.focus(); setOpen(false); briefing.onOpen?.(); }}>
               {briefingCopy.entryLabel}
             </button>
-          )}
+          ) : null}
         </section>
       )}
     </div>

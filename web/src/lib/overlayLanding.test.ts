@@ -20,7 +20,7 @@ const unregisterOverlays: (() => void)[] = [];
 const termSubscriptions: (() => void)[] = [];
 
 const GLOSSARY = 'dialog.glossary-drawer[open]';
-const BRIEFING = 'dialog[data-briefing-dialog="true"][open]';
+const BRIEFING = '[data-briefing-section="true"]';
 const MEMORY = 'dialog[data-assistant-memory-drawer="true"][open]';
 const INBOX = '[data-decision-inbox-popover="true"]';
 
@@ -272,15 +272,12 @@ describe('overlay landings', () => {
     notifyLandingData();
     vi.advanceTimersByTime(50);
     expect(openers.openBriefing).toHaveBeenCalledOnce();
-
-    const dialog = showRoot(BRIEFING, { open: false });
-    vi.advanceTimersByTime(50);
     expect(navigate).not.toHaveBeenCalled();
 
-    dialog.open = true;
+    const section = showRoot(BRIEFING);
     vi.advanceTimersByTime(50);
 
-    expect(dialog.attributes.get('data-location-highlight')).toBe('true');
+    expect(section.attributes.get('data-location-highlight')).toBe('true');
     expect(openers.openBriefing).toHaveBeenCalledOnce();
     expect(navigate).toHaveBeenCalledOnce();
   });
