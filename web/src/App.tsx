@@ -1,6 +1,6 @@
 import './App.css';
 import { Component, lazy, Suspense, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type SceneModeResponse } from './api/client';
+import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type NotificationSettings, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
 import { ASSISTANT_STRINGS } from './components/assistant/strings';
@@ -172,6 +172,8 @@ function AppContent() {
   const lineupDraftRef = useRef<LineupDraft | null>(null);
   const pricingWrite = useRef<Promise<void> | null>(null);
   const [defaultsVersion, setDefaultsVersion] = useState(0);
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings | null>(null);
+  const notificationSettingsSeq = useRef(0);
   const [workspaceChangeCount, setWorkspaceChangeCount] = useState(0);
   const [labLineup, setLabLineup] = useState<(LabLineupHandoff & { token: number }) | null>(null);
   const [inboxState, setInboxState] = useState<InboxResponse>({ window: 20, items: [] });
@@ -500,6 +502,14 @@ function AppContent() {
   }, [client, mode, authRequired, defaultsVersion, providersVersion, workspaceChangeCount]);
 
   useEffect(() => {
+    if (mode !== 'local' || authRequired || typeof client.getNotificationSettings !== 'function') return;
+    const seq = ++notificationSettingsSeq.current;
+    void client.getNotificationSettings().then((res) => {
+      if (seq === notificationSettingsSeq.current) setNotificationSettings(res);
+    }, () => {});
+  }, [client, mode, authRequired, defaultsVersion, workspaceChangeCount]);
+
+  useEffect(() => {
     if (mode !== 'local' || authRequired) return;
     const inboxSequence = inboxRequests.current;
     const briefingSequence = briefingRequests.current;
@@ -637,8 +647,8 @@ function AppContent() {
         };
       }
     } : window.Notification;
-    dispatchBrowserNotification(visibleAttentionAlert, locale, notificationPermission, NotificationCtor);
-    playAttentionChime(visibleAttentionAlert.category, soundEnabled, soundVolume);
+    dispatchBrowserNotification(visibleAttentionAlert, locale, notificationPermission, NotificationCtor, notificationSettings);
+    playAttentionChime(visibleAttentionAlert.category, soundEnabled, soundVolume, undefined, notificationSettings);
   });
 
   const updateAttentionTitle = useEffectEvent((tickOdd: boolean) => {

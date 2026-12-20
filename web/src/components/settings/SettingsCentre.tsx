@@ -68,7 +68,7 @@ export default function SettingsContent({ section, client, mode, permission, req
       <Preferences />
       {local && <RegressionSetting client={client} onToast={onToast} />}
     </>}
-    {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local }} />}
+    {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local, onSaved: onDefaultsSaved }} />}
     {section === 'providers' && local && <>
       {/* Most-used first: the tools and their checks, then keys, then the scan cache. */}
       <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}

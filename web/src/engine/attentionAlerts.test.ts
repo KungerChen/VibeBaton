@@ -15,10 +15,13 @@ import {
   writeBrowserNotificationsEnabled,
   formatAttentionDocumentTitle,
   playAttentionChime,
+  isQuietHours,
+  isSilencedByQuietHours,
   readDismissedFingerprints,
   recordDismissedFingerprint,
   shouldAnnounceAttentionEpisode,
 } from './attentionAlerts';
+import quietHoursCases from '../../../tests/fixtures/quiet_hours_cases.json';
 
 const runningSnapshot: LiveRunSnapshot = {
   run: { id: 'run-1', status: 'RUNNING' },
@@ -377,5 +380,46 @@ describe('dismissed alert persistence', () => {
 
     store.set(DISMISSED_FINGERPRINTS_STORAGE_KEY, '{broken-json');
     expect(readDismissedFingerprints(storage)).toEqual(new Set());
+  });
+});
+
+describe('quiet hours parity with Python', () => {
+  test.each(quietHoursCases)('$name', (c) => {
+    const settings = {
+      quiet_hours_enabled: c.enabled,
+      quiet_hours_start: c.start,
+      quiet_hours_end: c.end,
+      quiet_hours_timezone: c.timezone,
+    };
+    expect(isSilencedByQuietHours(c.category, settings, new Date(c.now_utc))).toBe(c.expect_silenced);
+  });
+
+  test('invalid timezone fails open and never silences alerts', () => {
+    const settings = {
+      quiet_hours_enabled: true,
+      quiet_hours_start: '00:00',
+      quiet_hours_end: '23:59',
+      quiet_hours_timezone: 'Not/A_Real_Zone',
+    };
+    expect(isQuietHours(settings, new Date('2026-01-15T12:00:00Z'))).toBe(false);
+  });
+
+  test('dispatchBrowserNotification and playAttentionChime respect quiet hours for non-urgent alerts only', () => {
+    const settings = {
+      quiet_hours_enabled: true,
+      quiet_hours_start: '22:00',
+      quiet_hours_end: '08:00',
+      quiet_hours_timezone: 'Asia/Shanghai',
+    };
+    const now = new Date('2026-01-15T15:00:00Z');
+    const Notif = vi.fn();
+    expect(dispatchBrowserNotification(
+      { ...alert, category: 'ready_for_final_gate' }, 'en', 'granted', Notif as unknown as typeof Notification, settings, now,
+    )).toBe(false);
+    expect(dispatchBrowserNotification(
+      { ...alert, category: 'waiting_human' }, 'en', 'granted', Notif as unknown as typeof Notification, settings, now,
+    )).toBe(true);
+    expect(Notif).toHaveBeenCalledTimes(1);
+    expect(playAttentionChime('long_cooldown', true, 0.5, undefined, settings, now)).toBe(false);
   });
 });

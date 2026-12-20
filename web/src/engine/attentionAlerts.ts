@@ -1,3 +1,4 @@
+import type { NotificationSettings } from '../api/client';
 import { ATTENTION_TITLE_KEYS, MESSAGES, type Locale } from '../i18n/messages';
 import { DEFAULT_SOUND_VOLUME } from '../liquid-theme/liquidAudio';
 import type { AttentionCategory, LiveRunSnapshot, RunAttentionState } from '../types/graph';
@@ -164,13 +165,53 @@ export function writeBrowserNotificationsEnabled(enabled: boolean): void {
   }
 }
 
+export const QUIET_HOURS_SILENCED = new Set<string>(['ready_for_final_gate', 'long_cooldown']);
+
+/** Mirrors src/vibebaton/notifier.py:is_quiet_hours (half-open [start, end), invalid tz => false). */
+export function isQuietHours(
+  settings?: Partial<NotificationSettings> | null,
+  now: Date = new Date(),
+): boolean {
+  try {
+    if (!settings || settings.quiet_hours_enabled !== true) return false;
+    const start = settings.quiet_hours_start ?? '';
+    const end = settings.quiet_hours_end ?? '';
+    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end) || start === end) return false;
+    const tz = settings.quiet_hours_timezone ?? '';
+    const fmt = new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+      ...(tz ? { timeZone: tz } : {}),
+    });
+    const parts = fmt.formatToParts(now);
+    const hh = parts.find((p) => p.type === 'hour')?.value ?? '';
+    const mm = parts.find((p) => p.type === 'minute')?.value ?? '';
+    const minute = `${hh === '24' ? '00' : hh}:${mm}`;
+    return start < end ? minute >= start && minute < end : minute >= start || minute < end;
+  } catch {
+    return false;
+  }
+}
+
+export function isSilencedByQuietHours(
+  category: string,
+  settings?: Partial<NotificationSettings> | null,
+  now: Date = new Date(),
+): boolean {
+  return QUIET_HOURS_SILENCED.has(category) && isQuietHours(settings, now);
+}
+
 export function dispatchBrowserNotification(
   alert: RunAttentionState,
   locale: Locale,
   permission: NotificationPermission | 'unsupported',
   NotificationCtor?: typeof Notification,
+  settings?: Partial<NotificationSettings> | null,
+  now?: Date,
 ): boolean {
   if (permission !== 'granted' || !readBrowserNotificationsEnabled()) return false;
+  if (isSilencedByQuietHours(alert.category, settings, now)) return false;
   try {
     const Ctor = NotificationCtor ?? globalThis.Notification;
     if (!Ctor) return false;
@@ -200,8 +241,11 @@ export function playAttentionChime(
   enabled: boolean,
   volume: number,
   audioCtor?: typeof AudioContext,
+  settings?: Partial<NotificationSettings> | null,
+  now?: Date,
 ): boolean {
   if (!enabled || volume <= 0) return false;
+  if (isSilencedByQuietHours(category, settings, now)) return false;
 
   let context: AudioContext | undefined;
   try {
