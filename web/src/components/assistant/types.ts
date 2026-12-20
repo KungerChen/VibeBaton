@@ -1,9 +1,9 @@
 import type { WorkspaceInfo } from '../../api/client';
 import type { Locale } from '../../i18n/messages';
 import type { Route } from '../../lib/hashRoute';
-import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
+import type { WorkspaceIdentity as Identity } from '../../lib/workspaceEvents';
 
-export type { WorkspaceIdentity } from '../../lib/workspaceEvents';
+export type WorkspaceIdentity = Identity & Pick<WorkspaceInfo, 'workspace_key'>;
 
 export function workspaceName(path: string): string {
   return path.split(/[/\\]/).filter(Boolean).at(-1) ?? path;

@@ -133,10 +133,10 @@ describe('landing addresses', () => {
   });
 
   test('compares addresses without their one-shot location parameters', () => {
-    const requested = parseHash('#/run/run-1/build?panel=overview&dock=timeline&workspace=C%3A%5Cproject');
-    const canonical = parseHash('#/run/run-1/build?workspace=C%3A%5Cproject');
+    const requested = parseHash('#/run/run-1/build?panel=overview&dock=timeline&ws=abc');
+    const canonical = parseHash('#/run/run-1/build?ws=abc');
     expect(landingRouteKey(requested)).toBe(landingRouteKey(canonical));
-    expect(landingRouteKey(requested)).toBe('#/run/run-1/build?workspace=C%3A%5Cproject');
+    expect(landingRouteKey(requested)).toBe('#/run/run-1/build?ws=abc');
     expect(landingRouteKey(parseHash('#/run/run-1/build'))).toBe(landingRouteKey(parseHash('#/run/run-1/build?task=T1')));
     expect(landingRouteKey(null)).toBeNull();
     expect(landingRouteKey({ view: 'none' } as const)).toBe('none');
@@ -163,9 +163,9 @@ describe('landing addresses', () => {
     expect(canonical?.dropped).toEqual(['run.signoff.criterion']);
     expect(formatRoute(canonical!.route)).toBe('#/run/run-1/build?dock=relay&overlay=glossary&term=rfc');
     expect(landingRouteKey(route)).not.toBe(formatRoute(canonical!.route));
-    const linked = parseHash('#/run/run-1/signoff?section=evidence&workspace=C%3A%5Cproject');
+    const linked = parseHash('#/run/run-1/signoff?section=evidence&ws=abc');
     expect(canonicalLandingRoute(linked, 'build')?.route).toMatchObject({
-      stage: 'build', workspacePath: 'C:\\project',
+      stage: 'build', workspaceKey: 'abc',
     });
   });
 
@@ -1647,6 +1647,28 @@ describe('GuidedWorkbench live interactions', () => {
     expect(drawer().props.owner).toBe('node');
     expect(find((node) => node.type === RelayNodePanel).props.node).toMatchObject({ id: 'live-ms-M1' });
     expect(drawer().props.pendingSelectionNotice).toBe(false);
+  });
+
+  test('pins B and hides all decision actions when only A remains', async () => {
+    const a: OpenDecision = { decision_id: 'A', decision_kind: 'task_scope_amendment', milestone_id: 'M1',
+      task_id: 'T1', candidate_sha: 'task-sha' };
+    const b: OpenDecision = { ...a, decision_id: 'B', task_id: null, decision_kind: 'milestone_amendment' };
+    const run = relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', status: 'WAITING_HUMAN' }] },
+      { id: 'r1', status: 'WAITING_HUMAN' });
+    const initial: RunSnapshot = { ...run, open_decisions: [a, b] };
+    setup(initial);
+    extra.runWorkspace = { path: '/repo', generation: 1, workspace_key: 'abc' };
+    const notify = vi.fn();
+    setLandingNotifier(notify);
+    const rerender = await mount();
+    const hash = '#/run/r1/build?ws=abc&decision=B';
+    await land(hash, rerender);
+    expect(find(node => node.type === RunDecisionPanel).props).toMatchObject({ decisionId: 'B', openDecisions: [b] });
+    const remaining: RunSnapshot = { ...run, open_decisions: [a] };
+    current = remaining;
+    await land(hash, rerender);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ reason: 'handled' }));
+    expect(elements(view).some(node => node.type === GuidedDecisionDrawer || node.type === RunDecisionPanel)).toBe(false);
   });
 
   test('a saved policy selects the newly exempt decision, then the fresh snapshot supplies the guarded task submission', async () => {

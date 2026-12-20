@@ -1,6 +1,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import links from '../../../tests/fixtures/deep_link_cases.json';
 import fixture from '../../../tests/fixtures/studio_location_cases.json';
 import { formatRoute, locationOf, parseHash, useHashRoute, type Route } from './hashRoute';
 import { STUDIO_LOCATIONS } from './locations.gen';
@@ -51,11 +52,31 @@ describe('hashRoute parseHash and formatRoute', () => {
     expect(formatRoute({ view: 'lab', recipeHash })).toBe(recipeHash);
   });
 
-  test('preserves the source project in assistant run links', () => {
-    const route = { view: 'run', runId: 'run-1', stage: 'signoff', workspacePath: 'D:\\projects\\甲 + 乙' } as const;
+  test.each(links)('matches Python deep link $name', ({ args, expected }) => {
+    const hash = expected.slice(expected.indexOf('#'));
+    const route = parseLegal(hash);
+    const query = new URLSearchParams(hash.split('?')[1]);
+    expect(route).toEqual({ view: 'run', stage: 'build', runId: args.run_id,
+      workspaceKey: query.get('ws') ?? undefined, decisionId: query.get('decision') ?? undefined,
+      policyVersion: query.has('pv') ? args.policy_version : undefined });
+    expect(formatRoute(route)).toBe(hash);
     expect(parseHash(formatRoute(route))).toEqual(route);
+  });
+
+  test('reads legacy paths without writing them', () => {
+    const route = { view: 'run', runId: 'run-1', stage: 'signoff', workspacePath: 'D:\\projects\\甲 + 乙' } as const;
+    expect(parseHash('#/run/run-1/signoff?workspace=' + encodeURIComponent(route.workspacePath))).toEqual(route);
+    expect(decodeURIComponent(formatRoute({ ...route, workspaceKey: 'abc' }))).not.toMatch(/workspace=|[A-Z]:|\\|\/projects\//);
     expect(parseHash('#/run/run-1/signoff?workspace=')).toEqual({ view: 'none' });
     expect(parseHash('#/run/run-1/signoff?workspace=A&workspace=B')).toEqual({ view: 'none' });
+  });
+
+  test.each(['ws=', 'ws=a&ws=b', 'workspace=A&ws=b', 'ws=D%3A%5Cdemo'])('rejects unsafe scope %s', query => {
+    expect(parseHash('#/run/r/build?' + query)).toEqual({ view: 'none' });
+  });
+
+  test.each(['decision=', 'decision=a&decision=b', 'pv=', 'pv=0&pv=1'])('rejects invalid locator %s', query => {
+    expect(parseHash('#/run/r/build?ws=a&' + query)).toMatchObject({ workspaceKey: 'a', invalidParams: true });
   });
 
   test('URL-encodes and decodes runId and rejects invalid hashes', () => {
@@ -150,33 +171,35 @@ describe('hashRoute parseHash and formatRoute', () => {
 
   test('formatRoute places workspace first and follows registry order', () => {
     expect(formatRoute({
-      view: 'run', runId: 'r1', stage: 'build', workspacePath: 'D:\\Studio Demo',
+      view: 'run', runId: 'r1', stage: 'build', workspaceKey: 'abc',
       location: 'run.build.task', params: { task: 'M1-T2' },
-    })).toBe('#/run/r1/build?workspace=D%3A%5CStudio+Demo&task=M1-T2');
+    })).toBe('#/run/r1/build?ws=abc&task=M1-T2');
     expect(formatRoute({
       view: 'run', runId: 'r1', stage: 'signoff',
       location: 'run.signoff.criterion', params: { criterion: '3', section: 'evidence' },
     })).toBe('#/run/r1/signoff?section=evidence&criterion=3');
     expect(formatRoute({
       view: 'run', runId: 'r1', stage: 'build', workspacePath: 'a b~c*',
-    })).toBe('#/run/r1/build?workspace=a+b%7Ec*');
+    })).toBe('#/run/r1/build');
     expect(formatRoute({
-      view: 'run', runId: 'r1', stage: 'build', workspacePath: 'a', invalidParams: true,
-    })).toBe('#/run/r1/build?workspace=a');
+      view: 'run', runId: 'r1', stage: 'build', workspaceKey: 'a', invalidParams: true,
+    })).toBe('#/run/r1/build?ws=a');
     expect(formatRoute(parseLegal('#/run/r1/build?dock=timeline&task=T1&workspace=w')))
-      .toBe('#/run/r1/build?workspace=w&task=T1&dock=timeline');
+      .toBe('#/run/r1/build?task=T1&dock=timeline');
   });
 
-  test('round-trips every legal fixture address with workspace first', () => {
+  test('round-trips legal fixture addresses without legacy paths', () => {
     for (const testCase of fixture.cases) {
       const route = parseHash(testCase.route);
       if (route.view === 'none' || route.invalidParams) continue;
       const formatted = formatRoute(route);
-      expect(parseHash(formatted), testCase.id).toEqual(route);
+      const expected = { ...route };
+      if (expected.view === 'run') delete expected.workspacePath;
+      expect(parseHash(formatted), testCase.id).toEqual(expected);
       expect(formatRoute(parseLegal(formatted)), testCase.id).toBe(formatted);
       if (route.view === 'run' && route.workspacePath) {
         const query = formatted.includes('?') ? formatted.slice(formatted.indexOf('?') + 1) : '';
-        expect(query.startsWith('workspace='), testCase.id).toBe(true);
+        expect(query, testCase.id).not.toContain('workspace=');
       }
     }
   });

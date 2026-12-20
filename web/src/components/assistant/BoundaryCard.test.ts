@@ -13,7 +13,7 @@ test.each<[Locale, BoundaryView, string]>([
     reason: 'Changes to main require the final merge gate.',
     alternative: 'Review the changes and approve the merge in Sign-off.',
     entryRoute: { view: 'run', runId: 'run/one two', stage: 'signoff' },
-  }, '#/run/run%2Fone%20two/signoff?workspace=%2Fproject'],
+  }, '#/run/run%2Fone%20two/signoff?ws=abc'],
   ['zh', {
     code: 'BOUNDARY_CREDENTIALS',
     title: '凭据受保护',
@@ -22,7 +22,7 @@ test.each<[Locale, BoundaryView, string]>([
     entryRoute: { view: 'settings', section: 'providers' },
   }, '#/settings/providers'],
 ])('renders the fixed %s boundary copy and a native link in the tab order', (locale, boundary, href) => {
-  const workspace = { path: '/project', generation: 1 };
+  const workspace = { workspace_key: 'abc', path: '/project', generation: 1 };
   const html = renderToStaticMarkup(createElement(BoundaryCard, {
     boundary, locale, sourceWorkspace: workspace, verifiedWorkspace: workspace,
   }));

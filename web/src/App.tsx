@@ -59,7 +59,7 @@ const BLUEPRINT_ROUTE = { view: 'blueprint' } as const;
 
 interface OpenedRunLink {
   runId: string;
-  workspace: WorkspaceIdentity;
+  workspace: WorkspaceIdentity & { workspace_key?: string };
   client: BatonApiClient;
   snapshot: LiveRunSnapshot;
 }
@@ -147,10 +147,10 @@ function AppContent() {
   });
   const baseRouteRef = useRef(baseRoute);
   const requestedView = route.view === 'settings' ? baseRoute : route;
-  const linkedRun = requestedView.view === 'run' && requestedView.workspacePath ? requestedView : null;
+  const linkedRun = requestedView.view === 'run' && (requestedView.workspacePath || requestedView.workspaceKey) ? requestedView : null;
   const [openedRun, setOpenedRun] = useState<OpenedRunLink | null>(null);
   const activeRunLink = linkedRun && openedRun && openedRun.runId === linkedRun.runId
-    && openedRun.workspace.path === linkedRun.workspacePath ? openedRun : null;
+    && (linkedRun.workspaceKey ? openedRun.workspace.workspace_key === linkedRun.workspaceKey : openedRun.workspace.path === linkedRun.workspacePath) ? openedRun : null;
   const openingRunLink = linkedRun !== null && activeRunLink === null;
   const effectiveRoute = openingRunLink ? BLUEPRINT_ROUTE : requestedView;
   const inLab = effectiveRoute.view === 'lab';
@@ -207,7 +207,9 @@ function AppContent() {
   const showLandingNote = useEffectEvent(({ route, locationId, reason }: LandingNotice) => {
     const parent = landingParentLabel(route, locationId, locale);
     push(messages.landing.unavailable
-      .replace('{reason}', () => messages.landing[reason])
+      .replace('{reason}', () => reason === 'handled' ? messages.landing.no_decision
+        : reason === 'policy_changed' ? messages.approvalPolicy.decisionChanged
+        : reason === 'workspace_changed' ? ASSISTANT_STRINGS[locale].workspaceCheckFailed : messages.landing[reason])
       .replace('{parent}', () => parent), 'err');
   });
 
@@ -235,21 +237,21 @@ function AppContent() {
   });
 
   useEffect(() => {
-    const workspacePath = linkedRun?.workspacePath;
-    if (!linkedRun || !workspacePath) {
+    const sourceId = linkedRun?.workspacePath ?? linkedRun?.workspaceKey;
+    if (!linkedRun || !sourceId) {
       setOpenedRun(null);
       return;
     }
     if (mode === null) return;
     const copy = ASSISTANT_STRINGS[locale];
     const { runId } = linkedRun;
-    const sourceHint = copy.navigateOtherProject.replace('{project}', () => workspacePath);
+    const sourceHint = copy.navigateOtherProject.replace('{project}', () => sourceId);
     let active = true;
     async function openRunLink() {
       const workspace = mode === 'local' ? await assistantStore.refreshWorkspaceInfo() : null;
       if (!active) return;
       if (!workspace) { rejectRunLink(copy.workspaceCheckFailed); return; }
-      if (workspace.path !== workspacePath) { rejectRunLink(sourceHint); return; }
+      if ((linkedRun?.workspaceKey ? workspace.workspace_key : workspace.path) !== sourceId) { rejectRunLink(sourceHint); return; }
       const scopedClient = client.withRunWorkspace(workspace);
       try {
         const snapshot = await scopedClient.getRun(runId);
@@ -257,6 +259,9 @@ function AppContent() {
         if (!sameWorkspace(workspace, assistantStore.getSnapshot().currentWorkspace)) {
           rejectRunLink(sourceHint);
           return;
+        }
+        if (linkedRun?.workspacePath && workspace.workspace_key && route === linkedRun) {
+          navigate({ ...linkedRun, workspacePath: undefined, workspaceKey: workspace.workspace_key }, { replace: true, state: window.history.state });
         }
         setOpenedRun((previous) => previous?.runId === runId && sameWorkspace(previous.workspace, workspace)
           ? previous : { runId, workspace, client: scopedClient, snapshot });
@@ -559,7 +564,7 @@ function AppContent() {
   }
 
   function openInboxItem(item: InboxResponse['items'][number]) {
-    navigate(item.kind === 'failed' ? recoveryRoute(item.run_id, assistantStore.getSnapshot().currentWorkspace?.path)
+    navigate(item.kind === 'failed' ? { ...recoveryRoute(item.run_id), workspaceKey: assistantStore.getSnapshot().currentWorkspace?.workspace_key }
       : { view: 'run', runId: item.run_id, stage: item.target.stage });
   }
 
@@ -622,7 +627,7 @@ function AppContent() {
     }
     announcedFingerprints.current.add(episode);
     const source = assistantStore.getSnapshot().currentWorkspace;
-    const failed = visibleAttentionAlert.category === 'failed' && runId ? recoveryRoute(runId, source?.path) : null;
+    const failed = visibleAttentionAlert.category === 'failed' && runId ? { ...recoveryRoute(runId), workspaceKey: source?.workspace_key } : null;
     const NotificationCtor = failed && window.Notification ? class extends window.Notification {
       constructor(title: string, options?: NotificationOptions) {
         super(title, options);
@@ -734,7 +739,7 @@ function AppContent() {
   // Leaving a source-bound run link (e.g. picking another run from history) rebuilds the run store.
   // The new store follows the latest run by default, so load the run the route already shows.
   const routedRunIdRef = useRef<string | null>(null);
-  routedRunIdRef.current = requestedView.view === 'run' && !requestedView.workspacePath ? requestedView.runId : null;
+  routedRunIdRef.current = requestedView.view === 'run' && !linkedRun ? requestedView.runId : null;
   const leftRunLinkRef = useRef(false);
   const previousRunLinkRef = useRef(activeRunLink);
   if (previousRunLinkRef.current !== activeRunLink) {

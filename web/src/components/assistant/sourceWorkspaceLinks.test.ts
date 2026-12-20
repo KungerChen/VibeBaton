@@ -5,8 +5,8 @@ import { BoundaryCard } from './BoundaryCard';
 import { NavigateLink, runRouteHint } from './NavigateLink';
 import type { BoundaryView } from './types';
 
-const projectA = { path: 'D:/work/project-a', generation: 3 };
-const projectB = { path: 'D:/work/project-b', generation: 4 };
+const projectA = { workspace_key: 'abc', path: 'D:/work/project-a', generation: 3 };
+const projectB = { workspace_key: 'beta', path: 'D:/work/project-b', generation: 4 };
 const runRoute = { view: 'run', runId: 'run-1', stage: 'build' } as const;
 const settingsRoute = { view: 'settings', section: 'providers' } as const;
 
@@ -23,11 +23,11 @@ describe('links from an earlier answer keep their source project', () => {
     const render = (current: typeof projectA) => renderToStaticMarkup(createElement(NavigateLink, {
       route: runRoute, label: 'Build', locale: 'en', sourceWorkspace: projectA, verifiedWorkspace: current,
     }));
-    expect(render(projectA)).toContain('href="#/run/run-1/build?workspace=D%3A%2Fwork%2Fproject-a"');
+    expect(render(projectA)).toContain('href="#/run/run-1/build?ws=abc"');
     const inB = render(projectB);
     expect(inB).not.toContain('href=');
     expect(inB).toContain(projectA.path);
-    expect(render({ ...projectA, generation: 5 })).toContain('href="#/run/run-1/build?workspace=D%3A%2Fwork%2Fproject-a"');
+    expect(render({ ...projectA, generation: 5 })).toContain('href="#/run/run-1/build?ws=abc"');
   });
 
   test('a boundary card entry to a run follows the same rule', () => {
@@ -38,7 +38,7 @@ describe('links from an earlier answer keep their source project', () => {
     const render = (current: typeof projectA) => renderToStaticMarkup(createElement(BoundaryCard, {
       boundary, locale: 'zh', sourceWorkspace: projectA, verifiedWorkspace: current,
     }));
-    expect(render(projectA)).toContain('href="#/run/run-1/signoff?workspace=D%3A%2Fwork%2Fproject-a"');
+    expect(render(projectA)).toContain('href="#/run/run-1/signoff?ws=abc"');
     expect(render(projectB)).not.toContain('href=');
     expect(render(projectB)).toContain('切回项目');
   });

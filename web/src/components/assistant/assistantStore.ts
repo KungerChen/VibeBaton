@@ -718,11 +718,14 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
   }
 
   function updateWorkspace(
-    { path, generation }: WorkspaceIdentity, workspaceVerification = state.workspaceVerification,
+    { path, generation, workspace_key }: WorkspaceIdentity, workspaceVerification = state.workspaceVerification,
   ) {
     const workspace = { path, generation };
+    // Keep the URL key out of serialized expected_workspace requests.
+    if (workspace_key) Object.defineProperty(workspace, 'workspace_key', { value: workspace_key });
     if (sameWorkspace(state.currentWorkspace, workspace)) {
-      update({ workspaceVerification });
+      const changed = workspace_key && workspace_key !== state.currentWorkspace?.workspace_key;
+      update({ workspaceVerification, ...(changed && { currentWorkspace: workspace }) });
     } else {
       temporaryUndo = null;
       const compactPhase = compactionRequest && state.compactPhase === 'compacting' ? 'idle' : state.compactPhase;
@@ -736,11 +739,11 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     }
   }
 
-  function synchronizeWorkspace({ path, generation }: WorkspaceIdentity, verification?: WorkspaceVerification) {
+  function synchronizeWorkspace({ path, generation, workspace_key }: WorkspaceIdentity, verification?: WorkspaceVerification) {
     const workspace = { path, generation };
     const previous = workbenchWorkspace;
     workbenchWorkspace = workspace;
-    updateWorkspace(workspace, verification);
+    updateWorkspace({ path, generation, workspace_key }, verification);
     if (previous && !sameWorkspace(previous, workspace)) dispatchWorkspaceChanged(workspace);
   }
 

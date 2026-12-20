@@ -22,7 +22,7 @@ import type { RunAction, RunSyncStatus } from '../../state/runStore';
 import type { LiveRunSnapshot, ProviderQuotaEntry, RunLimits, RunListItem } from '../../types/graph';
 import { formatRoute, locationOf, type Route, type RunRoute } from '../../lib/hashRoute';
 import {
-  hasLandingParams, highlightElement, landingParentLabel, notifyLandingData, registerLanding, stripLocationParams,
+  hasLandingParams, highlightElement, landingParentLabel, notifyLandingData, registerLanding, resolveDecisionLanding, stripLocationParams,
   type LandingContext, type LandingResult, type ReasonCode,
 } from '../../lib/locationLanding';
 import { gatesForPreset, isPolicyGateKind, normalizeGates } from '../../policy/approvalPolicy';
@@ -811,7 +811,7 @@ export interface GuidedWorkbenchProps {
   client: BatonApiClient;
   /** Run reads opened from an assistant link use the verified workspace. */
   runClient?: BatonApiClient;
-  runWorkspace?: WorkspaceIdentity;
+  runWorkspace?: WorkspaceIdentity & Pick<WorkspaceInfo, 'workspace_key'>;
   /** Resolved client mode (`null` while `/api/health` initialization is still running). */
   apiMode?: ApiMode | null;
   /** Reports the identity captured with the workbench's session snapshot. */
@@ -1195,7 +1195,12 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const policySnapshot = snapshot && newerPolicy
     ? { ...snapshot, approval_policy: newerPolicy, open_decisions: newerPolicy.open_decisions } : snapshot;
   const policy = policySnapshot?.approval_policy;
-  const openDecisions = policySnapshot?.open_decisions;
+  const target = resolveDecisionLanding(shownRunRoute, {
+    workspaceKey: runWorkspace?.workspace_key ?? workspaceInfo?.workspace_key ?? '',
+    generation: runWorkspace?.generation ?? workspaceInfo?.generation,
+    runId: shownRunId ?? '', decisions: policySnapshot?.open_decisions ?? [], policyVersion: policy?.version,
+  });
+  const openDecisions = target ? target.status === 'ok' ? [target.decision] : [] : policySnapshot?.open_decisions;
   // A reloaded tab can recover exemptions from the current gates and still-open decisions.
   const previewIds = savedPolicy?.version === policy?.version ? savedPolicy?.newly_exempt_decision_ids : undefined;
   const exemptIds = policy && openDecisions?.filter(({ decision_kind }) =>
@@ -1203,10 +1208,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const newlyExemptDecisionIds = previewIds
     ? [...new Set([...previewIds.filter((id) => exemptIds?.includes(id)), ...(exemptIds || [])])]
     : exemptIds || undefined;
-  const selectedDecision = policySnapshot ? preferredDecision(policySnapshot, newlyExemptDecisionIds) : undefined;
-  const decision = waitingDecision(policySnapshot, selectedDecision);
+  const selectedDecision = target ? target.status === 'ok' ? target.decision : undefined
+    : policySnapshot ? preferredDecision(policySnapshot, newlyExemptDecisionIds) : undefined;
+  const decision = target?.status === 'stale' ? null : waitingDecision(policySnapshot, selectedDecision);
   const decisionOpen = Boolean(shownRunId && decision && decision.key !== resolvedDecisionKey && !stale && !stopBusy && !stopPending);
-  const runDecision = runLevelDecision(policySnapshot, selectedDecision);
+  const runDecision = target?.status === 'stale' ? null : runLevelDecision(policySnapshot, selectedDecision);
   const runDecisionOpen = Boolean(shownRunId && runDecision && (runDecision.record || onChangeRun) && runDecision.key !== resolvedDecisionKey
     && !stale && !stopBusy && !stopPending);
   const reasonNotice = decisionOpen || runDecisionOpen ? decisionReasonNotice(selectedDecision, locale) : null;
@@ -1411,7 +1417,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     const initial = prevShownRunId === undefined;
     if (onRouteChange) prevShownRunIdRef.current = shownRunId;
 
-    if (hasLandingParams(route)) {
+    if (hasLandingParams(route) && !(route.view === 'run' && route.decisionId && !shownRunRoute)) {
       if (stageMismatch && onRouteChange) {
         if (onToast) {
           const messages = MESSAGES[locale].landing;
@@ -1429,7 +1435,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
 
     const desired: Exclude<Route, { view: 'lab' | 'none' | 'settings' }> = shownRunId && (shownStep === 'live' || shownStep === 'signoff')
       ? { view: 'run', runId: shownRunId, stage: shownStep === 'signoff' ? 'signoff' : 'build',
-        ...(route.view === 'run' && route.runId === shownRunId && route.workspacePath ? { workspacePath: route.workspacePath } : {}) }
+        ...(route.view === 'run' && route.runId === shownRunId ? { workspaceKey: route.workspaceKey } : {}) }
       : { view: 'blueprint' };
     if (routeKey === landingRouteKey(desired)) return;
     const sameRun = route.view === 'run' && desired.view === 'run' && route.runId === desired.runId;
@@ -1495,6 +1501,10 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     }
     if (shownStep !== (actualStage === 'signoff' ? 'signoff' : 'live')) return 'pending';
 
+    if (target?.status === 'stale') {
+      context.reason(target.reason);
+      return 'unavailable';
+    }
     const isTask = context.locationId === 'run.build.task' || context.locationId === 'run.signoff.task';
     if (isTask || context.locationId === 'run.build.milestone') {
       const id = isTask ? context.params.task : context.params.milestone;
@@ -2591,7 +2601,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                       <RunOverviewPanel onOpenPricing={onOpenPricing}
                         primaryAction={primaryTarget === 'overview'}
                         onExportCase={(id) => setCaseExportRunId(id)}
-                        snapshot={policySnapshot ?? snapshot}
+                        snapshot={target ? { ...snapshot, approval_policy: policy, open_decisions: openDecisions } : policySnapshot ?? snapshot}
                         view={relayView}
                         locale={locale}
                         projectLimits={projectLimits}

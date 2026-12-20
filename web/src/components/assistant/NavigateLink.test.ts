@@ -27,7 +27,7 @@ test.each<[Locale, StudioDestination, string]>([
   ['en', { view: 'settings', section: 'providers' }, 'Providers'],
   ['zh', { view: 'run', runId: 'run/one two', stage: 'signoff' }, '验收'],
 ])('renders the %s label as one native hash link', (locale, route, label) => {
-  const workspace = { path: '/project', generation: 1 };
+  const workspace = { workspace_key: 'abc', path: '/project', generation: 1 };
   const html = renderToStaticMarkup(createElement(NavigateLink, {
     route, label, locale, sourceWorkspace: workspace, verifiedWorkspace: workspace,
   }));
@@ -35,7 +35,7 @@ test.each<[Locale, StudioDestination, string]>([
 
   expect(html.match(/<a\b/g) ?? []).toHaveLength(1);
   const link = html.match(/<a\b[^>]*>[\s\S]*?<\/a>/)?.[0] ?? '';
-  const destination = route.view === 'run' ? { ...route, workspacePath: workspace.path } : route;
+  const destination = route.view === 'run' ? { ...route, workspaceKey: workspace.workspace_key } : route;
   expect(link).toContain(`href="${formatRoute(destination)}"`);
   expect(link).toContain(copy.navigateOpen);
   expect(link).toContain(label);
@@ -104,9 +104,9 @@ test('keeps workspace first in a parameterised run link and automatically opens 
   const navigate = await streamedLink({
     route: '#/run/run%2Fone%20two/build?task=M2-T3&dock=gates', label: 'Build task', navigate_now: true,
   });
-  const workspace = { path: 'D:\\Studio & Work', generation: 1 };
+  const workspace = { workspace_key: 'abc', path: 'D:\\Studio & Work', generation: 1 };
   const props = { ...navigate, locale: 'en', sourceWorkspace: workspace, verifiedWorkspace: workspace } as const;
-  const href = '#/run/run%2Fone%20two/build?workspace=D%3A%5CStudio+%26+Work&task=M2-T3&dock=gates';
+  const href = '#/run/run%2Fone%20two/build?ws=abc&task=M2-T3&dock=gates';
   vi.useFakeTimers();
   const { document, location } = testWindow();
   const container = mountLink(document, props);

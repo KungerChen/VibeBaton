@@ -309,7 +309,7 @@ test('assistant run links follow the latest workspace check and never use the un
     await act(async () => root.render(createElement(Fragment, null, createElement(App),
       ...['first', 'second'].map((id) => createElement(NavigateLink, {
         key: id, locale: 'en', label: id, route: { view: 'run', runId: id, stage: 'signoff' },
-        sourceWorkspace: source, verifiedWorkspace: source,
+        sourceWorkspace: source, verifiedWorkspace: { ...source, workspace_key: 'alpha' },
       })))));
     await clickLink('Open first');
     expect(workspaceReads).toHaveLength(1);
@@ -318,9 +318,9 @@ test('assistant run links follow the latest workspace check and never use the un
     await act(async () => { launcher.dispatchEvent(new Event('click', { bubbles: true })); });
     expect(workspaceReads).toHaveLength(2);
     expect(readRun('first')).toEqual([]);
-    await act(async () => { workspaceReads[1](Response.json(source)); });
+    await act(async () => { workspaceReads[1](Response.json({ ...source, workspace_key: 'alpha' })); });
     expect(readRun('first').map((url) => url.searchParams.get('expected_workspace'))).toEqual([JSON.stringify(source)]);
-    await act(async () => { workspaceReads[0](Response.json(source)); });
+    await act(async () => { workspaceReads[0](Response.json({ ...source, workspace_key: 'alpha' })); });
     expect(location.hash).toContain('/first/');
     expect(readRun('first')).toHaveLength(1);
 
@@ -328,9 +328,23 @@ test('assistant run links follow the latest workspace check and never use the un
     await clickLink('Open second');
     expect(workspaceReads).toHaveLength(3);
     expect(readRun('second')).toEqual([]);
-    await act(async () => { workspaceReads[2](Response.json(target)); });
+    await act(async () => { workspaceReads[2](Response.json({ ...target, workspace_key: 'beta' })); });
     expect(location.hash).toBe('#/blueprint');
     expect(readRun('second')).toEqual([]);
+
+    async function openLegacy(path: string, index: number) {
+      await act(async () => {
+        location.hash = '#/run/second/signoff?workspace=' + encodeURIComponent(path);
+        browser.dispatchEvent(new Event('hashchange'));
+      });
+      await act(async () => { workspaceReads[index](Response.json({ ...target, workspace_key: 'beta' })); });
+    }
+    await openLegacy(source.path, 3);
+    expect(location.hash).toBe('#/blueprint');
+    expect(readRun('second')).toEqual([]);
+    await openLegacy(target.path, 4);
+    expect(location.hash).toBe('#/run/second/signoff?ws=beta');
+    expect(readRun('second')[0].searchParams.get('expected_workspace')).toBe(JSON.stringify(target));
   } finally {
     await act(async () => { assistantStore.setOpen(false); });
     await act(async () => root.unmount());

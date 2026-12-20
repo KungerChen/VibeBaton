@@ -1,3 +1,4 @@
+import { resolveDecisionLocator, routeToDecisionLocator, type DecisionContext, type StaleReason } from './decisionLocator';
 import type { Locale } from '../i18n/messages';
 import { locationOf, type Route, type useHashRoute } from './hashRoute';
 import { STUDIO_LOCATIONS, type StudioLocation } from './locations.gen';
@@ -11,14 +12,14 @@ export type LandingContext = {
   route: Route;
   params: Record<string, string>;
   locationId: string;
-  reason(code: ReasonCode): void;
+  reason(code: ReasonCode | StaleReason): void;
 };
 
 type LandingHandler = (context: LandingContext) => LandingResult;
 type LandingNavigator = ReturnType<typeof useHashRoute>['navigate'];
 type LandingRoute = Parameters<LandingNavigator>[0];
 type LandingEnvironment = { local: boolean; onLab: boolean };
-export type LandingNotice = { route: LandingRoute; locationId?: string; reason: ReasonCode };
+export type LandingNotice = { route: LandingRoute; locationId?: string; reason: ReasonCode | StaleReason };
 
 type ActiveLanding = {
   route: LandingRoute;
@@ -55,8 +56,15 @@ export function registerLanding(locationId: string, handler: LandingHandler): ()
   };
 }
 
+export function resolveDecisionLanding<T extends { decision_id: string }>(route: Route | null, context: DecisionContext<T>) {
+  if (route?.view !== 'run' || !route.decisionId) return null;
+  const locator = routeToDecisionLocator(route);
+  if (!locator) return { status: 'stale', reason: route.workspaceKey ? 'policy_changed' : 'workspace_changed' } as const;
+  return resolveDecisionLocator(locator, context);
+}
+
 export function hasLandingParams(route: Route): boolean {
-  return route.location !== undefined || route.params !== undefined || route.invalidParams === true;
+  return (route.view === 'run' && !!route.decisionId) || route.location !== undefined || route.params !== undefined || route.invalidParams === true;
 }
 
 export function stripLocationParams(route: LandingRoute): LandingRoute {
@@ -101,6 +109,8 @@ function finishLanding(landing: ActiveLanding): void {
 }
 
 function replaceLandingRoute(route: LandingRoute): void {
+  // Keep an exact target pinned. Dropping it would activate the first remaining decision.
+  if (route.view === 'run' && route.decisionId) return;
   navigator?.(stripLocationParams(route), {
     replace: true,
     state: typeof window === 'undefined' ? undefined : window.history?.state,
@@ -108,6 +118,7 @@ function replaceLandingRoute(route: LandingRoute): void {
 }
 
 function landingTargets(route: LandingRoute): StudioLocation[] {
+  if (route.view === 'run' && route.decisionId) return [locations.get('run.build.decision')!];
   return locationOf(route).slice(1)
     .map((id) => locations.get(id))
     .filter((location): location is StudioLocation => !!location?.route && location.kind !== 'page');
@@ -134,7 +145,7 @@ function advanceLanding(landing: ActiveLanding): void {
   const { route, env, remaining } = landing;
   try {
     for (const location of remaining) {
-      let reason = requirementReason(location, env);
+      let reason: LandingNotice['reason'] | undefined = requirementReason(location, env);
       const result = reason ? 'unavailable' : handlers.get(location.id)?.handler({
         route,
         params: route.params ?? {},
