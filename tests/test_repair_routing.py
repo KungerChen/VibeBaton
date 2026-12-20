@@ -78,6 +78,35 @@ def repaired(state, decision):
 
 
 class RepairRoutingTests(unittest.TestCase):
+    def test_shipped_opencode_command_carries_the_authorized_worker_model_and_effort(self):
+        from vibebaton.allocation import _writable_target
+        from vibebaton.cli_registry import load_cli_registry
+        from vibebaton.cli_runner import format_command_template
+        from vibebaton.config import parse_config_dict
+        from pathlib import Path
+
+        target = rr.RepairTarget("bulk_worker", "opencode_cli", "deepseek-v4.1-flash", "max")
+        template = next(d["command_template"] for d in load_cli_registry()["drivers"] if d["id"] == "opencode")
+        cfg = parse_config_dict({
+            "providers": {target.provider: {"command": template}},
+            "roles": {target.role: {"model": target.spec, "provider": target.provider}},
+        })
+        with patch("vibebaton.studio_settings.load_opencode_use_go", return_value=True):
+            self.assertTrue(_writable_target(cfg, target))
+            cmd = format_command_template(template, model=target.spec, workdir=Path(),
+                                          prompt_file=Path(), output_file=Path())
+            self.assertEqual(cmd[cmd.index("--model") + 1], "opencode-go/deepseek-v4.1-flash#max")
+            self.assertFalse(_writable_target(cfg, replace(target, speed="fast")))
+            cfg.providers[target.provider].command = ["opencode-cli.exe", "run", "-m={opencode_model}"]
+            self.assertTrue(_writable_target(cfg, target))
+            for bad in (["other", "run", "--model", "{opencode_model}"],
+                        ["opencode", "run", "--model", "{opencode_model}", "-m", "other"],
+                        ["opencode", "run", "--", "--model", "{opencode_model}"],
+                        ["opencode", "run", "--model", "other", "--title", "{opencode_model}"],
+                        ["opencode", "run", "--model", "{opencode_model}", "--agent", "plan"]):
+                cfg.providers[target.provider].command = bad
+                self.assertFalse(_writable_target(cfg, target), bad)
+
     def test_golden_two_repairs_then_pass(self):
         for kind in ("task", "milestone"):
             for count, persistent in ((1, True), (1, False), (5, False)):

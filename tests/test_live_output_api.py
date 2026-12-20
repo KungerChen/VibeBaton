@@ -130,6 +130,25 @@ class LiveOutputApiTests(GuidedApiTestCase):
         third = self.ok(target="M1-T1", offset=second["offset"])
         self.assertEqual((third["text"], third["offset"], third["eof"]), ("", second["offset"], True))
 
+    def test_opencode_progress_across_reads_before_the_final_answer(self) -> None:
+        key = "M1-T1_exec_1"
+        actor = "critical_executor:opencode_cli/deepseek-v4.1-flash@max"
+        call = self.invoked(key, actor=actor)
+        data = (b'{"type":"step_start","part":{"type":"step-start"}}\n'
+                b'{"type":"tool_use","part":{"type":"tool","tool":"shell","state":{"status":"running"}}}\n'
+                b'{"type":"background_wait","jobs":[{"kind":"shell","title":"private"}]}\n')
+        answer = json.dumps({"type": "text", "part": {"text": "验证完成"}}, ensure_ascii=False).encode()
+        self.write_live(key, data + answer[:-3])
+        first = self.ok(call=call)
+        self.assertTrue(first["running"])
+        self.assertEqual(first["text"], "> shell [running]\n[waiting] background jobs: 1\n")
+        self.assertEqual(first["offset"], len(data))
+        self.assertEqual(self.ok(call=call, raw=1)["text"].encode(), data)
+        self.write_live(key, answer[-3:] + b"\n", append=True)
+        final = self.ok(target="M1-T1", offset=first["offset"])
+        self.assertEqual(final["text"], "验证完成\n")
+        self.assertEqual(self.ok(call=call, offset=final["offset"])["text"], "")
+
     def test_raw_returns_the_lines_as_written(self) -> None:
         call_id = self.invoked("M1-T1_exec_1")
         data = message("Hello").rstrip(b"\n") + b"\r\nplain\n"

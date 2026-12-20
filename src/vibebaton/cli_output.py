@@ -266,10 +266,44 @@ def _parse_dsh_output(events: list[_JSONEvent], file_text: str | None, stdout: s
     return ParsedCLIOutput(text or file_text or stdout, prompt, completion, cached, structured=True)
 
 
+def _is_gemini_stream(events: list[_JSONEvent]) -> bool:
+    return any(e.get("type") == "init" or e.get("type") == "message" and "role" in e
+               or (e.get("type") == "result" and "status" in e and "result" not in e and "response" not in e)
+               for e in events)
+
+
+def _gemini_stream_answer(events: list[_JSONEvent]) -> str:
+    """Only a successful final event closes the assistant turn following the last tool."""
+    pieces: list[str] = []
+    for index, event in enumerate(events):
+        kind = event.get("type")
+        if kind == "result":
+            if index != len(events) - 1 or event.get("status") != "success" or not _finished_answer(event):
+                return ""
+            return "".join(pieces)
+        if kind == "message" and event.get("role") == "assistant":
+            content = event.get("content")
+            if not isinstance(content, str) or not _finished_answer(event):
+                return ""
+            if event.get("delta") is not True:
+                pieces.clear()
+            pieces.append(content)
+        elif kind in ("tool_use", "tool_result") or kind == "message" and event.get("role") == "user":
+            pieces.clear()
+        elif not (kind == "init" and index == 0 or kind == "error" and event.get("severity") == "warning"):
+            return ""
+    return ""
+
+
 def _parse_gemini_output(events: list[_JSONEvent], file_text: str | None, stdout: str) -> ParsedCLIOutput:
     prompt = completion = cached = 0
     for event in events:
         stats = event.get("stats")
+        if isinstance(stats, dict) and event.get("type") == "result" and "input_tokens" in stats:
+            prompt += _token_count(stats, "input_tokens")
+            completion += _token_count(stats, "output_tokens")
+            cached += _token_count(stats, "cached")
+            continue  # Stream totals already include the per-model breakdown.
         models = stats.get("models") if isinstance(stats, dict) else None
         if isinstance(models, dict):
             for entry in models.values():
@@ -286,6 +320,10 @@ def _parse_gemini_output(events: list[_JSONEvent], file_text: str | None, stdout
         ),
         "",
     )
+    if _is_gemini_stream(events):
+        stream = _gemini_stream_answer(events)
+        return ParsedCLIOutput(stream, prompt, completion, cached, structured=True,
+                               error=None if stream.strip() else "Gemini stream has no complete answer")
     return ParsedCLIOutput(text or file_text or stdout, prompt, completion, cached, structured=True)
 
 
@@ -482,6 +520,11 @@ def _review_documents(raw: str) -> tuple[list[object], bool]:
     return documents, damaged
 
 
+def _claude_task_notice(record: _JSONEvent) -> bool:
+    """Claude uses summary for background task status, independent of the review answer."""
+    return record.get("type") == "system" and record.get("subtype") in ("task_summary", "task_notification")
+
+
 def parse_cli_output_and_usage(
     stdout: str,
     stderr: str,
@@ -531,7 +574,8 @@ def parse_cli_output_and_usage(
                           "confidence", "blocking_issues", "issue_checks", "change_checks", "delta_result",
                           "deferred_items", "resolved_deferral_ids", "nitpicks", "escalate_reason", "known_limitations"}
         envelopes = [e for e in events if (verdict_fields.isdisjoint(e)
-                     or e.get("type") in ("turn.failed", "error", "rate_limit_event")
+                     or (e.get("type") in ("turn.failed", "error", "rate_limit_event")
+                         or driver == "claude" and _claude_task_notice(e))
                      and (verdict_fields - {"summary"}).isdisjoint(e)) and (
             e.get("type") in _KNOWN_STREAM_BENIGN_TYPES or e.get("event") in _KNOWN_AGY_EVENTS
             or e.get("role") == "assistant" or "response" in e or "result" in e
@@ -540,7 +584,7 @@ def parse_cli_output_and_usage(
             or "error" in e or "errors" in e or "token_usage" in e or "metrics" in e
             or (e.keys() == {"usage"} and (len(events) > 1 or truncated))
             or (dsh_input and e.get("type") in _DSH_USAGE_KEYS and "usage" in e)
-            or (driver == "gemini" and isinstance(e.get("stats"), dict))
+            or (driver == "gemini" and (isinstance(e.get("stats"), dict) or e.get("type") in ("init", "tool_use")))
         )]
         bare = len(envelopes) != len(events)
         if not envelopes:
@@ -568,6 +612,8 @@ def parse_cli_output_and_usage(
 
     # Usage covers the whole invocation. Choose the last answer *including*
     # an empty turn, which must never inherit an earlier message or output file.
+    if output_format == "gemini" and _is_gemini_stream(events):
+        return parsed
     answer = _final_review_text(events, output_format)
     return replace(parsed, text=answer, structured=True) if answer is not None else parsed
 
@@ -632,7 +678,9 @@ def _final_review_text(events: list[_JSONEvent], driver: _CLIFormat | None) -> s
     turn_closed = False
     for record in events:
         kind = record.get("type")
-        if driver == "claude" and kind == "system" and record.get("subtype") == "task_summary":
+        if driver == "claude" and _claude_task_notice(record):
+            if answer is None:
+                answer = ""
             continue
         if not _review_source(record, driver):
             # Standalone progress/usage must not erase an independently completed answer.
@@ -689,6 +737,8 @@ def _review_transport_failure(events: list[_JSONEvent], driver: _CLIFormat | Non
     for record in events:
         kind = record.get("type")
         if kind in ("tool_call", "tool_result"):
+            continue
+        if driver == "gemini" and kind == "error" and record.get("severity") == "warning" and not record.get("error"):
             continue
         outer_state = str(record.get("status", "")).casefold()
         wrapped = record.get("event") == "result"
@@ -860,7 +910,8 @@ def _rate_limit_haystack(stdout_text: str, stderr_text: str) -> str:
         err = _event_error_excerpt(doc)
         if err:
             pieces.append(err)
-        elif doc.get("type") not in _KNOWN_STREAM_BENIGN_TYPES and doc.get("event") not in _KNOWN_AGY_EVENTS and "status" not in doc:
+        elif (doc.get("type") not in _KNOWN_STREAM_BENIGN_TYPES + ("init", "tool_use")
+              and doc.get("event") not in _KNOWN_AGY_EVENTS and "status" not in doc):
             pieces.append(stdout_text)
         return "\n".join(pieces)
 
@@ -883,7 +934,7 @@ def _rate_limit_haystack(stdout_text: str, stderr_text: str) -> str:
         if err:
             pieces.append(err)
         elif (
-            event.get("type") not in _KNOWN_STREAM_BENIGN_TYPES
+            event.get("type") not in _KNOWN_STREAM_BENIGN_TYPES + ("init", "tool_use")
             and event.get("event") not in _KNOWN_AGY_EVENTS
             and not ("status" in event and any(k in event for k in ("response", "error", "denied_actions")))
         ):

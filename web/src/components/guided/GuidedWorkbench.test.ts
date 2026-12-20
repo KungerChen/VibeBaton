@@ -11,6 +11,8 @@ import {
   type WorkspaceInfo,
 } from '../../api/client';
 import type { NodeModelsResponse } from '../../api/client';
+import { graphToFlow } from '../../engine/flowAdapter';
+import { projectLiveRunCanvas, type LiveRunGraphView } from '../../engine/liveRunGraph';
 import type { BlockedScope, LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { formatRoute, parseHash } from '../../lib/hashRoute';
@@ -1794,6 +1796,50 @@ describe('GuidedWorkbench live interactions', () => {
     put.mockRejectedValueOnce(new ApiError(400, 'bad model', { code: 'invalid_model' }));
     await act(async () => { await modelEditor()!.props.onSave(body).catch(() => {}); });
     expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  test('canvas labels follow manual choices until a node actually calls its model, and clear with the choice', async () => {
+    const defaults = nodeModelsOf();
+    const opus = 'claude_sub:claude-opus-5-5@medium';
+    const option = { provider: 'claude_sub', model: 'claude-opus-5-5', label: 'Claude Opus 5.5',
+      family: 'claude', efforts: ['medium'], default_effort: 'medium' };
+    const manual = nodeModelsOf({
+      tasks: [defaults.tasks[0], { ...defaults.tasks[1], execute_model: opus, review_model: opus }],
+      milestones: [{ ...defaults.milestones[0], review_model: opus, fix_model: 'codex_sub:repair@high' }],
+      options: { execute: [option], review: [option] },
+    });
+    const planned = plannedSnapshot();
+    const allocated = { id: 6, kind: 'task_allocated', task_id: 'T2', message: 'Allocated T2 to codex_sub:gpt-6.3-astra@medium+fast' };
+    setup({ ...planned, events: [...planned.events, allocated] });
+    extra = { locale: 'zh' };
+    const read = vi.fn(async () => manual);
+    api.getNodeModels = read;
+    const rerender = await mount();
+    const card = (id: string) => {
+      const graph = relay().props.view as LiveRunGraphView;
+      return graphToFlow(projectLiveRunCanvas(graph.graph).graph, graph.nodeStates).nodes.find(n => n.id === id)?.data;
+    };
+    expect(relay().props.manualModels).toMatchObject({ 'live-task-T2': expect.stringContaining('执行模型：Claude Code / Claude Opus 5.5 · 中') });
+    expect(card('live-task-T2')).toMatchObject({ provider: 'claude_sub', model: 'Claude Opus 5.5 · 中',
+      reviewer_provider: 'claude_sub', reviewer_model: 'Claude Opus 5.5 · 中' });
+    expect(card('live-ms-M1')).toMatchObject({ provider: 'claude_sub', model: 'Claude Opus 5.5 · 中' });
+    current = { ...current, events: [...current.events, { id: 7, kind: 'milestone_fix_round', milestone_id: 'M1' }] };
+    await rerender();
+    expect(card('live-ms-M1')).toMatchObject({ provider: 'codex_sub', model: 'repair@high' });
+    current = { ...plannedSnapshot('RUNNING'), events: [...current.events,
+      { id: 8, kind: 'role_invoked', task_id: 'T2', message: 'Invoking bulk_worker (codex_sub/actual)' },
+      { id: 9, kind: 'role_invoked', task_id: 'T2', message: 'Invoking micro_orchestrator (codex_sub/check)' },
+      { id: 10, kind: 'role_invoked', milestone_id: 'M1', message: 'Invoking milestone_reviewer (codex_sub/audit)' },
+    ] };
+    await rerender();
+    expect(card('live-task-T2')).toMatchObject({ model: 'actual', reviewer_model: 'check' });
+    expect(card('live-ms-M1')?.model).toBe('audit');
+    read.mockResolvedValueOnce(defaults);
+    current = { ...planned, events: [allocated, { id: 11, kind: 'node_model_updated', task_id: 'T2' }] };
+    await rerender();
+    expect(card('live-task-T2')).toMatchObject({ provider: 'codex_sub', model: 'gpt-6.3-astra@medium+fast' });
+    expect(card('live-task-T2')?.reviewer_model).toBeUndefined();
+    expect(card('live-ms-M1')?.model).toBeUndefined();
   });
 
   test('a node_model_updated event and a status change read the choices again', async () => {

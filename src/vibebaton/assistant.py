@@ -899,7 +899,17 @@ class _ModelCalls:
             self._delta(fences.feed(result.text) if fences is not None else result.text)
         if proposal_context is not None:
             assert fences is not None
-            self._delta(fences.flush())
+            if self.channel.cli is not None and received_text:
+                # CLI progress may omit or revise text. Only the completed reply may propose actions.
+                fences = FenceStripper()
+                answer = fences.feed(result.text) + fences.flush()
+                shown = "".join(self.parts[first_delta:])
+                if answer.startswith(shown):
+                    self._delta(answer[len(shown):])
+                else:
+                    self.parts[first_delta:] = [answer]  # The done event replaces the preview.
+            else:
+                self._delta(fences.flush())
             self._emit_fenced_proposals(fences, proposal_context)
             return replace(result, text="".join(self.parts[first_delta:]))
         return result

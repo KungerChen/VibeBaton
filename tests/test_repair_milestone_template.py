@@ -123,6 +123,11 @@ class MilestoneTemplateTests(unittest.TestCase):
         normalized = " ".join(template.split())
         self.assertTrue(template.startswith("# Milestone review · repair_contract=1\n"))
         self.assertNotEqual(template, TASK_TEMPLATE.read_text(encoding="utf-8"))
+        for path in (TASK_TEMPLATE, MILESTONE_TEMPLATE):
+            contract = " ".join(path.read_text(encoding="utf-8").split())
+            self.assertIn("Each related entry needs nonempty issue_ids", contract)
+            self.assertIn("return change_checks: []", contract)
+            self.assertIn("Never invent IDs or omit a flagged block", contract)
         for term in (
             *golden_milestone_review().keys(),
             "required_issue_ids", "new_issue_index", "PLAN_AMENDMENT", "resolved",

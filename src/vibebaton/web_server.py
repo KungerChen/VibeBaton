@@ -5751,7 +5751,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             return
         try:
             log_path = run_directory(Path(run["repo_path"]), run_id) / "gates" / f"{log_key}.log"
-            log = read_gate_live_log(log_path)
+            log = read_gate_live_log(log_path, studio_progress=True)
         except (OSError, ValueError, RuntimeError):
             self._send_json(404, {"error": f"Run {run_id!r} cannot read gate log {log_key!r}"})
             return

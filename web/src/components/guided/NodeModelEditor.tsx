@@ -79,28 +79,44 @@ function slotLabel(kind: PutNodeModelRequest['node_kind'], slot: Slot, copy: Cop
   return kind === 'task' ? copy.taskReviewModel : copy.reviewModel;
 }
 
-/** A choice in display names when the lists know it, otherwise its tool and the rest as written. */
-export function nodeModelText(spec: string, options: readonly SceneTargetOption[], locale: Locale): string {
+/** Preserve the provider ID for concurrency and use the same display name on the card and its Manual mark. */
+function modelParts(spec: string, options: readonly SceneTargetOption[], locale: Locale) {
   const match = matchOption(spec, options);
   if (match) {
     const effort = match.effort ? ` · ${effortDisplayName(match.effort, match.effort, locale)}` : '';
-    return `${formatProviderDisplay(match.option.provider)} / ${match.option.label}${effort}`;
+    return { provider: match.option.provider, model: match.option.label + effort };
   }
   const colon = spec.indexOf(':');
-  return colon > 0 ? `${formatProviderDisplay(spec.slice(0, colon))} / ${spec.slice(colon + 1)}` : spec;
+  return colon > 0 ? { provider: spec.slice(0, colon), model: spec.slice(colon + 1) } : { model: spec };
+}
+
+function displayModel({ provider, model }: ReturnType<typeof modelParts>) {
+  return provider ? `${formatProviderDisplay(provider)} / ${model}` : model;
+}
+
+export function nodeModelText(spec: string, options: readonly SceneTargetOption[], locale: Locale): string {
+  return displayModel(modelParts(spec, options, locale));
+}
+
+export function manualModelDisplay(choice: PutNodeModelRequest, options: NodeModelsResponse['options'], locale: Locale) {
+  const copy = MESSAGES[locale].guided.relay.nodeModels;
+  const values = valuesOf(choice);
+  const separator = locale === 'zh' ? '：' : ': ';
+  const models: Partial<Record<Slot, ReturnType<typeof modelParts>>> = {};
+  const parts = SLOTS[choice.node_kind].flatMap(([slot, list]) => {
+    const value = values[slot];
+    if (!value) return [];
+    const model = modelParts(value, options[list], locale);
+    models[slot] = model;
+    return [`${slotLabel(choice.node_kind, slot, copy)}${separator}${displayModel(model)}`];
+  });
+  return parts.length ? { title: parts.join(locale === 'zh' ? '；' : '; '), models } : null;
 }
 
 /** What a node's "Manual" mark says on hover; null when nothing was chosen by hand. */
 export function manualModelsTitle(choice: PutNodeModelRequest, options: NodeModelsResponse['options'],
   locale: Locale): string | null {
-  const copy = MESSAGES[locale].guided.relay.nodeModels;
-  const values = valuesOf(choice);
-  const separator = locale === 'zh' ? '：' : ': ';
-  const parts = SLOTS[choice.node_kind].flatMap(([slot, list]) => {
-    const value = values[slot];
-    return value ? [`${slotLabel(choice.node_kind, slot, copy)}${separator}${nodeModelText(value, options[list], locale)}`] : [];
-  });
-  return parts.length ? parts.join(locale === 'zh' ? '；' : '; ') : null;
+  return manualModelDisplay(choice, options, locale)?.title ?? null;
 }
 
 function errorText(failure: unknown, copy: Copy): string {

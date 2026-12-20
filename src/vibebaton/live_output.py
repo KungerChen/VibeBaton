@@ -1,7 +1,7 @@
 """Readable text from the live output file of a running model call.
 
 The runner tees a provider CLI's stdout into ``<run_dir>/live/<artifact_key>.log`` unchanged.
-Reading turns each JSON event line of Codex, Claude or AGY into what the model said and which
+Reading turns each JSON event line of Codex, Claude, Gemini, DSH, OpenCode or AGY into what the model said and which
 tool it called. The functions here only read the named file and keep no state.
 """
 
@@ -140,7 +140,7 @@ def _render_claude(event: dict[str, Any]) -> str:
 def render_line(line: str) -> str:
     """Display text for one raw output line: a model's words, a tool call, or nothing.
 
-    A returned line ends with a newline. An AGY reply delta is the one exception, so the pieces of
+    A returned line ends with a newline. AGY and Gemini reply deltas are exceptions, so the pieces of
     a sentence join up. Missing or mistyped fields give an empty string, never an exception.
     """
     try:
@@ -153,6 +153,43 @@ def render_line(line: str) -> str:
     name, kind = event.get("event"), event.get("type")
     if isinstance(name, str) and name in _AGY_EVENTS:
         return _render_agy(event)
+    # Gemini emits text fragments. DSH can wrap the assistant content in a message.
+    if kind in ("message", "assistant_message") or kind is None and "role" in event:
+        inner = event.get("message")
+        message = inner if isinstance(inner, dict) else event
+        if any(obj.get("role", "assistant") != "assistant" for obj in (event, message)):
+            return ""
+        content = message.get("content")
+        if isinstance(content, str):
+            return content if event.get("delta") is True else _line("", content, MAX_LINE_CHARS)
+        if isinstance(content, list):
+            return _render_claude({"type": "assistant", "message": message})
+    if kind == "error" and event.get("severity") == "warning":
+        return _line("[warning] ", event.get("message"), 500)
+    if kind in ("thinking", "reasoning", "tool_result", "tool_output"):
+        return ""
+    if kind == "tool_use" and "tool_name" in event:
+        return _line("> ", event.get("tool_name"), 100)
+    if kind == "tool_call" and "arguments" in event:
+        return _line("> ", event.get("name"), 100)
+    if kind == "result" and "status" in event and event["status"] != "success":
+        return _line("[error] ", event["status"], 100)
+    # OpenCode wraps public text and tool activity in part. Tool inputs, outputs, reasoning
+    # and background job titles can contain private data and stay out of the readable view.
+    part = event.get("part")
+    if kind == "text" and isinstance(part, dict) and isinstance(part.get("text"), str):
+        return _line("", part["text"], MAX_LINE_CHARS)
+    if kind == "tool_use" and isinstance(part, dict):
+        tool, state = part.get("tool"), part.get("state")
+        status = state.get("status") if isinstance(state, dict) else None
+        if isinstance(tool, str) and tool and status in ("pending", "running", "completed", "error"):
+            return f"> {tool[:100]} [{status}]\n"
+    if kind == "background_wait":
+        jobs = event.get("jobs")
+        if isinstance(jobs, list) and jobs:
+            return f"[waiting] background jobs: {len(jobs)}\n"
+    if kind == "error" and not event.get("message") and isinstance(event.get("error"), dict):
+        return _line("[error] ", event["error"].get("name"), 120)
     if isinstance(kind, str) and kind in _CODEX_TYPES:
         return _render_codex(event)
     if isinstance(kind, str) and kind in _CLAUDE_TYPES:

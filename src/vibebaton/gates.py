@@ -292,13 +292,45 @@ class _LiveLog:
             self._file.close()
 
 
-def read_gate_live_log(path: Path, max_bytes: int = LIVE_LOG_TAIL_BYTES) -> dict[str, Any]:
+_REGRESSION_ROW = re.compile(
+    rb"(?m)^(?P<platform>WSL2 |Windows |Linux )?\[(?P<index> *[0-9]{1,6})/(?P<total>[0-9]{1,6})\]"
+    rb" +(?:ok|FAIL) +test_[^ \r\n]+\.py +[0-9]+ tests +[0-9.]+s"
+)
+
+
+def _studio_progress(data: bytes) -> bytes:
+    """Older seeds label rows by dispatch position. Count first results separately per platform."""
+    counts: dict[tuple[bytes | None, bytes], int] = {}
+    view = bytearray(data)
+    for row in _REGRESSION_ROW.finditer(data):
+        key = row["platform"], row["total"]
+        total = int(row["total"])
+        if not 1 <= int(row["index"]) <= total:
+            continue
+        number = counts.get(key, 0) % total + 1
+        counts[key] = number
+        start, end = row.span("index")
+        label = str(number).encode("ascii").rjust(end - start)
+        if len(label) == end - start:
+            view[start:end] = label
+    return bytes(view)
+
+
+def read_gate_live_log(
+    path: Path, max_bytes: int = LIVE_LOG_TAIL_BYTES, *, studio_progress: bool = False,
+) -> dict[str, Any]:
     """Return the tail of a live gate log and whether its command has finished."""
     try:
         with open_gate_log(path, "rb") as fh:
             size = os.fstat(fh.fileno()).st_size
             fh.seek(max(0, size - max_bytes))
             tail = fh.read(max_bytes)
+            if studio_progress and _REGRESSION_ROW.search(tail) and size <= MAX_LIVE_LOG_BYTES + 256:
+                # Count rows before the visible tail too. Never alter the log or the gate receipt.
+                if size > max_bytes:
+                    fh.seek(0)
+                    tail = fh.read(size - max_bytes) + tail
+                tail = _studio_progress(tail)[max(0, size - max_bytes):]
     except FileNotFoundError:
         return {"text": "", "size": 0, "truncated": False, "finished": False, "exit_code": None}
     footer = _LIVE_LOG_FOOTER.search(tail)

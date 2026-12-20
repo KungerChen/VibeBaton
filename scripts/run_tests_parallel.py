@@ -236,16 +236,19 @@ def dispatch(args, paths, run, emit, started, heavy_modules):
     serial_seconds = 0.0
     missing_metrics = 0
 
-    def finish(outcome, number, tag, serial=False):
+    def finish(outcome, number, serial=False):
         nonlocal first_failure, confirmed_failure, missing_metrics, serial_seconds
         record, output, timings = outcome
         name, ok = record["module"], record["ok"]
         results[name] = record
         if number == 1:
             first_times[name] = record["seconds"]
+            tag = f"[{len(first_times):>3}/{len(paths)}]"
             if record.get("git") is not None:
                 first_counts[name] = record["git"]["count"]
             first_samples.extend(timings)
+        else:
+            tag = "[recheck]" if number == 2 else "[solo]   "
         if serial:
             serial_seconds += record["seconds"]
         if (args.metrics_dir or args.evidence is not None) and record["git"] is None:
@@ -282,16 +285,15 @@ def dispatch(args, paths, run, emit, started, heavy_modules):
                         break  # Only heavy modules remain; wait for a slot.
                     path = queue.pop(index)
                     heavy_count += path.stem in heavy_modules
-                    tag = f"[{len(paths) - len(queue):>3}/{len(paths)}]"
-                    active[pool.submit(run, path)] = (path, 1, tag)
+                    active[pool.submit(run, path)] = (path, 1)
                 if not active:
                     break
                 done, _ = wait(active, return_when=FIRST_COMPLETED)
                 for future in done:
-                    path, number, tag = active.pop(future)
+                    path, number = active.pop(future)
                     heavy = path.stem in heavy_modules
                     heavy_count -= heavy
-                    if finish(future.result(), number, tag):
+                    if finish(future.result(), number):
                         continue
                     if args.no_retry or "launch_error" in results[path.name]:
                         continue
@@ -301,16 +303,16 @@ def dispatch(args, paths, run, emit, started, heavy_modules):
                         deferred.append(path)
                     else:
                         heavy_count += heavy
-                        active[pool.submit(run, path)] = (path, 2, "[recheck]")
+                        active[pool.submit(run, path)] = (path, 2)
 
             for path in deferred:
-                passed = finish(run(path), 2, "[recheck]", serial=True)
+                passed = finish(run(path), 2, serial=True)
                 if not passed and "launch_error" not in results[path.name]:
                     failed_twice.append(path)
             deferred.clear()
             while failed_twice:
                 path = failed_twice.pop()
-                finish(run(path), 3, "[solo]   ", serial=True)
+                finish(run(path), 3, serial=True)
 
     failed = sorted(name for name, result in results.items() if not result["ok"])
     not_run = sorted(path.name for path in queue)

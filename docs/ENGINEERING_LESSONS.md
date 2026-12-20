@@ -109,6 +109,11 @@
 <!-- lesson: CLI-003 | 只读评审使用独立快照 | git archive 评审 快照 -->
 - **给评审看的代码用快照**：`git archive <commit> | tar -x` 导出到仓库外的独立目录，每位评审一份。不建工作树，免得评审进程写到公共 `.git`。
 
+<!-- lesson: CLI-004 | Claude 任务通知干扰评审 | task_notification task_summary summary 流式 正文 计费 | src/vibebaton/cli_output.py, tests/test_live_cli_modes.py | ENG-001 -->
+- 同一批流式事件里的任务通知和评审都可能带 `summary`，只按键名区分会把整份日志当成答复。
+- 先按驱动、事件类型和子类型识别通知。只让已完成的答复提供判定，通知夹带额外判定字段时继续拒绝混合输入。
+- 用真实事件回放比对正文摘要、输入、输出和缓存计数，再测通知前置、后置、独立出现和夹带字段。见 `20261219-232735-p33-claude-notices`。
+
 ---
 
 ## 三、Windows 平台与子进程专项避坑

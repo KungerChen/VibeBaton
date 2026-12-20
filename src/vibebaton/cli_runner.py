@@ -342,6 +342,21 @@ async def terminate_and_reap_process(
                 pass
 
 
+def _opencode_model_slot(command: list[str]) -> bool:
+    """Only recognise the actual model selector of a direct OpenCode run."""
+    if not command or PureWindowsPath(command[0]).stem.lower() not in ("opencode", "opencode-cli"):
+        return False
+    args = command[:command.index("--")] if "--" in command else command
+    if args[1:2] != ["run"]:
+        return False
+    values = []
+    for i, token in enumerate(args):
+        name, eq, value = token.partition("=")
+        if name in ("-m", "--model"):
+            values.append(value if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    return values == ["{opencode_model}"]
+
+
 def format_command_template(
     template: list[str],
     *,
@@ -410,6 +425,9 @@ def format_command_template(
         rendered.append(placeholder_re.sub(lambda match: mapping[match.group(1)], token))
     if require_review_target:
         fields = {field for token in retained for field in placeholder_re.findall(token)}
+        # OpenCode encodes both model and effort in the single provider/model#effort argument.
+        if "opencode_model" in fields and _opencode_model_slot(retained):
+            fields.add("model")
         if not fields.intersection({"model", "model_name"}):
             raise ValueError("Command template cannot carry model")
         if effort and not fields.intersection({"effort", "model"}):
@@ -620,6 +638,57 @@ async def _start_cli_process(
             job.release()
 
 
+def _live_command(template: list[str]) -> list[str]:
+    """Select event output before interpolation. Never parse prompt contents as flags."""
+    if not template:
+        return template
+    exe = PureWindowsPath(template[0]).name.lower()
+    for suffix in (".exe", ".cmd", ".bat", ".ps1"):
+        exe = exe.removesuffix(suffix)
+    stop = template.index("--") if "--" in template else len(template)
+    args = template[:stop]
+    if exe == "codex" and args[1:2] in (["exec"], ["e"]):
+        if "--json" not in args and "--experimental-json" not in args:
+            args.insert(2, "--json")
+    elif exe == "aider" and "--message-file" in args:
+        if "--stream" not in args and "--no-stream" not in args:
+            args.insert(1, "--stream")
+    elif exe == "copilot" and ("-p" in args or "--prompt" in args):
+        if not any(arg.partition("=")[0] == "--stream" for arg in args):
+            args.insert(1, "--stream=on")
+    elif exe == "dsh" and ("--profile=headless" in args or ("--profile", "headless") in zip(args, args[1:])):
+        if "--json" not in args:
+            args.insert(1, "--json")
+    else:
+        if exe in ("opencode", "opencode-cli") and args[1:2] == ["run"]:
+            names, mode, values = ("--format",), "json", ("default", "json")
+        elif exe in ("claude", "gemini", "agy", "qwen") and any(
+            arg.partition("=")[0] in ("-p", "--print", "--prompt", "--output-format", "--input-format")
+            for arg in args
+        ):
+            names = ("--output-format", "-o") if exe == "gemini" else ("--output-format",)
+            mode, values = "stream-json", ("json", "text", "stream-json")
+        else:
+            return template
+        for i, arg in enumerate(args):
+            key, eq, value = arg.partition("=")
+            if key not in names:
+                continue
+            if eq and value in values:
+                args[i] = f"{key}={mode}"
+            elif not eq and i + 1 < len(args) and args[i + 1] in values:
+                args[i + 1] = mode
+            else:
+                return template  # Leave unsupported or malformed templates to their CLI.
+            break
+        else:
+            pos = 2 if mode == "json" else 1
+            args[pos:pos] = [names[0], mode]
+        if exe == "claude" and "--verbose" not in args:
+            args.append("--verbose")
+    return args + template[stop:]
+
+
 async def run_provider_cli(
     provider: ProviderConfig,
     *,
@@ -656,7 +725,7 @@ async def run_provider_cli(
 
     try:
         cmd = format_command_template(
-            provider.command,
+            _live_command(provider.command) if live_file is not None or on_stdout_chunk is not None else provider.command,
             model=model,
             workdir=workdir,
             prompt_file=prompt_file,

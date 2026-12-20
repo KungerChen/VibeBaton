@@ -66,7 +66,7 @@ import { HandoffCard } from './HandoffCard';
 import { GateActivity } from './GateActivity';
 import { LiveCallOutput } from './LiveCallOutput';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
-import { manualModelsTitle, nodeModelChoice, NodeModelEditor } from './NodeModelEditor';
+import { manualModelDisplay, nodeModelChoice, NodeModelEditor } from './NodeModelEditor';
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { activeProviderQuotas, QuotaStatusSection } from './QuotaStatus';
 import { isPanelNodeId, readPanelTraceResponse } from './panelTrace';
@@ -694,15 +694,18 @@ export function relayStructureKey(view: LiveRunGraphView): string {
 const CLOSED_MILESTONE_STATUSES = new Set(['PASSED', 'FAILED', 'SKIPPED']);
 
 /** The canvas nodes whose models were chosen by hand, each with what its "Manual" mark says. */
-function manualModelMarks(data: NodeModelsResponse, locale: Locale): Record<string, string> {
+function manualModelMarks(data: NodeModelsResponse, locale: Locale) {
   const marks: Record<string, string> = {};
+  const assignments: Record<string, NonNullable<ReturnType<typeof manualModelDisplay>>['models']> = {};
   for (const [prefix, rows] of [[LIVE_TASK_NODE_PREFIX, data.tasks], [LIVE_MILESTONE_NODE_PREFIX, data.milestones]] as const) {
     for (const row of rows) {
-      const title = manualModelsTitle(nodeModelChoice(row), data.options, locale);
-      if (title) marks[`${prefix}${row.id}`] = title;
+      const display = manualModelDisplay(nodeModelChoice(row), data.options, locale);
+      if (!display) continue;
+      marks[prefix + row.id] = display.title;
+      assignments[prefix + row.id] = display.models;
     }
   }
-  return marks;
+  return { marks, assignments };
 }
 
 /** The read-only live relay graph of Build: clicking only selects; nothing here edits the graph. */
@@ -1232,9 +1235,13 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     );
     return () => { active = false; };
   }, [client, limitPause?.event_id, showsLiveCanvas, defaultsVersion]);
+  const [nodeModels, setNodeModels] = useState<{ runId: string; data: NodeModelsResponse } | null>(null);
+  const shownNodeModels = nodeModels?.runId === shownRunId ? nodeModels.data : null;
+  const manualModels = useMemo(() => shownNodeModels ? manualModelMarks(shownNodeModels, locale) : undefined,
+    [shownNodeModels, locale]);
   const relayView = useMemo(() => shownStep === 'live' && snapshot
-    ? buildLiveRunGraph(snapshot, locale, undefined, { providerConcurrency }) : null,
-    [shownStep, snapshot, locale, providerConcurrency]);
+    ? buildLiveRunGraph(snapshot, locale, undefined, { providerConcurrency, manual: manualModels?.assignments }) : null,
+    [shownStep, snapshot, locale, providerConcurrency, manualModels]);
   const selectedEdge = selection?.kind === 'edge' ? relayView?.graph.edges.find((edge) => edge.id === selection.id) : undefined;
   const selectedNode = selection?.kind === 'node' ? relayView?.graph.nodes.find((node) => node.id === selection.id) : undefined;
   const selectedMilestoneId = selectedNode?.id.startsWith(LIVE_MILESTONE_NODE_PREFIX)
@@ -1290,7 +1297,6 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
 
   // The models chosen by hand, read again on a node_model_updated event, after a save and when the run status
   // moves; late answers are dropped. Without the call, or after a failed read, there is no editor and no mark.
-  const [nodeModels, setNodeModels] = useState<{ runId: string; data: NodeModelsResponse } | null>(null);
   const [nodeModelsAttempt, setNodeModelsAttempt] = useState(0);
   const lastNodeModelEventId = snapshot?.events.reduce<unknown>(
     (last, event) => event.kind === 'node_model_updated' ? event.id : last, undefined);
@@ -1303,9 +1309,6 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
     );
     return () => { active = false; };
   }, [runClient, shownRunId, shownStep, hasSnapshot, lastNodeModelEventId, runStatus, nodeModelsAttempt]);
-  const shownNodeModels = nodeModels?.runId === shownRunId ? nodeModels.data : null;
-  const manualModels = useMemo(() => shownNodeModels ? manualModelMarks(shownNodeModels, locale) : undefined,
-    [shownNodeModels, locale]);
 
   async function saveNodeModel(id: string, body: PutNodeModelRequest) {
     try {
@@ -2365,7 +2368,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
               <div className="guided-workbench__live-main">
                 <div className="guided-workbench__canvas" aria-describedby={liveHintId}>
                   <GuidedLiveCanvas view={relayView} handoffs={handoffList} selection={relaySelection} locale={locale}
-                    manualModels={manualModels} onSelect={selectRelay} />
+                    manualModels={manualModels?.marks} onSelect={selectRelay} />
                 </div>
                 <ContextDrawer locale={locale} owner={owner}
                   pendingSelectionNotice={owner === 'decision' && Boolean(selectedNode && (detailTaskId || selectedMilestoneId))}>

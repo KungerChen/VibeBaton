@@ -6982,3 +6982,58 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 体量：选 A，用原样摘取的约 300 行样本替换 `p14_p17.json`；`--max-net-total 0`，`--max-net-production 200`，首屏包体积必须严格下降。
   - 「限制代码净增」开关、「换更强模型前确认」放到后续期。
 - 校验：`check_rfc_readiness` 得分 100，无警告，识别出 5 条门禁命令，包括 `run_wsl_regression.py --milestone`。按 AGENTS.md 检索经验库，已把 ENG-001/004/005/006、TEST-002/005/006/009、RFC-001、UI-001/003 写进约束和验收。未改代码，未发车，未推送。
+
+<a id="20261219-125510-p33-canvas-model"></a>
+## 20261219-125510-p33-canvas-model  Studio 画布模型改派后卡片仍显示原默认值
+
+- 2026-12-19 UTC-08:00，用户要求改派后同步画布。实际运行 cfc096 在工作区中已保存五项 Opus，节点说明已更新，任务卡片仍显示 Codex。原因是手工选择仅供节点标记，卡片正文从其他来源取值。
+- 独立分支 codex/p33-canvas-model-label 基于 6c65379a。工作台把同一份手工指定传给图构建和提示。已有调用保留实际模型，尚未执行的任务、任务审核、里程碑审核及修复使用各自指定，清空后回落。没有改服务端、运行状态或门禁。另通过本次运行配置核对并登记七项已固定的 Astra High Fast，防止画布只读到执行角色默认档。
+- 修复前定向复现，修复后 5 个模块 182 项及类型检查通过。按原工作区七个本机前端改动独立构建，未修版与在线资源同名。修复版已构建，7860 返回新入口和一致的 JS 文件，入口原件在本机 .git/p33/evidence/canvas-before。用户已停止桌面操作，未确认用户窗口刷新后的实际呈现。仍待用户验收。若回退可恢复旧入口与原资源，源码用该独立提交回退。未改 Phase 33 签收候选。
+
+<a id="20261219-213110-studio-opencode-live"></a>
+## 20261219-213110-studio-opencode-live  OpenCode CLI 实时输出为空
+
+- 2026-12-19 UTC-08:00。用户在 Phase 33 的 M4-T04 看到空白。事件 1228 的原始日志持续增长，服务读完第一批 257,759 字节仍返回 0 个可读字符。OpenCode 使用嵌套的 part，原读者只识别其他工具和顶层通用文本。
+- 独立 Studio 分支基于 0dce70eb。live_output.render_line 增加公开正文、工具名和状态、后台等待数量、结构化错误名。可读视图不追加推理、工具输入输出和后台任务标题，保留原始视图和读取位置。没有改派发、计费或任务判定。
+- 新增解析及 HTTP 分块回归，修复前均复现。test_live_output 与 test_live_output_api 无重试共 67 项，65 通过、2 跳过、0 失败。真实 937,966 字节日志四段回放均保持相同读取位置，从 0 个可读字符变成 1,827 个，包含 59 条工具状态和 1 次后台等待。证据在 .git/p33/evidence 的 opencode-live-red.log、opencode-live-green.log 和 live-1228-replay.json。
+- 未重启提供 7860 的服务，独立自测完成，待合入、加载和用户验收。回退可单独撤销本提交。
+
+<a id="20261219-215855-regression-progress"></a>
+## 20261219-215855-regression-progress  并行回归进度按首轮结果递增
+
+- 2026-12-19 UTC-08:00。Studio 的 Windows 输出把派发序号当成完成进度。先派发的模块耗时长时，肉眼能看到 15/15 后面还有 14/15、2/15。
+- scripts/run_tests_parallel.py 在接收结果时按已给出首轮结果的模块数编号。各执行器独立计数，复查与单独复核运行保留原标识，不增加模块数。并发、调度、断言、失败处理、度量及回执不变。
+- tests/test_run_tests_parallel.py 固定让第二个任务先返回，旧版复现 2/2 后 1/2，修复后为 1/2 后 2/2。覆盖失败后复查不多算。并行执行器 27 项通过。三个模块并行实跑共 41 项通过，实际依次显示 1/3、2/3、3/3。见 .git/p33/evidence 下的 progress-repro.log、progress-green.log 和 progress-demo.log。
+- 尚未更新在途门禁的代码或更改历史记录。目标为采用新脚本的后续运行。回退可撤销本提交。待用户验收。
+
+<a id="20261219-222155-live-cli-transport"></a>
+## 20261219-222155-live-cli-transport  Studio 内置 CLI 过程事件与助手最终答复
+
+- 2026-12-19 UTC-08:00。M4 事件 1266 的 Fable 5.2 Medium 评审运行 410 秒。运行配置只取最终 JSON。M5 之前单独把运行配置改成流式输出，未改用户配置、权限、模型或用量口径。7860 的实时接口在调用 1282、1288 中分别观察到 Opus Medium 和 High 的可读正文与工具行，1322 也读到 Codex 输出。旧后端对调用 1284 已经收到的 27 次 OpenCode 工具调用显示 0 行。独立分支回放后续同次日志能显示 73 次。
+- 在 cli_runner.py 请求实时事件时按标准可执行文件及参数切换输出。兼容旧 JSON 模板、绝对路径和分隔符。未订阅过程事件的调用及自定义包装程序保持原参数。cli_output.py 识别 Gemini 分段消息、末次工具后的终态和总用量。live_output.py 展示公开文本与调用，过滤输入和工具返回。前端区分未收到输出和已收到事件但还没有可显示正文。助手原有 OpenCode、DSH 通道之外接入 Claude、Codex、Gemini 与 AGY，操作卡只接受最终答复。
+- 复现证据见 .git/p33/evidence/live-cli-before.log、assistant-live-before.log 和 studio-live-before.log。首版误显示畸形消息，且预览和最终答复不同时可能漏掉确认卡，均已修正并补测。11 个定向模块 327 项，325 通过、2 跳过，包含评审错误处理、用量、流式界面及操作卡。前端 40 项通过，类型检查通过。见 live-cli-final.log、studio-live-after.log、studio-live-ts.log、studio-live-sample-*.json 和 live-replay-*.json。
+- 回归覆盖注册表 9 个 CLI 的命令，含本机未安装的 Qwen、Aider 和 Copilot。未对所有模型发起真实付费请求。无实时输出协议的 HTTP 施工通道、旧运行及已删除的日志不追溯。新后端在 Phase 33 完成后加载。回退可独立撤销此提交。已自测，待用户验收。
+
+<a id="20261219-222400-p33-opencode-worker"></a>
+## 20261219-222400-p33-opencode-worker  OpenCode Go 执行命令预检与启动一致
+
+- 2026-12-19 UTC-08:00。M4-T04 事件 1218 触发模型已分配、执行授权校验不通过。此前运行分支改用等价实参继续。此次修复默认模板，便于下次直接发车。
+- 仅识别 OpenCode run 的唯一 --model 或 -m 参数，确认 {opencode_model} 同时携带模型与强度。保留速度校验、只读限制和评审权限边界，参数分隔符之后、包装命令、重复选择器和 plan 模式均不放行。
+- 旧代码对随项目提供的配置误报不可执行，见 .git/p33/evidence/opencode-worker-before.log。修复后的 test_repair_routing、test_allocation、test_live_cli_modes 和 test_repair_review_calls 共 230 项通过，见 opencode-worker-after.log。没有启动外部付费调用。独立提交可单独撤回，已自测，待用户验收。
+
+<a id="20261219-223642-p33-gate-live"></a>
+## 20261219-223642-p33-gate-live  Studio 对运行中的旧版门禁按完成顺序显示进度
+
+- 2026-12-19 UTC-08:00。用户要求立即生效。旧版种子在并行结果中输出分配位置。新执行器已由 8dd8443a 改为完成序号，给 7860 的门禁读取接口增加兼容处理。
+- gates.py 和 web_server.py 只在 Studio 的显示副本中按平台与总数给首轮模块结果计数。保留截断前的进度，跳过 recheck、solo 和普通输出。磁盘日志、结果回执、助手原始读取、并发和失败处理均不变。
+- tests/test_gate_live_log.py 先复现截断后读到错误编号。定向验证共 36 项通过。22:36 以独立构建替换 7860 界面服务，进程 89416 → 78152，运行进程 116136 持续运行，四层校验通过。接口重读事件 1332 的 Windows 输出为 1 至 15，1343 在进行中为 1 至 14，WSL2 尾部连续至 295。前端 SHA256 前缀 102c4a359fcfa716。见 .git/p33/evidence/retro-gates-after.log、studio-gate-deployed.json、ui-78152.json。
+- 只核验了实际服务返回值和前端渲染测试，未操作用户桌面。回退可撤销本提交，保留新执行器。已自测，待用户验收。
+
+<a id="20261219-232735-p33-claude-notices"></a>
+## 20261219-232735-p33-claude-notices  Claude 审核通知与最终判定分离
+
+- 2026-12-19 23:27 PST。Phase 33 的 M5 首审产生 340 条流式事件。任务通知中的 `summary` 与判定同名，解析器把整份日志交给评审校验。格式重交又因 H2 未关联问题而停下。
+- `src/vibebaton/cli_output.py` 只识别 Claude 的两种系统任务通知。保留最终结果、传输错误及计费校验，出现额外判定字段仍按混合来源处理。任务和里程碑模板写清关联要求，不影响任何必查项或驳回条件。
+- 新增用例在修改前复现。修改后 7 个模块 277 项中 276 通过、1 跳过。回放事件 1376 对应的原日志，最终判定 `MINOR_FIX` 和原文摘要一致，输入、输出、缓存计数逐一相同。证据见本机 `.git/p33/evidence/M5-1380/real-replay-product.json`、`notice-tests.log`。执行器已用同类修复补签 1387，仍然驳回，未抹去问题。
+- Studio 7860 已读到 Fable 5.2 Medium 的真实执行文本和工具状态。事件 1400 执行时，原始顺序 2、1、5、4、9，API 按 1 到 97 连续显示。证据见 `studio-Fable-live-1374.json`、`studio-gate-live-1400.json`。未接管用户窗口。
+- 已自测，待用户验收。集成前可将本独立分支的本条提交单独撤回，前一提交为 `e09ec36f`。

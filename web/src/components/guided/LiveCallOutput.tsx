@@ -190,7 +190,8 @@ export function LiveCallOutputView({ view, mode, locale, raw, onRawChange, compa
   // The drawer's sections sit one level above the dock's parts.
   const Heading = mode === 'target' ? 'h3' : 'h4';
   const state = phase === 'none' ? copy.noCall : phase === 'unavailable' ? copy.unavailable
-    : phase === 'waiting' ? copy.waiting : phase === 'ended' ? copy.ended : null;
+    : phase === 'waiting' ? (view.offset > 0 ? copy.receiving : copy.waiting)
+      : phase === 'ended' ? copy.ended : null;
   const identity = call ? (
     <>
       {translateRole(call.role, locale)}

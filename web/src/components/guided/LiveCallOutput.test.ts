@@ -353,6 +353,13 @@ describe('LiveCallOutputView', () => {
     expect(html(view)).toContain(`data-phase="${phase}"`);
   });
 
+  test('acknowledges provider events before the first visible tool or answer', () => {
+    const view = viewOf([chunk('', 64)]);
+    expect(stateOf(html(view, 'zh'))).toBe('已收到模型事件，正在等待正文或工具调用。');
+    expect(stateOf(html(view, 'en'))).toBe('Receiving events. Waiting for text or a tool call.');
+    expect(stateOf(html(view, 'zh', { compactHeader: true }))).toBe(ZH.receiving);
+  });
+
   test('the sentences are the agreed plain ones', () => {
     expect(EN).toMatchObject({
       noCall: 'No model call has started here yet.',

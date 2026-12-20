@@ -535,10 +535,16 @@ function extractMilestoneRemediation(events: readonly Record<string, unknown>[])
 
 function extractActorAssignments(snapshot: LiveRunSnapshot, repairView: RepairEventView): {
   byTaskId: Map<string, Assignment>;
+  executed: Map<string, Assignment>;
   byRole: Map<string, Assignment>;
   reviewByTaskId: Map<string, TaskReview>;
 } {
   const byTaskId = new Map<string, Assignment>();
+  const executed = new Map<string, Assignment>();
+  function recordExecution(id: string, assignment: Assignment) {
+    executed.set(id, assignment);
+    byTaskId.set(id, assignment);
+  }
   const byRole = new Map<string, Assignment>();
   const reviewByTaskId = new Map<string, TaskReview>();
   const callsById = new Map<string, {
@@ -598,7 +604,7 @@ function extractActorAssignments(snapshot: LiveRunSnapshot, repairView: RepairEv
                 : (previous ? previous.state : 'running');
             reviewByTaskId.set(target.id, { ...assignment, state });
           } else {
-            byTaskId.set(target.id, assignment);
+            recordExecution(target.id, assignment);
           }
         }
         continue;
@@ -615,7 +621,7 @@ function extractActorAssignments(snapshot: LiveRunSnapshot, repairView: RepairEv
             const state = kind === 'role_invoked' || !previous ? 'running' : previous.state;
             reviewByTaskId.set(taskId, { ...parsed, state });
           } else {
-            byTaskId.set(taskId, parsed);
+            recordExecution(taskId, parsed);
           }
         }
       }
@@ -656,7 +662,7 @@ function extractActorAssignments(snapshot: LiveRunSnapshot, repairView: RepairEv
         const actualRaw = asRecord(payload.actual_target);
         const assignment = repairTargetAssignment(actualRaw);
         if (assignment) {
-          byTaskId.set(target.id, assignment);
+          recordExecution(target.id, assignment);
           const role = asText(actualRaw.role);
           if (role) byRole.set(role, assignment);
         }
@@ -696,12 +702,14 @@ function extractActorAssignments(snapshot: LiveRunSnapshot, repairView: RepairEv
     }
   }
 
-  return { byTaskId, byRole, reviewByTaskId };
+  return { byTaskId, executed, byRole, reviewByTaskId };
 }
 
 export interface LiveRunGraphOptions {
   /** `max_concurrency` per provider, for the parallel-workers badge on task cards. */
   providerConcurrency?: Record<string, number>;
+  /** Saved choices by canvas node and slot, used before a call is recorded for that slot. */
+  manual?: Record<string, Partial<Record<'execute_model' | 'review_model' | 'fix_model', Assignment>>>;
 }
 
 /** Static renders may pass nowEpochSec to advance active durations past telemetry.server_now. */
@@ -715,7 +723,7 @@ export function buildLiveRunGraph(
   const runId = asText(run.id) || 'run-live';
   const runStatus = asText(run.status).toUpperCase();
   const repairView = extractRepairEventView(snapshot.events);
-  const { byTaskId, byRole, reviewByTaskId } = extractActorAssignments(snapshot, repairView);
+  const { byTaskId, executed, byRole, reviewByTaskId } = extractActorAssignments(snapshot, repairView);
   const milestoneRemediation = extractMilestoneRemediation(snapshot.events);
   const { telemetry } = snapshot;
   const stages = telemetry?.stages ?? [];
@@ -891,15 +899,17 @@ export function buildLiveRunGraph(
       const role = asText(task.current_role) || asText(task.assignee_role) || 'bulk_worker';
       const assignedTarget = asText(task.assigned_model);
       const newContractTask = repairView.contractRun || repairView.newContract.has(nodeKey('task', taskId));
-      const taskAssign = newContractTask
+      const defaultAssign = newContractTask
         ? (byTaskId.get(taskId) ?? (assignedTarget ? parseProviderModel(assignedTarget) : byRole.get(role)))
         : (assignedTarget
           ? parseProviderModel(assignedTarget)
           : byTaskId.get(taskId) ?? byRole.get(role));
 
       const nodeId = `live-task-${taskId}`;
+      const choice = options.manual?.[nodeId];
+      const taskAssign = choice?.execute_model ? executed.get(taskId) ?? choice.execute_model : defaultAssign;
       const concurrency = taskAssign?.provider ? options.providerConcurrency?.[taskAssign.provider] : undefined;
-      const review = reviewByTaskId.get(taskId);
+      const review = reviewByTaskId.get(taskId) ?? (choice?.review_model && { ...choice.review_model, state: null });
       const repairPhase = repairView.phases.get(nodeKey('task', taskId))?.phase;
       const domain = taskDomain(task);
       nodes.push({
@@ -970,9 +980,10 @@ export function buildLiveRunGraph(
     const baseMsState = mapRunStatusToExecutionState(ms.status);
     const isFixing = Boolean(remediation?.fixing && baseMsState === 'active');
     const activeMsRole = isFixing ? (remediation?.fixRole ?? 'critical_executor') : 'milestone_reviewer';
+    const choice = options.manual?.[reviewerId];
     const reviewerAssign = isFixing
-      ? (remediation?.fixAssign ?? byRole.get(activeMsRole))
-      : (remediation?.reviewerAssign ?? byRole.get('milestone_reviewer'));
+      ? (remediation?.fixAssign ?? choice?.fix_model ?? byRole.get(activeMsRole))
+      : (remediation?.reviewerAssign ?? choice?.review_model ?? byRole.get('milestone_reviewer'));
     const reviewerTiming = stages.find((stage) => stage.kind === 'milestone' && stage.id === msId);
     const centerY = msTasks.length > 0 ? ((tallest - 1) * LIVE_ROW_GAP) / 2 : 120;
     const reviewerX = baseX + (lastColumn + 1) * LIVE_COLUMN_GAP;

@@ -528,3 +528,10 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261219-072813-regression-policy | 2026-12-19 | 全量统一执行与门禁回执校验 | [LOG.md](LOG.md#20261219-072813-regression-policy) | 已自测，待用户验收
 20261219-075824-studio-startup | 2026-12-19 | 桌面启动本地版本校验、加速偏好和四层防护自检 | [LOG.md](LOG.md#20261219-075824-studio-startup) | 已自测，待用户验收
 20261219-120000-p33-launch | 2026-12-19 | 立项 Phase 33：无人值守模式与速赢批删减（暂不发车） | [LOG.md](LOG.md#20261219-120000-p33-launch) | 已立项，待发车
+20261219-125510-p33-canvas-model | 2026-12-19 | 画布按改派和实际调用显示模型 | [LOG.md](LOG.md#20261219-125510-p33-canvas-model) | 已自测，等候画面验收
+20261219-213110-studio-opencode-live | 2026-12-19 | Studio 显示 OpenCode CLI 正文、工具状态和后台等待 | [LOG.md](LOG.md#20261219-213110-studio-opencode-live) | 独立分支已自测，待加载和用户验收
+20261219-215855-regression-progress | 2026-12-19 | 并行测试按首轮结果递增编号，复核不重复计数 | [LOG.md](LOG.md#20261219-215855-regression-progress) | 独立分支已自测，待合入
+20261219-222155-live-cli-transport | 2026-12-19 | Studio 内置 CLI 过程事件与助手最终答复 | [LOG.md](LOG.md#20261219-222155-live-cli-transport) | 独立分支已自测，待加载和用户验收
+20261219-222400-p33-opencode-worker | 2026-12-19 | OpenCode Go 执行命令预检与启动一致 | [LOG.md](LOG.md#20261219-222400-p33-opencode-worker) | 已自测，待用户验收
+20261219-223642-p33-gate-live | 2026-12-19 | Studio 对运行中的旧版门禁按完成顺序显示进度 | [LOG.md](LOG.md#20261219-223642-p33-gate-live) | 已加载 7860，待用户验收
+20261219-232735-p33-claude-notices | 2026-12-19 | Claude 审核通知与最终判定分离 | [LOG.md](LOG.md#20261219-232735-p33-claude-notices) | 独立分支已自测，待合入
