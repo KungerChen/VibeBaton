@@ -94,11 +94,19 @@ class NotificationSettings:
     on_failed: bool = True
     on_paused: bool = True
     on_long_cooldown_sec: int = 300
+    quiet_hours_enabled: bool = False
+    quiet_hours_start: str = "22:00"
+    quiet_hours_end: str = "08:00"
+    quiet_hours_timezone: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.webhook_format, str) or self.webhook_format not in _WEBHOOK_FORMATS:
             allowed = ", ".join(_WEBHOOK_FORMATS)
             raise ValueError(f"Invalid notifications.webhook_format. Expected one of {allowed}.")
+        for key in ("quiet_hours_start", "quiet_hours_end"):
+            value = getattr(self, key)
+            if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+                raise ValueError(f"Invalid notifications.{key}. Expected HH:MM.")
 
 
 @dataclass
@@ -629,6 +637,10 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
 
     n_raw = raw.get("notifications", {})
     notifications = NotificationSettings(
+        quiet_hours_enabled=n_raw.get("quiet_hours_enabled", NotificationSettings.quiet_hours_enabled),
+        quiet_hours_start=n_raw.get("quiet_hours_start", NotificationSettings.quiet_hours_start),
+        quiet_hours_end=n_raw.get("quiet_hours_end", NotificationSettings.quiet_hours_end),
+        quiet_hours_timezone=n_raw.get("quiet_hours_timezone", NotificationSettings.quiet_hours_timezone),
         enabled=bool(n_raw.get("enabled", NotificationSettings.enabled)),
         desktop_toast=bool(n_raw.get("desktop_toast", NotificationSettings.desktop_toast)),
         terminal_bell=bool(n_raw.get("terminal_bell", NotificationSettings.terminal_bell)),

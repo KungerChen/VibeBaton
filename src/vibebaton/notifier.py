@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -12,15 +13,18 @@ import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TextIO, TypedDict
+from zoneinfo import ZoneInfo
 
 from .config import NotificationSettings
 
 
 ATTENTION_CATEGORIES = (
-    "waiting_human", "ready_for_final_gate", "failed", "paused", "long_cooldown", "test",
+    "waiting_human", "ready_for_final_gate", "failed", "paused", "long_cooldown", "limit_warning", "test",
 )
+QUIET_HOURS_SILENCED = frozenset({"ready_for_final_gate", "long_cooldown"})
 ATTENTION_SEVERITIES = ("warning", "error", "info")
 
 _LOGGER = logging.getLogger(__name__)
@@ -46,6 +50,7 @@ class AttentionEvent:
     milestone_id: str | None = None
     task_id: str | None = None
     created_at: float = field(default_factory=time.time)
+    deep_link: str = ""
 
 
 class ChannelResult(TypedDict):
@@ -99,6 +104,26 @@ def _webhook_parts(url: str) -> urllib.parse.SplitResult | None:
     return None
 
 
+def workspace_key(repo_path: str | Path) -> str:
+    return hashlib.sha256(str(Path(repo_path).resolve()).encode("utf-8")).hexdigest()[:16]
+
+
+def build_deep_link(
+    run_id: str, *, base_url: str | None = None, workspace_key: str | None = None,
+    decision_id: str | None = None, policy_version: str | int | None = None,
+) -> str:
+    """仅接受 Studio 根地址，缺少可信地址时省略所有定位参数。"""
+    route = f"#/run/{urllib.parse.quote(run_id, safe='')}/build"
+    parts = _webhook_parts(base_url) if base_url else None
+    if (not parts or parts.username is not None or parts.path not in ("", "/")
+            or parts.query or parts.fragment):
+        return route
+    pairs = (("ws", workspace_key), ("decision", decision_id), ("pv", policy_version))
+    query = urllib.parse.urlencode([(k, v) for k, v in pairs if v not in (None, "")],
+                                   quote_via=urllib.parse.quote)
+    return f"{parts.scheme}://{parts.netloc}/{route}" + (f"?{query}" if query else "")
+
+
 def mask_webhook_url(url: str) -> str:
     """Keep the HTTP(S) scheme and host, with only a placeholder path."""
     parts = _webhook_parts(url)
@@ -144,9 +169,10 @@ def format_webhook_payload(
             "milestone_id": event.milestone_id,
             "task_id": event.task_id,
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(event.created_at)),
+            **({"deep_link": event.deep_link} if event.deep_link else {}),
         }
 
-    text = "\n".join(part for part in (event.title, event.message, event.action_hint) if part)
+    text = "\n".join(part for part in (event.title, event.message, event.action_hint, event.deep_link) if part)
     if fmt == "feishu":
         return {"msg_type": "text", "content": {"text": text}}
     if fmt in ("wecom", "dingtalk"):
@@ -159,6 +185,8 @@ def format_webhook_payload(
 
 
 def _category_enabled(category: str, settings: NotificationSettings) -> bool:
+    if category == "limit_warning":
+        return settings.on_paused
     if category == "test":
         return True
     if category == "long_cooldown":
@@ -166,13 +194,32 @@ def _category_enabled(category: str, settings: NotificationSettings) -> bool:
     return category in ATTENTION_CATEGORIES and bool(getattr(settings, f"on_{category}"))
 
 
-def should_notify(category: str, settings: NotificationSettings, wait_sec: float | None = None) -> bool:
+def is_quiet_hours(settings: NotificationSettings, now: datetime | None = None) -> bool:
+    """按本地或指定时区判断左闭右开区间，时区不可用时照常提醒。"""
+    try:
+        start, end = settings.quiet_hours_start, settings.quiet_hours_end
+        if settings.quiet_hours_enabled is not True or start == end:
+            return False
+        name = settings.quiet_hours_timezone
+        zone = None if name == "" else ZoneInfo(name)
+        instant = now if now is not None else datetime.now(timezone.utc)
+        minute = instant.astimezone(zone).strftime("%H:%M")
+        if start < end:
+            return start <= minute < end
+        return minute >= start or minute < end
+    except Exception:
+        return False
+
+
+def should_notify(
+    category: str, settings: NotificationSettings, wait_sec: float | None = None, *, now: datetime | None = None,
+) -> bool:
     """Check category preferences and the duration of a pending cooldown."""
     if not settings.enabled or not _category_enabled(category, settings):
         return False
-    return category != "long_cooldown" or (
-        wait_sec is not None and wait_sec >= settings.on_long_cooldown_sec
-    )
+    if category == "long_cooldown" and not (wait_sec is not None and wait_sec >= settings.on_long_cooldown_sec):
+        return False
+    return category not in QUIET_HOURS_SILENCED or not is_quiet_hours(settings, now)
 
 
 def build_toast_script(title: str, message: str) -> str:

@@ -85,6 +85,10 @@ on_ready_for_final_gate = false
 on_failed = false
 on_paused = false
 on_long_cooldown_sec = 90
+quiet_hours_enabled = true
+quiet_hours_start = "21:30"
+quiet_hours_end = "07:15"
+quiet_hours_timezone = "Asia/Shanghai"
 ''')
         self.assertEqual(asdict(parse_config_dict(raw).notifications), raw["notifications"])
 

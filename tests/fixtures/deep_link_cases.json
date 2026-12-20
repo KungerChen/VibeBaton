@@ -1,0 +1,7 @@
+[
+  {"name":"relative","args":{"run_id":"r"},"expected":"#/run/r/build"},
+  {"name":"fallback","args":{"run_id":"r","workspace_key":"abc","decision_id":"d","policy_version":2},"expected":"#/run/r/build"},
+  {"name":"origin","args":{"run_id":"r","base_url":"http://localhost:80"},"expected":"http://localhost:80/#/run/r/build"},
+  {"name":"escaped","args":{"run_id":"a/b #","base_url":"https://studio.example/","workspace_key":"0123456789abcdef","decision_id":"a&b+?","policy_version":"v 1"},"expected":"https://studio.example/#/run/a%2Fb%20%23/build?ws=0123456789abcdef&decision=a%26b%2B%3F&pv=v%201"},
+  {"name":"version","args":{"run_id":"r","base_url":"https://studio.example","policy_version":0},"expected":"https://studio.example/#/run/r/build?pv=0"}
+]
