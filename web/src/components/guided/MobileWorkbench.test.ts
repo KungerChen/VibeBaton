@@ -1,7 +1,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { BatonApiClient } from '../../api/client';
+import { ApiError, BatonApiClient } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
@@ -65,6 +65,21 @@ function makeSnapshot(status = 'WAITING_HUMAN'): LiveRunSnapshot & Record<string
       },
     },
   };
+}
+
+async function renderSignOff(client: BatonApiClient, locale: 'en' | 'zh' = 'en', allowRemoteFinalize = true) {
+  const { container } = setupDom(390);
+  const onToast = vi.fn();
+  root = createRoot(container as unknown as HTMLElement);
+  await act(async () => {
+    root!.render(createElement(MobileWorkbench, {
+      client, locale, snapshot: makeSnapshot('READY_FOR_FINAL_GATE'), recentRuns: [], inboxItems: [], liveNowSec: 1_800_000_000,
+      controlsBusy: false, isRemoteSession: true, allowRemoteFinalize, onChangeLocale: vi.fn(), onSelectRun: vi.fn(),
+      onChangeRun: vi.fn().mockResolvedValue(true), onOpenSettings: vi.fn(), onSignOut: vi.fn(), onToast,
+    }));
+    await new Promise((r) => setTimeout(r, 0));
+  });
+  return { container, onToast };
 }
 
 describe('MobileWorkbench', () => {
@@ -164,6 +179,10 @@ describe('MobileWorkbench', () => {
       }],
     });
 
+    const mergeSha = 'abcdef1234567890abcdef1234567890abcdef12';
+    const targetSpy = vi.spyOn(client, 'getMergeTarget').mockResolvedValue({
+      project: 'vibe-repo', run_id: 'run-mobile-01', base_ref: 'main', merge_sha: mergeSha,
+    });
     const finalizeSpy = vi.spyOn(client, 'finalizeRun').mockResolvedValue({ accepted: true } as never);
 
     root = createRoot(container as unknown as HTMLElement);
@@ -191,10 +210,14 @@ describe('MobileWorkbench', () => {
     expect(container.textContent).toContain('pytest -q');
     expect(container.textContent).toContain('src/app.py');
     expect(container.textContent).toContain(MESSAGES.en.guided.remoteAccess.mobileRemoteFinalizeDisabled);
+    expect(targetSpy).toHaveBeenCalledWith('run-mobile-01');
+    for (const text of ['vibe-repo', 'run-mobile-01', 'main', mergeSha.slice(0, 8)]) expect(container.textContent).toContain(text);
+    expect(container.textContent).not.toContain(mergeSha);
 
-    // Approve merge button stays disabled until allowRemoteFinalize=true.
+    // Approve merge button stays disabled until allowRemoteFinalize=true and names the target branch.
     const approveMergeBtn = collectElements(container, (el) => el.hasAttribute('data-mobile-approve-merge'))[0];
     expect(propsOf(approveMergeBtn).disabled).toBe(true);
+    expect(approveMergeBtn.textContent).toBe(MESSAGES.en.guided.remoteAccess.mobileApproveMergeInto('main'));
 
     // Expanding single-column diff reveals added line.
     const showDiffBtn = collectElements(
@@ -226,7 +249,57 @@ describe('MobileWorkbench', () => {
     });
     const enabledMergeBtn = collectElements(container, (el) => el.hasAttribute('data-mobile-approve-merge'))[0];
     expect(propsOf(enabledMergeBtn).disabled).toBe(false);
+    expect(enabledMergeBtn.textContent).toBe(MESSAGES.en.guided.remoteAccess.mobileApproveMergeInto('main'));
     await act(async () => { await (propsOf(enabledMergeBtn).onClick as () => void)(); });
-    expect(finalizeSpy).toHaveBeenCalledWith('run-mobile-01', { action: 'approve', note: '', background: true });
+    expect(finalizeSpy).toHaveBeenCalledWith('run-mobile-01', { action: 'approve', note: '', background: true, reviewed_merge_sha: mergeSha });
+  });
+
+  test('shows a custom target and refreshes it after a 409 target drift without auto retry', async () => {
+    const client = new BatonApiClient();
+    client.mode = 'local';
+    const firstSha = 'a1b2c3d4'.repeat(5), nextSha = 'f9e8d7c6'.repeat(5);
+    const targetSpy = vi.spyOn(client, 'getMergeTarget')
+      .mockResolvedValueOnce({ project: 'custom-repo', run_id: 'run-mobile-01', base_ref: 'release/next', merge_sha: firstSha })
+      .mockResolvedValueOnce({ project: 'custom-repo', run_id: 'run-mobile-01', base_ref: 'hotfix/next', merge_sha: nextSha });
+    const finalizeSpy = vi.spyOn(client, 'finalizeRun')
+      .mockRejectedValueOnce(new ApiError(409, 'target moved', { code: 'UNATTENDED_CHECKLIST_CHANGED' }));
+    const { container, onToast } = await renderSignOff(client, 'zh');
+    const copy = MESSAGES.zh.guided.remoteAccess;
+    const approveBtn = () => collectElements(container, (el) => el.hasAttribute('data-mobile-approve-merge'))[0];
+    for (const text of ['custom-repo', 'release/next', firstSha.slice(0, 8)]) expect(container.textContent).toContain(text);
+    expect(approveBtn().textContent).toBe(copy.mobileApproveMergeInto('release/next'));
+    expect(propsOf(approveBtn()).disabled).toBe(false);
+
+    await act(async () => { await (propsOf(approveBtn()).onClick as () => void)(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(finalizeSpy).toHaveBeenCalledExactlyOnceWith('run-mobile-01', { action: 'approve', note: '', background: true, reviewed_merge_sha: firstSha });
+    expect(targetSpy).toHaveBeenCalledTimes(2);
+    expect(onToast).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(copy.mobileMergeDrifted);
+    for (const text of ['hotfix/next', nextSha.slice(0, 8)]) expect(container.textContent).toContain(text);
+    expect(approveBtn().textContent).toBe(copy.mobileApproveMergeInto('hotfix/next'));
+    expect(propsOf(approveBtn()).disabled).toBe(false);
+  });
+
+  test('disables approval on target load failure or missing target and retries the fetch', async () => {
+    const client = new BatonApiClient();
+    client.mode = 'local';
+    const targetSpy = vi.spyOn(client, 'getMergeTarget')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ project: 'legacy-repo', run_id: 'run-mobile-01', base_ref: null, merge_sha: null });
+    const { container } = await renderSignOff(client);
+    const copy = MESSAGES.en.guided.remoteAccess;
+    const approveBtn = () => collectElements(container, (el) => el.hasAttribute('data-mobile-approve-merge'))[0];
+    expect(container.textContent).toContain(copy.mobileMergeLoadFailed);
+    expect(container.textContent).not.toContain(copy.mobileMergeUnknown);
+    expect(propsOf(approveBtn()).disabled).toBe(true);
+
+    const retryBtn = collectElements(container, (el) => el.hasAttribute('data-mobile-target-retry'))[0];
+    await act(async () => { await (propsOf(retryBtn).onClick as () => void)(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(targetSpy).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain(copy.mobileMergeUnknown);
+    expect(container.textContent).toContain('legacy-repo');
+    expect(container.textContent).not.toContain(copy.mobileApproveMergeInto('main'));
+    expect(approveBtn().textContent).toBe(copy.mobileApproveMerge);
+    expect(propsOf(approveBtn()).disabled).toBe(true);
   });
 });

@@ -2,9 +2,10 @@ import { formatRoute } from '../../lib/hashRoute';
 import { recoveryCopy, recoveryRoute } from './recoveryCopy';
 import './MobileWorkbench.css';
 import { useEffect, useState } from 'react';
-import type {
-  BatonApiClient, GateReceipt, InboxItem, LiveOutputChunk, OpenDecision, RunApprovalResponse, RunDiffFile,
-  RunDiffResponse, RunEvidenceResponse,
+import {
+  ApiError,
+  type BatonApiClient, type GateReceipt, type InboxItem, type LiveOutputChunk, type MergeTargetInfo,
+  type OpenDecision, type RunApprovalResponse, type RunDiffFile, type RunDiffResponse, type RunEvidenceResponse,
 } from '../../api/client';
 import type { RunHandoffResponse } from '../../api/diagnosis';
 import { computeLiveSeconds, formatDurationSec, isRunStatusActive } from '../../engine/liveClock';
@@ -152,6 +153,9 @@ export function MobileWorkbench({
   const [liveOutput, setLiveOutput] = useState<LiveOutputChunk | null>(null);
   const [evidence, setEvidence] = useState<RunEvidenceResponse | null>(null);
   const [approval, setApproval] = useState<RunApprovalResponse['approval']>(null);
+  const [mergeTarget, setMergeTarget] = useState<{ runId: string; info: MergeTargetInfo | 'error' } | null>(null);
+  const [mergeTargetAttempt, setMergeTargetAttempt] = useState(0);
+  const [targetDrift, setTargetDrift] = useState<string | null>(null);
   const [diff, setDiff] = useState<RunDiffResponse | null>(null);
   const [diffUnavailable, setDiffUnavailable] = useState(false);
   const [expandedFile, setExpandedFile] = useState<string | null>(null);
@@ -164,6 +168,8 @@ export function MobileWorkbench({
     setDiffUnavailable(false);
     setEvidence(null);
     setApproval(null);
+    setMergeTarget(null);
+    setTargetDrift(null);
     setHandoff(null);
     setLiveOutput(null);
   }, [runId]);
@@ -215,6 +221,25 @@ export function MobileWorkbench({
     }
     return () => { active = false; };
   }, [runId, signOffVisible, client]);
+
+  useEffect(() => {
+    if (!runId || !signOffVisible) return;
+    let active = true;
+    const requestedRunId = runId;
+    void client.getMergeTarget(requestedRunId).then(
+      (info) => { if (active) setMergeTarget({ runId: requestedRunId, info }); },
+      () => { if (active) setMergeTarget({ runId: requestedRunId, info: 'error' }); },
+    );
+    return () => { active = false; };
+  }, [runId, signOffVisible, client, mergeTargetAttempt]);
+
+  const currentTarget = mergeTarget?.runId === runId ? mergeTarget.info : null;
+  const targetInfo = currentTarget && currentTarget !== 'error' ? currentTarget : null;
+  const targetError = currentTarget === 'error';
+  const branch = targetInfo?.base_ref?.trim() || null;
+  const candidate = targetInfo?.merge_sha?.trim() || null;
+  const targetReady = Boolean(branch && candidate);
+  const remoteFinalizeBlocked = isRemoteSession && !allowRemoteFinalize;
 
   async function toggleFileDiff(file: RunDiffFile) {
     if (expandedFile === file.path) {
@@ -269,12 +294,17 @@ export function MobileWorkbench({
   async function submitFinalize(action: 'approve' | 'revise') {
     if (!runId || busyAction) return;
     if (action === 'revise' && !reviseNote.trim()) return;
+    const reviewedSha = action === 'approve' ? candidate : null;
+    if (action === 'approve') {
+      if (!reviewedSha || remoteFinalizeBlocked) return;
+      setTargetDrift(null);
+    }
     setBusyAction(true);
     try {
       await client.finalizeRun(runId, {
         action,
         note: reviseNote.trim(),
-        ...(action === 'approve' ? { background: true } : {}),
+        ...(reviewedSha ? { background: true, reviewed_merge_sha: reviewedSha } : {}),
       });
       if (action === 'revise') setReviseNote('');
       if (action === 'approve' && typeof client.getRunApproval === 'function') {
@@ -282,6 +312,12 @@ export function MobileWorkbench({
         if (latest) setApproval(latest.approval);
       }
     } catch (err) {
+      if (action === 'approve' && err instanceof ApiError && err.status === 409) {
+        setTargetDrift(runId);
+        setMergeTarget(null);
+        setMergeTargetAttempt((n) => n + 1);
+        return;
+      }
       onToast(err instanceof Error ? err.message : String(err), 'err');
     } finally {
       setBusyAction(false);
@@ -543,6 +579,35 @@ export function MobileWorkbench({
             <h2 className="mobile-workbench__card-title">{copy.mobileSignOffTitle}</h2>
           </div>
 
+          {targetInfo ? (
+            <div className="mobile-workbench__metrics" data-field="mobile-merge-target">
+              {([
+                ['mobile-merge-project', copy.mobileMergeProject, targetInfo.project],
+                ['mobile-merge-run', copy.mobileMergeRun, targetInfo.run_id || runId],
+                ['mobile-merge-branch', copy.mobileMergeBranch, branch ?? messages.guided.relay.unknown],
+                ['mobile-merge-sha', copy.mobileMergeCommit, candidate ? candidate.slice(0, 8) : messages.guided.relay.unknown],
+              ] as const).map(([field, label, value]) => (
+                <div key={field} className="mobile-workbench__metric">
+                  <div className="mobile-workbench__metric-label">{label}</div>
+                  <div className="mobile-workbench__metric-val" data-field={field}>{value}</div>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          {targetError ? (
+            <div className="mobile-workbench__decision" data-field="mobile-target-error">
+              <p className="mobile-workbench__notice">{copy.mobileMergeLoadFailed}</p>
+              <Button size="sm" variant="outline" data-mobile-target-retry="true"
+                onClick={() => { setMergeTarget(null); setMergeTargetAttempt((n) => n + 1); }}>
+                {copy.mobileMergeRetry}
+              </Button>
+            </div>
+          ) : null}
+
+          {targetInfo && !targetReady ? <p className="mobile-workbench__notice" data-field="mobile-target-unknown">{copy.mobileMergeUnknown}</p> : null}
+          {targetDrift === runId ? <p className="mobile-workbench__notice" data-field="mobile-target-drift" role="status">{copy.mobileMergeDrifted}</p> : null}
+
           {gates.length > 0 ? (
             <ul className="mobile-workbench__list" data-field="mobile-gates">
               {gates.map((gate, i) => {
@@ -623,7 +688,7 @@ export function MobileWorkbench({
                 value={reviseNote}
                 onChange={(e) => setReviseNote(e.target.value)}
               />
-              {isRemoteSession && !allowRemoteFinalize ? (
+              {remoteFinalizeBlocked ? (
                 <p className="mobile-workbench__notice" data-field="remote-finalize-guard">
                   {copy.mobileRemoteFinalizeDisabled}
                 </p>
@@ -631,11 +696,11 @@ export function MobileWorkbench({
               <div className="mobile-workbench__actions">
                 <Button
                   size="sm"
-                  disabled={busyAction || (isRemoteSession && !allowRemoteFinalize) || approval?.state === 'running'}
+                  disabled={busyAction || remoteFinalizeBlocked || !targetReady || approval?.state === 'running'}
                   data-mobile-approve-merge="true"
                   onClick={() => void submitFinalize('approve')}
                 >
-                  {copy.mobileApproveMerge}
+                  {branch ? copy.mobileApproveMergeInto(branch) : copy.mobileApproveMerge}
                 </Button>
                 <Button
                   size="sm"

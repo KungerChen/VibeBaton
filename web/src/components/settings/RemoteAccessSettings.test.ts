@@ -168,6 +168,9 @@ describe('RemoteAccessSettings', () => {
     const revokeHint = collectElements(container, (el) => el.getAttribute('data-field') === 'revoke-all-hint')[0];
     expect(revokeHint?.textContent).toBe(copy.revokeAllHint);
     expect(container.textContent).toContain(`${copy.enableDesc} ${copy.enableHintDesktop}`);
+    expect(container.textContent).toContain(copy.remoteFinalizeWarning);
+    expect(copy.remoteFinalizeWarning).toMatch(/目标分支.*候选提交.*重新确认/);
+    expect(MESSAGES.en.guided.remoteAccess.remoteFinalizeWarning).toContain('target branch and candidate commit');
   });
 
   test('counts and revokes only phone sessions while still listing desktop ones', async () => {
