@@ -157,6 +157,10 @@ test('the inbox and briefing are not polled while the tab is hidden and are read
       case '/api/health': return Response.json({ status: 'ok' });
       case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
       case '/api/runs': return Response.json({ runs: [] });
+      case '/api/inbox-briefing': return Response.json({
+        workspace: { path: '/project-a', generation: 1 }, workspace_key: 'wk-a',
+        inbox: { window: 20, items: [] }, briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+      });
       case '/api/inbox': return Response.json({ window: 20, items: [] });
       case '/api/briefing': return Response.json({ window: 20, cursor: null, has_attention: false, runs: [] });
       case '/api/briefing/seen': return Response.json({ cursor: null, run_id: null });
@@ -205,14 +209,13 @@ test('the inbox and briefing are not polled while the tab is hidden and are read
   const root = createRoot(new AppNode('DIV') as unknown as HTMLElement);
   try {
     await act(async () => root.render(createElement(App)));
-    const inbox = reads('/api/inbox');
-    const briefing = reads('/api/briefing');
-    expect(inbox).toBeGreaterThan(0);
-    expect(briefing).toBeGreaterThan(0);
+    const initial = reads('/api/inbox-briefing');
+    expect(initial).toBeGreaterThan(0);
+    expect(reads('/api/inbox')).toBe(0);
+    expect(reads('/api/briefing')).toBe(0);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(reads('/api/inbox')).toBe(inbox + 1);
-    expect(reads('/api/briefing')).toBe(briefing + 1);
+    expect(reads('/api/inbox-briefing')).toBe(initial + 1);
 
     const source = { path: '/project-a', generation: 1 };
     await act(async () => { assistantStore.setCurrentWorkspace(source); });
@@ -226,15 +229,13 @@ test('the inbox and briefing are not polled while the tab is hidden and are read
     }));
     expect(reads('/api/briefing/seen')).toBe(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
-    expect(reads('/api/inbox')).toBe(inbox + 1);
-    expect(reads('/api/briefing')).toBe(briefing + 1);
+    expect(reads('/api/inbox-briefing')).toBe(initial + 1);
 
     await show('visible');
-    expect(reads('/api/inbox')).toBe(inbox + 2);
-    expect(reads('/api/briefing')).toBe(briefing + 2);
+    const afterShow = reads('/api/inbox-briefing');
+    expect(afterShow).toBeGreaterThanOrEqual(initial + 2);
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(reads('/api/inbox')).toBe(inbox + 3);
-    expect(reads('/api/briefing')).toBe(briefing + 3);
+    expect(reads('/api/inbox-briefing')).toBe(afterShow + 1);
     expect(reads('/api/briefing/seen')).toBe(1);
   } finally {
     await act(async () => root.unmount());
@@ -262,6 +263,10 @@ test('assistant run links follow the latest workspace check and never use the un
       case '/api/health': return Response.json({ status: 'ok' });
       case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
       case '/api/runs': return Response.json({ runs: [] });
+      case '/api/inbox-briefing': return Response.json({
+        workspace: { path: '/project-a', generation: 1 }, workspace_key: 'wk-a',
+        inbox: { window: 20, items: [] }, briefing: { window: 20, cursor: null, has_attention: false, runs: [] },
+      });
       case '/api/inbox': return Response.json({ window: 20, items: [] });
       case '/api/briefing': return Response.json({ window: 20, cursor: null, has_attention: false, runs: [] });
       case '/api/workspace/info':

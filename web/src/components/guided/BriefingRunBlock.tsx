@@ -1,10 +1,10 @@
 import { useEffect, useId, useState } from 'react';
 import type {
+  BatonApiClient,
   BriefingCounts,
   BriefingRunDigest,
   GateReceipt,
   InboxItem,
-  RunHandoffsResponse,
 } from '../../api/client';
 import {
   formatLiveEventMessage,
@@ -74,58 +74,64 @@ const approvalActivityCopy = {
   },
 } satisfies Record<Locale, Record<string, string>>;
 
-async function getStudioJson<T>(path: string): Promise<T> {
-  const response = await fetch(path);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return response.json();
-}
-
-function useScopeDeferrals(runId: string, revision: number | string, hasHistory: boolean, loadReceipts: boolean) {
+function useScopeDeferrals(
+  runId: string,
+  revision: number | string,
+  hasHistory: boolean,
+  loadReceipts: boolean,
+  client?: BatonApiClient,
+  workspaceKey?: string,
+) {
   const [history, setHistory] = useState<{
     runId: string;
     revision: number | string;
+    workspaceKey?: string;
     deferrals: ScopeDeferral[] | null;
     receipts: readonly GateReceipt[];
   }>();
   useEffect(() => {
-    if (!hasHistory) return;
+    if (!hasHistory || !client) return;
     let current = true;
-    const id = encodeURIComponent(runId);
     void (async () => {
       try {
         // The overview digest is cursor-relative and caps its notable events. The run query is complete.
-        const response = await getStudioJson<ScopeDeferralsResponse>(`/api/briefing?run_id=${id}`);
+        const response = await client.getBriefingRun<ScopeDeferralsResponse>(runId);
         if (!current) return;
         if (response.run_id !== runId || !Array.isArray(response.scope_deferrals)) throw new Error('Invalid scope deferrals');
         const deferrals = response.scope_deferrals;
         const handoffs = loadReceipts && deferrals.some((item) => item.gate_receipt_event_id !== null)
-          ? await getStudioJson<RunHandoffsResponse>(`/api/runs/${id}/handoffs`).catch(() => null)
+          ? await client.getRunHandoffs(runId).catch(() => null)
           : null;
+        if (!current) return;
         const receipts = handoffs?.run_id === runId ? handoffs.receipts ?? [] : [];
-        if (current) setHistory({ runId, revision, deferrals, receipts });
+        setHistory({ runId, revision, workspaceKey, deferrals, receipts });
       } catch {
-        if (current) setHistory({ runId, revision, deferrals: null, receipts: [] });
+        if (current) setHistory({ runId, revision, workspaceKey, deferrals: null, receipts: [] });
       }
     })();
     return () => { current = false; };
-  }, [runId, revision, hasHistory, loadReceipts]);
-  return history?.runId === runId && history.revision === revision ? history : undefined;
+  }, [runId, revision, hasHistory, loadReceipts, client, workspaceKey]);
+  return history?.runId === runId && history.revision === revision && history.workspaceKey === workspaceKey
+    ? history
+    : undefined;
 }
 
 /** Cursor-relative activity in the briefing, full-run activity on sign-off. */
-export function ApprovalActivity({ runId, counts, revision, locale, receipts: suppliedReceipts }: {
+export function ApprovalActivity({ runId, counts, revision, locale, receipts: suppliedReceipts, client, workspaceKey }: {
   runId: string;
   counts: ApprovalActivityCounts;
   revision: number | string;
   locale: Locale;
   receipts?: readonly GateReceipt[] | null;
+  client?: BatonApiClient;
+  workspaceKey?: string;
 }) {
   const copy = approvalActivityCopy[locale];
   const policy = MESSAGES[locale].approvalPolicy;
   const briefing = MESSAGES[locale].guided.briefing;
   const id = useId();
   const hasHistory = counts.scope_deferred !== undefined || (counts.open_scope_deferrals ?? 0) > 0;
-  const history = useScopeDeferrals(runId, revision, hasHistory, suppliedReceipts === undefined);
+  const history = useScopeDeferrals(runId, revision, hasHistory, suppliedReceipts === undefined, client, workspaceKey);
   const deferrals = history?.deferrals;
   const receipts = suppliedReceipts ?? history?.receipts ?? [];
   const receiptMilestones = new Map(deferrals?.filter((item) => item.resolved_event_id !== null)
@@ -299,6 +305,8 @@ export interface BriefingRunBlockProps {
   run: PolicyBriefingDigest;
   cursorEventId: number;
   locale: Locale;
+  client?: BatonApiClient;
+  workspaceKey?: string;
   onOpenRun(runId: string, stage: 'build' | 'signoff'): void;
   onOpenItem(item: InboxItem): void;
   onMarkRead(runId: string): void | Promise<void>;
@@ -308,6 +316,8 @@ export function BriefingRunBlock({
   run,
   cursorEventId,
   locale,
+  client,
+  workspaceKey,
   onOpenRun,
   onOpenItem,
   onMarkRead,
@@ -382,7 +392,7 @@ export function BriefingRunBlock({
         })}
       </dl>
 
-      <ApprovalActivity runId={run.run_id} revision={run.last_event_id} locale={locale} counts={{
+      <ApprovalActivity runId={run.run_id} revision={run.last_event_id} locale={locale} client={client} workspaceKey={workspaceKey} counts={{
         human_approvals: run.human_approvals,
         policy_auto_handled: run.policy_auto_handled,
         open_scope_deferrals: run.open_scope_deferrals,

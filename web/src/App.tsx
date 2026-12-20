@@ -434,33 +434,28 @@ function AppContent() {
   const liveNowSec = useLiveClock(isSelectedRunActive, liveSnapshot?.telemetry?.server_now);
   const liveRunStatus = run?.status;
 
-  const refreshInbox = useEffectEvent(() => {
+  const refreshInboxBriefing = useEffectEvent(async () => {
     const requests = inboxRequests.current;
     const requestId = ++requests.sent;
-    void client.getInbox().then((response) => {
-      if (requestId <= requests.applied) return;
-      requests.applied = requestId;
-      setInboxState(response);
-    }, () => {});
-  });
-
-  const refreshBriefing = useEffectEvent(async () => {
-    const requests = briefingRequests.current;
-    const requestId = ++requests.sent;
     try {
-      const response = await client.getBriefing();
+      const response = await client.getInboxBriefing();
       if (requestId <= requests.applied) return;
+      const activeKey = assistantStore.getSnapshot().currentWorkspace?.workspace_key;
+      if (activeKey && response.workspace_key && response.workspace_key !== activeKey) return;
       requests.applied = requestId;
-      setBriefing(response);
+      briefingRequests.current.applied = Math.max(briefingRequests.current.applied, requestId);
+      setInboxState(response.inbox);
+      setBriefing(response.briefing);
     } catch {
-      // Briefing availability must not interrupt the rest of the workbench.
+      // Snapshot availability must not interrupt or clear the rest of the workbench.
     }
   });
+  const refreshInbox = useEffectEvent(() => { void refreshInboxBriefing(); });
+  const refreshBriefing = useEffectEvent(async () => { await refreshInboxBriefing(); });
 
   useEffect(() => {
     if (mode === 'local' && !authRequired) {
-      refreshInbox();
-      void refreshBriefing();
+      void refreshInboxBriefing();
     }
   }, [mode, authRequired, recentRuns, liveRunStatus, workspaceChangeCount]);
 
@@ -516,8 +511,7 @@ function AppContent() {
     // A hidden tab does not poll. When it shows again the inbox is read here and the briefing by the listener below.
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
-      refreshInbox();
-      void refreshBriefing();
+      void refreshInboxBriefing();
     }, 5000);
     const maybeRefreshScene = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -627,6 +621,9 @@ function AppContent() {
       await client.markBriefingSeen(runId, briefingWorkspace);
       await refreshBriefing();
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === 'WORKSPACE_CHANGED') {
+        void assistantStore.refreshWorkspaceInfo();
+      }
       push(errorMessage(error), 'err');
     }
   }
