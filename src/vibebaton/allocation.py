@@ -279,7 +279,7 @@ def repair_command_ready(provider: ProviderConfig, model: str, workdir: Path, pr
 
 
 def _writable_target(cfg: BatonConfig, target: rr.RepairTarget) -> bool:
-    from .cli_runner import dsh_effort_error, format_command_template
+    from .cli_runner import _opencode_model_slot, dsh_effort_error, format_command_template
     from .diagnosis import validate_node_model
 
     try:
@@ -291,6 +291,9 @@ def _writable_target(cfg: BatonConfig, target: rr.RepairTarget) -> bool:
         # Match review_template_error's placeholder grammar without its read-only CLI policy.
         fields = {"model", "model_name", "speed", "effort", "prompt", "prompt_file",
                   "output_file", "package_root", "workdir"}
+        opencode = _opencode_model_slot(provider.command)
+        if opencode:
+            fields.add("opencode_model")
         for token in provider.command:
             if token == "{}":
                 continue
@@ -312,7 +315,7 @@ def _writable_target(cfg: BatonConfig, target: rr.RepairTarget) -> bool:
             option, eq, value = token[:2], "=", token[2:].lstrip("=")
         if not eq and index + 1 < len(command):
             value = command[index + 1]
-        if option in ("--sandbox", "-s", "--permission-mode", "--approval-mode", "--mode"):
+        if option in ("--sandbox", "-s", "--permission-mode", "--approval-mode", "--mode") or (opencode and option == "--agent"):
             if value.casefold() in ("read-only", "plan"):
                 return False
         if option in ("-c", "--config"):

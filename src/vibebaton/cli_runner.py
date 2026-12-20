@@ -338,6 +338,21 @@ async def terminate_and_reap_process(
                 pass
 
 
+def _opencode_model_slot(command: list[str]) -> bool:
+    """Only recognise the actual model selector of a direct OpenCode run."""
+    if not command or PureWindowsPath(command[0]).stem.lower() not in ("opencode", "opencode-cli"):
+        return False
+    args = command[:command.index("--")] if "--" in command else command
+    if args[1:2] != ["run"]:
+        return False
+    values = []
+    for i, token in enumerate(args):
+        name, eq, value = token.partition("=")
+        if name in ("-m", "--model"):
+            values.append(value if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    return values == ["{opencode_model}"]
+
+
 def format_command_template(
     template: list[str],
     *,
@@ -406,6 +421,9 @@ def format_command_template(
         rendered.append(placeholder_re.sub(lambda match: mapping[match.group(1)], token))
     if require_review_target:
         fields = {field for token in retained for field in placeholder_re.findall(token)}
+        # OpenCode encodes both model and effort in the single provider/model#effort argument.
+        if "opencode_model" in fields and _opencode_model_slot(retained):
+            fields.add("model")
         if not fields.intersection({"model", "model_name"}):
             raise ValueError("Command template cannot carry model")
         if effort and not fields.intersection({"effort", "model"}):

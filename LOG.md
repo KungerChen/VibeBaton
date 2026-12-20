@@ -7013,3 +7013,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 在 cli_runner.py 请求实时事件时按标准可执行文件及参数切换输出。兼容旧 JSON 模板、绝对路径和分隔符。未订阅过程事件的调用及自定义包装程序保持原参数。cli_output.py 识别 Gemini 分段消息、末次工具后的终态和总用量。live_output.py 展示公开文本与调用，过滤输入和工具返回。前端区分未收到输出和已收到事件但还没有可显示正文。助手原有 OpenCode、DSH 通道之外接入 Claude、Codex、Gemini 与 AGY，操作卡只接受最终答复。
 - 复现证据见 .git/p33/evidence/live-cli-before.log、assistant-live-before.log 和 studio-live-before.log。首版误显示畸形消息，且预览和最终答复不同时可能漏掉确认卡，均已修正并补测。11 个定向模块 327 项，325 通过、2 跳过，包含评审错误处理、用量、流式界面及操作卡。前端 40 项通过，类型检查通过。见 live-cli-final.log、studio-live-after.log、studio-live-ts.log、studio-live-sample-*.json 和 live-replay-*.json。
 - 回归覆盖注册表 9 个 CLI 的命令，含本机未安装的 Qwen、Aider 和 Copilot。未对所有模型发起真实付费请求。无实时输出协议的 HTTP 施工通道、旧运行及已删除的日志不追溯。新后端在 Phase 33 完成后加载。回退可独立撤销此提交。已自测，待用户验收。
+
+<a id="20261219-222400-p33-opencode-worker"></a>
+## 20261219-222400-p33-opencode-worker  OpenCode Go 执行命令预检与启动一致
+
+- 2026-12-19 UTC-08:00。M4-T04 事件 1218 触发模型已分配、执行授权校验不通过。此前运行分支改用等价实参继续。此次修复默认模板，便于下次直接发车。
+- 仅识别 OpenCode run 的唯一 --model 或 -m 参数，确认 {opencode_model} 同时携带模型与强度。保留速度校验、只读限制和评审权限边界，参数分隔符之后、包装命令、重复选择器和 plan 模式均不放行。
+- 旧代码对随项目提供的配置误报不可执行，见 .git/p33/evidence/opencode-worker-before.log。修复后的 test_repair_routing、test_allocation、test_live_cli_modes 和 test_repair_review_calls 共 230 项通过，见 opencode-worker-after.log。没有启动外部付费调用。独立提交可单独撤回，已自测，待用户验收。
