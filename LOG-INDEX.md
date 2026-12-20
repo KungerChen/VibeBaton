@@ -548,3 +548,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261220-041635-recovery-evidence | 2026-12-20 | 统一修复窗口的五道门禁与宿主实测 | [LOG.md](LOG.md#20261220-041635-recovery-evidence) | 已自测，待独立审核及最终合入
 20261220-045200-recovery-signoff | 2026-12-20 | 统一修复窗口独立审核与正式签收 | [LOG.md](LOG.md#20261220-045200-recovery-signoff) | 已自测，待用户验收
 20261220-052200-studio-wsl-signoff | 2026-12-20 | 统一修复窗口、Python 加速与审核重试判定联合签收 | [LOG.md](LOG.md#20261220-052200-studio-wsl-signoff) | 已自测，待用户验收
+20261220-093000-pre-p34-security-glossary | 2026-12-20 | 前置修补期：SAFE-002 恢复写入桌面限制、UI-003 晨报游标工作区核验与 229 条术语正文按需读取 | [LOG.md](LOG.md#20261220-093000-pre-p34-security-glossary) | 已终审，待合入推送

@@ -7135,3 +7135,18 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 以 `7da84ec0` 为基线运行 `python scripts/size_budget.py --base 7da84ec0 --max-net-total 1000`。生产 +302 行，测试 +693 行，合计 +995 行。无新增超长生产文件。同步 JS gzip9 从 684,689 降为 682,639 字节。保留所有测试、原体量工具和项目默认净增上限 0。原 Phase 33 RFC 逐字节归档，识别复制文件的 `git diff --check --find-copies-harder` 通过。
 - 隔离模拟 Studio 原命令，T03 的 183 例、T08 原 82 例逐项一致，T08 另有一项诊断快照回归通过。两组均全走 WSL2，含准备清理约 37.4 和 20.8 秒。篡改开关、模块、候选、票据均被拒绝。实际验证未提交文件、并发复用失败、输入变化、预检失败和用户关闭。单个 unittest 的通过、失败和补测均按选择执行。两端均未安装 pytest，已测分流与缺失回退，未实跑 pytest CLI。两次正式全量分别归属各自签收节点，联合版只跑定向。
 - 证据在公共 Git 目录 `wsl-targets/evidence/integration/` 下的 `receipt-final.json`、`approval.json`、`cases-compared.json`、`measurement.json`、`locale-parity.json`、`zh-1797772273391`、`en-1797772298661` 和 `owner/`（位于 integration 同级）。已自测，待用户验收。合入前核对 20 份指纹并反向还原两处重叠，保留 `preflight-<提交>-*/` 备份与运行回执。部署和实测另存本地证据。若需回退，先等已受理工作结束，保留配置、回执与未提交文件，再切回 `7da84ec0`。
+
+<a id="20261220-093000-pre-p34-security-glossary"></a>
+## 20261220-093000-pre-p34-security-glossary  前置修补期：SAFE-002 恢复写入桌面限制、UI-003 晨报游标工作区核验与术语库按需读取
+
+- 2026-12-20 09:30 PST。基线 `62e280e9`，分支 `feat/pre-p34-security-glossary`，隔离工作树 `D:\Projects\VibeBaton-wt-pre-p34`。Phase 34a 开工前的独立前置交付；原统一修复窗口 RFC 已归档至 `docs/RFC_STUDIO_UNIFIED_RECOVERY.md` 并登记 `docs/RFC_HISTORY.md`。
+- 自举运行 `run-20261220-083103-165fa5458dc3474a8c7580ec33278942` 首次通过 5/7 任务（`91935cd2` M1-T1、`35412d60` M1-T2、`64dce7c7` M1-T3、`bde9ddf2` M1-T6、`8c0877ca` M1-T5）。因 `M1-T4` 重试触发引擎边界 bug（`cycle 244` 打开时 `repair_state.pending = None`，拒绝 `repair_paths_digest` 审批），由宿主接管完成 `M1-T4`（命令面板异步术语检索）、4 处测试适配及重复夹具去重（`searchGlossaryBilingual`、`OfflineGuide.css` 与 `web/src/testSupport/reactDom.ts` 的 `stubTestDom`），提交 `864c468c`。
+- **改动摘要**：
+  - `SAFE-002`：`web_server.py` 将 `_run_recovery` 拆分为 `_get_run_recovery` / `_post_run_recovery`，仅 POST 加入 `_LOCAL_DESKTOP_ONLY_HANDLERS`（远端返回 `403 LOCAL_DESKTOP_ONLY` 且先丢弃请求体，GET 保持只读）。
+  - `UI-003`：`_post_briefing_seen` 在 `config_lock` 内校验可选 `expected_workspace`（不匹配返回 `409 WORKSPACE_CHANGED`，非法类型返回 `400`，缺省兼容）；`client.ts` 的 `markBriefingSeen` 与 `recordBriefingLeave` 携带工作区身份（**行为变化**：启动极短窗口内 `currentWorkspace` 未知时，离开上报会静默跳过而非盲发空对象）。
+  - 术语正文按需读取：`web/glossaryIndexPlugin.ts` 提供轻量同步索引，六个分类文件经动态 `import()` 拆为 6 个按需 chunk（共 229 条正文），`SYNC_JS_GZIP9` 由 `682,639` 降至 **`565,201` 字节**（净降 `117,438` 字节，`≤ 590,000`）。
+- **验证与审查**：
+  - `python -B -X utf8 scripts/size_budget.py --base 62e280e9 --max-net-total 300` 通过：生产 `160,634 → 160,759`（`+125`），测试 `203,660 → 203,818`（`+158`），合计 **`+283`**；`web_server.py` 净增约 8 行，无新增超 1,500 行生产文件。
+  - 前端：`typecheck` 零错误，`vitest run` `203/203` 文件、`3,343/3,343` 用例通过，`build -- --configLoader runner` 成功，`gen_studio_locations.py --check` 通过。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/pre-p34-security-glossary`（提交 `864c468c`）通过，304 模块（WSL2 300 + Windows 15），4,544 例（4,537 通过，7 跳过，0 失败），257.945s；报告 `.git/vibebaton-regression/wsl-runs/864c468c0ba5-296b5f18895b/report.json`，SHA256 `54c871b3ba980f8b38a0e1d6082c45e19474a6e6f20442ee59801a17c9bc13cd`。
+  - 独立只读审查：Claude Fable 5.2（Medium）结论 **`PASS_WITH_NOTES`**，AC01–AC05 全部通过，无阻塞问题，确认 `+283` 无冗余、`stubTestDom` 未削弱断言。非阻塞建议（409 后刷新工作区身份、远端恢复按钮提示等）留待 Phase 34a/34c 顺带收口。
