@@ -396,7 +396,7 @@ async def run_gate_command(
                         raise ValueError("missing or mismatched completion digest")
                 except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
                     result.passed, result.exit_code = False, 1
-                    message = f"Full regression receipt rejected: {exc}"
+                    message = f"Python regression receipt rejected: {exc}"
                     result.stderr += "\n" + message
                     report(message)
     except BaseException as exc:
@@ -539,7 +539,7 @@ async def _run_gate_command(
         try:
             if STUDIO_GATE in env:
                 # Keep the approved command as the gate identity. Never execute a
-                # worker-provided shell string for a registered Python full run.
+                # worker-provided shell string for a registered Python run.
                 runner = json.loads(env[STUDIO_GATE])["runner"]
                 proc = await asyncio.create_subprocess_exec(
                     sys.executable, "-I", "-B", "-X", "utf8", runner, "--milestone",

@@ -3,7 +3,7 @@
 Run from the repo root with its src prepended to PYTHONPATH. A module that
 runs zero tests counts as a failure. Full runs queue across linked worktrees.
 Windows defaults to WSL2 plus native checks (Studio > Preferences > Advanced).
-Subsets run locally. Listing the entire suite still selects the full regression.
+Named modules skip the full queue. Listing the entire suite still selects the full regression.
 
 On failure, rerun the whole module. If it passes, report FLAKY. Otherwise
 stop dispatch, drain the pool and check it once more on its own. Resume on
@@ -35,7 +35,8 @@ from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(DEFAULT_ROOT / "src"), str(Path(__file__).resolve().parent)]
+SOURCE = DEFAULT_ROOT.parents[1] if DEFAULT_ROOT.name == "_assets" else DEFAULT_ROOT / "src"
+sys.path[:0] = [str(SOURCE), str(DEFAULT_ROOT / "scripts")]
 import regression_metrics as metrics
 from vibebaton.regression_lock import STUDIO_GATE, full_run_slot, has_regression_runner, regression_state_dir
 
@@ -133,7 +134,7 @@ def run_module(root, path, env, scratch, measure, collect=False):
         # Give each attempt a fresh home, including subprocesses started by its tests.
         home = data_path.with_suffix(".home")
         home.mkdir()
-        env = dict(env, HOME=str(home), USERPROFILE=str(home))
+        env = dict(env, HOME=str(home), USERPROFILE=str(home), _VIBEBATON_NATIVE_ROOT=str(root))
         env.pop("OPENCODE_API_KEY", None)
         with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
@@ -373,24 +374,34 @@ def main(argv=None, *, locked_wait=None, evidence=None):
     paths = list(dict.fromkeys(tests_dir / f"{Path(m).stem}.py" for m in args.modules))
     # Only the coordinator passes locked_wait, never CLI arguments. A platform
     # partition can include every module and must not wait on its own parent.
-    if locked_wait is None and len(paths) != 1 and (root / ".git").exists():
+    if locked_wait is None and (root / ".git").exists():
         supported = has_regression_runner(root)
-        if supported and paths:
+        if supported and len(paths) > 1:
             inventory = set(tests_dir.glob("test_*.py"))
             if inventory and inventory.issubset(paths):
                 if len(paths) != len(inventory):
                     parser.error("Full suite includes unexpected module names")
                 args.modules = []
         legacy = root == DEFAULT_ROOT and (sys.platform == "win32" or STUDIO_GATE in os.environ)
-        if not args.modules and (supported or legacy):
-            from run_wsl_regression import automatic
-
+        targeted = (args.modules and supported and (root / "scripts/wsl_trial_targeted.py").is_file()
+                    and os.environ.get("_VIBEBATON_NATIVE_ROOT") != str(root)
+                    and (sys.platform == "win32" or STUDIO_GATE in os.environ))
+        if args.modules and supported and not targeted:
+            print(f"Native parallel · {sys.platform} · {len(paths)} named modules", flush=True)
+        if targeted or not args.modules and (supported or legacy):
             try:
+                if targeted and STUDIO_GATE not in os.environ:
+                    from wsl_trial_targeted import parallel
+                    return parallel(root, args)
+                from run_wsl_regression import automatic
                 return automatic(root, args)
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
                 sys.exit(f"Regression could not complete: {exc}")
 
     env = dict(os.environ)
+    if locked_wait is not None:
+        env.pop(STUDIO_GATE, None)
+        env.pop("_VIBEBATON_REGRESSION_GATE", None)
     # On Windows patch.dict restores an empty value as a missing variable, and some Python builds drop
     # an empty variable as soon as it is set. A later Git command then rejects the entire inherited
     # sequence of configuration pairs, so a pair whose value is empty or already missing switches it off.

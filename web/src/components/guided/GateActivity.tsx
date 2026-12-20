@@ -163,6 +163,14 @@ export function testSummary(output: string, allowOk = true): string | null {
   return verdict ? `${ran[0].trim()} · ${verdict[1]}` : ran[0].trim();
 }
 
+/** Never present an intermediate platform summary that contradicts the command's own result. */
+function consistentSummary(output: string, passed: boolean | 'unconfirmed' | null): string | null {
+  const summary = testSummary(output);
+  if (!summary || passed === null) return summary;
+  const verdict = summary.includes(' · FAILED') ? false : summary.includes(' · OK') ? true : null;
+  return verdict === null || verdict === passed ? summary : null;
+}
+
 /**
  * Read a live log now and every `intervalMs` until it reports finished or `stop` is called.
  * `onLog(null)` reports a failed read.
@@ -222,7 +230,7 @@ export function LiveGateView({ gate, locale, nowSec, log, failed, fillHeight = f
   const t = copy[locale];
   const finished = log?.finished ?? false;
   const elapsed = Math.max(0, nowSec - gate.created_at);
-  const summary = log ? testSummary(log.text) : null;
+  const summary = log ? consistentSummary(log.text, log.finished && log.exit_code !== null ? log.exit_code === 0 : null) : null;
   // Keep the newest output in view unless the user scrolled up to read.
   const outputRef = useRef<HTMLPreElement>(null);
   const [following, setFollowing] = useState(true);
@@ -269,7 +277,7 @@ export function LiveGateView({ gate, locale, nowSec, log, failed, fillHeight = f
 
 function ReceiptRow({ receipt, label, flag, suffix, locale }: ReturnType<typeof receiptHistory<GateReceipt>>[number] & { locale: Locale }) {
   const t = copy[locale];
-  const summary = testSummary(receipt.output_tail ?? '', flag === true);
+  const summary = consistentSummary(receipt.output_tail ?? '', flag);
   return (
     <li className="gate-activity__receipt" data-field="gate-receipt" data-passed={flag}
       data-gate-environment-error={receipt.environment_error ? 'true' : undefined}>

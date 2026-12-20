@@ -114,8 +114,11 @@ class RepairDistributionTests(unittest.TestCase):
         run("-m", "pip", "--isolated", "--disable-pip-version-check", "install", "--no-index",
             "--no-deps", "--no-cache-dir", "--no-compile", "--target", target, wheel)
 
-        self.assertIn("--standalone", run("-S", target / "vibebaton/_assets/scripts/run_wsl_regression.py",
-                                          "--standalone", "--help"))
+        scripts = target / "vibebaton/_assets/scripts"
+        self.assertIn("--standalone", run("-S", scripts / "run_wsl_regression.py", "--standalone", "--help"))
+        self.assertIn("--no-retry", run("-S", scripts / "run_tests_parallel.py", "--help"))
+        for name in ("wsl_trial_snapshot", "wsl_trial_discovery", "wsl_trial_targeted", "regression_discovery"):
+            self.assertEqual((scripts / f"{name}.py").read_bytes(), (ROOT / f"scripts/{name}.py").read_bytes())
         seed = tmp / "seed"
         run("-S", "-c", "import sys; sys.path.insert(0, sys.argv.pop(1)); "
             "from vibebaton.cli import main; sys.exit(main())", ROOT / "src", "promote-seed", "--dest", seed)

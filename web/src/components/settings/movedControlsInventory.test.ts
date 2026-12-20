@@ -328,7 +328,8 @@ describe('mounted Settings Centre', () => {
     ]);
     expect(collectElements(container, (el) => el.attributes['data-scope'] === 'device')).toHaveLength(1);
     for (const text of [msg.settings.theme, msg.settings.language, msg.header.soundTitle, msg.settings.motion,
-      msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords, msg.settings.regression.label])
+      msg.guided.brainstorm.typewriter, msg.settings.lens, msg.settings.resetWords, msg.settings.regression.label,
+      msg.settings.regression.windows, msg.settings.regression.next])
       expect(container.textContent).toContain(text);
     const styleFields = collectElements(dialog, (el) => el.tagName === 'SELECT' && 'data-pref-expression' in el.attributes);
     expect(styleFields.map((el) => el.attributes['data-pref-expression'])).toEqual(['tone', 'clarity', 'structure']);

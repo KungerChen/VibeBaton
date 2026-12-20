@@ -1,6 +1,6 @@
 """Cross-platform gate invariants. These tests never launch a full suite."""
 import asyncio
-from contextlib import chdir, closing, nullcontext, redirect_stderr, redirect_stdout
+from contextlib import chdir, closing, contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -9,16 +9,19 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from vibebaton.regression_lock import STUDIO_GATE, STUDIO_MILESTONE
+from tests.test_run_tests_parallel import module_tree
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 with patch.object(sys, "path", [str(SCRIPTS), *sys.path]):
     import run_tests_parallel as parallel
     import run_wsl_regression as runner
     import wsl_trial_checkout as independent
+    import wsl_trial_targeted as targeted
     from run_wsl_regression import COMMAND, NATIVE, check_attempts, combine, run_native, selection
     from wsl_trial import MILESTONE, current_review, validate_group
 
@@ -26,19 +29,43 @@ SHA = "4" * 40
 NAME = "test_conflict_resolver_engine.py"
 
 
+def passing_attempts(names, **flags):
+    common = dict(commit=SHA, run_id=names[0])
+    rows = [dict(common, event="start", modules=len(names), full_run=False, **flags)]
+    observed = []
+    for name in names:
+        item = dict(module=name, pid=1, tests=1, skipped=0)
+        rows.append(dict(common, **item, event="attempt", attempt=1, ok=True, exit_code=0, failed_ids=[]))
+        observed.append(dict(item, cases=[["x", "ok"]]))
+    rows.append(dict(common, event="summary", tests=len(names), skipped=0, exit_code=0, failed=[], flaky=[],
+                     not_run=[], missing_metrics=0, seconds=1, serial_seconds=0))
+    return rows, observed
+
+
+@contextmanager
+def gate_database(db, root, mid, event, gate):
+    # The verifier uses a separate read-only connection, so publish each mutation immediately.
+    with closing(sqlite3.connect(db, isolation_level=None)) as conn:
+        conn.executescript("""
+            CREATE TABLE runs(id,status,repo_path);
+            CREATE TABLE milestones(run_id,id,gate_commands_json);
+            CREATE TABLE tasks(run_id,id,milestone_id,spec_json);
+            CREATE TABLE bootstrap_runs(run_id,states);
+            CREATE TABLE events(id,run_id,milestone_id,task_id,kind,payload_json);
+        """)
+        conn.execute("INSERT INTO runs VALUES ('run','RUNNING',?)", (str(root),))
+        task = gate["target_id"] if gate["scope"] == "task" else None
+        conn.execute("INSERT INTO events VALUES (?,'run',?,?,'gate_started',?)", (event, mid, task, json.dumps(gate)))
+        yield conn
+
+
 class DefaultRoutingTests(unittest.TestCase):
     def test_host_requires_complete_fresh_proof_even_if_the_candidate_script_exits_zero(self):
         from vibebaton import evidence, gates, regression_lock as slots, studio_settings
         from vibebaton.regression_proof import verify_regression
 
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        (root / "scripts").mkdir()
-        for script in ("run_tests_parallel", "run_wsl_regression", "wsl_trial_studio"):
-            (root / f"scripts/{script}.py").write_text("print('Ran 1 test')\n")
-        (root / "tests").mkdir()
-        for name in ("a", "b"):
-            (root / f"tests/test_{name}.py").write_text(
-                "import unittest\nclass Check(unittest.TestCase):\n    def test_ok(self): pass\n")
+        source = "import unittest\nclass Check(unittest.TestCase):\n    def test_ok(self): pass\n"
+        root = module_tree(self, dict(test_a=source, test_b=source), scripts="print('Ran 1 test')\n")
 
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
@@ -60,6 +87,16 @@ class DefaultRoutingTests(unittest.TestCase):
             context = dict(root=str(root), integrated=sha, sha=sha, command=command, enabled=enabled,
                            ticket=proof["report"].split("-")[1])
             self.assertEqual(verify_regression(context), proof)
+            for named in (COMMAND + " test_a", "python -m unittest tests.test_a", "pytest tests/test_a.py"):
+                with self.subTest(command=named):
+                    targeted = asyncio.run(gates.run_gate_command(named, root))
+                    self.assertTrue(targeted.passed, targeted.stderr)
+                    receipt = targeted.regression
+                    self.assertEqual((receipt["selection"], receipt["tests"], receipt["modules"]), ("targeted", 1, 1))
+                    plan = runner.load(folder.parent / receipt["report"] / "plan.json")
+                    self.assertEqual(plan["expected"], ["test_a.py"])
+                    for flag in ("no_retry", "keep_going"):
+                        self.assertIs(plan["options"][flag], not named.startswith(COMMAND))
             with self.assertRaises(ValueError):
                 verify_regression(dict(context, command="pytest"))
             (folder / "cases.json").write_text("{}")
@@ -77,11 +114,9 @@ class DefaultRoutingTests(unittest.TestCase):
                 self.assertFalse(asyncio.run(gates.run_gate_command(cmd, root)).passed)
             launch.assert_not_called()
 
-    def test_only_windows_full_uses_device_policy_before_acquiring_a_slot(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+    def test_windows_legacy_and_project_routing_skip_internal_partitions(self):
+        root = module_tree(self, {"test_a": ""})
         (root / ".git").mkdir()
-        (root / "tests").mkdir()
-        (root / "tests/test_a.py").touch()
         self.enterContext(patch.object(parallel, "DEFAULT_ROOT", root))
         auto = self.enterContext(patch.object(runner, "automatic", return_value=5))
         slot = self.enterContext(patch.object(parallel, "full_run_slot", return_value=nullcontext(0)))
@@ -97,6 +132,19 @@ class DefaultRoutingTests(unittest.TestCase):
             slot.assert_not_called()
         with patch.object(parallel, "sys", platform="linux"):
             self.assertEqual(parallel.main([]), 0)
+        (root / "scripts").mkdir()
+        for script in ("run_tests_parallel", "run_wsl_regression", "wsl_trial_studio", "wsl_trial_targeted"):
+            (root / f"scripts/{script}.py").touch()
+        with patch.object(targeted, "parallel", return_value=7) as route:
+            with patch.object(parallel, "sys", platform="win32"):
+                self.assertEqual(parallel.main(["-j2", "test_a"]), 7)
+                self.assertEqual(route.call_args.args[1].modules, ["test_a"])
+                self.assertEqual(parallel.main(["test_a"], locked_wait=0), 0)
+                with patch.dict(os.environ, _VIBEBATON_NATIVE_ROOT=str(root)):
+                    self.assertEqual(parallel.main(["test_a"]), 0)
+            with patch.object(parallel, "sys", platform="linux"):
+                self.assertEqual(parallel.main(["test_a"]), 0)
+            route.assert_called_once()
         slot.assert_called_once()
         auto.assert_called_once()
 
@@ -127,28 +175,128 @@ class DefaultRoutingTests(unittest.TestCase):
                        log=str(db.parent / "runs/run/gates/key.log"))
         self.enterContext(patch.dict(os.environ, {STUDIO_GATE: json.dumps(context)}))
         gate = dict(log_key="key", scope="milestone", target_id="M1", index=2, total=2, command=STUDIO_MILESTONE)
-        with closing(sqlite3.connect(db)) as conn:
-            conn.executescript("""
-                CREATE TABLE runs(id,status,repo_path);
-                CREATE TABLE milestones(run_id,id,gate_commands_json);
-                CREATE TABLE events(id,run_id,milestone_id,kind,payload_json);
-            """)
-            conn.execute("INSERT INTO runs VALUES ('run','RUNNING',?)", (str(repo),))
+        with gate_database(db, repo, "M1", 7, gate) as conn:
             conn.execute("INSERT INTO milestones VALUES ('run','M1',?)", (json.dumps(["first", STUDIO_MILESTONE]),))
-            conn.execute("INSERT INTO events VALUES (7,'run','M1','gate_started',?)", (json.dumps(gate),))
-            conn.commit()
             self.assertEqual(runner.current_studio_gate(SHA)["gate"], 7)
             with self.assertRaisesRegex(RuntimeError, "candidate"):
                 runner.current_studio_gate("2"*40)
             conn.execute("UPDATE milestones SET gate_commands_json=?", (json.dumps(["first", COMMAND]),))
-            conn.commit()
             with self.assertRaisesRegex(RuntimeError, "registration"):
                 runner.current_studio_gate(SHA)
             conn.execute("UPDATE milestones SET gate_commands_json=?", (json.dumps(["first", STUDIO_MILESTONE]),))
-            conn.execute("INSERT INTO events VALUES (8,'run','M1','gate_receipt',?)", (json.dumps(gate),))
-            conn.commit()
+            conn.execute("INSERT INTO events VALUES (8,'run','M1',NULL,'gate_receipt',?)", (json.dumps(gate),))
             with self.assertRaisesRegex(RuntimeError, "closed"):
                 runner.current_studio_gate(SHA)
+
+
+class TargetedTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(chdir(self.root))
+        self.enterContext(redirect_stdout(StringIO()))
+        self.enterContext(redirect_stderr(StringIO()))
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop(STUDIO_GATE, None)
+        os.environ.pop("_VIBEBATON_REGRESSION_GATE", None)
+        self.snap = SimpleNamespace(sha=SHA, tree="a"*40, env={"GIT_INDEX_FILE": "isolated"})
+        self.enterContext(patch.object(runner, "full_run_slot", side_effect=AssertionError))
+        self.stub = SimpleNamespace(snapshot=lambda root, sealed=False: nullcontext(self.snap),
+                                    single_flight=lambda root, identity, run: run())
+        self.enterContext(patch.dict(sys.modules, wsl_trial_snapshot=self.stub))
+        self.preference = self.enterContext(patch.object(runner, "regression_settings", return_value={"enabled": True}))
+        self.enterContext(patch.object(runner, "ref", return_value=SHA))
+        self.enterContext(patch.object(runner, "regression_state_dir", return_value=self.root))
+        self.enterContext(patch.object(runner, "sys", platform="win32", executable=sys.executable))
+        Path("tests").mkdir()
+        Path("tests", NAME).touch()
+
+    def test_device_preference_is_fixed_before_snapshot(self):
+        self.preference.return_value = {"enabled": False}
+        with patch.object(self.stub, "snapshot", side_effect=RuntimeError("snapshot started")), \
+                self.assertRaisesRegex(RuntimeError, "snapshot started"):
+            targeted.parallel(self.root, parallel.parse_options([NAME]))
+        self.preference.assert_called_once()
+
+    def test_named_invocation_cannot_use_a_full_or_different_studio_ticket(self):
+        os.environ["_VIBEBATON_REGRESSION_GATE"] = "reserved"
+        options = parallel.parse_options(["--root", str(self.root), NAME])
+        for modules in ([], ["test_other.py"]):
+            os.environ[STUDIO_GATE] = json.dumps(dict(modules=modules))
+            with self.assertRaisesRegex(RuntimeError, "module selection"):
+                runner.studio(options)
+
+    def test_studio_disabled_still_requires_fresh_targeted_proof(self):
+        ticket = "f"*32
+        context = dict(sha=SHA, ticket=ticket, modules=[NAME], enabled=False)
+        active = dict(mode="targeted", ticket=ticket, gate=8, candidate=SHA,
+                      command=COMMAND + " -j2 --no-retry " + NAME)
+        os.environ[STUDIO_GATE] = json.dumps(context)
+        self.enterContext(patch.object(runner, "repository", return_value=self.root))
+        self.enterContext(patch.object(runner, "current_studio_gate", return_value=active))
+        self.enterContext(patch.object(runner, "git", return_value=b""))
+        self.enterContext(patch.object(runner, "check_platforms", side_effect=AssertionError))
+        with self.assertRaisesRegex(RuntimeError, "registration"):
+            targeted.parallel(self.root, parallel.parse_options([NAME]), context=dict(context, enabled=True))
+
+        def native(args, *, locked_wait, evidence):
+            opts = parallel.parse_options(args)
+            self.assertEqual((opts.modules, opts.j, opts.no_retry, opts.keep_going, locked_wait),
+                             ([NAME], 2, True, False, 0))
+            evidence["rows"], evidence["observations"] = passing_attempts([NAME], keep_going=False, no_retry=True)
+            return 0
+
+        with patch.object(parallel, "main", side_effect=native) as launch:
+            self.assertEqual(runner.studio(), 0)
+            with self.assertRaises(FileExistsError):
+                runner.studio()
+            launch.assert_called_once()
+        self.preference.assert_not_called()
+        out = self.root / "wsl-runs" / f"{SHA[:12]}-{ticket}"
+        plan, report = (runner.load(out/f"{file}.json") for file in ("plan", "report"))
+        self.assertEqual((plan["gate"], report["event"], report["tests"]), (active, 8, 1))
+        for data in (plan, report):
+            self.assertEqual((data["selection"], data["backend"]), ("targeted", "windows-disabled"))
+            self.assertTrue(data["fallback_reason"])
+
+    def test_dirty_large_group_uses_bounded_modules_and_one_metrics_summary(self):
+        names = [f"test_{i:02}.py" for i in range(15)]
+        for name in names:
+            Path("tests", name).touch()
+        self.enterContext(patch.object(runner, "ref", return_value="b"*40))
+        self.enterContext(patch.object(runner, "backend_policy", return_value=("wsl2", None)))
+
+        def guest(cmd, *, env):
+            self.assertIs(env, self.snap.env)
+            self.assertIn("--no-retry", cmd)
+            start = cmd.index("modules")
+            self.assertEqual(cmd[start+1], SHA)
+            out = Path(cmd[start+3])
+            out.mkdir()
+            batch = [n+".py" for n in cmd[cmd.index("--modules")+1:]]
+            self.assertTrue(1 <= len(batch) <= 14)
+            rows, observed = passing_attempts(batch, jobs=3, heavy_jobs=1, keep_going=True, no_retry=True)
+            runner.write(out/"results.json", dict(candidate=SHA, source_tree=self.snap.tree, mode="modules",
+                         modules=cmd[cmd.index("--modules")+1:],
+                         clean=True, removed=True, gate=None, baseline_blob=None,
+                         runs=[dict(rc=0, remaining=0, lingering=0)]))
+            runner.write(out/"measurements.json", rows)
+            runner.write(out/"observations.json", observed)
+            (out/"run-0.log").touch()
+            return 0
+
+        opts = parallel.parse_options(["-j3", "--heavy-jobs=1", "--no-retry", "--keep-going",
+                                       "--metrics-dir=metrics", *names, names[0]])
+        with patch.object(runner.subprocess, "call", side_effect=guest) as launch:
+            self.assertEqual(targeted.parallel(self.root, opts), 0)
+            self.assertEqual(launch.call_count, 2)
+        metrics, = Path("metrics").glob("*.jsonl")
+        rows = list(map(json.loads, metrics.read_bytes().splitlines()))
+        self.assertEqual((rows[0]["modules"], rows[-1]["tests"]), (15, 15))
+        self.assertCountEqual([r["module"] for r in rows[1:-1]], names)
+        with patch.object(runner, "run_linux", side_effect=RuntimeError("guest failed")), \
+                patch.object(runner, "native_report", side_effect=AssertionError), \
+                self.assertRaisesRegex(RuntimeError, "guest failed"):
+            targeted.parallel(self.root, opts)
 
 
 class IndependentRegressionTests(unittest.TestCase):
@@ -317,13 +465,7 @@ class PlatformPlanTests(unittest.TestCase):
                          "passed")
 
     def test_check_attempts_rejects_partial_stale_and_inconsistent_evidence(self):
-        header = dict(commit=SHA, run_id="unit")
-        rows = [dict(header, event="start", modules=1, keep_going=True, no_retry=False),
-                dict(header, event="attempt", module=NAME, pid=1, attempt=1, tests=1, ok=True, exit_code=0,
-                     skipped=0, failed_ids=[]),
-                dict(header, event="summary", tests=1, skipped=0, exit_code=0, failed=[], not_run=[],
-                     missing_metrics=[])]
-        data = [dict(module=NAME, pid=1, cases=[["x", "ok"]], tests=1, skipped=0)]
+        rows, data = passing_attempts([NAME], keep_going=True, no_retry=False)
         self.assertEqual(check_attempts({NAME}, SHA, rows, data, 0)[0], {NAME: {"x": ["ok"]}})
         for key, bad, index in (("commit", "5"*40, 1), ("pid", 2, 1), ("modules", 2, 0),
                                 ("attempt", 2, 1), ("not_run", [NAME], 2), ("tests", 0, 2),
@@ -345,32 +487,21 @@ class PlatformPlanTests(unittest.TestCase):
             state = dict(phase="final", revision=3, candidate=SHA, last_reviewed=SHA, review_event=11,
                          reviewer="reviewer", review=dict(target_id="M7", reviewer="reviewer",
                                                          verdict="PASS", blocking_issues=[]))
-            with closing(sqlite3.connect(db)) as con:
-                con.executescript("""
-                    CREATE TABLE runs(id, status);
-                    CREATE TABLE milestones(run_id, id, gate_commands_json);
-                    CREATE TABLE bootstrap_runs(run_id, states);
-                    CREATE TABLE events(id, run_id, milestone_id, kind, payload_json);
-                    INSERT INTO runs VALUES ('run','RUNNING');
-                """)
+            with gate_database(db, stage/"VibeBaton", "M7", 12, gate) as con:
                 con.execute("INSERT INTO milestones VALUES ('run','M7',?)", [json.dumps([COMMAND])])
                 con.execute("INSERT INTO bootstrap_runs VALUES ('run',?)", [json.dumps({"M7": state})])
-                con.execute("INSERT INTO events VALUES (12,'run','M7','gate_started',?)", [json.dumps(gate)])
-                con.commit()
                 self.assertEqual(current_review(stage, SHA)["gate"], 12)
                 with self.assertRaises(RuntimeError):
                     current_review(stage, "6"*40)
                 for bad in (dict(phase="decide"), dict(revision=2), dict(review_event=13),
                             dict(review=dict(state["review"], verdict="MINOR_FIX")), dict(last_reviewed="old")):
                     con.execute("UPDATE bootstrap_runs SET states=?", [json.dumps({"M7": dict(state, **bad)})])
-                    con.commit()
                     with self.assertRaises(RuntimeError):
                         current_review(stage, SHA)
                 con.execute("UPDATE bootstrap_runs SET states=?", [json.dumps({"M7": state})])
                 gate["command"] = MILESTONE
                 con.execute("UPDATE milestones SET gate_commands_json=?", [json.dumps([MILESTONE])])
                 con.execute("UPDATE events SET payload_json=?", [json.dumps(gate)])
-                con.commit()
                 direct = db.parent / "worktrees/run/_ms_m7"
                 direct.mkdir(parents=True)
                 with chdir(direct), patch.object(runner, "ref", return_value=SHA), \
@@ -391,8 +522,7 @@ class PlatformPlanTests(unittest.TestCase):
                         call.assert_called_once()
                 with self.assertRaisesRegex(RuntimeError, "Wrong milestone worktree"):
                     current_review(stage, SHA)
-                con.execute("INSERT INTO events VALUES (13,'run','M7','bootstrap_gate_finished',?)",
+                con.execute("INSERT INTO events VALUES (13,'run','M7',NULL,'bootstrap_gate_finished',?)",
                             [json.dumps({"log_key": "log"})])
-                con.commit()
                 with chdir(direct), self.assertRaisesRegex(RuntimeError, "open final gate"):
                     current_review(stage, SHA)

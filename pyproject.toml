@@ -39,5 +39,5 @@ include-package-data = false
 "vibebaton._assets" = [
     "baton.example.toml", "presets/*.json", "presets/*.yml", "prompts/*.md",
     "scripts/run_wsl_regression.py", "scripts/run_tests_parallel.py",
-    "scripts/regression_metrics.py", "scripts/wsl_trial*.py",
+    "scripts/regression_metrics.py", "scripts/regression_discovery.py", "scripts/wsl_trial*.py",
 ]

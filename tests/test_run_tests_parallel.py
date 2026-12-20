@@ -54,6 +54,18 @@ RECORD = (
 PADDING = "#" + "x" * 2000 + "\n"
 
 
+def module_tree(test, modules, *, scripts=None):
+    root = Path(test.enterContext(tempfile.TemporaryDirectory())).resolve()
+    (root / "tests").mkdir()
+    for name, source in modules.items():
+        (root / "tests" / f"{name}.py").write_text(source, encoding="utf-8")
+    if scripts is not None:
+        (root / "scripts").mkdir()
+        for name in (SCRIPT.name, "run_wsl_regression.py", "wsl_trial_studio.py"):
+            (root / "scripts" / name).write_text(scripts, encoding="utf-8")
+    return root
+
+
 class RunTestsParallelTests(unittest.TestCase):
     def test_modules_do_not_inherit_host_opencode_credentials(self):
         source = (
@@ -73,25 +85,15 @@ class RunTestsParallelTests(unittest.TestCase):
             self.assertTrue(credentials.exists())
 
     def run_script(self, modules: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-        root = self.module_tree(modules)
+        root = module_tree(self, modules)
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--root", str(root), "-j", "2", *args],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
 
-    def module_tree(self, modules):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (root / "tests").mkdir()
-        for name, source in modules.items():
-            (root / "tests" / f"{name}.py").write_text(source, encoding="utf-8")
-        return root
-
     def test_only_a_complete_list_enters_the_coordinator(self):
-        root = self.module_tree({"test_one": PASS, "test_two": SKIP})
+        root = module_tree(self, {"test_one": PASS, "test_two": SKIP}, scripts="")
         (root / ".git").mkdir()
-        (root / "scripts").mkdir()
-        for name in (SCRIPT.name, "run_wsl_regression.py", "wsl_trial_studio.py"):
-            (root / "scripts" / name).touch()
         with patch.object(sys, "path", [str(SCRIPT.parent), *sys.path]), patch("sys.stderr"), \
                 patch("run_wsl_regression.automatic", return_value=7) as auto:
             import run_tests_parallel as runner
@@ -113,7 +115,7 @@ class RunTestsParallelTests(unittest.TestCase):
                     self.assertEqual(auto.call_args.args[1].modules, [])
 
     def test_native_receipt_keeps_cases_separate_from_metrics(self):
-        root = self.module_tree({"test_fail": FAIL, "test_skip": SKIP})
+        root = module_tree(self, {"test_fail": FAIL, "test_skip": SKIP})
         evidence = {}
         with patch.object(sys, "path", sys.path.copy()), patch("sys.stdout"):
             run = runpy.run_path(str(SCRIPT))["main"]
@@ -150,7 +152,7 @@ class TestGit(unittest.TestCase):
         self.assertIn("No test_*.py modules found", result.stderr)
 
     def test_progress_numbers_follow_results_even_when_the_second_job_finishes_first(self) -> None:
-        root = self.module_tree({"test_first": PASS + PADDING, "test_second": PASS})
+        root = module_tree(self, {"test_first": PASS + PADDING, "test_second": PASS})
         with patch.object(sys, "path", sys.path.copy()):
             main = runpy.run_path(str(SCRIPT))["main"]
 
@@ -380,9 +382,7 @@ class T(unittest.TestCase):
         self.check_queued_run(add_failure=True)
 
     def check_queued_run(self, *, add_failure: bool) -> None:
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (root / "tests").mkdir()
-        (root / "tests" / "test_light.py").write_text(RECORD, encoding="utf-8")
+        root = module_tree(self, {"test_light": RECORD})
         log = root / "runner.log"
         with log.open("wb") as stream, full_run_slot(root, {}, lambda _: None):
             child = subprocess.Popen(
@@ -460,9 +460,7 @@ os._exit(0)
         self.assertFalse(attempts[0]["ok"])
 
     def test_launch_error_is_not_retried_or_counted_as_success(self) -> None:
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (root / "tests").mkdir()
-        (root / "tests" / "test_ok.py").write_text(PASS, encoding="utf-8")
+        root = module_tree(self, {"test_ok": PASS})
         with patch.object(sys, "path", sys.path.copy()):
             run = runpy.run_path(str(SCRIPT))["main"]
         argv = [str(SCRIPT), "--root", str(root), "--metrics-dir", str(root), "test_ok"]

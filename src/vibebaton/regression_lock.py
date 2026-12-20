@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from .git_ops import probe_git
-from .regression_commands import inspect_regression
+from .regression_commands import inspect_regression, targeted_modules
 
 _GATE_SLOT = "_VIBEBATON_REGRESSION_GATE"
 _ACTIVE = "_VIBEBATON_REGRESSION_ACTIVE"
@@ -27,18 +27,35 @@ _POLL = 0.2
 FULL_COMMAND = "python scripts/run_tests_parallel.py"
 STUDIO_MILESTONE = "python -I -B -X utf8 scripts/run_wsl_regression.py --milestone"
 STUDIO_GATE = "_VIBEBATON_STUDIO_REGRESSION"
-_SOURCE = ContextVar("regression_source", default=(None, None, None, None, None))
+_SOURCE = ContextVar("regression_source", default=(None, None, None, None, None, None))
 
 
 @contextmanager
 def regression_source(*, gate_db: Path | None = None, integrated_sha: str | None = None,
                       project: Path | None = None, scope: str | None = None, credentials_path: Path | None = None) -> Iterator[None]:
     """Keep each engine task's registration separate, including concurrent gate suites."""
-    token = _SOURCE.set((gate_db, integrated_sha, project, scope, credentials_path))
+    token = _SOURCE.set((gate_db, integrated_sha, project, scope, credentials_path, {}))
     try:
         yield
     finally:
         _SOURCE.reset(token)
+
+
+def _registration(credentials_path: Path | None) -> dict:
+    from .credentials import default_credentials_path
+    from .studio_settings import regression_settings
+
+    enabled = regression_settings(default_credentials_path(credentials_path))["enabled"]
+    return dict(ticket=uuid.uuid4().hex, enabled=enabled)
+
+
+def register_targeted(log_key: str) -> dict:
+    """Pin the host ticket and setting in the start event before handing them to the runner."""
+    *_, credentials_path, pending = _SOURCE.get()
+    registration = _registration(credentials_path)
+    if pending is not None:
+        pending[log_key] = registration
+    return registration
 
 
 def has_regression_runner(repo: Path) -> bool:
@@ -48,6 +65,19 @@ def has_regression_runner(repo: Path) -> bool:
     return all(path.is_file() and path.resolve().is_relative_to(root) for path in (
         scripts / "run_tests_parallel.py", scripts / "run_wsl_regression.py", scripts / "wsl_trial_studio.py",
     ))
+
+
+def studio_runner(project: Path | None) -> Path:
+    from . import RESOURCE_ROOT
+
+    # A promoted seed omits scripts. Recovery may be in a different linked checkout.
+    root = RESOURCE_ROOT
+    if not (root / "scripts/run_wsl_regression.py").is_file() and project:
+        root = root.parent if root.name == ".bootstrap-runner" and has_regression_runner(root.parent) else project.resolve()
+    runner = root / "scripts/run_wsl_regression.py"
+    if not runner.is_file() or runner.resolve() != runner:
+        raise OSError("Missing host regression runner")
+    return runner
 
 
 def _key(path: Path) -> str:
@@ -174,43 +204,44 @@ async def gate_run_slot(
     command: str, workdir: Path, env: dict[str, str], report: Callable[[str], None],
     *, live_log: Path | None = None,
 ) -> AsyncIterator[None]:
-    gate_db, integrated_sha, project, scope, credentials_path = _SOURCE.get()
+    gate_db, integrated_sha, project, scope, credentials_path, pending = _SOURCE.get()
     registered = gate_db is not None or integrated_sha is not None
     managed = registered and (has_regression_runner(workdir) or project and has_regression_runner(project))
+    modules = []
     if managed:
         root = managed_gate_root(command, workdir, scope)
+        modules = targeted_modules(command, workdir)
+        if modules:
+            if not has_regression_runner(workdir):
+                raise OSError("Missing regression tool in Studio checkout")
+            root = workdir.resolve()
+            env.pop(_GATE_SLOT, None)
     else:
         root = _full_run_root(command, workdir, in_studio=registered)
     env.pop(STUDIO_GATE, None)
     with ExitStack() as stack:
         if root is not None:
-            directory = await asyncio.to_thread(regression_state_dir, root)
             if managed:
-                from . import RESOURCE_ROOT
-                from .credentials import default_credentials_path
-                from .studio_settings import regression_settings
-
-                # Source and wheel hosts supply their own entry. A promoted seed
-                # without scripts uses its parent project's copy, never a path from a command.
-                runner = RESOURCE_ROOT / "scripts/run_wsl_regression.py"
-                if not runner.is_file() and project:
-                    runner = project.resolve() / "scripts/run_wsl_regression.py"
-                if not runner.is_file():
-                    raise OSError("Missing host regression runner")
+                runner = studio_runner(project)
                 # Pin the candidate before queuing, use the device preference at dispatch.
                 head = await asyncio.to_thread(probe_git, root, "rev-parse", "--verify", "HEAD")
                 if head is None or head.returncode or not head.stdout.strip():
                     raise OSError("Cannot resolve Studio regression candidate")
-            for elapsed in _wait_steps(stack, directory, env, report, gate=True):
-                if elapsed is None:
-                    await asyncio.sleep(_POLL)
+            if not modules:
+                directory = await asyncio.to_thread(regression_state_dir, root)
+                for elapsed in _wait_steps(stack, directory, env, report, gate=True):
+                    if elapsed is None:
+                        await asyncio.sleep(_POLL)
             if managed:
-                env[STUDIO_GATE] = json.dumps({
+                registration = pending.pop(live_log.stem, None) if modules and live_log else None
+                context = {
                     "command": command, "root": str(root), "sha": head.stdout.strip(),
-                    "ticket": uuid.uuid4().hex,
-                    "runner": str(runner), "enabled": regression_settings(default_credentials_path(credentials_path))["enabled"],
+                    "runner": str(runner), **(registration or _registration(credentials_path)),
                     "integrated": integrated_sha, "db": str(gate_db) if gate_db else None,
                     "log": str(live_log.resolve()) if live_log else None,
-                })
+                }
+                if modules:
+                    context.update(modules=modules, scope=scope)
+                env[STUDIO_GATE] = json.dumps(context)
                 stack.callback(env.pop, STUDIO_GATE, None)
         yield

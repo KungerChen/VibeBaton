@@ -30,7 +30,8 @@ def check_protections(root: Path) -> list[str]:
     OrchestrationEngine._normalize_regression(root, PlanDAG("1", "startup", [m]), set(), "")
     _require(m.gate_commands == [lock.STUDIO_MILESTONE, single], "plan")
     _require(lock.managed_gate_root(m.gate_commands[0], root, "milestone") == root
-             and lock.managed_gate_root(single, root, "task") is None, "dispatch")
+             and lock.managed_gate_root(single, root, "task") is None
+             and lock.targeted_modules(single, root) == ["test_gates.py"], "dispatch")
     try:
         lock.managed_gate_root(full, root, "task")
     except OSError:
@@ -40,7 +41,8 @@ def check_protections(root: Path) -> list[str]:
 
     _require(classify_discovery("unittest", ["discover", "-s", "tests"], root) == "full"
              and classify_discovery("pytest", ["tests"], root) == "full"
-             and classify_discovery("pytest", ["tests/test_gates.py"], root) == "targeted", "discovery")
+             and classify_discovery("pytest", ["tests/test_gates.py"], root) == "targeted"
+             and not lock.targeted_modules("pytest tests/test_gates.py -k probe", root), "discovery")
     result = dict(command=lock.STUDIO_MILESTONE, passed=True, exit_code=0)
     _require(gates.verify_regression is evidence.verify_regression is regression_proof.verify_regression
              and evidence._successful(result) and not evidence._successful(dict(result, regression_required=True)),
@@ -61,14 +63,16 @@ def runtime_snapshot(root: Path) -> dict:
                  and callable(getattr(web_server._CanvasRequestHandler, handler, None)), "acceleration setting")
     paths = list((root / "src/vibebaton").rglob("*.py"))
     # These hooks run in other Python processes. Check them without importing pytest or discovering tests.
-    for name, entry in (
+    for name, *entries in (
         ("conftest.py", "pytest_cmdline_main"), ("tests/__init__.py", "check_unittest"),
         ("tests/_regression/__init__.py", "load_tests"), ("scripts/regression_discovery.py", "dispatch"),
         ("scripts/run_tests_parallel.py", "main"), ("scripts/run_wsl_regression.py", "automatic"),
+        ("scripts/wsl_trial_targeted.py", "parallel"), ("scripts/wsl_trial_discovery.py", "route"),
+        ("scripts/wsl_trial_snapshot.py", "snapshot", "single_flight"),
     ):
         path = root / name
         _require(path.resolve().is_relative_to(root)
-                 and entry in compile(path.read_bytes(), name, "exec").co_names, name)
+                 and set(entries) <= set(compile(path.read_bytes(), name, "exec").co_names), name)
         paths.append(path)
     paths.extend(root / "scripts" / name for name in (
         "launch_studio.pyw", "regression_metrics.py", "wsl_trial.py", "wsl_trial_checkout.py",
