@@ -1,48 +1,72 @@
-# VibeBaton Studio · 统一修复窗口「修复并继续」
+# VibeBaton Studio · 前置修补期（安全边界闭合与术语库正文按需读取）
 
-**RFC v1.0 · Phase 33 合入后的独立交付**
+**RFC v1.0 · Phase 34a 开工前的独立前置交付**
 
-用户在 2026-12-19 确认单独交付顺序。[已同意的方案](../docs/design/STUDIO_UNIFIED_RECOVERY_PROPOSAL_20261219.md)和[易用性第 01 项](../docs/design/STUDIO_USABILITY_FINDINGS_20261219.md)划定本次范围。本地 main 的 7da84ec0 已含 Phase 33 及门禁编号、预览修复。独立施工线从 745b8ee6 起步。Phase 34 未启动。
+基线为本地 `main` 与 `origin/main` 同步提交 `62e280e9`。本期完成 Phase 34 RFC 联合会审（Claude Fable 5.2 Medium 与 GPT 6.3 Astra XHigh）及术语库按需读取评估中确认的三项高收益前置工作：闭合恢复写入接口的桌面端鉴权缺口、防止离开旧页面时误推进新工作区的晨报阅读游标、以及将 229 条术语库正文（约 336 KB 源码）从首屏同步主包拆出改为按需异步加载。
 
 ## Goals
 
-失败时，用户从任何已有入口看到同一个故障，在原有授权范围内点一次即可继续。三个步骤合在一次里程碑验收中完成，依次为统一窗口和服务端计划、保留成果的里程碑修复、接管与完整证据。先并行实现互不重叠的模块，再接通并在隔离副本上回放。
+1. 闭合 `SAFE-002`：`POST /api/runs/{id}/recovery` 仅允许本机桌面会话执行，已认证远端会话保持 `GET` 只读预览。
+2. 闭合 `UI-003`：`POST /api/briefing/seen` 支持可选 `expected_workspace` 并在服务端锁内校验，前端 `markBriefingSeen` 与 `recordBriefingLeave` 携带当前工作区身份，避免离开旧页面推进新工作区游标。
+3. 完成「速赢批第二刀」：把六个术语分类模块的正文（`ai.ts`、`engineering.ts`、`errors.ts`、`git.ts`、`vibebaton.ts`、`web_http.ts`）改为按需动态 `import()`，保留轻量同步索引供术语匹配与高亮，使首屏同步 JS gzip9 从 `682,639` 字节显著下降至 `≤ 590,000` 字节（预期约 `567,000` 字节）。
 
 ## Constraints
 
-- 沿用当前 React、TypeScript、Python、SQLite、Git、工作区代次、来源校验、运行锁、诊断、精确授权、交还和现有派发。保留已有人工入口能力，移到统一窗口进阶操作。替换 ContextDrawer 中彼此独立的诊断、重试、交还入口和各处矛盾的回执判断。不引入服务、外部库、任意命令运行器或新的自动合入权限。助手以后接入时沿用服务端计划。本次不开发助手。
-- 约定 GET 和 POST `/api/runs/{id}/recovery`。GET 用现有 expected_workspace 查询参数，POST 仅 JSON `{plan_id, expected_workspace}`。成功均直接返回同一形状 `{plan_id, run_id, state, action, can_execute, problem, preserved, next_step, authorization, paths, evidence, cost}`。state 为 ready / accepted / waiting / resumed / blocked / completed。action 为 retry / resume / handoff / diagnose / milestone / takeover / manual。除布尔 can_execute、字符串数组 paths 与 evidence、可空字符串 cost 外均为字符串。人工待办沿用既有受检接口。冲突返回 409，刷新当前计划。已受理操作独立于窗口寿命，出现真实运行事件后才显示已恢复。
-- 内部对接由 web_recovery.py 负责路由和一次性执行，milestone_recovery.py 提供 `preview(store, repo, cfg, run_id) -> dict | None` 与 `execute(store, repo, cfg, run_id, plan_id) -> dict`。preview 返回含上述显示字段、服务端专用 fingerprint 的里程碑方案或 None，execute 在锁内核验后登记操作，返回 state、next_step 和 should_start_daemon。不得信任客户端补充的命令、范围、模型或决策。对接任务可按现有代码调整内部细节并核实两端一致。
-- 按 ENG-005、ENG-006、UI-003 核验工作区、锁、进程和实际加载版本。以真实失败为依据，避免用假想问题扩大范围。每个任务只做所分配部分，在 allowed_paths 内写代码，先复现并补定向测试。宿主维护日志与终审，执行者不改日志、预算脚本、冻结基线或其他任务的文件。不得改历史运行。无推送。任何新权限都须由有权用户在产品内明确选择。
-- 体量遵循[三方决议](../docs/design/TRI_REVIEW_DECISIONS_20261218.md)。基线生产 160332 行、测试 202967 行，生产加测试净增 ≤ 0，无新增超过 1500 行的生产文件，web_server.py 和 engine.py 各净增 ≤ 200 行。首屏同步 JS gzip9 684689 字节，允许上浮 5%，大型浮层按需加载。迁移清单为 p11/p13/p14/p15 走查共用驱动和数据、统一双语字典重复结构、恢复及同回执测试共享数据。保留场景、断言、键值与类型，不靠压行、挪出统计范围、删断言或跳过失败达标。
+本期不新增任何 npm 依赖，不改动历史运行、主工作区未提交文件或预算脚本默认值，只在当前分支和隔离工作树内完成。
+
+### 动态体量与包体积预算
+
+- **代码基线（`main@62e280e9`）**：生产 `160,634` 行，测试 `203,660` 行，合计 `364,294` 行；首屏同步 JS gzip9 为 `682,639` 字节。
+- **动态预算（用户 2026-12-20 确认）**：目标净增 `≤ 0`，机器硬限 `+300`（`python scripts/size_budget.py --base 62e280e9 --max-net-total 300`）；`web_server.py` 与 `engine.py` 单期各净增 `≤ 200` 行；无新增 `> 1,500` 行的生产文件。
+- **首屏主包目标**：`web/dist` 首屏同步 JS gzip9 `≤ 590,000` 字节（较 `682,639` 字节净降 `≥ 92,639` 字节）。禁止通过删除术语条目、删减双语文案、删断言或压行达标。
+- **轻量索引约束**：严禁手写第二份完整术语清单；若生成或抽取轻量索引（仅含同步匹配所需元数据：`id`、`term`、`aliases`、`category`、`autoMatch`、`matchCase` 等，不包含 `oneLiner_*` / `plainExplain_*` / `example_*` / `whyItMatters_*` 等双语长正文），应保持极简并与分类模块严格一致（由现有测试或构建前校验守住）。
+
+### 经验与安全约束
+
+- **`SAFE-002`**：`GET /api/runs/{id}/recovery` 允许已认证远端会话只读访问，`POST /api/runs/{id}/recovery` 必须加入 `_LOCAL_DESKTOP_ONLY_HANDLERS`，远端调用返回 HTTP `403` 与 `LOCAL_DESKTOP_ONLY` 且先丢弃请求体。不改变既有桌面端恢复行为。
+- **`UI-003`**：`_post_briefing_seen` 接受可选字符串 `expected_workspace`，在 `self.server.config_lock` 内复用既有工作区匹配语义核验（与当前解析后的工作区路径或工作区身份一致），不匹配时返回 HTTP `409` 与 `WORKSPACE_CHANGED` 且不写入游标；缺省未传时保持向后兼容。`client.ts` 中 `markBriefingSeen` 与 `recordBriefingLeave` 发送当前工作区标识（无可靠工作区标识时不盲发空对象推进游标或保留现有安全回退并在单测覆盖）。
+- **`ENG-006` / 测试入口**：Python 全量回归一律使用 `scripts/run_wsl_regression.py --milestone`，定向测试使用 `scripts/run_tests_parallel.py <module>`（Windows 默认走 WSL2 加速，遵从用户高级开关）。
+- **前端契约守卫**：保持 `glossary.test.ts` 的 `≥ 220` 词与 `related` 连通性检查，保持 `tokensContract.test.ts`、`i18n.test.ts`、`RecoveryDialog.test.tsx` 与 `termLens.test.ts` 全部通过。禁止新增裸 `focus:outline-none` 或 `< 12px` 字号；英文文案纯 ASCII，不出现 `/opencode/i` 字样。
+
+### 必须保证
+
+1. 远端会话对 `POST /api/runs/{id}/recovery` 返回 `403` 且不触发任何锁内写操作或守护进程启动；远端对 `GET /api/runs/{id}/recovery` 仍可只读获取计划。
+2. 切换工作区后旧页面的 `POST /api/briefing/seen`（携带旧 `expected_workspace`）返回 `409` 且不修改新工作区的阅读游标；同工作区正常推进游标，省略 `expected_workspace` 的旧调用方仍兼容。
+3. 首屏同步 JS 产物不再静态打包六个术语分类模块的正文（`oneLiner_*`、`plainExplain_*`、`example_*` 等）；`web/dist` 首屏同步 JS gzip9 `≤ 590,000` 字节。
+4. 术语高亮（`matcher.ts`、`allocate.ts`、`Term.tsx`）与命令面板术语搜索（`palette/registry.ts`）仍可正常匹配全部术语；打开 `GlossaryDrawer`、`Term` 悬停/详情、`OfflineGuide` 或执行全文搜索时按需异步加载对应正文，加载失败有优雅降级且不崩溃。
+5. `glossary.test.ts`、`termLens.test.ts`、`GlossaryDrawer.test.ts`、`OfflineGuide.test.ts` 与全部前后端回归全绿。
+
+### 只需接受
+
+1. 首次打开术语抽屉或首次加载术语正文时允许出现短暂异步加载态（但应避免闪烁并缓存已加载分类，不重复请求）。
+2. 首屏压低到约 `567 KB` 后不强求单靠本期压到 `500 KB` 以下（剩余减量留给后续独立优化）。
+3. `web/src/data/glossary/*.ts` 六个分类源文件本身保留完整 229 条双语内容，仅改变导入与打包边界。
 
 ## Milestones
 
-M1 独立交付。先并行推进服务端计划、里程碑归属、证据与返工保护、窗口、回执与迁移，再联调一次点击的全流程。门禁只对集成结果执行，独立评审聚焦本次变更和下列可复现条件。优先一次性列清重大缺陷，非阻塞建议记入日志。
+本期仅设 1 个里程碑（M1），内部拆分为互不重叠的后端安全修补、前端术语库异步化与定向回归收口三项工作，一次性通过五道门禁验收。
+
+### M1 · 安全边界修补与术语库正文按需读取
+
+1. **后端安全与游标隔离（`src/vibebaton/web_server.py`、`web/src/api/client.ts` 及对应单测）**
+   - 将路由表 `("GET", ..., "_run_recovery")` / `("POST", ..., "_run_recovery")` 拆分为 `_get_run_recovery` 与 `_post_run_recovery`；将 `_post_run_recovery` 加入 `_LOCAL_DESKTOP_ONLY_HANDLERS`，同步更新 `_RUN_ROUTE_HANDLERS`（或对应集合）与 `tests/test_web_auth.py`、`tests/test_web_recovery.py`。
+   - 扩展 `_post_briefing_seen` 支持可选 `expected_workspace`，在 `config_lock` 内核验，不匹配返回 `409 WORKSPACE_CHANGED`；同步更新 `web/src/api/client.ts` 的 `markBriefingSeen` 与 `recordBriefingLeave` 发送当前工作区标识，并补充前后端定向反例测试。
+2. **前端术语库按需读取（`web/src/data/glossary.ts` 及 7 个消费模块与测试）**
+   - 保留 `manifest.ts` 作为顺序/ID 单一来源；拆分轻量同步元数据索引与异步分类正文加载器（`loadGlossaryCategory` / `loadGlossary` / `searchGlossaryAsync` 或等效简洁 API，并缓存 Promise 避免重复请求与竞态）。
+   - 更新 `matcher.ts`、`allocate.ts`、`Term.tsx`、`termContent.ts`、`palette/registry.ts`、`GlossaryDrawer.tsx`、`OfflineGuide.tsx` 等全部消费处，移除对 6 个分类正文的同步静态 import，确保 Vite 构建把正文打进独立按需 chunk。
+   - 更新相关单测，保留全部 `≥ 220` 词、别名排序与 `related` 连通性断言。
+3. **测试收口与门禁验收**
+   - 补充并运行 `test_web_auth`、`test_web_recovery`、`test_briefing_api`（若存在）及全部受影响前端测试；核对首屏主包 gzip9 与 `size_budget.py`。
 
 ## Verification & Acceptance Criteria
 
-1. **AC01　统一操作。** 桌面画布、已有失败通知与收件箱定位同一运行的同一故障，同窗只有一个主要恢复操作「修复并继续」和「稍后处理」。首屏交代停在哪里、保住什么、下一步与授权。证据、费用、精确路径、人工交还、换模型等按需展开。中英文、键盘、关闭后重开、旧运行可用。远端无权限时只读并可直达桌面处理位置。
+1. **AC01　恢复写入桌面限制（`SAFE-002`）。** 隔离测试验证：已配对远端会话调 `GET /api/runs/{id}/recovery` 正常返回只读计划；调 `POST /api/runs/{id}/recovery` 返回 `403 LOCAL_DESKTOP_ONLY` 且无任何受理事件写入；本机桌面会话 `GET`/`POST` 均保持原行为。
+2. **AC02　晨报游标工作区校验（`UI-003`）。** 服务端测试覆盖：匹配 `expected_workspace` 返回 `200` 并推进游标；不匹配返回 `409 WORKSPACE_CHANGED` 且游标文件零修改；省略该字段保持向后兼容；非法类型返回 `400`。前端 `client.ts` 测试验证 `markBriefingSeen` 与 `recordBriefingLeave` 携带当前工作区标识。
+3. **AC03　术语库异步拆分与首屏瘦身。** `npm --prefix web run build -- --configLoader runner` 成功产出独立术语正文 chunk；主入口同步 JS 经 gzip9 压缩后 `≤ 590,000` 字节（较基线 `682,639` 字节净降 `≥ 90 KB`），且主同步 chunk 内不再内嵌 229 条术语的 `plainExplain_*` / `example_*` 长正文。
+4. **AC04　术语功能完整性与无竞态。** `glossary.test.ts` 验证全部 ≥ 220 条术语及 `related` 连通性；术语自动高亮、命令面板搜索、术语抽屉、离线向导与 `Term` 详情弹窗在异步加载后均正常展示且支持缓存；快速切换搜索/语言或模拟加载失败时无未捕获异常、不串写过期结果。
+5. **AC05　质量、契约与动态预算。** 五道正式门禁全部通过；`python scripts/size_budget.py --base 62e280e9 --max-net-total 300` 通过（目标 `≤ 0`，若在 `1..300` 之间须在里程碑审核与终审确认无冗余）；`web_server.py` 与 `engine.py` 各净增 `≤ 200` 行；无新增 `> 1,500` 行生产文件。
 
-2. **AC02　可信回执。** 底部面板、播报、门禁活动、交接卡、证据和签收共用回执判定。显式未通过或零用例失败即使退出码为 0 也不能显示通过，资料不足标未确认，旧轮次不得覆盖新结果。不改原回执。
-
-3. **AC03　服务端计划。** GET 只读。服务端以真实工作区及代次、运行、失败轮次、候选、策略版本、待办编号与影响执行的状态生成标识。POST 只接收标识及工作区身份，锁内重新核实，拒绝过期、越权与伪造输入。模型、日志、路径文本与客户端均无授权能力，保留现有来源校验与工作区隔离。
-
-4. **AC04　一次受理。** 同一故障双击、并发设备、断线重连、换工作区再返回都不重复执行。旧执行者交锁后才调度，守护进程崩溃有可恢复记录。关窗不取消。可区分受理、等待、已重新派发、受阻与完成，不能只凭请求成功或取到 PID 就报恢复成功。
-
-5. **AC05　既有恢复。** 短暂故障、已获授权的备用、明确归因的测试文件权限、交还和待诊断运行按现有能力选取最小动作。一次委托可接续已授权诊断、执行、定向验证、恢复，原授权不够就停在同窗给出选择和后果。只重做受影响任务。旧运行无可信基准或接管目录有改动时保留现场并明确如何受控接续，不覆盖或自动重开。
-
-6. **AC06　里程碑修复。** 全部任务通过而验收失败时，从可信集成提交建立干净隔离副本。按里程碑问题逐项绑定路径、操作、验证与授权，使用现有接管交还、精确授权与审计。授权充分时点击一次能实际发起修复，保留原任务与原提交，修复提交归属可查，回到同一里程碑验收。没有明确范围或没有接管者时给出具体待办。
-
-7. **AC07　050aff 回放。** 独立临时仓模拟六项通过、测试数据库污染和任务外测试失败，在副本复现并修复隔离及旧预期。验证原目录不变、六项不重做、断言保留、准确验证与交还、无授权不能动，重放零重复。不能硬编码该运行或测试文件。
-
-8. **AC08　返工收敛。** 同一里程碑全程最多两次普通自动返工，交还、重启、新周期不重置。耗尽转获授权接管者，提供原始证据和已尝试的修复。沿用 Phase 33 新旧运行标记和预算、暂停、审批边界。认证、额外额度、扩大权限、变更需求或最终签收保留用户决定。
-
-9. **AC09　无损审核。** cfc096 等约 229 万字符证据按文件分片，可逐字节重建，有分片和整体摘要，真实可读的审核通道才可使用。缺片、越界、损坏、能力不足时明确停止，不可截断、漏审或伪造通过。只有候选、命令、环境、策略、回执均仍匹配才复用已核实的门禁，变更按原规则重新验收。
-
-10. **AC10　质量与体量。** 五道门禁、定向反例和独立评审全部满足。宿主终审核对一次点击、重复派发、重复验证、保留任务数、耗时及有记录的新增费用，未知费用不写成零。按下文预算核对测试覆盖、生产与测试行数、首屏包和回退。
-
-里程碑审核按顺序运行以下命令，任务只跑定向验证。
+里程碑审核按顺序运行以下命令，开发与任务内只跑定向验证。
 
 ```bash
 python -I -B -X utf8 scripts/run_wsl_regression.py --milestone
@@ -52,4 +76,4 @@ npm --prefix web run build -- --configLoader runner
 python scripts/gen_studio_locations.py --check
 ```
 
-终审由宿主运行 `python scripts/size_budget.py --base 745b8ee6` 并核对主包。回退先停止新受理，核实已登记操作和执行者，保留原始事件、分片、提交和工作区，再切回 7da84ec0 的服务和页面，使用原有重试、交还与签收。任何已登记操作不得重复派发。
+终审由宿主运行 `python scripts/size_budget.py --base 62e280e9 --max-net-total 300` 并核对 `web/dist` 首屏同步 JS gzip9 `≤ 590,000` 字节。回退方式：在隔离工作树 `git revert` 本次合并提交，保留用户设置与历史运行数据，不改主工作区未提交文件。
