@@ -7080,3 +7080,10 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 
 - 2026-12-19 PST。根据用户反馈，核对运行 cfc096 事件 244–248、本机子进程和暂停横幅，补充[第九项](docs/design/STUDIO_USABILITY_FINDINGS_20261219.md)及其插入位置、验收和回退方法。
 - 已检查 30 个相对链接和九项必备内容。此处仅核对运行和现有源码，未改变界面或派发逻辑。方案待评审，基于 a367f54。
+
+<a id="20261220-000013-recovery-launch"></a>
+## 20261220-000013-recovery-launch  Phase 33 合入后单独交付统一修复窗口
+
+- 2026-12-20 00:00 PST。已核对 main 7da84ec0、独立 codex/studio-recovery 745b8ee6 和用户确认的交付顺序。Phase 33 终审及 7860 已完成。Studio 在服务端回读过 Fable 的实际预览，门禁 Windows 1–15、WSL 1–295 保持连续，原日志未改。未操作用户桌面。
+- 回放依据为 050aff 六项已过后候选现场被测试库污染，另有测试失败。cfc096 的材料超限和多周期返工需产品级约束。此次合并计划中的三步到一次独立里程碑验收，先并行实现再联调。旧 RFC 已归档。保留原诊断、受权重试、交还、人工审批及签收。Phase 34 不启动。
+- 已构建基线。公共 Git 目录 recovery/evidence/baseline.json 记录生产 160332、测试 202967、同步主包 gzip9 684689 字节，依赖锁一致。门禁与回放按 RFC AC01–AC10，待自举、验收、签收。回退基线 7da84ec0，未推送。
