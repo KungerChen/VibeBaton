@@ -1109,6 +1109,26 @@ describe('AssistantReply', () => {
       expect(chips).toHaveLength(3);
       await act(async () => { (propsOf(chips[0]).onClick as () => void)(); });
       expect(picked).toEqual([PANEL_COPY.en.runRecipes[0]]);
+      // zh rendering includes zh recipes; temporary or missing run hides them.
+      await act(async () => {
+        root2.render(createElement(EmptyStage, {
+          locale: 'zh', temporary: false, dimmed: false, run: 'run-123', disabled: false, onPick: () => {},
+        }));
+      });
+      const zhGroup = collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.zh.runRecipesLabel);
+      expect(zhGroup).toHaveLength(1);
+      await act(async () => {
+        root2.render(createElement(EmptyStage, {
+          locale: 'en', temporary: true, dimmed: false, run: 'run-123', disabled: false, onPick: () => {},
+        }));
+      });
+      expect(collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.en.runRecipesLabel)).toHaveLength(0);
+      await act(async () => {
+        root2.render(createElement(EmptyStage, {
+          locale: 'en', temporary: false, dimmed: false, run: null, disabled: false, onPick: () => {},
+        }));
+      });
+      expect(collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.en.runRecipesLabel)).toHaveLength(0);
     } finally {
       await act(async () => root2.unmount());
       vi.unstubAllGlobals();

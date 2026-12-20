@@ -21,8 +21,9 @@ vi.mock('../guided', async (importOriginal) => ({
     useEffect(() => { if (loadedWorkspace) onWorkspaceLoaded?.(loadedWorkspace); }, [onWorkspaceLoaded]);
     return route?.view === 'run' ? createElement('section', null,
       createElement('div', { className: 'bottom-dock', 'data-run': route.runId }),
-      createElement('button', { 'data-id': 'live-task-T1', onClick: () => onSelectedTaskChange?.('T1') }, 'Inspect task'),
-      createElement('button', { 'data-id': 'clear-task', onClick: () => onSelectedTaskChange?.(null) }, 'Clear task'),
+      createElement('button', { 'data-id': 'live-task-T1', onClick: () => onSelectedTaskChange?.(route.runId, 'T1') }, 'Inspect task'),
+      createElement('button', { 'data-id': 'mismatch-task', onClick: () => onSelectedTaskChange?.('other-run', 'T9') }, 'Mismatch task'),
+      createElement('button', { 'data-id': 'clear-task', onClick: () => onSelectedTaskChange?.(route.runId, null) }, 'Clear task'),
     ) : null;
   },
 }));
@@ -1373,6 +1374,21 @@ describe('AssistantRoot integration', () => {
     });
     await click(find('[data-id="live-task-T1"]'));
     expect(assistantStore.getSnapshot().view).toEqual({ route: '#/run/r1/build', run_id: 'r1', task_id: 'T1', locale: 'en' });
+    // Visiting Lab and returning to the same run must keep the selected task while GuidedWorkbench stays mounted.
+    await act(async () => {
+      window.location.hash = '#/lab';
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(assistantStore.getSnapshot().view.task_id).toBeNull();
+    await act(async () => {
+      window.location.hash = '#/run/r1/build';
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(assistantStore.getSnapshot().view.task_id).toBe('T1');
+    // A task update tagged with another run must not leak onto the current route's run_id.
+    await click(find('[data-id="mismatch-task"]'));
+    expect(assistantStore.getSnapshot().view.task_id).toBeNull();
+    await click(find('[data-id="live-task-T1"]'));
     await click(find('[data-id="clear-task"]'));
     expect(assistantStore.getSnapshot().view.task_id).toBeNull();
 

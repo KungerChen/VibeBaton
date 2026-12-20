@@ -14,7 +14,7 @@ from sqlite3 import Connection
 from types import SimpleNamespace
 from typing import Any
 
-from . import blocking, credentials, diagnosis, evidence, git_ops, handoff, report
+from . import blocking, credentials, db, diagnosis, evidence, git_ops, handoff, report
 from .config import BatonConfig
 from .db import StateStore
 from .schemas import RunStatus
@@ -197,6 +197,8 @@ def _classify_triage_state(
     tasks: list[dict[str, Any]],
     open_decisions: list[dict[str, Any]],
     has_pending_signoff: bool,
+    *,
+    has_dead_lock: bool = False,
 ) -> tuple[str, bool]:
     if (
         open_decisions
@@ -207,7 +209,9 @@ def _classify_triage_state(
         return "waiting_decision", True
     if status == RunStatus.READY_FOR_FINAL_GATE.value:
         return "ready_for_signoff", True
-    if status in (RunStatus.FAILED.value, RunStatus.PAUSED.value):
+    if status in (RunStatus.FAILED.value, RunStatus.PAUSED.value) or (
+        has_dead_lock and status in (RunStatus.RUNNING.value, RunStatus.PLANNING.value)
+    ):
         return "waiting_recovery", True
     return "auto_waiting", False
 
@@ -226,7 +230,11 @@ def _run_triage_entry(
     open_decisions = _open_decisions_with_scope(store, run_id, tasks, milestones)
     with store._connect() as conn:
         has_pending_signoff = store._pending_milestone_signoff(conn, run_id) is not None
-    state, needs_human = _classify_triage_state(status, tasks, open_decisions, has_pending_signoff)
+        lock = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
+    has_dead_lock = bool(lock and not db._is_lock_token_alive(lock[0]))
+    state, needs_human = _classify_triage_state(
+        status, tasks, open_decisions, has_pending_signoff, has_dead_lock=has_dead_lock,
+    )
     failure_epoch, matches_round = _diagnosis_round_status(events, status == RunStatus.FAILED.value, now=now)
 
     primary_task: str | None = None
@@ -346,7 +354,7 @@ def _collect_recovery_preview(
     run_id: str,
 ) -> dict[str, Any]:
     try:
-        from . import web_recovery, web_server
+        from . import web_recovery
 
         loader = SimpleNamespace(current=cfg, path=None, _last_error=None)
         workspace = web_recovery._Workspace(store, repo_root, loader, 0)
@@ -407,7 +415,11 @@ def run_facts(
     open_decisions = _open_decisions_with_scope(ro_store, run_id, tasks, milestones)
     with ro_store._connect() as conn:
         has_pending_signoff = ro_store._pending_milestone_signoff(conn, run_id) is not None
-    state, needs_human = _classify_triage_state(status, tasks, open_decisions, has_pending_signoff)
+        lock = conn.execute("SELECT token FROM run_execution_locks WHERE run_id = ?", (run_id,)).fetchone()
+    has_dead_lock = bool(lock and not db._is_lock_token_alive(lock[0]))
+    state, needs_human = _classify_triage_state(
+        status, tasks, open_decisions, has_pending_signoff, has_dead_lock=has_dead_lock,
+    )
     failure_epoch, matches_round = _diagnosis_round_status(events, status == RunStatus.FAILED.value)
 
     return {

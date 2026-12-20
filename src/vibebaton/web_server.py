@@ -3453,12 +3453,8 @@ class _RunReadWorkspace:
     loader: HotReloadConfig
 
 
-class _HandoffReadStore(StateStore):
+class _HandoffReadStore(run_queries.ReadOnlyRunStore):
     """Use the initialized store without reaping executor locks while reading failure facts."""
-
-    def __init__(self, store: StateStore) -> None:
-        self.db_path = store.db_path
-        self.workspace = store.workspace
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         return handoff._read_run(self, run_id)

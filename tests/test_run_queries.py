@@ -111,12 +111,17 @@ class RunQueriesTests(unittest.TestCase):
         self._create_run("run-sign", RunStatus.READY_FOR_FINAL_GATE)
         self._create_run("run-fail", RunStatus.FAILED)
         self._create_run("run-auto", RunStatus.RUNNING)
+        self._create_run("run-dead-lock", RunStatus.RUNNING)
 
-        # Seed a stale execution lock with a dead PID to verify read-only queries never reap it.
+        # Seed dead execution locks to verify read-only queries never reap them and classify dead-lock RUNNING as waiting_recovery.
         with self.store._connect() as conn:
             conn.execute(
                 "INSERT INTO run_execution_locks (run_id, token) VALUES (?, ?)",
                 ("run-fail", "pid:999999:dead"),
+            )
+            conn.execute(
+                "INSERT INTO run_execution_locks (run_id, token) VALUES (?, ?)",
+                ("run-dead-lock", "pid:999998:dead"),
             )
 
         res = call_tool("get_inbox_and_briefing", self.context, {})
@@ -151,6 +156,8 @@ class RunQueriesTests(unittest.TestCase):
 
         self.assertEqual(by_id["run-auto"]["state"], "auto_waiting")
         self.assertFalse(by_id["run-auto"]["needs_human"])
+        self.assertEqual(by_id["run-dead-lock"]["state"], "waiting_recovery")
+        self.assertTrue(by_id["run-dead-lock"]["needs_human"])
 
     def test_diagnosis_matches_round_tracks_failure_epoch(self) -> None:
         self._create_run("run-diag", RunStatus.FAILED)
@@ -214,6 +221,9 @@ class RunQueriesTests(unittest.TestCase):
         self.assertIn("T1", data["node_models"]["tasks"])
         self.assertEqual(data["node_models"]["tasks"]["T1"]["execute_model"], "gpt-5-mini")
         self.assertIn("recovery_preview", data)
+        self.assertTrue(data["recovery_preview"]["available"])
+        self.assertIn("state", data["recovery_preview"])
+        self.assertIn("action", data["recovery_preview"])
         # Read-only preview must never expose a submittable plan_id token.
         self.assertNotIn("plan_id", data["recovery_preview"])
 
@@ -221,7 +231,11 @@ class RunQueriesTests(unittest.TestCase):
             event_count_after = conn.execute(
                 "SELECT COUNT(*) FROM events WHERE run_id = ?", ("run-facts",)
             ).fetchone()[0]
+            status_after = conn.execute(
+                "SELECT status FROM runs WHERE id = ?", ("run-facts",)
+            ).fetchone()[0]
         self.assertEqual(event_count_before, event_count_after)
+        self.assertEqual(status_after, RunStatus.FAILED.value)
 
         missing = call_tool("get_run_facts", self.context, {"run_id": "no-such-run"})
         self.assertFalse(missing.ok)

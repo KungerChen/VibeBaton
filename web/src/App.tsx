@@ -155,9 +155,10 @@ function AppContent() {
   const effectiveRoute = openingRunLink ? BLUEPRINT_ROUTE : requestedView;
   const inLab = effectiveRoute.view === 'lab';
   const guidedView = useRef<HTMLDivElement>(null);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const effectiveRunId = effectiveRoute.view === 'run' ? effectiveRoute.runId : null;
-  useEffect(() => { setSelectedTaskId(null); }, [effectiveRunId]);
+  const [selectedTask, setSelectedTask] = useState<{ runId: string | null; taskId: string | null }>({ runId: null, taskId: null });
+  const handleSelectedTaskChange = useCallback((runId: string | null, taskId: string | null) => {
+    setSelectedTask({ runId, taskId });
+  }, []);
   const [hasOpenedGuided, setHasOpenedGuided] = useState(!inLab);
   const [hasOpenedLab, setHasOpenedLab] = useState(inLab);
   const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' | 'settings' }>>({ view: 'blueprint' });
@@ -367,10 +368,10 @@ function AppContent() {
     assistantStore.setView({
       route: hash,
       run_id: selectedRun?.runId ?? null,
-      task_id: selectedRun ? selectedTaskId : null,
+      task_id: selectedRun && selectedTask.runId === selectedRun.runId ? selectedTask.taskId : null,
       locale,
     });
-  }, [route, effectiveRoute, selectedTaskId, locale]);
+  }, [route, effectiveRoute, selectedTask, locale]);
 
   useEffect(() => {
     if (mode === 'demo' && route.view === 'none') navigate({ view: 'lab' }, { replace: true });
@@ -896,7 +897,7 @@ function AppContent() {
             liveNowSec={liveNowSec}
             controlsBusy={controlsBusy}
             onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
-            onSelectedTaskChange={setSelectedTaskId}
+            onSelectedTaskChange={handleSelectedTaskChange}
             onChangeRun={runStore.changeRun}
             onRunArchivedChange={() => { refreshInbox(); void refreshBriefing(); void runStore.refresh(); }}
             onToast={push}

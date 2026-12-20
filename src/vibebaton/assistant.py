@@ -91,7 +91,7 @@ class AssistantSession:
     active: bool = False
     mode: SessionMode = "project"
     _clock: Callable[[], float] = field(default=monotonic, kw_only=True, repr=False, compare=False)
-    _prompt_scope: tuple[Path, int, str | None, str | None, bool] | None = field(default=None, init=False, repr=False)
+    _prompt_scope: tuple[Path, int, str | None] | None = field(default=None, init=False, repr=False)
     _prompt_history: list[ChatMessage] = field(default_factory=list, init=False, repr=False)
     _workspace: tuple[Path, int] | None = field(default=None, init=False, repr=False)
     _telemetry: dict[str, object] | None = field(default=None, init=False, repr=False)
@@ -1434,7 +1434,7 @@ def answer(
         stopped = cancel.cancelled
         if session.mode == "project":
             try:
-                run_id = selected.get("run_id") if selected is not None else view.get("run_id")
+                run_id = selected.get("run_id") if selected is not None else None
                 entries = _turn_log_entries(
                     turn, message, text, interrupted=stopped or error is not None, run_id=run_id,
                 )

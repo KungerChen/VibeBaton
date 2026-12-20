@@ -861,7 +861,7 @@ export interface GuidedWorkbenchProps {
   /** Opens another run from the run history without following it and without touching the session. */
   onSelectRun?: (runId: string) => void;
   /** Controlled notification whenever the selected task node changes (null when cleared). */
-  onSelectedTaskChange?: (taskId: string | null) => void;
+  onSelectedTaskChange?: (runId: string | null, taskId: string | null) => void;
   /** Pause, resume, approve or reject the named run; resolves true once the server took it. */
   onChangeRun?: (runId: string, action: RunAction, note?: string) => Promise<boolean>;
   onRunArchivedChange?: () => void;
@@ -914,7 +914,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   }>());
   const detailTaskId = selection?.kind === 'node' ? taskIdFromNodeId(selection.id) : null;
   useEffect(() => {
-    onSelectedTaskChange?.(detailTaskId);
+    onSelectedTaskChange?.(shownRunId ?? null, detailTaskId);
   }, [detailTaskId, shownRunId, onSelectedTaskChange]);
   const [handoffs, setHandoffs] = useState<{ runId: string; list: RunHandoff[]; receipts: GateReceipt[] } | null>(null);
   const [handoffsFailed, setHandoffsFailed] = useState(false);

@@ -70,11 +70,12 @@ class TestAssistantRunChat(AssistantChatCase):
         self.api_settings(upstream, tools=True)
         sid = self.done(self.ask("Check T1", view={"run_id": "run-a", "task_id": "T1", "locale": "en"}), "Reply 1")["session_id"]
 
-        # Turn 2: tool tier, run-a / T2 -> keeps history
+        # Turn 2: tool tier, run-a / T2 -> keeps full history including tool_calls and role=tool
         self.done(self.ask("Check T2", view={"run_id": "run-a", "task_id": "T2", "locale": "en"}, session_id=sid), "Reply 2")
         msgs2 = _messages(upstream.requests[2])
         self.assertTrue(any(m["role"] == "user" and m["content"] == "Check T1" for m in msgs2))
         self.assertTrue(any(m["role"] == "assistant" and m["content"] == "Reply 1" for m in msgs2))
+        self.assertTrue(any(m["role"] == "tool" or m.get("tool_calls") for m in msgs2))
 
         # Turn 3: non-tool prefetch tier, run-a / T2 -> keeps plain history, strips tool messages, labels task_id
         self.api_settings(upstream, tools=False)
@@ -114,10 +115,10 @@ class TestAssistantRunChat(AssistantChatCase):
         self.assertIn("Legacy prompt", md)
 
     def test_conclusion_first_only_for_non_default_preset_and_default_prompt_untouched(self) -> None:
-        # Default profiles return empty persona section -> system prompt byte-for-byte identical.
+        # Default profiles return empty persona section -> system prompt stays untouched.
         self.assertEqual(render_persona_section(DEFAULT_PROFILE("en"), "en"), "")
         self.assertEqual(render_persona_section(DEFAULT_PROFILE("zh"), "zh"), "")
-        self.assertEqual(build_system_prompt("en", action_fences=True), build_system_prompt("en", action_fences=True))
+        self.assertNotIn("response_order", build_system_prompt("en", action_fences=True))
 
         # Non-default built-in preset includes conclusion-first response_order.
         zh_preset = render_persona_section(AssistantProfile("导师", "book", "patient_mentor"), "zh")
