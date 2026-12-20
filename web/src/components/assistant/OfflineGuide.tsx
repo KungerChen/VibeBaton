@@ -1,6 +1,7 @@
 import './OfflineGuide.css';
 import { useId, useMemo, useState } from 'react';
 import { searchGlossary, type GlossaryEntry } from '../../data/glossary';
+import { useGlossary } from '../../data/useGlossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
 import { Input } from '../ui/input';
@@ -18,10 +19,14 @@ export interface OfflineGuideProps {
  * one locale, so a Chinese query still finds a term while the interface is in English (and the
  * other way around).
  */
-export function searchGuideGlossary(query: string, locale: Locale): GlossaryEntry[] {
-  const matches = searchGlossary(query, locale);
+export function searchGuideGlossary(
+  entries: readonly GlossaryEntry[],
+  query: string,
+  locale: Locale,
+): GlossaryEntry[] {
+  const matches = searchGlossary(entries, query, locale);
   if (!query.trim()) return matches;
-  const other = searchGlossary(query, locale === 'zh' ? 'en' : 'zh');
+  const other = searchGlossary(entries, query, locale === 'zh' ? 'en' : 'zh');
   const seen = new Set(matches.map((entry) => entry.id));
   return [...matches, ...other.filter((entry) => !seen.has(entry.id))];
 }
@@ -46,12 +51,17 @@ export function providerReadinessLabel(provider: AssistantProviderReadiness, loc
  */
 export function OfflineGuide({ locale, readiness = [] }: OfflineGuideProps) {
   const copy = ASSISTANT_STRINGS[locale];
+  const labels = MESSAGES[locale].glossary;
+  const { entries, failed, retry } = useGlossary();
   const [query, setQuery] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
   const titleId = useId();
   const readinessId = useId();
 
-  const results = useMemo(() => searchGuideGlossary(query, locale), [query, locale]);
+  const results = useMemo(
+    () => (entries ? searchGuideGlossary(entries, query, locale) : []),
+    [entries, query, locale],
+  );
   const active = (activeId ? results.find((entry) => entry.id === activeId) : undefined)
     ?? results[0]
     ?? null;
@@ -105,7 +115,16 @@ export function OfflineGuide({ locale, readiness = [] }: OfflineGuideProps) {
           onChange={(event) => setQuery(event.currentTarget.value)}
         />
 
-        {results.length === 0 ? (
+        {!entries ? (
+          <p className="offline-guide__empty" role="status">
+            {failed ? labels.loadFailed : labels.loading}
+            {failed ? (
+              <button type="button" className="offline-guide__retry" onClick={retry}>
+                {labels.retry}
+              </button>
+            ) : null}
+          </p>
+        ) : results.length === 0 ? (
           <p className="offline-guide__empty" role="status">{copy.offlineGuide.noMatchingTerms}</p>
         ) : (
           <ul className="offline-guide__results" aria-label={copy.offlineGuide.searchTerms}>

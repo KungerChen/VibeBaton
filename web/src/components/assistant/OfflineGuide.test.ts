@@ -2,11 +2,13 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { GLOSSARY } from '../../data/glossary';
-import type { Locale } from '../../i18n/messages';
+import { loadGlossary } from '../../data/glossary';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 import { TestDocument, collectElements, propsOf, type TestNode } from '../../testSupport/reactDom';
 import { OfflineGuide, providerReadinessLabel, searchGuideGlossary } from './OfflineGuide';
 import type { AssistantProviderReadiness } from './types';
+
+const entries = await loadGlossary();
 
 const READINESS: AssistantProviderReadiness[] = [
   { provider_id: 'claude_sub', kind: 'cli', provider_ready: true, credential_ready: true },
@@ -52,24 +54,24 @@ afterEach(() => {
 
 describe('searchGuideGlossary', () => {
   test('returns the whole glossary for an empty query and nothing for a miss', () => {
-    expect(searchGuideGlossary('', 'en')).toEqual([...GLOSSARY]);
-    expect(searchGuideGlossary('   ', 'zh')).toEqual([...GLOSSARY]);
-    expect(searchGuideGlossary('no-such-term-anywhere', 'en')).toEqual([]);
+    expect(searchGuideGlossary(entries, '', 'en')).toEqual([...entries]);
+    expect(searchGuideGlossary(entries, '   ', 'zh')).toEqual([...entries]);
+    expect(searchGuideGlossary(entries, 'no-such-term-anywhere', 'en')).toEqual([]);
   });
 
   test('matches terms and definitions in both languages without duplicates', () => {
-    const english = searchGuideGlossary('repository', 'en');
+    const english = searchGuideGlossary(entries, 'repository', 'en');
     expect(english[0]?.id).toBe('repository');
-    expect(searchGuideGlossary('repository', 'zh').map(({ id }) => id)).toContain('repository');
+    expect(searchGuideGlossary(entries, 'repository', 'zh').map(({ id }) => id)).toContain('repository');
 
-    const chinese = searchGuideGlossary('时光机', 'zh');
+    const chinese = searchGuideGlossary(entries, '时光机', 'zh');
     expect(chinese.map(({ id }) => id)).toContain('repository');
-    expect(searchGuideGlossary('时光机', 'en').map(({ id }) => id)).toContain('repository');
+    expect(searchGuideGlossary(entries, '时光机', 'en').map(({ id }) => id)).toContain('repository');
     expect(new Set(chinese.map(({ id }) => id)).size).toBe(chinese.length);
   });
 
   test('matches a Chinese alias while the interface is in English', () => {
-    expect(searchGuideGlossary('里程碑', 'en').map(({ id }) => id)).toContain('milestone');
+    expect(searchGuideGlossary(entries, '里程碑', 'en').map(({ id }) => id)).toContain('milestone');
   });
 });
 
@@ -172,5 +174,65 @@ describe('OfflineGuide', () => {
     const html = markup('en', []);
     expect(html).toContain('No coding tool is ready');
     expect(html).not.toContain('data-ready="true"');
+  });
+
+  test('shows the loading notice and keeps the rest of the guide while the glossary is not loaded', async () => {
+    vi.resetModules();
+    const { OfflineGuide: FreshGuide } = await import('./OfflineGuide');
+    const html = renderToStaticMarkup(createElement(FreshGuide, { locale: 'zh', readiness: READINESS }));
+    expect(html).toContain(MESSAGES.zh.glossary.loading);
+    expect(html).toContain('离线向导');
+    expect(html).toContain('就绪清单');
+    expect(html).toContain('Claude Code');
+    expect(html).toContain('href="#/settings/assistant"');
+    expect(html).not.toContain('offline-guide__results');
+  });
+
+  test('shows the failure notice with a working retry button and keeps the rest of the guide', async () => {
+    const document = new TestDocument();
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('window', document.defaultView);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.resetModules();
+    let attempts = 0;
+    vi.doMock('../../data/glossary', async () => {
+      const actual = await vi.importActual<typeof import('../../data/glossary')>('../../data/glossary');
+      return {
+        ...actual,
+        loadGlossary: () => {
+          attempts += 1;
+          return attempts === 1 ? Promise.reject(new Error('offline')) : Promise.resolve(entries);
+        },
+      };
+    });
+    const container = document.createElement('div');
+    const root = createRoot(container as unknown as HTMLElement);
+    try {
+      const { OfflineGuide: FreshGuide } = await import('./OfflineGuide');
+      await act(async () => {
+        root.render(createElement(FreshGuide, { locale: 'en', readiness: READINESS }));
+      });
+      await act(async () => {});
+      expect(container.textContent).toContain(MESSAGES.en.glossary.loadFailed);
+      expect(container.textContent).toContain('Readiness checklist');
+      expect(container.textContent).toContain('Claude Code');
+      expect(countByClass(container, 'offline-guide__result')).toBe(0);
+      const retry = collectElements(
+        container,
+        (element) => element.tagName === 'BUTTON' && element.textContent === MESSAGES.en.glossary.retry,
+      )[0];
+      expect(retry).toBeDefined();
+      await act(async () => {
+        (propsOf(retry!).onClick as () => void)();
+      });
+      expect(attempts).toBe(2);
+      expect(container.textContent).not.toContain(MESSAGES.en.glossary.loadFailed);
+      expect(container.textContent).toContain('RFC');
+      expect(countByClass(container, 'offline-guide__result')).toBeGreaterThan(0);
+    } finally {
+      act(() => root.unmount());
+      vi.doUnmock('../../data/glossary');
+      vi.resetModules();
+    }
   });
 });
