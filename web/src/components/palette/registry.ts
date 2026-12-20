@@ -1,5 +1,6 @@
 import { GLOSSARY_INDEX, searchGlossary, searchGlossaryBilingual, type GlossaryEntry } from '../../data/glossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { decisionLocatorToRoute } from '../../lib/decisionLocator';
 import type { Route, SettingsSection } from '../../lib/hashRoute';
 import type { MotionPreference } from '../../lib/motion';
 import type { Theme } from '../../theme';
@@ -54,6 +55,9 @@ export interface PaletteInboxItem {
   run_id: string;
   kind: AttentionCategory;
   target: Pick<RunRoute, 'stage'>;
+  decision_id?: string;
+  policy_version?: number;
+  workspaceKey?: string;
 }
 
 interface PalettePreferences {
@@ -286,7 +290,16 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
       mono: true,
       value,
       keywords: ['inbox', 'waiting', '待处理', item.kind, value.en, value.zh],
-      run: () => handlers.navigate({ view: 'run', runId: item.run_id, stage: item.target.stage }),
+      run: () => handlers.navigate(
+        item.decision_id && item.workspaceKey
+          ? decisionLocatorToRoute({
+            workspaceKey: item.workspaceKey,
+            runId: item.run_id,
+            decisionId: item.decision_id,
+            policyVersion: item.policy_version,
+          })
+          : { view: 'run', runId: item.run_id, stage: item.target.stage },
+      ),
     });
   }
 

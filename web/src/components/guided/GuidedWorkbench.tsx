@@ -1,4 +1,5 @@
 import './GuidedWorkbench.css';
+import { openDecisionInbox } from './DecisionInbox';
 import { recoveryCopy } from './recoveryCopy';
 import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useNodesState } from '@xyflow/react';
@@ -105,6 +106,27 @@ export function stepFromRun(runStatus: unknown): GuidedStep | null {
 }
 
 /** Task id behind a live canvas node id; milestone, planner and gate nodes return null. */
+function findInFlightReview(events: readonly Record<string, unknown>[] | undefined): string | null {
+  if (!events?.length) return null;
+  const completed = new Set<string>();
+  for (const ev of events) {
+    if (ev.kind !== 'role_completed') continue;
+    const p = ev.payload as Record<string, unknown> | undefined;
+    if (typeof p?.call_id === 'string' && p.call_id) completed.add(p.call_id);
+  }
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (ev.kind !== 'role_invoked') continue;
+    const p = ev.payload as Record<string, unknown> | undefined;
+    const role = p?.role;
+    const cid = p?.call_id;
+    if (role !== 'milestone_reviewer' && role !== 'micro_orchestrator' && p?.purpose !== 'review') continue;
+    if (typeof cid === 'string' && cid && completed.has(cid)) continue;
+    return String(ev.task_id ?? ev.milestone_id ?? p?.target_id ?? 'review');
+  }
+  return null;
+}
+
 export function taskIdFromNodeId(nodeId: string): string | null {
   return nodeId.startsWith(LIVE_TASK_NODE_PREFIX) && nodeId.length > LIVE_TASK_NODE_PREFIX.length
     ? nodeId.slice(LIVE_TASK_NODE_PREFIX.length)
@@ -2053,6 +2075,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const phaseCopy = MESSAGES[locale].unattended;
   const labels = { ...phaseCopy, invocations: limitsCopy.fields.max_invocations, model_minutes: limitsCopy.fields.max_model_minutes };
   const repairExit = executorRecovered && !limitPause && supportsRecovery && shownStep === 'live';
+  const pausedInFlight = snapshot?.run?.status === 'PAUSED' ? findInFlightReview(snapshot.events) : null;
   const pausedBanner = !viewingOther && !isArchived && pausedBannerText && !stale && !stopBusy && !stopPending ? (
     <div className="guided-workbench__paused" role="status">
       {limitPause && limitNotice ? (
@@ -2060,6 +2083,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
           <Badge variant="waiting">{limitsCopy.badge}</Badge> {phase ? phaseCopy.limits : limitNotice}
         </span>
       ) : <span>{pausedBannerText}</span>}
+      {pausedInFlight && (
+        <span data-in-flight-review={pausedInFlight}>
+          {locale === 'zh' ? `独立审核仍在进行（${pausedInFlight}）` : `Independent review still running (${pausedInFlight})`}
+        </span>
+      )}
       <div className="guided-workbench__paused-actions">
         {phase && reached.length ? (
           <form key={pauseKey} aria-label={phaseCopy.limits} className="guided-workbench__paused-actions"
@@ -2508,6 +2536,20 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
             ) : null}
             {stopConfirmation}
             {!viewingOther && stopError ? <p className="guided-workbench__error" role="alert">{stopError}</p> : null}
+            {target?.status === 'stale' && !viewingOther && (
+              <div className="guided-workbench__notice" role="status" data-decision-stale={target.reason}>
+                <span>
+                  {target.reason === 'workspace_changed'
+                    ? (locale === 'zh' ? '工作区已切换，原待办链接已过期。' : 'The workspace changed; this decision link is stale.')
+                    : target.reason === 'policy_changed'
+                      ? (locale === 'zh' ? '审批策略已变更，原待办链接已过期。' : 'Approval policy changed; this decision link is stale.')
+                      : (locale === 'zh' ? '该待办已处理，原链接已过期。' : 'This decision was already handled; the link is stale.')}
+                </span>
+                <button type="button" className="guided-workbench__button" onClick={() => openDecisionInbox()}>
+                  {locale === 'zh' ? '回到收件箱' : 'Back to Inbox'}
+                </button>
+              </div>
+            )}
             {!(recoveryOpen && limitPause) && pausedBanner}
             {snapshot && relayView && (
               <div className="guided-workbench__live-main">

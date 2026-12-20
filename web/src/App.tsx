@@ -6,6 +6,7 @@ import { openAssistantMemory } from './components/assistant/AssistantPanel';
 import { ASSISTANT_STRINGS } from './components/assistant/strings';
 import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
 import { recoveryRoute } from './components/guided/recoveryCopy';
+import { decisionLocatorToRoute } from './lib/decisionLocator';
 import { openDecisionInbox } from './components/guided/DecisionInbox';
 import { taskIdFromNodeId, type ModelUpgradeSession } from './components/guided/GuidedWorkbench';
 import { MobileWorkbench, useMobileViewport } from './components/guided/MobileWorkbench';
@@ -565,7 +566,13 @@ function AppContent() {
   }
 
   function openInboxItem(item: InboxResponse['items'][number]) {
-    navigate(item.kind === 'failed' ? { ...recoveryRoute(item.run_id), workspaceKey: assistantStore.getSnapshot().currentWorkspace?.workspace_key }
+    const wk = assistantStore.getSnapshot().currentWorkspace?.workspace_key;
+    if (item.kind === 'failed') {
+      navigate({ ...recoveryRoute(item.run_id), workspaceKey: wk });
+      return;
+    }
+    navigate(item.decision_id && wk
+      ? decisionLocatorToRoute({ workspaceKey: wk, runId: item.run_id, decisionId: item.decision_id, policyVersion: item.policy_version })
       : { view: 'run', runId: item.run_id, stage: item.target.stage });
   }
 
@@ -631,13 +638,18 @@ function AppContent() {
     }
     announcedFingerprints.current.add(episode);
     const source = assistantStore.getSnapshot().currentWorkspace;
-    const failed = visibleAttentionAlert.category === 'failed' && runId ? { ...recoveryRoute(runId), workspaceKey: source?.workspace_key } : null;
-    const NotificationCtor = failed && window.Notification ? class extends window.Notification {
+    const match = runId ? inboxState.items.find((it) => it.run_id === runId && it.decision_id) : undefined;
+    const clickRoute = visibleAttentionAlert.category === 'failed' && runId
+      ? { ...recoveryRoute(runId), workspaceKey: source?.workspace_key }
+      : match && match.decision_id && source?.workspace_key
+        ? decisionLocatorToRoute({ workspaceKey: source.workspace_key, runId: match.run_id, decisionId: match.decision_id, policyVersion: match.policy_version })
+        : null;
+    const NotificationCtor = clickRoute && window.Notification ? class extends window.Notification {
       constructor(title: string, options?: NotificationOptions) {
         super(title, options);
         this.onclick = () => {
           window.focus();
-          if (failed) navigate(failed);
+          navigate(clickRoute);
         };
       }
     } : window.Notification;
@@ -784,7 +796,10 @@ function AppContent() {
     serverConnected: mode === 'local', inLab, followedRun: followedRunRef.current, dockMounted: isDockMounted(),
     shownRun: effectiveRoute.view === 'run' ? { runId: effectiveRoute.runId, stage: effectiveRoute.stage } : null,
     recentRuns,
-    inboxItems: inboxState.items,
+    inboxItems: inboxState.items.map((item) => ({
+      ...item,
+      workspaceKey: briefingWorkspace?.workspace_key,
+    })),
     prefs: { termLens, theme, locale, sound: soundEnabled, motion: motionPreference, typewriter },
   }, {
     navigate: (next) => navigate(next),
