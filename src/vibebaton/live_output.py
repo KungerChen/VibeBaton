@@ -1,7 +1,7 @@
 """Readable text from the live output file of a running model call.
 
 The runner tees a provider CLI's stdout into ``<run_dir>/live/<artifact_key>.log`` unchanged.
-Reading turns each JSON event line of Codex, Claude or AGY into what the model said and which
+Reading turns each JSON event line of Codex, Claude, OpenCode or AGY into what the model said and which
 tool it called. The functions here only read the named file and keep no state.
 """
 
@@ -153,6 +153,22 @@ def render_line(line: str) -> str:
     name, kind = event.get("event"), event.get("type")
     if isinstance(name, str) and name in _AGY_EVENTS:
         return _render_agy(event)
+    # OpenCode wraps public text and tool activity in part. Tool inputs, outputs, reasoning
+    # and background job titles can contain private data and stay out of the readable view.
+    part = event.get("part")
+    if kind == "text" and isinstance(part, dict) and isinstance(part.get("text"), str):
+        return _line("", part["text"], MAX_LINE_CHARS)
+    if kind == "tool_use" and isinstance(part, dict):
+        tool, state = part.get("tool"), part.get("state")
+        status = state.get("status") if isinstance(state, dict) else None
+        if isinstance(tool, str) and tool and status in ("pending", "running", "completed", "error"):
+            return f"> {tool[:100]} [{status}]\n"
+    if kind == "background_wait":
+        jobs = event.get("jobs")
+        if isinstance(jobs, list) and jobs:
+            return f"[waiting] background jobs: {len(jobs)}\n"
+    if kind == "error" and not event.get("message") and isinstance(event.get("error"), dict):
+        return _line("[error] ", event["error"].get("name"), 120)
     if isinstance(kind, str) and kind in _CODEX_TYPES:
         return _render_codex(event)
     if isinstance(kind, str) and kind in _CLAUDE_TYPES:

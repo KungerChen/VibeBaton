@@ -231,11 +231,35 @@ class RenderLineTests(unittest.TestCase):
             "[error] stream disconnected\n",
         )
 
+    def test_opencode_progress_uses_only_public_fields(self) -> None:
+        def render(kind, **fields):
+            return render_line(json.dumps({"type": kind, **fields}))
+
+        self.assertEqual(render("text", part={"type": "text", "text": "ok"}), "ok\n")
+        self.assertEqual(render("text", part={"text": "x" * 2010}), "x" * 2000 + "\n")
+        self.assertEqual(render("text", text="legacy"), "legacy\n")
+        state = {"status": "completed", "input": {"command": "private"}, "output": "private"}
+        self.assertEqual(render("tool_use", part={"type": "tool", "tool": "read", "state": state}),
+                         "> read [completed]\n")
+        self.assertEqual(render("tool_use", part={"tool": "shell", "state": {"status": "error"}}),
+                         "> shell [error]\n")
+        self.assertEqual(render("error", error={"name": "APIError", "data": {"headers": "private"}}),
+                         "[error] APIError\n")
+        self.assertEqual(render("background_wait", jobs=[{"title": "private"}, {"title": "private"}]),
+                         "[waiting] background jobs: 2\n")
+        self.assertEqual(render("reasoning", part={"type": "reasoning", "text": "private"}), "")
+        self.assertEqual(render("step_finish", part={"tokens": {"input": 42}}), "")
+        for bad in (None, 123, [], {}, {"tool": 5}, {"tool": "read", "state": []}):
+            with self.subTest(bad=bad):
+                self.assertEqual(render("tool_use", part=bad), "")
+                self.assertEqual(render("text", part=bad), "")
+                self.assertEqual(render("background_wait", jobs=bad), "")
+
     def test_each_event_belongs_to_one_tool(self) -> None:
         # A top-level error is Codex's, so its message carries the marker instead of the generic rule.
         self.assertEqual(render_line('{"type":"error","message":"quota exceeded"}'), "[error] quota exceeded\n")
         self.assertEqual(render_line('{"type":"error"}'), "")
-        # A type outside the three lists is nobody's: the generic rule shows its text.
+        # An unrecognised event falls through: the generic rule shows its text.
         self.assertEqual(render_line('{"type":"message","text":"plain words"}'), "plain words\n")
         self.assertEqual(render_line('{"type":"stream_event","delta":"x","content":"shown first"}'), "shown first\n")
         self.assertEqual(render_line('{"type":"tool_call","name":"no text field"}'), "")

@@ -529,3 +529,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261219-075824-studio-startup | 2026-12-19 | 桌面启动本地版本校验、加速偏好和四层防护自检 | [LOG.md](LOG.md#20261219-075824-studio-startup) | 已自测，待用户验收
 20261219-120000-p33-launch | 2026-12-19 | 立项 Phase 33：无人值守模式与速赢批删减（暂不发车） | [LOG.md](LOG.md#20261219-120000-p33-launch) | 已立项，待发车
 20261219-125510-p33-canvas-model | 2026-12-19 | 画布按改派和实际调用显示模型 | [LOG.md](LOG.md#20261219-125510-p33-canvas-model) | 已自测，等候画面验收
+20261219-213110-studio-opencode-live | 2026-12-19 | Studio 显示 OpenCode CLI 正文、工具状态和后台等待 | [LOG.md](LOG.md#20261219-213110-studio-opencode-live) | 独立分支已自测，待加载和用户验收
