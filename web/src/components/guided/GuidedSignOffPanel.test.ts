@@ -7,6 +7,7 @@
  * within this whitelist. Browser inspection was blocked by the current approval policy.
  * Rollback reference: base commit 6ad1776 and this worktree's tracked diff; no commit was made.
  */
+import { receiptCases } from './gateReceipt.testSupport';
 import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -210,6 +211,9 @@ afterEach(() => {
 });
 
 describe('unattended sign-off', () => {
+  test.each(receiptCases)('%s receipt', (_, receipts, state) => {
+    expect(verificationState(receipts)).toBe(state);
+  });
   const t = MESSAGES.en.unattended;
   const limit = { warn: 3, stop: 5 };
   const limits = { invocations: limit, model_minutes: limit, reported_cost_usd: limit, rework: limit };
@@ -697,8 +701,8 @@ describe('verification result', () => {
     expect(verificationState([passing, passing])).toBe('passed');
     expect(verificationState([passing, gate])).toBe('failed');
     expect(verificationState([{ ...passing, exit_code: 1 }])).toBe('failed');
-    expect(verificationState([{ passed: true }])).toBe('failed');
-    expect(verificationState([{ command: 'npm test' }])).toBe('failed');
+    expect(verificationState([{ passed: true }])).toBe('unconfirmed');
+    expect(verificationState([{ command: 'npm test' }])).toBe('unconfirmed');
   });
 
   test('a re-integration that returned no gates shows "No gate records" in a neutral block, apart from the merge', async () => {

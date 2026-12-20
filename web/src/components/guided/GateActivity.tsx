@@ -1,3 +1,4 @@
+import { receiptHistory, receiptDetail, closesGate } from './gateReceipt';
 import { useEffect, useRef, useState } from 'react';
 import type { GateLiveLog, GateReceipt } from '../../api/client';
 import { formatDurationSec } from '../../engine/liveClock';
@@ -23,7 +24,7 @@ const copy = {
     earlierOutput: 'Earlier output is cut; this is the latest part.',
     outputRegionAria: 'Live gate output',
     backToLatest: 'Jump to latest',
-    passed: 'Passed', failed: 'Failed', exitCode: (code: number) => `exit code ${code}`,
+    exitCode: (code: number) => `exit code ${code}`,
     couldNotRun: (reason: string) => `Could not run: ${reason}`,
     took: 'took', output: 'End of the output',
   },
@@ -36,7 +37,7 @@ const copy = {
     earlierOutput: '已省略较早输出',
     outputRegionAria: '门禁实时输出',
     backToLatest: '回到最新',
-    passed: '通过', failed: '未通过', exitCode: (code: number) => `退出码 ${code}`,
+    exitCode: (code: number) => `退出码 ${code}`,
     couldNotRun: (reason: string) => `无法运行：${reason}`,
     took: '用时', output: '输出末尾',
   },
@@ -44,6 +45,8 @@ const copy = {
 
 /** A recorded `gate_started` event: one gate command that began running. */
 export interface GateStart {
+  gate_suite_id?: string;
+  candidate?: { candidate_id?: string; candidate_sha?: string };
   event_id: number;
   index: number;
   total: number;
@@ -71,32 +74,44 @@ function payloadOf(event: Record<string, unknown>): Record<string, unknown> {
   }
 }
 
-/** The newest gate command started for this target, when no receipt has been recorded after it. */
-export function runningGate(
-  events: readonly Record<string, unknown>[], receipts: readonly GateReceipt[] | null,
-  scope: GateActivityScope, targetId: string,
-): GateStart | null {
-  let latest: GateStart | null = null;
+function gateStarts(events: readonly Record<string, unknown>[]) {
+  const latestByTarget = new Map<string, RunningGateItem>();
   for (const event of events) {
     if (event.kind !== 'gate_started') continue;
     const p = payloadOf(event);
-    if (p.scope !== scope || p.target_id !== targetId || typeof p.log_key !== 'string') continue;
+    const scope = p.scope;
+    const targetId = p.target_id;
+    if ((scope !== 'task' && scope !== 'milestone' && scope !== 'final') || typeof targetId !== 'string') continue;
+    if (typeof p.log_key !== 'string') continue;
+    const key = `${scope}:${targetId}`;
     const id = Number(event.id);
-    if (latest && id < latest.event_id) continue;
-    latest = {
+    const prev = latestByTarget.get(key);
+    if (prev && id < prev.event_id) continue;
+    latestByTarget.set(key, {
+      scope,
+      target_id: targetId,
       event_id: id,
+      gate_suite_id: typeof p.gate_suite_id === 'string' ? p.gate_suite_id : undefined,
+      candidate: p.candidate as GateStart['candidate'],
       index: Number(p.index) || 1,
       total: Number(p.total) || 1,
       command: typeof p.command === 'string' ? p.command : '',
       timeout_sec: typeof p.timeout_sec === 'number' ? p.timeout_sec : null,
       log_key: p.log_key,
       created_at: Number(event.created_at) || 0,
-    };
+    });
   }
-  if (!latest) return null;
-  const start = latest;
-  const recordedAfter = (receipts ?? []).some((r) => r.scope === scope && r.target_id === targetId && r.event_id > start.event_id);
-  return recordedAfter ? null : latest;
+
+  return latestByTarget;
+}
+
+/** The newest gate command started for this target, when no receipt has been recorded after it. */
+export function runningGate(
+  events: readonly Record<string, unknown>[], receipts: readonly GateReceipt[] | null,
+  scope: GateActivityScope, targetId: string,
+): GateStart | null {
+  const latest = gateStarts(events).get(scope + ':' + targetId);
+  return latest && !receipts?.some(r => closesGate(r, latest)) ? latest : null;
 }
 
 /** All gate commands currently running across active tasks, milestones, and final sign-off, newest first. */
@@ -129,49 +144,22 @@ export function runningGates(
   }
   if (activeTargets.size === 0) return [];
 
-  const latestByTarget = new Map<string, RunningGateItem>();
-  for (const event of snapshot.events) {
-    if (event.kind !== 'gate_started') continue;
-    const p = payloadOf(event);
-    const scope = p.scope;
-    const targetId = p.target_id;
-    if ((scope !== 'task' && scope !== 'milestone' && scope !== 'final') || typeof targetId !== 'string') continue;
-    if (typeof p.log_key !== 'string') continue;
-    const key = `${scope}:${targetId}`;
-    if (!activeTargets.has(key)) continue;
-    const id = Number(event.id);
-    const prev = latestByTarget.get(key);
-    if (prev && id < prev.event_id) continue;
-    latestByTarget.set(key, {
-      scope,
-      target_id: targetId,
-      event_id: id,
-      index: Number(p.index) || 1,
-      total: Number(p.total) || 1,
-      command: typeof p.command === 'string' ? p.command : '',
-      timeout_sec: typeof p.timeout_sec === 'number' ? p.timeout_sec : null,
-      log_key: p.log_key,
-      created_at: Number(event.created_at) || 0,
-    });
-  }
-
   const running: RunningGateItem[] = [];
-  for (const item of latestByTarget.values()) {
+  for (const [key, item] of gateStarts(snapshot.events)) {
+    if (!activeTargets.has(key)) continue;
     if (item.scope === 'final' && lastFinalEnd > item.event_id) continue;
-    const closed = (receipts ?? []).some(
-      (r) => r.scope === item.scope && r.target_id === item.target_id && r.event_id > item.event_id,
-    );
-    if (!closed) running.push(item);
+    if (!receipts?.some(r => closesGate(r, item))) running.push(item);
   }
   return running.sort((a, b) => b.event_id - a.event_id);
 }
 
 /** The closing `Ran N tests … OK / FAILED (…)` lines of a unittest run, if the output has them. */
-export function testSummary(output: string): string | null {
+export function testSummary(output: string, allowOk = true): string | null {
   const ran = [...output.matchAll(/^Ran \d+ tests? in [\d.]+s\s*$/gm)].pop();
   if (!ran || ran.index === undefined) return null;
   const rest = output.slice(ran.index + ran[0].length);
   const verdict = /^(OK(?: \([^)]*\))?|FAILED \([^)]*\))\s*$/m.exec(rest);
+  if (verdict?.[1].startsWith('OK') && (!allowOk || ran[0].startsWith('Ran 0 '))) return ran[0].trim();
   return verdict ? `${ran[0].trim()} · ${verdict[1]}` : ran[0].trim();
 }
 
@@ -279,17 +267,16 @@ export function LiveGateView({ gate, locale, nowSec, log, failed, fillHeight = f
   );
 }
 
-function ReceiptRow({ receipt, locale }: { receipt: GateReceipt; locale: Locale }) {
+function ReceiptRow({ receipt, label, flag, suffix, locale }: ReturnType<typeof receiptHistory<GateReceipt>>[number] & { locale: Locale }) {
   const t = copy[locale];
-  const passed = receipt.exit_code === 0;
-  const summary = testSummary(receipt.output_tail);
+  const summary = testSummary(receipt.output_tail ?? '', flag === true);
   return (
-    <li className="gate-activity__receipt" data-field="gate-receipt" data-passed={passed}
+    <li className="gate-activity__receipt" data-field="gate-receipt" data-passed={flag}
       data-gate-environment-error={receipt.environment_error ? 'true' : undefined}>
       <code className="gate-activity__command">{receipt.command}</code>
       <p className="gate-activity__meta">
-        <strong className={passed ? 'gate-activity__pass' : 'gate-activity__fail'}>{passed ? t.passed : t.failed}</strong>
-        {' · '}{receipt.environment_error ? t.couldNotRun(receipt.environment_error) : t.exitCode(receipt.exit_code)}
+        <strong className={'gate-activity__' + suffix}>{label}</strong>
+        {' · '}{receiptDetail(receipt, t)}
         {' · '}{t.took} {formatDurationSec(receipt.duration_sec, locale)}
       </p>
       {summary ? <p className="gate-activity__summary">{summary}</p> : null}
@@ -328,7 +315,7 @@ export function GateActivity({ runId, scope, targetId, events, receipts, active,
       ) : null}
       {own.length > 0 ? (
         <ul className="gate-activity__receipts">
-          {own.map((receipt) => <ReceiptRow key={receipt.event_id} receipt={receipt} locale={locale} />)}
+          {receiptHistory(own, locale).map(row => <ReceiptRow key={row.receipt.event_id} {...row} locale={locale} />)}
         </ul>
       ) : null}
       {!live && own.length === 0 ? <p className="context-drawer__hint">{t.none}</p> : null}

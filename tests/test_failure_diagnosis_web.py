@@ -479,6 +479,8 @@ class WebStartAutoDiagnosisTests(_ServerCase):
         from vibebaton import cli
 
         self.enterContext(all_ready_host())
+        # 启动缓存键也会逐个查找二进制文件，与模拟扫描使用同一套路径。
+        self.enterContext(patch("vibebaton.cli_registry.resolve_cli_binary", side_effect=lambda name: f"/fake/bin/{name}"))
         fixture = self.enterContext(LineageFixture())
         fixture.add_commit(".gitignore", ".baton/\n", "Ignore runtime files")
         repo = fixture.repo.resolve()

@@ -5,6 +5,7 @@ import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
 import { ASSISTANT_STRINGS } from './components/assistant/strings';
 import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
+import { recoveryRoute } from './components/guided/recoveryCopy';
 import { openDecisionInbox } from './components/guided/DecisionInbox';
 import { taskIdFromNodeId, type ModelUpgradeSession } from './components/guided/GuidedWorkbench';
 import { OvernightBriefingDialog } from './components/guided/OvernightBriefingDialog';
@@ -554,6 +555,11 @@ function AppContent() {
     void refreshBriefing();
   }
 
+  function openInboxItem(item: InboxResponse['items'][number]) {
+    navigate(item.kind === 'failed' ? recoveryRoute(item.run_id, assistantStore.getSnapshot().currentWorkspace?.path)
+      : { view: 'run', runId: item.run_id, stage: item.target.stage });
+  }
+
   async function archiveInboxItem(item: { run_id: string }) {
     try {
       await client.archiveRun(item.run_id);
@@ -613,7 +619,18 @@ function AppContent() {
       return;
     }
     announcedFingerprints.current.add(episode);
-    dispatchBrowserNotification(visibleAttentionAlert, locale, notificationPermission, window.Notification);
+    const source = assistantStore.getSnapshot().currentWorkspace;
+    const failed = visibleAttentionAlert.category === 'failed' && runId ? recoveryRoute(runId, source?.path) : null;
+    const NotificationCtor = failed && window.Notification ? class extends window.Notification {
+      constructor(title: string, options?: NotificationOptions) {
+        super(title, options);
+        this.onclick = () => {
+          window.focus();
+          if (failed) navigate(failed);
+        };
+      }
+    } : window.Notification;
+    dispatchBrowserNotification(visibleAttentionAlert, locale, notificationPermission, NotificationCtor);
     playAttentionChime(visibleAttentionAlert.category, soundEnabled, soundVolume);
   });
 
@@ -827,7 +844,7 @@ function AppContent() {
                 <DecisionInbox locale={locale} items={inboxState.items} window={inboxState.window}
                   briefing={{ attention: briefing?.has_attention ?? false, onOpen: openBriefing }}
                   onArchive={archiveInboxItem}
-                  onOpen={(item) => navigate({ view: 'run', runId: item.run_id, stage: item.target.stage })} />
+                  onOpen={openInboxItem} />
               ) : undefined}
               onOpenSettings={() => openSettings('preferences')} onOpenLab={() => navigate({ view: 'lab' })}
               onOpenPalette={openPalette}
@@ -937,7 +954,7 @@ function AppContent() {
           }}
           onOpenItem={(item) => {
             setBriefingOpen(false);
-            navigate({ view: 'run', runId: item.run_id, stage: item.target.stage });
+            openInboxItem(item);
           }}
           onMarkRead={markBriefingRead}
         />

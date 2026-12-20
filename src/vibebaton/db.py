@@ -1537,6 +1537,14 @@ class StateStore:
                             or node_cycle(retries, node) != change.scope.event_id):
                         raise SchemaValidationError("Retry event does not open this node's cycle")
                     state = open_cycle(current, change)
+                    # 隔离修复先封存输出再交还。同一提交换周期时，审核的差异仍须从交还前的输入计算。
+                    retry = json.loads(stored["payload_json"])
+                    last = current.current_rounds[-1] if current.current_rounds else None
+                    if (node.node_kind == "milestone" and retry.get("mode") == "handoff" and last
+                            and last.output_candidate == current.candidate
+                            and retry.get("baseline_sha") == last.input_candidate.candidate_sha
+                            and retry.get("handoff_sha") == current.candidate.candidate_sha == state.candidate.candidate_sha):
+                        state = replace(state, superseded_candidates=(*state.superseded_candidates, last.input_candidate))
                     kind = "repair_cycle_opened"
                     event.update(previous_cycle=current.cycle, retry_event_id=change.scope.event_id)
                 else:

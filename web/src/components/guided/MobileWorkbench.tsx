@@ -1,3 +1,5 @@
+import { formatRoute } from '../../lib/hashRoute';
+import { recoveryCopy, recoveryRoute } from './recoveryCopy';
 import './MobileWorkbench.css';
 import { useEffect, useState } from 'react';
 import type {
@@ -167,7 +169,7 @@ export function MobileWorkbench({
   }, [runId]);
 
   useEffect(() => {
-    if (!runId || status !== 'FAILED' || typeof client.getRunHandoff !== 'function') return;
+    if (isRemoteSession || !runId || status !== 'FAILED' || typeof client.getRunHandoff !== 'function') return;
     let active = true;
     void client.getRunHandoff(runId).then((res) => {
       if (!active) return;
@@ -178,7 +180,7 @@ export function MobileWorkbench({
       }
     }).catch(() => {});
     return () => { active = false; };
-  }, [runId, status, client]);
+  }, [runId, status, client, isRemoteSession]);
 
   const targetId = activeLiveTarget(snapshot);
   const eventCount = snapshot?.events.length ?? 0;
@@ -249,7 +251,7 @@ export function MobileWorkbench({
   }
 
   async function submitRetry() {
-    if (!runId || busyAction) return;
+    if (isRemoteSession || !runId || busyAction) return;
     setBusyAction(true);
     try {
       await client.retryRun(runId, {
@@ -449,7 +451,9 @@ export function MobileWorkbench({
             );
           })}
 
-          {status === 'FAILED' ? (
+          {status === 'FAILED' && runId && isRemoteSession ? (
+            <a href={formatRoute(recoveryRoute(runId))}>{recoveryCopy[locale].desktop}</a>
+          ) : status === 'FAILED' && !isRemoteSession ? (
             <div className="mobile-workbench__decision" data-mobile-retry="true">
               <label className="mobile-workbench__metric-label">
                 {copy.mobileModelLabel}

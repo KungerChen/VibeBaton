@@ -1,3 +1,4 @@
+import { receiptCases } from './gateReceipt.testSupport';
 import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -82,6 +83,11 @@ afterEach(() => {
 });
 
 describe('collapsed dock', () => {
+  test.each(receiptCases)('%s receipt', (_, receipts, _state, flag) => {
+    useStorage({ [DOCK_OPEN_KEY]: 'open', [DOCK_TAB_KEY]: 'gates' });
+    const html = render({ receipts });
+    expect(html.match(/data-passed="([^"]+)"/)?.[1]).toBe(flag);
+  });
   test('is one line with the latest event and no tabs', () => {
     useStorage();
     const html = render();
@@ -829,7 +835,10 @@ describe('dock interactions', () => {
       expect(collectElements(dock.container, (el) => el.getAttribute('data-field') === 'live-output')).toEqual([]);
     });
 
-    test('gates tab shows running gate live output in the detail pane and hands off seamlessly to its receipt', async () => {
+    test.each([
+      [true, '1 passed in 15.2s', 'Passed'],
+      [false, 'Ran 0 tests in 0.1s', 'Failed'],
+    ] as const)('gates tab hands live output to the receipt and announces passed=%s', async (passed, output_tail, label) => {
       vi.useFakeTimers();
       const log: GateLiveLog = {
         run_id: 'run-abc123', log_key: 'task-T1-k-1', text: 'running test_one...\n', size: 20,
@@ -866,13 +875,15 @@ describe('dock interactions', () => {
       expect(detail.textContent).toContain('running test_one...');
 
       // When the running gate finishes and its receipt arrives, selection stays on that receipt without jumping.
-      const completedReceipt = receipt(11, 0, { command: 'pytest -q', output_tail: '1 passed in 15.2s' });
+      const completedReceipt = receipt(11, 0, { command: 'pytest -q', passed, output_tail });
       await dock.rerender({
         snapshot: { ...liveSnapshot, tasks: [{ id: 'T1', status: 'PASSED' }] },
         receipts: [receipt(5, 0), completedReceipt],
       });
       const updatedDetail = dock.one((el) => el.getAttribute('data-field') === 'gate-detail');
-      expect(updatedDetail.textContent).toContain('1 passed in 15.2s');
+      expect(updatedDetail.textContent).toContain(output_tail);
+      expect(updatedDetail.textContent).toContain(label);
+      expect(dock.one((el) => el.getAttribute('role') === 'status').textContent).toContain(label);
       expect(dock.one((el) => el.getAttribute('role') === 'status').textContent).toContain('T1');
     });
   });

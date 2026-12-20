@@ -56,20 +56,27 @@ describe('i18n guarantees', () => {
     ).options;
     const host = ts.createCompilerHost(options);
     const read = host.readFile;
-    // 英文缺键时中文多出属性，中文缺键时缺少必填属性。
-    const cases = [['en', 2353], ['zh', 2741]] as const;
+    const cases = ['en', 'zh'] as const;
+    const { en, zh } = MESSAGES;
+    const pair = `guideButton: text('${en.header.guideButton}', '${zh.header.guideButton}')`;
     const samples = new Map<string, string>();
-    for (const [locale] of cases) {
-      const key = `guideButton: '${MESSAGES[locale].header.guideButton}',`;
-      samples.set(`src/i18n/missing-${locale}.ts`, messageSource.replace(key, ''));
+    for (const locale of cases) {
+      const other = locale === 'en' ? zh : en;
+      samples.set(`src/i18n/missing-${locale}.ts`, messageSource.replace(
+        pair, `guideButton: text('${other.header.guideButton}')`,
+      ) + `
+        const { guideButton, ...incomplete } = MESSAGES.${locale}.header;
+        const header: Messages['header'] = incomplete;
+      `);
     }
     host.readFile = (path) => samples.get(path) ?? read(path);
     const program = ts.createProgram([...samples.keys()], options, host);
-    for (const [locale, code] of cases) {
+    for (const locale of cases) {
       const file = program.getSourceFile(`src/i18n/missing-${locale}.ts`)!;
       const diagnostics = program.getSemanticDiagnostics(file);
-      expect(diagnostics.map((d) => d.code), locale).toEqual([code]);
-      expect(ts.flattenDiagnosticMessageText(diagnostics[0].messageText, ' ')).toContain('guideButton');
+      expect(diagnostics.map((d) => d.code), locale).toEqual([2554, 2741]);
+      expect(file.text.slice(diagnostics[0].start!, diagnostics[0].start! + diagnostics[0].length!)).toBe('text');
+      expect(ts.flattenDiagnosticMessageText(diagnostics[1].messageText, ' ')).toContain('guideButton');
     }
   });
 

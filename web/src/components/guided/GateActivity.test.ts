@@ -1,3 +1,4 @@
+import { receiptCases } from './gateReceipt.testSupport';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -19,6 +20,23 @@ const receipt = (eventId: number, target: string, exit = 0, output = ''): GateRe
 });
 
 describe('runningGate', () => {
+  test.each(receiptCases)('%s receipt', (_, receipts, _state, flag) => {
+    const html = renderToStaticMarkup(createElement(GateActivity, {
+      runId: 'r', scope: 'milestone', targetId: 'M1', events: [], active: false, locale: 'zh', receipts,
+    }));
+    expect(html.match(/data-passed="([^"]+)"/)?.[1]).toBe(flag);
+  });
+  test('late receipts must match the running candidate, suite and command index', () => {
+    const start = started(8, 'milestone', 'M1');
+    const binding = { gate_suite_id: 'new', candidate: { candidate_id: 'C2' }, index: 1 };
+    const events = [{ ...start, payload: { ...JSON.parse(start.payload_json), ...binding } }];
+    const done = { ...receipt(9, 'M1'), ...binding };
+    for (const stale of [{ gate_suite_id: 'old' }, { candidate: { candidate_id: 'C1' } }, { index: 2 }]) {
+      const late = { ...done, ...stale };
+      expect(runningGate(events, [late], 'milestone', 'M1')).toMatchObject({ event_id: 8 });
+    }
+    expect(runningGate(events, [done], 'milestone', 'M1')).toBeNull();
+  });
   test('finds the newest start of this target that no later receipt closed', () => {
     const events = [started(1, 'milestone', 'M1'), started(2, 'milestone', 'M1', 2, 2), started(3, 'task', 'M1')];
     expect(runningGate(events, [], 'milestone', 'M1')).toMatchObject({ event_id: 2, index: 2, total: 2 });
@@ -90,6 +108,7 @@ describe('testSummary', () => {
     expect(testSummary('....\n------\nRan 1686 tests in 1657.348s\n\nFAILED (errors=2, skipped=10)\n'))
       .toBe('Ran 1686 tests in 1657.348s · FAILED (errors=2, skipped=10)');
     expect(testSummary('Ran 3 tests in 0.1s\n\nOK\n')).toBe('Ran 3 tests in 0.1s · OK');
+    expect(testSummary('Ran 0 tests in 0.1s\n\nOK')).toBe('Ran 0 tests in 0.1s');
     expect(testSummary('npm run build ok')).toBeNull();
   });
 });

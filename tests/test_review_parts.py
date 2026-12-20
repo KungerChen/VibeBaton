@@ -1,0 +1,99 @@
+import hashlib
+import json
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+from tests import test_repair_review as reviews
+from tests.test_engine_poll_and_cleanup import EngineHarness
+from vibebaton.config import ProviderConfig
+from vibebaton.review_parts import ReviewParts, SplitError, local_lineup
+from vibebaton.schemas import RunLimitPause
+
+
+class ReviewPartsTests(unittest.TestCase):
+    def test_complete_unicode_packet(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        files = {"F1": "中文🙂\r\n" * 300000, "F2": "验" * 190000,
+                 "H1": "diff --git a/a b/a\n+中文\ndiff --git a/b b/b\n+🙂"}
+        text = json.dumps(dict(criteria=["原文"], artifacts=files, approvals=["已批准"]),
+                          ensure_ascii=False, separators=(",", ":"))
+        self.assertGreater(len(text), 2_290_000)
+        packet = ReviewParts.create(root, text, files)
+        index = json.loads(packet.manifest.read_bytes())
+        chunks = [packet.manifest.parent / p["name"] for p in index["parts"]]
+        self.assertGreaterEqual(sum(p["source"] == "H1" for p in index["parts"]), 2)
+        data = b"".join(path.read_bytes() for path in chunks)
+        self.assertEqual(data, text.encode())
+        self.assertEqual(index["sha256"], hashlib.sha256(data).hexdigest())
+        self.assertEqual((packet.manifest.parent / "full.json").read_bytes(), data)
+        packet.verify()
+        with self.assertRaises(SplitError):
+            packet.verify("没有读取证明")
+        for path in (chunks[1], packet.manifest.parent / "full.json", packet.manifest):
+            original = path.read_bytes()
+            path.write_bytes(b"!" + original[1:])
+            with self.assertRaises(SplitError):
+                packet.verify()
+            path.unlink()
+            with self.assertRaises(SplitError):
+                packet.verify()
+            path.write_bytes(original)
+        index["parts"][0]["name"] = "../outside"
+        packet.manifest.write_text(json.dumps(index))
+        with self.assertRaises(SplitError):
+            packet.verify()
+
+    def test_transport_is_checked_for_every_seat(self):
+        providers = {p.name: p for p in (
+            ProviderConfig("remote", type="http", command=["codex", "exec"]),
+            ProviderConfig("codex", command=["other"]),
+            ProviderConfig("local", command=["codex.exe", "exec", "--model", "{model}", "-"]),
+        )}
+        seats = tuple(key + ":model" for key in providers)
+        self.assertEqual(local_lineup(providers, seats), ("local:model",))
+        with self.assertRaises(SplitError):
+            local_lineup(providers, seats[:2])
+
+
+class SplitDispatchTests(EngineHarness):
+    def setUp(self):
+        super().setUp()
+        reviews.ReviewIntegrationTests.prepare(self)
+        self.sample = replace(self.sample, max_chars=16000, approvals=("保留原文" * 10000,))
+        self.engine.cfg.providers["main"].command = ["codex", "exec", "--model", "{model}", "-"]
+
+    def review(self, *args, **kwargs):
+        root = self.engine._runtime_dir("v1")
+        manifest, = root.glob("review-*/manifest.json")
+        data = json.loads(manifest.read_bytes())
+        paths = [manifest.parent / p["name"] for p in data["parts"]]
+        raw = b"".join(p.read_bytes() for p in paths)
+        self.assertEqual(json.loads(raw)["approvals"], list(self.sample.approvals))
+        if self.tamper:
+            paths[-1].write_bytes(b"changed")
+        summary = "已核对 " + hashlib.sha256(b"review:" + raw).hexdigest()
+        return reviews.ReviewIntegrationTests.reply(self, dict(reviews.initial_pass(), summary=summary))
+
+    async def test_local_pass(self):
+        self.sample = replace(self.sample, approvals=("完整" * 1_145_000,))
+        self.tamper = False
+        self.cli.side_effect = self.review
+        self.assertEqual((await reviews.ReviewIntegrationTests.call(self)).verdict, "PASS")
+        self.assertEqual(self.cli.await_count, 1)
+
+    async def test_changed_before_acceptance(self):
+        self.tamper = True
+        self.cli.side_effect = self.review
+        with self.assertRaises(RunLimitPause):
+            await reviews.ReviewIntegrationTests.call(self)
+        self.assertEqual(self.cli.await_count, 1)
+        self.assertFalse(self.store.get_repair_state(self.node).reviews)
+
+    async def test_remote_never_receives_index(self):
+        self.engine.cfg.providers["main"].type = "http"
+        with self.assertRaises(RunLimitPause):
+            await reviews.ReviewIntegrationTests.call(self)
+        self.cli.assert_not_awaited()
+        self.assertFalse(reviews.ReviewIntegrationTests.events(self, "role_invoked"))

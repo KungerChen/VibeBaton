@@ -1650,7 +1650,12 @@ class BrainstormGuideTests(unittest.TestCase):
     def test_change_labels_match_the_studio_copy(self) -> None:
         messages_ts = (Path(__file__).resolve().parents[1] / "web" / "src" / "i18n" / "messages.ts").read_text(encoding="utf-8")
         for label, item_id in brainstorm._ITEM_LABELS.items():
-            self.assertIn(f"{item_id}: '{label}'", messages_ts, msg=f"Missing Studio label for {item_id}: {label}")
+            quoted = f"'{re.escape(label)}'"
+            self.assertRegex(
+                messages_ts,
+                rf"{item_id}: text\(({quoted}, '[^']*'|'[^']*', {quoted})\)",
+                msg=f"Missing Studio label for {item_id}: {label}",
+            )
         self.assertIn("`关于「${item}」，调整为：`", messages_ts)
         self.assertIn('`About "${item}", I want to change it to: `', messages_ts)
 

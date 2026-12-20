@@ -2,25 +2,10 @@
 // Phase 13 manual acceptance evidence, not part of the automated gate:
 // node tests/browser/p13_walkthrough.mjs DIST OUTPUT [en-light-1280x860]
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { Page, poller, walkthrough, focusState, viewport } from './walkthrough_driver.mjs';
 
-const [distArg, outputArg, only] = process.argv.slice(2);
-assert(distArg && outputArg, 'Usage: node tests/browser/p13_walkthrough.mjs DIST OUTPUT [en-light-1280x860]');
-const repo = fileURLToPath(new URL('../../', import.meta.url));
-const dist = resolve(distArg);
-const output = resolve(outputArg);
-assert(existsSync(join(dist, 'index.html')), `Studio build missing at ${dist}`);
-const cases = ['en', 'zh'].flatMap(locale => ['light', 'dark'].flatMap(theme => [1280, 375].map(width => {
-  const touch = width === 375;
-  const height = touch ? 812 : 860;
-  return { locale, theme, width, height, touch, name: `${locale}-${theme}-${width}x${height}` };
-})));
-assert(!only || cases.some(({ name }) => name === only), `Unknown fixture case ${only}`);
-
+const until = poller(13);
 const surfaces = [
   'html', '.assistant-root', '.assistant-root__surface', '[data-assistant-panel]',
   '.offline-guide', 'dialog[data-settings-centre]', 'dialog[data-command-palette]',
@@ -47,145 +32,11 @@ const copy = {
   },
 };
 
-async function until(check, label, timeout = 20000) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    const value = await check();
-    if (value) return value;
-    await delay(100);
-  }
-  throw new Error(`Timed out waiting for ${label}`);
-}
-
-const json = path => JSON.parse(readFileSync(path, 'utf8'));
-const expression = (fn, ...args) => `(${fn.toString()})(${args.map(value => JSON.stringify(value)).join(',')})`;
-
-function monitorPage(locale, theme, scopes) {
-  localStorage.setItem('vibebaton.locale', locale);
-  localStorage.setItem('vibebaton.theme', theme);
-  const layout = window.p13Layout = { widths: {}, samples: 0 };
-  const shortcut = window.p13Shortcut = { seen: 0, prevented: false };
-  window.addEventListener('keydown', (event) => {
-    if (event.key === '/' && (event.ctrlKey || event.metaKey) && !event.altKey) {
-      shortcut.seen += 1;
-      // The app handles Ctrl+/ in the same capture phase, so read the final state afterwards.
-      setTimeout(() => { shortcut.prevented = event.defaultPrevented; }, 0);
-    }
-  }, true);
-  function sample() {
-    layout.samples += 1;
-    for (const selector of scopes) {
-      for (const node of document.querySelectorAll(selector)) {
-        if (node.clientWidth && node.getClientRects().length) {
-          layout.widths[selector] = Math.max(layout.widths[selector] ?? 0, node.scrollWidth - node.clientWidth);
-        }
-      }
-    }
-    requestAnimationFrame(sample);
-  }
-  requestAnimationFrame(sample);
-}
-
-function focusState(selector) {
-  const node = document.querySelector(selector);
-  if (document.activeElement !== node) return null;
-  const style = getComputedStyle(node);
-  const outline = style.outlineStyle !== 'none'
-    && (style.outlineStyle === 'auto' || parseFloat(style.outlineWidth) > 0)
-    && !['transparent', 'rgba(0, 0, 0, 0)'].includes(style.outlineColor);
-  const shadow = /0px 0px 0px [1-9]\d*(?:\.\d+)?px/.test(style.boxShadow);
-  const box = node.getBoundingClientRect();
-  const x = (Math.max(0, box.left) + Math.min(innerWidth, box.right)) / 2;
-  const y = (Math.max(0, box.top) + Math.min(innerHeight, box.bottom)) / 2;
-  return {
-    visible: node.matches(':focus-visible') && (outline || shadow) && node.contains(document.elementFromPoint(x, y)),
-    label: (node.getAttribute('aria-label') || node.innerText || '').trim(),
-  };
-}
-
-class Page {
-  constructor(socket, result) {
-    this.socket = socket;
-    this.result = result;
-    this.pending = new Map();
-    this.nextId = 0;
-    socket.addEventListener('message', ({ data }) => {
-      const message = JSON.parse(data);
-      this.pending.get(message.id)?.(message);
-      if (message.method === 'Runtime.exceptionThrown') {
-        const { exceptionDetails } = message.params;
-        result.errors.push(exceptionDetails.exception?.description ?? exceptionDetails.text);
-      }
-    });
-  }
-
-  send(method, params = {}) {
-    const id = ++this.nextId;
-    return new Promise((done, fail) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        fail(new Error(`DevTools timed out: ${method}`));
-      }, 15000);
-      this.pending.set(id, response => {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        if (response.error) fail(new Error(response.error.message));
-        else done(response.result);
-      });
-      this.socket.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async read(fn, ...args) {
-    const { result, exceptionDetails } = await this.send('Runtime.evaluate', {
-      expression: expression(fn, ...args), returnByValue: true, awaitPromise: true,
-    });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-    return result.value;
-  }
-
-  text(selector) {
-    return this.read((value) => document.querySelector(value)?.innerText.trim(), selector);
-  }
-
-  wait(selector) {
-    return until(() => this.read(value => {
-      const node = document.querySelector(value);
-      return Boolean(node?.getClientRects().length && !node.disabled);
-    }, selector), selector);
-  }
-
-  async key(code, { ctrl = false, alt = false, shift = false, meta = false, text } = {}) {
-    const virtual = { Tab: 9, Enter: 13, Escape: 27, Slash: 191, KeyK: 75, ArrowDown: 40 }[code];
-    assert(virtual, `Unsupported key ${code}`);
-    const key = code === 'Slash' ? '/' : code === 'KeyK' ? 'k' : code;
-    const modifiers = (alt ? 1 : 0) | (ctrl ? 2 : 0) | (meta ? 4 : 0) | (shift ? 8 : 0);
-    const fields = { key, code, modifiers, windowsVirtualKeyCode: virtual, nativeVirtualKeyCode: virtual };
-    const character = text ?? (code === 'Enter' ? '\r' : undefined);
-    await this.send('Input.dispatchKeyEvent', character === undefined
-      ? { ...fields, type: 'rawKeyDown' }
-      : { ...fields, type: 'keyDown', text: character });
-    await this.send('Input.dispatchKeyEvent', { ...fields, type: 'keyUp' });
-  }
-
+class StudioPage extends Page {
   async focus(selector, attempts = 300) {
     await this.wait(selector);
-    if (this.result.touch) {
-      const point = await this.read(value => {
-        const node = document.querySelector(value);
-        node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-        const box = node.getBoundingClientRect();
-        const x = (Math.max(0, box.left) + Math.min(innerWidth, box.right)) / 2;
-        const y = (Math.max(0, box.top) + Math.min(innerHeight, box.bottom)) / 2;
-        if (!node.contains(document.elementFromPoint(x, y))) throw new Error(`Touch target is occluded: ${value}`);
-        return { x, y };
-      }, selector);
-      await this.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
-      await this.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      this.result.taps.push(selector);
-      return;
-    }
-    const initial = await this.read(focusState, selector);
+    if (this.result.touch) return this.tap(selector);
+    const initial = await this.read(focusState, selector, true);
     if (initial?.visible) {
       this.result.focus.push({ selector, label: initial.label });
       return;
@@ -207,7 +58,7 @@ class Page {
     const directions = internal ? [true, false] : [false, true];
     for (const shift of directions) {
       for (let attempt = 0; attempt < attempts; attempt += 1) {
-        const state = await this.read(focusState, selector);
+        const state = await this.read(focusState, selector, true);
         if (state?.visible) {
           this.result.focus.push({ selector, label: state.label });
           return;
@@ -218,27 +69,8 @@ class Page {
     throw new Error(`Cannot reach ${selector} with Tab`);
   }
 
-  async activate(selector) {
-    if (this.result.touch) {
-      await this.focus(selector);
-      return;
-    }
-    await this.focus(selector);
-    await this.key('Enter');
-  }
-
-  async capture(name, out, scrollTarget) {
-    if (scrollTarget) {
-      await this.read(selector => document.querySelector(selector)?.scrollIntoView({
-        block: 'center', inline: 'nearest', behavior: 'instant',
-      }), scrollTarget);
-    }
-    const { data } = await this.send('Page.captureScreenshot', { format: 'png' });
-    const png = Buffer.from(data, 'base64');
-    assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [this.result.width, this.result.height]);
-    const file = `${name}.png`;
-    writeFileSync(join(out, file), png);
-    this.result.screenshots.push(file);
+  reach(selector) {
+    return this.focus(selector);
   }
 }
 
@@ -292,19 +124,6 @@ async function collectLayout(page, result, label) {
   }
   result.layoutSamples += layout.samples;
 }
-
-async function viewport(page, scenario) {
-  const { touches, ...actual } = await page.read(() => ({
-    width: innerWidth, height: innerHeight, locale: document.documentElement.lang,
-    theme: document.documentElement.dataset.theme, touches: navigator.maxTouchPoints,
-  }));
-  assert.deepEqual(actual, {
-    width: scenario.width, height: scenario.height, locale: scenario.locale, theme: scenario.theme,
-  });
-  if (scenario.touch) assert.equal(touches, 5, 'Chromium emulated touch input');
-  return { ...actual, touches };
-}
-
 async function walk(page, fixture, server, out) {
   const { origin, runs, failedTaskId, verifyCommand, exitCode, stopPrompt } = fixture;
   const strings = copy[page.result.locale];
@@ -541,87 +360,14 @@ async function walk(page, fixture, server, out) {
   await collectLayout(page, page.result, 'offline walkthrough');
 }
 
-function start(exe, args, out, { env = process.env, stdin = 'ignore' } = {}) {
-  const child = spawn(exe, args, { cwd: repo, env, stdio: [stdin, 'pipe', 'pipe'], windowsHide: true });
-  child.stdout.pipe(createWriteStream(`${out}.stdout`));
-  child.stderr.pipe(createWriteStream(`${out}.stderr`));
-  child.on('error', error => { child.failure = error; });
-  child.stdin?.on('error', error => { child.failure = error; });
-  return child;
-}
-
-function processReady(child, check, label) {
-  return until(() => {
-    if (child.failure || child.exitCode !== null || child.signalCode !== null) {
-      throw child.failure ?? new Error(`${label} process exited (${child.exitCode ?? child.signalCode})`);
-    }
-    return check();
-  }, label);
-}
-
-async function devtoolsJson(port, path) {
-  const response = await fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(5000) });
-  assert(response.ok, `DevTools ${path}: ${response.status}`);
-  return response.json();
-}
-
-async function run(scenario) {
-  const caseDir = join(output, scenario.name);
-  const out = join(caseDir, 'out');
-  mkdirSync(caseDir);
-  mkdirSync(out);
-  const result = {
-    ...scenario, answer: null, stop: null, newConversation: null, dialog: null, palette: null,
-    shortcut: null, shortcuts: [], offline: null, screenshots: [], focus: [], taps: [], errors: [],
-    widths: {}, layoutSamples: 0, passed: false,
-  };
-  const pathSeparator = process.platform === 'win32' ? ';' : ':';
-  const server = start(process.env.P13_PYTHON ?? 'python',
-    ['-B', '-m', 'tests.browser.p13_fixture', dist, caseDir], join(out, 'studio'), {
-      env: {
-        ...process.env,
-        PYTHONPATH: [join(repo, 'src'), repo].join(pathSeparator),
-        VIBEBATON_DISABLE_MODEL_SYNC: '1',
-      },
-      stdin: 'pipe',
-    });
-  let chrome;
-  let socket;
-  let page;
-  try {
-    const manifest = join(caseDir, 'server.json');
-    const fixture = await processReady(server, () => existsSync(manifest) && json(manifest), 'the loopback Studio fixture');
-    assert.match(fixture.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
-    const profile = join(caseDir, 'chromium');
-    const flags = ['--headless=new', '--disable-gpu', '--disable-background-networking', '--disable-component-update',
-      '--disable-sync', '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0', `--user-data-dir=${profile}`];
-    if (process.env.P13_CHROME_NO_SANDBOX === '1') flags.push('--no-sandbox', '--in-process-gpu');
-    const executable = process.env.P13_CHROME ?? (process.platform === 'win32'
-      ? 'C:/Program Files/Google/Chrome/Application/chrome.exe' : 'chromium');
-    chrome = start(executable, [...flags, 'about:blank'], join(out, 'chromium'));
-    const portFile = join(profile, 'DevToolsActivePort');
-    const port = await processReady(chrome, () => existsSync(portFile) && readFileSync(portFile, 'utf8').split('\n')[0].trim(),
-      'the isolated Chromium DevTools port');
-    assert.match(port, /^\d+$/);
-    result.browser = (await devtoolsJson(port, '/json/version')).Browser;
-    const tabs = await devtoolsJson(port, '/json/list');
-    socket = new WebSocket(tabs.find(tab => tab.type === 'page').webSocketDebuggerUrl);
-    await until(() => socket.readyState === WebSocket.OPEN, 'the browser connection');
-    page = new Page(socket, result);
-    await page.send('Page.enable');
-    await page.send('Runtime.enable');
-    await page.send('Page.bringToFront');
-    await page.send('Browser.grantPermissions', {
-      origin: fixture.origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
-    }).catch(() => {});
-    const { locale, theme, width, height, touch } = scenario;
-    await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: touch });
-    await page.send('Emulation.setTouchEmulationEnabled', { enabled: touch, maxTouchPoints: touch ? 5 : 1 });
-    await page.send('Emulation.setEmulatedMedia', { features: [
-      { name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' },
-    ] });
-    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: expression(monitorPage, locale, theme, surfaces) });
-    await walk(page, fixture, server, out);
+await walkthrough({
+  phase: 13, PageClass: StudioPage, walk,
+  monitor: { boxes: surfaces },
+  initial: () => ({
+    answer: null, stop: null, newConversation: null, dialog: null, palette: null,
+    shortcut: null, shortcuts: [], offline: null, focus: [], taps: [], widths: {}, layoutSamples: 0,
+  }),
+  async verify(page, result, scenario) {
     result.viewport = await viewport(page, scenario);
     result.layout = { samples: result.layoutSamples, widths: result.widths };
     for (const selector of ['html', '[data-assistant-panel]', '.offline-guide', 'dialog[data-settings-centre]',
@@ -630,29 +376,5 @@ async function run(scenario) {
     }
     const overflowing = Object.entries(result.widths).filter(([, value]) => value !== 0);
     assert.deepEqual(overflowing, [], `Zero horizontal overflow: ${JSON.stringify(overflowing)}`);
-    assert.deepEqual(result.errors, []);
-    result.passed = true;
-  } catch (error) {
-    result.failure = error.stack;
-    if (page && socket.readyState === WebSocket.OPEN) {
-      result.debug = await page.read(() => ({
-        url: location.href, focus: document.activeElement?.outerHTML.slice(0, 400),
-        text: document.body?.innerText.slice(-3000), layout: window.p13Layout,
-      })).catch(() => null);
-    }
-    process.exitCode = 1;
-  } finally {
-    socket?.close();
-    chrome?.kill();
-    server.kill();
-    writeFileSync(join(out, 'result.json'), JSON.stringify(result, null, 2));
-    console.log(`${scenario.name} ${result.passed ? 'PASS' : 'FAIL'}, ${result.screenshots.length} screenshots in ${out}`);
-    if (result.failure) console.error(result.failure);
-  }
-  return result;
-}
-
-mkdirSync(output, { recursive: true });
-const matrix = [];
-for (const scenario of cases.filter(test => !only || test.name === only)) matrix.push(await run(scenario));
-writeFileSync(join(output, 'matrix.json'), JSON.stringify(matrix, null, 2));
+  },
+});

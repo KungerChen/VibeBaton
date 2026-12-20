@@ -122,7 +122,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
                 return (
                   <li key={item.id} className="decision-inbox__row">
                     <button type="button" className="decision-inbox__item" data-inbox-run={item.run_id}
-                      onClick={() => { setOpen(false); onOpen(item); }}>
+                      onClick={() => { setOpen(false); trigger.current?.focus(); onOpen(item); }}>
                       <span className="decision-inbox__item-heading">
                         <ShortRunId runId={item.run_id} />
                         <span className="decision-inbox__kind" data-kind={item.kind} data-severity={item.severity}

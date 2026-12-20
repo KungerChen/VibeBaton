@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 from . import review_repair as rr
+from .repair_recovery import milestone_budget
 from .unattended_meter import unchanged_attempts
 from .review_repair import ReviewRequest
 from .schemas import RunLimitPause, TaskTier
@@ -847,7 +848,8 @@ class RepairMixin:
         template = self._load_prompt_template(_engine.RoleConfig("repair", "", "", "prompts/repair_v1_worker.md")).strip()
         if not template:
             raise _engine.RepairStopped("missing_repair_template")
-        limit = (origin.repair_limit if milestone else spec.max_self_heal if spec.max_self_heal is not None
+        limit = (self._milestone_limit(self.store.get_repair_state(node)) if milestone else
+                 spec.max_self_heal if spec.max_self_heal is not None
                  else self.cfg.policies.max_self_heal_attempts)
         gate_result = json.dumps([_engine.evidence._payload(e) for e in events if e["kind"] == "gate_receipt"
                                   and origin.gate_suite and _engine.evidence._payload(e).get("gate_suite_id")
@@ -940,7 +942,7 @@ class RepairMixin:
                                 node, replace(item, billing_status="voided", void_reason="gate_environment"),
                                 expected_revision=state.revision, request_id=item.trigger_review_id,
                                 operation_id="void-" + charge["call_id"])
-                    if not exc.suite.environment_error and used >= limit and self.store.unattended_snapshot(rid):
+                    if not exc.suite.environment_error and used >= limit and (milestone or self.store.unattended_snapshot(rid)):
                         closed = self.store.get_repair_state(node)
                         if not _engine.rr.registered_dispatch(closed):
                             await self._stop_repair_budget(closed, task_id, mid)
@@ -986,29 +988,38 @@ class RepairMixin:
                                           payload=checked)
         return sealed
 
-    async def _budget_decision(self, node: _engine.NodeKey, mid: str, candidate_sha: str | None) -> bool:
+    def _milestone_limit(self, state: _engine.rr.NodeState) -> int:
+        return milestone_budget(self.store.get_events(state.node.run_id, limit=-1), state)[0]
+
+    async def _budget_decision(self, node: _engine.NodeKey, mid: str, candidate_sha: str | None, *, capped: bool = False) -> bool:
         marker = self.store.unattended_snapshot(node.run_id)
         if not marker:
             return False
         task = node.target_id if node.node_kind == "task" else None
         if marker.confirm_node_budget:
             await self._request_human_decision(
-                node.run_id, mid, "修复额度已用完。批准后重试该节点，拒绝后暂停。",
+                node.run_id, mid, ("自动返工已达两次。请获授权的接管者核对原始证据并交还。批准仅重试验收，拒绝后暂停。"
+                                   if capped else "修复额度已用完。批准后重试该节点，拒绝后暂停。"),
                 task_id=task, candidate_sha=candidate_sha, reason="budget_exhausted")
             raise _engine._ReviewWaiting()
         await self._emit_attention(node.run_id, "failed", "error", "修复额度已用完",
-                                   f"{node.target_id} 修复额度已用完。", "请检查失败记录后手动重试或放弃。",
+                                   f"{node.target_id} 修复额度已用完。",
+                                   "请获授权的接管者核对原始证据和两次返工记录后交还。" if capped else "请检查失败记录后手动重试或放弃。",
                                    milestone_id=mid, task_id=task)
         return True
 
     async def _stop_repair_budget(self, state: _engine.rr.NodeState, task_id: str | None, milestone_id: str) -> None:
         node = state.node
-        await self._budget_decision(node, milestone_id, state.candidate.candidate_sha)
+        transfer = {} if task_id else milestone_budget(self.store.get_events(node.run_id, limit=-1), state)[1]
+        if not transfer:
+            await self._budget_decision(node, milestone_id, state.candidate.candidate_sha)
         self.store.log_event(node.run_id, "repair_stopped", task_id=task_id, milestone_id=milestone_id,
                              payload=dict(reason="budget_exhausted", cycle=state.cycle, target_id=node.target_id,
                                           node_kind=node.node_kind, repairs_used=state.repairs_used,
                                           repair_limit=state.repair_limit, valid_rejects=state.valid_rejects,
-                                          unresolved=[i.id for i in state.unresolved]))
+                                          unresolved=[i.id for i in state.unresolved], **transfer))
+        if transfer:
+            await self._budget_decision(node, milestone_id, state.candidate.candidate_sha, capped=True)
         raise _engine.RepairStopped("budget_exhausted")
 
     async def invoke_repair(
@@ -1054,7 +1065,8 @@ class RepairMixin:
             raise _engine.RepairStopped("stale_self_heal")
         if _origin and not _offset and state != _origin:
             raise _engine.RepairStopped("stale_repair")
-        if state.repairs_used >= state.repair_limit and not (_offset and (task_id or _quota_resume)):
+        limit = state.repair_limit if task_id else self._milestone_limit(state)
+        if state.repairs_used >= limit and not (_offset and (task_id or _quota_resume)):
             await self._stop_repair_budget(state, task_id, milestone_id)
         plans = self._repair_snapshots(node.run_id)
         snapshot = _engine.rr.decode_repair_snapshot(plans[node.node_kind + ":" + (task_id or domain)])

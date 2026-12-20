@@ -1,3 +1,4 @@
+import { receiptCases } from './gateReceipt.testSupport';
 import { act, createElement, type ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -34,6 +35,12 @@ const ROWS = [
 ];
 
 describe('evidenceCell', () => {
+  test.each(receiptCases)('%s receipt', (_, receipts, state, flag) => {
+    const row = criterion(1, 'test', { receipts, state: 'receipt', result: 'passed' });
+    expect(evidenceCell(row)).toBe(`receipt_${state}`);
+    const html = draw(evidence({ criteria: [row] }));
+    expect(html.match(/data-passed="([^"]+)"/)?.[1]).toBe(flag);
+  });
   test('a row is passed only with a receipt whose latest result has exit code 0', () => {
     expect(ROWS.map(evidenceCell)).toEqual(['receipt_passed', 'files_only', 'not_linked', 'receipt_failed']);
     // The latest receipt of a command decides: failed then fixed is passed, passed then broken is failed.

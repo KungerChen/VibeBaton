@@ -4,6 +4,7 @@
 
 | 期 | 文档 | 简介 | 浏览器走查 |
 |---|---|---|---|
+| P33 | [RFC_STUDIO_WORKBENCH_P33.md](RFC_STUDIO_WORKBENCH_P33.md) | 无人值守模式与速赢批删减，五个里程碑已签收。[终审及回放](design/P33_FINAL_REVIEW_20261219.md)，2026-12-19 合入本地 `main` | 隔离验证 |
 | P32 | [RFC_STUDIO_WORKBENCH_P32.md](RFC_STUDIO_WORKBENCH_P32.md) | 自动升级与专精修复：问题清单、审核纠错、受权升档、修复范围、强制复审、恢复与 Studio 证据，七个里程碑，合入前收口拆分超长模块。2026-12-19 合入本地 main | — |
 | P31 | [RFC_STUDIO_WORKBENCH_P31.md](RFC_STUDIO_WORKBENCH_P31.md) | 默认模型随产品线解析、首次确认阵容、新型号提醒与刷新协调。2026-12-15 合入 `6185cf0` | ✓（隔离走查） |
 | P30 | [RFC_STUDIO_WORKBENCH_P30.md](RFC_STUDIO_WORKBENCH_P30.md) | 新手上路：新增提供方 `dsh_deepseek` 与补丁、命令行必需密钥按需注入、DSH 凭据 `refs` 读取与三处同口径就绪判断、前置条件（Node.js / Python）下载链接与一键安装、引导第一步行内编辑密钥与安装后重扫；`b52527d` 合入本地 `main` | ✓（隔离 17861 走查） |

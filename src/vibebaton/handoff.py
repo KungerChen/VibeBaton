@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import sqlite3
+from contextlib import nullcontext
 
 from pathlib import Path
 from typing import Any, Literal
@@ -239,12 +241,14 @@ def inspect_handoff(store: StateStore, repo: Path, cfg: BatonConfig, run_id: str
 
 def prepare_takeover_worktree(
     store: StateStore, repo: Path, cfg: BatonConfig, run_id: str, *, actor: str = "engine",
+    _conn: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """Check out the failed milestone branch and record its baseline for this failure."""
     # Serialize Git registration and baseline recording across the engine and Studio processes.
-    with store._connect() as conn:
-        conn.execute("PRAGMA busy_timeout = 60000")  # A concurrent preparation can be checking out a large tree.
-        conn.execute("BEGIN IMMEDIATE")
+    with (nullcontext(_conn) if _conn is not None else store._connect()) as conn:
+        if _conn is None:
+            conn.execute("PRAGMA busy_timeout = 60000")  # A concurrent preparation can be checking out a large tree.
+            conn.execute("BEGIN IMMEDIATE")
         run = store._find_run_row(conn, run_id)
         if run is None or run["status"] != RunStatus.FAILED.value:
             raise HandoffConflictError("RUN_NOT_FAILED", "Run is not failed.")

@@ -107,6 +107,7 @@ function FactsTable({ facts, locale }: { facts: DiagnosisFacts; locale: Locale }
 }
 
 export interface FailureDiagnosisDialogProps {
+  nested?: boolean;
   title: string;
   locale: Locale;
   data: RunDiagnosisResponse | null;
@@ -130,7 +131,7 @@ export interface FailureDiagnosisDialogProps {
  * Its only primary button is Send; fixes are confirmed in the drawer.
  */
 export function FailureDiagnosisDialog({
-  title, locale, data, load, client, diagnosing, sending, error, returnFocusTo, onRediagnose, onSend, onClose,
+  nested, title, locale, data, load, client, diagnosing, sending, error, returnFocusTo, onRediagnose, onSend, onClose,
 }: FailureDiagnosisDialogProps) {
   const copy = MESSAGES[locale].guided.m3.diagnosis;
   const dialogCopy = copy.dialog;
@@ -174,7 +175,7 @@ export function FailureDiagnosisDialog({
   }
 
   return (
-    <Modal open wide title={title} onClose={onClose}>
+    <Modal open wide nested={nested} title={title} onClose={onClose}>
       <div className="failure-diagnosis-dialog" data-failure-diagnosis-dialog="true">
         <section className="failure-diagnosis-dialog__section" aria-labelledby={factsId} data-section="facts">
           <h3 id={factsId} className="failure-diagnosis-dialog__heading">{dialogCopy.factsTitle}</h3>

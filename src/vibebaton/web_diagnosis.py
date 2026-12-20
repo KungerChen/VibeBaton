@@ -74,6 +74,7 @@ def _finish_in_background(
 def post_run_diagnosis(
     store: StateStore, config: BatonConfig, run_id: str, payload: dict[str, Any],
     *, credentials_path: Path, provider_ready: Callable[[str], bool],
+    dispatch: Callable[[diagnosis.DiagnosisStart], None] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Start a manual diagnosis with the captured workspace and return 202."""
     from .web_server import _BadRequest, _LineageError
@@ -112,10 +113,13 @@ def post_run_diagnosis(
             raise _LineageError("NO_READ_ONLY_TARGET", "No ready model can run a read-only diagnosis") from exc
         except DiagnosisError as exc:
             raise _LineageError("RUN_NOT_FAILED", str(exc)) from exc
-    threading.Thread(
-        target=_finish_in_background, args=(store, config, repo, start, credentials_path),
-        name=f"diagnosis-{run_id}", daemon=True,
-    ).start()
+    if dispatch:
+        dispatch(start)
+    else:
+        threading.Thread(
+            target=_finish_in_background, args=(store, config, repo, start, credentials_path),
+            name=f"diagnosis-{run_id}", daemon=True,
+        ).start()
     return 202, {
         "run_id": run_id, "diagnosis_id": start.diagnosis_id, "status": "running",
         "target": start.target["spec"], "heterogeneous": start.target["heterogeneous"],

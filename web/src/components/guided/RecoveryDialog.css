@@ -1,0 +1,12 @@
+.recovery-dialog {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.recovery-dialog :is(dl, p, dd) { margin: 0; }
+.recovery-dialog dl { display: grid; gap: .75rem; }
+.recovery-dialog dt { font-weight: var(--fw-strong); }
+.recovery-dialog summary { cursor: pointer; padding-block: .5rem; }
+.recovery-dialog pre { white-space: pre-wrap; font-size: var(--fs-meta); }

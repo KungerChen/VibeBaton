@@ -24,6 +24,50 @@ def _event_payload(event: Mapping[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def milestone_budget(events: Iterable[Mapping[str, Any]], state: NodeState, *,
+                     allow_direct_retry: bool = True) -> tuple[int, dict[str, Any]]:
+    """Count reservations across cycles, including unfinished writes and scoped heals."""
+    attempts: list[tuple[int, str | None]] = []
+    evidence = []
+    direct_retry = False
+    rejected = None
+    for event in events:
+        if event["kind"] == "failure_retried" and event["id"] == state.cycle:
+            retry = _event_payload(event)
+            direct_retry = (event.get("actor") == "human" and retry.get("source", "human") == "human"
+                            and not retry.get("mode") and not retry.get("decision_id")
+                            and state.node.target_id in retry.get("milestone_ids", ()))
+        if event.get("milestone_id") != state.node.target_id or event.get("task_id"):
+            continue
+        if event["kind"] == "repair_attempt_failed":
+            failure = _event_payload(event)
+            rejected = failure.get("evidence_key") if failure.get("result") == "rejected" else None
+        if event["kind"] in ("milestone_gate_failed", "milestone_rejected", "repair_scope_checked",
+                             "gate_receipt", "milestone_fix_applied", "milestone_fix_error"):
+            evidence.append(event["id"])
+        if event["kind"] == "milestone_fix_round":
+            data = _event_payload(event)
+            if data.get("round") != 0:
+                attempts.append((data["round"], data.get("call_id") or str(event["id"])))
+        elif event["kind"] == "milestone_fix_round_voided" and attempts:
+            number, key = attempts[-1]
+            data = _event_payload(event)
+            if number == data.get("round") and data.get("call_id", key) == key:
+                attempts[-1] = (number, None)
+    ids = [key for _, key in attempts if key]
+    if len(ids) >= 2:
+        # A human can explicitly retry a rejected, unintegrated draft once per
+        # request. This never restores an automatic heal or a handoff budget.
+        last = state.rounds[-1] if state.rounds else None
+        if (allow_direct_retry and direct_retry and rejected and last and last.failure_key == rejected and not last.output_candidate
+                and last.input_candidate.cycle < state.cycle and not state.repairs_used and repair_trigger(state)):
+            return min(state.repair_limit, 1), {}
+        return min(state.repair_limit, state.repairs_used), dict(
+            attempt_ids=ids, takeover_reason="milestone_auto_fix_limit",
+            candidate_id=state.candidate.candidate_id, evidence_event_ids=evidence)
+    return min(state.repair_limit, state.repairs_used + 2 - len(ids)), {}
+
+
 def _target_ids(payload: Mapping[str, Any], key: str) -> tuple[str, ...]:
     value = payload.get(key, [])
     if not isinstance(value, list) or any(not isinstance(v, str) or not v.strip() for v in value):

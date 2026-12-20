@@ -318,6 +318,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)/node-models"), "_get_run_node_models"),
     ("GET", re.compile(r"/api/runs/([^/]+)/rfc"), "_get_run_rfc"),
     ("GET", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_get_run_diagnosis"),
+    ("GET", re.compile(r"/api/runs/([^/]+)/recovery"), "_run_recovery"),
+    ("POST", re.compile(r"/api/runs/([^/]+)/recovery"), "_run_recovery"),
     ("GET", re.compile(r"/api/runs/([^/]+)/handoff"), "_get_run_handoff"),
     ("POST", re.compile(r"/api/runs/([^/]+)/handoff"), "_post_run_handoff"),
     ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_post_run_diagnosis"),
@@ -907,7 +909,7 @@ def _expected_workspace(payload: Mapping[str, Any]) -> tuple[str, int] | None:
 # These handlers check the expected workspace inside their own lock.
 _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
     "_post_run_control", "_post_run_approval_policy", "_post_run_translations", "_post_run_start",
-    "_post_run_repair_preview",
+    "_post_run_repair_preview", "_run_recovery",
     "_post_run_diagnosis", "_post_run_diagnosis_chat", "_post_workspace_open", "_get_run_case_export",
 })
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
@@ -3153,6 +3155,15 @@ def _spawn_run_daemon(server: _CanvasHTTPServer, run_id: str, failure_status: Ru
     return 200, {"daemon_pid": pid}
 
 
+def _launch_resolved(server: _CanvasHTTPServer, run_id: str, key: str | None = None,
+                     *, workspace: _RunReadWorkspace | None = None):
+    spawner = server.daemon_spawner or _spawn_detached_daemon
+    workspace = workspace or _RunReadWorkspace(server.store, server.repo_path, server.loader)
+    return workspace.store.launch_after_resolution(
+        run_id, lambda: spawner(workspace.repo, workspace.loader.path, run_id), idempotency_key=key,
+    )
+
+
 def _post_run_control_locked(server: _CanvasHTTPServer, run_id: str, body: dict[str, Any]) -> _JsonResponse:
     store = server.store
     run = store.get_run(run_id)
@@ -3548,9 +3559,9 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         for thread in threads:
             thread.join(None if deadline is None else max(0, deadline - monotonic()))
 
-    def _ensure_no_local_background_approval(self, run_id: str) -> None:
+    def _ensure_no_local_background_approval(self, run_id: str, *, repo_path: Path | None = None) -> None:
         with self._background_approvals_lock:
-            if any(repo == self.repo_path and active_run == run_id
+            if any(repo == (repo_path or self.repo_path) and active_run == run_id
                    for repo, active_run, _ in self._background_approvals):
                 raise ActiveRunError(f"Run {run_id} has a final approval running in the background")
 
@@ -5904,6 +5915,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
     def _get_run_diagnosis(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         self._send_json(*web_diagnosis.get_run_diagnosis(workspace.store, run_id, self.path))
 
+    def _run_recovery(self, run_id: str) -> None:
+        from .web_recovery import recovery
+
+        self._send_json(200, recovery(self, run_id))
+
     def _get_run_handoff(self, workspace: _RunReadWorkspace, run_id: str) -> None:
         store = _HandoffReadStore(workspace.store)
         run = _require_run(store, run_id)
@@ -6742,12 +6758,21 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if replay is not None:
             self._send_json(200, replay)
             return
+        info, retried = self._return_handoff(store, run_id, key, note, rerun_failed_tasks)
+        if retried.replayed:
+            self._send_json(200, web_diagnosis.retry_replay(store, run_id, payload, handoff_mode=True) or {})
+            return
+        self._send_retried(run_id, list(retried), milestone_id=info["milestone_id"],
+                           handoff_sha=info["head_sha"], applied=retried.applied)
+
+    def _return_handoff(self, store: StateStore, run_id: str, key: str | None,
+                        note: str | None = None, rerun_failed_tasks: bool | None = None):
+        repo, loader = self.server.repo_path, self.server.loader
         with store._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = store._find_run_row(conn, run_id)
             if row is None:
-                self._send_run_not_found(run_id)
-                return
+                raise _UnknownRun(run_id)
             if row["archived_at"] is not None:
                 raise RunTerminalError(run_id, "ARCHIVED")
             if row["status"] != RunStatus.FAILED.value:
@@ -6804,18 +6829,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     raise
                 # The handed-back commit cannot be attributed. Nothing was written or released.
                 raise _LineageError(exc.code.upper(), str(exc), changed_files=list(changed_files)) from exc
-        if retried.replayed:
-            self._send_json(200, web_diagnosis.retry_replay(store, run_id, payload, handoff_mode=True) or {})
-            return
-        pid = self._spawn_run_daemon(run_id, RunStatus.PAUSED)
-        if pid is None:
-            return
-        store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
-        self._send_json(200, {
-            "run_id": run_id, "status": RunStatus.RUNNING.value, "milestone_id": info["milestone_id"],
-            "handoff_sha": head_sha, "retried_tasks": list(retried), "daemon_pid": pid,
-            "applied": retried.applied,
-        })
+        return info, retried
 
     def _post_run_retry(self, run_id: str) -> None:
         """Retry a FAILED run from its failed tasks and milestones, in a fresh detached daemon."""
@@ -6829,7 +6843,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if replay is not None:
             self._send_json(200, replay)
             return
-        repo, cfg = self.server.repo_path, self.server.loader.current
+        task_ids = self._retry_failed(store, run, options)
+        if task_ids.replayed:
+            self._send_json(200, web_diagnosis.retry_replay(store, run_id, options) or {})
+            return
+        self._send_retried(run_id, task_ids, **({"applied": task_ids.applied} if task_ids.applied is not None else {}))
+
+    def _retry_failed(self, store: StateStore, run: dict[str, Any], options: dict[str, Any],
+                      *, workspace: _RunReadWorkspace | None = None):
+        run_id = run["id"]
+        repo, cfg = ((workspace.repo, workspace.loader.current) if workspace
+                     else (self.server.repo_path, self.server.loader.current))
         handoff.assert_takeover_worktrees_clean(store, repo, cfg, run_id)
         if run["status"] != RunStatus.FAILED.value:
             raise _LineageError("RUN_NOT_FAILED", f"Run {run_id} is {run['status']}, not FAILED")
@@ -6844,22 +6868,19 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             provider = retry_model.partition(":")[0]
             if provider not in _ready_providers(self._readiness(repo, cfg, force_refresh=True)):
                 raise _LineageError("PROVIDER_NOT_READY", f"Provider {provider!r} is not ready")
-        task_ids = web_diagnosis.retry_failed_run(
+        return web_diagnosis.retry_failed_run(
             store, run_id, options, cfg=cfg,
             before_retry=lambda: handoff.cleanup_takeover_worktrees(store, repo, cfg, run_id, refuse_dirty=True),
             resume_message="Run retry requested from the canvas",
         )
-        if task_ids.replayed:  # an earlier request with the same key won the transaction
-            self._send_json(200, web_diagnosis.retry_replay(store, run_id, options) or {})
-            return
+
+    def _send_retried(self, run_id: str, task_ids: list[str], **extra: Any) -> None:
         pid = self._spawn_run_daemon(run_id, RunStatus.PAUSED)
         if pid is None:
             return
-        store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
-        response = {"run_id": run_id, "status": RunStatus.RUNNING.value, "retried_tasks": task_ids, "daemon_pid": pid}
-        if task_ids.applied is not None:
-            response["applied"] = task_ids.applied
-        self._send_json(200, response)
+        self.server.store.log_event(run_id, "daemon_spawned", message=f"Detached daemon started (pid={pid})")
+        self._send_json(200, dict(run_id=run_id, status=RunStatus.RUNNING.value,
+                                  retried_tasks=task_ids, daemon_pid=pid, **extra))
 
     def _post_run_resolve(self, run_id: str) -> None:
         store = self.server.store
@@ -6941,11 +6962,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _LineageError("RUN_STATE_CONFLICT", str(exc)) from exc
         pid, run_status = None, result["run_status"]
         if result["should_start_daemon"]:
-            server = self.server
-            spawner = server.daemon_spawner or _spawn_detached_daemon
-            pid, run_status, error = store.launch_after_resolution(
-                run_id, lambda: spawner(server.repo_path, server.loader.path, run_id), idempotency_key=idempotency_key,
-            )
+            pid, run_status, error = _launch_resolved(self.server, run_id, idempotency_key)
             if error is not None:
                 self._send_json(500, {"run_id": run_id, "error": error})
                 return
