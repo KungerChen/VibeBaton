@@ -4,6 +4,7 @@
 
 | 期 | 文档 | 简介 | 浏览器走查 |
 |---|---|---|---|
+| P34a | [RFC_STUDIO_WORKBENCH_P34A.md](RFC_STUDIO_WORKBENCH_P34A.md) | 失败通知外部投递后置、零依赖安静时段（含 Windows `winreg` `TZI` 回退）、`#03` 手机签收目标透明、`#05` 通用决策定位协议、只读 `/api/inbox-briefing` 消除 5 秒双轮询、晨报并入 `DecisionInbox`（净减旧弹窗三件套）与 `#09` 暂停态在途审核；2026-12-20 合入 `main`（`6ad89fd8`，净增 `+452`） | — |
 | 前置修补 | [RFC_PRE_P34_SECURITY_GLOSSARY.md](RFC_PRE_P34_SECURITY_GLOSSARY.md) | SAFE-002 恢复写入限本机桌面、UI-003 晨报游标核验工作区身份、229 条术语库正文按需懒加载（首屏同步 JS gzip9 `682,639` → `565,201` 字节）；2026-12-20 合入 `main`（`4aaf3f5f`） | — |
 | 独立交付 | [RFC_STUDIO_UNIFIED_RECOVERY.md](RFC_STUDIO_UNIFIED_RECOVERY.md) | 统一修复窗口「修复并继续」（AC01–AC10）：单一恢复入口、可信回执判定、服务端计划与一次受理、里程碑隔离修复及 050aff 回放、返工收敛与无损分片审核；2026-12-20 与全项目 WSL2 加速及审核重试修复联合合入 `main`（`62e280e9`） | ✓（隔离与 7860 实测） |
 | P33 | [RFC_STUDIO_WORKBENCH_P33.md](RFC_STUDIO_WORKBENCH_P33.md) | 无人值守模式与速赢批删减，五个里程碑已签收。[终审及回放](design/P33_FINAL_REVIEW_20261219.md)，2026-12-19 合入本地 `main` | 隔离验证 |
