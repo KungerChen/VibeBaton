@@ -7052,3 +7052,11 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 2026-12-20 03:38 PST。用户明确要求将定向测试纳入加速开关，换会话或 AI 也能生效，替代此前定向固定本机的规则。独立 codex/wsl-targeted-default 从本地 main 7da84ec0 起步。原工作区和正在验收的统一修复窗口不动。
 - 根因是 run_tests_parallel.py 仅把全量导入分流器，regression_discovery.py 放行定向，重复请求也没有统一归属。此前 T03 的 183 例两边均通过，同文件 Windows 1782.243 秒、WSL2 38.024 秒，T08 原候选 390cad1f 按用户要求暂停 Windows 后，完整 7 模块走 WSL2，正式事件 95 用时 16.061 秒、82 通过。证据在公共 Git 目录 recovery/evidence 下。
 - 立项范围和验收见 docs/design/WSL_TARGETED_DEFAULT_20261220.md。承诺保留筛选、未提交代码、平台补验、人工关闭、全量入口和门禁凭据。预置现有 Web 依赖，未新增依赖。本机 Windows 和 WSL2 默认解释器都没有 pytest，WSL2 无 Node。待自举与独立验收，回退至集成前提交。
+
+<a id="20261220-050000-studio-delivery-authorization"></a>
+## 20261220-050000-studio-delivery-authorization  用户确认合并范围与仅此一次的代码量预算
+
+- 2026-12-20 04:54 PST 明确授权所有验收完成后，把统一修复窗口、全项目 WSL2 加速和审核误判修复一并合入本地 main，更新 7860 的 Studio，保留全部未提交内容，不推送。首次单独合入因自动审批要求明确授权而未执行。预演记录显示 20 个本地文件，提交前再备份、校验，并验证重叠文件可逆。
+- 加速运行 `run-20261220-034122-04dce18de7cc431fb2f9f9b24e93b57a` 的 6 项均已通过，第一次正式验收的 5 项门禁通过。独立审核发现备份目录误拒和重复校验、体量超额。第一次返工在独立副本修复过滤后按权限停在预算问题上，未接收为通过，保留原始现场。按用户 04:58 PST 决定，将本次共用上限 1,000 行写入 `docs/design/WSL_TARGETED_DEFAULT_20261220.md`，原始运行的立项副本保持不变。未改预算脚本、默认值或后续项目规则。
+- 审核重试修复 `726c5adb` 在独立分支保留，复现记录在 Git 公共目录 `wsl-targets/evidence/owner/api-retry-red.log`。只允许已识别的 Claude 传输、同会话、完整结构、唯一最终成功结果消除重试通知。其他错误继续阻断。真实 144 条记录在本地离线核对，正文与计量相同，WSL2 三模块 33 项通过。参见 `cli-retry-replay.json` 与 `api-retry-verified.log`，尚未部署。
+- 本次修订在独立集成分支上，主工作区基线 `7da84ec0`。下一步保留已通过的六项，按接管路径修复、交还、复审，再做合并验收。
