@@ -7150,3 +7150,21 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 前端：`typecheck` 零错误，`vitest run` `203/203` 文件、`3,343/3,343` 用例通过，`build -- --configLoader runner` 成功，`gen_studio_locations.py --check` 通过。
   - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/pre-p34-security-glossary`（提交 `864c468c`）通过，304 模块（WSL2 300 + Windows 15），4,544 例（4,537 通过，7 跳过，0 失败），257.945s；报告 `.git/vibebaton-regression/wsl-runs/864c468c0ba5-296b5f18895b/report.json`，SHA256 `54c871b3ba980f8b38a0e1d6082c45e19474a6e6f20442ee59801a17c9bc13cd`。
   - 独立只读审查：Claude Fable 5.2（Medium）结论 **`PASS_WITH_NOTES`**，AC01–AC05 全部通过，无阻塞问题，确认 `+283` 无冗余、`stubTestDom` 未削弱断言。非阻塞建议（409 后刷新工作区身份、远端恢复按钮提示等）留待 Phase 34a/34c 顺带收口。
+
+<a id="20261220-114200-phase34a-notify-inbox"></a>
+## 20261220-114200-phase34a-notify-inbox  Phase 34a：通知、定位与收件箱晨报合一
+
+- 2026-12-20 11:42 PST。基线 `4aaf3f5f`，分支 `feat/phase34a-notify-inbox`，隔离工作树 `D:\Projects\VibeBaton-wt-p34a`。原前置修补 RFC 已归档至 `docs/RFC_PRE_P34_SECURITY_GLOSSARY.md` 并登记 `docs/RFC_HISTORY.md`。
+- **施工路径**：
+  - 自举运行 `run-20261220-093324-020a254c7c674fb19fc3e7880795b7ca` 一次通过 `M1-T1`（`c8181e98`）、`M1-T3`（`8d5c0616`）、`M1-T4`（`03eab71c`）；`M1-T2` 完成后因 worker 内重复跑 Windows 重型测试超时，经宿主润色并 WSL2 复验 12 模块 377/377（润色后 3 模块 60/60）后经官方交还 `store.return_handoff_run`（`c356c399`）并验证通过。
+  - `M1-T6`（`56aefd79`）代码与门禁已通过，但在微观审校分片时命中引擎 Windows 缺陷：`review_parts.py` 用 `tempfile.mkdtemp` 创建 `review-*` 目录，Windows ACL 仅授 `SYSTEM`/`Administrators`/`OWNER RIGHTS`，导致 `codex_sub` 的 `--sandbox read-only` 无法读取 `manifest.json`（已记待后续引擎独立修复）。随后宿主在隔离分支接管完成 `M1-T5`（`1b2ab849`）、`M2-T1`（`50ab59fc`）、`M2-T2/T3`（`fde2f03e`）、`M2-T4`（`d1301b4b`，删除 `OvernightBriefingDialog.{tsx,css,test.ts}`，净减 1,282 行）、`M2-T5`（`400e6afa`）、类型修复（`0a7c9c66`）及审查阻塞修复（`2b997c47`）。
+- **改动摘要与行为变化**：
+  - 失败通知即时落库（`human_attention_required`），外部投递后置至 `_after_run_failed` 诊断 / `auto_apply` 之后（抽出 `attention_delivery.py`，`engine.py` 仅净增 `+7` 行）；`deep_link` 仅用于外发载荷不写入事件快照以保持 `test_unattended_baseline.py` 兼容；**行为变化**：`attention_delivery.py` 在诊断失败或无诊断时保留原始 `event.action_hint`，有诊断时拼接建议。
+  - 零依赖安静时段：`notifier.py` 新增 `resolve_timezone`（优先 `ZoneInfo`，`UTC`/`GMT`/固定偏移，Windows 无 `tzdata` 时经 `winreg` 读取系统 `TZI`），`PUT /api/notifications/settings`（`_LOCAL_DESKTOP_ONLY_HANDLERS` + `config_lock` 内 `expected_workspace` 核验）拒绝非法时区返回 `400`；`attentionAlerts.ts` 同口径只静默 `ready_for_final_gate` / `long_cooldown`，无补发定时器。
+  - `#03` 手机签收展示真实项目、运行、`base_ref` 与候选短 SHA，携带 `reviewed_merge_sha`，`409` 刷新不重试，目标不明禁用批准；`#05` `hashRoute.ts` 不再写入本机路径，四个入口统一走 `DecisionLocator`（`App.tsx` 直接缓存 `/api/inbox-briefing` 的 `workspace_key`），过期零替代按钮；`#09` 暂停态展示 `in_flight_review`。
+  - 新增只读 `GET /api/inbox-briefing`（注册在 `/api/inbox` 与 `/api/briefing` 前，`web_server.py` 仅净增 `+28` 行），消除 `App.tsx` 5 秒双轮询，`BriefingRunBlock.tsx` 迁入 `BatonApiClient`（签收页 `<ApprovalActivity>` 已透传 `client`）；`OvernightBriefingDialog` 三件套并入 `DecisionInbox`「离开期间」分区并删净。
+- **验证与独立审查**：
+  - `python -B -X utf8 scripts/size_budget.py --base 4aaf3f5f --max-net-total 1000` 通过：生产 `160,759 → 161,360`（`+601`），测试 `203,818 → 203,669`（`-149`），合计 **`+452`**（低于 `+500` 目标与 `+1,000` 上限）；`engine.py` `+7`、`web_server.py` `+28`，无新增超 1,500 行生产文件。
+  - 前端：`typecheck` 零错误，`vitest` `205/205` 文件、`3,378/3,378` 用例通过（203 文件 + 修复 1 行后 `App.test.ts` 与 `AssistantRoot.test.ts` 61/61），`build -- --configLoader runner` 成功，`gen_studio_locations.py --check` 通过，`SYNC_JS_GZIP9=568,749` 字节（`≤ 595,000`）。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/phase34a-notify-inbox`（提交 `2b997c47`）通过，307 模块（WSL2 303 + Windows 15），4,554 例（4,547 通过，7 跳过，0 失败），345.731s；报告 `.git/vibebaton-regression/wsl-runs/2b997c47050b-81cfed19bf83/report.json`，SHA256 `98cacd1d43c787b66f7f6c91e9487fe2745f3f7164285832d0a5ec9766c3b9ca`。Windows 原生 CPython 另已实测 11 条 `quiet_hours_cases.json` 夹具全过。
+  - Claude Fable 5.2（Medium）首轮审查提出 4 项阻塞（签收页缺 `client`、`workspace_key` 依赖未刷新的 store、旧弹窗断言迁移不全、Windows 缺 `tzdata` 致 `ZoneInfo` 失效），全部修复后复审结论 **`PASS_WITH_NOTES`**（无阻塞）。非阻塞备注（`App.test.ts` 补 `snapkey` 路由断言、`BriefingRunBlock.test.ts` 精确断言、`_WinRegistryTz` 秋季回拨 1 小时边界、前端 `UTC+08:00` 解析、以及 `review_parts.py` Windows ACL 修复）留待后续收口。
