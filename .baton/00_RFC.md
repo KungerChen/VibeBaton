@@ -1,72 +1,69 @@
-# VibeBaton Studio · Phase 34b：共享只读查询层、运行级深读与运行级对话
+# VibeBaton Studio · Phase 34c：受控决策卡、受控恢复卡与桌面安全收口
 
-**RFC v1.0 · 基线 `main@6ad89fd8`（Phase 34a 已合入并推送，`.bootstrap-runner` 已更新）**
+**RFC v1.0 · 基线 `main@2327a242`（Phase 34b 已合入并推送，`.bootstrap-runner` 已更新）**
 
-本期是 Phase 34（Studio 助手第一批）拆分为三小期（34a / 34b / 34c）后的第二期，聚焦「只读分诊更准、助手看得全 Phase 23–28 运行事实、同一次运行内切任务与跨 `tool_tier` 对话不断线」。后续 Phase 34c 负责受控决策卡与恢复卡。
+本期是 Phase 34（Studio 助手第一批）拆分为三小期（34a / 34b / 34c）的最后一期，聚焦「助手可提出待决策处置卡与统一恢复方案卡（经确认后在原有锁事务内执行），彻底杜绝非重入锁死锁与隐式 `local_desktop=True` 放行，并明确排除 `/finalize` 终审批准/回退」。
 
 ## Goals
 
-1. **共享只读查询层与 `assistant_tools_run.py` 瘦身（M1）**：抽取 `src/vibebaton/run_queries.py` 收拢 `assistant_tools_run.py`（基线 `1,824` 行）与 `web_server.py` 重复的只读运行派生逻辑（不改变既有 HTTP 成功响应顶层键），使 `assistant_tools_run.py` 行数净降。
-2. **补齐分诊与运行级只读事实（M1）**：扩展既有 `get_inbox_and_briefing`（严格只读：不推进游标、不清理执行锁）输出四态分诊、同运行全部待决策、`blocked_scope` 与当前失败轮次诊断归属；新增只读 `get_run_facts` 汇总签收证据（`evidence.derive_evidence`）、配额/冷却状态、人工接手状态（`handoff.inspect_handoff`）、节点模型（`diagnosis.node_models`）与统一修复预览摘要（复用 `web_recovery.py` 只读语义）。
-3. **拔除 DOM 爬虫与运行级对话（M2）**：移除 `App.tsx:361-385` 的 `querySelector` + `MutationObserver` DOM 爬虫，改为受控状态传递当前运行与选中任务；将 `assistant.py:1376` 会话作用域收口至 `(repo_root, workspace_generation, run_id)`（同运行切任务保留历史、跨 `tool_tier` 连续、预取上下文显式标注当前选中任务）；聊天日志写入 `run_id` 并兼容无 `run_id` 旧日志；提供 3 套确定性只读问答配方；仅在非默认表达风格下追加「先给结论」指令（不动默认提示词基线）。
+1. **无 handler 加锁助手函数与 `local_desktop` 显式传参（M1）**：抽出假设 `server._launch_lock` 与 `server.config_lock` 已持有的无 handler 执行函数（`_resolve_decision_locked` 与 `web_recovery.execute_recovery_locked`），避免从 `assistant_actions._confirm_locked` 回调时发生非重入锁死锁；移除 `assistant_actions.{confirm_card,refresh_card,dismiss_card}` 与 `web_assistant.post_card_{confirm,refresh,dismiss}` 的 `local_desktop: bool = True` 默认值，强制所有调用点显式传入。
+2. **受控待决策卡（M2）**：注册 `resolve_decision`（自动暴露 `propose_resolve_decision`）用于处置运行中的开放决策（`approve` / `reject`），`local_desktop_only=True`，指纹绑定 `decision_id` 与 `policy_version`，严格排除 `READY_FOR_FINAL_GATE` 及一切 `/finalize` 终审批准/回退操作。
+3. **受控恢复卡与远端桌面守卫（M2）**：注册 `execute_recovery`（自动暴露 `propose_execute_recovery`），严格复用 `web_recovery.py` 的 `{plan_id, expected_workspace}` 语义（`local_desktop_only=True`，绝不携带 `failure_round` 或换模型字段，指纹绑定 `plan_id`）；在工具描述中明确区分 `resume_run`（仅简单暂停续跑）与 `execute_recovery`（执行经核验的新鲜统一恢复方案）；核对远端 UI 恢复入口均禁用/隐藏 POST 执行按钮（收口前置修补期 Fable 备注 #3）。
 
-本期不做：受控决策卡与恢复卡（留 Phase 34c）；修改 `tests/test_assistant_conversation_modes.py` 钉住的默认提示词正文；向远端扩大任何权限。
+本期不做：将 `/finalize` 批准或回退放入决策卡；在恢复卡中加入换模型或 `failure_round` 参数；向远端开放任何桌面专属写权限。
 
 ## Constraints
 
-本期改动全部在隔离工作树 `D:\Projects\VibeBaton-wt-p34b`（分支 `feat/phase34b-run-queries-chat`）中完成，零新增外部依赖，不改动主工作区未提交文件、历史运行记录、预算脚本默认值或已确认的门禁命令。
+本期改动全部在隔离工作树 `D:\Projects\VibeBaton-wt-p34c`（分支 `feat/phase34c-controlled-cards`）中完成，零新增外部依赖，不改动主工作区未提交文件、历史运行记录、预算脚本默认值或已确认的门禁命令。
 
 ### 基线与动态体量预算
 
-- **代码基线（`main@6ad89fd8`）**：生产代码 `161,360` 行，测试代码 `203,669` 行，合计 `365,029` 行；`web_server.py` `8,043` 行，`engine.py` `5,335` 行，`assistant_tools_run.py` `1,824` 行，`assistant.py` `1,477` 行；首屏同步 JS gzip9 为 `568,749` 字节。
-- **动态预算（用户已批准）**：目标净增 `≤ +500` 行，机器硬限 `+1,000` 行（`python scripts/size_budget.py --base 6ad89fd8 --max-net-total 1000`）。
-- **超长文件与主包限制**：`web_server.py` 与 `engine.py` 单期各净增 `≤ 200` 行；`assistant_tools_run.py` 净降；`assistant.py` 保持 `< 1,500` 行；不新增超过 `1,500` 行的生产文件；`web/dist` 首屏同步 JS gzip9 `≤ 595,000` 字节。
+- **代码基线（`main@2327a242`）**：生产代码 `161,746` 行，测试代码 `204,158` 行，合计 `365,904` 行；`web_server.py` `8,029` 行，`engine.py` `5,335` 行，`assistant.py` `1,485` 行，`assistant_actions.py` `564` 行，`assistant_actions_run.py` `215` 行，`web_recovery.py` `309` 行。
+- **动态预算（用户已批准）**：目标净增 `≤ +500` 行，机器硬限 `+1,000` 行（`python scripts/size_budget.py --base 2327a242 --max-net-total 1000`）。
+- **超长文件与主包限制**：`web_server.py` 与 `engine.py` 单期各净增 `≤ 200` 行；`assistant.py` 保持 `< 1,500` 行；不新增超过 `1,500` 行的生产文件；`web/dist` 首屏同步 JS gzip9 `≤ 595,000` 字节。
 
 ### 安全、权限与经验库约束
 
-- **`UI-003`（跨工作区隔离）**：所有只读查询与预取严格绑定当前 `(repo_root, workspace_generation)`；切换运行或工作区时不得把旧工作区/旧运行事实带入新预取。
-- **严格只读保证**：`get_inbox_and_briefing` 与 `get_run_facts` 不得推进晨报游标、不得清理或接管执行锁、不得写入任何事件或状态库。
-- **默认提示词基线锁**：不得改动被 `tests/test_assistant_conversation_modes.py` 逐字钉住的默认系统提示词正文；「先给结论」仅在用户选择非默认表达风格时追加。
-- **前端契约守卫**：新增文案中英文键严格对称，英文纯 ASCII，不出现 `/opencode/i` 字样，不新增裸 `focus:outline-none` 或 `< 12px` 字号，每屏最多 1 个主按钮。
-- **顺带收口 Phase 34a 审查小备注**：在 `App.test.ts` 补一条校验 `snapkey` 实际进入哈希路由的断言（如涉及 `App.tsx`）。
+- **`SAFE-002`（桌面专属写操作）**：`resolve_decision` 与 `execute_recovery` 均须标记 `local_desktop_only=True`，远端调用 `confirm_card`/`refresh_card`/`dismiss_card` 一律返回 `403 LOCAL_DESKTOP_ONLY`；移除 `local_desktop: bool = True` 默认值，防止新入口静默绕过远端鉴权。
+- **`UI-003`（跨工作区隔离）**：决策卡与恢复卡均绑定 `workspace_generation`，恢复方案还须通过 `web_recovery._plan` 重算核对 `plan_id`；状态过期或切换工作区一律返回 `409` / `stale` 拒绝执行。
+- **防非重入锁死锁**：`assistant_actions._confirm_locked` 在持有 `server._launch_lock` 与 `server.config_lock` 的状态下回调执行函数，严禁在 `_resolve_decision_locked` / `execute_recovery_locked` 中再次申请这两把锁。
+- **终审隔离**：决策卡严格拒绝 `READY_FOR_FINAL_GATE` 及无开放决策的 `/finalize` 操作；`execute_recovery` 不得接受 `failure_round` 或 `retry_model` 参数。
+- **远端 UI 守卫**：确认并测试 `RecoveryDialog.tsx` 与其他恢复触发面在 `is_remote` 为真时禁用/隐藏恢复 POST 按钮，仅保留桌面跳转提示。
 
 ### 必须保证
 
-1. `src/vibebaton/run_queries.py` 抽离重复的只读派生逻辑后，`assistant_tools_run.py` 行数严格低于 `1,824` 行，且不破坏既有 HTTP 端点响应顶层键。
-2. `get_inbox_and_briefing` 严格只读（游标文件与执行锁零变化），返回四态分诊（`waiting_decision`、`waiting_recovery`、`ready_for_signoff`、`auto_waiting`）、`needs_human`、同运行全部待决策、`blocked_scope` 及 `diagnosis_matches_round`。
-3. `get_run_facts` 准确返回证据核对、配额/冷却状态、人工接手状态、节点模型与只读统一修复预览摘要。
-4. `App.tsx` 不再包含 `querySelector('.guided-relay__node--selected')` 或 `.node-detail-drawer__task-id` 等 DOM 爬虫代码；当前运行与选中任务通过受控状态传递。
-5. 同一运行内切换任务或跨 `tool_tier` 切换均保持会话连续，且新一轮预取上下文显式标注当前选中任务；聊天日志记录 `run_id` 并兼容无 `run_id` 的旧日志。
-6. 3 套只读配方零模型开销直到用户点击发送；默认提示词与 `tests/test_assistant_conversation_modes.py` 基线逐字一致。
+1. `assistant_actions.{confirm_card,refresh_card,dismiss_card}` 与 `web_assistant.post_card_{confirm,refresh,dismiss}` 不再拥有 `local_desktop: bool = True` 默认值，所有调用点显式传递。
+2. `_resolve_decision_locked` 与 `web_recovery.execute_recovery_locked` 均可在已持有 `server._launch_lock` + `server.config_lock` 的状态下无死锁执行。
+3. `resolve_decision` 卡片绑定 `decision_id` 与 `policy_version`，远端返回 `403 LOCAL_DESKTOP_ONLY`，过期决策返回 `stale`，且严格拒绝 `/finalize`（`READY_FOR_FINAL_GATE`）。
+4. `execute_recovery` 卡片绑定 `plan_id`（严禁携带 `failure_round` 或模型覆盖字段），远端返回 `403 LOCAL_DESKTOP_ONLY`，现场变化返回 `stale`，工具描述明确区分 `resume_run` 与 `execute_recovery`。
+5. 远端模式下恢复对话框禁用/隐藏 POST 执行按钮并提示桌面处理；同步更新 `tests/test_assistant_conversation_modes.py`、`tests/test_assistant_actions_parity.py` 及相关契约测试。
 
 ### 只需接受
 
-1. 旧聊天日志无 `run_id` 时按兼容模式可读，不回填改写历史日志。
-2. `get_run_facts` 在缺少仓库 Git 状态或无修复计划时返回结构化 `available: false` / `null` 字段，不抛异常、不伪造数据。
+1. 旧式无 `decision_id` 的画布决策 POST 继续保留在原有 HTTP handler 中，但助手决策卡只允许针对明确的开放 `decision_id` 发起。
+2. 已有 `resume_run` 保持原有行为不变，仅通过工具描述与文档明确其与 `execute_recovery` 的职责分工。
 
 ## Milestones
 
-### M1 · 共享只读查询层 `run_queries.py` 与运行级事实工具
+### M1 · 无 handler 加锁助手函数与 `local_desktop` 显式传参
 
-1. 新增 `src/vibebaton/run_queries.py`：收拢 `assistant_tools_run.py` 与 `web_server.py` 重复的只读运行摘要、证据、待决策、阻塞范围、配额冷却、人工接手、节点模型、四态分诊与修复预览辅助；`assistant_tools_run.py` 改为委托调用并显著瘦身（`< 1,824` 行）。
-2. 扩展 `get_inbox_and_briefing`（保持严格只读，兼容原有 `inbox` / `briefing` / `scope_deferrals` 键），新增 `triage`（四态归类、`needs_human`、同运行全部待决策、`blocked_scope`、`diagnosis_matches_round`）。
-3. 新增只读工具 `get_run_facts`（参数 `run_id`），复用 `run_queries.py` 返回 `evidence`、`quotas`、`handoff`、`node_models` 与只读 `recovery_preview`（复用 `web_recovery.py` 语义）。
+1. 在 `web_server.py` 提取 `_return_handoff_for_server`、`_retry_failed_for_server`（不依赖 HTTP handler）与 `_resolve_decision_locked`（假设调用方已持有 `server._launch_lock` 与 `server.config_lock`，拒绝 `READY_FOR_FINAL_GATE`）；在 `web_recovery.py` 提取 `execute_recovery_locked(server, rid, plan_id, *, locale="zh")`。
+2. 移除 `assistant_actions.{confirm_card,refresh_card,dismiss_card}` 和 `web_assistant.post_card_{confirm,refresh,dismiss}` 的 `local_desktop: bool = True` 默认值，并同步更新所有调用点与测试。
 
-### M2 · 拔除 DOM 爬虫、运行级对话、3 套配方与「先给结论」
+### M2 · 受控决策卡、受控恢复卡、远端 UI 守卫与契约测试同步
 
-1. 移除 `App.tsx:361-385` DOM 爬虫，在 `GuidedWorkbench.tsx` 新增受控 `onSelectedTaskChange` 回调传入 `assistantStore.setView(...)`。
-2. 更新 `assistant.py:1376` 会话作用域为 `(repo_root, workspace_generation, run_id)`（同运行切任务、跨 `tool_tier` 连续；切换工作区或运行仍隔离），预取/当前视图上下文显式标注 `task_id`；`assistant.py` 行数严格保持 `< 1,500`。
-3. 聊天日志记录 `run_id`（`assistant_memory.py` / `assistant_export.py` 向后兼容无 `run_id` 旧日志）；新增 3 套确定性只读问答配方（「能否直接合入核对」「当前阻塞与下一步」「失败原因与恢复选项」）；非默认表达风格下追加「先给结论」指令，不动默认提示词基线。
+1. 在 `assistant_actions_run.py` 注册 `resolve_decision`（`local_desktop_only=True`，`lock_mode="locked"`，指纹绑定 `decision_id` + `policy_version`，明确排除 `/finalize`）与 `execute_recovery`（`local_desktop_only=True`，`lock_mode="locked"`，严格复用 `web_recovery` `plan_id` 语义，无 `failure_round` 或模型覆盖字段）；澄清 `resume_run` 工具描述。
+2. 核对远端 UI 恢复表面（`RecoveryDialog.tsx`、`ContextDrawer.tsx`）在 `is_remote` 时禁用/隐藏 POST 按钮并补齐断言。
+3. 同步更新 `tests/test_assistant_actions_parity.py`、`tests/test_assistant_conversation_modes.py`（及适用处 `NodeDetailDrawer.test.ts`），新增死锁回归、`LOCAL_DESKTOP_ONLY` 拒绝、过期 `plan_id`/`policy_version` 拒绝及 `/finalize` 排除测试。
 
 ## Verification & Acceptance Criteria
 
-1. **AC01　共享查询层与体积瘦身。** `run_queries.py` 被 `assistant_tools_run.py`（及适用处 `web_server.py`）复用，`assistant_tools_run.py` 行数严格 `< 1,824` 行，既有 HTTP 接口响应顶层键不变。
-2. **AC02　严格只读四态分诊。** `get_inbox_and_briefing` 调用前后晨报游标文件与执行锁零变化；正确输出四态归类、`needs_human`、同运行全部待决策（突破每运行 1 条限制）、`blocked_scope` 及 `diagnosis_matches_round`。
-3. **AC03　运行级事实工具 `get_run_facts`。** 准确返回证据核对、配额冷却、人工接手状态、节点模型与只读修复预览摘要；缺失时结构化降级且零写操作。
-4. **AC04　拔除 DOM 爬虫。** `App.tsx` 不再包含 `.guided-relay__node--selected` 或 `.node-detail-drawer__task-id` 的 `querySelector` 爬虫，受控回调同步 `assistantStore.setView`。
-5. **AC05　运行级对话与跨 `tool_tier` 连续性。** 同运行切任务保留历史且新预取标明新 `task_id`；跨 `tool_tier` 切换保留历史；切运行或工作区仍隔离；聊天日志写入 `run_id` 且旧日志无 `run_id` 可读。
-6. **AC06　3 套只读配方与「先给结论」。** 3 套配方中英文对称、点击预填不自动发起写操作；非默认表达风格追加「先给结论」，默认提示词与 `tests/test_assistant_conversation_modes.py` 逐字一致。
-7. **AC07　质量、体量与包体积门禁。** 五道正式门禁全部通过；`python scripts/size_budget.py --base 6ad89fd8 --max-net-total 1000` 通过（目标 `≤ +500`，上限 `+1,000`）；`web_server.py`、`engine.py` 各净增 `≤ 200`，`assistant.py` `< 1,500`，`SYNC_JS_GZIP9 ≤ 595,000` 字节。
+1. **AC01　移除隐式 `local_desktop=True` 默认值。** `assistant_actions` 与 `web_assistant` 的卡片确认/刷新/关闭入口全部要求显式关键字参数 `local_desktop`，无隐式放行默认。
+2. **AC02　无死锁锁内执行。** 通过 `confirm_card` 触发 `resolve_decision` 与 `execute_recovery` 在已持有 `_launch_lock` + `config_lock` 下正常执行完成，无非重入锁死锁。
+3. **AC03　受控决策卡与 `/finalize` 排除。** `resolve_decision` 正确处置开放决策并绑定 `decision_id` 与 `policy_version`；远端返回 `403 LOCAL_DESKTOP_ONLY`；过期策略版本返回 `stale`；`READY_FOR_FINAL_GATE` 或无开放决策时严格拒绝。
+4. **AC04　受控恢复卡与 `resume_run` 分工。** `execute_recovery` 严格复用 `web_recovery` `plan_id` 校验且不接受 `failure_round` / `retry_model`；远端返回 `403 LOCAL_DESKTOP_ONLY`；现场变化返回 `stale`；工具描述清晰区分 `resume_run` 与 `execute_recovery`。
+5. **AC05　远端 UI 恢复按钮守卫。** 远端模式下 `RecoveryDialog` 不渲染可点击的恢复 POST 按钮，并给出本机桌面提示。
+6. **AC06　质量、体量与包体积门禁。** 五道正式门禁全部通过；`python scripts/size_budget.py --base 2327a242 --max-net-total 1000` 通过（目标 `≤ +500`，上限 `+1,000`）；`web_server.py`、`engine.py` 各净增 `≤ 200`，`assistant.py` `< 1,500`，`SYNC_JS_GZIP9 ≤ 595,000` 字节。
 
 里程碑审核按顺序运行以下命令，开发与任务内只跑定向验证。
 
@@ -78,4 +75,4 @@ npm --prefix web run build -- --configLoader runner
 python scripts/gen_studio_locations.py --check
 ```
 
-终审由宿主运行 `python scripts/size_budget.py --base 6ad89fd8 --max-net-total 1000` 并核对首屏同步 JS gzip9 `≤ 595,000` 字节。回退方式：在隔离工作树 `git revert` 本次合并提交，保留聊天历史、用户设置与主工作区未提交文件。
+终审由宿主运行 `python scripts/size_budget.py --base 2327a242 --max-net-total 1000` 并核对首屏同步 JS gzip9 `≤ 595,000` 字节。回退方式：在隔离工作树 `git revert` 本次合并提交，保留聊天历史、用户设置与主工作区未提交文件。
