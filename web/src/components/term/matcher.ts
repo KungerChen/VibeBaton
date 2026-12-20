@@ -1,4 +1,4 @@
-import { GLOSSARY } from '../../data/glossary';
+import { GLOSSARY_INDEX } from '../../data/glossary';
 import type { Locale } from '../../i18n/messages';
 
 export const FORBIDDEN_TERM_SELECTOR = 'button, a, input, textarea, select, summary, label, [role="tab"], pre, code, .react-flow__node, .react-flow__viewport, [data-term-skip]';
@@ -22,7 +22,7 @@ const exclusions = [
 ];
 
 function patterns(locale: Locale) {
-  return GLOSSARY.filter((entry) => entry.autoMatch === true).flatMap((entry) =>
+  return GLOSSARY_INDEX.filter((entry) => entry.autoMatch === true).flatMap((entry) =>
     [entry.term, ...(entry.aliases ?? [])].flatMap((phrase) => {
       const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       if (/\p{Script=Han}/u.test(phrase)) {

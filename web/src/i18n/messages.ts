@@ -3551,6 +3551,9 @@ function messages(locale: Locale) {
     },
     projectDefaults: projectDefaultsMessages(locale),
     glossary: {
+      loading: text('Loading glossary...', '正在加载术语…'),
+      loadFailed: text('Could not load glossary.', '术语加载失败。'),
+      retry: text('Retry', '重试'),
       open: text('Glossary', '术语表'),
       title: text('Glossary', '术语表'),
       all: text('All', '全部'),

@@ -2,7 +2,7 @@
 import { act, createElement, Fragment } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { GLOSSARY, GLOSSARY_BY_ID, searchGlossary } from '../../data/glossary';
+import { loadGlossary, GLOSSARY_INDEX_BY_ID, searchGlossary } from '../../data/glossary';
 import { I18nProvider } from '../../i18n';
 import { TestDocument, TestElement, TestNode, collectElements, propsOf } from '../../testSupport/reactDom';
 import { stripInlineMarkdown } from '../ui/MarkdownView';
@@ -22,6 +22,9 @@ import {
   setTermLensOn,
   toggleTermLens,
 } from './termStore';
+
+const entries = await loadGlossary();
+const byId = new Map(entries.map(entry => [entry.id, entry]));
 
 type ListenerEntry = {
   listener: EventListenerOrEventListenerObject;
@@ -542,17 +545,17 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
     expect(container.textContent).toContain('RFC');
     expect(container.textContent).toContain('The Plan DAG comes from the RFC.');
 
-    expect(searchGlossary('rfc', 'en').map((e) => e.id)).toContain('rfc');
-    expect(searchGlossary('任务地图', 'zh').map((e) => e.id)).toContain('plan-dag');
+    expect(searchGlossary(entries, 'rfc', 'en').map((e) => e.id)).toContain('rfc');
+    expect(searchGlossary(entries, '任务地图', 'zh').map((e) => e.id)).toContain('plan-dag');
 
-    const enCard = termCardContent('rfc', 'en');
-    const zhCard = termCardContent('rfc', 'zh');
+    const enCard = termCardContent(byId.get('rfc'), 'en');
+    const zhCard = termCardContent(byId.get('rfc'), 'zh');
     expect(enCard).toMatchObject({ id: 'rfc', term: 'RFC' });
     expect(enCard?.plain.length).toBeGreaterThan(0);
     expect(enCard?.pro.length).toBeGreaterThan(0);
     expect(enCard?.related.length).toBeGreaterThan(0);
     expect(zhCard?.oneLiner).toMatch(/\p{Script=Han}/u);
-    expect(termCardContent('no-such-term', 'en')).toBeNull();
+    expect(termCardContent(byId.get('no-such-term'), 'en')).toBeNull();
   });
 
   // 2. Known words & Reset (AC 9)
@@ -695,13 +698,13 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
   // 4. Controlled matcher & Glossary autoMatch invariants (AC 10)
   test('AC 10: glossary autoMatch flags unambiguous technical terms and never flags ambiguous everyday words', () => {
     for (const id of ['rfc', 'plan-dag', 'milestone', 'commit', 'merge-conflict', 'acceptance-criteria']) {
-      const entry = GLOSSARY_BY_ID[id] as (typeof GLOSSARY)[number] & { autoMatch?: boolean };
+      const entry = GLOSSARY_INDEX_BY_ID[id]!;
       expect(entry, `missing glossary entry ${id}`).toBeDefined();
       expect(entry.autoMatch, `${id} should have autoMatch: true`).toBe(true);
     }
 
     for (const id of ['build', 'model', 'log', 'tag', 'push', 'pull', 'switch', 'request', 'api', 'token', '404', '500']) {
-      const entry = GLOSSARY_BY_ID[id] as (typeof GLOSSARY)[number] & { autoMatch?: boolean };
+      const entry = GLOSSARY_INDEX_BY_ID[id]!;
       expect(entry, `missing glossary entry ${id}`).toBeDefined();
       expect(Boolean(entry.autoMatch), `${id} must NOT have autoMatch: true`).toBe(false);
     }
@@ -932,7 +935,7 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
 
     await fireEvent(mark, 'click', { pointerType: 'mouse' });
 
-    const rfcCard = termCardContent('rfc', 'en')!;
+    const rfcCard = termCardContent(byId.get('rfc'), 'en')!;
     const dialogPopover = collectElements(dialog, (el) => el.textContent.includes(rfcCard.plain));
     expect(dialogPopover.length).toBeGreaterThan(0);
 
@@ -961,7 +964,7 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
 
     const mark = findMarks()[0];
     assert(mark, 'missing .term-mark');
-    const rfcCard = termCardContent('rfc', 'en')!;
+    const rfcCard = termCardContent(byId.get('rfc'), 'en')!;
 
     // Cancel before 350ms
     await fireEvent(mark, 'pointerover', { pointerType: 'mouse' });
@@ -1007,8 +1010,8 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
 
     const mark = findMarks()[0];
     assert(mark, 'missing .term-mark');
-    const rfcCard = termCardContent('rfc', 'en')!;
-    const planDagCard = termCardContent('plan-dag', 'en')!;
+    const rfcCard = termCardContent(byId.get('rfc'), 'en')!;
+    const planDagCard = termCardContent(byId.get('plan-dag'), 'en')!;
 
     await act(async () => {
       mark.focus();
@@ -1081,7 +1084,7 @@ describe('Term Lens contract (Phase 4 Milestone 3)', () => {
 
     const mark = findMarks(dialog)[0];
     assert(mark, 'mark missing');
-    const rfcCard = termCardContent('rfc', 'en')!;
+    const rfcCard = termCardContent(byId.get('rfc'), 'en')!;
 
     // Touch tap sequence opens full card directly
     await fireEvent(mark, 'pointerdown', { pointerType: 'touch' });

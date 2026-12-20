@@ -1,4 +1,7 @@
 import { act, createElement as h, Fragment, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import * as glossary from '../../data/glossary';
+import { useGlossary } from '../../data/useGlossary';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { closeActiveOverlay, openExclusiveOverlay } from '../../lib/overlay';
@@ -14,6 +17,7 @@ afterEach(() => {
   act(() => { root?.unmount(); });
   root = undefined;
   closeActiveOverlay();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -38,6 +42,46 @@ function mount() {
 function click(el: TestElement) {
   act(() => { el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true })); });
 }
+
+test('a cold card handles a rejected category and reuses the retry result', async () => {
+  const ui = mount();
+  const load = vi.spyOn(glossary, 'loadGlossaryCategory').mockRejectedValueOnce(new Error('offline'));
+  await ui.render(h(Fragment, null, h(Term, { id: 'commit' }, 'Commit'), h(TermLensRoot)));
+  expect(load).not.toHaveBeenCalled();
+  click(ui.marks()[0]);
+  expect(ui.cards()[0].textContent).toMatch(/Loading glossary|正在加载术语/);
+  await act(async () => {});
+  expect(ui.cards()[0].textContent).toMatch(/Could not load glossary|术语加载失败/);
+  expect(load).toHaveBeenCalledWith('git');
+  const retry = collectElements(ui.cards()[0], el => el.tagName === 'BUTTON')[0];
+  click(retry);
+  await act(async () => { await load.mock.results[1].value; });
+  const content = ui.cards()[0].textContent;
+  expect(content).toMatch(/In plain words|通俗解读/);
+  act(() => closeActiveOverlay());
+  click(ui.marks()[0]);
+  expect(ui.cards()[0].textContent).toBe(content);
+  expect(load).toHaveBeenCalledTimes(2);
+});
+
+test('preloading makes glossary available on the first static render', async () => {
+  function Preview({ enabled = true }: { enabled?: boolean }) {
+    const { entries, failed, retry } = useGlossary(enabled);
+    return failed ? h('button', { onClick: retry }, 'retry') : entries?.length ?? 'loading';
+  }
+  const ui = mount();
+  const load = vi.spyOn(glossary, 'loadGlossary').mockRejectedValueOnce(new Error('offline'));
+  await ui.render(h(Preview, { enabled: false }));
+  expect(load).not.toHaveBeenCalled();
+  await ui.render(h(Preview));
+  expect(ui.doc.body.textContent).toBe('retry');
+  click(collectElements(ui.doc.body, el => el.tagName === 'BUTTON')[0]);
+  expect(load).toHaveBeenCalledTimes(2);
+  await act(async () => { await load.mock.results[1].value; });
+  const entries = await glossary.loadGlossary();
+  expect(ui.doc.body.textContent).toBe(String(entries.length));
+  expect(renderToStaticMarkup(h(Preview))).toBe(String(entries.length));
+});
 
 test('fallback and dialog have independent allocations; removing the first occurrence promotes its duplicate', async () => {
   const ui = mount();

@@ -1,6 +1,8 @@
 import './Term.css';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { GLOSSARY_INDEX_BY_ID } from '../../data/glossary';
+import { useGlossary } from '../../data/useGlossary';
 import { useI18n } from '../../i18n';
 import { useExclusiveOverlay } from '../../lib/overlay';
 import { MarkdownInline } from '../ui/MarkdownView';
@@ -26,6 +28,8 @@ export function TermLensRoot() {
   const id = useId();
   const { on, knownTermIds } = useTermLensStore();
   const [open, setOpen] = useState<Popover | null>(null);
+  const term = open && GLOSSARY_INDEX_BY_ID[open.activeId];
+  const { entries, failed, retry } = useGlossary(on && !!term?.category, term?.category);
   const current = useRef<Popover | null>(null);
   const popover = useRef<HTMLDivElement>(null);
   const show = useCallback((next: Popover | null) => {
@@ -159,17 +163,19 @@ export function TermLensRoot() {
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
     };
-  }, [open, locale, show]);
+  }, [open, locale, show, entries, failed]);
 
-  const content = open && termCardContent(open.activeId, locale);
-  if (!open || !content || !on) return null;
+  if (!open || !term || term.id !== open.activeId || !on) return null;
+  const content = termCardContent(entries?.find(entry => entry.id === term.id), locale);
   const card = open.level === 'card';
   return createPortal(
     <div ref={popover} id={id} className="term-lens-popover" data-term-popover={open.level}
-      role={card ? 'dialog' : 'tooltip'} aria-label={card ? content.term : undefined} tabIndex={card ? -1 : undefined}>
-      {card && <strong>{content.term}</strong>}
-      <p><MarkdownInline text={content.oneLiner} locale={locale} disableLinks /></p>
-      {card && <>
+      role={card ? 'dialog' : 'tooltip'} aria-label={card ? term.term : undefined} tabIndex={card ? -1 : undefined}>
+      {card && <strong>{term.term}</strong>}
+      {!content && <p role="status">{failed ? labels.loadFailed : labels.loading}
+        {failed && card && <button type="button" onClick={retry}>{labels.retry}</button>}</p>}
+      {content && <p><MarkdownInline text={content.oneLiner} locale={locale} disableLinks /></p>}
+      {card && content && <>
         <dl><dt>{labels.plain}</dt><dd><MarkdownInline text={content.plain} locale={locale} disableLinks /></dd>
           <dt>{labels.pro}</dt><dd><MarkdownInline text={content.pro} locale={locale} disableLinks /></dd></dl>
         <div className="term-lens-related" role="group" aria-label={labels.related}>

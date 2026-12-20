@@ -2,15 +2,17 @@ import { describe, expect, test, vi } from 'vitest';
 import {
   ALL_GLOSSARY_TERM_IDS,
   CATEGORY_LABELS,
-  GLOSSARY,
-  GLOSSARY_BY_CATEGORY,
-  GLOSSARY_BY_ID,
+  loadGlossary,
+  loadGlossaryCategory,
+  GLOSSARY_INDEX,
+  GLOSSARY_INDEX_BY_ID,
   GLOSSARY_CATEGORIES,
   GLOSSARY_TERM_IDS,
   GLOSSARY_TEXT_FIELDS,
   searchGlossary,
 } from './glossary';
 
+const GLOSSARY = await loadGlossary();
 const CJK_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const HAN_PATTERN = /\p{Script=Han}/u;
 const KEBAB_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -18,10 +20,8 @@ const CONDESCENDING_PATTERN = /小白|菜鸟|傻瓜|笨蛋|noob|dummy/i;
 const ALL_IDS = new Set(ALL_GLOSSARY_TERM_IDS);
 
 describe('glossary categories', () => {
-  // Field rules run before the manifest comparison, so while M2-T2..T7 are pending the only
-  // failing assertion is "ids equal manifest".
-  test.each(GLOSSARY_CATEGORIES)('category: %s', (category) => {
-    const entries = GLOSSARY_BY_CATEGORY[category];
+  test.each(GLOSSARY_CATEGORIES)('category: %s', async (category) => {
+    const entries = await loadGlossaryCategory(category);
     expect(entries.length).toBeGreaterThanOrEqual(2);
 
     for (const entry of entries) {
@@ -66,7 +66,39 @@ describe('glossary totals', () => {
   test('glossary has no duplicate ids and indexes every entry', () => {
     const ids = GLOSSARY.map(({ id }) => id);
     expect(new Set(ids).size).toBe(ids.length);
-    for (const entry of GLOSSARY) expect(GLOSSARY_BY_ID[entry.id]).toBe(entry);
+    expect(ids).toEqual(ALL_GLOSSARY_TERM_IDS);
+    expect(GLOSSARY_INDEX).toEqual(GLOSSARY.map(({ id, term, aliases, matchCase, autoMatch, category }) =>
+      ({ id, term, aliases, matchCase, autoMatch, category })));
+    for (const entry of GLOSSARY_INDEX) expect(GLOSSARY_INDEX_BY_ID[entry.id]).toBe(entry);
+  });
+
+  test('production imports category bodies only dynamically', () => {
+    const sources = import.meta.glob<string>('../**/*.{ts,tsx,js,jsx}', { query: '?raw', import: 'default', eager: true });
+    for (const [path, source] of Object.entries(sources)) {
+      if (/\.test\.[jt]sx?$/.test(path)) continue;
+      const prefix = path.startsWith('./glossary/') ? "(?:[^'\"]*/glossary/|\\./)" : "[^'\"]*/glossary/";
+      const pattern = "\\b(?:from|import)\\s*['\"]" + prefix + "(" + GLOSSARY_CATEGORIES.join('|') + ")(?:\\.ts)?['\"]";
+      expect(source, path).not.toMatch(new RegExp(pattern));
+    }
+  });
+
+  test('category and full requests share promises and evict failures', async () => {
+    vi.resetModules();
+    vi.doMock('./glossary/git', () => { throw new Error('offline'); });
+    const fresh = await import('./glossary');
+    try {
+      const request = fresh.loadGlossaryCategory('git');
+      expect(fresh.loadGlossaryCategory('git')).toBe(request);
+      await expect(fresh.loadGlossary()).rejects.toThrow();
+    } finally {
+      vi.doUnmock('./glossary/git');
+    }
+    const retry = fresh.loadGlossary();
+    expect(await retry).toEqual(GLOSSARY);
+    expect(fresh.loadGlossary()).toBe(retry);
+    const git = fresh.loadGlossaryCategory('git');
+    expect(await git).toBe(fresh.cachedGlossary('git'));
+    expect(fresh.loadGlossaryCategory('git')).toBe(git);
   });
 
   test('all six categories are present with bilingual labels', () => {
@@ -99,12 +131,12 @@ describe('glossary totals', () => {
 
 describe('glossary helpers', () => {
   test('searchGlossary ranks term matches first and searches localized text', () => {
-    expect(searchGlossary('', 'en')).toHaveLength(GLOSSARY.length);
-    expect(searchGlossary('  rfc ', 'en')[0]?.id).toBe('rfc');
-    expect(searchGlossary('commit', 'en')[0]?.id).toBe('commit');
-    expect(searchGlossary('时光机', 'zh').map(({ id }) => id)).toContain('repository');
-    expect(searchGlossary('时光机', 'en')).toEqual([]);
-    expect(searchGlossary('zzz-no-such-term', 'en')).toEqual([]);
+    expect(searchGlossary(GLOSSARY, '', 'en')).toHaveLength(GLOSSARY.length);
+    expect(searchGlossary(GLOSSARY, '  rfc ', 'en')[0]?.id).toBe('rfc');
+    expect(searchGlossary(GLOSSARY, 'commit', 'en')[0]?.id).toBe('commit');
+    expect(searchGlossary(GLOSSARY, '时光机', 'zh').map(({ id }) => id)).toContain('repository');
+    expect(searchGlossary(GLOSSARY, '时光机', 'en')).toEqual([]);
+    expect(searchGlossary(GLOSSARY, 'zzz-no-such-term', 'en')).toEqual([]);
   });
 
   test('only reviewed technical entries opt into automatic matching', () => {
@@ -123,7 +155,7 @@ describe('glossary helpers', () => {
   });
 
   test('search includes unflagged terms and reviewed Chinese aliases', () => {
-    expect(searchGlossary('build', 'en')[0].id).toBe('build');
-    expect(searchGlossary('合并冲突', 'zh')[0].id).toBe('merge-conflict');
+    expect(searchGlossary(GLOSSARY, 'build', 'en')[0].id).toBe('build');
+    expect(searchGlossary(GLOSSARY, '合并冲突', 'zh')[0].id).toBe('merge-conflict');
   });
 });
