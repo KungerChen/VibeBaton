@@ -85,6 +85,7 @@ from .notifier import AttentionEvent, AttentionNotifier, ChannelResult, should_n
 from .panel_isolation import read_only_cli_flags
 from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings, panel_settings_from_plan, run_panel_phase
 from .report import compute_run_limit_state
+from .unattended import unattended_message
 from .unattended_meter import completion_payload, invoke_with_receipt, interruption_kind, is_launch_rejection, phase_state, wait_for_settlement
 from .rfc_checker import extract_boundary_sections, extract_verification_commands
 from .schemas import (
@@ -446,6 +447,7 @@ class StopRunTimeoutError(TimeoutError):
 
 class _ProviderQuotaExhausted(RuntimeError):
     def __init__(self, actor: str, result: CLIResult, *, reason: str = "") -> None:
+        self.quota_kind = result.quota_kind
         detail = reason or result.quota_summary or result.failure_excerpt(300)
         prefix = (
             f"Provider billing/quota balance exhausted for {actor}"
@@ -453,6 +455,11 @@ class _ProviderQuotaExhausted(RuntimeError):
             else f"Provider quota exhausted for {actor}"
         )
         super().__init__(prefix + (f": {detail}" if detail else ""))
+
+    def parking_reason(self, seat: str) -> str:
+        cause = "余额耗尽" if self.quota_kind == "billing_exhausted" else "冷却超时"
+        return f"{seat}席位{cause}，没有可用的已授权备用。请恢复额度或调整席位后继续。"
+
 from .engine_repair import (  # noqa: E402  Phase 32 flows; also re-exported names
     RepairGateFailed, RepairMixin, RepairStopped, _REPAIR_NOT_STARTED, _RepairCall, _ReviewCall, _ReviewWaiting,
     _WriterChanged, _active_pin, _retained_repair_seat, _within_launch, prepare_candidate_merge, task_review_duty,
@@ -658,6 +665,8 @@ class _RunAttention:
             return
         if extra and "limit_event_id" in extra and not self._claim_limit_notification(run_id, extra["limit_event_id"]):
             return
+        if self.store.unattended_snapshot(run_id):
+            message, action_hint = unattended_message(category, message, action_hint)
         # Claim the episode before dispatch can yield to a second caller.
         self._notified_episodes.add(episode)
         # Phase warnings share the existing limit notification preference.
@@ -991,10 +1000,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             actor="engine",
             message=message,
             payload={
-                "limit": reached["limit"],
-                "limit_value": reached["limit_value"],
-                "measured_value": reached["measured_value"],
-                "unit": reached["unit"],
+                **reached,
                 "limits": state["limits"],
                 "usage": state["usage"],
                 "baseline_event_id": state["baseline_event_id"],
@@ -1011,12 +1017,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             "Run limit reached",
             message,
             "Resume the run to grant one more allowance, or change the limit in Settings.",
-            extra={
-                "limit": reached["limit"],
-                "limit_value": reached["limit_value"],
-                "measured_value": reached["measured_value"],
-                "unit": reached["unit"],
-            },
+            extra=dict(reached),
         )
         raise RunLimitPause()
 
@@ -1049,7 +1050,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             message=str(exc), payload=extra,
         )
         await self._request_human_decision(
-            run_id, milestone_id, str(exc), task_id=task_id, candidate_sha=candidate_sha, duration_sec=duration_sec,
+            run_id, milestone_id, ("认证过期。 " if self.store.unattended_snapshot(run_id) else "") + str(exc),
+            task_id=task_id, candidate_sha=candidate_sha, duration_sec=duration_sec,
             reason=reason, details=details, extra=extra,
         )
 
@@ -1304,7 +1306,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         prompt_file = rt_dir / "prompts" / f"{artifact_key}.md"
         async with self._provider_slot(active_provider) as released:
             self._check_dispatch_pause(run_id)
-            if review_call and self._provider_is_billing_exhausted(active_provider.name):
+            guard_billing = review_call is not None or marked
+            if guard_billing and self._provider_is_billing_exhausted(active_provider.name):
                 skipped_quota("billing_exhausted")
                 return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
                                  quota_kind="billing_exhausted", failure_kind="billing_skipped")
@@ -1323,7 +1326,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 quota_row = self._provider_quota_row(active_provider.name)
                 reset_at_val = float(quota_row.get("reset_at") or 0.0) if quota_row else 0.0
                 max_sleep = cfg.policies.max_quota_sleep_sec
-                if reset_at_val > 0.0 and cooldown > max_sleep:
+                has_reset = reset_at_val > 0.0
+                if cooldown > max_sleep and (has_reset or guard_billing or reserve_repair or max_sleep > 0):
                     skipped_quota("cooldown_exceeded")
                     raise _ProviderQuotaExhausted(
                         f"{active_provider.name}:{active_model}",
@@ -1335,33 +1339,17 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                             0.0,
                             [],
                             quota_kind="window_cooldown",
-                            reset_at=reset_at_val,
-                            reliable_reset=True,
+                            reset_at=reset_at_val if has_reset else None,
+                            reliable_reset=has_reset,
                         ),
                         reason=(
-                            f"cooldown {cooldown:.0f}s until reset exceeds "
+                            f"cooldown {cooldown:.0f}s{' until reset' if has_reset else ''} exceeds "
                             f"policies.max_quota_sleep_sec ({max_sleep}s)"
                         ),
-                    )
-                if (review_call or reserve_repair or max_sleep > 0) and cooldown > max_sleep:
-                    skipped_quota("cooldown_exceeded")
-                    raise _ProviderQuotaExhausted(
-                        f"{active_provider.name}:{active_model}",
-                        CLIResult(
-                            "rate_limited",
-                            1,
-                            "",
-                            str(quota_row.get("rate_limit_summary") or "") if quota_row else "",
-                            0.0,
-                            [],
-                            quota_kind="window_cooldown",
-                        ),
-                        reason=f"cooldown {cooldown:.0f}s exceeds policies.max_quota_sleep_sec ({max_sleep}s)",
                     )
                 task = self.store.get_task(run_id, task_id) if task_id else None
                 if task is not None:
                     self.store.update_task(run_id, task_id, status=TaskStatus.COOLDOWN)
-                has_reset = reset_at_val > 0.0
                 if has_reset:
                     wait_event_kind = "quota_waiting_until_reset"
                     message = f"Sleeping {cooldown:.1f}s until {active_provider.name} quota resets"
@@ -1394,7 +1382,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         # The effective lock may have changed before the old provider's timeout.
                         milestone_wake(active_provider.name, active_model)
                         return False
-                    if review_call or reserve_repair:
+                    if guard_billing or reserve_repair:
                         left = self.store.get_provider_cooldown(active_provider.name)
                         if left and time.monotonic() - wait_start + left > max_sleep + 0.01:
                             skipped_quota("cooldown_exceeded")
@@ -1440,7 +1428,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 if woken_early and reassigned is not None:
                     raise _NodeModelReassigned(reassigned[0], reassigned[1])
 
-            if review_call and self._provider_is_billing_exhausted(active_provider.name):
+            if guard_billing and self._provider_is_billing_exhausted(active_provider.name):
                 skipped_quota("billing_exhausted")
                 return CLIResult("rate_limited", 1, "", "Billing exhausted", 0, [],
                                  quota_kind="billing_exhausted", failure_kind="billing_skipped")
@@ -1823,6 +1811,36 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 payload={"role": role_name, "target": target, "reason": reason},
             )
 
+        def record_cooldown(limited: ProviderConfig, model: str, result: CLIResult) -> float:
+            wait_sec = self.store.trigger_provider_cooldown(
+                limited.name,
+                backoff_schedule=limited.cooldown_backoff_sec,
+                reason=result.failure_excerpt(240),
+                explicit_wait_sec=result.retry_after_sec,
+                reset_at=result.reset_at if result.reliable_reset else None,
+                quota_kind=result.quota_kind or "window_cooldown",
+                rate_limit_summary=result.quota_summary,
+            )
+            q_payload: dict[str, Any] = {"wait_sec": wait_sec, "model": model}
+            if result.quota_kind == "billing_exhausted":
+                q_payload["quota_kind"] = "billing_exhausted"
+            elif result.reliable_reset and result.reset_at is not None:
+                q_payload["reset_at"] = result.reset_at
+            self.store.log_event(
+                run_id,
+                "quota_rate_limited",
+                actor=limited.name,
+                task_id=task_id,
+                milestone_id=milestone_id,
+                message=(
+                    f"{limited.name} billing quota exhausted"
+                    if result.quota_kind == "billing_exhausted"
+                    else f"{limited.name} hit rate limit; cooldown {wait_sec:.1f}s"
+                ),
+                payload=q_payload,
+            )
+            return wait_sec
+
         direct_scene = None
         for spec in preferred:
             if spec.partition(":")[0] not in cfg.providers:
@@ -1865,33 +1883,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 self.store.reset_provider_backoff(target_provider.name, only_if_expired=True)
                 return preferred_result, target
             if preferred_result.status == "rate_limited":
-                wait_sec = self.store.trigger_provider_cooldown(
-                    target_provider.name,
-                    backoff_schedule=target_provider.cooldown_backoff_sec,
-                    reason=preferred_result.failure_excerpt(240),
-                    explicit_wait_sec=preferred_result.retry_after_sec,
-                    reset_at=preferred_result.reset_at if preferred_result.reliable_reset else None,
-                    quota_kind=preferred_result.quota_kind or "window_cooldown",
-                    rate_limit_summary=preferred_result.quota_summary,
-                )
-                q_payload: dict[str, Any] = {"wait_sec": wait_sec, "model": target_role.model}
-                if preferred_result.quota_kind == "billing_exhausted":
-                    q_payload["quota_kind"] = "billing_exhausted"
-                elif preferred_result.reliable_reset and preferred_result.reset_at is not None:
-                    q_payload["reset_at"] = preferred_result.reset_at
-                self.store.log_event(
-                    run_id,
-                    "quota_rate_limited",
-                    actor=target_provider.name,
-                    task_id=task_id,
-                    milestone_id=milestone_id,
-                    message=(
-                        f"{target_provider.name} billing quota exhausted"
-                        if preferred_result.quota_kind == "billing_exhausted"
-                        else f"{target_provider.name} hit rate limit; cooldown {wait_sec:.1f}s"
-                    ),
-                    payload=q_payload,
-                )
+                record_cooldown(target_provider, target_role.model, preferred_result)
             scene_fallback(
                 target,
                 "billing_exhausted" if preferred_result.quota_kind == "billing_exhausted" else preferred_result.status,
@@ -2007,7 +1999,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     **({"milestone_wake": milestone_wake} if milestone_wake else {}),
                 )
             except _ProviderQuotaExhausted:
-                if not review_call:
+                if not review_call and not self.store.unattended_snapshot(run_id):
                     raise
                 alternative = _pop_next_fallback()
                 if alternative is None:
@@ -2068,36 +2060,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
 
             if res.status == "rate_limited" and res.failure_kind != "billing_skipped":
                 is_billing = res.quota_kind == "billing_exhausted"
-                wait_sec = self.store.trigger_provider_cooldown(
-                    active_provider.name,
-                    backoff_schedule=active_provider.cooldown_backoff_sec,
-                    reason=res.failure_excerpt(240),
-                    explicit_wait_sec=res.retry_after_sec,
-                    reset_at=res.reset_at if res.reliable_reset else None,
-                    quota_kind=res.quota_kind or "window_cooldown",
-                    rate_limit_summary=res.quota_summary,
-                )
-                q_payload: dict[str, Any] = {"wait_sec": wait_sec, "model": active_model}
-                if is_billing:
-                    q_payload["quota_kind"] = "billing_exhausted"
-                elif res.reliable_reset and res.reset_at is not None:
-                    q_payload["reset_at"] = res.reset_at
-                self.store.log_event(
-                    run_id,
-                    "quota_rate_limited",
-                    actor=active_provider.name,
-                    task_id=task_id,
-                    milestone_id=milestone_id,
-                    message=(
-                        f"{active_provider.name} billing quota exhausted"
-                        if is_billing
-                        else f"{active_provider.name} hit rate limit; cooldown {wait_sec:.1f}s"
-                    ),
-                    payload=q_payload,
-                )
-                if following_auth_failure and not review_call:
+                wait_sec = record_cooldown(active_provider, active_model, res)
+                if following_auth_failure and not review_call and not self.store.unattended_snapshot(run_id):
                     return res, actor
-                if is_billing:
+                if is_billing or (wait_sec > cfg.policies.max_quota_sleep_sec and self.store.unattended_snapshot(run_id)):
                     # Hard balance exhaustion never enters a cooldown loop; try next fallback or escalate immediately.
                     pass
                 elif review_call:
@@ -2133,6 +2099,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     rate_limit_attempts += 1
                     if rate_limit_attempts <= max_rate_limit_waits:
                         continue
+            elif res.failure_kind == "billing_skipped" and not review_call and self.store.unattended_snapshot(run_id):
+                pass  # The marked writer must still try the rest of its authorized seats.
             elif res.status != "auth_failed" and ((following_auth_failure and not review_call) or not fallback_on_error):
                 return res, actor
 
@@ -2467,8 +2435,24 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     plan, reason = None, "already_applied"
         if plan is None:
             self._log_auto_apply_skip(run_id, result, reason, detail)
+            # Marked runs need attention only after diagnosis has ruled out recovery.
+            notified = self._attention_run_id == run_id and any(e[0] == "failed" for e in self._notified_episodes)
+            if not notified and self.store.unattended_snapshot(run_id):
+                run = self.store.get_run(run_id)
+                if run["status"] == RunStatus.FAILED and run["archived_at"] is None and not self.store.has_run_executor(run_id):
+                    cause = {
+                        "repeat_after_auto_apply": "同一节点自动重试后再次失败。",
+                        "auto_apply_chain_limit": "本期剩余自动处理次数不足，未重试本批节点。",
+                        "undetermined": "诊断结论不确定。",
+                        "no_diagnosis": "未能完成诊断。",
+                        "repair_stopped": "修复已停止，请核对回执和节点状态。",
+                    }.get(reason, "没有可自动执行的处置。")
+                    message = cause + (run["summary"] or "")
+                    await self._emit_attention(run_id, "failed", "error", "运行失败", message, "")
             return None
-        # Only this one continuation: a failure inside it is diagnosed but never auto-applied again.
+        if self.store.unattended_snapshot(run_id):
+            return await self.resume_run(run_id)
+        # Legacy runs allow only one continuation.
         self._auto_applying.add(run_id)
         try:
             return await self.resume_run(run_id)
@@ -2727,7 +2711,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             await self._request_auth_decision(run_id, exc, candidate_sha=run["start_sha"])
             return RunStatus(self.store.get_run(run_id)["status"])
         except _ProviderQuotaExhausted as exc:
-            await self._request_human_decision(run_id, None, str(exc), candidate_sha=run["start_sha"])
+            prompt = exc.parking_reason("执行") if marker and type(exc) is _ProviderQuotaExhausted else str(exc)
+            await self._request_human_decision(run_id, None, prompt, candidate_sha=run["start_sha"])
             return RunStatus(self.store.get_run(run_id)["status"])
         except _ReviewWaiting:
             return RunStatus(self.store.get_run(run_id)["status"])
@@ -2765,7 +2750,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 run_id, "worktree_cleanup_warning", actor="engine", milestone_id=milestone_id,
                 message=f"Could not prepare takeover worktree: {exc}",
             )
-        await self._emit_attention(run_id, "failed", "error", title, summary, action_hint, milestone_id=milestone_id)
+        if not self.store.unattended_snapshot(run_id):
+            await self._emit_attention(run_id, "failed", "error", title, summary, action_hint, milestone_id=milestone_id)
         return status
 
     async def _ensure_panel_spec(self, run_id: str, rfc_text: str) -> str:
@@ -3986,6 +3972,11 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                 )
                             continue
                         gate_failure = scope_diagnosis + gate_text
+                        if (repair_v1 and not out_of_scope and gate_res.results and gate_res.results[-1].exit_code != 124
+                                and await self._budget_decision(task_key, milestone_id, candidate_sha)):
+                            self.store.log_event(run_id, "repair_stopped", task_id=spec.id, milestone_id=milestone_id,
+                                                 payload=dict(reason="budget_exhausted", cycle=cycle, target_id=spec.id,
+                                                              node_kind="task", self_heal_count=self_heal_count))
                         if repair_v1 or not reviewer_role:
                             self.store.update_task(
                                 run_id, spec.id, status=TaskStatus.FAILED, last_error=gate_failure[:1000],
@@ -4329,8 +4320,10 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
 
         except (RepairStopped, SchemaValidationError) as exc:
             retain_failed_writer = isinstance(exc, _WriterChanged)
-            if repair_v1 and str(exc) in ("unconfirmed_task_dispatch", "unregistered_task_checkout",
-                                          "occupied_handoff_checkout", "unsettled_handoff_input"):
+            if repair_v1 and (str(exc) in ("unconfirmed_task_dispatch", "unregistered_task_checkout",
+                                          "occupied_handoff_checkout", "unsettled_handoff_input")
+                              or (str(exc) != "budget_exhausted" and not isinstance(exc, RepairGateFailed)
+                                  and self.store.unattended_snapshot(run_id))):
                 self.store.log_event(run_id, "repair_stopped", task_id=spec.id, milestone_id=milestone_id,
                                      payload=dict(reason=str(exc), cycle=cycle, target_id=spec.id))
             if obligation:
@@ -4383,13 +4376,19 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 candidate_sha = scene_candidate_sha or resolve_ref_sha(worktree_dir, "HEAD")
                 self.store.log_event(run_id, "git_error", task_id=spec.id, message=str(exc))
             self.effective_approval_policy(run_id)
+            prompt = str(exc)
+            if type(exc) is _ProviderQuotaExhausted and self.store.unattended_snapshot(run_id):
+                prompt = exc.parking_reason("执行")
             self.store.open_decision(
-                run_id, kind, milestone_id, spec.id, candidate_sha, prompt=str(exc),
+                run_id, kind, milestone_id, spec.id, candidate_sha, prompt=prompt,
                 duration_sec=time.monotonic() - start_time,
             )
             return False
         except GitError as exc:
             error_text = str(exc)
+            if repair_v1 and self.store.unattended_snapshot(run_id):
+                self.store.log_event(run_id, "repair_stopped", task_id=spec.id, milestone_id=milestone_id,
+                                     payload={"reason": "git_error", "cycle": cycle, "target_id": spec.id})
             last_error = error_text
             commit_failed_event: tuple[str, dict[str, Any]] | None = None
             if isinstance(exc, _TaskCommitError):
@@ -4880,6 +4879,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         if isinstance(exc, RepairGateFailed) and exc.suite.environment_error:
                             raise _GateEnvironmentError(exc.suite.results[-1].command, exc.suite.environment_error) from exc
                         self.store.log_event(run_id, "milestone_blocked", milestone_id=milestone.id, message=str(exc)[:500])
+                        if str(exc) != "budget_exhausted" and self.store.unattended_snapshot(run_id):
+                            self.store.log_event(run_id, "repair_stopped", milestone_id=milestone.id,
+                                                 payload={"reason": str(exc)[:128], "target_id": milestone.id})
                         if not self.store.list_open_decisions(run_id):
                             self.store.update_milestone(run_id, milestone.id, TaskStatus.FAILED)
                         return False
@@ -5049,8 +5051,11 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     return False
                 conflict = isinstance(exc, MergeConflictError)
                 branch = exc.source_branch if conflict else milestone_branch
+                prompt = str(exc)
+                if type(exc) is _ProviderQuotaExhausted and self.store.unattended_snapshot(run_id):
+                    prompt = exc.parking_reason("执行")
                 await self._request_human_decision(
-                    run_id, milestone.id, str(exc), kind="merge_conflict" if conflict else "general",
+                    run_id, milestone.id, prompt, kind="merge_conflict" if conflict else "general",
                     candidate_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{branch}"),
                 )
                 return False

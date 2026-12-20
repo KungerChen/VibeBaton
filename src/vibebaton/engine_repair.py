@@ -518,6 +518,43 @@ class RepairMixin:
         _engine.git_ops.validate_repair_paths(workdir, scope)
         return scope
 
+    def _audit_retry_candidate(self, candidate: _engine.rr.Candidate, spec: _engine.TaskSpec | _engine.MilestoneSpec,
+                               task_id: str | None, mid: str) -> None:
+        from .unattended_audit import audit_retry, plan_fingerprint
+
+        node = candidate.node
+        events = self.store.get_events(node.run_id, limit=-1)
+        cycle, retry = _engine.diagnosis.node_retry(events, node.node_kind, node.target_id)
+        if cycle != candidate.cycle or retry.get("source") != "auto_apply":
+            return
+        before = candidate.base_sha
+        prior_cycle, _ = _engine.diagnosis.node_retry(
+            (e for e in events if e["id"] < cycle), node.node_kind, node.target_id)
+        scope_id = retry["applied"]["scope_extension_event_id"]
+        added = []
+        for event in reversed(events):
+            if event["id"] == scope_id and event["task_id"] == task_id:
+                added = _engine.evidence._payload(event)["added_paths"]
+            if event["task_id"] != task_id or event["milestone_id"] != mid:
+                continue
+            if event["kind"] == "auto_retry_audit" and event["id"] > cycle:
+                if _engine.evidence._payload(event)["after_sha"] == candidate.candidate_sha:
+                    return
+            if event["kind"] == "gate_commands_finished" and prior_cycle < event["id"] < cycle:
+                before = _engine.evidence._payload(event)["candidate"]["candidate_sha"]
+                break
+        tasks = [spec] if task_id else spec.tasks
+        paths = []
+        if all(t.allowed_paths for t in tasks):
+            paths = [p for t in tasks for p in _engine.diagnosis.effective_allowed_paths(
+                t.allowed_paths, (e for e in events if e["id"] < (scope_id or cycle)), t.id)]
+        audit = audit_retry(self.repo_path, before, candidate.candidate_sha, paths, added_paths=added)
+        if digest := retry.get("plan_commands_sha256"):
+            if plan_fingerprint(self.store.get_run(node.run_id)["plan_path"]) != digest:
+                audit.update(plan_commands_changed=True, red=True)
+        self.store.log_event(node.run_id, "auto_retry_audit", task_id=task_id, milestone_id=mid,
+                             payload={**audit, "retry_event_id": cycle, "candidate_id": candidate.candidate_id})
+
     async def validate_candidate(
         self, candidate: _engine.rr.Candidate, workdir: Path, *, require_receipts: bool = False,
     ) -> _engine.evidence.GateEvidence:
@@ -532,6 +569,8 @@ class RepairMixin:
         if _engine.git_ops.repair_checkout(workdir)[0] != _engine.git_ops.repair_checkout(self.repo_path)[0]:
             raise _engine.GitError("Wrong candidate repository")
         attachment = _engine.git_ops.check_sealed_candidate(workdir, candidate)
+        if candidate.cycle and self.store.unattended_snapshot(node.run_id):
+            self._audit_retry_candidate(candidate, spec, task_id, mid)
         if commands:
             timeout = max(self.cfg.policies.gate_timeout_sec,
                           _engine.diagnosis.extended_gate_timeout(self.store.get_events(node.run_id, limit=-1)) or 0)
@@ -677,6 +716,11 @@ class RepairMixin:
                        if route.availability.get(t) == "cooldown"]
             targets = tuple(t for seconds, t in sorted(cooling, key=lambda p: p[0]) if 0 <= seconds <= maximum)
         if not targets:
+            if authorized and self.store.unattended_snapshot(state.node.run_id):
+                if cooling or any(self._provider_is_billing_exhausted(t.provider) for t in authorized):
+                    kind = "window_cooldown" if cooling else "billing_exhausted"
+                    raise _engine._ProviderQuotaExhausted(
+                        "critical_executor", _engine.CLIResult("rate_limited", 1, "", "", 0, [], quota_kind=kind))
             raise _engine.RepairStopped("milestone_writer_unavailable")
         return targets
 
@@ -896,6 +940,10 @@ class RepairMixin:
                                 node, replace(item, billing_status="voided", void_reason="gate_environment"),
                                 expected_revision=state.revision, request_id=item.trigger_review_id,
                                 operation_id="void-" + charge["call_id"])
+                    if not exc.suite.environment_error and used >= limit and self.store.unattended_snapshot(rid):
+                        closed = self.store.get_repair_state(node)
+                        if not _engine.rr.registered_dispatch(closed):
+                            await self._stop_repair_budget(closed, task_id, mid)
                     if exc.suite.environment_error or used >= limit:
                         raise
                     gate_result = str(exc)
@@ -938,8 +986,24 @@ class RepairMixin:
                                           payload=checked)
         return sealed
 
-    def _stop_repair_budget(self, state: _engine.rr.NodeState, task_id: str | None, milestone_id: str) -> None:
+    async def _budget_decision(self, node: _engine.NodeKey, mid: str, candidate_sha: str | None) -> bool:
+        marker = self.store.unattended_snapshot(node.run_id)
+        if not marker:
+            return False
+        task = node.target_id if node.node_kind == "task" else None
+        if marker.confirm_node_budget:
+            await self._request_human_decision(
+                node.run_id, mid, "修复额度已用完。批准后重试该节点，拒绝后暂停。",
+                task_id=task, candidate_sha=candidate_sha, reason="budget_exhausted")
+            raise _engine._ReviewWaiting()
+        await self._emit_attention(node.run_id, "failed", "error", "修复额度已用完",
+                                   f"{node.target_id} 修复额度已用完。", "请检查失败记录后手动重试或放弃。",
+                                   milestone_id=mid, task_id=task)
+        return True
+
+    async def _stop_repair_budget(self, state: _engine.rr.NodeState, task_id: str | None, milestone_id: str) -> None:
         node = state.node
+        await self._budget_decision(node, milestone_id, state.candidate.candidate_sha)
         self.store.log_event(node.run_id, "repair_stopped", task_id=task_id, milestone_id=milestone_id,
                              payload=dict(reason="budget_exhausted", cycle=state.cycle, target_id=node.target_id,
                                           node_kind=node.node_kind, repairs_used=state.repairs_used,
@@ -991,7 +1055,7 @@ class RepairMixin:
         if _origin and not _offset and state != _origin:
             raise _engine.RepairStopped("stale_repair")
         if state.repairs_used >= state.repair_limit and not (_offset and (task_id or _quota_resume)):
-            self._stop_repair_budget(state, task_id, milestone_id)
+            await self._stop_repair_budget(state, task_id, milestone_id)
         plans = self._repair_snapshots(node.run_id)
         snapshot = _engine.rr.decode_repair_snapshot(plans[node.node_kind + ":" + (task_id or domain)])
         call = _engine._RepairCall(_origin or state, snapshot, domain, tier, allowed_files, regression, unchanged,
@@ -1125,6 +1189,7 @@ class RepairMixin:
         rid = node.run_id
         task_id = node.target_id if node.node_kind == "task" else None
         failed: set[_engine.rr.RepairTarget] = set()
+        last_blocker = None
         active = call.active
         item = active.rounds[-1] if active else None
         wait_started = None
@@ -1240,6 +1305,16 @@ class RepairMixin:
                 if not target or decision.action == "stop":
                     refund()
                     status = "stopped"
+                    if reason in ("unavailable", "cooldown_exceeded") and self.store.unattended_snapshot(rid):
+                        if last_blocker:
+                            provider_name, failure = last_blocker
+                            if failure.status == "auth_failed":
+                                self._raise_review_auth(cfg, provider_name)
+                            raise _engine._ProviderQuotaExhausted(provider_name, failure)
+                        if target and (reason == "cooldown_exceeded" or self._provider_is_billing_exhausted(target.provider)):
+                            kind = "window_cooldown" if reason == "cooldown_exceeded" else "billing_exhausted"
+                            raise _engine._ProviderQuotaExhausted(
+                                target.provider, _engine.CLIResult("rate_limited", 1, "", "", 0, [], quota_kind=kind))
                     raise _engine.RepairStopped(reason)
                 if decision.action == "wait":
                     remaining = self.store.get_provider_cooldown(target.provider)
@@ -1346,6 +1421,8 @@ class RepairMixin:
                     raise _engine.RepairStopped(reason)
                 if self.store.unattended_snapshot(rid):
                     reason = "verified_unchanged"
+                if status in ("auth_failed", "rate_limited"):
+                    last_blocker = target.provider, res
                 refundable = refundable and status in (*_engine._REPAIR_NOT_STARTED, "auth_failed")
                 void_reason = status
                 if (status != "rate_limited" or res.quota_kind == "billing_exhausted"

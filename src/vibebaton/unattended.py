@@ -14,6 +14,22 @@ from .unattended_limits import Coverage, Run, is_first_run, recommend
 
 SNAPSHOT_EVENT = "unattended_snapshot"
 
+_UNATTENDED_RESUME = {
+    "waiting_human": "无人值守不会替你处理这一项。请在 Studio 处理这条决策，处理前不会自动派发。",
+    "paused": "暂停后任何自动机制都不会恢复。若整期上限已触顶，请把所有触顶项的上限调到高于实际用量，再在 Studio 续跑。",
+    "failed": "无人值守不会自动重试。请在 Studio 查看保留的诊断，再决定人工重试或放弃。",
+    "ready_for_final_gate": "合入始终由人确认。请在签收页核对「中途发生了什么」后合入。",
+}
+
+
+def unattended_message(category: str, message: str, action_hint: str) -> tuple[str, str]:
+    """带标记运行的停下提醒：保留具体原因，附上可执行的恢复方式。只由调用方对带标记的运行调用。"""
+    resume = _UNATTENDED_RESUME.get(category)
+    if resume is None:
+        return message, action_hint
+    reason = message.strip() or "未记录具体原因"
+    return f"无人值守运行已停下：{reason}", " ".join(part for part in (resume, action_hint.strip()) if part)
+
 
 @dataclass(frozen=True)
 class PhaseLimits:

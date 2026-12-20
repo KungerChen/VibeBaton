@@ -32,7 +32,7 @@ from .guided_session import load_session
 from .model_speed import split_speed, with_speed
 from .panel_isolation import IsolationError, prepare_isolated_worktree, read_only_cli_flags, reset_and_remove, tree_is_dirty
 from .report import compute_run_limit_state
-from .review_repair import Contract, NodeKey, compatibility_projection, node_cycle
+from .review_repair import Contract, NodeKey, NodeState, compatibility_projection, node_cycle
 from .schemas import RunLimitPause, RunStatus, TaskStatus, is_worktree_id
 from .unattended import SNAPSHOT_EVENT
 from .unattended_meter import completion_payload, invoke_with_receipt, interruption_kind, is_launch_rejection
@@ -1116,7 +1116,8 @@ def task_overlay(events: list[dict[str, Any]], task_id: str, allowed_paths: list
         if isinstance(note, str) and note.strip():
             lines += [_note_attribution(retry, events), "", note.strip()]
         added = effective[len(allowed_paths):]
-        if added:
+        if added and not ((retry.get("source") == "auto_apply" or retry.get("note_source") == "diagnosis")
+                          and any(e["kind"] == SNAPSHOT_EVENT for e in events)):
             listed = ", ".join(f"`{path}`" for path in added)
             lines += ([""] if lines else []) + [f"A retry added {listed} to this task's allowed_paths. {SCOPE_RULE}"]
     return TaskOverlay(effective, "## Retry Note\n" + "\n".join(lines) if lines else "", model)
@@ -1203,16 +1204,21 @@ def _repair_hold(store: StateStore, run_id: str, events: list[dict[str, Any]]) -
     nodes += [NodeKey(run_id, "milestone", m["id"]) for m in store.get_milestones(run_id)
               if m["status"] == TaskStatus.FAILED.value]
     for node in nodes:
-        state = store.get_repair_state(node)
-        if state is not None and (state.unresolved or state.pending):
-            return "open_review"
-        if state is not None and state.repair_limit is not None and state.repairs_used >= state.repair_limit:
-            return "repair_budget_exhausted"
-        task_id = node.target_id if node.node_kind == "task" else None
-        if any(event["kind"] == "repair_stopped" and event.get("task_id") == task_id
-               and (task_id or event.get("milestone_id") == node.target_id)
-               for event in node_events(events, node.node_kind, node.target_id)):
-            return "repair_stopped"
+        if hold := node_repair_hold(store.get_repair_state(node), node, events):
+            return hold
+    return None
+
+
+def node_repair_hold(state: NodeState | None, node: NodeKey, events: list[dict[str, Any]]) -> str | None:
+    if state is not None and (state.unresolved or state.pending):
+        return "open_review"
+    if state is not None and state.repair_limit is not None and state.repairs_used >= state.repair_limit:
+        return "repair_budget_exhausted"
+    task_id = node.target_id if node.node_kind == "task" else None
+    if any(event["kind"] == "repair_stopped" and event.get("task_id") == task_id
+           and (task_id or event.get("milestone_id") == node.target_id)
+           for event in node_events(events, node.node_kind, node.target_id)):
+        return "repair_stopped"
     return None
 
 
@@ -1235,8 +1241,9 @@ def auto_apply_plan(
     """
     events = store.get_events(run_id, limit=-1)
     failed_ids = {task["id"] for task in store.get_tasks(run_id) if task["status"] == TaskStatus.FAILED.value}
-    retry = next((_payload(e) for e in reversed(events) if e.get("kind") == "failure_retried"), {})
-    if retry.get("source") == "auto_apply":
+    unattended = any(e["kind"] == SNAPSHOT_EVENT for e in events)
+    retry = _latest_retry(events)
+    if not unattended and retry.get("source") == "auto_apply":
         task_ids = retry.get("task_ids")
         if failed_ids & set(task_ids or []):
             return None, "repeat_after_auto_apply"
@@ -1246,11 +1253,12 @@ def auto_apply_plan(
             for milestone in store.get_milestones(run_id)
         ):
             return None, "repeat_after_auto_apply"
-    if chained:
+    if chained and not unattended:
         return None, "auto_apply_chain_limit"
     if _limit_reached(events):
         return None, "limit_reached"
-    if (hold := _repair_hold(store, run_id, events)) is not None:
+    hold = store.auto_retry_hold(run_id, events) if unattended else _repair_hold(store, run_id, events)
+    if hold is not None:
         return None, hold
     if result is None:
         return None, "no_diagnosis"
@@ -1259,6 +1267,13 @@ def auto_apply_plan(
     epoch = int(result["failure_epoch"])
     if result.get("superseded") or is_superseded(store, run_id, epoch):
         return None, "superseded"
+    return auto_proposal(run_id, result, events, failed_ids, policy, unattended)
+
+
+def auto_proposal(
+    run_id: str, result: Mapping[str, Any], events: list[dict[str, Any]], failed_ids: set[str],
+    policy: ApprovalPolicy | None, unattended: bool,
+) -> tuple[dict[str, Any] | None, str | None]:
     category, action = result.get("category"), result.get("recommended_action")
     if category == "undetermined":
         return None, "undetermined"
@@ -1269,23 +1284,44 @@ def auto_apply_plan(
         return None, "requires_confirmation"
     if (kind == "retry" and category != "transient") or (kind == "retry_with_scope" and category != "deterministic"):
         return None, "category_mismatch"
-    task = next((t for t in failure_facts(store, run_id)["failed_tasks"] if t["task_id"] == action.get("task_id")), None)
+    task_id = action.get("task_id")
+    current = node_events(events, "task", task_id) if task_id in failed_ids else []
+    note = retry_diagnosis_note(result) if unattended else action.get("note") or None
     plan: dict[str, Any] = {
-        "note": action.get("note") or None, "note_source": "diagnosis" if action.get("note") else None,
-        "diagnosis_id": result["diagnosis_id"], "idempotency_key": f"auto:{run_id}:{epoch}",
+        "note": note, "note_source": "diagnosis" if note else None,
+        "diagnosis_id": result["diagnosis_id"], "idempotency_key": f"auto:{run_id}:{int(result['failure_epoch'])}",
     }
     if kind == "retry_with_scope":
         if policy is not None and "task_scope_amendment" in policy.gates:
             return None, "approval_policy_requires_confirmation"
         # Only paths the gate itself attributed to the task, never the model's word alone.
-        if task is None or any(path not in task["out_of_scope_tests"] for path in action["add_paths"]):
+        attributed = _out_of_scope_tests(current, task_id)
+        if task_id not in failed_ids or any(path not in attributed for path in action["add_paths"]):
             return None, "path_not_in_out_of_scope_tests"
-        plan["scope_extension"] = {"task_id": task["task_id"], "add_paths": list(action["add_paths"])}
+        plan["scope_extension"] = {"task_id": task_id, "add_paths": list(action["add_paths"])}
     elif kind == "retry_with_gate_timeout":
-        if task is None or not task["gate_receipts"] or task["gate_receipts"][-1]["exit_code"] != 124:
+        if _latest_task_exit_code(current, task_id) != 124:
             return None, "not_timed_out"
+        if unattended and extended_gate_timeout(events) is not None:
+            return None, "gate_timeout_already_extended"
         plan["gate_timeout_sec"] = action["gate_timeout_sec"]
     return plan, None
+
+
+def completed_retry_diagnosis(events: list[dict[str, Any]], diagnosis_id: str | None) -> dict[str, Any]:
+    results = (_payload(e) for e in events if e["kind"] == COMPLETED)
+    completed = [result for result in results if result.get("diagnosis_id") == diagnosis_id]
+    if (not diagnosis_id or len(completed) != 1 or completed[0].get("superseded")
+            or completed[0].get("failure_epoch") != failure_epoch(events)):
+        raise DiagnosisError("diagnosis_stale", "Expected one completed diagnosis of this failure.")
+    return completed[0]
+
+
+def retry_diagnosis_note(result: Mapping[str, Any]) -> str:
+    lines = [f"Root cause: {result.get('root_cause', '')}", "Evidence:"]
+    lines.extend(f"- {item}" for item in result.get("evidence", ()))
+    body = "\n".join(lines)[:MAX_NOTE_CHARS - len(SCOPE_RULE) - 2]
+    return f"{body}\n\n{SCOPE_RULE}"
 
 
 def parse_diagnosis_output(
@@ -1974,6 +2010,7 @@ async def _finish(
         payload={
             "diagnosis_id": key, "category": parsed["category"], "recommended_action": parsed["recommended_action"],
             "root_cause": parsed["root_cause"], "heterogeneous": start.target["heterogeneous"],
+            **({"evidence": parsed["evidence"]} if start.unattended else {}),
             "report_path": f"diagnosis/{key}/report.md", "failure_epoch": start.failure_epoch, "superseded": superseded, "target": start.target["spec"],
         },
     )

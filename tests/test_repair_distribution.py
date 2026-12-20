@@ -40,6 +40,8 @@ def probe(import_root: Path, resources: Path, project: Path) -> None:
     runner = engine.OrchestrationEngine.__new__(engine.OrchestrationEngine)
     runner.repo_path = project
     runner.package_root = resources
+    snapshots = {}
+    runner.store = SimpleNamespace(unattended_snapshot=snapshots.get)
     digests = {}
     for kind, legacy in TEMPLATES.items():
         name = f"repair_v1_{kind}.md"
@@ -60,6 +62,14 @@ def probe(import_root: Path, resources: Path, project: Path) -> None:
         text = load()
         check.assertTrue(text.strip(), path)
         digests[kind] = hashlib.sha256(text.encode()).hexdigest()
+        snapshots["run"] = {"enabled": True}
+        marked = load()
+        if kind == "milestone_review":
+            check.assertTrue(marked.startswith(text))
+            check.assertIn("changes_rfc", marked[len(text):])
+        else:
+            check.assertEqual(marked, text)
+        snapshots.clear()
         override = prompts / name
         override.write_text(f"project {kind}", encoding="utf8")
         check.assertEqual(load(), f"project {kind}")

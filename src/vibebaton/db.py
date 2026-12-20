@@ -778,6 +778,23 @@ class StateStore:
             conn.execute("BEGIN")
             return self._repair_contract(conn, run_id)
 
+    @staticmethod
+    def _dispatch_limits(conn: sqlite3.Connection, rid: str) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """Check dispatch eligibility under the writer lock and return the same event snapshot."""
+        from .report import compute_run_limit_state
+
+        if (conn.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()[0]
+                not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
+                or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
+            raise RunLimitPause()
+        events = [dict(row) for row in conn.execute(
+            "SELECT id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (rid,)
+        )]
+        limits = compute_run_limit_state(events)
+        if limits.get("hits"):
+            raise RunLimitPause()
+        return events, limits["reached"]
+
     @contextmanager
     def review_dispatch(
         self, request: ReviewRequest, *, actor: str, message: str, task_id: str | None,
@@ -788,8 +805,6 @@ class StateStore:
         None means a hard limit was reached. A failed file reservation rolls back.
         The caller supplies artifact_key in payload before exiting the context.
         """
-        from .report import compute_run_limit_state
-
         node = request.candidate.node
         rid = node.run_id
         with self._write_transaction() as conn:
@@ -800,17 +815,8 @@ class StateStore:
                     or self._cycle_superseded(conn, state.candidate)
                     or state.pending.kind != "review" or state.pending.request != request):
                 raise SchemaValidationError("Stale review request")
-            if (conn.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()[0]
-                    not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
-                    or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
-                raise RunLimitPause()
-            events = [dict(row) for row in conn.execute(
-                "SELECT id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (rid,)
-            )]
-            limits = compute_run_limit_state(events)
-            if limits.get("hits"):
-                raise RunLimitPause()
-            if limits["reached"] is not None:
+            events, reached = self._dispatch_limits(conn, rid)
+            if reached is not None:
                 yield None
                 return
             binding = dict(node_kind=node.node_kind, target_id=node.target_id, cycle=state.cycle,
@@ -921,23 +927,14 @@ class StateStore:
         task_id: str | None, milestone_id: str | None,
     ) -> bool:
         """Reserve one invocation and (only on attempt one) its round under the same writer lock."""
-        from .report import compute_run_limit_state
-
         node = state.node
         rid = node.run_id
         with self._write_transaction() as conn:
             if (self._repair_contract(conn, rid) != Contract.V1 or self._repair_state(conn, node) != state
                     or self._cycle_superseded(conn, state.candidate)):
                 raise SchemaValidationError("Stale repair dispatch")
-            if (conn.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()[0]
-                    not in (RunStatus.PENDING, RunStatus.PLANNING, RunStatus.RUNNING)
-                    or conn.execute("SELECT 1 FROM run_stop_requests WHERE run_id=?", (rid,)).fetchone()):
-                raise RunLimitPause()
-            events = [dict(row) for row in conn.execute(
-                "SELECT id,kind,payload_json,created_at FROM events WHERE run_id=? ORDER BY id", (rid,)
-            )]
-            limits = compute_run_limit_state(events)
-            if limits["reached"] or limits.get("hits"):
+            events, reached = self._dispatch_limits(conn, rid)
+            if reached:
                 raise RunLimitPause()
             if any(e["id"] > last_event and e["kind"] in ("failure_retried", "node_model_updated")
                    for e in events):
@@ -2764,6 +2761,60 @@ class StateStore:
             conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE id = ?",
                          (RunStatus.RUNNING.value, time.time(), run_id))
 
+    def auto_retry_hold(self, run_id: str, events: list[dict[str, Any]]) -> str | None:
+        """Preview the refusal reason. Only retry_failed_run can admit a retry."""
+        from . import diagnosis
+
+        with self._connect() as conn:
+            conn.execute("BEGIN")
+            if not self._find_run_row(conn, run_id) or read_snapshot(conn, run_id) is None:
+                return "superseded"
+            try:
+                self._check_auto_retry(conn, run_id, events)
+            except diagnosis.DiagnosisError as exc:
+                return exc.code
+        return None
+
+    def _check_auto_retry(
+        self, conn: sqlite3.Connection, run_id: str, events: list[dict[str, Any]],
+    ) -> dict[str, list[str]]:
+        """Charge exactly the explicit targets of the event about to be committed."""
+        from . import diagnosis
+
+        tasks = dict(conn.execute(
+            "SELECT id,milestone_id FROM tasks WHERE run_id=? AND status='FAILED' ORDER BY id", (run_id,)
+        ))
+        milestones = [r[0] for r in conn.execute(
+            "SELECT id FROM milestones WHERE run_id=? AND status='FAILED' ORDER BY idx", (run_id,)
+        )]
+        parents = set(tasks.values())
+        explicit = [mid for mid in milestones if mid not in parents]
+        nodes = [NodeKey(run_id, "task", tid) for tid in tasks]
+        nodes += [NodeKey(run_id, "milestone", mid) for mid in explicit]
+        if not nodes:
+            raise diagnosis.DiagnosisError("no_retry_targets", "No failed node to retry.")
+        used = 0
+        for run in self.get_run_lineage_chain(run_id, conn=conn):
+            for row in conn.execute(
+                "SELECT id,kind,payload_json FROM events WHERE run_id=? AND kind='failure_retried'", (run["id"],)
+            ):
+                data = json.loads(row["payload_json"])
+                if data.get("source") != "auto_apply":
+                    continue
+                scope = RetryScope.from_event({**row, "payload": data})
+                if run["id"] == run_id and any(scope.retries(node) for node in nodes):
+                    raise diagnosis.DiagnosisError("repeat_after_auto_apply", "Node already retried automatically.")
+                used += len(scope.task_ids) + len(scope.milestone_ids)
+        if used + len(nodes) > 3:
+            raise diagnosis.DiagnosisError("auto_apply_chain_limit", "Insufficient automatic retries for this batch.")
+        for node in nodes + [NodeKey(run_id, "milestone", mid) for mid in parents]:
+            if hold := diagnosis.node_repair_hold(self._repair_state(conn, node), node, events):
+                raise diagnosis.DiagnosisError(hold, "Repair is on hold.")
+        payload = {"task_ids": list(tasks), "milestone_ids": explicit}
+        if parents:
+            payload["reopened_milestone_ids"] = [mid for mid in milestones if mid in parents]
+        return payload
+
     def retry_failed_run(
         self,
         run_id: str,
@@ -2823,10 +2874,25 @@ class StateStore:
                                if e["kind"] in ("limit_reached", "failure_retried", "run_resumed")), None)
                 if latest == "limit_reached":
                     raise ActiveRunError("触顶停车后需要人工重试")
-            if source == "auto_apply" and diagnosis.parked_failures(events, {
-                r["id"] for r in conn.execute("SELECT id FROM tasks WHERE run_id=? AND status='FAILED'", (run_id,))
-            }):
-                raise diagnosis.DiagnosisError("parked_failures", "Select remaining failed tasks explicitly.")
+            automatic = source == "auto_apply"
+            if automatic:
+                failed = {r["id"] for r in conn.execute(
+                    "SELECT id FROM tasks WHERE run_id=? AND status='FAILED'", (run_id,)
+                )}
+                if diagnosis.parked_failures(events, failed):
+                    raise diagnosis.DiagnosisError("parked_failures", "Select remaining failed tasks explicitly.")
+            snapshot = read_snapshot(conn, run_id) if automatic or note_source == "diagnosis" else None
+            if snapshot is not None:
+                result = diagnosis.completed_retry_diagnosis(events, diagnosis_id)
+                note, note_source = diagnosis.retry_diagnosis_note(result), "diagnosis"
+                if automatic:
+                    policy = self._latest_approval_policy_in_conn(conn, run_id)
+                    proposal, reason = diagnosis.auto_proposal(
+                        run_id, result, events, failed, policy.policy if policy else snapshot.approval_policy, True,
+                    )
+                    if (not proposal or retry_model is not None or proposal.get("scope_extension") != scope_extension
+                            or proposal.get("gate_timeout_sec") != gate_timeout_sec):
+                        raise diagnosis.DiagnosisError(reason or "invalid_auto_retry", "No matching automatic action.")
             plan = None
             if extended:
                 plan = diagnosis.plan_retry(
@@ -2839,7 +2905,18 @@ class StateStore:
                     contract=contract,
                 )
             selection = plan.pop("selection", None) if plan is not None else None
-            if selection is None:
+            payload: dict[str, Any] | None = None
+            if automatic and snapshot is not None:
+                payload = self._check_auto_retry(conn, run_id, events)
+                if row["plan_path"]:
+                    from .unattended_audit import plan_fingerprint
+
+                    payload["plan_commands_sha256"] = plan_fingerprint(row["plan_path"])
+                task_ids = payload["task_ids"]
+                milestone_ids = payload["milestone_ids"] + payload.get("reopened_milestone_ids", [])
+                if selection is not None and (selection["remaining_task_ids"] or payload["milestone_ids"]):
+                    raise diagnosis.DiagnosisError("parked_failures", "Automatic retries must cover all failed nodes.")
+            elif selection is None:
                 task_ids = [r["id"] for r in conn.execute(
                     "SELECT id FROM tasks WHERE run_id = ? AND status = ? ORDER BY id",
                     (run_id, TaskStatus.FAILED.value),
@@ -2850,6 +2927,8 @@ class StateStore:
                 )]
             else:
                 task_ids, milestone_ids = selection["task_ids"], []
+            if payload is None:
+                payload = {"task_ids": task_ids, "milestone_ids": milestone_ids}
             if before_retry is not None:
                 before_retry()
             # Only the reset tasks start a new cycle. Unselected failures keep their status and counters.
@@ -2881,7 +2960,6 @@ class StateStore:
                 )
                 return int(cursor.lastrowid)
 
-            payload: dict[str, Any] = {"task_ids": task_ids, "milestone_ids": milestone_ids}
             if contract == Contract.V1:
                 payload["repair_contract"] = 1
             if selection is not None:
@@ -3590,7 +3668,7 @@ class StateStore:
                     return dict(approval, prior_reason=event["message"].strip()), ""
         raise SchemaValidationError("Missing registered milestone repair feedback")
 
-    def milestone_amendment(self, state: NodeState, prompt: str) -> bool:
+    def milestone_amendment(self, state: NodeState, prompt: str, *, changes_rfc: bool | None = None) -> bool:
         """Return True only for a policy-authorized, ordinary amendment of this candidate."""
         rid, mid = state.node.run_id, state.node.target_id
         with self._write_transaction() as conn:
@@ -3601,9 +3679,13 @@ class StateStore:
                 raise SchemaValidationError("Stale milestone amendment")
             policy = self._latest_approval_policy_in_conn(conn, rid)
             previous = conn.execute("SELECT status FROM milestones WHERE run_id=? AND id=?", (rid, mid)).fetchone()
+            reason = None
+            if read_snapshot(conn, rid):
+                reason = "plan_only" if changes_rfc is False else "rfc_change" if changes_rfc is True else "rfc_unknown"
             key = self._open_decision_in_conn(conn, rid, "milestone_amendment", mid, None,
-                                             state.candidate.candidate_sha, prompt=prompt)
-            if (not policy or "milestone_amendment" in policy.policy.gates or state.unresolved
+                                             state.candidate.candidate_sha, prompt=prompt, reason=reason)
+            if (reason in ("rfc_change", "rfc_unknown") or not policy
+                    or "milestone_amendment" in policy.policy.gates or state.unresolved
                     or state.repairs_used >= state.repair_limit or run["status"] == RunStatus.PAUSED):
                 return False
             decision, = self._list_open_decisions_in_conn(conn, rid)
@@ -3614,6 +3696,19 @@ class StateStore:
             conn.execute("UPDATE runs SET status=?, human_prompt=? WHERE id=?", (run["status"], run["human_prompt"], rid))
             conn.execute("UPDATE milestones SET status=? WHERE run_id=? AND id=?", (previous[0], rid, mid))
             return True
+
+    @staticmethod
+    def _opening_reason(conn: sqlite3.Connection, waiting: RunDecision) -> str | None:
+        for row in conn.execute("SELECT payload_json FROM events WHERE run_id=? "
+                                "AND kind='waiting_human_decision' ORDER BY id DESC", (waiting["run_id"],)):
+            data = json.loads(row[0])
+            if data.get("decision_id") == waiting["decision_id"]:
+                return data.get("reason")
+        return None
+
+    def _requires_rfc_confirmation(self, conn: sqlite3.Connection, waiting: RunDecision) -> bool:
+        return (waiting["decision_kind"] == "milestone_amendment" and read_snapshot(conn, waiting["run_id"]) is not None
+                and self._opening_reason(conn, waiting) != "plan_only")
 
     def open_decision(
         self, run_id: str, kind: DecisionKind, milestone_id: str | None, task_id: str | None,
@@ -4037,6 +4132,8 @@ class StateStore:
         repair_paths_digest: str | None = None,
     ) -> dict[str, Any]:
         run_id, task_id, milestone_id = waiting["run_id"], waiting["task_id"], waiting["milestone_id"]
+        if source != "human" and self._requires_rfc_confirmation(conn, waiting):
+            raise ValueError("Only a human may approve an RFC change or an uncertain amendment")
         next_status = TaskStatus.PENDING
         reconsider = None
         binding = None
@@ -4131,6 +4228,17 @@ class StateStore:
         if decision != "approve":
             return payload
 
+        if (waiting["decision_kind"] == "general" and read_snapshot(conn, run_id)
+                and self._opening_reason(conn, waiting) == "budget_exhausted"):
+            if task_id:
+                conn.execute("UPDATE tasks SET self_heal_count=0, review_reject_count=0, escalated=0, "
+                             "current_role=assignee_role WHERE run_id=? AND id=?", (run_id, task_id))
+            self._log_event_in_conn(
+                conn, run_id, "failure_retried", actor="human", message="Retry after repair budget approval",
+                payload={"source": "human", "decision_id": waiting["decision_id"],
+                         "task_ids": [task_id] if task_id else [], "milestone_ids": [] if task_id else [milestone_id]},
+            )
+
         if task_id is not None:
             conn.execute(
                 "UPDATE tasks SET status = ?, updated_at = ? WHERE run_id = ? AND id = ? AND status = ? "
@@ -4181,7 +4289,8 @@ class StateStore:
                 replay = {
                     **policy.to_dict(), "open_decisions": decisions,
                     "newly_exempt_decision_ids": [row["decision_id"] for row in decisions if row["decision_kind"] in removed_gates
-                                                  and not self._paths_binding_in_conn(conn, row)],
+                                                  and not self._paths_binding_in_conn(conn, row)
+                                                  and not self._requires_rfc_confirmation(conn, row)],
                 }
                 self._save_idempotent_response(conn, run_id, idempotency_key, replay)
             if include_decisions:

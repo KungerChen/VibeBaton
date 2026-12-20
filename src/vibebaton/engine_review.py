@@ -12,9 +12,16 @@ import re
 import time
 import uuid
 from collections.abc import Sequence
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
+
+from .schemas import ReviewVerdict
+
+
+@dataclass
+class _Amendment(ReviewVerdict):
+    changes_rfc: bool | None = None
 
 
 class ReviewMixin:
@@ -512,7 +519,7 @@ class ReviewMixin:
         self._check_repair_control(rid)
         state = self.store.get_repair_state(node)
         if not resumed and state.repairs_used >= state.repair_limit:
-            self._stop_repair_budget(state, node.target_id, milestone_id)
+            await self._stop_repair_budget(state, node.target_id, milestone_id)
         self.store.update_task(rid, node.target_id, status=_engine.TaskStatus.RUNNING)
         repaired = await self.run_scoped_repair(node, workdir, max_chars=max_chars,
                                                 regression=self._task_regression(state), _resumed_heal=resumed, _quota_resume=quota)
@@ -992,7 +999,7 @@ class ReviewMixin:
                 feedback = gate_feedback
             elif _engine.rr.repair_trigger(state):
                 if state.repairs_used >= state.repair_limit:
-                    self._stop_repair_budget(state, None, spec.id)
+                    await self._stop_repair_budget(state, None, spec.id)
                 sample = await self._apply_milestone_fix(
                     run_id=run_id, milestone=spec, milestone_branch=branch, fix_branch=source,
                     workdir=workdir, fix_round=state.repairs_used + 1, feedback="", deferrals=deferrals,
@@ -1033,7 +1040,7 @@ class ReviewMixin:
                     sample = self._initial_candidate_review(state, spec, gates, workdir, 256_000)
             if feedback:
                 if not zero and not resume_attempts and state.repairs_used >= state.repair_limit:
-                    self._stop_repair_budget(state, None, spec.id)
+                    await self._stop_repair_budget(state, None, spec.id)
                 if not await self._apply_milestone_fix(
                     run_id=run_id, milestone=spec, milestone_branch=branch, fix_branch=source,
                     workdir=workdir, fix_round=0 if zero else state.repairs_used + int(not resume_attempts),
@@ -1064,8 +1071,12 @@ class ReviewMixin:
                 raise _engine.RepairStopped("missing_review_result")
             if verdict.verdict == _engine.VerdictKind.PLAN_AMENDMENT:
                 self.effective_approval_policy(run_id)
-                if self.store.milestone_amendment(state, verdict.escalate_reason or verdict.summary):
+                prompt = verdict.escalate_reason or verdict.summary
+                if self.store.milestone_amendment(state, prompt, changes_rfc=getattr(verdict, "changes_rfc", None)):
                     continue
+                if self.store.unattended_snapshot(run_id):
+                    await self._emit_attention(run_id, "waiting_human", "warning", "里程碑修订待确认",
+                                               prompt, "请在 Studio 核对修订内容并决定是否批准。", milestone_id=spec.id)
                 return False
             if verdict.verdict == _engine.VerdictKind.PASS:
                 break
@@ -1113,6 +1124,9 @@ class ReviewMixin:
         template = f"prompts/repair_v1_{node.node_kind}_review.md"
         if instructions is None:
             instructions = self._load_prompt_template(replace(role, prompt_file=template))
+            if instructions.strip() and node.node_kind == "milestone" and self.store.unattended_snapshot(node.run_id):
+                instructions += ("\nFor PLAN_AMENDMENT include changes_rfc: true if the RFC text would change, "
+                                 "false only for a plan-only amendment, null if uncertain.")
         if not instructions.strip():
             raise ValueError(f"Missing or empty review template: {template}")
         return template, instructions
@@ -1383,6 +1397,8 @@ class ReviewMixin:
                     if re.fullmatch(r"[\w./:@+-]+", seat) and re.fullmatch(r"[a-z_]+", category):
                         attempts.append(f"{seat} ({category})")
                 reason = exc.category if isinstance(exc, _engine._ReviewerUnavailable) else "quota_exhausted"
+                if reason == "quota_exhausted" and self.store.unattended_snapshot(run_id):
+                    reason = exc.parking_reason("审核")
                 detail = ", ".join(attempts) if attempts else "no dispatch"
                 change = _engine.ReviewFailure(request, f"{reason} [{detail}]", "", unavailable=True)
                 operation = uuid.uuid4().hex
@@ -1438,12 +1454,22 @@ class ReviewMixin:
                 raise _engine.SchemaValidationError("Discarded stale review result")
             if isinstance(change, _engine.ReviewFailure):
                 if updated.pending and updated.pending.kind == "review_wait":
+                    if milestone and self.store.unattended_snapshot(run_id):
+                        await self._emit_attention(run_id, "waiting_human", "warning", "审核未完成",
+                                                   self.store.get_run(run_id)["human_prompt"],
+                                                   "请恢复审核席位后批准重审。", milestone_id=milestone_id)
                     raise _engine._ReviewWaiting()
                 if updated.pending != _engine.Pending("review", replace(request, correction=1)) or request.correction:
                     raise _engine.SchemaValidationError("Unexpected correction request")
                 state, request = updated, updated.pending.request
                 continue
             projection = _engine.compatibility_projection(updated)
+            if (milestone and change.verdict == _engine.VerdictKind.PLAN_AMENDMENT
+                    and self.store.unattended_snapshot(run_id)):
+                flag = _engine.extract_json_object(result.text).get("changes_rfc")
+                return _Amendment(node.target_id, change.reviewer, change.verdict, change.summary,
+                                  escalate_reason=change.escalate_reason or None,
+                                  changes_rfc=flag if isinstance(flag, bool) else None)
             return _engine.ReviewVerdict(
                 node.target_id, change.reviewer, updated.reviews[-1].effective_verdict, change.summary,
                 blocking_issues=[_engine.BlockingIssue.from_dict(i) for i in projection["blocking_issues"]],
