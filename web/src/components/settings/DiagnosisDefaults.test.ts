@@ -246,6 +246,21 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
 });
 
 describe('DiagnosisDefaults in the project settings', () => {
+  test('两次独立的 Escape 依次关闭自动应用确认框和设置窗口', async () => {
+    const { props, settingSwitch, confirmDialogs, button, puts } = await mount();
+    const control = settingSwitch('auto_apply');
+    control.focus();
+    await click(control);
+    const cancel = button(confirmDialogs()[0], 'Cancel');
+    cancel.focus();
+    await escape(cancel);
+    expect(confirmDialogs()).toHaveLength(0);
+    expect(props.onClose).not.toHaveBeenCalled();
+    await escape(control);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(puts()).toHaveLength(0);
+  });
+
   test('shows both switches with the project scope and the server values', async () => {
     const { settingSwitch, settingsPanel } = await mount();
     const copy = MESSAGES.en.settings.diagnosis;

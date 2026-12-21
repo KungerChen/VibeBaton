@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import type { Locale } from '../../i18n/messages';
 import { notifyLandingData } from '../../lib/locationLanding';
-import { useExclusiveOverlay } from '../../lib/overlay';
+import { useChildOverlay, handleOverlayEscape } from '../../lib/overlay';
 import { Button } from '../ui/button';
 import { ExportBar, type ExportBarProps } from './ExportBar';
 import { LogsTab, type LogsTabClient } from './LogsTab';
@@ -63,18 +63,16 @@ export function MemoryDrawer({ open, onClose, locale, workspace, client }: Memor
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const [tab, setTab] = useState<MemoryDrawerTab>('memory');
-  useExclusiveOverlay(id, open, onClose);
+  useChildOverlay(id, open, onClose);
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!open || !dialog) return;
-    const opener = dialog.ownerDocument.activeElement as HTMLElement | null;
     dialog.showModal();
     closeRef.current?.focus();
     queueMicrotask(notifyLandingData);
     return () => {
       if (dialog.open) dialog.close();
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
     };
   }, [open]);
 
@@ -88,18 +86,7 @@ export function MemoryDrawer({ open, onClose, locale, workspace, client }: Memor
       aria-labelledby={titleId}
       aria-describedby={projectId}
       aria-modal="true"
-      onCancel={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape' || event.defaultPrevented
-          || event.nativeEvent.isComposing || event.keyCode === 229) return;
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat) onClose();
-      }}
+      onKeyDown={handleOverlayEscape}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

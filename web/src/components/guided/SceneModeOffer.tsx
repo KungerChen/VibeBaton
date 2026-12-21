@@ -75,7 +75,7 @@ export function SceneModeOffer({ locale, sceneMode, onChoose, onHide }: SceneMod
   }
 
   function handleClose() {
-    if (saving) return;
+    if (saving) return false;
     onHide();
   }
 

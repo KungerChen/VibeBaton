@@ -1,3 +1,5 @@
+import { openDialog } from '../../lib/topLayerHost';
+import { useOverlay } from '../../lib/overlay';
 import './AssistantRoot.css';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
@@ -77,13 +79,6 @@ const hostSyncListeners = new Set<() => void>();
 /** Synchronously reparent and re-measure all mounted assistant overlays before paint or dialog unmount. */
 export function syncAssistantHost(): void {
   for (const sync of hostSyncListeners) sync();
-}
-
-function openDialog(document: Document): HTMLDialogElement | null {
-  const dialog = document.activeElement?.closest?.<HTMLDialogElement>('dialog[open]');
-  if (dialog) return dialog;
-  const dialogs = document.querySelectorAll?.<HTMLDialogElement>('dialog[open]');
-  return dialogs?.[dialogs.length - 1] ?? null;
 }
 
 function isMemoryDrawer(dialog: HTMLDialogElement | null): boolean {
@@ -489,11 +484,25 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
     };
   }, [updateFloatingBounds]);
 
+  const expanded = useRef(new Set<HTMLDetailsElement>()).current;
+  useOverlay('assistant', open && !!outlet, () => {
+    if (!outlet || outlet.querySelector?.('[data-assistant-popup]') ||
+        outlet.querySelector?.('[data-assistant-ghost="true"]')) return false;
+    const last = Array.from(expanded).reverse().find(detail => outlet.contains(detail) && detail.open)
+      ?? surface.current?.querySelector?.<HTMLDetailsElement>('details[open]');
+    if (last) {
+      expanded.delete(last);
+      last.open = false;
+      last.querySelector('summary')?.focus();
+      return false;
+    }
+    store.setOpen(false);
+  }, 'assistant', null);
+
   useEffect(() => {
     if (!outlet) return;
     const host = outlet;
     const doc = host.ownerDocument;
-    const expanded = new Set<HTMLDetailsElement>();
 
     function trackDivider(event: Event) {
       const detail = event.target as HTMLDetailsElement;
@@ -502,52 +511,12 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
       else expanded.delete(detail);
     }
 
-    function dismissDivider(): boolean {
-      const details = Array.from(expanded).filter((detail) => host.contains(detail) && detail.open);
-      const last = details.at(-1) ?? surface.current?.querySelector?.<HTMLDetailsElement>('details[open]');
-      if (!last) return false;
-      expanded.delete(last);
-      last.open = false;
-      last.querySelector('summary')?.focus();
-      return true;
-    }
-
-    function dismissAssistant() {
-      if (!dismissDivider()) store.setOpen(false);
-    }
-
-    function onCancel(event: Event) {
-      const dialog = openDialog(doc);
-      if (!store.getSnapshot().open || event.target !== dialog || isMemoryDrawer(dialog)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      dismissAssistant();
-    }
-
-    function onEscape(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || !store.getSnapshot().open || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
-      const dialog = openDialog(doc);
-      if (isMemoryDrawer(dialog)) return;
-      // Let the innermost widget consume Escape before the host dialog or panel.
-      if (host.querySelector?.('[data-assistant-popup]') || host.querySelector?.('[data-assistant-ghost="true"]')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.repeat) return;
-      // A search input can consume Escape before the browser emits a dialog cancel.
-      if (dialog?.requestClose) dialog.requestClose();
-      else if (dialog) dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
-      else dismissAssistant();
-    }
-
     doc.addEventListener('toggle', trackDivider, true);
-    doc.addEventListener('keydown', onEscape, true);
-    doc.addEventListener('cancel', onCancel, true);
     return () => {
+      expanded.clear();
       doc.removeEventListener('toggle', trackDivider, true);
-      doc.removeEventListener('keydown', onEscape, true);
-      doc.removeEventListener('cancel', onCancel, true);
     };
-  }, [outlet, store]);
+  }, [expanded, outlet]);
 
   useEffect(() => {
     if (!outlet) return;

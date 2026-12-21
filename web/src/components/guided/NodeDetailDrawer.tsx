@@ -1,3 +1,4 @@
+import { useOverlay } from '../../lib/overlay';
 import './NodeDetailDrawer.css';
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react';
 import { BatonApiClient, type RunTaskDetail } from '../../api/client';
@@ -246,26 +247,12 @@ export function NodeDetailDrawer({
     };
   }, [runId, taskId, locale, liveStatus, liveUpdatedAt]);
 
+  useOverlay(headingId, overlayOpen, onClose, 'background');
   useLayoutEffect(() => {
     const drawer = drawerRef.current;
     if (!overlayOpen || !drawer || typeof document === 'undefined') return;
-    const previousFocus = document.activeElement as HTMLElement | null;
-    if (drawer.contains(previousFocus)) return;
-    drawer.focus({ preventScroll: true });
-    return () => {
-      if (previousFocus?.isConnected) previousFocus.focus?.({ preventScroll: true });
-    };
+    if (!drawer.contains(document.activeElement)) drawer.focus({ preventScroll: true });
   }, [overlayOpen]);
-
-  useEffect(() => {
-    if (!overlayOpen || typeof document === 'undefined') return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
-      onClose();
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [overlayOpen, onClose]);
 
   const key = taskId ? taskKey(runId, taskId, locale) : null;
   const current = key !== null && state?.key === key ? state : null;

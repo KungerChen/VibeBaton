@@ -326,3 +326,70 @@
 .toast-host__icon {
   flex-shrink: 0;
 }
+
+.ui-popover,
+.ui-tooltip {
+  position: fixed;
+  z-index: 50;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 0.5rem;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-md);
+  color: var(--foreground);
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+}
+
+.ui-tooltip-trigger,
+.ui-segmented {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ui-tooltip {
+  z-index: 51;
+  pointer-events: none;
+  padding: 0.25rem 0.5rem;
+  font-size: var(--fs-meta);
+  color: var(--card);
+  background: var(--foreground);
+}
+
+.ui-menu {
+  display: grid;
+  padding: 0.25rem;
+}
+
+.ui-segmented {
+  padding: 2px;
+  background: var(--muted);
+  border-radius: var(--radius-md);
+}
+
+.ui-segmented > button,
+.ui-menu :is([role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]) {
+  min-height: 24px;
+  padding-inline: 0.5rem;
+  border-radius: var(--radius-sm);
+}
+
+:is(.ui-menu, .ui-segmented) button:enabled:hover {
+  background: var(--panel-hover);
+}
+
+:is(.ui-menu, .ui-segmented) button[aria-checked="true"] {
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+}
+
+:is(.ui-menu, .ui-segmented) button:focus-visible {
+  outline: 2px solid var(--ring);
+}
+
+:is(.ui-menu, .ui-segmented) button:disabled {
+  color: var(--muted-foreground);
+}

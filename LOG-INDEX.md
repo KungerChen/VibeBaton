@@ -556,3 +556,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261221-055000-fix-agy-readonly-review | 2026-12-21 | 修复 agy_sub 只读审查模式拒绝 shell 命令导致空响应（审查模板禁 shell、新增单测与 CLI-006 经验，实测无 denied_actions） | [LOG.md](LOG.md#20261221-055000-fix-agy-readonly-review) | 已合入并推送（含 2ee37453 基线修复，fa9c0236 全量通过）
 20261221-061800-claude-local-review-parts | 2026-12-21 | 扩展 review_parts.local_lineup() 支持 claude -p --permission-mode plan 本地只读分片 | [LOG.md](LOG.md#20261221-061800-claude-local-review-parts) | 已合入并推送（7f34de02 全量回归通过）
 20261221-060506-m1-acl-output | 2026-12-21 | M1 Windows ACL 本地化输出回归 | [LOG.md](LOG.md#20261221-060506-m1-acl-output) | 待登记门禁重跑
+20261221-070017-m2-escape | 2026-12-21 | M2 嵌套确认框 Escape 只关闭一层 | [LOG.md](LOG.md#20261221-070017-m2-escape) | 待登记门禁重跑

@@ -401,8 +401,9 @@ async function defaultResolver(payload: GuidedResolvePayload): Promise<unknown> 
   });
 }
 
-function ignoreClose(): void {
+function ignoreClose(): false {
   // A human gate can only be left through onResolved, after the decision succeeds.
+  return false;
 }
 
 /** A consumed decision or stale policy version; distinct from a superseded/stale run. */

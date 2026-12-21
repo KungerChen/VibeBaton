@@ -84,16 +84,9 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
       if (container.current?.contains(target) || target?.closest?.('.assistant-root')) return;
       setOpen(false);
     }
-    function onEscape(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (container.current?.contains(document.activeElement)) trigger.current?.focus();
-      setOpen(false);
-    }
     document.addEventListener('mousedown', onOutside);
-    document.addEventListener('keydown', onEscape);
     return () => {
       document.removeEventListener('mousedown', onOutside);
-      document.removeEventListener('keydown', onEscape);
     };
   }, [open]);
 

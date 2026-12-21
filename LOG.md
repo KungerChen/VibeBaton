@@ -7242,3 +7242,9 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - 在 UTF-8 模式用 GBK 子进程输出复现 UnicodeDecodeError。tests/test_review_parts.py 直接检查 icacls 字节标记，保留命令退出码、父子目录继承及文件校验，增加本地化输出正反例。未改生产权限。可单独撤销该测试差异。
 - Windows ReviewPartsTests 4/4 通过。WSL2 预检拒绝访问，整个模块在 SplitDispatchTests 初始化 asyncio.socketpair 时卡住，诊断栈停在 socket.accept，3 例未完成。位置映射、前端类型、3401 项测试及构建通过。
 - 受阻。修复会话缺少 Studio 门禁上下文，--milestone 找不到 D:\Projects\evidence\run-id.txt。待引擎对修复提交重跑登记门禁，若仍失败核查 Windows run-0.log。
+## 20261221-070017-m2-escape
+
+- 2026-12-21，baton/e90b05/ms-m2，基线 0bfdec38。M2 AC03 修复。DiagnosisDefaults 原用例与新增按钮焦点用例均复现一次 Escape 误关设置。
+- Modal、MemoryDrawer、GuidedTourOverlay 将 React 事件传给 handleOverlayEscape，使 stopPropagation 同时阻止 React 父层处理。DiagnosisDefaults.test.ts 验证第二次独立按键才关闭设置，期间无配置写入。回退可撤销这四个文件的本轮差异。
+- 位置映射、类型检查、前端 211 文件 3432 项测试、构建通过。保留 App.test.ts 的 act 警告及构建分块提示。未做真实浏览器走查。
+- 待登记门禁重跑。修复进程缺少 Studio 门禁上下文，--milestone 走 bootstrap 时找不到 D:\Projects\evidence\run-id.txt，Python 全量未启动。由引擎在审核节点重跑。
