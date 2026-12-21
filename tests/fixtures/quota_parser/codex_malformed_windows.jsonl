@@ -1,0 +1,8 @@
+{not-json
+{"type": "event_msg", "payload": {"type": "token_count", "rate_limits": "SECRET_BAD_LIMITS"}}
+{"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"primary": {"used_percent": 20, "window_minutes": 300, "resets_at": 1797653459}}}}
+{"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"primary": {"used_percent": true, "window_minutes": 300, "resets_at": 1798000000}}}}
+{"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"secondary": {"used_percent": 10, "window_minutes": 10080, "resets_at": "4:12 PM"}}}}
+{"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"secondary": {"used_percent": 150, "window_minutes": 10080, "resets_at": 1798258259}}}}
+{"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"secondary": {"used_percent": 10, "window_minutes": 60, "resets_at": 1798258259}}}}
+{"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"secondary": {"used_percent": NaN, "window_minutes": 10080, "resets_at": 1798258259}}}}

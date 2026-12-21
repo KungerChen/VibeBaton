@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from tests.assistant_fixtures import write_stub_cli
-from vibebaton import assistant, assistant_cli, assistant_config, cli_registry, cli_runner, rfc_format
+from vibebaton import assistant, assistant_cli, assistant_config, cli_registry, cli_runner, quota_parser, rfc_format
 from vibebaton.assistant_cli import ReadOnlyCliResult, run_read_only_cli
 from vibebaton.assistant_config import AssistantConfig, CliConfig
 from vibebaton.assistant_transport import CancelToken
@@ -82,6 +82,8 @@ class TestAssistantCli(unittest.TestCase):
     def setUp(self) -> None:
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.record = self.directory / "record.json"
+        quota_parser.clear_passive_quota_snapshots()
+        self.addCleanup(quota_parser.clear_passive_quota_snapshots)
 
     def _provider(self, tool: str = "codex") -> ProviderConfig:
         driver = next(driver for driver in cli_registry.load_cli_registry()["drivers"] if driver["id"] == tool)
@@ -149,6 +151,95 @@ class TestAssistantCli(unittest.TestCase):
         self.assertEqual(cwd.name, "custom")
         self.assertTrue(cwd.parent.name.startswith("vibebaton-assistant-"))
         self.assertFalse(cwd.exists(), "the temporary working directory must be removed")
+
+    def test_successful_claude_call_writes_passive_window_snapshot_without_changing_result(self) -> None:
+        events = [
+            {"type": "rate_limit_event", "rate_limit_info": {
+                "status": "allowed", "rateLimitType": "five_hour",
+                "resetsAt": 1897063000, "utilization": 0.3,
+            }},
+            {"type": "rate_limit_event", "rate_limit_info": {
+                "status": "allowed", "rateLimitType": "seven_day",
+                "resetsAt": 1897657600, "utilization": 25,
+            }},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "PRIVATE_REPLY"},
+            ]}},
+            {"type": "result", "is_error": False, "result": "PRIVATE_REPLY",
+             "usage": {"input_tokens": 3, "output_tokens": 2}},
+        ]
+        script = self.directory / "stub_claude_passive.py"
+        script.write_text(
+            "import json, sys\nsys.stdin.read()\n"
+            f"for event in {events!r}:\n    print(json.dumps(event), flush=True)\n",
+            encoding="utf-8",
+        )
+        provider = self._register_stub(script, "claude")
+        result = run_read_only_cli(provider, "test-model", None, "Respond", None)
+
+        self.assertEqual(result.text, "PRIVATE_REPLY")
+        self.assertFalse(result.cancelled)
+        snapshot = quota_parser.get_passive_quota_snapshot("claude_sub")
+        assert snapshot is not None
+        self.assertEqual(snapshot["provider"], "claude_sub")
+        self.assertIsInstance(snapshot["fetched_at"], int)
+        self.assertEqual(snapshot["windows"], [
+            {"window": "5h", "remaining_percent": 70.0, "reset_at": 1897063000},
+            {"window": "weekly", "remaining_percent": 75.0, "reset_at": 1897657600},
+        ])
+        self.assertNotIn("PRIVATE_REPLY", json.dumps(snapshot))
+
+        quota_parser.clear_passive_quota_snapshots()
+        with patch.object(quota_parser, "record_passive_quota_windows", side_effect=RuntimeError("boom")):
+            again = run_read_only_cli(provider, "test-model", None, "Respond", None)
+        self.assertEqual(again, result)
+        self.assertIsNone(quota_parser.get_passive_quota_snapshot("claude_sub"))
+
+    def test_successful_codex_call_writes_passive_window_snapshot(self) -> None:
+        events = [
+            {"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
+                "primary": {"used_percent": 25, "window_minutes": 300, "resets_at": 1897063000},
+                "secondary": {"used_percent": 10, "window_minutes": 10080, "resets_at": 1897657600},
+            }}},
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "PRIVATE_CODEX_REPLY"}},
+            {"type": "turn.completed", "usage": {"input_tokens": 4, "output_tokens": 2}},
+        ]
+        script = self.directory / "stub_codex_passive.py"
+        script.write_text(
+            "import json, sys\nsys.stdin.read()\n"
+            f"for event in {events!r}:\n    print(json.dumps(event), flush=True)\n",
+            encoding="utf-8",
+        )
+        provider = self._register_stub(script, "codex")
+        result = run_read_only_cli(provider, "test-model", None, "Respond", None)
+
+        self.assertEqual(result.text, "PRIVATE_CODEX_REPLY")
+        snapshot = quota_parser.get_passive_quota_snapshot("codex_sub")
+        assert snapshot is not None
+        self.assertEqual(snapshot["windows"], [
+            {"window": "5h", "remaining_percent": 75.0, "reset_at": 1897063000},
+            {"window": "weekly", "remaining_percent": 90.0, "reset_at": 1897657600},
+        ])
+
+    def test_failed_call_does_not_write_passive_window_snapshot(self) -> None:
+        events = [
+            {"type": "rate_limit_event", "rate_limit_info": {
+                "status": "rejected", "rateLimitType": "five_hour",
+                "resetsAt": 1897063000, "utilization": 1.0,
+            }},
+            {"type": "result", "is_error": True, "result": "Rate limit reached"},
+        ]
+        script = self.directory / "stub_claude_failed.py"
+        script.write_text(
+            "import json, sys\nsys.stdin.read()\n"
+            f"for event in {events!r}:\n    print(json.dumps(event), flush=True)\n"
+            "sys.exit(1)\n",
+            encoding="utf-8",
+        )
+        provider = self._register_stub(script, "claude")
+        with self.assertRaises(RuntimeError):
+            run_read_only_cli(provider, "test-model", None, "Respond", None)
+        self.assertIsNone(quota_parser.get_passive_quota_snapshot("claude_sub"))
 
     def test_zero_usage_is_reported_but_missing_usage_stays_unknown(self) -> None:
         script = self.directory / "stub_zero_usage.py"

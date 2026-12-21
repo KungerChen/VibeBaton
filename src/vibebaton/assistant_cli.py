@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict
 
+from . import quota_parser
 from ._windows_job import _CREATE_SUSPENDED, _WindowsJob
 from .cli_output import _text_from_parts
 from .cli_runner import CLIResult, _DSH_USAGE_KEYS, _json_object, invoke_provider, kill_process_tree
@@ -461,4 +462,7 @@ def run_read_only_cli(
             else (_extract_opencode_thinking(result.stdout) if tool == "opencode" else "")
         )
     )
-    return ReadOnlyCliResult(model=spec, text=text, usage=_usage(result, tool), cancelled=False, thinking=thinking)
+    usage = _usage(result, tool)
+    with suppress(Exception):
+        quota_parser.record_passive_quota_windows(provider.name, result.stdout)
+    return ReadOnlyCliResult(model=spec, text=text, usage=usage, cancelled=False, thinking=thinking)

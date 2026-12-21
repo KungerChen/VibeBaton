@@ -5,14 +5,29 @@ from __future__ import annotations
 import json
 import math
 import re
+import threading
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from email.utils import parsedate_to_datetime
-from typing import Literal
+from typing import Literal, TypedDict
 
 QuotaKind = Literal["window_cooldown", "billing_exhausted", ""]
+WindowName = Literal["5h", "weekly"]
+_VALID_WINDOWS: tuple[WindowName, ...] = ("5h", "weekly")
+
+
+class QuotaWindowSnapshot(TypedDict):
+    window: WindowName
+    remaining_percent: float
+    reset_at: int | float | None
+
+
+class PassiveQuotaSnapshot(TypedDict):
+    provider: str
+    windows: list[QuotaWindowSnapshot]
+    fetched_at: int
 
 RELIABLE_RESET_PROVIDERS = frozenset({"claude_sub", "codex_sub", "openai_http", "anthropic_http"})
 
@@ -215,6 +230,200 @@ def _walk_dicts(root: object) -> Iterable[dict[str, object]]:
     elif isinstance(root, list):
         for item in root:
             yield from _walk_dicts(item)
+
+
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _percent_value(value: object) -> float | None:
+    number = _finite_number(value)
+    return round(number, 4) if number is not None and 0.0 <= number <= 100.0 else None
+
+
+def _fraction_percent(value: object) -> float | None:
+    number = _finite_number(value)
+    return round(number * 100.0, 4) if number is not None and 0.0 <= number <= 1.0 else None
+
+
+def _remaining_percent(raw: Mapping[str, object]) -> float | None:
+    if (value := _percent_value(raw.get("remaining_percent"))) is not None:
+        return value
+    if (value := _fraction_percent(raw.get("remaining_fraction"))) is not None:
+        return value
+    if (used := _percent_value(raw.get("used_percent"))) is not None:
+        return round(100.0 - used, 4)
+    if (used := _fraction_percent(raw.get("used_fraction"))) is not None:
+        return round(100.0 - used, 4)
+    if "utilization" in raw:
+        used = _finite_number(raw.get("utilization"))
+        if used is not None and 0.0 <= used <= 100.0:
+            used_percent = used * 100.0 if used <= 1.0 else used
+            return round(100.0 - used_percent, 4)
+    return None
+
+
+def _window_snapshot(window: WindowName, remaining: float | None, raw_reset: object) -> QuotaWindowSnapshot | None:
+    if remaining is None:
+        return None
+    stamp = parse_iso_or_epoch_timestamp(raw_reset)
+    reset_at: int | float | None = (int(stamp) if stamp.is_integer() else stamp) if stamp is not None else None
+    if reset_at is None and remaining != 100.0:
+        return None
+    if remaining == 0.0:
+        remaining = 0.0
+    return {"window": window, "remaining_percent": remaining, "reset_at": reset_at}
+
+
+def _claude_window(info: Mapping[str, object]) -> WindowName | None:
+    raw = info.get("rateLimitType", info.get("window"))
+    kind = raw.strip().lower() if isinstance(raw, str) else ""
+    if kind in ("five_hour", "fivehour", "5h"):
+        return "5h"
+    if kind in ("seven_day", "weekly", "7d"):
+        return "weekly"
+    return None
+
+
+def parse_claude_quota_windows(stdout: str) -> list[QuotaWindowSnapshot]:
+    """Extract passive 5h/weekly windows from Claude ``rate_limit_event`` lines."""
+    if not isinstance(stdout, str):
+        return []
+    parsed: dict[WindowName, QuotaWindowSnapshot] = {}
+    for event in _iter_json_objects(stdout):
+        info = event.get("rate_limit_info")
+        if event.get("type") != "rate_limit_event" or not isinstance(info, dict):
+            continue
+        window = _claude_window(info)
+        if window is None:
+            continue
+        raw_reset = info.get("resetsAt")
+        if raw_reset is None:
+            raw_reset = info.get("resets_at")
+        candidate = _window_snapshot(window, _remaining_percent(info), raw_reset)
+        if candidate is not None:
+            parsed[window] = candidate
+    return [parsed[name] for name in _VALID_WINDOWS if name in parsed]
+
+
+def _codex_window(key: str, raw: Mapping[str, object]) -> WindowName | None:
+    if "window_minutes" in raw:
+        minutes = _finite_number(raw.get("window_minutes"))
+        if minutes is None:
+            return None
+        if minutes == 300.0:
+            return "5h"
+        if minutes == 10080.0:
+            return "weekly"
+        return None
+    bucket = key.strip().lower()
+    if bucket in ("primary", "5h", "five_hour"):
+        return "5h"
+    if bucket in ("secondary", "weekly", "seven_day"):
+        return "weekly"
+    return None
+
+
+def parse_codex_quota_windows(stdout: str) -> list[QuotaWindowSnapshot]:
+    """Extract passive 5h/weekly windows from nested Codex ``rate_limits`` events."""
+    if not isinstance(stdout, str):
+        return []
+    parsed: dict[WindowName, QuotaWindowSnapshot] = {}
+    for event in _iter_json_objects(stdout):
+        for obj in _walk_dicts(event):
+            limits = obj.get("rate_limits")
+            if not isinstance(limits, dict):
+                continue
+            for key, raw in limits.items():
+                if not isinstance(key, str) or not isinstance(raw, dict):
+                    continue
+                window = _codex_window(key, raw)
+                if window is None:
+                    continue
+                raw_reset = raw.get("resets_at")
+                if raw_reset is None:
+                    raw_reset = raw.get("resetsAt")
+                candidate = _window_snapshot(window, _remaining_percent(raw), raw_reset)
+                if candidate is not None:
+                    parsed[window] = candidate
+    return [parsed[name] for name in _VALID_WINDOWS if name in parsed]
+
+
+def parse_passive_quota_windows(provider_name: str, stdout: str) -> list[QuotaWindowSnapshot]:
+    """Dispatch passive window extraction for Claude and Codex JSONL stdout."""
+    if not isinstance(provider_name, str) or not isinstance(stdout, str):
+        return []
+    name = provider_name.strip().lower()
+    if name.startswith("claude"):
+        return parse_claude_quota_windows(stdout)
+    if name.startswith("codex"):
+        return parse_codex_quota_windows(stdout)
+    return []
+
+
+_PASSIVE_QUOTA_LOCK = threading.Lock()
+_PASSIVE_QUOTA_SNAPSHOTS: dict[str, PassiveQuotaSnapshot] = {}
+
+
+def _copy_windows(windows: list[QuotaWindowSnapshot]) -> list[QuotaWindowSnapshot]:
+    return [
+        {
+            "window": item["window"],
+            "remaining_percent": item["remaining_percent"],
+            "reset_at": item["reset_at"],
+        }
+        for item in windows
+    ]
+
+
+def record_passive_quota_windows(
+    provider_name: str, stdout: str, *, now: float | None = None,
+) -> list[QuotaWindowSnapshot]:
+    """Store numeric-only passive windows for a successful provider round."""
+    if not isinstance(provider_name, str) or not provider_name.strip():
+        return []
+    windows = parse_passive_quota_windows(provider_name, stdout)
+    if not windows:
+        return []
+    provider_key = provider_name.strip()
+    fetched_at = int(time.time() if now is None else now)
+    with _PASSIVE_QUOTA_LOCK:
+        _PASSIVE_QUOTA_SNAPSHOTS[provider_key] = {
+            "provider": provider_key,
+            "windows": _copy_windows(windows),
+            "fetched_at": fetched_at,
+        }
+    return windows
+
+
+def get_passive_quota_snapshot(provider_name: str) -> PassiveQuotaSnapshot | None:
+    """Return a detached copy of the latest passive snapshot for a provider."""
+    if not isinstance(provider_name, str):
+        return None
+    with _PASSIVE_QUOTA_LOCK:
+        snapshot = _PASSIVE_QUOTA_SNAPSHOTS.get(provider_name.strip())
+        if snapshot is None:
+            return None
+        return {
+            "provider": snapshot["provider"],
+            "windows": _copy_windows(snapshot["windows"]),
+            "fetched_at": snapshot["fetched_at"],
+        }
+
+
+def clear_passive_quota_snapshots(provider_name: str | None = None) -> None:
+    """Drop one or all process-level passive window snapshots."""
+    with _PASSIVE_QUOTA_LOCK:
+        if provider_name is None:
+            _PASSIVE_QUOTA_SNAPSHOTS.clear()
+        else:
+            _PASSIVE_QUOTA_SNAPSHOTS.pop(provider_name.strip(), None)
 
 
 def _billing_reason_from_events(events: list[dict[str, object]]) -> str | None:
