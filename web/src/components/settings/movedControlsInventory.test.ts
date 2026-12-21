@@ -408,12 +408,17 @@ describe('mounted Settings Centre', () => {
     vi.spyOn(client, 'getRoles').mockResolvedValue({ providers: { codex_sub: {}, openai_http: {} } } as never);
     const scan = vi.spyOn(client, 'scanCliRegistry').mockResolvedValue({ scan: { drivers: [], http_api_keys_present: ['OPENAI_API_KEY'] }, lineup: null } as never);
     const doctor = vi.spyOn(client, 'doctorRole').mockResolvedValue({ ok: true } as never);
+    const catalog = vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
     vi.spyOn(client, 'listCredentials').mockResolvedValue([
       { provider_key: 'OPENAI_API_KEY', configured: true, source: 'env', masked: '' },
       { provider_key: 'ANTHROPIC_API_KEY', configured: false, source: 'none', masked: '' },
     ]);
     vi.spyOn(client, 'getAnthropicWorkspace').mockResolvedValue({ workspace_id: 'wrkspc_01Saved000000' });
     await renderSection('providers');
+    expect(catalog).toHaveBeenCalled();
+    expect(collectElements(container, (el) => el.attributes['data-channel-models'] === 'openai_http')[0]?.textContent)
+      .toBe(MESSAGES.en.settings.providerCards.modelsCount(4));
+    expect(collectElements(container, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
     expect(container.textContent).toContain(`OPENAI_API_KEY · ${MESSAGES.en.credentials.fromEnv}`);
     expect(container.textContent).toContain(`ANTHROPIC_API_KEY · ${MESSAGES.en.credentials.notSet}`);
     // No key field is open until the user chooses Set; a key set by the environment cannot be edited here.

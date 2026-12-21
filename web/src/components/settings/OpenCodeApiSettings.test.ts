@@ -181,6 +181,8 @@ describe('OpenCodeApiSettings', () => {
     expect(byAttr(container, 'data-opencode-models').textContent).toContain('go: $15');
     expect(byAttr(container, 'data-opencode-usage').textContent).toContain('$1.25');
     expect(byAttr(container, 'data-opencode-budgets').textContent).toContain('Workspace Monthly: monthly $50.00');
+    expect(byAttr(container, 'data-opencode-window-summary').textContent).toBe('1 models · 1M');
+    expect(collectElements(container, (el) => el.attributes['data-state'] === 'doctorOk')[0]?.textContent).toBe('Check passed');
 
     const toggle = byAttr(container, 'data-opencode-use-go');
     expect(propsOf(toggle)['aria-checked']).toBe(true);
@@ -327,6 +329,7 @@ describe('OpenCodeApiSettings', () => {
     expect(contextCell('fallback-model')).toBe('400K');
     expect(contextCell('standard-bucket-model')).toBe('200K');
     expect(contextCell('plain-model')).toBe('—');
+    expect(byAttr(container, 'data-opencode-window-summary').textContent).toBe('5 models · 128K-1M');
   });
 
   test('CSS avoids gradients, shadows, animations, and status tokens', () => {

@@ -1,16 +1,20 @@
-import { createElement } from 'react';
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, test } from 'vitest';
-import type { CliDriver, CliScanEntry, CliScanStatus } from '../../api/client';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { CliDriver, CliScanEntry, CliScanStatus, ModelCatalogEntry } from '../../api/client';
+import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { collectElements, propsOf, stubTestDom, type TestElement, type TestNode } from '../../testSupport/reactDom';
+import type { CredentialStatus } from '../../types/graph';
 import { GuidedDriverRow } from '../guided/GuidedSetupStep';
-import { ProviderTools } from './ProviderTools';
+import { ProviderTools, type ProviderToolsProps } from './ProviderTools';
 
-function driver(id: string, name: string): CliDriver {
+function driver(id: string, name: string, providerIds: string[] = [id], envKeys: string[] = []): CliDriver {
   return {
     id, name, tier: 'official', binary: id, summary_en: '', summary_zh: '', prereq: [],
     install_cmd: [], login_cmd: [], official_url: '', command_template: [], version_cmd: [],
-    provider_ids: [id], env_keys: [], auth_check_cmd: null,
+    provider_ids: providerIds, env_keys: envKeys, auth_check_cmd: null,
   };
 }
 
@@ -21,16 +25,56 @@ function entry(id: string, status: CliScanStatus, authVerified?: boolean): CliSc
   };
 }
 
-function render(locale: Locale, rows: { driver: CliDriver; entry: CliScanEntry }[]): string {
+function catalogModel(id: string, providers: string[], rank: number, extra: Partial<ModelCatalogEntry> = {}): ModelCatalogEntry {
+  return { id, label: id, family: 'x', providers, status: 'latest', cost_tier: 'standard', rank,
+    efforts: ['low', 'medium', 'high'], default_effort: 'high', ...extra };
+}
+
+function card(html: string, id: string): string {
+  const start = html.indexOf(`data-provider-card="${id}"`);
+  expect(start).toBeGreaterThanOrEqual(0);
+  const end = html.indexOf('data-provider-card="', start + 1);
+  return html.slice(start, end < 0 ? undefined : end);
+}
+
+function render(locale: Locale, rows: { driver: CliDriver; entry: CliScanEntry }[], extra: Partial<ProviderToolsProps> = {}): string {
   return renderToStaticMarkup(createElement(ProviderTools, {
     locale, showDrivers: true, readyCount: rows.filter((row) => row.entry.status === 'ready').length,
     total: rows.length, isBusy: false, scanning: false,
     onScan: () => {}, onCollapse: () => {}, providersOnly: true, driverFilter: 'all', setDriverFilter: () => {},
-    envKeys: [], present: null,
+    envKeys: [], present: null, ...extra,
     children: rows.map(({ driver: row, entry: scan }) => createElement(GuidedDriverRow, {
       key: row.id, locale, driver: row, entry: scan, busy: false, login: null, onInstall: () => {}, onLogin: () => {},
     })),
   }));
+}
+
+function byAttr(root: TestNode, attr: string, value: string): TestElement {
+  const found = collectElements(root, (el) => el.getAttribute(attr) === value)[0];
+  expect(found, `Missing ${attr}=${value}`).toBeDefined();
+  return found;
+}
+
+let setupRoot: Root | undefined;
+afterEach(async () => {
+  if (setupRoot) await act(async () => setupRoot?.unmount());
+  setupRoot = undefined;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+async function mount(extra: Partial<ProviderToolsProps>) {
+  const { doc, container, root } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
+  setupRoot = root as unknown as Root;
+  await act(async () => {
+    setupRoot!.render(createElement(I18nProvider, null, createElement(ProviderTools, {
+      locale: 'en', showDrivers: true, readyCount: 0, total: 0, isBusy: false, scanning: false,
+      onScan: () => {}, onCollapse: () => {}, providersOnly: true, driverFilter: 'all', setDriverFilter: () => {},
+      envKeys: [], present: null, children: null, ...extra,
+    })));
+  });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  return { doc, container };
 }
 
 describe('ProviderTools login verification badge', () => {
@@ -90,5 +134,109 @@ describe('ProviderTools login verification badge', () => {
     }));
     expect(html).toContain(MESSAGES.en.guided.setup.syncModels);
     expect(html).not.toContain('role="status"');
+  });
+});
+
+describe('ProviderTools provider cards', () => {
+  test('shows isolated CLI/HTTP readiness, health and settings-pill states', () => {
+    const html = render('en', [
+      { driver: driver('claude', 'Claude Code', ['claude_sub']), entry: entry('claude', 'ready', true) },
+      { driver: driver('codex', 'Codex', ['codex_sub']), entry: entry('codex', 'ready', false) },
+      { driver: driver('qwen', 'Qwen'), entry: entry('qwen', 'missing') },
+    ], {
+      present: ['ANTHROPIC_API_KEY'],
+      configuredProviders: ['anthropic_http', 'openai_http'],
+    });
+    const copy = MESSAGES.en.settings.providerCards;
+    const claude = card(html, 'claude');
+    expect(claude).toContain('data-provider-ready="true"');
+    expect(claude).toContain(`data-provider-readiness="cli" data-state="set">${copy.cliReady}<`);
+    expect(claude).toContain(`data-provider-readiness="http" data-state="set">${copy.httpReady}<`);
+    expect(claude).toContain(`data-provider-health="set" data-state="set">${copy.healthVerified}<`);
+    expect(claude).toContain(`data-provider-key="ANTHROPIC_API_KEY" data-state="set">${MESSAGES.en.settings.set}<`);
+    const codex = card(html, 'codex');
+    expect(codex).toContain(`data-provider-readiness="http" data-state="unset">${copy.httpUnset}<`);
+    expect(codex).toContain(`data-provider-health="unknown" data-state="unknown">${copy.healthUnchecked}<`);
+    const qwen = card(html, 'qwen');
+    expect(qwen).toContain(`data-provider-readiness="cli" data-state="unset">${copy.cliNeedsSetup}<`);
+    expect(qwen).toContain(`data-provider-health="unset" data-state="unset">${copy.healthOffline}<`);
+    expect(html).not.toMatch(/<span(?![^>]*class="settings-pill")[^>]*data-(?:provider-(?:readiness|health|key)|channel-(?:models|window))=/);
+    expect(html).not.toContain('data-primary="true"');
+  });
+
+  test('isolates per-channel model counts and context windows, falling back to context_window', () => {
+    const html = render('en', [
+      { driver: driver('claude', 'Claude Code', ['claude_sub']), entry: entry('claude', 'ready', true) },
+      { driver: driver('gemini', 'Gemini CLI', ['gemini_sub']), entry: entry('gemini', 'missing') },
+    ], {
+      configuredProviders: ['gemini_http'],
+      catalogModels: [
+        catalogModel('shared-model', ['claude_sub', 'anthropic_http'], 1, {
+          context_window: 128_000, provider_context_windows: { claude_sub: 200_000, anthropic_http: 1_000_000 },
+        }),
+        catalogModel('fallback-model', ['claude_sub'], 2, { context_window: 400_000 }),
+      ],
+    });
+    const claude = card(html, 'claude');
+    expect(claude).toContain('data-provider-channel="claude_sub" data-channel-transport="cli"');
+    expect(claude).toContain('data-state="set" data-channel-models="claude_sub">2 models<');
+    expect(claude).toContain('data-state="set" data-channel-window="claude_sub">Context 200K-400K<');
+    expect(claude).toContain('data-provider-channel="anthropic_http" data-channel-transport="http"');
+    expect(claude).toContain('data-state="set" data-channel-models="anthropic_http">1 model<');
+    expect(claude).toContain('data-state="set" data-channel-window="anthropic_http">Context 1M<');
+    const gemini = card(html, 'gemini');
+    expect(gemini).toContain('data-state="unset" data-channel-models="gemini_sub">0 models<');
+    expect(gemini).toContain('data-state="unknown" data-channel-window="gemini_sub">Window unknown<');
+    expect(gemini).not.toContain('data-channel-models-trigger="gemini_sub"');
+    expect(html).not.toMatch(/<span(?![^>]*class="settings-pill")[^>]*data-channel-(?:models|window)=/);
+  });
+
+  test('keeps the clean providers page free of primary buttons and English copy pure', () => {
+    const html = render('en', []);
+    expect(html).toContain('data-provider-cards="true"');
+    expect(html).not.toContain('data-provider-card=');
+    expect(html).not.toContain('data-primary');
+    const copy = MESSAGES.en.settings.providerCards;
+    const texts = [copy.modelsCount(1), copy.modelsCount(2), copy.contextSummary('1M'), copy.modelsPopoverTitle('Claude Code')].join(' ');
+    expect(texts).toMatch(/^[\x00-\x7f]*$/);
+    expect(texts).not.toMatch(/opencode/i);
+    expect(copy.modelsCount(1)).toBe('1 model');
+  });
+
+  test('key popover is write-only and shows only the stored mask', async () => {
+    const stored: CredentialStatus = {
+      provider_key: 'ANTHROPIC_API_KEY', configured: true, source: 'local_file', masked: '****6655',
+    };
+    const credentials = {
+      client: {
+        listCredentials: vi.fn(async () => [stored]),
+        saveCredentials: vi.fn(async () => [stored]),
+      },
+      onToast: vi.fn(),
+      onSaved: vi.fn(),
+    };
+    const { doc, container } = await mount({
+      readyCount: 1, total: 1, present: [], credentials,
+      children: createElement(GuidedDriverRow, {
+        locale: 'en', driver: driver('claude', 'Claude Code', ['claude_sub'], ['ANTHROPIC_API_KEY']),
+        entry: entry('claude', 'ready', true), busy: false, login: null, onInstall: () => {}, onLogin: () => {},
+      }),
+    });
+    const pill = byAttr(container, 'data-provider-key', 'ANTHROPIC_API_KEY');
+    expect(pill.textContent).toBe(`${MESSAGES.en.settings.providerCards.keySaved} ****6655`);
+    expect(pill.attributes['data-state']).toBe('set');
+    await act(async () => {
+      (propsOf(byAttr(container, 'data-provider-key-trigger', 'claude')).onClick as () => void)();
+    });
+    await act(async () => {
+      (propsOf(byAttr(doc.body, 'data-credential-edit', 'ANTHROPIC_API_KEY')).onClick as () => void)();
+    });
+    const input = byAttr(doc.body, 'data-credential-input', 'ANTHROPIC_API_KEY');
+    expect(propsOf(input)).toMatchObject({ type: 'password', autoComplete: 'off', value: '' });
+    await act(async () => {
+      (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: 'sk-live-secret' } });
+    });
+    expect(doc.body.textContent).not.toContain('sk-live-secret');
+    expect(doc.body.textContent).toContain('****6655');
   });
 });
