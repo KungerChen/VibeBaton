@@ -8,11 +8,7 @@ import { SceneModeSettings } from './SceneModeSettings';
 
 let root: Root | undefined;
 
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  vi.unstubAllGlobals();
-});
+afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
 
 function baseResponse(overrides: Partial<SceneModeResponse> = {}): SceneModeResponse {
   const table = emptySceneTable();
@@ -20,56 +16,27 @@ function baseResponse(overrides: Partial<SceneModeResponse> = {}): SceneModeResp
     review: ['codex_sub:gpt-6.2-astra@xhigh'],
     execute: ['codex_sub:gpt-6.2-sol@high+fast', 'agy_sub:gpt-6.2-sol@high'],
   };
-  table.frontend_core = {
-    review: ['claude_sub:claude-fable-5-2@high'],
-    execute: ['legacy_sub:legacy-model@medium'],
-  };
+  table.frontend_core = { review: ['claude_sub:claude-fable-5-2@high'], execute: ['legacy_sub:legacy-model@medium'] };
   return {
-    state: 'on',
-    customized: false,
-    eligible: true,
-    usable_models: 5,
-    families: 2,
-    min_models: 4,
-    min_families: 2,
-    recommended: { table, sources: {}, ranking_as_of: null },
-    table,
-    adjustments: [],
-    options: [
+    state: 'on', customized: false, eligible: true, usable_models: 5, families: 2, min_models: 4, min_families: 2,
+    recommended: { table, sources: {}, ranking_as_of: null }, table, adjustments: [], options: [
       {
-        provider: 'codex_sub',
-        model: 'gpt-6.2-astra',
-        label: 'GPT-6.2 Astra',
-        family: 'gpt',
-        efforts: ['medium', 'high', 'xhigh'],
-        default_effort: 'xhigh',
+        provider: 'codex_sub', model: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', family: 'gpt',
+        efforts: ['medium', 'high', 'xhigh'], default_effort: 'xhigh',
       },
       {
-        provider: 'codex_sub',
-        model: 'gpt-6.2-sol',
-        label: 'GPT-6.2 Sol',
-        family: 'gpt',
-        efforts: ['medium', 'high', 'max'],
-        default_effort: 'high',
+        provider: 'codex_sub', model: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', family: 'gpt',
+        efforts: ['medium', 'high', 'max'], default_effort: 'high',
       },
       {
-        provider: 'claude_sub',
-        model: 'claude-fable-5-2',
-        label: 'Claude Fable 5.2',
-        family: 'claude',
-        efforts: ['medium', 'high'],
-        default_effort: 'high',
+        provider: 'claude_sub', model: 'claude-fable-5-2', label: 'Claude Fable 5.2', family: 'claude',
+        efforts: ['medium', 'high'], default_effort: 'high',
       },
       {
-        provider: 'dsh_opencode',
-        model: 'effortless-model',
-        label: 'Effortless',
-        family: 'dsh',
-        efforts: [],
+        provider: 'dsh_opencode', model: 'effortless-model', label: 'Effortless', family: 'dsh', efforts: [],
         default_effort: '',
       },
-    ],
-    ...overrides,
+    ], ...overrides,
   };
 }
 
@@ -78,9 +45,7 @@ async function mountSettings(initial: SceneModeResponse | Promise<SceneModeRespo
   const getSceneMode = vi.fn(() => (initial instanceof Promise ? initial : Promise.resolve(latest)));
   const updateSceneMode = vi.fn(async (body: { state: 'on' | 'off'; table?: SceneTable | null }) => {
     latest = {
-      ...latest,
-      state: body.state,
-      ...(body.table === null
+      ...latest, state: body.state, ...(body.table === null
         ? { customized: false, table: latest.recommended.table }
         : body.table !== undefined
           ? { customized: true, table: body.table }
@@ -99,23 +64,17 @@ async function mountSettings(initial: SceneModeResponse | Promise<SceneModeRespo
         I18nProvider,
         null,
         createElement(SceneModeSettings, {
-          client: { getSceneMode, updateSceneMode },
-          onSaved,
-          describedBy: 'scope-device',
+          client: { getSceneMode, updateSceneMode }, onSaved, describedBy: 'scope-device',
         }),
       ),
     );
   });
-  await act(async () => {
-    await Promise.resolve();
-  });
+  await act(async () => { await Promise.resolve(); });
   return { container, getSceneMode, updateSceneMode, onSaved };
 }
 
 async function click(el: TestElement) {
-  await act(async () => {
-    el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
-  });
+  await act(async () => { el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true })); });
 }
 
 function modelTrigger(cell: TestElement): TestElement {
@@ -141,10 +100,7 @@ async function chooseModel(container: TestElement, cell: TestElement, value: str
   await openModelPicker(cell);
   const [row] = modelRows(container, value);
   assert(row, `Missing model option ${value || 'auto'}`);
-  await act(async () => {
-    (propsOf(row).onClick as () => void)();
-    await Promise.resolve();
-  });
+  await act(async () => { (propsOf(row).onClick as () => void)(); await Promise.resolve(); });
 }
 
 describe('SceneModeSettings', () => {
@@ -191,18 +147,12 @@ describe('SceneModeSettings', () => {
     const [nextRow] = collectElements(container.ownerDocument.body, (el) =>
       el.getAttribute('data-model-picker-option') === 'claude_sub:claude-fable-5-2');
     assert(nextRow);
-    await act(async () => {
-      (propsOf(nextRow).onClick as () => void)();
-      await Promise.resolve();
-    });
+    await act(async () => { (propsOf(nextRow).onClick as () => void)(); await Promise.resolve(); });
 
     expect(updateSceneMode).toHaveBeenLastCalledWith({
-      state: 'on',
-      table: {
-        ...initial.table,
-        backend_core: {
-          review: ['codex_sub:gpt-6.2-astra@xhigh'],
-          execute: ['claude_sub:claude-fable-5-2@high'],
+      state: 'on', table: {
+        ...initial.table, backend_core: {
+          review: ['codex_sub:gpt-6.2-astra@xhigh'], execute: ['claude_sub:claude-fable-5-2@high'],
         },
       },
     });
@@ -226,27 +176,15 @@ describe('SceneModeSettings', () => {
     const initial = baseResponse({
       options: [
         {
-          provider: 'codex_sub',
-          model: 'gpt-6.2-sol',
-          label: 'GPT-6.2 Sol',
-          family: 'gpt',
-          efforts: ['high'],
+          provider: 'codex_sub', model: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', family: 'gpt', efforts: ['high'],
           default_effort: 'high',
         },
         {
-          provider: 'legacy_sub',
-          model: 'legacy-model',
-          label: 'Legacy Model',
-          family: 'legacy',
-          efforts: ['medium'],
+          provider: 'legacy_sub', model: 'legacy-model', label: 'Legacy Model', family: 'legacy', efforts: ['medium'],
           default_effort: 'medium',
         },
         {
-          provider: 'dsh_opencode',
-          model: 'effortless-model',
-          label: 'Effortless',
-          family: 'dsh',
-          efforts: [],
+          provider: 'dsh_opencode', model: 'effortless-model', label: 'Effortless', family: 'dsh', efforts: [],
           default_effort: '',
         },
       ],
@@ -257,23 +195,15 @@ describe('SceneModeSettings', () => {
     await openModelPicker(beExecCell);
     const groups = collectElements(container.ownerDocument.body, (el) =>
       (el.getAttribute('class') ?? '').split(/\s+/).includes('model-picker__group'));
-    expect(groups.map((el) => el.textContent)).toEqual([
-      'OpenAI Codex', 'legacy_sub', 'DeepSeek Harness · OpenCode Go',
-    ]);
+    expect(groups.map((el) => el.textContent)).toEqual([ 'OpenAI Codex', 'legacy_sub', 'DeepSeek Harness · OpenCode Go', ]);
     const [row] = collectElements(container.ownerDocument.body, (el) =>
       el.getAttribute('data-model-picker-option') === 'legacy_sub:legacy-model');
     assert(row);
-    await act(async () => {
-      (propsOf(row).onClick as () => void)();
-      await Promise.resolve();
-    });
+    await act(async () => { (propsOf(row).onClick as () => void)(); await Promise.resolve(); });
     expect(updateSceneMode).toHaveBeenLastCalledWith({
-      state: 'on',
-      table: {
-        ...initial.table,
-        backend_core: {
-          review: [...initial.table.backend_core.review],
-          execute: ['legacy_sub:legacy-model@medium'],
+      state: 'on', table: {
+        ...initial.table, backend_core: {
+          review: [...initial.table.backend_core.review], execute: ['legacy_sub:legacy-model@medium'],
         },
       },
     });
@@ -282,8 +212,7 @@ describe('SceneModeSettings', () => {
   test('restore button is enabled only when customized, sends {state: "on", table: null}, and renders both adjustment wordings', async () => {
     const { container, updateSceneMode } = await mountSettings(
       baseResponse({
-        customized: false,
-        adjustments: [
+        customized: false, adjustments: [
           { scene: 'backend_core', slot: 'review', before: 'old_sub:m1@high', after: '', reason: 'provider_not_ready' },
           { scene: 'frontend_core', slot: 'execute', before: 'claude_sub:opus@xhigh', after: 'claude_sub:opus@high', reason: 'effort_adjusted' },
         ],

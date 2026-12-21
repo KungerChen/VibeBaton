@@ -11,15 +11,9 @@ const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encodin
 
 let root: Root | undefined;
 
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  vi.unstubAllGlobals();
-});
+afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
 
-async function dispatch(target: TestElement, event: Event) {
-  await act(async () => { target.dispatchEvent(event); });
-}
+async function dispatch(target: TestElement, event: Event) { await act(async () => { target.dispatchEvent(event); }); }
 
 async function dispatchFocus(target: TestElement, type: 'focusin' | 'focusout', relatedTarget: TestElement | null) {
   const event = new Event(type, { bubbles: true });
@@ -27,57 +21,26 @@ async function dispatchFocus(target: TestElement, type: 'focusin' | 'focusout', 
   await dispatch(target, event);
 }
 
-function click(target: TestElement) {
-  return dispatch(target, new Event('click', { bubbles: true, cancelable: true }));
-}
+function click(target: TestElement) { return dispatch(target, new Event('click', { bubbles: true, cancelable: true })); }
 
-async function flush() {
-  for (let i = 0; i < 3; i++) {
-    await act(async () => { await Promise.resolve(); });
-  }
-}
+async function flush() { for (let i = 0; i < 3; i++) { await act(async () => { await Promise.resolve(); }); } }
 
-function isDisabled(target: TestElement) {
-  return Boolean(propsOf(target).disabled || target.hasAttribute('disabled'));
-}
+function isDisabled(target: TestElement) { return Boolean(propsOf(target).disabled || target.hasAttribute('disabled')); }
 
 function makeSceneMode(rankingAsOf: string | null = null): SceneModeResponse {
   const table = emptySceneTable();
-  table.backend_core = {
-    review: ['codex_sub:gpt-6.2-astra@xhigh'],
-    execute: ['codex_sub:gpt-6.2-sol@high+fast'],
-  };
-  table.frontend_core = {
-    review: ['claude_sub:claude-fable-5-2@high'],
-    execute: ['claude_sub:claude-opus-5-5@high'],
-  };
+  table.backend_core = { review: ['codex_sub:gpt-6.2-astra@xhigh'], execute: ['codex_sub:gpt-6.2-sol@high+fast'] };
+  table.frontend_core = { review: ['claude_sub:claude-fable-5-2@high'], execute: ['claude_sub:claude-opus-5-5@high'] };
   return {
-    state: 'unset',
-    customized: false,
-    eligible: true,
-    usable_models: 6,
-    families: 3,
-    min_models: 4,
-    min_families: 2,
-    recommended: { table, sources: {}, ranking_as_of: rankingAsOf },
-    table,
-    adjustments: [],
-    options: [
+    state: 'unset', customized: false, eligible: true, usable_models: 6, families: 3, min_models: 4, min_families: 2,
+    recommended: { table, sources: {}, ranking_as_of: rankingAsOf }, table, adjustments: [], options: [
       {
-        provider: 'codex_sub',
-        model: 'gpt-6.2-sol',
-        label: 'GPT-6.2 Sol',
-        family: 'gpt',
-        efforts: ['medium', 'high', 'max'],
-        default_effort: 'high',
+        provider: 'codex_sub', model: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', family: 'gpt',
+        efforts: ['medium', 'high', 'max'], default_effort: 'high',
       },
       {
-        provider: 'claude_sub',
-        model: 'claude-opus-5-5',
-        label: 'Claude Opus 5.5',
-        family: 'claude',
-        efforts: ['medium', 'high'],
-        default_effort: 'high',
+        provider: 'claude_sub', model: 'claude-opus-5-5', label: 'Claude Opus 5.5', family: 'claude',
+        efforts: ['medium', 'high'], default_effort: 'high',
       },
     ],
   };
@@ -102,13 +65,10 @@ async function mountOffer({
     return createElement('div', null,
       createElement('button', { type: 'button', 'data-trigger': 'true' }, 'Before offer'),
       open && createElement(SceneModeOffer, {
-        locale,
-        sceneMode,
-        onChoose: async (next) => {
+        locale, sceneMode, onChoose: async (next) => {
           await onChoose(next);
           setOpen(false);
-        },
-        onHide: () => {
+        }, onHide: () => {
           onHide();
           setOpen(false);
         },
@@ -122,12 +82,8 @@ async function mountOffer({
   if (focusBeforeMount) triggerProbe.focus();
   const testRoot = mounted as unknown as Root;
   root = testRoot;
-  await act(async () => {
-    testRoot.render(createElement(I18nProvider, null, createElement(Host)));
-  });
-  await act(async () => {
-    await Promise.resolve();
-  });
+  await act(async () => { testRoot.render(createElement(I18nProvider, null, createElement(Host))); });
+  await act(async () => { await Promise.resolve(); });
   return { doc, container, triggerProbe, onChoose, onHide };
 }
 
@@ -293,10 +249,7 @@ describe('SceneModeOffer', () => {
     await dispatch(turnOnBtn, Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
     expect(onHide).not.toHaveBeenCalled();
 
-    await act(async () => {
-      rejectFirst(new Error('disk error'));
-      await Promise.resolve();
-    });
+    await act(async () => { rejectFirst(new Error('disk error')); await Promise.resolve(); });
     await flush();
     const [alert] = collectElements(container, (el) => el.attributes['data-scene-offer-error'] === 'true');
     assert(alert);
@@ -315,10 +268,7 @@ describe('SceneModeOffer', () => {
     expect(isDisabled(hideBtn)).toBe(true);
 
     turnOnBtn.focus();
-    await act(async () => {
-      resolveSecond();
-      await Promise.resolve();
-    });
+    await act(async () => { resolveSecond(); await Promise.resolve(); });
     await flush();
     expect(collectElements(container, (el) => el.attributes['data-scene-offer'] === 'true')).toHaveLength(0);
     expect(onHide).not.toHaveBeenCalled();

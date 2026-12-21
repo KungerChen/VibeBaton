@@ -625,7 +625,8 @@
   word-break: break-word;
 }
 
-.guided-launch-bar__upgrade-scope {
+.guided-launch-bar__upgrade-scope,
+.guided-launch-bar__upgrade-status {
   padding: 0 0.25rem;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -641,14 +642,8 @@
 }
 
 .guided-launch-bar__upgrade-status {
-  padding: 0 0.25rem;
-  border: 1px solid var(--border);
   border-radius: 0.25rem;
   background: var(--muted);
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
 }
 
 .guided-launch-bar__upgrade-status[data-upgrade-status='applied'] {

@@ -14,7 +14,7 @@ const label = MESSAGES.en.inspector.startRealRun;
 describe('Phase 3 launch & defaults entries', () => {
   test('opens project defaults from the workbench budget entry', () => {
     expect(appSource).toContain('<SettingsCentre');
-    expect(appSource).toContain("onOpenBudget={() => openSettings('project')}");
+    expect(appSource).toContain("onOpenBudget={() => openSettings('project', { group: 'run-policy' })}");
   });
 
   test('App mounts LabHost with onLaunchWithLineup when mode === local and navigates back to blueprint', () => {

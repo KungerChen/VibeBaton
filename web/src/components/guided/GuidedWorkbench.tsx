@@ -1,3 +1,4 @@
+import { hasActiveOverlay } from '../../lib/overlay';
 import './GuidedWorkbench.css';
 import { openDecisionInbox } from './DecisionInbox';
 import { recoveryCopy } from './recoveryCopy';
@@ -1227,11 +1228,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
     if (entryChecked.current || (readiness === null && !checkFailed)) return;
     entryChecked.current = true;
     const workspaceIssue = readiness?.reasons.some(({ code }) => code === 'no_git' || code === 'no_commits');
-    if (active && !runId && shownStep === 'brainstorm' && (checkFailed || workspaceIssue)) setSetupOpen(true);
+    if (active && !runId && shownStep === 'brainstorm' && (checkFailed || workspaceIssue)
+      && !landingPending && !hasActiveOverlay()) setSetupOpen(true);
   }, [active, readiness, checkFailed, runId, shownStep]);
   // Only a new setup requirement opens the wizard. Returning to the page does not.
   useEffect(() => {
-    if (needsSetup && active) setSetupOpen(true);
+    if (needsSetup && active && !landingPending && !hasActiveOverlay()) setSetupOpen(true);
   }, [needsSetup]);
   useLayoutEffect(() => {
     if (!launchActive && crossReview.confirmation.status === 'confirming') dispatchCrossReview({ type: 'cancel' });

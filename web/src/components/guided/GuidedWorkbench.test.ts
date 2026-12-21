@@ -158,16 +158,13 @@ describe('landing addresses', () => {
     const canonical = canonicalLandingRoute(route, landingStageForRun('RUNNING'));
     expect(canonical?.reason).toBe('stage_mismatch');
     expect(canonical?.route).toMatchObject({
-      view: 'run', runId: 'run-1', stage: 'build',
-      params: { dock: 'relay', overlay: 'glossary', term: 'rfc' },
+      view: 'run', runId: 'run-1', stage: 'build', params: { dock: 'relay', overlay: 'glossary', term: 'rfc' },
     });
     expect(canonical?.dropped).toEqual(['run.signoff.criterion']);
     expect(formatRoute(canonical!.route)).toBe('#/run/run-1/build?dock=relay&overlay=glossary&term=rfc');
     expect(landingRouteKey(route)).not.toBe(formatRoute(canonical!.route));
     const linked = parseHash('#/run/run-1/signoff?section=evidence&ws=abc');
-    expect(canonicalLandingRoute(linked, 'build')?.route).toMatchObject({
-      stage: 'build', workspaceKey: 'abc',
-    });
+    expect(canonicalLandingRoute(linked, 'build')?.route).toMatchObject({ stage: 'build', workspaceKey: 'abc', });
   });
 
   test('leaves a matching stage alone and waits while the status is unknown', () => {
@@ -207,10 +204,7 @@ describe('panel landings', () => {
 
 describe('waitingDecision', () => {
   const attention = {
-    id: 7,
-    kind: 'human_attention_required',
-    task_id: 'M1-T1',
-    message: 'Merge conflict needs a call',
+    id: 7, kind: 'human_attention_required', task_id: 'M1-T1', message: 'Merge conflict needs a call',
     payload_json: JSON.stringify({ category: 'waiting_human' }),
   };
 
@@ -241,8 +235,7 @@ describe('waitingDecision', () => {
       ...snapshot({ id: 'r1', status: 'WAITING_HUMAN' }, { events: [
         { id: 5, kind: 'plan_amendment_requested', task_id: 'M1-T1' },
         { id: 6, kind: 'waiting_human_decision', task_id: 'M1-T1', message: 'Resolve the merge conflict', payload: record },
-      ] }),
-      open_decisions: [record],
+      ] }), open_decisions: [record],
     });
     expect(decision).toMatchObject({ key: 'r1|M1-T1|conflict', question: 'Resolve the merge conflict', record });
     expect(decision?.options[0].label_en).toBe('Approve');
@@ -250,19 +243,13 @@ describe('waitingDecision', () => {
 
   test('ignores stale waiting_human events older than the latest human_decision', () => {
     const stale = {
-      id: 3,
-      kind: 'human_attention_required',
-      task_id: 'M1-T1',
-      message: 'Old question',
+      id: 3, kind: 'human_attention_required', task_id: 'M1-T1', message: 'Old question',
       payload_json: JSON.stringify({ category: 'waiting_human' }),
     };
     const resolved = { id: 4, kind: 'human_decision', task_id: 'M1-T1', message: 'Resolved' };
     const decision = waitingDecision(snapshot(
       { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'New milestone issue' },
-      {
-        tasks: [{ id: 'M1-T2', status: 'WAITING_HUMAN' }],
-        events: [stale, resolved],
-      },
+      { tasks: [{ id: 'M1-T2', status: 'WAITING_HUMAN' }], events: [stale, resolved] },
     ));
     expect(decision?.taskId).toBe('M1-T2');
     expect(decision?.question).toBe('New milestone issue');
@@ -295,8 +282,7 @@ describe('runLevelDecision', () => {
 describe('signOffSummaryFromSnapshot', () => {
   test('counts passed tasks and unions changed files from task events', () => {
     const summary = signOffSummaryFromSnapshot(snapshot({ id: 'r1', status: 'READY_FOR_FINAL_GATE' }, {
-      tasks: [{ id: 'a', status: 'PASSED' }, { id: 'b', status: 'PASSED' }, { id: 'c', status: 'FAILED' }],
-      events: [
+      tasks: [{ id: 'a', status: 'PASSED' }, { id: 'b', status: 'PASSED' }, { id: 'c', status: 'FAILED' }], events: [
         { kind: 'task_passed', payload_json: JSON.stringify({ changed_files: ['a.ts', 'b.ts'] }) },
         { kind: 'task_passed', payload: { changed_files: ['b.ts', 'c.ts'] } },
         { kind: 'note', payload_json: 'not json' },
@@ -310,10 +296,7 @@ describe('GuidedWorkbench', () => {
   test('the rail numbers only Blueprint, Build and Sign-Off; readiness is not a numbered step', () => {
     for (const locale of ['en', 'zh'] as const) {
       const html = renderToStaticMarkup(createElement(GuidedWorkbench, {
-        locale,
-        client: {} as BatonApiClient,
-        liveSnapshot: null,
-        onFollowRun: () => {},
+        locale, client: {} as BatonApiClient, liveSnapshot: null, onFollowRun: () => {},
       }));
       const steps = MESSAGES[locale].guided.steps;
       expect(steps.map(({ title }) => title)).toEqual(locale === 'en' ? ['Blueprint', 'Build', 'Sign-Off'] : ['蓝图', '施工', '验收']);
@@ -417,14 +400,11 @@ const readyTeam: RecommendedLineup = {
 function readinessInput(options: { ready?: boolean; workspace?: Partial<WorkspaceInfo> } = {}): SetupReadinessInput {
   const ready = options.ready ?? true;
   return {
-    workspace: { ...workspaceInfo, ...options.workspace },
-    drivers: [codexDriver],
-    scan: {
+    workspace: { ...workspaceInfo, ...options.workspace }, drivers: [codexDriver], scan: {
       drivers: [{ id: 'codex', status: ready ? 'ready' : 'missing', binary_path: null, version: null, prereq_missing: [],
         reason_en: '', reason_zh: '' }],
       http_api_keys_present: [], scanned_at: 1,
-    },
-    recommended: ready ? readyTeam : { ready: false, roles: {}, source: 'cli', notes_en: '', notes_zh: '' },
+    }, recommended: ready ? readyTeam : { ready: false, roles: {}, source: 'cli', notes_en: '', notes_zh: '' },
   };
 }
 
@@ -483,14 +463,11 @@ describe('GuidedWorkbench live interactions', () => {
       saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch) => {
         stored = merge(stored, patch as Record<string, unknown>) as unknown as GuidedSession;
         return structuredClone(stored);
-      }),
-      resetGuidedSession: vi.fn(),
+      }), resetGuidedSession: vi.fn(),
       getWorkspaceInfo: vi.fn(async () => ({ path: '/repo', config_is_default: false })),
-      getRun: vi.fn(async () => current),
-      getLatestRun: vi.fn(async () => snapshot({ id: 'r2', status: 'RUNNING' })),
+      getRun: vi.fn(async () => current), getLatestRun: vi.fn(async () => snapshot({ id: 'r2', status: 'RUNNING' })),
       getRelayTimeline: vi.fn(async (id: string) => ({ run_id: id, calls: 0, lanes: [], range: null })),
-      brainstormChat: vi.fn(async () => ({})),
-      brainstormConfirm: vi.fn(), startRun: vi.fn(), resolveRunTask: vi.fn(),
+      brainstormChat: vi.fn(async () => ({})), brainstormConfirm: vi.fn(), startRun: vi.fn(), resolveRunTask: vi.fn(),
     } as unknown as BatonApiClient;
   }
 
@@ -552,9 +529,7 @@ describe('GuidedWorkbench live interactions', () => {
       expect(glossary).toHaveBeenCalledOnce();
       expect(navigate).toHaveBeenCalledExactlyOnceWith({ view: 'run', runId: 'r1', stage: 'build' },
         { replace: true, state });
-    } finally {
-      for (const stop of cleanup) stop();
-    }
+    } finally { for (const stop of cleanup) stop(); }
   });
 
   test('reports stage_mismatch through the dispatcher when the workbench has no toast callback', async () => {
@@ -777,8 +752,7 @@ describe('GuidedWorkbench live interactions', () => {
     stored.brainstorm.latest_rfc_draft = '# Revised RFC';
     await act(async () => { await chatApi.brainstormChat({ messages: [{ role: 'user', content: 'Add coverage' }] }); });
     expect(api.brainstormChat).toHaveBeenLastCalledWith(expect.objectContaining({
-      expected_workspace: source,
-      revision_context: { prior_rfc: '# Revised RFC', requested_changes: 'Add coverage' },
+      expected_workspace: source, revision_context: { prior_rfc: '# Revised RFC', requested_changes: 'Add coverage' },
     }));
     vi.mocked(api.getGuidedSession).mockResolvedValueOnce({ ...stored, workspace: target });
     await act(async () => {
@@ -881,8 +855,7 @@ describe('GuidedWorkbench live interactions', () => {
     const shown: RepairSnapshot = { version: 1, workspace: source, allow_repair_effort_step_up: true,
       lineup_digest: 'l', scenes_digest: 's', plans: {} };
     const changed = { ...shown, version: 2 };
-    const fetchImpl = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ repair_snapshot: shown }))
+    const fetchImpl = vi.fn<typeof fetch>() .mockResolvedValueOnce(Response.json({ repair_snapshot: shown }))
       .mockResolvedValueOnce(Response.json({ code: 'REPAIR_PLAN_CHANGED', error: 'changed', repair_snapshot: changed },
         { status: 409 }));
     const wire = new BatonApiClient('', fetchImpl);
@@ -1213,9 +1186,7 @@ describe('GuidedWorkbench live interactions', () => {
     const confirm = find((node) => node.type === 'button' && node.props.children === MESSAGES.en.guided.m3.session.confirmReset);
 
     let resetDone: Promise<unknown> | undefined;
-    await act(async () => {
-      resetDone = (confirm.props.onClick as () => unknown)() as Promise<unknown>;
-    });
+    await act(async () => { resetDone = (confirm.props.onClick as () => unknown)() as Promise<unknown>; });
     expect(api.resetGuidedSession).toHaveBeenCalledTimes(1);
 
     // Trigger selectRelay while reset is in flight: must not throw 'Session is not ready to save'.
@@ -1236,10 +1207,7 @@ describe('GuidedWorkbench live interactions', () => {
     const freshSession = buildSession();
     freshSession.active_stage = 'setup';
     freshSession.active_run_id = null;
-    await act(async () => {
-      pendingReset.resolve(freshSession);
-      await resetDone;
-    });
+    await act(async () => { pendingReset.resolve(freshSession); await resetDone; });
     expect(resetSpy).toHaveBeenCalledTimes(1);
     expect(body().props['data-step']).toBe('setup');
   });
@@ -1487,8 +1455,7 @@ describe('GuidedWorkbench live interactions', () => {
       milestones: [{ id: 'M1', title: 'Core', status: 'RUNNING' }],
       tasks: [{ id: 'T1', milestone_id: 'M1', title: 'Write', status: 'PASSED' },
         { id: 'T2', milestone_id: 'M1', title: 'Check', status: 'RUNNING' }],
-      events: [{ id: 5, kind: 'task_passed', task_id: 'T1' }],
-      ...extra,
+      events: [{ id: 5, kind: 'task_passed', task_id: 'T1' }], ...extra,
     });
   }
   function relayHandoff(id: string, recorded: boolean): RunHandoff {
@@ -1777,15 +1744,13 @@ describe('GuidedWorkbench live interactions', () => {
 
   function nodeModelsOf(overrides: Partial<NodeModelsResponse> = {}): NodeModelsResponse {
     return {
-      run_id: 'r1', editable: true,
-      tasks: [
+      run_id: 'r1', editable: true, tasks: [
         { id: 'T1', title: 'Write', milestone_id: 'M1', status: 'PASSED', editable: false,
           execute_model: 'codex_sub:gpt-6.2-sol@high', review_model: null },
         { id: 'T2', title: 'Check', milestone_id: 'M1', status: 'PENDING', editable: true, execute_model: null, review_model: null },
       ],
       milestones: [{ id: 'M1', title: 'Core', status: 'RUNNING', editable: true, review_model: null, fix_model: null }],
-      options: { execute: [], review: [] },
-      ...overrides,
+      options: { execute: [], review: [] }, ...overrides,
     };
   }
   const plannedSnapshot = (t2 = 'PENDING', run: Record<string, unknown> = { id: 'r1', status: 'RUNNING' }) => relaySnapshot({
@@ -2180,8 +2145,7 @@ describe('GuidedWorkbench live interactions', () => {
     const onRouteChange = vi.fn();
     const store = useStore({
       route: { view: 'run', runId: OLD, stage: 'signoff' },
-      recentRuns: recentRuns.map((row) => row.id === OLD ? { ...row, status: 'PAUSED' } : row),
-      onRouteChange,
+      recentRuns: recentRuns.map((row) => row.id === OLD ? { ...row, status: 'PAUSED' } : row), onRouteChange,
     });
     const rerender = await mount();
     expect(store.onSelectRun).toHaveBeenCalledWith(OLD);
@@ -2503,8 +2467,7 @@ describe('GuidedWorkbench live interactions', () => {
       limits: { invocations: limit, model_minutes: limit, rework: limit, reported_cost_usd: limit },
       remaining: { invocations: 3, model_minutes: 3, rework: 4, reported_cost_usd: 3 },
     };
-    const send = vi.fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ ...current, unattended }))
+    const send = vi.fn<typeof fetch>() .mockResolvedValueOnce(Response.json({ ...current, unattended }))
       .mockResolvedValueOnce(Response.json({ run_id: 'r1', approval: null }))
       .mockResolvedValueOnce(Response.json({ run_id: 'r1', merged_commit: sha }));
     const wire = new BatonApiClient('', send);
@@ -2738,8 +2701,7 @@ describe('GuidedWorkbench live interactions', () => {
       setup({
         ...relaySnapshot({ tasks: [{ id: 'T1', milestone_id: 'M1', status: 'WAITING_HUMAN' },
           { id: 'T2', milestone_id: 'M1', status: 'RUNNING' }, { id: 'T3', milestone_id: 'M1', status: 'REVIEWING' }] },
-        { id: 'r1', status: 'WAITING_HUMAN' }),
-        approval_policy: { version: 1, preset: 'step_by_step',
+        { id: 'r1', status: 'WAITING_HUMAN' }), approval_policy: { version: 1, preset: 'step_by_step',
           gates: ['task_scope_amendment', 'milestone_amendment', 'milestone_signoff', 'final_merge'] },
         open_decisions: [decision],
       } as RunSnapshot);
@@ -2822,8 +2784,7 @@ describe('GuidedWorkbench live interactions', () => {
         { id: 'r1', status: 'WAITING_HUMAN', human_prompt: 'Choose' }),
       approval_policy: { version: 1, preset: 'step_by_step',
         gates: ['task_scope_amendment', 'milestone_amendment', 'milestone_signoff', 'final_merge'] },
-      open_decisions: [open],
-      ...extra,
+      open_decisions: [open], ...extra,
     });
 
     test('the task decision and the run decision card get the counts of the snapshot', async () => {
@@ -2874,9 +2835,7 @@ describe('GuidedWorkbench live interactions', () => {
 
       await mount();
       const button = find((node) => node.type === 'button' && node.props['data-archive-run'] === 'r1');
-      await act(async () => {
-        (button.props.onClick as () => void)();
-      });
+      await act(async () => { (button.props.onClick as () => void)(); });
 
       expect(archiveRun).toHaveBeenCalledWith('r1');
       expect(onRunArchivedChange).toHaveBeenCalledTimes(1);
@@ -2886,9 +2845,7 @@ describe('GuidedWorkbench live interactions', () => {
 
     test('archived run shows read-only banner with Unarchive action and suppresses paused banner', async () => {
       setup(relaySnapshot({}, { id: 'r1', status: 'PAUSED', archived_at: 1797050123, archive_reason: 'External handoff' }));
-      const unarchiveRun = vi.fn(async () => ({
-        ok: true as const, run_id: 'r1', status: 'PAUSED', archived_at: null,
-      }));
+      const unarchiveRun = vi.fn(async () => ({ ok: true as const, run_id: 'r1', status: 'PAUSED', archived_at: null, }));
       const onToast = vi.fn();
       const onRunArchivedChange = vi.fn();
       api = { ...api, archiveRun: vi.fn(), unarchiveRun } as unknown as BatonApiClient;
@@ -2901,9 +2858,7 @@ describe('GuidedWorkbench live interactions', () => {
       expect(elements(view).some((node) => node.props.className === 'guided-workbench__paused')).toBe(false);
 
       const unarchiveButton = find((node) => node.type === 'button' && node.props['data-unarchive-run'] === 'r1');
-      await act(async () => {
-        (unarchiveButton.props.onClick as () => void)();
-      });
+      await act(async () => { (unarchiveButton.props.onClick as () => void)(); });
 
       expect(unarchiveRun).toHaveBeenCalledWith('r1');
       expect(onRunArchivedChange).toHaveBeenCalledTimes(1);

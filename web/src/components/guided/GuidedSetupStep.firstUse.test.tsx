@@ -40,32 +40,22 @@ function scanResponse(options: { customized?: boolean } = {}): CliRegistryScanRe
       drivers: [{
         id: 'claude', status: 'ready', binary_path: null, version: null, prereq_missing: [],
         reason_en: '', reason_zh: '',
-      }],
-      http_api_keys_present: [],
-      scanned_at: 1,
-    },
-    lineup: {
-      ready: true,
-      roles: { ...sixRoles },
-      ...(options.customized ? { customized: true } : {}),
-      source: 'cli',
-      notes_en: 'Ready',
-      notes_zh: '就绪',
+      }], http_api_keys_present: [], scanned_at: 1,
+    }, lineup: {
+      ready: true, roles: { ...sixRoles }, ...(options.customized ? { customized: true } : {}), source: 'cli',
+      notes_en: 'Ready', notes_zh: '就绪',
     },
   };
 }
 
 function setupApi() {
   return {
-    getWorkspaceInfo: vi.fn(async () => repo),
-    selectWorkspace: vi.fn(async (path: string) => ({ ...repo, path })),
+    getWorkspaceInfo: vi.fn(async () => repo), selectWorkspace: vi.fn(async (path: string) => ({ ...repo, path })),
     initGitWorkspace: vi.fn(async () => ({ ...repo, created: true })),
     getCliRegistry: vi.fn(async () => ({ schema_version: 1, drivers: [claudeDriver], tags: [] })),
-    scanCliRegistry: vi.fn(async () => scanResponse()),
-    installCli: vi.fn(async () => ({
+    scanCliRegistry: vi.fn(async () => scanResponse()), installCli: vi.fn(async () => ({
       id: 'claude', ok: true, command: claudeDriver.install_cmd, returncode: 0, output: '',
-    })),
-    loginCli: vi.fn(async () => ({
+    })), loginCli: vi.fn(async () => ({
       id: 'claude', launched: true, command: ['claude'], message_en: 'Sign in', message_zh: '登录',
     })),
   };
@@ -76,11 +66,7 @@ type MountProps = Omit<Partial<GuidedSetupStepProps>, 'api' | 'locale'>;
 
 let root: Root | undefined;
 
-afterEach(async () => {
-  if (root) await act(async () => { root?.unmount(); });
-  root = undefined;
-  vi.unstubAllGlobals();
-});
+afterEach(async () => { if (root) await act(async () => { root?.unmount(); }); root = undefined; vi.unstubAllGlobals(); });
 
 async function mountSetup(
   api: SetupApi = setupApi(),
@@ -90,10 +76,7 @@ async function mountSetup(
   const document = new TestDocument();
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', {
-    ...document.defaultView,
-    matchMedia: () => ({ matches: true }),
-    addEventListener() {},
-    removeEventListener() {},
+    ...document.defaultView, matchMedia: () => ({ matches: true }), addEventListener() {}, removeEventListener() {},
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -102,9 +85,7 @@ async function mountSetup(
   const onReady = props.onReady ?? vi.fn();
   async function render(override: Partial<GuidedSetupStepProps> = {}) {
     await act(async () => {
-      root!.render(
-        <GuidedSetupStep locale={locale} api={api} {...props} {...override} onReady={onReady} />,
-      );
+      root!.render( <GuidedSetupStep locale={locale} api={api} {...props} {...override} onReady={onReady} />);
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
   }
@@ -120,12 +101,7 @@ async function mountSetup(
     });
   }
   return {
-    container,
-    api,
-    onReady,
-    button,
-    click,
-    async clickLabel(label: string) { await click(button(label)); },
+    container, api, onReady, button, click, async clickLabel(label: string) { await click(button(label)); },
     async rerender(override: Partial<GuidedSetupStepProps>) { await render(override); },
   };
 }
@@ -136,10 +112,7 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
     async (locale) => {
       const api = setupApi();
       const onReady = vi.fn();
-      const screen = await mountSetup(api, {
-        locale,
-        props: { firstUse: 'first', autoContinue: true, onReady },
-      });
+      const screen = await mountSetup(api, { locale, props: { firstUse: 'first', autoContinue: true, onReady }, });
       const copy = MESSAGES[locale].guided.m3.lineup;
       expect(onReady).not.toHaveBeenCalled();
       expect(screen.container.textContent).toContain(copy.firstUse.title);
@@ -181,8 +154,7 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
   test('keeps a long model name inside the role table without pushing the primary actions out of the first-use card', async () => {
     const longModelLabel = 'Claude-Opus-5.5-With-An-Extremely-Long-Unbroken-Model-Identifier';
     const api = {
-      ...setupApi(),
-      getModelCatalog: vi.fn(async () => ({
+      ...setupApi(), getModelCatalog: vi.fn(async () => ({
         ...BUILTIN_MODEL_CATALOG,
         cache: { path: 'catalog.json', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24, last_error: null },
         models: BUILTIN_MODEL_CATALOG.models.map((entry) =>
@@ -233,9 +205,7 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
   test('does not auto-continue before the first-use state is known', async () => {
     const api = setupApi();
     const onReady = vi.fn();
-    const screen = await mountSetup(api, {
-      props: { firstUse: 'loading', autoContinue: true, onReady },
-    });
+    const screen = await mountSetup(api, { props: { firstUse: 'loading', autoContinue: true, onReady }, });
     expect(onReady).not.toHaveBeenCalled();
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
 
@@ -262,15 +232,10 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
     const saving = screen.button(copy.saving);
     expect(saving).toBeDefined();
     expect(propsOf(saving!).disabled).toBe(true);
-    await act(async () => {
-      (propsOf(saving!).onClick as (event: object) => void)({});
-    });
+    await act(async () => { (propsOf(saving!).onClick as (event: object) => void)({}); });
     expect(onAcceptRecommendation).toHaveBeenCalledOnce();
 
-    await act(async () => {
-      saved.resolve(undefined);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    await act(async () => { saved.resolve(undefined); await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(onReady).toHaveBeenCalledOnce();
     expect(onAcceptRecommendation).toHaveBeenCalledOnce();
     expect(onConfigureManually).not.toHaveBeenCalled();
@@ -284,9 +249,7 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
       if (attempts === 1) throw new Error('save failed');
     });
     const onReady = vi.fn();
-    const screen = await mountSetup(api, {
-      props: { firstUse: 'first', onReady, onAcceptRecommendation },
-    });
+    const screen = await mountSetup(api, { props: { firstUse: 'first', onReady, onAcceptRecommendation }, });
     const copy = MESSAGES.en.guided.m3.lineup.firstUse;
     await screen.click(screen.button(copy.accept));
     expect(onReady).not.toHaveBeenCalled();
@@ -309,14 +272,10 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
     );
     Object.assign(api, { saveLastUsedLineup });
     const onReady = vi.fn();
-    const screen = await mountSetup(api, {
-      props: { firstUse: 'first', onReady },
-    });
+    const screen = await mountSetup(api, { props: { firstUse: 'first', onReady }, });
     await screen.click(screen.button(MESSAGES.en.guided.m3.lineup.firstUse.accept));
     expect(saveLastUsedLineup).toHaveBeenCalledOnce();
-    expect(saveLastUsedLineup.mock.calls[0][0]).toMatchObject({
-      roles: sixRoles, profile_id: null, profile_name: null,
-    });
+    expect(saveLastUsedLineup.mock.calls[0][0]).toMatchObject({ roles: sixRoles, profile_id: null, profile_name: null, });
     expect(onReady).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -335,9 +294,7 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
     const onConfigureManually = vi.fn((_lineup: RecommendedLineup) => { events.push('editor'); });
     const onReady = vi.fn(() => { events.push('ready'); });
     const screen = await mountSetup(api, {
-      props: {
-        firstUse: 'first', autoContinue: true, onReady, onAcceptRecommendation, onConfigureManually,
-      },
+      props: { firstUse: 'first', autoContinue: true, onReady, onAcceptRecommendation, onConfigureManually },
     });
     await screen.click(screen.button(MESSAGES.en.guided.m3.lineup.firstUse.manual));
     expect(onConfigureManually).toHaveBeenCalledOnce();
@@ -353,9 +310,7 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
     async (firstUse) => {
       const api = setupApi();
       const onReady = vi.fn();
-      const screen = await mountSetup(api, {
-        props: { firstUse, autoContinue: true, onReady },
-      });
+      const screen = await mountSetup(api, { props: { firstUse, autoContinue: true, onReady }, });
       expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
       expect(screen.button(MESSAGES.en.guided.setup.useLineup)).toBeDefined();
       expect(collectElements(
@@ -372,9 +327,7 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
     const onReady = vi.fn();
     const screen = await mountSetup(api, {
       props: {
-        firstUse: 'first',
-        autoContinue: true,
-        onReady,
+        firstUse: 'first', autoContinue: true, onReady,
         initialModelOverrides: { bulk_worker: 'claude_sub:claude-opus-5-5@medium' },
       },
     });
@@ -388,9 +341,7 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
     const api = setupApi();
     api.scanCliRegistry.mockResolvedValue(scanResponse({ customized: true }));
     const onReady = vi.fn();
-    const screen = await mountSetup(api, {
-      props: { firstUse: 'first', onReady },
-    });
+    const screen = await mountSetup(api, { props: { firstUse: 'first', onReady }, });
     expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
     expect(screen.button(MESSAGES.en.guided.setup.useLineup)).toBeDefined();
   });

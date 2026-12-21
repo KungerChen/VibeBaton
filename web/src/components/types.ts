@@ -35,6 +35,7 @@ export interface ActionDockProps {
   );
   /** 确认层等接管主操作时，底坞按钮移除 data-primary 和主按钮样式。 */
   yieldPrimary?: boolean;
+  primaryClassName?: string;
 }
 
 export interface LeftSidebarProps {

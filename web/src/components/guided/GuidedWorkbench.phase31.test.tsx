@@ -31,8 +31,7 @@ function upgrades(): UpgradeReply {
       fingerprint: 'model-upgrade:codex_sub:gpt-6.2-sol->gpt-6.3-sol',
       provider: 'codex_sub', from_model: 'gpt-6.2-sol', to_model: 'gpt-6.3-sol',
       from_label: 'GPT-6.2 Sol', to_label: 'GPT-6.3 Sol', availability: 'provider_list',
-      price_from: price, price_to: { ...price, output_per_1m: 3 },
-      slots: [
+      price_from: price, price_to: { ...price, output_per_1m: 3 }, slots: [
         { kind: 'fallback', id: 'bulk_worker:1', from_spec: 'gpt-6.2-sol@high', to_spec: 'gpt-6.3-sol@medium' },
         { kind: 'panelist', id: 'ux_copy', from_spec: 'gpt-6.2-sol@low', to_spec: 'gpt-6.3-sol@low' },
         { kind: 'role', id: 'bulk_worker', from_spec: 'codex_sub:gpt-6.2-sol@max+fast', to_spec: 'codex_sub:gpt-6.3-sol@medium' },
@@ -42,8 +41,7 @@ function upgrades(): UpgradeReply {
     {
       fingerprint: 'model-upgrade:codex_sub:gpt-6.2-astra->gpt-6.3-astra',
       provider: 'codex_sub', from_model: 'gpt-6.2-astra', to_model: 'gpt-6.3-astra',
-      from_label: 'GPT-6.2 Astra', to_label: 'GPT-6.3 Astra', availability: 'feed',
-      price_from: price, price_to: null,
+      from_label: 'GPT-6.2 Astra', to_label: 'GPT-6.3 Astra', availability: 'feed', price_from: price, price_to: null,
       slots: [{ kind: 'role', id: 'critical_executor', from_spec: 'codex_sub:gpt-6.2-astra', to_spec: 'codex_sub:gpt-6.3-astra' }],
     },
     {
@@ -95,8 +93,7 @@ function server(options: { draft?: boolean; restored?: boolean; replan?: boolean
       ...(options.replan && { guided_draft_parent_run_id: 'parent', replan_contexts: { parent: JSON.stringify({
         ok: true, status: 'SUPERSEDED', run_id: 'parent', failed_tasks: [], last_errors: {}, current_sha: 'abc', run_summary: '',
       }) } }), checklist: [], latest_rfc_draft: draft ? replay.rfc_markdown : '',
-      ...(draft && { guided_turn_snapshot: JSON.stringify(turn) }),
-      selected_l0_model: null, has_online_draft: false },
+      ...(draft && { guided_turn_snapshot: JSON.stringify(turn) }), selected_l0_model: null, has_online_draft: false },
     workflow: { mode: draft ? 'panel' : 'overnight', lineup: { ...lineup, customized: false }, preset: null, panel_enabled: !!draft,
       launch_request_id: options.replay ? replay.launch_request_id : null,
       ...(options.replay && { guided_pending_launch: JSON.stringify(replay) }) },
@@ -119,13 +116,11 @@ function server(options: { draft?: boolean; restored?: boolean; replan?: boolean
     startRun: vi.fn<BatonApiClient['startRun']>(async () => ({ run_id: 'run31', status: 'STARTED', daemon_pid: 42 })),
     proposeBindings: vi.fn<BatonApiClient['proposeBindings']>(async () => ({
       criteria: [], commands: [], bindings: [], status: 'no_criteria', model: null, error: null,
-    })),
-    getSceneMode: vi.fn<BatonApiClient['getSceneMode']>(async () => ({
+    })), getSceneMode: vi.fn<BatonApiClient['getSceneMode']>(async () => ({
       state: 'on', customized: options.customized ?? true, table: scenes, eligible: true, usable_models: 4,
       families: 2, min_models: 4, min_families: 2, recommended: { table: scenes, sources: {}, ranking_as_of: null },
       adjustments: [], options: [],
-    })),
-    getGuidedSession: vi.fn(async () => structuredClone({ ...saved, workspace })),
+    })), getGuidedSession: vi.fn(async () => structuredClone({ ...saved, workspace })),
     saveGuidedSession: vi.fn(async (patch: GuidedSessionPatch) => {
       saved = structuredClone({ ...saved, ...patch, brainstorm: { ...saved.brainstorm, ...patch.brainstorm },
         workflow: { ...saved.workflow, ...patch.workflow, lineup: { ...saved.workflow.lineup, ...patch.workflow?.lineup } },
@@ -137,14 +132,12 @@ function server(options: { draft?: boolean; restored?: boolean; replan?: boolean
       workspace, config_path: '/repo/baton.toml', explicit: false, shared_dirs: [], copy_files: [],
       effective_shared_dirs: [], candidates: { shared_dirs: [], copy_files: [] },
       missing_shared_dirs: [], missing_copy_files: [], editable_venv_warnings: [],
-    })),
-    getCliRegistry: vi.fn(async () => ({ schema_version: 1, drivers: [driver], tags: [] })),
+    })), getCliRegistry: vi.fn(async () => ({ schema_version: 1, drivers: [driver], tags: [] })),
     scanCliRegistry: vi.fn<BatonApiClient['scanCliRegistry']>(async () => ({
       scan: { drivers: [{ id: 'codex', status: 'ready', binary_path: null, version: null, prereq_missing: [],
         reason_en: '', reason_zh: '' }], http_api_keys_present: [], scanned_at: 1 },
       lineup: { ...lineup, ready: true, source: 'cli', notes_en: 'Ready', notes_zh: '就绪' },
-    })),
-    getLineupProfiles: vi.fn(async () => structuredClone(profiles)),
+    })), getLineupProfiles: vi.fn(async () => structuredClone(profiles)),
     saveLastUsedLineup: vi.fn<BatonApiClient['saveLastUsedLineup']>(async () => structuredClone(profiles)),
     getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
     getRolesConfig: vi.fn<BatonApiClient['getRolesConfig']>(async () => ({
@@ -158,8 +151,7 @@ function server(options: { draft?: boolean; restored?: boolean; replan?: boolean
     applyRoleModelUpgrades: vi.fn<BatonApiClient['applyRoleModelUpgrades']>(async body => {
       if (options.fail === 'project') throw new Error('project write failed');
       return { changed: 'fingerprints' in body ? body.fingerprints : body.selected_slot_ids };
-    }),
-    updateSceneMode: vi.fn<BatonApiClient['updateSceneMode']>(async ({ state, table }) => {
+    }), updateSceneMode: vi.fn<BatonApiClient['updateSceneMode']>(async ({ state, table }) => {
       if (options.fail === 'scene') throw new Error('scene write failed');
       return { state, customized: true, table: table ?? scenes, eligible: true, usable_models: 4, families: 2,
         min_models: 4, min_families: 2, recommended: { table: scenes, sources: {}, ranking_as_of: null }, adjustments: [], options: [] };
@@ -254,10 +246,7 @@ describe('Phase 31 workbench', () => {
     await act(async () => root!.render(<App />));
     await act(async () => root!.render(<App />));
     async function resize(width: number) {
-      await act(async () => {
-        win.innerWidth = width;
-        win.dispatchEvent(new Event('resize'));
-      });
+      await act(async () => { win.innerWidth = width; win.dispatchEvent(new Event('resize')); });
     }
     return { api, container, resize };
   }
@@ -738,10 +727,7 @@ describe('Phase 31 workbench', () => {
     api.queryModelUpgrades.mockResolvedValueOnce(stale);
     await click(container, copy.action);
     expect(container.textContent).toContain('GPT-6.3 Sol');
-    await act(async () => {
-      if (success) save.resolve({ ok: true });
-      else save.reject(new Error('offline'));
-    });
+    await act(async () => { if (success) save.resolve({ ok: true }); else save.reject(new Error('offline')); });
     expect(container.textContent.includes('GPT-6.3 Sol')).toBe(!success);
     expect(container.textContent.includes(labels.dismissFailed)).toBe(!success);
     expect(container.textContent).toContain('GPT-6.4 Sol');
@@ -850,10 +836,7 @@ describe('Phase 31 workbench', () => {
     expect(api.refreshModelCatalogInBackground).toHaveBeenCalledOnce();
     await click(container, launch.confirm);
     expect(api.startRun).toHaveBeenCalledOnce();
-    await act(async () => {
-      refresh.resolve({ ok: true, started: false });
-      read.resolve(upgrades());
-    });
+    await act(async () => { refresh.resolve({ ok: true, started: false }); read.resolve(upgrades()); });
     expect(container.textContent).not.toContain(launch.upgrades.title);
   });
 
@@ -968,16 +951,13 @@ describe('Phase 31 workbench', () => {
     const container = await mount(client, 'en', replay.scenes);
 
     const refreshedCatalog = {
-      ...BUILTIN_MODEL_CATALOG,
-      models: [
+      ...BUILTIN_MODEL_CATALOG, models: [
         ...BUILTIN_MODEL_CATALOG.models,
         {
-          ...BUILTIN_MODEL_CATALOG.models[0],
-          id: 'gpt-6.3-sol', label: 'GPT-6.3 Sol', providers: ['codex_sub'],
+          ...BUILTIN_MODEL_CATALOG.models[0], id: 'gpt-6.3-sol', label: 'GPT-6.3 Sol', providers: ['codex_sub'],
           efforts: ['low', 'medium', 'high'], provider_efforts: { codex_sub: ['low', 'medium', 'high'] },
         },
-      ],
-      cache: { path: '', fetched_at: 2, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 },
+      ], cache: { path: '', fetched_at: 2, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 },
     };
     api.getModelCatalog.mockResolvedValue(refreshedCatalog);
     const late = deferred<typeof refreshedCatalog>();
@@ -989,9 +969,7 @@ describe('Phase 31 workbench', () => {
     try {
       await click(container, copy.action);
       await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
-    } finally {
-      vi.useRealTimers();
-    }
+    } finally { vi.useRealTimers(); }
     await click(container, copy.upgrades.all);
     await click(container, copy.back);
 
@@ -1028,17 +1006,14 @@ describe('Phase 31 workbench', () => {
     const { api, client, replay, profiles } = server({ draft: true, customized: false });
     profiles.profiles.push({ ...structuredClone(replay.lineup), id: 'saved', name: 'Stable', updated_at: 1 });
     const wideSol = {
-      ...BUILTIN_MODEL_CATALOG.models[0],
-      id: 'gpt-6.3-sol', label: 'GPT-6.3 Sol', providers: ['codex_sub'],
+      ...BUILTIN_MODEL_CATALOG.models[0], id: 'gpt-6.3-sol', label: 'GPT-6.3 Sol', providers: ['codex_sub'],
       efforts: ['low', 'medium', 'high', 'max'], provider_efforts: { codex_sub: ['low', 'medium', 'high', 'max'] },
     };
     const narrowSol = {
-      ...wideSol,
-      efforts: ['low', 'medium', 'high'], provider_efforts: { codex_sub: ['low', 'medium', 'high'] },
+      ...wideSol, efforts: ['low', 'medium', 'high'], provider_efforts: { codex_sub: ['low', 'medium', 'high'] },
     };
     api.getModelCatalog.mockResolvedValueOnce({
-      ...BUILTIN_MODEL_CATALOG,
-      models: [...BUILTIN_MODEL_CATALOG.models, wideSol],
+      ...BUILTIN_MODEL_CATALOG, models: [...BUILTIN_MODEL_CATALOG.models, wideSol],
       cache: { path: '', fetched_at: 1, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 },
     });
     api.refreshModelCatalogInBackground.mockResolvedValueOnce({ ok: true, started: false });
@@ -1046,8 +1021,7 @@ describe('Phase 31 workbench', () => {
     const container = await mount(client, 'en', replay.scenes);
 
     api.getModelCatalog.mockResolvedValue({
-      ...BUILTIN_MODEL_CATALOG,
-      models: [...BUILTIN_MODEL_CATALOG.models, narrowSol],
+      ...BUILTIN_MODEL_CATALOG, models: [...BUILTIN_MODEL_CATALOG.models, narrowSol],
       cache: { path: '', fetched_at: 2, age_sec: 0, stale: false, refreshing: false, refresh_interval_hours: 24 },
     });
 

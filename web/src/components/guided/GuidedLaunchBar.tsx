@@ -1705,7 +1705,7 @@ export function GuidedLaunchBar({
           ) : null}
         </div>
       </div>
-      <ActionDock yieldPrimary={yieldPrimary}
+      <ActionDock primaryClassName="guided-launch-bar__launch" yieldPrimary={yieldPrimary}
         summary={launchResult && <>{status} &middot; {copy.readiness.pendingCount.replace('{count}', String(launchResult.pendingCount))}</>}
         secondaryActions={
           <button type="button" className="guided-launch-bar__link" aria-expanded={!collapsed}

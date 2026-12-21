@@ -27,28 +27,23 @@ const SLOTS = {
     kind: 'role', id: 'bulk_worker', from_spec: 'codex_sub:gpt-6.2-sol@max+fast',
     to_spec: 'codex_sub:gpt-6.3-sol@medium', scope: 'run_only', slot_id: 'slot-run-role',
     original_fingerprint: 'fp-run-role',
-  },
-  runPanelist: {
+  }, runPanelist: {
     kind: 'panelist', id: 'ux_copy', from_spec: 'gpt-6.2-sol@low',
     to_spec: 'gpt-6.3-sol@low', scope: 'run_only', slot_id: 'slot-run-panelist',
     original_fingerprint: 'fp-run-panelist',
-  },
-  runScene: {
+  }, runScene: {
     kind: 'scene', id: 'backend_core:review:0', from_spec: 'codex_sub:gpt-6.2-sol@high',
     to_spec: 'codex_sub:gpt-6.3-sol@medium', scope: 'run_only', slot_id: 'slot-run-scene',
     original_fingerprint: 'fp-run-scene',
-  },
-  fallback: {
+  }, fallback: {
     kind: 'fallback', id: 'bulk_worker:1', from_spec: 'gpt-6.2-sol@high',
     to_spec: 'gpt-6.3-sol@medium', scope: 'project_fallback', slot_id: 'slot-fallback',
     original_fingerprint: 'fp-fallback',
-  },
-  projectRole: {
+  }, projectRole: {
     kind: 'role', id: 'bulk_worker', from_spec: 'codex_sub:gpt-6.2-sol@max+fast',
     to_spec: 'codex_sub:gpt-6.3-sol@medium', scope: 'project_role', slot_id: 'slot-project-role',
     original_fingerprint: 'fp-project-role',
-  },
-  deviceScene: {
+  }, deviceScene: {
     kind: 'scene', id: 'backend_core:review:0', from_spec: 'codex_sub:gpt-6.2-sol@high',
     to_spec: 'codex_sub:gpt-6.3-sol@medium', scope: 'device_scene', slot_id: 'slot-device-scene',
     original_fingerprint: 'fp-device-scene',
@@ -70,8 +65,7 @@ function upgrades(): UpgradeReply {
     {
       fingerprint: 'model-upgrade:codex_sub:gpt-6.2-astra->gpt-6.3-astra',
       provider: 'codex_sub', from_model: 'gpt-6.2-astra', to_model: 'gpt-6.3-astra',
-      from_label: 'GPT-6.2 Astra', to_label: 'GPT-6.3 Astra', availability: 'feed',
-      price_from: price, price_to: null,
+      from_label: 'GPT-6.2 Astra', to_label: 'GPT-6.3 Astra', availability: 'feed', price_from: price, price_to: null,
       slots: [{
         kind: 'role', id: 'critical_executor', from_spec: 'codex_sub:gpt-6.2-astra',
         to_spec: 'codex_sub:gpt-6.3-astra', scope: 'run_only', slot_id: 'slot-astra-role',
@@ -82,8 +76,7 @@ function upgrades(): UpgradeReply {
       fingerprint: 'model-upgrade:claude_sub:opus-4.6->opus-4.7',
       provider: 'claude_sub', from_model: 'opus-4.6', to_model: 'opus-4.7',
       from_label: 'Opus 4.6', to_label: 'Opus 4.7', availability: 'provider_list',
-      price_from: price, price_to: { ...price },
-      slots: [{
+      price_from: price, price_to: { ...price }, slots: [{
         kind: 'panelist', id: 'security', from_spec: 'opus-4.6', to_spec: 'opus-4.7',
         scope: 'run_only', slot_id: 'slot-opus-panelist', original_fingerprint: 'fp-opus-panelist',
       }],
@@ -102,11 +95,7 @@ const catalog = (refreshing: boolean): ModelCatalogResponse => ({
 });
 
 let root: Root;
-afterEach(async () => {
-  await act(async () => root.unmount());
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 function card() {
   const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
@@ -114,12 +103,10 @@ function card() {
   const scenes = emptySceneTable();
   scenes.backend_core.review.push(SLOTS.deviceScene.from_spec, 'untouched');
   const request: LaunchRequest = {
-    rfc_markdown: '# Test', mode: 'panel', preset: null, scenes,
-    lineup: {
+    rfc_markdown: '# Test', mode: 'panel', preset: null, scenes, lineup: {
       customized: false, roles: { bulk_worker: sol.provider, critical_executor: astra.provider },
       model_overrides: { bulk_worker: SLOTS.runRole.from_spec, critical_executor: astra.slots[0].from_spec },
-    },
-    panelists: [
+    }, panelists: [
       { id: 'ux_copy', perspective: 'UX', provider: sol.provider, model: SLOTS.runPanelist.from_spec },
       { id: 'security', perspective: 'Security', provider: opus.provider, model: opus.from_model },
     ],
@@ -131,8 +118,7 @@ function card() {
     applyRoleModelUpgrades: vi.fn<BatonApiClient['applyRoleModelUpgrades']>(async body => {
       if ('fingerprints' in body) return { changed: body.fingerprints };
       return { changed: [], results: body.selected_slot_ids.map(slot_id => ({ slot_id, status: 'applied' as const })) };
-    }),
-    dismissModelUpgrades: vi.fn<BatonApiClient['dismissModelUpgrades']>(async () => ({ ok: true })),
+    }), dismissModelUpgrades: vi.fn<BatonApiClient['dismissModelUpgrades']>(async () => ({ ok: true })),
     updateSceneMode: vi.fn<BatonApiClient['updateSceneMode']>(async ({ state, table }) => ({
       state, customized: true, table: table ?? scenes, eligible: true, usable_models: 4, families: 2,
       min_models: 4, min_families: 2, recommended: { table: scenes, sources: {}, ranking_as_of: null }, adjustments: [], options: [],
@@ -361,27 +347,20 @@ describe('model upgrades on the launch card', () => {
     await render();
     expect(slot(SLOTS.deviceScene.slot_id!)?.textContent).toContain(SLOTS.deviceScene.id);
     for (const id of PERSISTENT_IDS) await choose(id);
-    await act(async () => {
-      const replace = propsOf(button(copy.apply)).onClick as () => void;
-      replace();
-      replace();
-    });
+    await act(async () => { const replace = propsOf(button(copy.apply)).onClick as () => void; replace(); replace(); });
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(1);
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledWith({
-      expected_workspace: workspace,
-      selected_slot_ids: PERSISTENT_IDS,
+      expected_workspace: workspace, selected_slot_ids: PERSISTENT_IDS,
     });
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     await act(async () => project.resolve({
-      changed: [sol.fingerprint],
-      results: PERSISTENT_IDS.map(slot_id => ({ slot_id, status: 'applied' as const })),
+      changed: [sol.fingerprint], results: PERSISTENT_IDS.map(slot_id => ({ slot_id, status: 'applied' as const })),
     }));
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).toHaveBeenCalledTimes(1);
     const next = applied.mock.calls[0][0];
     expect(next.lineup).toEqual({ ...request.lineup, model_overrides: {
-      bulk_worker: SLOTS.runRole.to_spec,
-      critical_executor: astra.slots[0].to_spec,
+      bulk_worker: SLOTS.runRole.to_spec, critical_executor: astra.slots[0].to_spec,
     } });
     expect(next.panelists?.map(p => p.model)).toEqual([SLOTS.runPanelist.to_spec, opus.to_model]);
     expect(next.scenes?.backend_core.review[0]).toBe(SLOTS.deviceScene.to_spec);
@@ -399,8 +378,7 @@ describe('model upgrades on the launch card', () => {
     await choose(SLOTS.projectRole.slot_id!);
     await click(copy.apply);
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledWith({
-      expected_workspace: workspace,
-      selected_slot_ids: [SLOTS.projectRole.slot_id],
+      expected_workspace: workspace, selected_slot_ids: [SLOTS.projectRole.slot_id],
     });
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     const next = applied.mock.calls[0][0];
@@ -447,8 +425,7 @@ describe('model upgrades on the launch card', () => {
     for (const id of PERSISTENT_IDS) await choose(id);
     await click(copy.apply);
     await act(async () => first.resolve({
-      changed: [sol.fingerprint],
-      results: [
+      changed: [sol.fingerprint], results: [
         { slot_id: SLOTS.fallback.slot_id!, status: 'applied' },
         { slot_id: SLOTS.projectRole.slot_id!, status: 'failed', error: 'disk full' },
       ],
@@ -480,8 +457,7 @@ describe('model upgrades on the launch card', () => {
     await render();
     for (const id of PERSISTENT_IDS) await choose(id);
     api.applyRoleModelUpgrades.mockResolvedValueOnce({
-      changed: [sol.fingerprint],
-      results: [
+      changed: [sol.fingerprint], results: [
         { slot_id: SLOTS.fallback.slot_id!, status: 'applied' },
         { slot_id: SLOTS.projectRole.slot_id!, status: 'pending' },
       ],
@@ -493,8 +469,7 @@ describe('model upgrades on the launch card', () => {
     expect(applied).not.toHaveBeenCalled();
     await click(copy.apply);
     expect(api.applyRoleModelUpgrades).toHaveBeenLastCalledWith({
-      expected_workspace: workspace,
-      selected_slot_ids: [SLOTS.projectRole.slot_id],
+      expected_workspace: workspace, selected_slot_ids: [SLOTS.projectRole.slot_id],
     });
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).toHaveBeenCalledOnce();
@@ -503,8 +478,7 @@ describe('model upgrades on the launch card', () => {
   test('stops at a failed scene write, shows applied and failed statuses, then retries cleanly', async () => {
     const { render, click, choose, api, applied, container, slot } = card();
     api.applyRoleModelUpgrades.mockResolvedValueOnce({
-      changed: [sol.fingerprint],
-      results: [
+      changed: [sol.fingerprint], results: [
         { slot_id: SLOTS.fallback.slot_id!, status: 'applied' },
         { slot_id: SLOTS.projectRole.slot_id!, status: 'applied' },
         { slot_id: SLOTS.deviceScene.slot_id!, status: 'failed', error: 'disk' },
@@ -522,8 +496,7 @@ describe('model upgrades on the launch card', () => {
     await click(copy.apply);
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(2);
     expect(api.applyRoleModelUpgrades).toHaveBeenLastCalledWith({
-      expected_workspace: workspace,
-      selected_slot_ids: [SLOTS.deviceScene.slot_id],
+      expected_workspace: workspace, selected_slot_ids: [SLOTS.deviceScene.slot_id],
     });
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain(copy.sceneFailed);
@@ -687,10 +660,7 @@ describe('model upgrades on the launch card', () => {
     await choose(SLOTS.projectRole.slot_id!);
     await click(copy.apply);
     await render({ confirmation: null });
-    await act(async () => {
-      read.resolve(catalog(false));
-      project.resolve({ changed: [sol.fingerprint] });
-    });
+    await act(async () => { read.resolve(catalog(false)); project.resolve({ changed: [sol.fingerprint] }); });
     expect(api.queryModelUpgrades).toHaveBeenCalledTimes(1);
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
@@ -719,8 +689,7 @@ describe('model upgrades on the launch card', () => {
     // Even if primary flips false before resolving, the in-flight upgrade completes and unlocks cleanly once returned.
     await render({ primary: false });
     await act(async () => pendingApply.resolve({
-      changed: [sol.fingerprint],
-      results: [{ slot_id: SLOTS.deviceScene.slot_id!, status: 'applied' }],
+      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.deviceScene.slot_id!, status: 'applied' }],
     }));
     expect(applied).toHaveBeenCalledTimes(1);
     const next = applied.mock.calls[0][0];
@@ -746,8 +715,7 @@ describe('model upgrades on the launch card', () => {
     refreshed.backend_core.review[0] = 'codex_sub:gpt-6.3-sol@high';
     await render({}, { ...request, scenes: refreshed });
     await act(async () => project.resolve({
-      changed: [fallbackOnly.fingerprint],
-      results: [{ slot_id: SLOTS.fallback.slot_id!, status: 'applied' }],
+      changed: [fallbackOnly.fingerprint], results: [{ slot_id: SLOTS.fallback.slot_id!, status: 'applied' }],
     }));
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
@@ -763,38 +731,24 @@ describe('model upgrades on the launch card', () => {
     const updatedScenes = structuredClone(request.scenes!);
     updatedScenes.frontend_core.execute.push('codex_sub:refreshed');
     const updated = {
-      ...request,
-      lineup: {
+      ...request, lineup: {
         ...request.lineup,
         model_overrides: { ...request.lineup.model_overrides, critical_executor: 'codex_sub:manual-executor' },
-      },
-      panelists: [
-        request.panelists![0],
-        { ...request.panelists![1], model: 'opus-4.7' },
-      ],
-      scenes: updatedScenes,
+      }, panelists: [request.panelists![0], { ...request.panelists![1], model: 'opus-4.7' }], scenes: updatedScenes,
     };
     await render({}, updated, false);
     await act(async () => project.resolve({
-      changed: [sol.fingerprint],
-      results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
+      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
     }));
     expect(applied).toHaveBeenCalledExactlyOnceWith({
       lineup: {
-        ...updated.lineup,
-        model_overrides: {
-          bulk_worker: SLOTS.projectRole.to_spec,
-          critical_executor: 'codex_sub:manual-executor',
+        ...updated.lineup, model_overrides: {
+          bulk_worker: SLOTS.projectRole.to_spec, critical_executor: 'codex_sub:manual-executor',
         },
-      },
-      panelists: [
+      }, panelists: [
         { ...request.panelists![0], model: SLOTS.runPanelist.to_spec },
         { ...request.panelists![1], model: 'opus-4.7' },
-      ],
-      scenes: {
-        ...updatedScenes,
-        backend_core: { review: [SLOTS.runScene.to_spec, 'untouched'], execute: [] },
-      },
+      ], scenes: { ...updatedScenes, backend_core: { review: [SLOTS.runScene.to_spec, 'untouched'], execute: [] } },
     });
   });
 });

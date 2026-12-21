@@ -612,7 +612,7 @@ describe('mounted Settings Centre', () => {
     const draft = 'Keep these unsent changes while I check my tools.';
     await act(async () => { (propsOf(composer).onChange as Function)({ currentTarget: { value: draft }, target: { value: draft } }); });
     await click(find((el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.providers));
-    expect(location.hash).toBe('#/settings/providers');
+    expect(location.hash).toBe('#/settings/providers?group=tools');
     const scansBeforeClose = scan.mock.calls.length;
     scan.mockResolvedValue({ scan: readiness, lineup: team });
     await click(find((el) => 'data-settings-close' in el.attributes));

@@ -177,6 +177,7 @@ test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned'
   };
   check('cooldown', 1);
   const button = find('action-dock__primary');
+  expect(find('guided-launch-bar__launch')).toBe(button);
   expect(button.getAttribute('aria-disabled')).toBe('true');
   await act(async () => {
     button.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Enter' }));

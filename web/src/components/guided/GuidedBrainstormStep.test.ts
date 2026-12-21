@@ -1,3 +1,4 @@
+import { TestDocument, type TestNode, propsOf as reactProps } from '../../testSupport/reactDom';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -52,13 +53,8 @@ const LINEUP: RecommendedLineup = {
 
 function card(score: number, ready: boolean): BlueprintCard {
   return {
-    title: 'Todo app',
-    summary: 'A small todo app.',
-    deliverables: ['web/index.html'],
-    touched_areas: ['web/'],
-    verification_plan: ['npm test'],
-    readiness_score: score,
-    ready_to_launch: ready,
+    title: 'Todo app', summary: 'A small todo app.', deliverables: ['web/index.html'], touched_areas: ['web/'],
+    verification_plan: ['npm test'], readiness_score: score, ready_to_launch: ready,
   };
 }
 
@@ -85,12 +81,10 @@ function turnResult(reply: string, ready: boolean, extra: Partial<BrainstormTurn
 function fakeApi(replies: BrainstormTurnResult[], calls: string[] = []) {
   const queue = [...replies];
   return {
-    calls,
-    brainstormChat: vi.fn(async () => {
+    calls, brainstormChat: vi.fn(async () => {
       calls.push('chat');
       return queue.shift()!;
-    }),
-    startRun: vi.fn(async (): Promise<{ run_id: string; warnings?: RoleFallbackWarning[] }> => {
+    }), startRun: vi.fn(async (): Promise<{ run_id: string; warnings?: RoleFallbackWarning[] }> => {
       calls.push('start');
       return { run_id: 'run-42' };
     }),
@@ -100,16 +94,14 @@ function fakeApi(replies: BrainstormTurnResult[], calls: string[] = []) {
 function memoryStorage(initial: Record<string, string> = {}) {
   const data = new Map(Object.entries(initial));
   return {
-    data,
-    getItem: (key: string) => data.get(key) ?? null,
+    data, getItem: (key: string) => data.get(key) ?? null,
     setItem: (key: string, value: string) => void data.set(key, value),
     removeItem: (key: string) => void data.delete(key),
   };
 }
 
 const brokenStorage = {
-  getItem: () => { throw new Error('blocked'); },
-  setItem: () => { throw new Error('full'); },
+  getItem: () => { throw new Error('blocked'); }, setItem: () => { throw new Error('full'); },
   removeItem: () => { throw new Error('blocked'); },
 };
 
@@ -239,8 +231,7 @@ describe('protected online blueprint and keyed launch', () => {
       calls.push('start'); return new Promise<{ run_id: string }>((done) => { resolve = done; });
     });
     const persistence = {
-      save: vi.fn(() => { calls.push('save'); }),
-      flush: vi.fn(async () => { calls.push('flush'); return session; }),
+      save: vi.fn(() => { calls.push('save'); }), flush: vi.fn(async () => { calls.push('flush'); return session; }),
       ensureLaunchRequestId: vi.fn(async () => { calls.push('key'); return 'new-stable-key'; }),
     };
     const onPrepared = vi.fn();
@@ -284,8 +275,7 @@ describe('protected online blueprint and keyed launch', () => {
     expect(brainstormRequestContext(session, '# prior', 'Fix the tests', null, 'codex:strong@high')).toEqual({
       requested_l0_model: 'codex:strong@high',
       revision_context: { prior_rfc: '# prior', requested_changes: 'Fix the tests' },
-      failure_context: 'Build failed\nT1 — Tests\nT1: pytest failed',
-      previous_lineup: session.workflow.lineup,
+      failure_context: 'Build failed\nT1 — Tests\nT1: pytest failed', previous_lineup: session.workflow.lineup,
     });
     expect(brainstormRequestContext(null, '', 'Idea', 'chosen:model', 'auto:model')).toEqual({ requested_l0_model: 'chosen:model' });
   });
@@ -307,8 +297,7 @@ describe('protected online blueprint and keyed launch', () => {
 describe('local persistence', () => {
   const saved = {
     messages: [{ role: 'user' as const, content: 'Build a todo app' }, { role: 'assistant' as const, content: 'Who is it for?' }],
-    scenario: 'web_app',
-    turn: turnResult('Who is it for?', false),
+    scenario: 'web_app', turn: turnResult('Who is it for?', false),
   };
 
   test('round-trips per project and clears', () => {
@@ -375,9 +364,7 @@ describe('chat -> confirm -> start flow', () => {
 
     const api = fakeApi([turnResult('Live reply.', false)]);
     const result = await retryBrainstormTurn(api, history, 'web_app', 'en');
-    expect(api.brainstormChat).toHaveBeenLastCalledWith({
-      messages: [history[0]], scenario: 'web_app', locale: 'en',
-    });
+    expect(api.brainstormChat).toHaveBeenLastCalledWith({ messages: [history[0]], scenario: 'web_app', locale: 'en', });
     expect(result.messages).toEqual([history[0], { role: 'assistant', content: 'Live reply.' }]);
     await expect(retryBrainstormTurn(api, [], null)).rejects.toThrow();
   });
@@ -385,15 +372,12 @@ describe('chat -> confirm -> start flow', () => {
   test('the lineup L0 model choice is sent with each turn', async () => {
     const api = fakeApi([turnResult('ok', false), turnResult('ok', false)]);
     const lineup: RecommendedLineup = {
-      ...LINEUP,
-      roles: { brainstorm_and_final_gate: 'codex_sub', bulk_worker: 'dsh_opencode' },
+      ...LINEUP, roles: { brainstorm_and_final_gate: 'codex_sub', bulk_worker: 'dsh_opencode' },
       model_overrides: { brainstorm_and_final_gate: 'codex_sub:gpt-6.2-astra@xhigh', bulk_worker: 'dsh_opencode:x@max' },
     };
     await sendBrainstormTurn(api, [], 'Add CSV export', null, 'en', lineup);
     expect(api.brainstormChat).toHaveBeenLastCalledWith({
-      messages: [{ role: 'user', content: 'Add CSV export' }],
-      scenario: null,
-      locale: 'en',
+      messages: [{ role: 'user', content: 'Add CSV export' }], scenario: null, locale: 'en',
       model_overrides: { brainstorm_and_final_gate: 'codex_sub:gpt-6.2-astra@xhigh' },
     });
 
@@ -491,78 +475,12 @@ describe('GuidedBrainstormStep render', () => {
     expect(assistantMarkup).not.toContain('**核心目标**');
 
     const userMarkup = renderToStaticMarkup(
-      createElement(BrainstormTurn, {
-        message: { role: 'user', content: '**keep raw**' },
-      }),
+      createElement(BrainstormTurn, { message: { role: 'user', content: '**keep raw**' }, }),
     );
     expect(userMarkup).toContain('**keep raw**');
     expect(userMarkup).not.toContain('<strong>');
   });
 });
-
-// The project runs Vitest in Node; this small host supports mounting the real
-// component and invoking its handlers without adding a DOM dependency.
-class TestNode {
-  childNodes: TestNode[] = [];
-  parentNode: TestNode | null = null;
-  nodeValue: string | null = null;
-  constructor(public nodeType: number, public nodeName: string, public ownerDocument: TestDocument) {}
-  appendChild(node: TestNode) { node.parentNode?.removeChild(node); this.childNodes.push(node); node.parentNode = this; return node; }
-  removeChild(node: TestNode) { this.childNodes.splice(this.childNodes.indexOf(node), 1); node.parentNode = null; return node; }
-  insertBefore(node: TestNode, before: TestNode) {
-    node.parentNode?.removeChild(node); this.childNodes.splice(this.childNodes.indexOf(before), 0, node); node.parentNode = this; return node;
-  }
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get textContent(): string { return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join(''); }
-  set textContent(value: string) {
-    this.childNodes = [];
-    this.nodeValue = this.nodeType === 3 ? value : null;
-    if (this.nodeType !== 3 && value) this.appendChild(this.ownerDocument.createTextNode(value));
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
-
-class TestElement extends TestNode {
-  tagName: string;
-  namespaceURI = 'http://www.w3.org/1999/xhtml';
-  style: Record<string, string> = {};
-  attributes: Record<string, string> = {};
-  value = '';
-  checked = false;
-  selected = false;
-  disabled = false;
-  multiple = false;
-  constructor(tag: string, document: TestDocument) { super(1, tag.toUpperCase(), document); this.tagName = this.nodeName; }
-  setAttribute(name: string, value: string) { this.attributes[name] = String(value); }
-  removeAttribute(name: string) { delete this.attributes[name]; }
-  setAttributeNS(_namespace: string, name: string, value: string) { this.setAttribute(name, value); }
-  get options(): TestElement[] {
-    return this.childNodes.flatMap((child) => child instanceof TestElement
-      ? child.tagName === 'OPTION' ? [child] : child.options : []);
-  }
-  focus() { this.ownerDocument.activeElement = this; }
-  open = false;
-  showModal() { this.open = true; }
-  close() { this.open = false; }
-}
-
-class TestDocument {
-  nodeType = 9;
-  documentElement = new TestElement('html', this);
-  body = new TestElement('body', this);
-  activeElement: TestElement | null = this.body;
-  createElement(tag: string) { return new TestElement(tag, this); }
-  createElementNS(_namespace: string, tag: string) { return this.createElement(tag); }
-  createTextNode(value: string) { const node = new TestNode(3, '#text', this); node.nodeValue = value; return node; }
-  addEventListener() {}
-  removeEventListener() {}
-}
-
-function reactProps(node: TestNode): Record<string, unknown> {
-  const key = Object.keys(node).find((name) => name.startsWith('__reactProps$'));
-  return key ? (node as unknown as Record<string, Record<string, unknown>>)[key] : {};
-}
 
 function findNode(root: TestNode, predicate: (node: TestNode, props: Record<string, unknown>) => boolean): TestNode | undefined {
   if (predicate(root, reactProps(root))) return root;
@@ -612,17 +530,13 @@ test('mounted step preserves, restores, launches once, and replans with failure 
         workflow: { ...session.workflow, ...patch.workflow,
           lineup: { ...session.workflow.lineup, ...patch.workflow?.lineup } } };
       return structuredClone(session);
-    }),
-    resetGuidedSession: vi.fn(async () => session),
-    getL0Models: vi.fn(async () => ({ models: [
+    }), resetGuidedSession: vi.fn(async () => session), getL0Models: vi.fn(async () => ({ models: [
       { provider: 'one', model: 'first', effort: 'high', spec: 'one:first@high', label: 'First' },
       { provider: 'two', model: 'second', effort: 'high', spec: 'two:second@high', label: 'Second' },
     ], auto_selected: 'one:first@high' })),
     getModelCatalog: vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} })),
-    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })),
-    saveLineupProfile: vi.fn(),
-    deleteLineupProfile: vi.fn(),
-    saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
+    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })), saveLineupProfile: vi.fn(),
+    deleteLineupProfile: vi.fn(), saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
     getRolesConfig: vi.fn(async () => ({ budget_profile: 'balanced' })),
   };
   const container = document.createElement('div');
@@ -769,14 +683,11 @@ test('start over asks first and only clears the conversation after confirming', 
         workflow: { ...session.workflow, ...patch.workflow,
           lineup: { ...session.workflow.lineup, ...patch.workflow?.lineup } } };
       return structuredClone(session);
-    }),
-    resetGuidedSession: vi.fn(async () => session),
+    }), resetGuidedSession: vi.fn(async () => session),
     getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
     getModelCatalog: vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} })),
-    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })),
-    saveLineupProfile: vi.fn(),
-    deleteLineupProfile: vi.fn(),
-    saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
+    getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })), saveLineupProfile: vi.fn(),
+    deleteLineupProfile: vi.fn(), saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
     getRolesConfig: vi.fn(async () => ({ budget_profile: 'balanced' })),
   };
   const copy = MESSAGES.en.guided.brainstorm;
@@ -860,16 +771,11 @@ describe('paste RFC fast lane', () => {
           }));
         state.session = merge(state.session as unknown as Record<string, unknown>, patch) as unknown as GuidedSession;
         return structuredClone(state.session);
-      }),
-      resetGuidedSession: vi.fn(),
-      getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
+      }), resetGuidedSession: vi.fn(), getL0Models: vi.fn(async () => ({ models: [], auto_selected: null })),
       getModelCatalog: vi.fn(async () => ({ ...BUILTIN_MODEL_CATALOG, cache: {} })),
-      getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })),
-      saveLineupProfile: vi.fn(),
-      deleteLineupProfile: vi.fn(),
-      saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
-      checkRfc: vi.fn(async () => readiness),
-      recommendBlueprint: vi.fn<BatonApiClient['recommendBlueprint']>()
+      getLineupProfiles: vi.fn(async () => ({ profiles: [], last_used: null })), saveLineupProfile: vi.fn(),
+      deleteLineupProfile: vi.fn(), saveLastUsedLineup: vi.fn(async () => ({ profiles: [], last_used: null })),
+      checkRfc: vi.fn(async () => readiness), recommendBlueprint: vi.fn<BatonApiClient['recommendBlueprint']>()
         .mockImplementation(async () => ({ recommendation: structuredClone(small), readiness })),
       getRolesConfig: vi.fn(async () => ({ budget_profile: initialBudget })),
       proposeBindings: vi.fn<() => Promise<ProposeBindingsResponse>>(),
@@ -900,8 +806,7 @@ describe('paste RFC fast lane', () => {
       rerender: async (next: Partial<GuidedBrainstormStepProps>) => {
         extra = { ...extra, ...next };
         await act(async () => root.render(element()));
-      },
-      remount: async () => {
+      }, remount: async () => {
         await act(async () => root.unmount());
         const next = createRoot(container as unknown as HTMLElement);
         await act(async () => next.render(element()));
@@ -945,8 +850,7 @@ describe('paste RFC fast lane', () => {
     await lane.settle();
     expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({ lineup: expected }));
     expect(lane.services.saveLastUsedLineup).toHaveBeenCalledWith(expect.objectContaining({
-      roles: LINEUP.roles,
-      model_overrides: customized ? before.lineup.model_overrides : {},
+      roles: LINEUP.roles, model_overrides: customized ? before.lineup.model_overrides : {},
     }));
     await act(async () => lane.root.unmount());
   });
@@ -1111,9 +1015,7 @@ describe('paste RFC fast lane', () => {
       expect(lane.services.saveGuidedSession.mock.calls.length).toBeGreaterThan(saves);
       expect(lane.services.saveLastUsedLineup).toHaveBeenCalledOnce();
       await act(async () => lane.root.unmount());
-    } finally {
-      renderBar.mockRestore();
-    }
+    } finally { renderBar.mockRestore(); }
   });
 
   test('a blocked launch only explains why and never opens the confirmation or starts', async () => {
@@ -1495,12 +1397,9 @@ describe('paste RFC fast lane', () => {
 
   test('includes scenes in launchRequest only when non-empty and not a revision launch, and passes sceneModeOn from actual request', async () => {
     const emptyScenes = {
-      backend_core: { review: [], execute: [] },
-      backend_bulk: { review: [], execute: [] },
-      frontend_core: { review: [], execute: [] },
-      frontend_bulk: { review: [], execute: [] },
-      copy_core: { review: [], execute: [] },
-      copy_bulk: { review: [], execute: [] },
+      backend_core: { review: [], execute: [] }, backend_bulk: { review: [], execute: [] },
+      frontend_core: { review: [], execute: [] }, frontend_bulk: { review: [], execute: [] },
+      copy_core: { review: [], execute: [] }, copy_bulk: { review: [], execute: [] },
     };
     const activeScenes = {
       ...emptyScenes,
@@ -1716,9 +1615,7 @@ describe('paste RFC fast lane', () => {
       try {
         await lane.rerender({});
         await act(async () => { renderBar.mock.lastCall![0].onUpgradesApplied!({ lineup: nextTeam }); });
-      } finally {
-        renderBar.mockRestore();
-      }
+      } finally { renderBar.mockRestore(); }
       expect(calls[2].body).toEqual({ lineup: expect.objectContaining({ model_overrides: nextTeam.model_overrides }),
         allow_repair_effort_step_up: true });
       expect(status(lane)).toBe('loading');

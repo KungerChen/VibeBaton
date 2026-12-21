@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { expect, test, vi } from 'vitest';
 import { hasActiveOverlay } from '../../lib/overlay';
-import { launchDom } from '../../testSupport/launch';
+import { dispatch, launchDom } from '../../testSupport/launch';
 import { collectElements, resolveControlLabelText } from '../../testSupport/reactDom';
 import type { SheetProps } from '../types';
 import { Sheet } from './Sheet';
@@ -15,9 +15,7 @@ function createSheet() {
   const { doc, render: renderUI } = launchDom();
   const onClose = vi.fn();
   const render = (props: Partial<SheetProps> = {}) => renderUI(createElement(Sheet, {
-    open: true, onClose, title: '工作区设置',
-    children: createElement('p', { className: 'sheet-child' }, '隐藏内容'),
-    ...props,
+    open: true, onClose, title: '工作区设置', children: createElement('p', { className: 'sheet-child' }, '隐藏内容'), ...props,
   }));
   const dialog = () => collectElements(doc.body, el => el.tagName === 'DIALOG')[0];
   const closeButton = () => collectElements(dialog(), el => el.tagName === 'BUTTON')[0];
@@ -47,8 +45,7 @@ test('打开时展示模态结构与可访问名称，关闭后隐藏并惰性�
   const close = ui.closeButton();
   expect(close.className).toContain('sheet__close');
   expect(resolveControlLabelText(close, dialog)).not.toBe('');
-  expect(collectElements(dialog, el => el.className.split(/\s+/).includes('sheet__body'))[0].textContent)
-    .toBe('隐藏内容');
+  expect(collectElements(dialog, el => el.className.split(/\s+/).includes('sheet__body'))[0].textContent) .toBe('隐藏内容');
   expect(hasActiveOverlay()).toBe(true);
 
   const child = collectElements(dialog, el => el.className === 'sheet-child')[0];
@@ -71,10 +68,7 @@ test('打开时展示模态结构与可访问名称，关闭后隐藏并惰性�
   expect(hasActiveOverlay()).toBe(false);
 
   const escape = keydown('Escape');
-  await act(async () => {
-    ui.doc.body.dispatchEvent(escape);
-    await Promise.resolve();
-  });
+  await dispatch(ui.doc.body, escape);
   expect(escape.defaultPrevented).toBe(false);
   expect(ui.onClose).not.toHaveBeenCalled();
   expect(ui.doc.activeElement).toBe(trigger);
@@ -92,10 +86,7 @@ test('Escape 只关闭一次，忽略重复按键与输入法组合态，关闭�
 
   for (const init of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }]) {
     const event = keydown('Escape', init);
-    await act(async () => {
-      close.dispatchEvent(event);
-      await Promise.resolve();
-    });
+    await dispatch(close, event);
     expect(event.defaultPrevented).toBe(true);
     expect(ui.onClose).not.toHaveBeenCalled();
     expect(hasActiveOverlay()).toBe(true);
@@ -104,28 +95,19 @@ test('Escape 只关闭一次，忽略重复按键与输入法组合态，关闭�
 
   const prevented = keydown('Escape');
   prevented.preventDefault();
-  await act(async () => {
-    close.dispatchEvent(prevented);
-    await Promise.resolve();
-  });
+  await dispatch(close, prevented);
   expect(ui.onClose).not.toHaveBeenCalled();
   expect(hasActiveOverlay()).toBe(true);
 
   const escape = keydown('Escape');
-  await act(async () => {
-    close.dispatchEvent(escape);
-    await Promise.resolve();
-  });
+  await dispatch(close, escape);
   expect(escape.defaultPrevented).toBe(true);
   expect(ui.onClose).toHaveBeenCalledOnce();
   expect(hasActiveOverlay()).toBe(false);
   expect(ui.doc.activeElement).toBe(trigger);
 
   const again = keydown('Escape');
-  await act(async () => {
-    ui.doc.body.dispatchEvent(again);
-    await Promise.resolve();
-  });
+  await dispatch(ui.doc.body, again);
   expect(ui.onClose).toHaveBeenCalledOnce();
 });
 
@@ -141,27 +123,19 @@ test('拒绝关闭保留浮层与原生框，允许后移除浮层并回焦', as
 
   other.focus();
   const escape = keydown('Escape');
-  await act(async () => {
-    ui.dialog().dispatchEvent(escape);
-    await Promise.resolve();
-  });
+  await dispatch(ui.dialog(), escape);
   expect(escape.defaultPrevented).toBe(true);
   expect(onClose).toHaveBeenCalledOnce();
   expect(hasActiveOverlay()).toBe(true);
   expect(ui.dialog().open).toBe(true);
   expect(ui.doc.activeElement).toBe(other);
 
-  await act(async () => {
-    ui.dialog().dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
-  });
+  await act(async () => { ui.dialog().dispatchEvent(new Event('click', { bubbles: true, cancelable: true })); });
   expect(onClose).toHaveBeenCalledTimes(2);
   expect(hasActiveOverlay()).toBe(true);
 
   ui.dialog().close();
-  await act(async () => {
-    ui.dialog().dispatchEvent(new Event('close'));
-    await Promise.resolve();
-  });
+  await dispatch(ui.dialog(), new Event('close'));
   expect(onClose).toHaveBeenCalledTimes(3);
   expect(hasActiveOverlay()).toBe(true);
   expect(ui.dialog().open).toBe(true);
@@ -169,10 +143,7 @@ test('拒绝关闭保留浮层与原生框，允许后移除浮层并回焦', as
 
   onClose.mockReturnValue(true);
   ui.dialog().close();
-  await act(async () => {
-    ui.dialog().dispatchEvent(new Event('close'));
-    await Promise.resolve();
-  });
+  await dispatch(ui.dialog(), new Event('close'));
   expect(onClose).toHaveBeenCalledTimes(4);
   expect(hasActiveOverlay()).toBe(false);
   expect(ui.dialog().open).toBe(false);
@@ -189,10 +160,7 @@ test('省略 triggerRef 时关闭回到打开前的焦点', async () => {
   const close = ui.closeButton();
   close.focus();
   const escape = keydown('Escape');
-  await act(async () => {
-    close.dispatchEvent(escape);
-    await Promise.resolve();
-  });
+  await dispatch(close, escape);
   expect(escape.defaultPrevented).toBe(true);
   expect(ui.onClose).toHaveBeenCalledOnce();
   expect(hasActiveOverlay()).toBe(false);

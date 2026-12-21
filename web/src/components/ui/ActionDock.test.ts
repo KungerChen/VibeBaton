@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { expect, test, vi } from 'vitest';
 import { hasActiveOverlay } from '../../lib/overlay';
-import { launchDom } from '../../testSupport/launch';
+import { dispatch, launchDom } from '../../testSupport/launch';
 import { collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
 import type { ActionDockProps } from '../types';
 import { ActionDock } from './ActionDock';
@@ -15,9 +15,7 @@ function keydown(key: string, init: Record<string, unknown> = {}) {
 }
 
 function click(el: TestElement) {
-  return act(async () => {
-    el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
-  });
+  return act(async () => { el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true })); });
 }
 
 function createDock() {
@@ -27,8 +25,7 @@ function createDock() {
   const render = (props: Partial<ActionDockProps> = {}) => renderUI(createElement(ActionDock, {
     summary: createElement('span', null, '摘要内容'),
     secondaryActions: createElement(Button, { variant: 'secondary', size: 'sm', onClick: secondaryClick }, '次级动作'),
-    primary: { label: '发车', onClick: launch },
-    ...props,
+    primary: { label: '发车', onClick: launch }, ...props,
   }));
   const root = () => collectElements(doc.body, el => el.className.split(/\s+/).includes('action-dock'))[0];
   const summary = () => collectElements(doc.body, el => el.className.split(/\s+/).includes('action-dock__summary'))[0];
@@ -122,10 +119,7 @@ test.each(REASONS)('%s原因弹层支持点击、键盘与重复收起，并保�
   ui.doc.body.appendChild(other);
   other.focus();
   const escape = keydown('Escape');
-  await act(async () => {
-    ui.primary().dispatchEvent(escape);
-    await Promise.resolve();
-  });
+  await dispatch(ui.primary(), escape);
   expect(escape.defaultPrevented).toBe(true);
   expect(ui.panels()).toHaveLength(0);
   expect(ui.primary().getAttribute('aria-expanded')).toBe('false');
@@ -139,10 +133,7 @@ test.each(REASONS)('%s原因弹层支持点击、键盘与重复收起，并保�
   expect(ui.primary().getAttribute('aria-expanded')).toBe('true');
 
   const escapeAgain = keydown('Escape');
-  await act(async () => {
-    ui.primary().dispatchEvent(escapeAgain);
-    await Promise.resolve();
-  });
+  await dispatch(ui.primary(), escapeAgain);
   expect(ui.panels()).toHaveLength(0);
 });
 
@@ -193,10 +184,7 @@ test('主操作让位时收起原因弹层且不再争取主操作', async () =>
   expect(ui.panels()).toHaveLength(1);
   expect(ui.primary().getAttribute('aria-expanded')).toBe('true');
 
-  await ui.render({
-    primary: { label: '发车', reason, onClick: launch } as unknown as Primary,
-    yieldPrimary: true,
-  });
+  await ui.render({ primary: { label: '发车', reason, onClick: launch } as unknown as Primary, yieldPrimary: true, });
   expect(ui.panels()).toHaveLength(0);
   expect(ui.primary().getAttribute('data-primary')).toBeNull();
   expect(collectElements(ui.root(), el => el.getAttribute('data-primary') === 'true')).toHaveLength(0);

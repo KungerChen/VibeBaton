@@ -7297,3 +7297,12 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `size_budget.py --base 5a5d7838 --max-net-production 900 --max-net-total 2000 --max-bundle-gzip 602469 --file-growth src/vibebaton/web_server.py=0 --file-growth src/vibebaton/engine.py=50`：PASS（生产 `+874` / 测试 `+1,040` / 合计 `+1,914` / `web_server.py` `-2`）
   - `run_wsl_regression.py --standalone --ref feat/phase35b`（`ebb6c21d`，后续仅改前端文件）：313 模块，**4,572 passed / 7 skipped / 0 failed**，`164.633s`，SHA256 `d4ec0ef79f5581cd743e95164f9e694b4188784914227ca10f03e87136ea51bb`
 - **双异族终审**：GPT-6.3 Astra XHigh（3 项真实 AC08 缺陷 + 1 项旧测试）与 Gemini 4 Neon High（2 项真实 AC06/AC08 缺陷）**全部修复并复验通过**；Claude Fable 5.2 遇 5h 限流（11:00 PT 恢复）。非阻断备注（后续酌情跟进）：`SceneModeSettings`/`DiagnosisDefaults` 分组头使用显示名、预览请求带 `expected_workspace`、`GuidedSetupStep.tsx:1849` `.guided-setup__role-grid` 样式与 `guided-launch-bar__upgrade-*` 样式补齐。
+
+## 20261221-132128-m2-launch-remediation
+
+2026-12-21 13:21 PT，`baton/b8d016/ms-m2`，按 UI-P2 M2 反馈修复。工作树起点 `82042e63`，未提交。
+
+- 复现前端全量 5 项失败。GuidedWorkbench 自动打开配置时避让深链和当前浮层，窄屏安全区与固定动作栏归入工作台布局。ActionDock 保留发车按钮类名，Modal 在缺少 showModal 的环境同步 open 属性。更新预算和工具分组深链断言，补充发车按钮身份与弹窗关闭回归。
+- 首次预算生产 +702、合计 +2830。SceneModeOffer 共用目标列和选择按钮，复用运行限制类型、测试 DOM，紧凑整理发车测试夹具。基准 `9abfa819` 复验生产 +647、测试 +1143、合计 +1790，主包 gzip 581583 字节。
+- 位置生成检查、类型检查、定向 70 项、全量 219 文件 3563 项、构建、体量、禁建文件及三项受保护文件检查通过。Vite 提示大分块。Edge 和 Chrome 无头启动失败或超时，内置浏览器宿主不可用，375px 实机及双语主题走查待补。
+- 受阻。当前进程无 Studio 审核上下文，`run_wsl_regression.py --milestone` 拒绝当前自举目录，未执行 Python 全量。由引擎在登记节点复跑并核验回执。待用户验收。回退参考为本轮相对起点的工作树差异。

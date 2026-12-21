@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { onTestFinished, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import type { LaunchReadinessInput } from '../components/guided/launchReadiness';
-import { stubTestDom } from './reactDom';
+import { stubTestDom, type TestNode } from './reactDom';
 
 export const LAUNCH_NOW_SEC = 1_800_000_000;
 
@@ -28,4 +28,8 @@ export function launchDom() {
     root.render(createElement(I18nProvider, { children }));
   });
   return { doc, render };
+}
+
+export function dispatch(target: TestNode, event: Event) {
+  return act(async () => { target.dispatchEvent(event); await Promise.resolve(); });
 }

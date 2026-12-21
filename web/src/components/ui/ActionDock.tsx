@@ -4,7 +4,7 @@ import { Button } from './button';
 import { Popover } from './Popover';
 import './ui.css';
 
-export function ActionDock({ summary, secondaryActions, primary, yieldPrimary }: ActionDockProps) {
+export function ActionDock({ summary, secondaryActions, primary, primaryClassName, yieldPrimary }: ActionDockProps) {
   const anchorRef = useRef<HTMLButtonElement>(null);
   const reasonId = useId();
   const [expanded, setExpanded] = useState(false);
@@ -16,7 +16,7 @@ export function ActionDock({ summary, secondaryActions, primary, yieldPrimary }:
     <div className="action-dock">
       <div className="action-dock__summary">{summary}</div>
       <div className="action-dock__secondary">{secondaryActions}</div>
-      <Button ref={anchorRef} className="action-dock__primary" variant="default" primary={!yieldPrimary}
+      <Button ref={anchorRef} className={['action-dock__primary', primaryClassName].filter(Boolean).join(' ')} variant="default" primary={!yieldPrimary}
         disabled={primary.disabled} aria-busy={primary.disabled || undefined}
         aria-disabled={blocked || undefined} aria-haspopup={blocked ? 'dialog' : undefined}
         aria-expanded={blocked ? expanded : undefined} aria-controls={expanded ? reasonId : undefined}

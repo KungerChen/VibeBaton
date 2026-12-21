@@ -18,8 +18,7 @@ vi.mock('./GuidedSetupStep', async (load) => ({
     useEffect(() => {
       const input = {
         workspace: { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false },
-        drivers: [],
-        scan: { drivers: [], http_api_keys_present: [], scanned_at: 0 },
+        drivers: [], scan: { drivers: [], http_api_keys_present: [], scanned_at: 0 },
         recommended: { ...LINEUP, ready: true, source: 'cli' as const, notes_en: '', notes_zh: '' },
       };
       onReadiness?.({ input, checking: false, recheck: async () => input });
@@ -66,12 +65,10 @@ function recommended(snapshot: CrossReviewSnapshot): WorkflowRecommendation {
 
 function initialSession(): GuidedSession {
   return {
-    schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null,
-    brainstorm: {
+    schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null, brainstorm: {
       messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false,
       guided_entry: 'paste', guided_pasted_rfc: RFC,
-    },
-    workflow: { mode: 'panel', lineup: LINEUP, preset: null, panel_enabled: true, launch_request_id: null },
+    }, workflow: { mode: 'panel', lineup: LINEUP, preset: null, panel_enabled: true, launch_request_id: null },
     open_human_gate: null, open_drawer: null,
   };
 }
@@ -87,20 +84,11 @@ async function unmount() {
   root = undefined;
 }
 
-afterEach(async () => {
-  await unmount();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+afterEach(async () => { await unmount(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-async function dispatch(target: TestElement, event: Event) {
-  await act(async () => { target.dispatchEvent(event); });
-}
+async function dispatch(target: TestElement, event: Event) { await act(async () => { target.dispatchEvent(event); }); }
 
-function click(target: TestElement) {
-  return dispatch(target, new Event('click', { bubbles: true, cancelable: true }));
-}
+function click(target: TestElement) { return dispatch(target, new Event('click', { bubbles: true, cancelable: true })); }
 
 function expectDisplayedPlan(dialog: TestElement | undefined, snapshot: CrossReviewSnapshot) {
   assert(dialog);
@@ -124,9 +112,7 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), wo
   const doc = new TestDocument();
   vi.stubGlobal('document', doc);
   vi.stubGlobal('window', {
-    ...doc.defaultView,
-    addEventListener() {}, removeEventListener() {},
-    matchMedia: () => ({ matches: true }),
+    ...doc.defaultView, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: true }),
     localStorage: { getItem: (key: string) => key === LOCALE_STORAGE_KEY ? locale : null, setItem: vi.fn() },
   });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -157,13 +143,9 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), wo
   vi.spyOn(client, 'saveGuidedSession').mockImplementation(async (patch: GuidedSessionPatch) => {
     const { lineup: update, ...workflow } = patch.workflow ?? {};
     session = {
-      ...session,
-      brainstorm: { ...session.brainstorm, ...patch.brainstorm },
-      workflow: {
-        ...session.workflow, ...workflow,
-        lineup: {
-          ...session.workflow.lineup, ...update,
-          roles: mergeSelection(session.workflow.lineup.roles, update?.roles),
+      ...session, brainstorm: { ...session.brainstorm, ...patch.brainstorm }, workflow: {
+        ...session.workflow, ...workflow, lineup: {
+          ...session.workflow.lineup, ...update, roles: mergeSelection(session.workflow.lineup.roles, update?.roles),
           model_overrides: mergeSelection(session.workflow.lineup.model_overrides, update?.model_overrides),
         },
       },
@@ -202,9 +184,7 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), wo
   const props: ComponentProps<typeof GuidedWorkbench> = {
     client, apiMode: 'local', locale, liveSnapshot: null, onFollowRun: vi.fn(),
   };
-  await act(async () => {
-    root!.render(createElement(I18nProvider, null, createElement(GuidedWorkbench, props)));
-  });
+  await act(async () => { root!.render(createElement(I18nProvider, null, createElement(GuidedWorkbench, props))); });
   const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(500); });
   await settle();
 
@@ -407,9 +387,7 @@ test('upgrading a plan_changed seat back to the initial recommendation clears co
 
   expect(workbench.startRun).toHaveBeenCalledTimes(2);
   expect(workbench.start.mock.calls[1][0]).toEqual(expect.objectContaining({
-    panelists: recommended(THREE).panelists,
-    cross_review: true,
-    cross_review_snapshot: THREE,
+    panelists: recommended(THREE).panelists, cross_review: true, cross_review_snapshot: THREE,
   }));
 });
 
@@ -442,10 +420,7 @@ test('role-only upgrade preserves confirmed plan_changed seats when resetting cr
   expect(workbench.start.mock.calls[1][0]).toEqual(expect.objectContaining({
     lineup: expect.objectContaining({
       model_overrides: expect.objectContaining({ brainstorm_and_final_gate: upgradedRoleSpec }),
-    }),
-    panelists: recommended(CHANGED).panelists,
-    cross_review: true,
-    cross_review_snapshot: CHANGED,
+    }), panelists: recommended(CHANGED).panelists, cross_review: true, cross_review_snapshot: CHANGED,
   }));
 });
 

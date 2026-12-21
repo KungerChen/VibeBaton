@@ -24,40 +24,19 @@ vi.mock('./components/lab/LabHost', () => ({ LabHost: () => null }));
 
 function makeSceneResponse(overrides: Partial<SceneModeResponse> = {}): SceneModeResponse {
   const table: SceneTable = emptySceneTable();
-  table.frontend_core = {
-    review: ['claude_sub:claude-fable-5-2@high'],
-    execute: ['claude_sub:claude-opus-5-5@high'],
-  };
+  table.frontend_core = { review: ['claude_sub:claude-fable-5-2@high'], execute: ['claude_sub:claude-opus-5-5@high'] };
   return {
-    state: 'unset',
-    customized: false,
-    eligible: true,
-    usable_models: 6,
-    families: 3,
-    min_models: 4,
-    min_families: 2,
-    recommended: { table, sources: {}, ranking_as_of: null },
-    table,
-    adjustments: [],
-    options: [],
-    ...overrides,
+    state: 'unset', customized: false, eligible: true, usable_models: 6, families: 3, min_models: 4, min_families: 2,
+    recommended: { table, sources: {}, ranking_as_of: null }, table, adjustments: [], options: [], ...overrides,
   };
 }
 
-const EMPTY_BRIEFING: BriefingResponse = {
-  window: 20,
-  cursor: null,
-  has_attention: false,
-  runs: [],
-};
+const EMPTY_BRIEFING: BriefingResponse = { window: 20, cursor: null, has_attention: false, runs: [] };
 
 let root: Root | undefined;
 
 afterEach(async () => {
-  await act(async () => {
-    closeAllOverlays();
-    root?.unmount();
-  });
+  await act(async () => { closeAllOverlays(); root?.unmount(); });
   root = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -70,36 +49,24 @@ function setupDomEnv(hash = '#/blueprint') {
     querySelectorAll: (sel: string) => doc.body.querySelectorAll(sel),
     getElementById: (id: string) => collectElements(doc, (el) => el.getAttribute('id') === id)[0] ?? null,
   });
-  const stored = new Map<string, string>([
-    ['vibebaton.locale', 'en'],
-    ['vibebaton.motion', 'system'],
-  ]);
+  const stored = new Map<string, string>([['vibebaton.locale', 'en'], ['vibebaton.motion', 'system']]);
   const localStorage = {
     getItem: (key: string) => stored.get(key) ?? null,
-    setItem: (key: string, value: string) => stored.set(key, value),
-    removeItem: (key: string) => stored.delete(key),
+    setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key),
   };
   const location = { hash, search: '' };
   const win = Object.assign(new TestNode(0, 'window'), {
-    localStorage,
-    HTMLIFrameElement: class {},
-    location,
-    setInterval,
-    clearInterval,
-    matchMedia: () => ({ matches: true }),
-    history: {
-      state: null as unknown,
-      pushState(state: unknown, _: string, next: string) {
+    localStorage, HTMLIFrameElement: class {}, location, setInterval, clearInterval,
+    matchMedia: () => ({ matches: true }), history: {
+      state: null as unknown, pushState(state: unknown, _: string, next: string) {
         this.state = state;
         location.hash = next;
         win.dispatchEvent(new Event('hashchange'));
-      },
-      replaceState(state: unknown, _: string, next: string) {
+      }, replaceState(state: unknown, _: string, next: string) {
         this.state = state;
         location.hash = next;
         win.dispatchEvent(new Event('hashchange'));
-      },
-      back() {
+      }, back() {
         location.hash = '#/blueprint';
         win.dispatchEvent(new Event('hashchange'));
       },
@@ -127,23 +94,12 @@ function stubBaseApis(mode: 'local' | 'demo' = 'local') {
   vi.spyOn(api, 'recordBriefingLeave').mockImplementation(() => {});
   vi.spyOn(api, 'listRuns').mockResolvedValue([]);
   vi.spyOn(api, 'getWorkspaceInfo').mockResolvedValue({
-    path: '/repo',
-    is_git_repo: true,
-    branch: 'main',
-    has_commits: true,
-    has_rfc: true,
-    generation: 1,
+    path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: true, generation: 1,
   });
   return api;
 }
 
-async function flush() {
-  for (let i = 0; i < 4; i++) {
-    await act(async () => {
-      await Promise.resolve();
-    });
-  }
-}
+async function flush() { for (let i = 0; i < 4; i++) { await act(async () => { await Promise.resolve(); }); } }
 
 function findOffer(container: TestElement): TestElement | undefined {
   return collectElements(container, (el) => el.attributes['data-scene-offer'] === 'true')[0];
@@ -264,18 +220,14 @@ describe('App scene mode integration', () => {
     const onResponse = makeSceneResponse({ state: 'on' });
     const offResponse = makeSceneResponse({ state: 'off' });
 
-    const getSpy = vi.spyOn(api, 'getSceneMode')
-      .mockReturnValueOnce(firstPromise)
-      .mockReturnValueOnce(secondPromise)
+    const getSpy = vi.spyOn(api, 'getSceneMode') .mockReturnValueOnce(firstPromise) .mockReturnValueOnce(secondPromise)
       .mockRejectedValueOnce(new Error('transient read failure'));
 
     await act(async () => { root!.render(createElement(App)); });
     await flush();
 
     // Trigger a second fetch before the first resolves
-    await act(async () => {
-      dispatchWorkspaceChanged({ path: '/repo', generation: 2 });
-    });
+    await act(async () => { dispatchWorkspaceChanged({ path: '/repo', generation: 2 }); });
     expect(getSpy).toHaveBeenCalledTimes(2);
 
     // Resolve second ('on') first -> GuidedWorkbench gets onResponse.table
@@ -309,17 +261,14 @@ describe('App scene mode integration', () => {
     const initial = makeSceneResponse({ state: 'on', customized: true });
     const upgradedTable = emptySceneTable();
     upgradedTable.frontend_core = {
-      review: ['claude_sub:claude-fable-5-3@high'],
-      execute: ['claude_sub:claude-opus-5-5@high'],
+      review: ['claude_sub:claude-fable-5-3@high'], execute: ['claude_sub:claude-opus-5-5@high'],
     };
     const upgraded = makeSceneResponse({ state: 'on', customized: true, table: upgradedTable });
 
     let resolveStale!: (val: SceneModeResponse) => void;
     const stalePromise = new Promise<SceneModeResponse>((resolve) => { resolveStale = resolve; });
 
-    vi.spyOn(api, 'getSceneMode')
-      .mockResolvedValueOnce(initial)
-      .mockReturnValueOnce(stalePromise);
+    vi.spyOn(api, 'getSceneMode') .mockResolvedValueOnce(initial) .mockReturnValueOnce(stalePromise);
 
     await act(async () => { root!.render(createElement(App)); });
     await flush();

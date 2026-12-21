@@ -12,55 +12,26 @@ export interface SceneModeOfferProps {
   onHide: () => void;
 }
 
-interface FocusableNode {
-  focus?: (options?: FocusOptions) => void;
-  isConnected?: boolean;
-}
-
 function describePreferredTarget(
   specs: readonly string[],
   options: readonly SceneTargetOption[],
 ): { modelAndEffort: string; provider: string } | null {
   const first = specs[0]?.trim();
   if (!first) return null;
-  const colonIdx = first.indexOf(':');
-  if (colonIdx <= 0) return null;
-  const provider = first.slice(0, colonIdx);
-  const rest = first.slice(colonIdx + 1);
-  const atIdx = rest.indexOf('@');
-  const model = atIdx >= 0 ? rest.slice(0, atIdx) : rest;
-  const effortVerbatim = atIdx >= 0 ? rest.slice(atIdx + 1) : '';
-  const matched = options.find((opt) => opt.provider === provider && opt.model === model);
-  const label = matched?.label ?? model;
-  return {
-    modelAndEffort: effortVerbatim ? `${label} @ ${effortVerbatim}` : label,
-    provider,
-  };
+  const separator = first.indexOf(':');
+  if (separator <= 0) return null;
+  const provider = first.slice(0, separator);
+  const spec = first.slice(separator + 1);
+  const at = spec.indexOf('@');
+  const model = at < 0 ? spec : spec.slice(0, at);
+  const effort = at < 0 ? '' : spec.slice(at + 1);
+  const label = options.find(opt => opt.provider === provider && opt.model === model)?.label ?? model;
+  return { modelAndEffort: effort ? `${label} @ ${effort}` : label, provider };
 }
 
-function asFocusableNode(target: EventTarget | null): FocusableNode | null {
-  if (!target || typeof target !== 'object') return null;
-  const node = target as FocusableNode;
-  return typeof node.focus === 'function' ? node : null;
-}
-
-function initialReturnFocus(): FocusableNode | null {
-  if (typeof document === 'undefined') return null;
-  const active = document.activeElement;
-  if (!active || active === document.body) return null;
-  return asFocusableNode(active);
-}
-
-function externalFocusable(target: EventTarget | null): FocusableNode | null {
-  if (!target || typeof document === 'undefined' || target === document.body) return null;
-  const node = asFocusableNode(target);
-  if (!node || node.isConnected === false) return null;
-  return node;
-}
-
-function nodeInsideRoot(root: HTMLElement | null, node: FocusableNode | null): boolean {
-  if (!root || !node || typeof root.contains !== 'function') return false;
-  return root.contains(node as unknown as Node);
+function focusTarget(target: EventTarget | null): HTMLElement | null {
+  const node = target as HTMLElement | null;
+  return node && typeof node.focus === 'function' && node.isConnected !== false && node !== document.body ? node : null;
 }
 
 export function SceneModeOffer({ locale, sceneMode, onChoose, onHide }: SceneModeOfferProps) {
@@ -69,14 +40,14 @@ export function SceneModeOffer({ locale, sceneMode, onChoose, onHide }: SceneMod
   const titleId = useId();
   const rootRef = useRef<HTMLElement>(null);
   const savingRef = useRef(false);
-  const returnFocusRef = useRef<FocusableNode | null>(initialReturnFocus());
+  const returnFocusRef = useRef(focusTarget(typeof document === 'undefined' ? null : document.activeElement));
   const cardFocusedRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
 
   function restoreFocus() {
     const target = returnFocusRef.current;
-    if (target && typeof target.focus === 'function' && target.isConnected !== false) {
+    if (target && target.isConnected !== false) {
       target.focus({ preventScroll: true });
     }
   }
@@ -86,7 +57,7 @@ export function SceneModeOffer({ locale, sceneMode, onChoose, onHide }: SceneMod
     return () => {
       if (typeof document === 'undefined') return;
       const active = document.activeElement;
-      const focusInCard = nodeInsideRoot(root, active ? asFocusableNode(active) : null);
+      const focusInCard = root?.contains(active);
       const focusLost = !active || active === document.body || active.isConnected === false;
       if (focusInCard || (cardFocusedRef.current && focusLost)) {
         restoreFocus();
@@ -96,15 +67,15 @@ export function SceneModeOffer({ locale, sceneMode, onChoose, onHide }: SceneMod
 
   function handleFocusCapture(event: ReactFocusEvent<HTMLElement>) {
     cardFocusedRef.current = true;
-    const related = externalFocusable(event.relatedTarget);
-    if (related && !nodeInsideRoot(rootRef.current, related)) {
+    const related = focusTarget(event.relatedTarget);
+    if (related && !rootRef.current?.contains(related)) {
       returnFocusRef.current = related;
     }
   }
 
   function handleBlurCapture(event: ReactFocusEvent<HTMLElement>) {
-    const related = externalFocusable(event.relatedTarget);
-    if (related && !nodeInsideRoot(rootRef.current, related)) {
+    const related = focusTarget(event.relatedTarget);
+    if (related && !rootRef.current?.contains(related)) {
       cardFocusedRef.current = false;
     }
   }
@@ -191,31 +162,22 @@ export function SceneModeOffer({ locale, sceneMode, onChoose, onHide }: SceneMod
           <tbody>
             {SCENE_IDS.map((sceneId: SceneId) => {
               const slots = recTable[sceneId] ?? { review: [], execute: [] };
-              const executeTarget = describePreferredTarget(slots.execute, sceneMode.options);
-              const reviewTarget = describePreferredTarget(slots.review, sceneMode.options);
               return (
                 <tr key={sceneId} data-scene={sceneId}>
                   <td className="scene-mode-offer__td scene-mode-offer__scene-name">{copy.scenes[sceneId]}</td>
-                  <td className="scene-mode-offer__td" data-slot="execute">
-                    {executeTarget ? (
-                      <div className="scene-mode-offer__target">
-                        <span className="scene-mode-offer__model">{executeTarget.modelAndEffort}</span>
-                        <span className="scene-mode-offer__provider">{executeTarget.provider}</span>
-                      </div>
-                    ) : (
-                      <span className="scene-mode-offer__lineup">{copy.useLineup}</span>
-                    )}
-                  </td>
-                  <td className="scene-mode-offer__td" data-slot="review">
-                    {reviewTarget ? (
-                      <div className="scene-mode-offer__target">
-                        <span className="scene-mode-offer__model">{reviewTarget.modelAndEffort}</span>
-                        <span className="scene-mode-offer__provider">{reviewTarget.provider}</span>
-                      </div>
-                    ) : (
-                      <span className="scene-mode-offer__lineup">{copy.useLineup}</span>
-                    )}
-                  </td>
+                  {(['execute', 'review'] as const).map(slot => {
+                    const target = describePreferredTarget(slots[slot], sceneMode.options);
+                    return (
+                      <td key={slot} className="scene-mode-offer__td" data-slot={slot}>
+                        {target ? (
+                          <div className="scene-mode-offer__target">
+                            <span className="scene-mode-offer__model">{target.modelAndEffort}</span>
+                            <span className="scene-mode-offer__provider">{target.provider}</span>
+                          </div>
+                        ) : <span className="scene-mode-offer__lineup">{copy.useLineup}</span>}
+                      </td>
+                    );
+                  })}
                 </tr>
               );
             })}
@@ -236,24 +198,12 @@ export function SceneModeOffer({ locale, sceneMode, onChoose, onHide }: SceneMod
       )}
 
       <div className="scene-mode-offer__actions">
-        <Button
-          type="button"
-          variant="outline"
-          data-action="scene-off"
-          disabled={saving}
-          onClick={() => void handleChoose('off')}
-        >
-          {copy.offer.keepOff}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          data-action="scene-on"
-          disabled={saving}
-          onClick={() => void handleChoose('on')}
-        >
-          {copy.offer.turnOn}
-        </Button>
+        {(['off', 'on'] as const).map(state => (
+          <Button key={state} type="button" variant="outline" data-action={`scene-${state}`}
+            disabled={saving} onClick={() => void handleChoose(state)}>
+            {state === 'off' ? copy.offer.keepOff : copy.offer.turnOn}
+          </Button>
+        ))}
       </div>
     </section>
   );
