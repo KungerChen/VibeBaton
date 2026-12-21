@@ -25,7 +25,8 @@ _URL_RE = re.compile(
     r"(?:[a-z][a-z0-9+.-]*://|(?<![a-z0-9])//[^\s/]+|www\."
     r"|(?<![a-z0-9])(?:javascript|vbscript):\s*\S"
     r"|(?<![a-z0-9])(?:http|https|ftp|ftps|ws|wss|mailto|tel|sms|facetime|facetime-audio|skype|sip|sips|xmpp|file|blob|about|urn|magnet|geo|callto|intent|news|irc|ircs):\S"
-    r"|(?<![a-z0-9])[a-z][a-z0-9+.-]{1,20}:(?:[^\s@]+@[^\s@]+\.[^\s@]+|\+[0-9][0-9().-]{6,}|/\S|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?(?:/\S*)?))",
+    r"|(?<![a-z0-9])[a-z][a-z0-9+.-]*-(?:call|phone|sms|tel):\+[0-9][0-9().-]*"
+    r"|(?<![a-z0-9])[a-z][a-z0-9+.-]{1,20}:(?:[^\s@]+@[^\s@]+\.[^\s@]+|/\S|[^\s?]+\?[a-z0-9_.-]+=|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?(?:/\S*)?))",
     re.IGNORECASE,
 )
 _DATA_PREFIX_RE = re.compile(r"(?<![a-z0-9])data:", re.IGNORECASE)

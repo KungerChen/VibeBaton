@@ -172,6 +172,7 @@ class AssistantQuestionTests(unittest.TestCase):
             {"id": "opt_1", "label": "facetime:+15551234567"},
             {"id": "opt_1", "label": "facetime-audio:+15551234567"},
             {"id": "opt_1", "label": "custom-call:+15551234567"},
+            {"id": "opt_1", "label": "bitcoin:1BoatSLRHtKNngkdXEeobR76b53LETtpyT?amount=1"},
             {"id": "opt_1", "label": "sip:alice@example.com"},
             {"id": "opt_1", "label": "acct:bob@example.org"},
             {"id": "opt_1", "label": "https:example.org/path"},
@@ -202,6 +203,7 @@ class AssistantQuestionTests(unittest.TestCase):
             "Time:10am",
             "Ratio 1:2",
             "Score:+10 points",
+            "Score:+1000000 points",
             "Version:1.2",
             "metadata:yes",
         ):
