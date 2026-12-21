@@ -838,12 +838,14 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             return snapshot, start_sha
 
         selection = dict(guided_launch_selection or {})
-        selection["subscription_only"] = bool(selection.get("subscription_only", config.policies.subscription_only))
+        # Keep legacy CLI event streams unchanged unless a lock was requested.
+        if config.policies.subscription_only:
+            selection.setdefault("subscription_only", True)
         try:
             created_run_id = self.store.create_lineage_run(
                 self.repo_path, rid, parent_run_id=parent_run_id, mode=mode, plan_path=plan_path,
                 model_overrides=model_overrides, prepare=prepare, base_ref=configured_base,
-                approval_policy=approval_policy, guided_launch_selection=selection, cfg=config,
+                approval_policy=approval_policy, guided_launch_selection=selection or guided_launch_selection, cfg=config,
             )
         except BaseException:
             if branch_target is not None:

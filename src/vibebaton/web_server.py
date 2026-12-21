@@ -1272,7 +1272,9 @@ def _blocked_subscription_providers(lineup: dict[str, Any], config: BatonConfig)
             providers.extend(target.provider for target in role_config.fallback)
     return sorted({
         provider for provider in providers
-        if isinstance(provider, str) and not dispatch_policy.is_confirmed_subscription_provider(provider)
+        if isinstance(provider, str) and not dispatch_policy.is_confirmed_subscription_provider(
+            provider, vars(config.providers[provider]) if provider in config.providers else None,
+        )
     })
 
 
@@ -4534,6 +4536,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
         payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
                        policies=dict(approval_policy=approval_policy_of(config.policies)))
+        if config.policies.subscription_only:
+            payload["policies"]["subscription_only"] = True
         if config.unattended != UnattendedSettings():
             payload["unattended"] = asdict(config.unattended)
         self._send_json(200, payload)
@@ -7361,6 +7365,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if unattended is not None and (not isinstance(unattended, dict) or unattended.keys() - {"confirmation"}):
                 raise _BadRequest("Only the inherited budget can be confirmed on a revision")
             selection.update(unattended=unattended or {}, workspace=self._run_expected)
+        if "subscription_only" in choices:
+            selection["subscription_only"] = choices["subscription_only"]
         if lean_flow is not None:
             selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
         if choices.get("pause_after_plan") is True:

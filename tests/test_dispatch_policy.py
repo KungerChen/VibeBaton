@@ -82,6 +82,8 @@ class DispatchPolicyTests(unittest.TestCase):
         self.assertEqual(describe_filtered(candidates, kept)["blocked_by_predicate"], ["new_http:a"])
 
     def test_policy_config(self):
+        with self.assertRaisesRegex(ValueError, "billing_kind"):
+            parse_config_dict({"providers": {"codex_sub": {"billing_kind": "unknown"}}})
         self.assertIs(PolicySettings().subscription_only, False)
         legacy = parse_config_dict({"policies": {"max_review_rejects": 3}})
         self.assertIs(legacy.policies.subscription_only, False)

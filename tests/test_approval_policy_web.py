@@ -124,6 +124,7 @@ class ApprovalPolicyLaunchTests(_ApprovalPolicyWebCase):
                         self.assert_snapshot(run_id, gates, preset, source)
                         (selection,) = events_of_kind(self.store, run_id, "guided_launch_selection")
                         expected_selection: dict[str, object] = {
+                            "subscription_only": False,
                             "lineup": lineup, "preset": "starter_2tier",
                             "approval_policy": {"gates": list(gates), "preset": preset},
                         }

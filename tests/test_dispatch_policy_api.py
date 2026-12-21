@@ -76,6 +76,21 @@ class DispatchPolicyApiTests(GuidedApiTestCase):
         self.assertEqual(self._get("/api/runs")[1]["runs"], [])
         self.assertEqual(self.spawn_calls, [])
 
+    def test_project_lock_and_billing_override_reach_launch(self) -> None:
+        self._set_policy(True)
+        status, config = self._get("/api/config/roles")
+        self.assertEqual(status, 200)
+        self.assertIs(config["policies"]["subscription_only"], True)
+        marker = "[providers.codex_sub]\n"
+        text = self.config_path.read_text(encoding="utf-8")
+        self.assertIn(marker, text)
+        self.config_path.write_text(text.replace(marker, marker + 'billing_kind = "metered"\n', 1), encoding="utf-8")
+        self.server.loader.reload(force=True)
+        status, body = self._start(lineup=self._lineup())
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body["blocked_providers"], ["codex_sub"])
+        self._assert_no_run()
+
     def test_start_with_subscription_only_freezes_true_in_the_run_snapshot(self) -> None:
         status, body = self._start(lineup=self._lineup(), subscription_only=True)
         self.assertEqual(status, 201, body)

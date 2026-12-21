@@ -66,6 +66,16 @@ class DispatchPolicyEngineTests(EngineHarness):
         self.assertEqual([c.args[0].name for c in self.cli.await_args_list], ["agy_sub", "openai_http"])
         self.assertEqual(self.blocked(rid)[0]["blocked_by_predicate"], ["codex_sub:main"])
 
+    def test_unlocked_cli_keeps_legacy_selection_events(self):
+        from vibebaton.schemas import RunStatus
+
+        with patch("vibebaton.engine.resolve_launch_base_sha", return_value="0" * 40), \
+                patch("vibebaton.engine.create_fresh_branch"):
+            for selection in (None, {"pause_after_plan": True}):
+                rid = self.engine.create_run(self.rfc_path, guided_launch_selection=selection)
+                self.assertEqual(list(self.engine._launch_selections(rid)), [selection] if selection else [])
+                self.store.update_run_status(rid, RunStatus.COMPLETED)
+
     async def test_launch_freezes_project_default_and_blocks_entire_chain_once(self):
         self.engine.cfg.policies.subscription_only = True
         with patch("vibebaton.engine.resolve_launch_base_sha", return_value="0" * 40), \

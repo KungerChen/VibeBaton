@@ -1128,7 +1128,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
         setProjectApprovalPolicy(config.policies?.approval_policy ?? null);
         setProjectPolicy({
           subscriptionOnly: config.policies?.subscription_only,
-          fallbacks: Object.fromEntries(Object.entries(config.roles).map(([role, entry]) => [role, entry.fallback])),
+          fallbacks: Object.fromEntries(Object.entries(config.roles ?? {}).map(([role, entry]) => [role, entry.fallback])),
         });
       },
       () => { if (current) { setProjectApprovalPolicy(null); setProjectPolicy({}); } },

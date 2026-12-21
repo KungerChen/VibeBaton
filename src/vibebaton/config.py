@@ -140,6 +140,7 @@ class ProviderConfig:
     headers: dict[str, str] = field(default_factory=dict)
     model_pricing: dict[str, dict[str, float]] = field(default_factory=dict)
     auth_error_regex: str = r"(failed to authenticate|not logged in|oauth\S*\s.{0,40}(expired|invalid)|\b401\b|unauthori[sz]ed)"
+    billing_kind: str | None = None
 
 
 @dataclass
@@ -708,7 +709,11 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
             except re.error as exc:
                 raise ValueError(f"Invalid providers.{name}.auth_error_regex: {exc}") from exc
 
+        billing_kind = item.get("billing_kind")
+        if billing_kind not in (None, "subscription", "metered"):
+            raise ValueError(f"Invalid providers.{name}.billing_kind. Expected subscription or metered.")
         providers[name] = ProviderConfig(
+            billing_kind=billing_kind,
             name=name,
             type=provider_type,
             max_concurrency=max(1, int(item.get("max_concurrency", 1))),

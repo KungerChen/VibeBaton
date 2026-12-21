@@ -7321,3 +7321,9 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `581,956` 字节 ≤ `612,927`，较基线 `583,740` 净降）
   - `size_budget.py --base 7365a9d7 --max-net-production 720 --max-net-total 1900 --max-bundle-gzip 612927`：PASS（生产 `+667` / 测试 `+1,135` / 合计 `+1,802`）
   - `run_wsl_regression.py --standalone --ref feat/step4-ui-p2`（`6c215e23`，后续仅改前端 8 个文件）：315 模块（WSL2 311 + Windows 16），**4,608 passed / 7 skipped / 0 failed**，`151.794s`，SHA256 `bae29674c5a76ab8bbdb6f2227f88aae4c436971829a036de00b91547c7a047f`
+
+## 20261221-144217-p35-m1-remediation
+
+2026-12-21 14:42 PST，baton/dc0dde/ms-m1，基于 ba350774 修复 M1 审核的 9 个失败及 AC01–02 接线缺口。引擎保留未启用费用锁的 CLI 事件序列和无人值守基线。网页快照明确记录布尔值，修订沿用父运行选择。配置解析和发车预检使用 billing_kind，角色接口返回已开启的项目锁。补齐快照断言、模拟服务锁、CLI 与配置回归。前端兼容缺省 roles，双语分组清单加入 launchPolicy。
+前端首次 1 项失败及 37 个未处理异常，修复后 222 文件 3622 项通过，类型、构建、位置索引、差异和体量检查通过（生产 +659，总 +1476，gzip 587265 字节）。Windows 下 6 项纯策略测试通过，隔离直接调用核对 CLI 事件、角色接口和计费覆盖通过。未做真实发车。
+受阻，待审核节点复验。WSL 预检 E_ACCESSDENIED，Windows 定向入口公共 Git 目录拒写 WinError 5。单例 HTTP 回环 WinError 10013，asyncio socketpair 卡在 accept，已终止本轮挂起复现。全量 --milestone 缺少活动审核上下文。未改基线或签收回执，需引擎重跑登记门禁。回退范围为本轮工作树差异。
