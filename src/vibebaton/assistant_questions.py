@@ -34,11 +34,10 @@ _MEDIA_TYPE_RE = re.compile(rf"{_MIME_TOKEN}/{_MIME_TOKEN}")
 _DATA_PARAM_RE = re.compile(rf'{_MIME_TOKEN}=(?:{_MIME_TOKEN}|"(?:\\.|[^"\\])*")')
 
 
-def _is_data_url_header(header: str) -> bool:
-    if not header:
-        return True
-    parts = [part.strip() for part in header.split(";")]
+def _is_data_url_header(parts: list[str]) -> bool:
     head, params = parts[0], parts[1:]
+    if not head and not params:
+        return True
     if head and not _MEDIA_TYPE_RE.fullmatch(head):
         return False
     for index, param in enumerate(params):
@@ -47,6 +46,30 @@ def _is_data_url_header(header: str) -> bool:
         if not _DATA_PARAM_RE.fullmatch(param):
             return False
     return True
+
+
+def _scan_data_header(rest: str) -> list[str] | None:
+    parts: list[str] = []
+    start = 0
+    in_quotes = False
+    escaped = False
+    for idx, ch in enumerate(rest):
+        if in_quotes:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quotes = False
+        elif ch == '"':
+            in_quotes = True
+        elif ch == ";":
+            parts.append(rest[start:idx].strip())
+            start = idx + 1
+        elif ch == ",":
+            parts.append(rest[start:idx].strip())
+            return parts
+    return None
 
 
 def _has_url(value: str) -> bool:
@@ -58,10 +81,8 @@ def _has_url(value: str) -> bool:
             continue
         if not rest[0].isspace():
             return True
-        comma = rest.find(",")
-        if comma < 0:
-            continue
-        if _is_data_url_header(rest[:comma].strip()):
+        parts = _scan_data_header(rest)
+        if parts is not None and _is_data_url_header(parts):
             return True
     return False
 _CONTROL_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
