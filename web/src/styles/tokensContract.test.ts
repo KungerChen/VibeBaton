@@ -562,7 +562,7 @@ const LEGACY_STATUS_ALIAS_DECLARATIONS = [
   },
   {
     path: 'components/assistant/assistantMetrics.css',
-    selector: ".assistant-metrics--quota[data-status='low'] .assistant-quota-meter__fill",
+    selector: '.assistant-quota-meter__fill[data-low]',
     property: 'background',
     value: 'var(--warning)',
     statusToken: '--status-waiting',
@@ -904,7 +904,7 @@ describe('Source scan across web/src', () => {
       ],
       [
         'components/assistant/assistantMetrics.css',
-        ".assistant-metrics--quota[data-status='low'] .assistant-quota-meter__fill { background: var(--warning); }",
+        '.assistant-quota-meter__fill[data-low] { background: var(--warning); }',
         '--status-waiting',
         STATUS_WAITING_ALLOWED_FILES,
       ],

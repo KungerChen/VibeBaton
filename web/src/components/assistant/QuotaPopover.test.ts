@@ -63,9 +63,9 @@ test('renders each group as 5h then weekly meters with a warning color at or bel
   const meters = bars(container);
   expect(meters.map((bar) => bar.attributes['aria-label'])).toEqual(['Every 5 hours', 'Weekly', 'Every 5 hours']);
   expect(meters.map((bar) => fill(bar).style.width)).toEqual(['20%', '64%', '90%']);
-  expect(fill(meters[0]).style.background).toBe('var(--warning)');
+  expect(fill(meters[0]).attributes['data-low']).toBe('true');
   expect(meters[0].attributes['aria-valuetext']).toBe('Low quota · Remaining 20%');
-  expect(fill(meters[1]).style.background).toBe('var(--muted-foreground)');
+  expect(fill(meters[1]).attributes['data-low']).toBeUndefined();
   expect(container.textContent).toContain('Remaining 64% · Resets in 3 days');
   expect(container.textContent).toContain('Gemini Pro');
   expect(collectElements(container, (el) => 'data-group' in el.attributes)
@@ -85,9 +85,8 @@ test('colors each window by its own value even when the summary is low', async (
     ],
   });
   expect((container.childNodes[0] as TestElement).attributes['data-status']).toBe('low');
-  expect(bars(container).map((bar) => [fill(bar).style.background, fill(bar).attributes['data-low']])).toEqual([
-    ['var(--warning)', 'true'], ['var(--warning)', 'true'],
-    ['var(--muted-foreground)', undefined], ['var(--muted-foreground)', undefined],
+  expect(bars(container).map((bar) => fill(bar).attributes['data-low'])).toEqual([
+    'true', 'true', undefined, undefined,
   ]);
   // The stylesheet must not repaint every meter from the popover's summary status.
   const css = readFileSync(new URL('./assistantMetrics.css', import.meta.url), 'utf8');

@@ -40,7 +40,7 @@ function Meter({ label, value, resetAt, locale, copy }: {
       <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--secondary)]" role="progressbar"
         aria-label={label} aria-valuenow={percent} aria-valuetext={low ? `${copy.low} · ${remaining}` : remaining}>
         <div className="assistant-quota-meter__fill h-full rounded-full" data-low={low || undefined}
-          style={{ width: `${percent}%`, background: low ? 'var(--warning)' : 'var(--muted-foreground)' }} />
+          style={{ width: `${percent}%` }} />
       </div>
     </div>
   );
