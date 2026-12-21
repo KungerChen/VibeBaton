@@ -171,6 +171,16 @@ def propose_question(raw: object, turn: TurnState) -> QuestionPayload:
     }
 
 
+def question_instructions(action_fences: bool) -> str:
+    """Return prompt guidance for AskUser questions on either channel."""
+    if action_fences:
+        return (
+            'Ask once with {"questions":[...]} in a vibebaton-action fence '
+            "(ask_user: 1-4 questions, 2-6 plain-text options); no cards or auto-navigation."
+        )
+    return "Use ask_user once for 1-4 plain-text questions (2-6 options each); no cards or auto-navigation."
+
+
 def format_question_log_text(payload: Mapping[str, object]) -> str:
     """Render a question payload as plain assistant text for chat logs."""
     questions = payload.get("questions")

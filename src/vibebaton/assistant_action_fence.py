@@ -33,6 +33,7 @@ class ActionBlock(TypedDict, total=False):
     boundary: str
     open_view: str
     navigate_now: bool
+    questions: list[object]
 
 
 def light_notice(language: str) -> str:
@@ -49,6 +50,7 @@ def _proposal(payload: object) -> ActionBlock | None:
         "action" in payload or "params" in payload,
         "boundary" in payload,
         "open_view" in payload,
+        any(key in payload for key in ("questions", "ask_user", "question")),
     )
     if sum(families) != 1:
         return None
@@ -62,6 +64,13 @@ def _proposal(payload: object) -> ActionBlock | None:
     if families[1]:
         boundary = payload["boundary"]
         return {"boundary": boundary} if isinstance(boundary, str) else None
+    if families[3]:
+        raw = payload.get("questions", payload.get("ask_user", payload.get("question")))
+        if isinstance(raw, dict):
+            if set(raw) != {"questions"}:
+                return None
+            raw = raw["questions"]
+        return {"questions": raw} if isinstance(raw, list) else None
     view = payload["open_view"]
     if not isinstance(view, str):
         return None

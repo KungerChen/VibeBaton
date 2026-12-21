@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from vibebaton import assistant
+from tests.assistant_fixtures import ScriptedModel, ScriptedReply
+from tests.test_assistant_chat_integration import AssistantChatCase, tool_call
+from vibebaton import assistant, assistant_config, web_assistant
 from vibebaton.assistant import TurnState
+from vibebaton.assistant_action_fence import FenceStripper, light_notice
+from vibebaton.assistant_actions import ActionContext
+from vibebaton.assistant_config import ApiConfig, AssistantConfig, ProbeResult
+from vibebaton.assistant_memory import MemoryStore
 from vibebaton.assistant_questions import InvalidQuestion, format_question_log_text, propose_question
 from vibebaton.assistant_suggestions import next_suggestions
+from vibebaton.assistant_tools import ToolContext, call_tool
+from vibebaton.config import load_config
+
+
+def action_fence(payload: object) -> str:
+    return f"```vibebaton-action\n{json.dumps(payload)}\n```\n"
 
 
 class _EventStore:
@@ -284,6 +298,257 @@ class AssistantSuggestionTests(unittest.TestCase):
             next_suggestions("project", self.turn, {"locale": "en", "run_id": "run-1"}, healthy, False),
             ["How far has the run progressed?", "What needs my attention next?"],
         )
+
+
+class AssistantQuestionToolTests(AssistantChatCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.turn = TurnState(self.repo, 1)
+        self.turn.action_context = ActionContext(self.studio, "a" * 32, "en", 1)
+        self.context = ToolContext(
+            self.studio.store, self.repo, load_config(self.project_config), {"locale": "en"}, turn=self.turn,
+        )
+
+    def payload(self, prompt: str = "Which approach should we use?") -> dict[str, object]:
+        return {"questions": [{
+            "id": "q_1",
+            "prompt": prompt,
+            "options": [
+                {"id": "opt_1", "label": "Fast path", "description": "Ship the smaller change.", "recommended": True},
+                {"id": "opt_2", "label": "Thorough path"},
+            ],
+        }]}
+
+    def fresh_context(self) -> tuple[TurnState, ToolContext]:
+        turn = TurnState(self.repo, 1)
+        turn.action_context = ActionContext(self.studio, "a" * 32, "en", 1)
+        return turn, ToolContext(
+            self.studio.store, self.repo, load_config(self.project_config), {"locale": "en"}, turn=turn,
+        )
+
+    def test_question_and_question_keeps_only_the_first_question(self) -> None:
+        first = call_tool("ask_user", self.context, self.payload("First?"))
+        second = call_tool("ask_user", self.context, self.payload("Second?"))
+
+        self.assertTrue(first.ok, first.data)
+        self.assertFalse(second.ok)
+        self.assertIn("question", str(second.data["reason"]).lower())
+        self.assertTrue(self.turn.asked)
+        questions = [payload for kind, payload in self.turn.events if kind == "question"]
+        self.assertEqual([question["questions"][0]["prompt"] for question in questions], ["First?"])
+        self.assertEqual(len(self.turn.events), 1)
+
+    def test_question_and_card_are_mutually_exclusive_in_both_directions(self) -> None:
+        first = call_tool("ask_user", self.context, self.payload())
+        blocked_card = call_tool("propose_set_budget_profile", self.context, {"profile": "eco"})
+        self.assertTrue(first.ok, first.data)
+        self.assertFalse(blocked_card.ok)
+        self.assertIn("card", str(blocked_card.data["reason"]).lower())
+        self.assertFalse(any(kind == "card" for kind, _ in self.turn.events))
+
+        turn, context = self.fresh_context()
+        card = call_tool("propose_set_budget_profile", context, {"profile": "eco"})
+        blocked_question = call_tool("ask_user", context, self.payload())
+        self.assertTrue(card.ok, card.data)
+        self.assertFalse(blocked_question.ok)
+        self.assertIn("card", str(blocked_question.data["reason"]).lower())
+        self.assertFalse(turn.asked)
+        self.assertFalse(any(kind == "question" for kind, _ in turn.events))
+
+    def test_question_downgrades_navigate_now_and_allows_plain_navigation_and_boundary(self) -> None:
+        question = call_tool("ask_user", self.context, self.payload())
+        self.assertTrue(question.ok, question.data)
+        navigation = call_tool("open_view", self.context, {"route": "#/blueprint", "navigate_now": True})
+        self.assertTrue(navigation.ok, navigation.data)
+        self.assertNotIn("navigate_now", navigation.data)
+        plain = call_tool("open_view", self.context, {"route": "#/settings/providers"})
+        boundary = call_tool("report_boundary", self.context, {"code": "BOUNDARY_CREDENTIALS"})
+        self.assertTrue(plain.ok, plain.data)
+        self.assertTrue(boundary.ok, boundary.data)
+
+        events = list(self.turn.events)
+        self.assertEqual([kind for kind, _ in events], ["question", "navigate", "navigate", "boundary"])
+        self.assertNotIn("navigate_now", events[1][1])
+        self.assertEqual(events[2][1], {"route": "#/settings/providers", "label": "Providers"})
+
+        turn, context = self.fresh_context()
+        early = call_tool("open_view", context, {"route": "#/blueprint", "navigate_now": True})
+        self.assertTrue(early.ok, early.data)
+        late = call_tool("ask_user", context, self.payload())
+        self.assertTrue(late.ok, late.data)
+        self.assertEqual([kind for kind, _ in turn.events], ["navigate", "question"])
+        self.assertNotIn("navigate_now", turn.events[0][1])
+
+    def test_fence_parser_accepts_question_and_ask_user_shapes(self) -> None:
+        questions = self.payload()["questions"]
+        for payload, expected in (
+            ({"questions": questions}, questions),
+            ({"ask_user": {"questions": questions}}, questions),
+            ({"ask_user": questions, "summary": "ignored"}, questions),
+        ):
+            with self.subTest(payload=payload):
+                stripper = FenceStripper()
+                self.assertEqual(stripper.feed(action_fence(payload) + "After."), "")
+                self.assertEqual(stripper.flush(), "After.")
+                self.assertEqual(stripper.malformed, 0)
+                self.assertEqual(stripper.blocks(), [{"questions": expected}])
+
+
+class AssistantQuestionWireTests(AssistantChatCase):
+    def setUp(self) -> None:
+        super().setUp()
+        api = ApiConfig(base_url="http://127.0.0.1:1", model="fixture")
+        probe = ProbeResult(True, True, True, True, "2026-12-06T00:00:00Z")
+        assistant_config.save(
+            AssistantConfig(mode="api", api=api, probes={(api.base_url, api.model): probe}),
+            self.settings,
+        )
+
+    def payload(self, prompt: str = "Which approach should we use?") -> dict[str, object]:
+        return {"questions": [{
+            "id": "q_1",
+            "prompt": prompt,
+            "options": [
+                {"id": "opt_1", "label": "Fast path", "description": "Ship the smaller change.", "recommended": True},
+                {"id": "opt_2", "label": "Thorough path"},
+            ],
+        }]}
+
+    def expected_questions(self, prompt: str = "Which approach should we use?") -> list[dict[str, object]]:
+        return [{
+            "id": "q_1",
+            "prompt": prompt,
+            "options": [
+                {"id": "opt_1", "label": "Fast path", "description": "Ship the smaller change.", "recommended": True},
+                {"id": "opt_2", "label": "Thorough path"},
+            ],
+            "allow_custom": True,
+        }]
+
+    def test_api_ask_user_terminates_loop_skips_batch_and_logs_plain_text(self) -> None:
+        model = ScriptedModel([ScriptedReply(tool_calls=(
+            tool_call("ask", "ask_user", **self.payload()),
+            tool_call("budget", "propose_set_budget_profile", profile="eco"),
+        ))])
+        with patch.object(web_assistant, "chat_completions", model.http):
+            events = self.ask("Ask me before changing the budget")
+
+        done = self.done(events, "")
+        self.assertEqual(len(model.requests), 1)
+        self.assertEqual([body["name"] for kind, body in events if kind == "tool"], ["ask_user"])
+        self.assertFalse(any(kind == "card" for kind, _ in events))
+        self.assertEqual(done["suggestions"], [])
+        [question] = [body for kind, body in events if kind == "question"]
+        self.assertEqual(question["session_id"], done["session_id"])
+        self.assertRegex(question["question_group_id"], r"^[0-9a-f]{12}$")
+        self.assertEqual(question["workspace_path"], str(self.repo))
+        self.assertEqual(question["workspace_generation"], done["workspace"]["generation"])
+        self.assertEqual(question["questions"], self.expected_questions())
+
+        session = self.studio.assistant_sessions.get(done["session_id"])
+        assert session is not None
+        tool_messages = {
+            message.tool_call_id: json.loads(message.content or "{}")
+            for message in session._prompt_history if message.role == "tool"
+        }
+        self.assertTrue(tool_messages["ask"]["ok"])
+        self.assertFalse(tool_messages["budget"]["ok"])
+        self.assertIn("question", tool_messages["budget"]["data"]["reason"].lower())
+
+        records = MemoryStore(self.repo).read_session(done["session_id"])
+        self.assertEqual([record["role"] for record in records], ["user", "assistant"])
+        self.assertEqual(records[0]["text"], "Ask me before changing the budget")
+        self.assertEqual(records[1]["text"], format_question_log_text(self.payload()))
+
+    def test_api_multi_round_navigation_downgrades_when_later_round_asks(self) -> None:
+        model = ScriptedModel([
+            ScriptedReply(tool_calls=(
+                tool_call("go", "open_view", route="#/blueprint", navigate_now=True),
+            )),
+            ScriptedReply(tool_calls=(
+                tool_call("ask", "ask_user", **self.payload()),
+            )),
+        ])
+        with patch.object(web_assistant, "chat_completions", model.http):
+            events = self.ask("Open the blueprint and ask me which path to take")
+
+        done = self.done(events, "")
+        self.assertEqual(len(model.requests), 2)
+        [navigation] = [body for kind, body in events if kind == "navigate"]
+        self.assertEqual(navigation["route"], "#/blueprint")
+        self.assertNotIn("navigate_now", navigation)
+        [question] = [body for kind, body in events if kind == "question"]
+        self.assertEqual(question["questions"], self.expected_questions())
+        self.assertEqual(done["suggestions"], [])
+
+    def test_cli_fence_emits_validated_question_and_plain_text_log(self) -> None:
+        self.cli_stub()
+        model = ScriptedModel([action_fence(self.payload()) + "Please choose one."])
+        with patch.object(assistant, "run_read_only_cli", model.cli):
+            events = self.ask("Ask me which path to take")
+
+        done = self.done(events, "Please choose one.")
+        self.assertEqual(done["suggestions"], [])
+        [question] = [body for kind, body in events if kind == "question"]
+        self.assertEqual(question["session_id"], done["session_id"])
+        self.assertRegex(question["question_group_id"], r"^[0-9a-f]{12}$")
+        self.assertEqual(question["workspace_path"], str(self.repo))
+        self.assertEqual(question["workspace_generation"], done["workspace"]["generation"])
+        self.assertEqual(question["questions"], self.expected_questions())
+        records = MemoryStore(self.repo).read_session(done["session_id"])
+        self.assertEqual([record["role"] for record in records], ["user", "assistant", "assistant"])
+        self.assertEqual(records[2]["text"], format_question_log_text(self.payload()))
+
+    def test_cli_fence_mutual_exclusion_and_navigation_downgrade(self) -> None:
+        self.cli_stub()
+        budget = {"action": "set_budget_profile", "params": {"profile": "eco"}}
+        cases = (
+            ("question_then_card", action_fence(self.payload()) + action_fence(budget) + "Pick one."),
+            ("card_then_question", action_fence(budget) + action_fence(self.payload()) + "Card ready."),
+            ("question_then_question",
+             action_fence(self.payload("First?")) + action_fence(self.payload("Second?")) + "Only once."),
+        )
+        for case, raw in cases:
+            with self.subTest(case=case):
+                model = ScriptedModel([raw])
+                with patch.object(assistant, "run_read_only_cli", model.cli):
+                    events = self.ask(f"Mutual exclusion {case}")
+                expected_text = raw.rsplit("```\n", 1)[-1]
+                self.done(events, expected_text)
+                kinds = [kind for kind, _ in events if kind in {"card", "question"}]
+                if case == "card_then_question":
+                    self.assertEqual(kinds, ["card"])
+                elif case == "question_then_card":
+                    self.assertEqual(kinds, ["question"])
+                else:
+                    self.assertEqual(kinds, ["question"])
+                    [question] = [body for kind, body in events if kind == "question"]
+                    self.assertEqual(question["questions"][0]["prompt"], "First?")
+
+        mixed = (
+            action_fence(self.payload())
+            + action_fence({"open_view": "#/blueprint", "navigate_now": True})
+            + action_fence({"open_view": "#/settings/providers"})
+            + action_fence({"boundary": "BOUNDARY_CREDENTIALS"})
+            + "Here."
+        )
+        model = ScriptedModel([mixed])
+        with patch.object(assistant, "run_read_only_cli", model.cli):
+            events = self.ask("Open the page and ask a question")
+        self.done(events, "Here.")
+        self.assertEqual(
+            [kind for kind, _ in events if kind in {"question", "navigate", "boundary"}],
+            ["question", "navigate", "navigate", "boundary"],
+        )
+        navigations = [body for kind, body in events if kind == "navigate"]
+        self.assertTrue(all("navigate_now" not in body for body in navigations))
+
+        invalid = "No question.\n" + action_fence({"questions": []})
+        model = ScriptedModel([invalid])
+        with patch.object(assistant, "run_read_only_cli", model.cli):
+            events = self.ask("Ask nothing")
+        self.done(events, f"No question.\n{light_notice('en')}")
+        self.assertFalse(any(kind == "question" for kind, _ in events))
 
 
 if __name__ == "__main__":

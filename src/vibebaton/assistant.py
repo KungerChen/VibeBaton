@@ -17,7 +17,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Literal, Protocol, TypeVar, TypedDict, cast
 from uuid import uuid4
 
-from . import assistant_probe, assistant_suggestions, assistant_tools_actions, case_export, cli_registry, credentials, model_catalog, pricing
+from . import assistant_probe, assistant_questions, assistant_suggestions, assistant_tools_actions, case_export, cli_registry, credentials, model_catalog, pricing
 from . import assistant_tools_repo as _assistant_tools_repo  # Registers the repository tools.
 from .assistant_action_fence import FenceStripper, light_notice
 from .assistant_actions import ACTIONS, ActionContext, card_log_entry
@@ -60,12 +60,13 @@ class TurnState:
     workspace_generation: int
     action_context: ActionContext | None = None
     card_count: int = 0
+    asked: bool = False
     after_repo_read: bool = False
     events: deque[TurnEvent] = field(default_factory=deque)
     emitted_events: list[TurnEvent] = field(default_factory=list)
 
-    def emit_events(self, emit: Callable[[str, dict[str, object]], None]) -> None:
-        while self.events:
+    def emit_events(self, emit: Callable[[str, dict[str, object]], None], *, hold_navigation: bool = False) -> None:
+        while self.events and not (hold_navigation and self.events[0][0] == "navigate" and "navigate_now" in self.events[0][1]):
             item = self.events.popleft()
             self.emitted_events.append(item)
             event, data = item
@@ -219,12 +220,11 @@ def build_system_prompt(
         )
     else:
         thinking_instruction = ""
-    if action_fences:
-        facts = "Use prefetched records for project facts."
-        actions = assistant_tools_actions.fence_instructions()
-    else:
-        facts = "Use approved read-only tools to inspect project facts."
-        actions = f"Proposable actions are {', '.join(sorted(ACTIONS))}."
+    facts = ("Use prefetched records for project facts." if action_fences
+             else "Use approved read-only tools to inspect project facts.")
+    actions = (assistant_tools_actions.fence_instructions() if action_fences
+               else f"Proposable actions are {', '.join(sorted(ACTIONS))}.")
+    actions += "\n" + assistant_questions.question_instructions(action_fences)
     return (
         "You are the VibeBaton Studio assistant. Answer project questions and general questions.\n"
         f"Answer in {language}, the Studio UI language.\n"
@@ -249,8 +249,7 @@ _TOOL_TIERS = (assistant_probe.QUERY_ON_DEMAND_STREAM, assistant_probe.QUERY_ON_
 _STREAM_TIERS = (assistant_probe.QUERY_ON_DEMAND_STREAM, assistant_probe.PAGE_ONLY_STREAM)
 _FINISH_AT_CAP = (
     "The tool call limit for this answer has been reached. Finish with a summary of what you found "
-    "and what you could not verify. Point to Studio records when useful. Do not call any more tools "
-    "or ask the user to continue this answer."
+    "and what you could not verify. Point to Studio records when useful. Do not call any more tools or ask the user to continue this answer."
 )
 
 
@@ -743,7 +742,7 @@ class _ModelCalls:
             self.check_stopped()
             if not assistant_tools_actions.dispatch_fenced_proposal(context, block):
                 malformed += 1
-            turn.emit_events(self.emit)
+        turn.emit_events(self.emit)
         if malformed:
             separator = "\n" if self.parts and not self.parts[-1].endswith(("\n", "\r")) else ""
             self._delta(separator + light_notice(self.locale))
@@ -1067,21 +1066,23 @@ def _tool_answer(
         for index, call in enumerate(result.tool_calls):
             calls.check_stopped()
             name = call.name if call.name in REGISTRY else case_export.redact_secrets(call.name, None)[0]
-            if index < executed:
+            if index < executed and not turn.asked:
                 calls.emit("status", {"phase": "tool", "name": name})
                 args, reply = calls.tool(lambda: _tool_result(call, context))
                 _add_reference(references, call.name, args, reply)
                 calls.emit("tool", {"name": name, "ok": reply.ok})
-                turn.emit_events(calls.emit)
             else:
-                reply = reject(name, "The tool call limit was reached before this call.")
+                reply = reject(name, "Skipped because the assistant asked the user a question." if turn.asked
+                               else "The tool call limit was reached before this call.")
             exchange.append(ChatMessage(
                 role="tool", tool_call_id=call.id, content=json.dumps(_tool_payload(reply), ensure_ascii=False),
             ))
         remaining -= executed
         prompt.extend(exchange)
         transcript.extend(exchange)
-
+        turn.emit_events(calls.emit, hold_navigation=True)
+        if turn.asked:
+            return result.text
     prompt[0] = ChatMessage(role="system", content=system_at_cap)
     return calls.request(prompt, ()).text
 
@@ -1103,6 +1104,8 @@ def _turn_log_entries(
                                     route=cast(str, payload["entry_route"])))
         elif event == "navigate":
             entries.append(LogEntry(role="navigate", route=cast(str, payload["route"])))
+        elif event == "question" and (question_text := assistant_questions.format_question_log_text(payload)):
+            entries.append(LogEntry(role="assistant", text=question_text, **extra))  # type: ignore[typeddict-item]
     return entries
 
 
@@ -1264,10 +1267,7 @@ def compact_session(
     return status
 
 
-def _next_suggestions(
-    mode: SessionMode, turn: TurnState, view: AssistantView, store: StateStore, failed: bool,
-) -> list[str]:
-    return assistant_suggestions.next_suggestions(mode, turn, view, store, failed)
+_next_suggestions = assistant_suggestions.next_suggestions
 
 
 def answer(
@@ -1388,6 +1388,7 @@ def answer(
             reply = _tool_answer(prompt, transcript, calls, context, references, system_at_cap=system_at_cap)
         else:
             reply = calls.request(prompt, (), proposal_context=context).text
+        turn.emit_events(calls.emit)
         final = ChatMessage(role="assistant", content=reply)
         transcript.append(final)
         prompt.append(final)
