@@ -274,6 +274,7 @@ describe('DiagnosisDefaults in the project settings', () => {
 
     const [dialog] = confirmDialogs();
     assert(dialog?.open, 'The warning opens');
+    expect(collectElements(dialog, (el) => el.getAttribute('data-confirm-open') === 'true')).toHaveLength(1);
     expect(props.onClose).not.toHaveBeenCalled();
     expect(puts()).toHaveLength(0);
     const copy = MESSAGES.en.settings.diagnosis.confirm;
@@ -288,6 +289,7 @@ describe('DiagnosisDefaults in the project settings', () => {
     await click(button(dialog, 'Enable anyway'));
     expect(writes).toEqual([{ auto_on_failure: true, auto_apply: true }]);
     expect(confirmDialogs()).toHaveLength(0);
+    expect(collectElements(doc.body, (el) => el.hasAttribute('data-confirm-open'))).toHaveLength(0);
     expect(settingSwitch('auto_apply').getAttribute('aria-checked')).toBe('true');
     expect(doc.activeElement === settingSwitch('auto_apply'), 'Focus returns to the switch').toBe(true);
     expect(props.onClose).not.toHaveBeenCalled();

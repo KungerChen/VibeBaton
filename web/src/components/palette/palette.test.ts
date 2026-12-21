@@ -483,19 +483,40 @@ describe('4. Shortcut, IME composition & confirmation dialog guard', () => {
     expect(paletteShortcutAction({ ...cmdK, keyCode: 229 }, false, false)).toBe('none');
   });
 
-  test('isPaletteBlocked detects visible data-confirm-open="true" and ignores [hidden] subtrees', () => {
+  test('isPaletteBlocked blocks any non-empty, non-false confirmation marker', () => {
+    const doc = new TestDocument();
+    const confirm = doc.createElement('div');
+    doc.body.appendChild(confirm);
+    const body = doc.body as unknown as HTMLElement;
+
+    expect(isPaletteBlocked(body)).toBe(false);
+    for (const value of ['', ' ', 'false', ' false ']) {
+      confirm.setAttribute(CONFIRM_OPEN_ATTR, value);
+      expect(isPaletteBlocked(body), `value ${JSON.stringify(value)} must not block`).toBe(false);
+    }
+    for (const value of ['true', 'restart', 'retry_with_model', 'retry_with_scope', 'retry_with_gate_timeout', ' true ']) {
+      confirm.setAttribute(CONFIRM_OPEN_ATTR, value);
+      expect(isPaletteBlocked(body), `value ${JSON.stringify(value)} must block`).toBe(true);
+    }
+    confirm.removeAttribute(CONFIRM_OPEN_ATTR);
+    expect(isPaletteBlocked(body)).toBe(false);
+  });
+
+  test('isPaletteBlocked ignores data-confirm-open inside [hidden] subtrees', () => {
     const doc = new TestDocument();
     const hiddenWrapper = doc.createElement('div');
     hiddenWrapper.setAttribute('hidden', '');
-    const hiddenConfirm = doc.createElement('dialog');
-    hiddenConfirm.setAttribute(CONFIRM_OPEN_ATTR, 'true');
-    hiddenWrapper.appendChild(hiddenConfirm);
+    for (const value of ['true', 'retry_with_model', 'retry_with_scope']) {
+      const hiddenConfirm = doc.createElement('dialog');
+      hiddenConfirm.setAttribute(CONFIRM_OPEN_ATTR, value);
+      hiddenWrapper.appendChild(hiddenConfirm);
+    }
     doc.body.appendChild(hiddenWrapper);
 
     expect(isPaletteBlocked(doc.body as unknown as HTMLElement)).toBe(false);
 
     const visibleConfirm = doc.createElement('dialog');
-    visibleConfirm.setAttribute(CONFIRM_OPEN_ATTR, 'true');
+    visibleConfirm.setAttribute(CONFIRM_OPEN_ATTR, 'restart');
     doc.body.appendChild(visibleConfirm);
 
     expect(isPaletteBlocked(doc.body as unknown as HTMLElement)).toBe(true);
@@ -1019,12 +1040,21 @@ describe('8. Palette directory source scan', () => {
       // Reset and shared stop confirmation. GuidedWorkbench.test exercises both stop locations.
       ['../guided/GuidedWorkbench.tsx', 2],
       ['../settings/DataSection.tsx', 1],
+      ['../settings/DesktopSettings.tsx', 1],
+      ['../settings/DiagnosisDefaults.tsx', 1],
       ['../transfer/ImportTransferModal.tsx', 1],
     ];
     for (const [relPath, minCount] of requiredConfirmSurfaces) {
       const src = appSources[relPath] ?? '';
       const matches = src.match(/data-confirm-open="true"/g) ?? [];
       expect(matches.length, `${relPath} must mark ${minCount} confirmation surface(s)`).toBeGreaterThanOrEqual(minCount);
+    }
+    const tokenConfirmSurfaces: readonly [string, string][] = [
+      ['../guided/FailureRecoverySection.tsx', 'data-confirm-open="retry_with_model"'],
+      ['../guided/FailureDiagnosisSummary.tsx', 'data-confirm-open={confirmOpen.action}'],
+    ];
+    for (const [relPath, marker] of tokenConfirmSurfaces) {
+      expect(appSources[relPath] ?? '', `${relPath} must keep ${marker}`).toContain(marker);
     }
     // Non-modal side decision drawer must NOT block Ctrl+K on a WAITING_HUMAN run page
     expect(appSources['../guided/GuidedDecisionDrawer.tsx'] ?? '').not.toContain('data-confirm-open="true"');

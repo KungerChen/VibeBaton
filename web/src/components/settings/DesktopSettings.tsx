@@ -115,7 +115,7 @@ export function DesktopSettings({ client, onToast }: DesktopSettingsProps) {
       </SettingsGroup>
       {confirmRestart && (
         <Modal open nested title={desktopCopy.restartConfirmTitle} onClose={() => { if (!restarting) setConfirmRestart(false); }}>
-          <div className="settings-desktop__confirm" data-studio-restart-confirm-dialog="true">
+          <div className="settings-desktop__confirm" data-studio-restart-confirm-dialog="true" data-confirm-open="true">
             <p>{desktopCopy.restartConfirmBody}</p>
             <div className="settings-desktop__actions">
               <Button variant="ghost" disabled={restarting} onClick={() => setConfirmRestart(false)}>

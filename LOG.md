@@ -7236,3 +7236,9 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 真实 `claude -p --model fable --effort low --permission-mode plan` 跨工作树探针实测：12s 直接读取 `.baton/runs/` 文件并精确算出 `SHA256(b'review:' + raw)`（`MATCH=True`）。
   - 定向 WSL2 + Windows 补验（`test_review_parts` / `test_repair_review` / `test_panel_isolation` / `test_stdlib_only`）：4 模块 **99/99 通过**（SHA256 `f914c9217cf5bb4d453445986a8fc143cc0589eb2b4c8d2ca986bd15894678e7`）。
   - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref fix/claude-local-review-parts`（提交 `7f34de02`）通过，310 模块（WSL2 306 + Windows 16），4,565 例（4,558 通过，7 跳过，0 失败），151.930s；报告 `.git/vibebaton-regression/wsl-runs/7f34de02e2d2-add5fbcf1573/report.json`，SHA256 `9277798de98c6a04304dcd6c87f68611c9918f28f19e1000ee90f0175ad5f3d3`。
+## 20261221-060506-m1-acl-output
+
+- 2026-12-21，baton/e90b05/ms-m1，基线 2d318461。M1 回执 67226e23 的 Windows ACL 用例报错，原始日志目录拒绝访问，单例在本机原先通过，无法确认原异常类型。
+- 在 UTF-8 模式用 GBK 子进程输出复现 UnicodeDecodeError。tests/test_review_parts.py 直接检查 icacls 字节标记，保留命令退出码、父子目录继承及文件校验，增加本地化输出正反例。未改生产权限。可单独撤销该测试差异。
+- Windows ReviewPartsTests 4/4 通过。WSL2 预检拒绝访问，整个模块在 SplitDispatchTests 初始化 asyncio.socketpair 时卡住，诊断栈停在 socket.accept，3 例未完成。位置映射、前端类型、3401 项测试及构建通过。
+- 受阻。修复会话缺少 Studio 门禁上下文，--milestone 找不到 D:\Projects\evidence\run-id.txt。待引擎对修复提交重跑登记门禁，若仍失败核查 Windows run-0.log。

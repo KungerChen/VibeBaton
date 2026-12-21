@@ -155,6 +155,36 @@ function parseTopLevelCssBlocks(css: string): CssRule[] {
 }
 
 /**
+ * Remove nested rule blocks (and their selector preludes) while preserving declarations
+ * that belong to the enclosing rule.
+ */
+function stripNestedCssBlocks(body: string): string {
+  let result = '';
+  let depth = 0;
+  let declaration = '';
+  for (const ch of body) {
+    if (ch === '{') {
+      if (depth === 0) declaration = '';
+      depth += 1;
+      continue;
+    }
+    if (ch === '}') {
+      if (depth > 0) depth -= 1;
+      continue;
+    }
+    if (depth > 0) continue;
+    if (ch === ';') {
+      result += `${declaration};`;
+      declaration = '';
+      continue;
+    }
+    declaration += ch;
+  }
+  if (declaration.trim()) result += declaration;
+  return result;
+}
+
+/**
  * Flatten CSS into leaf rule blocks, excluding keyframe selectors by default.
  */
 function parseLeafCssRules(css: string, includeKeyframes = false): CssRule[] {
@@ -167,8 +197,8 @@ function parseLeafCssRules(css: string, includeKeyframes = false): CssRule[] {
     } else if (block.body.includes('{')) {
       // Nested CSS rules: collect inner rules plus own top-level declarations
       const inner = parseLeafCssRules(block.body, includeKeyframes);
-      const strippedInner = block.body.replace(/[^{}]*\{[^{}]*\}/g, '');
-      if (strippedInner.trim()) result.push({ selector: sel, body: strippedInner });
+      const ownDeclarations = stripNestedCssBlocks(block.body);
+      if (ownDeclarations.trim()) result.push({ selector: sel, body: ownDeclarations });
       result.push(...inner);
     } else {
       result.push(block);
@@ -284,12 +314,12 @@ const NEUTRAL_AND_DECOR_TOKENS = [
 describe('Token definitions in web/src/index.css', () => {
   const { rootVars, lightVars, darkVars, themeInlineVars } = extractTokenMaps(indexCssRaw);
 
-  test(':root defines the five type-size tokens and none is smaller than 11px', () => {
+  test(':root defines the five type-size tokens and none is smaller than 12px', () => {
     expect(rootVars['--fs-stage']).toBe('1.25rem');
     expect(rootVars['--fs-title']).toBe('0.9375rem');
     expect(rootVars['--fs-body']).toBe('0.8125rem');
     expect(rootVars['--fs-meta']).toBe('0.75rem');
-    expect(rootVars['--fs-badge']).toBe('0.6875rem');
+    expect(rootVars['--fs-badge']).toBe('0.75rem');
 
     const fsEntries = Object.entries(rootVars).filter(([name]) => name.startsWith('--fs-'));
     expect(fsEntries.length).toBeGreaterThanOrEqual(5);
@@ -297,7 +327,7 @@ describe('Token definitions in web/src/index.css', () => {
       const remMatch = /^(\d+(?:\.\d+)?)rem$/.exec(value);
       expect(remMatch, `${name} should use rem units, got ${value}`).not.toBeNull();
       const px = Number.parseFloat(remMatch![1]) * 16;
-      expect(px, `${name} (${value}) must be >= 11px`).toBeGreaterThanOrEqual(11);
+      expect(px, `${name} (${value}) must be >= 12px`).toBeGreaterThanOrEqual(12);
     }
   });
 
@@ -361,6 +391,27 @@ describe('Token definitions in web/src/index.css', () => {
         `${themeName} ${token} (${resolved}) must not equal any --status-* token`,
       ).toBe(false);
     }
+  });
+
+  test.each([
+    ['light', lightVars],
+    ['dark', darkVars],
+  ] as const)('%s theme defines --warning/--error/--success aliases and --divider from --border', (themeName, vars) => {
+    const aliases = [
+      ['--warning', '--status-waiting'],
+      ['--error', '--status-failed'],
+      ['--success', '--status-passed'],
+    ] as const;
+    for (const [alias, statusToken] of aliases) {
+      expect(vars[alias], `${themeName} missing ${alias}`).toBe(`var(${statusToken})`);
+      expect(
+        resolveColorHex(vars, alias),
+        `${themeName} ${alias} must resolve to ${statusToken}`,
+      ).toBe(resolveColorHex(vars, statusToken));
+    }
+    expect(vars['--divider'], `${themeName} missing --divider`).toBe(
+      'color-mix(in srgb, var(--border) 60%, transparent)',
+    );
   });
 });
 
@@ -445,6 +496,30 @@ const ALLOWED_CSS_FONT_WEIGHTS = new Set([
   'inherit',
 ]);
 
+const STATUS_ALIASES = {
+  '--warning': '--status-waiting',
+  '--error': '--status-failed',
+  '--success': '--status-passed',
+} as const;
+
+function containsCssToken(text: string, token: string): boolean {
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^\\w-])${escaped}(?![\\w-])`).test(text);
+}
+
+function referencesStatusColor(text: string, statusToken: string): boolean {
+  if (text.includes(statusToken)) return true;
+  return Object.entries(STATUS_ALIASES)
+    .some(([alias, target]) => target === statusToken && containsCssToken(text, alias));
+}
+
+function referencesAnyStatusColor(text: string): boolean {
+  return text.includes('--status-')
+    || Object.keys(STATUS_ALIASES).some((alias) => containsCssToken(text, alias));
+}
+
+type StatusColorToken = '--status-passed' | '--status-waiting';
+
 const BADGE_SELECTOR_RE = /badge|pill|count|tag|chip|status|kbd|live|shortcut/i;
 const FORBIDDEN_STATUS_SELECTOR_RE =
   /tier|squircle|port-tag|handle|difficulty|preset|readiness--ready|data-all-done|data-passed/;
@@ -456,6 +531,120 @@ const STATUS_PASSED_ALLOWED_FILES = new Set([
   'components/guided/EvidenceMatrix.css',
   'components/guided/GuidedSignOffPanel.css',
 ]);
+const STATUS_WAITING_ALLOWED_FILES = new Set([
+  'index.css',
+  'components/ui/badge.tsx',
+  'components/guided/CliSummaryBar.css',
+  'components/guided/ContextDrawer.css',
+  'components/guided/DecisionInbox.css',
+  'components/guided/GuidedDecisionModal.css',
+  'components/guided/GuidedSetupStep.css',
+  'components/guided/GuidedWorkbench.css',
+  'components/guided/LineageSummary.css',
+  'components/guided/NodeDetailDrawer.css',
+  'components/guided/ReadinessCapsule.css',
+]);
+
+const LEGACY_STATUS_ALIAS_DECLARATIONS = [
+  {
+    path: 'components/ui/MarkdownView.css',
+    selector: ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true']",
+    property: 'color',
+    value: 'var(--success, var(--foreground))',
+    statusToken: '--status-passed',
+  },
+  {
+    path: 'components/assistant/assistantMetrics.css',
+    selector: ".assistant-compact-banner__bar[data-presentation='done'] .assistant-compact-banner__dot",
+    property: 'background',
+    value: 'var(--success)',
+    statusToken: '--status-passed',
+  },
+  {
+    path: 'components/assistant/assistantMetrics.css',
+    selector: ".assistant-metrics--quota[data-status='low'] .assistant-quota-meter__fill",
+    property: 'background',
+    value: 'var(--warning)',
+    statusToken: '--status-waiting',
+  },
+  {
+    path: 'components/assistant/assistantMetrics.css',
+    selector: '.assistant-compact-banner__dot',
+    property: 'background',
+    value: 'var(--warning)',
+    statusToken: '--status-waiting',
+  },
+  {
+    path: 'components/assistant/AssistantToolbar.css',
+    selector: '.assistant-tools__meters [data-alert="true"]',
+    property: 'color',
+    value: 'var(--warning)',
+    statusToken: '--status-waiting',
+  },
+  {
+    path: 'components/assistant/AssistantToolbar.css',
+    selector: '.assistant-tools__rows button > span[data-warning="true"]:last-child',
+    property: 'color',
+    value: 'var(--warning)',
+    statusToken: '--status-waiting',
+  },
+] as const;
+
+const LEGACY_STATUS_ALIAS_SNIPPETS = [
+  {
+    path: 'components/assistant/ContextPopover.tsx',
+    snippet: 'className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]"',
+    statusToken: '--status-waiting',
+  },
+] as const;
+
+function statusAliasFileViolations(
+  path: string,
+  raw: string,
+  statusToken: StatusColorToken,
+  allowedFiles: ReadonlySet<string>,
+): string[] {
+  if (allowedFiles.has(path)) return [];
+
+  if (path.endsWith('.css')) {
+    const remaining = new Map<string, number>();
+    for (const allowance of LEGACY_STATUS_ALIAS_DECLARATIONS) {
+      if (allowance.statusToken !== statusToken) continue;
+      const key = [allowance.path, allowance.selector, allowance.property, allowance.value].join('\u0000');
+      remaining.set(key, (remaining.get(key) ?? 0) + 1);
+    }
+    // Count across the entire file, including keyframes and unparsed at-rules.
+    const clean = stripCssComments(raw);
+    const alias = statusToken === '--status-passed' ? '--success' : '--warning';
+    let unmatched = clean.match(new RegExp(`(?<![\\w-])${alias}(?![\\w-])`, 'g'))?.length ?? 0;
+    for (const rule of parseLeafCssRules(raw)) {
+      for (const [property, value] of parseDeclarations(rule.body)) {
+        if (!referencesStatusColor(value, statusToken)) continue;
+        const key = [path, rule.selector, property, value].join('\u0000');
+        const left = remaining.get(key) ?? 0;
+        if (left > 0) {
+          remaining.set(key, left - 1);
+          unmatched -= 1;
+        }
+      }
+    }
+    return clean.includes(statusToken) || unmatched !== 0
+      ? [`${path}: unexpected reference to ${statusToken} or ${alias}`]
+      : [];
+  }
+
+  let clean = stripTsComments(raw);
+  for (const allowance of LEGACY_STATUS_ALIAS_SNIPPETS) {
+    if (allowance.path !== path || allowance.statusToken !== statusToken) continue;
+    const index = clean.indexOf(allowance.snippet);
+    if (index !== -1) {
+      clean = `${clean.slice(0, index)}${clean.slice(index + allowance.snippet.length)}`;
+    }
+  }
+  return referencesStatusColor(clean, statusToken)
+    ? [`${path}: references ${statusToken} outside the approved legacy snippet`]
+    : [];
+}
 
 describe('Source scan across web/src', () => {
   test('CSS font-size and font-weight declarations use only the five size tokens and three weight tokens', () => {
@@ -576,12 +765,12 @@ describe('Source scan across web/src', () => {
     expect(colourHits).toEqual([]);
   });
 
-  test('no non-status CSS rule (tier, squircle, port-tag, handle, difficulty, preset, readiness--ready, data-all-done, data-passed) references --status-', () => {
+  test('no non-status CSS rule (tier, squircle, port-tag, handle, difficulty, preset, readiness--ready, data-all-done, data-passed) references --status- or its semantic aliases', () => {
     const violations: string[] = [];
 
     for (const [path, raw] of cssSources) {
       for (const rule of parseLeafCssRules(raw)) {
-        if (FORBIDDEN_STATUS_SELECTOR_RE.test(rule.selector) && rule.body.includes('--status-')) {
+        if (FORBIDDEN_STATUS_SELECTOR_RE.test(rule.selector) && referencesAnyStatusColor(rule.body)) {
           violations.push(`${path} (${rule.selector})`);
         }
       }
@@ -590,22 +779,59 @@ describe('Source scan across web/src', () => {
     expect(violations).toEqual([]);
   });
 
-  test('--status-passed is restricted to the allowed files and only [data-verification="passed"] in GuidedSignOffPanel.css', () => {
+  test('AssistantRoot.css no longer shadows the global --warning/--error/--success aliases', () => {
+    const assistantRootCss = cssSources.find(([path]) => path === 'components/assistant/AssistantRoot.css')?.[1] ?? '';
+    const shadowedAliases = (css: string) => Array.from(
+      stripCssComments(css).matchAll(/(?:^|[{};])\s*(--warning|--error|--success)\s*:/g),
+      (match) => match[1],
+    );
+
+    expect(assistantRootCss).toContain('.assistant-root');
+    expect(shadowedAliases(assistantRootCss)).toEqual([]);
+
+    expect(shadowedAliases('.assistant-root { --error: var(--primary); & .child { color: inherit; } }')).toEqual([
+      '--error',
+    ]);
+    for (const alias of ['--warning', '--error', '--success'] as const) {
+      expect(shadowedAliases(`.assistant-root { @media print { ${alias}: red; & .child { color: inherit; } } }`))
+        .toEqual([alias]);
+      expect(
+        shadowedAliases(`.assistant-root { ${alias}: var(--primary); & .child { color: inherit; } }`),
+        alias,
+      ).toEqual([alias]);
+      expect(
+        shadowedAliases(`.assistant-root { & .child { color: inherit; } ${alias}: var(--primary); }`),
+        alias,
+      ).toEqual([alias]);
+      expect(
+        shadowedAliases(`.assistant-root { & .child { ${alias}: var(--primary); color: inherit; } }`),
+        alias,
+      ).toEqual([alias]);
+    }
+    expect(shadowedAliases(`
+      /* .assistant-root { --warning: var(--primary); --error: var(--primary); --success: var(--primary); } */
+      .assistant-root {
+        --info: var(--status-progress);
+        color: var(--warning);
+        background: var(--error, var(--status-failed));
+        border-color: var(--success);
+      }
+    `)).toEqual([]);
+  });
+
+  test('--status-passed and its --success alias are restricted to the allowed files and only [data-verification="passed"] in GuidedSignOffPanel.css', () => {
     const disallowedFiles: string[] = [];
     const signOffViolations: string[] = [];
 
     for (const [path, raw] of nonTestSources) {
-      const clean = path.endsWith('.css') ? stripCssComments(raw) : stripTsComments(raw);
-      if (!clean.includes('--status-passed')) continue;
-
-      if (!STATUS_PASSED_ALLOWED_FILES.has(path)) {
-        disallowedFiles.push(path);
-      }
+      disallowedFiles.push(
+        ...statusAliasFileViolations(path, raw, '--status-passed', STATUS_PASSED_ALLOWED_FILES),
+      );
 
       if (path === 'components/guided/GuidedSignOffPanel.css') {
         for (const rule of parseLeafCssRules(raw)) {
           if (
-            rule.body.includes('--status-passed')
+            referencesStatusColor(rule.body, '--status-passed')
             && !/\[data-verification=['"]passed['"]\]/.test(rule.selector)
           ) {
             signOffViolations.push(rule.selector);
@@ -618,35 +844,22 @@ describe('Source scan across web/src', () => {
     expect(signOffViolations).toEqual([]);
   });
 
-  test('--status-waiting is restricted to waiting-for-person surfaces (never escalation, cooldown, or import warnings)', () => {
-    const allowedWaitingFiles = new Set([
-      'index.css',
-      'components/ui/badge.tsx',
-      'components/guided/CliSummaryBar.css',
-      'components/guided/ContextDrawer.css',
-      'components/guided/DecisionInbox.css',
-      'components/guided/GuidedDecisionModal.css',
-      'components/guided/GuidedSetupStep.css',
-      'components/guided/GuidedWorkbench.css',
-      'components/guided/LineageSummary.css',
-      'components/guided/NodeDetailDrawer.css',
-      'components/guided/ReadinessCapsule.css',
-    ]);
+  test('--status-waiting and its --warning alias are restricted to waiting-for-person surfaces (never escalation, cooldown, or import warnings)', () => {
     const disallowedWaitingFiles: string[] = [];
     const selectorOrVarViolations: string[] = [];
 
     for (const [path, raw] of nonTestSources) {
+      disallowedWaitingFiles.push(
+        ...statusAliasFileViolations(path, raw, '--status-waiting', STATUS_WAITING_ALLOWED_FILES),
+      );
       const clean = path.endsWith('.css') ? stripCssComments(raw) : stripTsComments(raw);
-      if (clean.includes('--status-waiting') && !allowedWaitingFiles.has(path)) {
-        disallowedWaitingFiles.push(path);
-      }
       if (path.endsWith('.css')) {
         for (const rule of parseLeafCssRules(raw)) {
-          if (rule.body.includes('--status-waiting') && /escalat|cooldown|guided-setup__next/i.test(rule.selector)) {
+          if (referencesStatusColor(rule.body, '--status-waiting') && /escalat|cooldown|guided-setup__next/i.test(rule.selector)) {
             selectorOrVarViolations.push(`${path} (${rule.selector})`);
           }
           for (const [prop, val] of parseDeclarations(rule.body)) {
-            if (val.includes('--status-waiting') && /escalat|cooldown/i.test(prop)) {
+            if (referencesStatusColor(val, '--status-waiting') && /escalat|cooldown/i.test(prop)) {
               selectorOrVarViolations.push(`${path} (${prop}: ${val})`);
             }
           }
@@ -658,6 +871,150 @@ describe('Source scan across web/src', () => {
 
     expect(disallowedWaitingFiles).toEqual([]);
     expect(selectorOrVarViolations).toEqual([]);
+  });
+
+  for (const prefix of ['@keyframes', '@-webkit-keyframes']) {
+    for (const [token, alias, allowed] of [
+      ['--status-passed', '--success', STATUS_PASSED_ALLOWED_FILES],
+      ['--status-waiting', '--warning', STATUS_WAITING_ALLOWED_FILES],
+    ] as const) {
+      for (const name of [token, alias]) {
+        test(`file scan rejects ${name} in ${prefix}`, () => {
+          const css = `${prefix} example { to { color: var(${name}); } }`;
+          expect(statusAliasFileViolations('components/assistant/AssistantRoot.css', css, token, allowed))
+            .not.toEqual([]);
+        });
+      }
+    }
+  }
+
+  test('legacy status alias exemptions allow only the exact existing declarations and snippets, once each', () => {
+    const allowedSamples = [
+      [
+        'components/ui/MarkdownView.css',
+        ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true'] { color: var(--success, var(--foreground)); }",
+        '--status-passed',
+        STATUS_PASSED_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        ".assistant-compact-banner__bar[data-presentation='done'] .assistant-compact-banner__dot { background: var(--success); }",
+        '--status-passed',
+        STATUS_PASSED_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        ".assistant-metrics--quota[data-status='low'] .assistant-quota-meter__fill { background: var(--warning); }",
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.assistant-compact-banner__dot { background: var(--warning); }',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/AssistantToolbar.css',
+        '.assistant-tools__meters [data-alert="true"] { color: var(--warning); }',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/AssistantToolbar.css',
+        '.assistant-tools__rows button > span[data-warning="true"]:last-child { color: var(--warning); opacity: 1; }',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/ContextPopover.tsx',
+        '<span className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]" />',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+    ] as const;
+    for (const [path, raw, statusToken, allowedFiles] of allowedSamples) {
+      expect(statusAliasFileViolations(path, raw, statusToken, allowedFiles), `${path}: ${raw}`).toEqual([]);
+    }
+
+    const rejectedSamples = [
+      [
+        'components/ui/MarkdownView.css',
+        ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true'] { color: var(--success, var(--foreground)); }\n.example { color: var(--status-passed); }",
+        '--status-passed',
+        STATUS_PASSED_ALLOWED_FILES,
+      ],
+      [
+        'components/ui/MarkdownView.css',
+        '.example { color: var(--success); }',
+        '--status-passed',
+        STATUS_PASSED_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.example { color: var(--status-passed); }',
+        '--status-passed',
+        STATUS_PASSED_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.example { color: var(--success); }',
+        '--status-passed',
+        STATUS_PASSED_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/AssistantToolbar.css',
+        '.assistant-tools__meters [data-alert="true"] { color: var(--warning); }\n.example { color: var(--status-waiting); }',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/AssistantToolbar.css',
+        '.example { color: var(--warning); }',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.example { color: var(--status-waiting); }',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/assistantMetrics.css',
+        '.example { color: var(--warning); }',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/ContextPopover.tsx',
+        '<span className="example bg-[var(--status-waiting)]" />',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/ContextPopover.tsx',
+        '<span className="example bg-[var(--warning)]" />',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+      [
+        'components/assistant/ContextPopover.tsx',
+        '<span className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]" /><span className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]" />',
+        '--status-waiting',
+        STATUS_WAITING_ALLOWED_FILES,
+      ],
+    ] as const;
+    for (const [path, raw, statusToken, allowedFiles] of rejectedSamples) {
+      expect(statusAliasFileViolations(path, raw, statusToken, allowedFiles), `${path}: ${raw}`).not.toEqual([]);
+    }
+
+    expect(statusAliasFileViolations(
+      'components/ui/MarkdownView.css',
+      ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true'] { color: var(--success, var(--foreground)); color: var(--success, var(--foreground)); }",
+      '--status-passed',
+      STATUS_PASSED_ALLOWED_FILES,
+    )).not.toEqual([]);
   });
 
   test('BatonNode, recipePlaza, LeftSidebar and RightInspector do not assign multi-colour tier hexes or status badge variants to difficulty/ready presets', () => {
@@ -881,7 +1238,8 @@ describe('Phase 10 approval and deferral surfaces', () => {
     const rules = phase9CssRules(`components/${file}`).filter(({ selector }) => selectors.test(selector));
     expect(rules.length).toBeGreaterThan(0);
     const violations = rules.flatMap(({ selector, body }) => parseDeclarations(body).flatMap(([property, value]) => (
-      /--status-passed|\banimate-(?:pulse|ping)\b/.test(value)
+      referencesStatusColor(value, '--status-passed')
+      || /\banimate-(?:pulse|ping)\b/.test(value)
       || ((SPACING_PROPERTY.test(property) || /^(?:min-)?block-size$/.test(property)) && !usesGridSpacing(selector, value))
       || forbiddenPhase9Effect(property, value)
         ? [`${selector} { ${property}: ${value} }`] : []

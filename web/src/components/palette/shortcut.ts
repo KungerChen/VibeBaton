@@ -33,7 +33,8 @@ export function isPaletteBlocked(root: Node | null = typeof document === 'undefi
   if (root.nodeType === 1) {
     const element = root as Element;
     if (element.hasAttribute('hidden')) return false;
-    if (element.getAttribute(CONFIRM_OPEN_ATTR) === 'true') return true;
+    const confirmOpen = element.getAttribute(CONFIRM_OPEN_ATTR)?.trim();
+    if (confirmOpen && confirmOpen !== 'false') return true;
   }
   for (const child of root.childNodes) {
     if (child.nodeType === 1 && isPaletteBlocked(child)) return true;
