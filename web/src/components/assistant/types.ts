@@ -218,7 +218,7 @@ export interface AssistantSessionTelemetry {
   compaction?: AssistantCompaction | null;
 }
 
-export type QuotaSource = 'official_cli' | 'official_api' | 'stream_event' | 'local_ledger' | 'none';
+export type QuotaSource = 'official_cli' | 'official_api' | 'stream_event' | 'pty_probe' | 'local_ledger' | 'none';
 export type QuotaWindowName = '5h' | 'weekly';
 
 export interface QuotaWindow {
@@ -256,6 +256,8 @@ export interface AssistantQuota {
   sync_failed?: boolean;
   groups?: QuotaGroup[];
   local_ledger?: QuotaLocalLedger | null;
+  /** True when the latest PTY quota probe hit its time limit. */
+  probe_timeout?: boolean;
 }
 
 export interface ContextDivider extends AssistantCompaction {

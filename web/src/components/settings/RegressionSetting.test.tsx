@@ -1,10 +1,11 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { BatonApiClient, type RegressionSettings } from '../../api/client';
+import { BatonApiClient, type PtyQuotaProbeSettings, type RegressionSettings } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, TestDocument } from '../../testSupport/reactDom';
+import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { clampPtyQuotaInterval } from './PtyQuotaProbeSetting';
 import { RegressionSetting } from './RegressionSetting';
 
 let root: Root | undefined;
@@ -14,7 +15,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount(settings: RegressionSettings, failSave = false, locale: Locale = 'en') {
+const PTY_DEFAULTS: PtyQuotaProbeSettings = { enabled: false, auto_probe: false, interval_minutes: 15 };
+
+async function mount(settings: RegressionSettings, failSave = false, locale: Locale = 'en',
+  pty: PtyQuotaProbeSettings = PTY_DEFAULTS) {
   const doc = new TestDocument();
   const win = Object.assign(new EventTarget(), {
     document: doc, HTMLIFrameElement: class {}, localStorage: { getItem: () => locale },
@@ -24,7 +28,16 @@ async function mount(settings: RegressionSettings, failSave = false, locale: Loc
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const container = doc.createElement('div');
   doc.body.appendChild(container);
+  const ptyPuts: Partial<PtyQuotaProbeSettings>[] = [];
   const client = new BatonApiClient('', (async (url: string, init?: RequestInit) => {
+    if (url === '/api/studio-settings/pty-quota') {
+      if (init?.method === 'PUT') {
+        const patch = JSON.parse(String(init.body)) as Partial<PtyQuotaProbeSettings>;
+        ptyPuts.push(patch);
+        pty = { ...pty, ...patch };
+      }
+      return Response.json(pty);
+    }
     expect(url).toBe('/api/studio-settings/regression');
     if (init?.method === 'PUT') {
       if (failSave) return Response.json({ error: 'write failed' }, { status: 500 });
@@ -44,7 +57,7 @@ async function mount(settings: RegressionSettings, failSave = false, locale: Loc
   const click = () => act(async () => {
     toggle.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
   });
-  return { toggle, save, click, onToast, container };
+  return { toggle, save, click, onToast, container, ptyPuts };
 }
 
 const windows = { platform: 'windows', enabled: true, can_disable: true } as const;
@@ -124,11 +137,69 @@ test.each(['en', 'zh'] as const)('off state names full and targeted Windows runs
 test('keeps one accessible switch wired to its description and all four protections', async () => {
   const copy = MESSAGES.en.settings.regression;
   const { container, toggle } = await mount({ ...windows, runtime });
-  expect(collectElements(container, (el) => el.getAttribute('role') === 'switch')).toHaveLength(1);
+  expect(collectElements(container, (el) => el.getAttribute('role') === 'switch'
+    && el.getAttribute('aria-label') === copy.label)).toHaveLength(1);
   expect(toggle.getAttribute('aria-label')).toBe(copy.label);
   const helpId = toggle.getAttribute('aria-describedby');
   const help = collectElements(container, (el) => el.getAttribute('id') === helpId)[0];
   expect(help?.textContent).toBe(`${copy.windows} ${copy.next}`);
   expect(container.textContent).toContain(copy.protections);
   expect(container.textContent).toContain('Startup checks passed');
+});
+
+const ptySwitch = (container: TestElement, key: string) =>
+  collectElements(container, (el) => el.getAttribute('data-pty-quota') === key)[0];
+const intervalInput = (container: TestElement) =>
+  collectElements(container, (el) => el.tagName.toLowerCase() === 'input')[0];
+const press = (el: TestElement) => act(async () => {
+  el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+});
+
+test.each(['en', 'zh'] as const)('PTY probe master switch is off by default and hides its sub-options in %s', async (locale) => {
+  const copy = MESSAGES[locale].settings.ptyQuota;
+  const { container } = await mount(windows, false, locale);
+  const master = ptySwitch(container, 'enabled');
+  expect(master.getAttribute('aria-checked')).toBe('false');
+  expect(container.textContent).toContain(copy.label);
+  expect(ptySwitch(container, 'auto')).toBeUndefined();
+  expect(container.textContent).not.toContain(copy.interval);
+  expect(MESSAGES.zh.settings.ptyQuota).toMatchObject({ label: '启动 CLI 终端额度探测', auto: '自动探测', interval: '探测间隔', minutes: '分钟' });
+});
+
+test('turning the PTY probe on reveals auto probe (off) and a 15 minute interval on one line', async () => {
+  const { container, ptyPuts } = await mount(windows);
+  await press(ptySwitch(container, 'enabled'));
+  expect(ptyPuts).toEqual([{ enabled: true }]);
+  expect(ptySwitch(container, 'enabled').getAttribute('aria-checked')).toBe('true');
+  expect(ptySwitch(container, 'auto').getAttribute('aria-checked')).toBe('false');
+  const input = intervalInput(container);
+  expect(propsOf(input).value).toBe('15');
+  expect(input.getAttribute('min')).toBe('1');
+  expect(input.getAttribute('max')).toBe('1440');
+  const wrap = ptySwitch(container, 'interval');
+  expect(wrap.className.split(' ')).toEqual(expect.arrayContaining(['flex-nowrap', 'whitespace-nowrap']));
+  expect(wrap.textContent).toContain('min');
+  expect(collectElements(container, (el) => el.tagName.toLowerCase() === 'a')).toHaveLength(0);
+  expect(collectElements(container, (el) => /underline/.test(el.className ?? ''))).toHaveLength(0);
+  await press(ptySwitch(container, 'auto'));
+  expect(ptyPuts.at(-1)).toEqual({ auto_probe: true });
+  expect(ptySwitch(container, 'auto').getAttribute('aria-checked')).toBe('true');
+});
+
+test('the interval is clamped to whole minutes from 1 to 1440', () => {
+  expect(clampPtyQuotaInterval('0', 15)).toBe(1);
+  expect(clampPtyQuotaInterval('-3', 15)).toBe(1);
+  expect(clampPtyQuotaInterval('99999', 15)).toBe(1440);
+  expect(clampPtyQuotaInterval(' 120 ', 15)).toBe(120);
+  expect(clampPtyQuotaInterval('', 15)).toBe(15);
+  expect(clampPtyQuotaInterval('2.5', 30)).toBe(30);
+});
+
+test('blurring an out-of-range interval saves the clamped value', async () => {
+  const { container, ptyPuts } = await mount(windows, false, 'en', { enabled: true, auto_probe: false, interval_minutes: 15 });
+  const input = intervalInput(container);
+  await act(async () => { (propsOf(input).onChange as (event: unknown) => void)({ target: { value: '5000' } }); });
+  await act(async () => { (propsOf(intervalInput(container)).onBlur as () => void)(); });
+  expect(ptyPuts).toEqual([{ interval_minutes: 1440 }]);
+  expect(propsOf(intervalInput(container)).value).toBe('1440');
 });

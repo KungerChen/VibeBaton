@@ -307,6 +307,14 @@ export interface RegressionSettings {
   runtime?: { revision: string; fingerprint: string; protections: string[] };
 }
 
+/** Experimental PTY quota probe preferences (`/api/studio-settings/pty-quota`, local desktop only). */
+export interface PtyQuotaProbeSettings {
+  enabled: boolean;
+  auto_probe: boolean;
+  /** Whole minutes, 1 to 1440. */
+  interval_minutes: number;
+}
+
 export interface StudioSettings {
   cli_scan_cache_minutes: number;
   show_console_on_launch?: boolean;
@@ -2796,6 +2804,14 @@ export class BatonApiClient {
 
   setRegressionAcceleration(enabled: boolean): Promise<RegressionSettings> {
     return this.requestJson('/api/studio-settings/regression', { method: 'PUT', body: { enabled } });
+  }
+
+  getPtyQuotaSettings(): Promise<PtyQuotaProbeSettings> {
+    return this.requestJson('/api/studio-settings/pty-quota');
+  }
+
+  setPtyQuotaSettings(patch: Partial<PtyQuotaProbeSettings>): Promise<PtyQuotaProbeSettings> {
+    return this.requestJson('/api/studio-settings/pty-quota', { method: 'PUT', body: patch });
   }
 
   updateStudioSettings(settings: Partial<StudioSettings>): Promise<StudioSettings> {

@@ -1322,6 +1322,18 @@ function settingsMessages(locale: Locale) {
       saved: text('Acceleration setting saved', '加速设置已保存'),
       retry: text('Retry', '重试'),
     },
+    ptyQuota: {
+      label: text('Probe CLI terminal quota', '启动 CLI 终端额度探测'),
+      help: text('Reads remaining Claude and Codex quota from a background terminal.', '在后台终端读取 Claude 和 Codex 的剩余额度。'),
+      auto: text('Auto probe', '自动探测'),
+      autoHelp: text('Probes again when the quota panel opens after the interval.', '超过间隔后打开额度面板时自动探测。'),
+      interval: text('Probe interval', '探测间隔'),
+      intervalHelp: text('1 to 1440', '1 到 1440'),
+      minutes: text('min', '分钟'),
+      saved: text('Quota probe setting saved', '额度探测设置已保存'),
+      saveFailed: text('Could not save the quota probe setting.', '无法保存额度探测设置。'),
+      loadFailed: text('Could not load the quota probe setting.', '无法读取额度探测设置。'),
+    },
     cliScanCache: {
       label: text('Reuse the CLI scan for (minutes)', '扫描结果保留时长（分钟）'),
       help: text('Checking the coding tools on this computer takes a few seconds, so a recent result is reused for this long. 0 checks every time; Rescan always checks again.', '在此时间内复用上次扫描结果以加快加载。填 0 则每次重新检查，也可随时手动「重新扫描」。'),

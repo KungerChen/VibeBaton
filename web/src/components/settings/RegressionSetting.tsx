@@ -5,10 +5,12 @@ import { notifyLandingData } from '../../lib/locationLanding';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
+import { PtyQuotaProbeSetting } from './PtyQuotaProbeSetting';
 import { SettingsGroup, SettingsRow } from './SettingsLayout';
 
 interface Props {
-  client: Pick<BatonApiClient, 'getRegressionSettings' | 'setRegressionAcceleration'>;
+  client: Pick<BatonApiClient, 'getRegressionSettings' | 'setRegressionAcceleration'
+    | 'getPtyQuotaSettings' | 'setPtyQuotaSettings'>;
   onToast(message: string, kind?: 'ok' | 'err'): void;
 }
 
@@ -64,6 +66,7 @@ export function RegressionSetting({ client, onToast }: Props) {
         : copy.version} description={verified ? copy.protections : copy.verify}>
         <Badge variant={verified ? 'passed' : 'idle'}>{verified ? copy.passed : copy.unverified}</Badge>
       </SettingsRow>}
+      <PtyQuotaProbeSetting client={client} onToast={onToast} />
     </SettingsGroup>
   );
 }

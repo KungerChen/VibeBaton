@@ -232,3 +232,35 @@ test('keeps local ledger visible alongside billing_exhausted 0%, cooldown, and s
   expect(bars(opencode.container)).toHaveLength(1);
   expect(collectElements(opencode.container, (el) => el.attributes['data-ledger'] != null)).toHaveLength(0);
 });
+
+test('shows pty_probe windows like any other meter source', async () => {
+  const { container } = await renderQuota('en', {
+    ...base, source: 'pty_probe', remaining_percent: 40, reset_at: NOW + 3600, fetched_at: NOW,
+    groups: [{ id: 'default', windows: [
+      { window: 'weekly', remaining_percent: 70, reset_at: NOW + 2 * 86400 },
+      { window: '5h', remaining_percent: 40, reset_at: NOW + 3600 },
+    ] }],
+  });
+  expect(bars(container).map((bar) => bar.attributes['aria-label'])).toEqual(['Every 5 hours', 'Weekly']);
+  expect(bars(container).map((bar) => bar.attributes['aria-valuenow'])).toEqual(['40', '70']);
+  expect(header(container).textContent).toBe('');
+  expect(container.textContent).not.toMatch(FORBIDDEN);
+});
+
+test.each([['en', 'Probe timed out'], ['zh', '探测超时']] as const)(
+  'a probe timeout shows only a short header word and keeps a one-line footer (%s)', async (locale, word) => {
+    const { container } = await renderQuota(locale, {
+      ...base, source: 'stream_event', remaining_percent: 55, probe_timeout: true,
+      groups: [{ id: 'default', windows: [{ window: '5h', remaining_percent: 55, reset_at: null }] }],
+    });
+    expect(header(container).textContent).toBe(word);
+    expect(header(container).attributes['data-tone']).toBe('error');
+    expect(bars(container)).toHaveLength(1);
+    expect(container.textContent.split(word)).toHaveLength(2);
+    expect(footer(container).className.split(' ')).toContain('whitespace-nowrap');
+    expect(container.textContent).not.toMatch(FORBIDDEN);
+
+    const failed = await renderQuota(locale, { ...base, probe_timeout: true }, new Error('offline'));
+    await act(async () => { await failed.store.refreshQuota(base.provider, true); });
+    expect(header(failed.container).textContent).not.toBe(word);
+  });

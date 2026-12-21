@@ -48,6 +48,7 @@ function setup() {
   const prices = vi.spyOn(client, 'getPricing').mockResolvedValue(pricing);
   // Keep independent Preferences and Project reads off the approval policy fetch spy.
   vi.spyOn(client, 'getRegressionSettings').mockResolvedValue({ platform: 'windows', enabled: true, can_disable: true });
+  vi.spyOn(client, 'getPtyQuotaSettings').mockResolvedValue({ enabled: false, auto_probe: false, interval_minutes: 30 });
   vi.spyOn(client, 'getDiagnosisConfig').mockResolvedValue({
     auto_on_failure: true, auto_apply: false, config_path: '.baton/baton.toml',
   });

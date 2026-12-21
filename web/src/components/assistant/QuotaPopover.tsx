@@ -79,14 +79,15 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
   const empty = !groups.length && !legacy && !notes && !showLedger && cooldown <= 0;
   const freshness = quotaFreshness(entry);
   const badge = freshness === 'failed_stale' || freshness === 'failed_empty' ? copy.refreshFailed
-    : showLedger ? copy.localUsage : '';
+    : quota?.probe_timeout ? copy.probeTimeout
+      : showLedger ? copy.localUsage : '';
 
   return (
     <div className="assistant-metrics assistant-metrics--quota space-y-3 overflow-y-auto overflow-x-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 text-xs"
       data-status={status} data-freshness={freshness}>
       <div className="flex items-center justify-between gap-2 whitespace-nowrap border-b border-[var(--card-border)] pb-2">
         <div className="min-w-0 truncate font-semibold text-[var(--foreground)]">{quota?.provider_label || providerLabel || provider || copy.label}</div>
-        <span className="assistant-quota__badge shrink-0 text-[var(--muted-foreground)]" data-tone={badge === copy.refreshFailed ? 'error' : undefined}>{badge}</span>
+        <span className="assistant-quota__badge shrink-0 text-[var(--muted-foreground)]" data-tone={badge === copy.refreshFailed || badge === copy.probeTimeout ? 'error' : undefined}>{badge}</span>
       </div>
       <div className="space-y-3">
         {cooldown > 0 && <div className="space-y-1">
