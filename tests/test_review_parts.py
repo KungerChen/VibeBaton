@@ -4,7 +4,6 @@ import os
 import secrets
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -17,9 +16,7 @@ from vibebaton.review_parts import ReviewParts, SplitError, local_lineup
 from vibebaton.schemas import RunLimitPause
 
 
-def _has_inherited_ace(path):
-    # icacls 的本地化输出可能使用系统代码页，继承标记始终是 ASCII。
-    return b"(I)" in subprocess.check_output(["icacls", str(path)])
+def _has_inherited_ace(path): return b"(I)" in subprocess.check_output(["icacls", str(path)])
 
 
 class ReviewPartsTests(unittest.TestCase):
@@ -57,12 +54,9 @@ class ReviewPartsTests(unittest.TestCase):
 
     def test_icacls_localized_output(self):
         from unittest.mock import patch
-
-        run = subprocess.check_output
         for marker in ("(I)(F)", "(F)"):
             data = f"用户:{marker}".encode("gbk")
-            cmd = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({data!r})"]
-            with patch.object(subprocess, "check_output", lambda args, **kw: run(cmd, **kw)):
+            with patch.object(subprocess, "check_output", lambda *args, **kw: data):
                 self.assertEqual(_has_inherited_ace(Path(".")), marker == "(I)(F)")
 
     @unittest.skipUnless(os.name == "nt", "Windows NTFS ACL check")

@@ -218,71 +218,39 @@ _USAGE_SUMMARY_WINDOW_SEC = 7 * 24 * 3600
 
 
 def _ledger_cost(value: object) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    try:
-        amount = float(value)
-    except (OverflowError, ValueError):
-        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)): return None
+    try: amount = float(value)
+    except (OverflowError, ValueError): return None
     return amount if math.isfinite(amount) and amount >= 0 else None
-
-
 def _ledger_row_time(row: dict[str, object]) -> float | None:
     raw = row.get("time")
-    if not isinstance(raw, str) or not raw.strip():
-        return None
+    if not isinstance(raw, str) or not raw.strip(): return None
     text = raw.strip()
-    iso_text = f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
     try:
-        stamp = datetime.fromisoformat(iso_text)
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
-        return stamp.timestamp()
-    except (ValueError, OverflowError, OSError):
-        return None
-
-
-def summarize_provider_usage(
-    path: str | Path, provider: str, *, now: float | None = None,
-) -> dict[str, object]:
+        stamp = datetime.fromisoformat(f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text)
+        return (stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp).timestamp()
+    except (ValueError, OverflowError, OSError): return None
+def summarize_provider_usage(path: str | Path, provider: str, *, now: float | None = None) -> dict[str, object]:
     """Aggregate one provider's retained 7-day calls, tokens and estimated cost."""
-    ledger_path = Path(path)
-    cutoff = (time.time() if now is None else float(now)) - _USAGE_SUMMARY_WINDOW_SEC
-    calls = tokens = 0
-    cost = 0.0
+    ledger_path = Path(path); current = time.time() if now is None else float(now); cutoff = current - _USAGE_SUMMARY_WINDOW_SEC
+    calls = tokens = 0; cost = 0.0
     for source_path in (ledger_path.with_name(ledger_path.name + ".1"), ledger_path):
-        try:
-            stream = source_path.open("r", encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        try: stream = source_path.open("r", encoding="utf-8", errors="replace")
+        except OSError: continue
         with stream:
             for line in stream:
-                try:
-                    row = json.loads(line)
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(row, dict) or row.get("provider") != provider:
-                    continue
+                try: row = json.loads(line)
+                except (ValueError, RecursionError): continue
+                if not isinstance(row, dict) or row.get("provider") != provider: continue
                 stamp = _ledger_row_time(row)
-                if stamp is not None and stamp < cutoff:
-                    continue
+                if stamp is None or stamp < cutoff or stamp > current: continue
                 calls += 1
                 counts = row.get("tokens")
                 if isinstance(counts, dict):
-                    for key in ("prompt_tokens", "completion_tokens"):
-                        value = counts.get(key)
-                        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-                            tokens += value
+                    tokens += sum(value for key in ("prompt_tokens", "completion_tokens")
+                                  if isinstance(value := counts.get(key), int) and not isinstance(value, bool) and value > 0)
                 amount = _ledger_cost(row.get("reported_cost_usd"))
-                if amount is None:
-                    amount = _ledger_cost(row.get("api_estimated_cost_usd"))
-                if amount is not None:
-                    cost += amount
-    if not math.isfinite(cost):
-        cost = 0.0
-    return {
-        "calls": calls,
-        "tokens": tokens,
-        "estimated_cost_usd": round(cost, 6),
-        "period": USAGE_SUMMARY_PERIOD,
-    }
+                if amount is None: amount = _ledger_cost(row.get("api_estimated_cost_usd"))
+                if amount is not None: cost += amount
+    if not math.isfinite(cost): cost = 0.0
+    return {"calls": calls, "tokens": tokens, "estimated_cost_usd": round(cost, 6), "period": USAGE_SUMMARY_PERIOD}

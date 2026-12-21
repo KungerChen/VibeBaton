@@ -182,162 +182,106 @@ class QuotaParserTests(unittest.TestCase):
         self.assertFalse(openai_billing.reliable_reset)
 
 
+def _w(window: str, remaining_percent: float, reset_at: int | None) -> dict[str, object]:
+    return {"window": window, "remaining_percent": remaining_percent, "reset_at": reset_at}
+
 class PassiveQuotaWindowTests(unittest.TestCase):
     def setUp(self) -> None:
-        clear_passive_quota_snapshots()
-        self.addCleanup(clear_passive_quota_snapshots)
+        clear_passive_quota_snapshots(); self.addCleanup(clear_passive_quota_snapshots)
 
     def test_claude_and_codex_dual_window_fixtures(self) -> None:
-        claude = _fixture("claude_rate_limit_windows.jsonl")
-        codex = _fixture("codex_rate_limit_windows.jsonl")
-        expected_claude = [
-            {"window": "5h", "remaining_percent": 72.0, "reset_at": 1797063000},
-            {"window": "weekly", "remaining_percent": 60.0, "reset_at": 1797657600},
-        ]
-        expected_codex = [
-            {"window": "5h", "remaining_percent": 75.0, "reset_at": 1797653459},
-            {"window": "weekly", "remaining_percent": 90.0, "reset_at": 1798258259},
-        ]
-        self.assertEqual(parse_claude_quota_windows(claude), expected_claude)
-        self.assertEqual(parse_codex_quota_windows(codex), expected_codex)
-        self.assertEqual(parse_passive_quota_windows("claude_sub", claude), expected_claude)
-        self.assertEqual(parse_passive_quota_windows("codex_sub", codex), expected_codex)
-        self.assertEqual(parse_passive_quota_windows("agy_sub", claude), [])
-        self.assertEqual(parse_passive_quota_windows("claude_sub", ""), [])
+        claude, codex = _fixture("claude_rate_limit_windows.jsonl"), _fixture("codex_rate_limit_windows.jsonl")
+        expected_claude = [_w("5h", 72.0, 1797063000), _w("weekly", 60.0, 1797657600)]
+        expected_codex = [_w("5h", 75.0, 1797653459), _w("weekly", 90.0, 1798258259)]
+        self.assertEqual((parse_claude_quota_windows(claude), parse_codex_quota_windows(codex),
+                          parse_passive_quota_windows("claude_sub", claude), parse_passive_quota_windows("codex_sub", codex)),
+                         (expected_claude, expected_codex, expected_claude, expected_codex))
+        self.assertEqual((parse_passive_quota_windows("agy_sub", claude), parse_passive_quota_windows("claude_sub", "")), ([], []))
         for value in (None, 123, b"{}"):
-            self.assertEqual(parse_claude_quota_windows(value), [])
-            self.assertEqual(parse_codex_quota_windows(value), [])
+            self.assertEqual((parse_claude_quota_windows(value), parse_codex_quota_windows(value)), ([], []))
 
     def test_missing_and_invalid_fields_are_dropped_and_valid_windows_kept(self) -> None:
-        self.assertEqual(
-            parse_claude_quota_windows(_fixture("claude_malformed_windows.jsonl")),
-            [{"window": "5h", "remaining_percent": 90.0, "reset_at": 1797063000}],
-        )
-        self.assertEqual(
-            parse_codex_quota_windows(_fixture("codex_malformed_windows.jsonl")),
-            [{"window": "5h", "remaining_percent": 80.0, "reset_at": 1797653459}],
-        )
-        # Missing reset is tolerated only for a full (100%) window, matching M1-T1.
-        full = json.dumps({"type": "rate_limit_event", "rate_limit_info": {
-            "rateLimitType": "weekly", "utilization": 0.0,
-        }})
-        self.assertEqual(parse_claude_quota_windows(full), [
-            {"window": "weekly", "remaining_percent": 100.0, "reset_at": None},
-        ])
-        # Later valid buckets override earlier ones; later malformed buckets do not.
-        codex = "\n".join([
-            json.dumps({"rate_limits": {"primary": {"used_percent": 10, "window_minutes": 300, "resets_at": 1797000000}}}),
-            json.dumps({"rate_limits": {"primary": {"used_percent": 30, "window_minutes": 300, "resets_at": 1797000100}}}),
-            json.dumps({"rate_limits": {"primary": {"used_percent": 999, "window_minutes": 300, "resets_at": 1797000200}}}),
-        ])
-        self.assertEqual(parse_codex_quota_windows(codex), [
-            {"window": "5h", "remaining_percent": 70.0, "reset_at": 1797000100},
-        ])
+        self.assertEqual(parse_claude_quota_windows(_fixture("claude_malformed_windows.jsonl")), [_w("5h", 90.0, 1797063000)])
+        self.assertEqual(parse_codex_quota_windows(_fixture("codex_malformed_windows.jsonl")), [_w("5h", 80.0, 1797653459)])
+        def claude(info): return json.dumps({"type": "rate_limit_event", "rate_limit_info": info})
+        def codex(limits): return json.dumps({"rate_limits": limits})
+        self.assertEqual(parse_claude_quota_windows(claude({"rateLimitType": "weekly", "utilization": 0.0})),
+                         [_w("weekly", 100.0, None)])
+        self.assertEqual(parse_codex_quota_windows(codex({"primary": {"used_percent": 0, "window_minutes": 300}})),
+                         [_w("5h", 100.0, None)])
+        for bad in ("invalid", True, False, ""):
+            self.assertEqual(parse_claude_quota_windows(claude({"rateLimitType": "weekly", "utilization": 0, "resetsAt": bad})), [])
+            self.assertEqual(parse_codex_quota_windows(codex({
+                "primary": {"used_percent": 0, "window_minutes": 300, "resets_at": bad},
+            })), [])
+        self.assertEqual(parse_claude_quota_windows("\n".join([
+            claude({"rateLimitType": "five_hour", "resetsAt": 1797000000, "utilization": 0.3}),
+            claude({"rateLimitType": "five_hour", "utilization": 0, "resetsAt": "invalid"}),
+        ])), [_w("5h", 70.0, 1797000000)])
+        self.assertEqual(parse_codex_quota_windows("\n".join([
+            codex({"primary": {"used_percent": 30, "window_minutes": 300, "resets_at": 1797000100}}),
+            codex({"primary": {"used_percent": 0, "window_minutes": 300, "resets_at": True}}),
+        ])), [_w("5h", 70.0, 1797000100)])
+        self.assertEqual(parse_codex_quota_windows("\n".join([
+            codex({"primary": {"used_percent": 10, "window_minutes": 300, "resets_at": 1797000000}}),
+            codex({"primary": {"used_percent": 30, "window_minutes": 300, "resets_at": 1797000100}}),
+            codex({"primary": {"used_percent": 999, "window_minutes": 300, "resets_at": 1797000200}}),
+        ])), [_w("5h", 70.0, 1797000100)])
 
     def test_passive_snapshot_store_is_provider_keyed_numeric_and_detached(self) -> None:
-        claude = _fixture("claude_rate_limit_windows.jsonl")
-        codex = _fixture("codex_rate_limit_windows.jsonl")
-        wrote = record_passive_quota_windows("claude_sub", claude, now=1797063000.9)
-        self.assertEqual([w["window"] for w in wrote], ["5h", "weekly"])
+        claude, codex = _fixture("claude_rate_limit_windows.jsonl"), _fixture("codex_rate_limit_windows.jsonl")
+        self.assertEqual([w["window"] for w in record_passive_quota_windows("claude_sub", claude, now=1797063000.9)], ["5h", "weekly"])
         record_passive_quota_windows("codex_sub", codex, now=1797063005)
-        claude_snap = get_passive_quota_snapshot("claude_sub")
-        assert claude_snap is not None
-        self.assertEqual(set(claude_snap), {"provider", "windows", "fetched_at"})
-        self.assertEqual(claude_snap["provider"], "claude_sub")
-        self.assertEqual(claude_snap["fetched_at"], 1797063000)
-        self.assertEqual(claude_snap["windows"][0], {"window": "5h", "remaining_percent": 72.0, "reset_at": 1797063000})
-        codex_snap = get_passive_quota_snapshot("codex_sub")
-        assert codex_snap is not None
-        self.assertEqual(codex_snap["fetched_at"], 1797063005)
-        self.assertEqual(codex_snap["windows"][1]["remaining_percent"], 90.0)
+        claude_snap, codex_snap = get_passive_quota_snapshot("claude_sub"), get_passive_quota_snapshot("codex_sub")
+        assert claude_snap is not None and codex_snap is not None
+        self.assertEqual((set(claude_snap), claude_snap["provider"], claude_snap["fetched_at"],
+                          claude_snap["windows"][0], codex_snap["fetched_at"], codex_snap["windows"][1]["remaining_percent"]),
+                         ({"provider", "windows", "fetched_at"}, "claude_sub", 1797063000, _w("5h", 72.0, 1797063000), 1797063005, 90.0))
         serialized = json.dumps({"claude": claude_snap, "codex": codex_snap})
-        self.assertNotIn("SECRET_", serialized)
-        self.assertNotIn("description", serialized)
+        self.assertNotIn("SECRET_", serialized); self.assertNotIn("description", serialized)
         claude_snap["windows"][0]["remaining_percent"] = 1.0
-        fresh = get_passive_quota_snapshot("claude_sub")
-        assert fresh is not None
+        fresh = get_passive_quota_snapshot("claude_sub"); assert fresh is not None
         self.assertEqual(fresh["windows"][0]["remaining_percent"], 72.0)
-        # Empty/invalid streams and unknown providers never overwrite or create snapshots.
         self.assertEqual(record_passive_quota_windows("claude_sub", "not json", now=1797999999), [])
-        kept = get_passive_quota_snapshot("claude_sub")
-        assert kept is not None
-        self.assertEqual(kept["fetched_at"], 1797063000)
-        self.assertIsNone(get_passive_quota_snapshot("agy_sub"))
-        self.assertEqual(record_passive_quota_windows("", claude), [])
-
-    def test_passive_snapshot_store_is_thread_safe(self) -> None:
-        claude = _fixture("claude_rate_limit_windows.jsonl")
-        codex = _fixture("codex_rate_limit_windows.jsonl")
+        kept = get_passive_quota_snapshot("claude_sub"); assert kept is not None
+        self.assertEqual((kept["fetched_at"], get_passive_quota_snapshot("agy_sub"), record_passive_quota_windows("", claude)),
+                         (1797063000, None, []))
         errors: list[BaseException] = []
-
         def worker(index: int) -> None:
             try:
                 for i in range(20):
-                    if index % 2:
-                        record_passive_quota_windows("claude_sub", claude, now=1797063000 + i)
-                        snap = get_passive_quota_snapshot("claude_sub")
-                    else:
-                        record_passive_quota_windows("codex_sub", codex, now=1797063000 + i)
-                        snap = get_passive_quota_snapshot("codex_sub")
-                    assert snap is not None and len(snap["windows"]) == 2
-            except BaseException as exc:
-                errors.append(exc)
-
+                    provider, text = ("claude_sub", claude) if index % 2 else ("codex_sub", codex)
+                    record_passive_quota_windows(provider, text, now=1797063000 + i)
+                    snap = get_passive_quota_snapshot(provider); assert snap is not None and len(snap["windows"]) == 2
+            except BaseException as exc: errors.append(exc)
         threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join(timeout=5)
-        self.assertEqual(errors, [])
-        self.assertFalse(any(thread.is_alive() for thread in threads))
+        for thread in threads: thread.start()
+        for thread in threads: thread.join(timeout=5)
+        self.assertEqual((errors, any(thread.is_alive() for thread in threads)), ([], False))
 
     def test_zero_percent_window_never_derives_cooldown_and_existing_rules_hold(self) -> None:
         now = 1797063000.0
-        zero_claude = json.dumps({
-            "type": "rate_limit_event",
-            "rate_limit_info": {
-                "status": "allowed", "rateLimitType": "five_hour",
-                "resetsAt": int(now), "utilization": 1.0,
-            },
-        })
-        zero_codex = json.dumps({
-            "type": "event_msg",
-            "payload": {"rate_limits": {"secondary": {
-                "used_percent": 100, "window_minutes": 10080, "resets_at": int(now),
-            }}},
-        })
+        zero_claude = json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "rateLimitType": "five_hour", "resetsAt": int(now), "utilization": 1.0}})
+        zero_codex = json.dumps({"type": "event_msg", "payload": {"rate_limits": {"secondary": {
+            "used_percent": 100, "window_minutes": 10080, "resets_at": int(now)}}}})
         record_passive_quota_windows("claude_sub", zero_claude, now=now)
         record_passive_quota_windows("codex_sub", zero_codex, now=now)
-        claude_snap = get_passive_quota_snapshot("claude_sub")
-        codex_snap = get_passive_quota_snapshot("codex_sub")
+        claude_snap, codex_snap = get_passive_quota_snapshot("claude_sub"), get_passive_quota_snapshot("codex_sub")
         assert claude_snap is not None and codex_snap is not None
-        self.assertEqual(claude_snap["windows"], [{"window": "5h", "remaining_percent": 0.0, "reset_at": 1797063000}])
-        self.assertEqual(codex_snap["windows"], [{"window": "weekly", "remaining_percent": 0.0, "reset_at": 1797063000}])
+        self.assertEqual((claude_snap["windows"], codex_snap["windows"]),
+                         ([_w("5h", 0.0, 1797063000)], [_w("weekly", 0.0, 1797063000)]))
         serialized = json.dumps([claude_snap, codex_snap])
-        self.assertNotIn("cooldown_until", serialized)
-        self.assertNotIn("billing_exhausted", serialized)
-
+        self.assertNotIn("cooldown_until", serialized); self.assertNotIn("billing_exhausted", serialized)
         claude_wall = parse_quota_signal("claude_sub", stderr="You've hit your session limit · resets 5pm", now=now)
-        self.assertEqual(claude_wall.quota_kind, "window_cooldown")
-        self.assertIsNone(claude_wall.reset_at)
-        self.assertFalse(claude_wall.reliable_reset)
-
+        self.assertEqual((claude_wall.quota_kind, claude_wall.reset_at, claude_wall.reliable_reset), ("window_cooldown", None, False))
         dsh_text = parse_quota_signal("dsh_opencode", stderr="Rate limit reached. Please try again in 6.514s.", now=now)
-        self.assertEqual(dsh_text.quota_kind, "window_cooldown")
-        self.assertAlmostEqual(dsh_text.retry_after_sec or 0.0, 6.514)
-        self.assertIsNone(dsh_text.reset_at)
-        self.assertFalse(dsh_text.reliable_reset)
-
+        self.assertEqual((dsh_text.quota_kind, round(dsh_text.retry_after_sec or 0.0, 3), dsh_text.reset_at,
+                          dsh_text.reliable_reset), ("window_cooldown", 6.514, None, False))
         agy_text = parse_quota_signal("agy_sub", stderr="Please try again in 30s", now=now)
-        self.assertEqual(agy_text.retry_after_sec, 30.0)
-        self.assertIsNone(agy_text.reset_at)
-        self.assertFalse(agy_text.reliable_reset)
-
+        self.assertEqual((agy_text.retry_after_sec, agy_text.reset_at, agy_text.reliable_reset), (30.0, None, False))
         billing = parse_quota_signal("claude_sub", stderr="Your credit balance is too low", now=now)
-        self.assertEqual(billing.quota_kind, "billing_exhausted")
-        self.assertIsNone(billing.reset_at)
-        self.assertFalse(billing.reliable_reset)
-
+        self.assertEqual((billing.quota_kind, billing.reset_at, billing.reliable_reset), ("billing_exhausted", None, False))
 
 class DshHaystackAndCliRunnerTests(unittest.TestCase):
     def test_rate_limit_haystack_ignores_benign_dsh_events_and_keeps_errors(self) -> None:
