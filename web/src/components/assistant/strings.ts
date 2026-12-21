@@ -1,7 +1,7 @@
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type {
   AssistantConfig, AssistantDataErrorCode, AssistantExportRequest, BuiltinAvatarId, CardAction,
-  ConversationMode, LogRecord, PersonalityPresetId, Tier,
+  ConversationMode, LogRecord, PersonalityPresetId, QuotaWindowName, Tier,
 } from './types';
 
 const en = {
@@ -60,11 +60,13 @@ const en = {
   },
   quota: {
     label: 'Quota',
-    loading: 'Syncing...',
     refresh: 'Sync quota',
-    synced: 'Just synced',
-    syncFailed: 'Sync failed',
-    failed: 'Quota could not be updated.',
+    refreshFailed: 'Refresh failed',
+    localUsage: 'Local usage',
+    windows: { '5h': 'Every 5 hours', weekly: 'Weekly' } satisfies Record<QuotaWindowName, string>,
+    calls: 'Calls',
+    tokens: 'Tokens',
+    cost: 'Est. cost',
     unavailable: 'Quota details unavailable',
     remaining: 'Remaining {percent}%',
     low: 'Low quota',
@@ -402,11 +404,13 @@ const zh: typeof en = {
   },
   quota: {
     label: '额度',
-    loading: '同步中…',
     refresh: '同步额度',
-    synced: '刚刚同步',
-    syncFailed: '同步失败',
-    failed: '额度同步失败。',
+    refreshFailed: '刷新失败',
+    localUsage: '本地用量',
+    windows: { '5h': '每 5 小时', weekly: '每周' },
+    calls: '调用次数',
+    tokens: 'Tokens',
+    cost: '估算费用',
     unavailable: '暂无额度详情',
     remaining: '剩余 {percent}%',
     low: '余量较低',

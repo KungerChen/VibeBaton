@@ -1,0 +1,137 @@
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, expect, test, vi } from 'vitest';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import type { AssistantApiClient } from './api';
+import { createAssistantStore } from './assistantStore';
+import { QuotaPopover } from './QuotaPopover';
+import type { AssistantQuota } from './types';
+
+let root: Root | undefined;
+const NOW = Date.UTC(2026, 11, 21, 12) / 1000;
+const base: AssistantQuota = {
+  provider: 'claude_sub', provider_label: 'Claude', remaining_percent: null, reset_at: null,
+  cooldown_until: null, requests: null, monthly_cost_usd: null, unlimited: false,
+};
+const FORBIDDEN = /official|rate_limit_event|stream|ledger|CLI|API|source|官方|接口|来源|台账/i;
+
+afterEach(() => {
+  if (root) act(() => root!.unmount());
+  root = undefined;
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+async function renderQuota(locale: 'en' | 'zh', ...responses: (AssistantQuota | Error)[]) {
+  if (root) act(() => root!.unmount());
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW * 1000);
+  const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+  root = mounted as unknown as Root;
+  const fetchQuota = vi.fn<AssistantApiClient['fetchQuota']>();
+  for (const response of responses) {
+    if (response instanceof Error) fetchQuota.mockRejectedValueOnce(response);
+    else fetchQuota.mockResolvedValueOnce(response);
+  }
+  const startChat = vi.fn() as unknown as AssistantApiClient['startChat'];
+  const compactSession = vi.fn<AssistantApiClient['compactSession']>();
+  const store = createAssistantStore({ startChat, compactSession, fetchQuota });
+  await act(async () => { root!.render(createElement(QuotaPopover, { store, locale, provider: base.provider })); });
+  return { container, store, fetchQuota };
+}
+
+const bars = (container: TestElement) => collectElements(container, (el) => el.attributes.role === 'progressbar');
+const fill = (bar: TestElement) => bar.childNodes[0] as TestElement;
+const header = (container: TestElement) => collectElements(container, (el) => el.className.includes('assistant-quota__badge'))[0];
+const freshness = (container: TestElement) => (container.childNodes[0] as TestElement).attributes['data-freshness'];
+const footer = (container: TestElement) => collectElements(container, (el) => el.className.includes('assistant-quota__footer'))[0];
+
+test('renders each group as 5h then weekly meters with a warning color at or below 25%', async () => {
+  const { container } = await renderQuota('en', {
+    ...base, source: 'official_cli', remaining_percent: 20, reset_at: NOW + 7200,
+    groups: [
+      { id: 'default', windows: [
+        { window: 'weekly', remaining_percent: 64, reset_at: NOW + 3 * 86400 },
+        { window: '5h', remaining_percent: 20, reset_at: NOW + 7200 },
+      ] },
+      { id: 'Gemini Pro', windows: [{ window: '5h', remaining_percent: 90, reset_at: NOW + 1800 }] },
+    ],
+  });
+  const meters = bars(container);
+  expect(meters.map((bar) => bar.attributes['aria-label'])).toEqual(['Every 5 hours', 'Weekly', 'Every 5 hours']);
+  expect(meters.map((bar) => fill(bar).style.width)).toEqual(['20%', '64%', '90%']);
+  expect(fill(meters[0]).style.background).toBe('var(--warning)');
+  expect(meters[0].attributes['aria-valuetext']).toBe('Low quota · Remaining 20%');
+  expect(fill(meters[1]).style.background ?? '').toBe('');
+  expect(container.textContent).toContain('Remaining 64% · Resets in 3 days');
+  expect(container.textContent).toContain('Gemini Pro');
+  expect(collectElements(container, (el) => 'data-group' in el.attributes)
+    .map((group) => group.childNodes[0].textContent)).toEqual(['default', 'Gemini Pro']);
+  expect(header(container).textContent).toBe('');
+  expect(container.textContent).not.toMatch(FORBIDDEN);
+});
+
+test('omits the countdown for a full window without a reset time', async () => {
+  const { container } = await renderQuota('zh', {
+    ...base, remaining_percent: 100,
+    groups: [{ id: 'default', windows: [{ window: '5h', remaining_percent: 100, reset_at: null }] }],
+  });
+  const row = bars(container)[0].parentNode!;
+  expect(row.textContent).toBe('每 5 小时剩余 100%');
+  expect(container.textContent).not.toContain('重置');
+  expect(container.textContent).not.toContain('default');
+});
+
+test('falls back to the three-column local usage, then to the empty message', async () => {
+  const ledger = { calls: 6, tokens: 84_000, estimated_cost_usd: 0.28, period: '7d' };
+  const { container, store } = await renderQuota('zh', { ...base, source: 'local_ledger', local_ledger: ledger },
+    { ...base, source: 'none', local_ledger: { ...ledger, calls: 0, tokens: 0, estimated_cost_usd: 0 } });
+  const grid = collectElements(container, (el) => 'data-ledger' in el.attributes)[0];
+  expect(grid.childNodes.map((cell) => cell.textContent)).toEqual(['调用次数6', 'Tokens8.4万', '估算费用$0.28']);
+  expect(header(container).textContent).toBe('本地用量');
+  expect(bars(container)).toHaveLength(0);
+  expect(container.textContent).not.toMatch(FORBIDDEN);
+
+  await act(async () => { await store.refreshQuota(base.provider, true); });
+  expect(collectElements(container, (el) => 'data-ledger' in el.attributes)).toHaveLength(0);
+  expect(container.textContent).toContain('暂无额度详情');
+  expect(header(container).textContent).toBe('');
+});
+
+test('shows a short header word only for failed refreshes, keeping stale meters', async () => {
+  const quota = { ...base, groups: [{ id: 'default', windows: [{ window: '5h' as const, remaining_percent: 50, reset_at: null }] }] };
+  const { container, store } = await renderQuota('zh', quota, new Error('offline'));
+  expect(freshness(container)).toBe('ok_data');
+  expect(header(container).textContent).toBe('');
+
+  await act(async () => { await store.refreshQuota(base.provider, true); });
+  expect(freshness(container)).toBe('failed_stale');
+  expect(header(container).textContent).toBe('刷新失败');
+  expect(bars(container)).toHaveLength(1);
+
+  const failed = await renderQuota('zh', new Error('offline'));
+  expect(freshness(failed.container)).toBe('failed_empty');
+  expect(header(failed.container).textContent).toBe('刷新失败');
+  expect(failed.container.textContent).toContain('暂无额度详情');
+
+  const empty = await renderQuota('en', { ...base });
+  expect(freshness(empty.container)).toBe('ok_empty');
+  expect(header(empty.container).textContent).toBe('');
+  expect(empty.container.textContent).toContain('Quota details unavailable');
+});
+
+test('keeps the footer on one line with a flat icon refresh button', async () => {
+  const { container, fetchQuota } = await renderQuota('en', { ...base, remaining_percent: 80 }, { ...base, remaining_percent: 70 });
+  const row = footer(container);
+  expect(row.className.split(' ')).toContain('whitespace-nowrap');
+  expect(collectElements(row, (el) => el.tagName === 'A')).toHaveLength(0);
+  const [button] = collectElements(row, (el) => el.tagName === 'BUTTON');
+  expect(button.attributes.type).toBe('button');
+  expect(button.attributes['aria-label']).toBe('Sync quota');
+  expect(button.className).toContain('assistant-metrics__flat');
+  expect(button.textContent).toBe('');
+  expect(collectElements(button, (el) => el.tagName.toLowerCase() === 'svg')).toHaveLength(1);
+  await act(async () => { (propsOf(button).onClick as () => void)(); });
+  expect(fetchQuota).toHaveBeenLastCalledWith(base.provider, true);
+  expect(bars(container)[0].attributes['aria-valuenow']).toBe('70');
+});

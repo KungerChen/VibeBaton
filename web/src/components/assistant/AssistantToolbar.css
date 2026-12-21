@@ -196,3 +196,6 @@
 @container (max-width: 320px) {
   .assistant-tools__meters > button:not([data-alert], [data-cooling], [data-unlimited]) > span:last-child { display: none; }
 }
+
+.assistant-metrics .assistant-quota__refresh { padding: 2px; border: 0; border-radius: 4px; text-decoration: none; }
+.assistant-quota__badge[data-tone="error"] { color: var(--error); }

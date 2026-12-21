@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 import type { Locale } from '../../i18n/messages';
-import { useAssistantStore, useQuotaCooldown, type AssistantStore } from './assistantStore';
+import { quotaFreshness, useAssistantStore, useQuotaCooldown, type AssistantStore } from './assistantStore';
 import { ASSISTANT_STRINGS, formatDollars, formatQuotaRecovery } from './strings';
+import type { QuotaWindow } from './types';
 import './assistantMetrics.css';
 
 interface QuotaPopoverProps {
@@ -12,6 +13,8 @@ interface QuotaPopoverProps {
   onSwitchModel?: () => void;
 }
 
+type QuotaCopy = (typeof ASSISTANT_STRINGS)[Locale]['quota'];
+
 function relativeTime(deadline: number, locale: Locale): string {
   const seconds = Math.max(0, deadline - Date.now() / 1000);
   const format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
@@ -21,6 +24,30 @@ function relativeTime(deadline: number, locale: Locale): string {
   return locale === 'zh' ? relative.replace(/^(\d+)(?=\p{L})/u, '$1 ') : relative;
 }
 
+function Meter({ label, value, resetAt, locale, copy }: {
+  label: string; value: number; resetAt: number | null; locale: Locale; copy: QuotaCopy;
+}) {
+  const percent = Math.round(Math.max(0, Math.min(100, value)));
+  const low = value <= 25;
+  const remaining = copy.remaining.replace('{percent}', String(percent));
+  const reset = resetAt != null ? copy.reset.replace('{time}', relativeTime(resetAt, locale)) : '';
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2 whitespace-nowrap tabular-nums text-[var(--muted-foreground)]">
+        <span className="truncate">{label}</span>
+        <span className="min-w-0 truncate">{reset ? `${remaining} · ${reset}` : remaining}</span>
+      </div>
+      <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--secondary)]" role="progressbar"
+        aria-label={label} aria-valuenow={percent} aria-valuetext={low ? `${copy.low} · ${remaining}` : remaining}>
+        <div className="assistant-quota-meter__fill h-full rounded-full" data-low={low || undefined}
+          style={{ width: `${percent}%`, background: low ? 'var(--warning)' : undefined }} />
+      </div>
+    </div>
+  );
+}
+
+const byWindow = (a: QuotaWindow, b: QuotaWindow) => Number(a.window === 'weekly') - Number(b.window === 'weekly');
+
 export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchModel }: QuotaPopoverProps) {
   const state = useAssistantStore(store);
   const copy = ASSISTANT_STRINGS[locale].quota;
@@ -28,68 +55,72 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
   const quota = entry?.quota;
   const cooldown = useQuotaCooldown(quota);
   const rawPercent = quota?.remaining_percent;
-  const percent = rawPercent == null || !Number.isFinite(rawPercent)
-    ? null : Math.round(Math.max(0, Math.min(100, rawPercent)));
+  const percent = rawPercent != null && Number.isFinite(rawPercent) ? rawPercent : null;
+  const groups = (quota?.groups ?? []).filter((group) => group.windows.length > 0);
   const status = cooldown > 0 ? 'cooldown' : quota?.unlimited ? 'unlimited'
-    : rawPercent != null && Number.isFinite(rawPercent) && rawPercent <= 25 ? 'low' : 'normal';
+    : percent != null && percent <= 25 ? 'low' : 'normal';
   const destination = state.connection?.provider === provider ? state.connection?.dataDestination : null;
-  const hasEntry = entry !== undefined;
   useEffect(() => {
-    if (provider && !hasEntry) void store.refreshQuota(provider);
-  }, [provider, hasEntry, store]);
+    if (provider) void store.reopenQuota(provider);
+  }, [provider, store]);
 
-  const remaining = percent == null ? '' : copy.remaining.replace('{percent}', String(percent));
-  let heading = remaining;
-  let left = quota?.reset_at != null ? copy.reset.replace('{time}', relativeTime(quota.reset_at, locale)) : '';
-  let right = quota?.requests != null
-    ? copy.requests.replace('{count}', new Intl.NumberFormat(locale).format(quota.requests)) : '';
-  if (status === 'cooldown') {
-    heading = copy.coolingHeading.replace('{time}', formatQuotaRecovery(cooldown, locale));
-    left = copy.windowLimit;
-    right = onSwitchModel ? copy.switchHint : '';
-  } else if (status === 'unlimited' || (!remaining && quota?.monthly_cost_usd != null)) {
-    heading = quota?.monthly_cost_usd != null ? copy.month.replace('{cost}', formatDollars(quota.monthly_cost_usd, locale)) : '';
-    if (status === 'unlimited') left = copy.unlimited;
-  } else if (!remaining && !left && !right && !entry?.loading && !entry?.error) {
-    left = copy.unavailable;
-  }
-  const sync = entry?.loading ? copy.loading : entry?.error ? copy.syncFailed : quota ? copy.synced : copy.refresh;
+  const nf = new Intl.NumberFormat(locale);
+  const notes = [
+    quota?.monthly_cost_usd != null ? copy.month.replace('{cost}', formatDollars(quota.monthly_cost_usd, locale)) : '',
+    quota?.unlimited ? copy.unlimited : '',
+    quota?.requests != null ? copy.requests.replace('{count}', nf.format(quota.requests)) : '',
+  ].filter(Boolean).join(' · ');
+  const legacy = !groups.length && percent != null && !quota?.unlimited;
+  const ledger = quota?.local_ledger;
+  const showLedger = !groups.length && !legacy && !notes && cooldown <= 0
+    && !!ledger && (ledger.calls > 0 || ledger.tokens > 0 || ledger.estimated_cost_usd > 0);
+  const empty = !groups.length && !legacy && !notes && !showLedger && cooldown <= 0;
+  const freshness = quotaFreshness(entry);
+  const badge = freshness === 'failed_stale' || freshness === 'failed_empty' ? copy.refreshFailed
+    : showLedger ? copy.localUsage : '';
 
   return (
-    <div className="assistant-metrics assistant-metrics--quota space-y-3 overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 text-xs"
-      data-status={status}>
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--card-border)] pb-2">
-        <div className="font-semibold text-[var(--foreground)]">{quota?.provider_label || providerLabel || provider || copy.label}</div>
-        <span className="tabular-nums text-[var(--muted-foreground)]">{heading}</span>
+    <div className="assistant-metrics assistant-metrics--quota space-y-3 overflow-y-auto overflow-x-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 text-xs"
+      data-status={status} data-freshness={freshness}>
+      <div className="flex items-center justify-between gap-2 whitespace-nowrap border-b border-[var(--card-border)] pb-2">
+        <div className="min-w-0 truncate font-semibold text-[var(--foreground)]">{quota?.provider_label || providerLabel || provider || copy.label}</div>
+        <span className="assistant-quota__badge shrink-0 text-[var(--muted-foreground)]" data-tone={badge === copy.refreshFailed ? 'error' : undefined}>{badge}</span>
       </div>
-      <div className="space-y-2">
-        {(status === 'normal' || status === 'low') && percent !== null && (
-          <div className="h-2 w-full overflow-hidden rounded-full border border-[var(--card-border)] bg-[var(--background)]"
-            role="progressbar" aria-label={copy.label} aria-valuenow={percent}
-            aria-valuetext={status === 'low' ? `${copy.low} · ${remaining}` : remaining}>
-            <div className="assistant-quota-meter__fill h-full rounded-full" style={{ width: `${percent}%` }} />
+      <div className="space-y-3">
+        {cooldown > 0 && <div className="space-y-1">
+          <div className="font-medium tabular-nums text-[var(--foreground)]">
+            {copy.coolingHeading.replace('{time}', formatQuotaRecovery(cooldown, locale))}
           </div>
-        )}
-        <div className="flex items-center justify-between gap-2 tabular-nums text-[var(--muted-foreground)]">
-          <span>{left}</span>
-          <span>{right}</span>
-        </div>
-        {status === 'cooldown' && onSwitchModel && (
-          <div className="pt-1">
-            <button type="button"
-              className="assistant-metrics__ui-button w-full cursor-pointer rounded-md border border-[var(--card-border)] bg-[var(--secondary)] px-2.5 py-1.5 font-medium text-[var(--foreground)]"
-              onClick={onSwitchModel}>{copy.switchModel}</button>
-          </div>
-        )}
+          <div className="text-[var(--muted-foreground)]">{copy.windowLimit}</div>
+          {onSwitchModel && <button type="button"
+            className="assistant-metrics__ui-button mt-1 w-full cursor-pointer rounded-md border border-[var(--card-border)] bg-[var(--secondary)] px-2.5 py-1.5 font-medium text-[var(--foreground)]"
+            onClick={onSwitchModel}>{copy.switchModel}</button>}
+        </div>}
+        {groups.map((group) => <div key={group.id} className="space-y-2" data-group={group.id}>
+          {(groups.length > 1 || group.id !== 'default') && <div className="truncate font-medium text-[var(--foreground)]">{group.id}</div>}
+          {[...group.windows].sort(byWindow).map((window) => <Meter key={window.window} locale={locale} copy={copy}
+            label={copy.windows[window.window]} value={window.remaining_percent} resetAt={window.reset_at} />)}
+        </div>)}
+        {legacy && percent != null && <Meter label={copy.label} value={percent} resetAt={quota?.reset_at ?? null} locale={locale} copy={copy} />}
+        {notes && <div className="truncate tabular-nums text-[var(--muted-foreground)]">{notes}</div>}
+        {showLedger && ledger && <div className="grid grid-cols-3 gap-2 tabular-nums" data-ledger="">
+          {([[copy.calls, nf.format(ledger.calls)],
+            [copy.tokens, new Intl.NumberFormat(locale, { notation: 'compact' }).format(ledger.tokens)],
+            [copy.cost, formatDollars(ledger.estimated_cost_usd, locale)]] as const).map(([label, value]) =>
+            <div key={label} className="min-w-0">
+              <div className="truncate text-[var(--muted-foreground)]">{label}</div>
+              <div className="truncate font-medium text-[var(--foreground)]">{value}</div>
+            </div>)}
+        </div>}
+        {empty && !entry?.loading && <div className="text-[var(--muted-foreground)]">{copy.unavailable}</div>}
       </div>
-      <div className="flex items-center justify-between gap-2 border-t border-[var(--card-border)] pt-2 text-[var(--muted-foreground)]">
-        <span>{destination ? copy.dataDestination.replace('{destination}', destination) : ''}</span>
+      <div className="assistant-quota__footer flex items-center justify-between gap-2 whitespace-nowrap border-t border-[var(--card-border)] pt-2 text-[var(--muted-foreground)]">
+        <span className="min-w-0 truncate">{destination ? copy.dataDestination.replace('{destination}', destination) : ''}</span>
         {provider && (
-          <button type="button" className="assistant-metrics__ui-button assistant-metrics__flat inline-flex shrink-0 cursor-pointer items-center gap-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            aria-label={copy.refresh} aria-busy={entry?.loading || undefined} title={entry?.error ? copy.failed : undefined}
+          <button type="button" className="assistant-metrics__ui-button assistant-metrics__flat assistant-quota__refresh inline-flex shrink-0 cursor-pointer items-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            aria-label={copy.refresh} title={copy.refresh} aria-busy={entry?.loading || undefined}
             disabled={entry?.loading} onClick={() => { void store.refreshQuota(provider, true); }}>
-            <span aria-live="polite">{sync}</span>
-            <svg className={entry?.loading ? 'assistant-metrics__spinner size-3' : 'size-3'} viewBox="0 0 16 16"
+            <svg className={entry?.loading ? 'assistant-metrics__spinner size-3.5' : 'size-3.5'} viewBox="0 0 16 16"
               fill="none" aria-hidden="true">
               <path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.7M13.5 2.5v3.2h-3.2"
                 stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
