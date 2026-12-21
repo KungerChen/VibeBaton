@@ -509,6 +509,15 @@ const crossReviewSnapshot: CrossReviewSnapshot = {
   planned_calls: 6,
 };
 
+test.each([true, false])('startRun sends subscription_only=%s', async subscription_only => {
+  const { client, fetchImpl } = await localClient(Response.json({ run_id: 'run' }, { status: 201 }));
+  const payload = { launch_request_id: 'lock', rfc_markdown: '# RFC', subscription_only };
+  await client.startRun(payload);
+  expect(fetchImpl).toHaveBeenLastCalledWith('/api/runs/start', {
+    ...jsonRequest('POST', payload), signal: expect.any(AbortSignal),
+  });
+});
+
 test('startRun sends the confirmed cross-review snapshot with the panel launch', async () => {
   const started = { run_id: 'panel-run', daemon_pid: 42, status: 'STARTED' };
   const { client, fetchImpl } = await localClient(Response.json(started, { status: 201 }));

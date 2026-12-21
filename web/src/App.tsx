@@ -8,6 +8,7 @@ import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/gui
 import { recoveryRoute } from './components/guided/recoveryCopy';
 import { decisionLocatorToRoute } from './lib/decisionLocator';
 import { openDecisionInbox } from './components/guided/DecisionInbox';
+import { LaunchPolicySlot } from './components/guided/LaunchPolicySlot';
 import type { ModelUpgradeSession } from './components/guided/GuidedWorkbench';
 import { MobileWorkbench, useMobileViewport } from './components/guided/MobileWorkbench';
 import { RemoteLoginView } from './components/guided/RemoteLoginView';
@@ -178,6 +179,7 @@ function AppContent() {
   const [defaultsVersion, setDefaultsVersion] = useState(0);
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings | null>(null);
   const notificationSettingsSeq = useRef(0);
+  const [subscriptionOnly, setSubscriptionOnly] = useState<boolean>();
   const [workspaceChangeCount, setWorkspaceChangeCount] = useState(0);
   const [labLineup, setLabLineup] = useState<(LabLineupHandoff & { token: number }) | null>(null);
   const [inboxState, setInboxState] = useState<InboxResponse>({ window: 20, items: [] });
@@ -734,6 +736,7 @@ function AppContent() {
     requests.applied = requests.sent;
     setSceneMode(null);
     setSceneOfferHidden(false);
+    setSubscriptionOnly(undefined);
     setWorkspaceChangeCount((count) => count + 1);
   });
 
@@ -878,6 +881,8 @@ function AppContent() {
               onOpenGlossary={() => openGlossary()} />
           )}
           <GuidedWorkbench
+            subscriptionOnly={subscriptionOnly}
+            policySlot={(props) => <LaunchPolicySlot {...props} locale={locale} onToggle={setSubscriptionOnly} />}
             active={!inLab && route.view !== 'settings'}
             locale={locale}
             client={client}
@@ -886,7 +891,7 @@ function AppContent() {
             apiMode={mode}
             onWorkspaceLoaded={assistantStore.noteLoadedWorkspace}
             liveSnapshot={openingRunLink ? null : liveSnapshot}
-            onFollowRun={(id) => { if (!openingRunLink) void runStore.followRun(id); }}
+            onFollowRun={(id) => { setSubscriptionOnly(undefined); if (!openingRunLink) void runStore.followRun(id); }}
             onResetSession={dismissCurrentAttention}
             recentRuns={recentRuns}
             syncStatus={runSyncStatus}

@@ -46,6 +46,8 @@ import scenarioList from './brainstormScenarios.json';
 import { MarkdownView, MarkdownInline } from '../ui/MarkdownView';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
+import { summarizeLaunchPolicy, type LaunchLineupLike } from '../../lib/launchPolicy';
+import type { LaunchPolicySlotProps } from './LaunchPolicySlot';
 import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
@@ -365,7 +367,10 @@ type BrainstormLabels = (typeof MESSAGES)['en']['guided']['brainstorm'];
 
 export type LineupDraft = Pick<SavedLineupProfile, 'roles' | 'model_overrides' | 'panelists'>;
 
-export interface GuidedBrainstormStepProps extends LaunchShellProps {
+export interface GuidedBrainstormStepProps extends Omit<LaunchShellProps, 'policySlot'> {
+  policySlot?: LaunchShellProps['policySlot'] | ((props: Omit<LaunchPolicySlotProps, 'locale' | 'onToggle'>) => React.ReactNode);
+  subscriptionOnly?: boolean;
+  fallbacks?: LaunchLineupLike['fallbacks'];
   firstUse?: import('./GuidedWorkbench').FirstUseState;
   onLastUsedSaved?(): void;
   lineupEditorRequested?: boolean;
@@ -430,6 +435,7 @@ type Catalog = Pick<ModelCatalogResponse, 'models' | 'tier_recommendations' | 'r
 
 /** What a Guided launch sends besides its request ID; the confirmation is rendered from this same object. */
 export interface LaunchRequest {
+  subscription_only?: boolean;
   rfc_markdown: string;
   mode: WorkflowMode;
   lineup: WorkflowLineup;
@@ -730,7 +736,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   onBusyChange,
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
-  launchResult, active = true, sceneOffer, policySlot, onOpenSetup, onOpenProviders,
+  launchResult, active = true, sceneOffer, policySlot, subscriptionOnly, fallbacks, onOpenSetup, onOpenProviders,
   onLaunchStateChange,
   launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
@@ -811,7 +817,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   // Off each time the confirmation opens, never saved to the team or project; only the pending launch keeps it.
   const [repairAllow, setRepairAllow] = useState(false);
   const [repairChanged, setRepairChanged] = useState(false);
-  const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean } | null>(null);
+  const [confirmationState, setConfirmationState] = useState<{ rfc: string; open: boolean; blockedProviders?: string[] } | null>(null);
   // An upgrade applied in the confirmation card replaces the host's scene table for this visit.
   const [hostScenes, setHostScenes] = useState(sceneTable);
   const [scenes, setScenes] = useState(sceneTable);
@@ -1095,6 +1101,15 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const request = pendingLaunch ?? launchRequest(markdown, chosen, mode, preset,
     leanFlow, activeRecommendation, panelistsForRun, bindings, revisionLaunch ? null : scenes,
     !revisionLaunch && pauseAfterPlan);
+  const refused = confirming ? confirmationState.blockedProviders : undefined;
+  const selectedLock = subscriptionOnly ?? (refused ? true : undefined);
+  const lock = revisionLaunch ? undefined : pendingLaunch ? pendingLaunch.subscription_only : selectedLock;
+  const localSummary = summarizeLaunchPolicy({ ...request.lineup, fallbacks }, lock === true);
+  const summary = refused && lock ? { ...localSummary, blocked: true, meteredProviders: refused } : localSummary;
+  const confirmationResult: LaunchShellProps['launchResult'] = confirming && summary.blocked ? {
+    state: 'blocked', pendingCount: (launchResult?.pendingCount ?? 0) + 1,
+    items: [...(launchResult?.items ?? []), { code: 'launch_blocked', message: m3.launchPolicy.blockedTitle }],
+  } : launchResult;
   const flow = revisionLaunch ? 'inherited' : requestFlow(request, activeRecommendation);
   // A saved tagged lineup can also become stale while the blueprint is unmounted.
   const budgetChanged = selectedLineup.ready && !selectedLineup.customized && selectedLineup.budget
@@ -1556,6 +1571,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   function launch() {
     if ((!launchable && !pendingLaunch) || !session || !sessionReady || repairBlocked) return;
+    if (summary.blocked) return;
     void launchFlight.current(async () => {
       onBusyChange?.(true);
       setBusyAction('launch');
@@ -1579,7 +1595,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             (selectedLineup as RecommendedLineup & { size?: ProjectSize }).size);
         }
         const runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
-          pending: pendingLaunch, request: { ...request, ...repairFields }, onPrepared: setPendingLaunch,
+          pending: pendingLaunch, onPrepared: setPendingLaunch,
+          request: { ...request, ...repairFields, ...(lock !== undefined ? { subscription_only: lock } : {}) },
           onWarnings: (next) => { warnings = next; } });
         // The lean switch is a choice for this run only.
         guidedSession.save({ workflow: { guided_pending_launch: null, guided_lean_flow: null } });
@@ -1609,7 +1626,13 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         else onLaunched(runId);
         return runId;
       } catch (failure) {
-        if (failure instanceof RepairPlanChangedError) {
+        if (failure instanceof ApiError && failure.status === 400 && failure.data?.blocked_providers?.length) {
+          setPendingLaunch(null);
+          guidedSession.save({ workflow: { guided_pending_launch: null, launch_request_id: null } });
+          void guidedSession.flush().catch(() => {});
+          const blockedProviders = failure.data.blocked_providers;
+          setConfirmationState(current => current && { ...current, blockedProviders });
+        } else if (failure instanceof RepairPlanChangedError) {
           // No run was created. Drop the stale authorization and its request ID, show the new path and ask again.
           setPendingLaunch(null);
           guidedSession.save({ workflow: { guided_pending_launch: null, launch_request_id: null } });
@@ -1876,7 +1899,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         )}
         {shownRecommendation ? (
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
-            active={active} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
+            active={active} launchResult={confirmationResult} sceneOffer={sceneOffer}
+            policySlot={typeof policySlot === 'function'
+              ? !revisionLaunch && policySlot({ summary, subscriptionOnly: lock === true, disabled: busy || !!pendingLaunch })
+              : policySlot}
             onOpenSetup={onOpenSetup} onOpenProviders={onOpenProviders}
             primary={!suppressPrimary && !confirmRestart}
             lineupEditorRequested={lineupEditorRequested}

@@ -44,7 +44,7 @@ import {
   ContextDrawer, DrawerPanel, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
   TaskDecisionPolicyEditor, type DrawerOwner,
 } from './ContextDrawer';
-import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
+import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type GuidedBrainstormStepProps, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
 import {
   cleanHumanPrompt,
@@ -810,7 +810,9 @@ export interface ModelUpgradeSession {
   onSkip(fingerprints: readonly string[]): void;
 }
 
-export interface GuidedWorkbenchProps extends LaunchShellSlots {
+export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot'> {
+  policySlot?: GuidedBrainstormStepProps['policySlot'];
+  subscriptionOnly?: boolean;
   /** The app keeps the workbench mounted while the Lab is open. */
   active?: boolean;
   route?: Exclude<Route, { view: 'settings' }> | null;
@@ -874,7 +876,7 @@ export interface GuidedWorkbenchProps extends LaunchShellSlots {
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 const RecoveryDialog = lazy(() => import('./RecoveryDialog'));
 
-export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
+export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnly, active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
@@ -935,6 +937,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
   }, []);
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
+  const [projectPolicy, setProjectPolicy] = useState<Pick<GuidedBrainstormStepProps, 'subscriptionOnly' | 'fallbacks'>>({});
   const [projectApprovalPolicy, setProjectApprovalPolicy] = useState<ApprovalPolicySummary | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   /** The workspace info read behind `workspacePath`; its `config_is_default` reaches the launch bar. */
@@ -1120,8 +1123,15 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
     if (!active || shownStep !== 'brainstorm' || mode !== 'local' || typeof client.getRolesConfig !== 'function') return;
     let current = true;
     void client.getRolesConfig().then(
-      (config) => { if (current) setProjectApprovalPolicy(config.policies?.approval_policy ?? null); },
-      () => { if (current) setProjectApprovalPolicy(null); },
+      (config) => {
+        if (!current) return;
+        setProjectApprovalPolicy(config.policies?.approval_policy ?? null);
+        setProjectPolicy({
+          subscriptionOnly: config.policies?.subscription_only,
+          fallbacks: Object.fromEntries(Object.entries(config.roles).map(([role, entry]) => [role, entry.fallback])),
+        });
+      },
+      () => { if (current) { setProjectApprovalPolicy(null); setProjectPolicy({}); } },
     );
     return () => { current = false; };
   }, [active, client, defaultsVersion, mode, shownStep, workspaceGeneration]);
@@ -2445,6 +2455,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
                   key={restoredDraftVersion}
                   locale={locale}
                   active={launchActive} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
+                  subscriptionOnly={subscriptionOnly ?? projectPolicy.subscriptionOnly} fallbacks={projectPolicy.fallbacks}
                   onLaunchStateChange={setEffectiveLaunchState}
                   suppressPrimary={!active || primaryTarget !== 'brainstorm'}
                   lineup={lineup}

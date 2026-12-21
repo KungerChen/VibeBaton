@@ -84,6 +84,7 @@ export interface RemoteAccessConfigResponse extends BaseRemoteAccessConfigRespon
 
 /** Known error details are retained alongside any future server fields. */
 export interface ApiErrorDetails extends RunApprovalState {
+  blocked_providers?: string[];
   error?: string;
   code?: string;
   codes?: string[];
@@ -321,7 +322,7 @@ export interface RestartStudioResult {
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
   unattended?: UnattendedSettings;
   /** Absent on pre-policy servers. */
-  policies?: RolesConfigUpdateResult['policies'];
+  policies?: RolesConfigUpdateResult['policies'] & { subscription_only?: boolean };
   /** The workspace these values were read from; form saves send it back so a switched server refuses them. */
   workspace?: WorkspaceIdentity;
   /** Server-discovered provider display names (e.g. local DSH channels). */
@@ -1259,6 +1260,7 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
   preset?: string | null;
   unattended?: UnattendedOverrides & UnattendedConfirmation;
   locale?: 'zh' | 'en';
+  subscription_only?: boolean;
   approval_policy?: ApprovalPolicyInput;
   panelists?: readonly Pick<PanelSpecialist, 'id' | 'provider' | 'model'>[];
   cross_review?: boolean;
