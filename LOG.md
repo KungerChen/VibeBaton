@@ -7208,3 +7208,4 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 定向 WSL2 + Windows 补验（`run_tests_parallel.py test_review_parts test_repair_review test_stdlib_only test_search_lessons`）：98/98 通过（Report SHA256 `dc6d695a641e2332775a82af91c0734fd964573eb87a4105a625867ab89f0a5f`）。
   - Windows 原生 CPython（`python -B -X utf8 -m unittest tests.test_review_parts -v`）：6/6 通过，`test_windows_review_dir_inherits_parent_acl` 实跑 `ok`。
   - `size_budget.py --base cc76f495`：生产 `+20`（`162,086 → 162,106`）、测试 `+30`（`204,430 → 204,460`）、合计 `+50`；`web_server.py` 与 `engine.py` 均为 `+0`，无新增超 1,500 行生产文件。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref fix/review-parts-windows-acl`（提交 `ac26ade3`）通过，310 模块（WSL2 306 + Windows 16），4,564 例（4,557 通过，7 跳过，0 失败），149.348s；Windows 专项含 `test_review_parts.py` 6/6；报告 `.git/vibebaton-regression/wsl-runs/ac26ade3a65a-981b989566ce/report.json`，SHA256 `a43040e244879ea24a9ce57a5813fee5fc310b5139888f8636ad1f184c403609`。
