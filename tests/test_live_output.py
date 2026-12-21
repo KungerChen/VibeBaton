@@ -107,11 +107,29 @@ class RenderLineTests(unittest.TestCase):
         def claude(event: dict[str, Any]) -> str:
             return render_line(json.dumps(event))
 
-        long_input = {"command": "x" * 400}
+        long_input = {"command": "x" * 600}
         line = claude({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "name": "Bash", "input": long_input}]}})
         compact = json.dumps(long_input, separators=(",", ":"))
-        self.assertEqual(line, f"> Bash {compact[:160]}\n")
+        self.assertEqual(line, f"> Bash {compact[:480]}\n")
+        # Write / Edit tools summarize file path and line counts instead of dumping source JSON.
+        self.assertEqual(
+            claude({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Write", "input": {"file_path": "src/app.py", "content": "a\nb\nc\n"}}]}}),
+            "> Write src/app.py (3 lines)\n",
+        )
+        self.assertEqual(
+            claude({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "Edit", "input": {
+                    "file_path": "src/app.py", "old_string": "a\nb", "new_string": "a\nb\nc\nd"}}]}}),
+            "> Edit src/app.py (-2/+4 lines)\n",
+        )
+        self.assertEqual(
+            claude({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "name": "MultiEdit", "input": {
+                    "file_path": "src/app.py", "edits": [{"old_string": "a", "new_string": "b"}, {"old_string": "c", "new_string": "d"}]}}]}}),
+            "> MultiEdit src/app.py (2 edits)\n",
+        )
         # Non-ASCII input stays readable rather than escaped.
         self.assertEqual(
             claude({"type": "assistant", "message": {"content": [
@@ -161,11 +179,16 @@ class RenderLineTests(unittest.TestCase):
         self.assertEqual(step(step_type="agent_response", state="DONE", text_delta="end\n"), "end\n")
         self.assertEqual(step(step_type="agent_response", state="DONE", text_delta=""), "\n")
         self.assertEqual(step(step_type="agent_response", state="DONE"), "")
-        params = {"path": "p" * 300}
-        compact = json.dumps(params, separators=(",", ":"))
+        params = {"path": "p" * 300, "content": "line1\nline2\n"}
         self.assertEqual(
             step(step_type="tool", state="ACTIVE", tool_name="write_file", tool_info={"parameters": params}),
-            f"> write_file {compact[:160]}\n",
+            f"> write_file {'p' * 300} (2 lines)\n",
+        )
+        long_grep = {"query": "q" * 600}
+        compact_grep = json.dumps(long_grep, separators=(",", ":"))
+        self.assertEqual(
+            step(step_type="tool", state="ACTIVE", tool_name="grep_search", tool_info={"parameters": long_grep}),
+            f"> grep_search {compact_grep[:480]}\n",
         )
         for state in ("DONE", "PENDING", "ERROR", None):
             with self.subTest(state=state):

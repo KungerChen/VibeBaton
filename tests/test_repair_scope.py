@@ -92,8 +92,15 @@ class RepairScopeTests(unittest.TestCase):
         fenced_scope = replace(SCOPE, outer=OuterScope(("**",)), paths=paths)
         validate_repair_receipt(example, fenced_scope)
         validate_repair_receipt(f"```json\n{json.dumps(example)}\n```\n", fenced_scope)
+        validate_repair_receipt(f"Done. Summary:\n```json\n{json.dumps(example)}\n```\nAll tests passed.", fenced_scope)
+        validate_repair_receipt(f"Completed repair:\n{json.dumps(example)}\nVerified.", fenced_scope)
         with self.assertRaises(SchemaValidationError):
-            validate_repair_receipt(f"Note:\n```json\n{json.dumps(example)}\n```", fenced_scope)
+            validate_repair_receipt(
+                f"```json\n{json.dumps(example)}\n```\n```json\n{json.dumps(example)}\n```",
+                fenced_scope,
+            )
+        with self.assertRaises(SchemaValidationError):
+            validate_repair_receipt(f"{json.dumps(example)}\n{json.dumps(example)}", fenced_scope)
 
     def test_exact_intersection(self):
         for path in ("ui/i.tsx", "ui/d.tsx", "ui/[ID].tsx", "ui/other.tsx"):

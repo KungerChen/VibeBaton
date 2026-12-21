@@ -20,10 +20,12 @@ Keep the same pre-repair baseline across retries and report the cumulative round
 If permission, evidence or requirements prevent completion, report blocked with the
 specific obstacle and verification status. Never claim an unperformed check.
 
-Return only one JSON object. Copy the input candidate_id. Include every must_fix ID
-exactly once and no other IDs. Each action is as_suggested, alternative or blocked.
-Give a nonempty reason and verification for each. List exactly the files actually
-changed for that ID. Only blocked may have an empty files array. Example for one blocker:
+Return ONLY one raw JSON object (no leading/trailing prose, no extra keys, no multiple JSON blocks).
+Copy the exact input `candidate_id`. Include every `must_fix` ID exactly once and no other IDs.
+Each `action` must be `"as_suggested"`, `"alternative"`, or `"blocked"`.
+Give a nonempty `reason` and `verification` for each. List ONLY the literal `files` actually
+changed for that ID (within `allowed_files`). Only `"blocked"` may have an empty `files` array.
+Example for one blocker:
 
 ```json
 {

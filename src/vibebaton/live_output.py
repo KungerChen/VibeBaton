@@ -43,15 +43,57 @@ def _line(prefix: str, value: object, limit: int | None = None) -> str:
     return f"{prefix}{value[:limit]}\n" if isinstance(value, str) else ""
 
 
+_CALL_LINE_LIMIT = 480
+_WRITE_TOOLS = frozenset(("write", "write_file", "write_to_file"))
+_EDIT_TOOLS = frozenset(("edit", "edit_file", "multiedit", "multi_edit", "replace_file_content", "multi_replace_file_content"))
+
+
+def _line_count(text: str) -> int:
+    return len(text.splitlines()) if text else 0
+
+
+def _summarize_file_tool(name: str, payload: object) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    lowered = name.lower()
+    if lowered not in _WRITE_TOOLS and lowered not in _EDIT_TOOLS:
+        return None
+    path = next(
+        (payload[k] for k in ("file_path", "path", "Path", "TargetFile") if isinstance(payload.get(k), str) and payload[k].strip()),
+        None,
+    )
+    if path is None:
+        return None
+    if lowered in _WRITE_TOOLS:
+        content = next(
+            (payload[k] for k in ("content", "Content", "CodeContent") if isinstance(payload.get(k), str)),
+            None,
+        )
+        if content is not None:
+            return f"> {name} {path[:_CALL_LINE_LIMIT]} ({_line_count(content)} lines)\n"
+        return f"> {name} {path[:_CALL_LINE_LIMIT]}\n"
+    edits = next((payload[k] for k in ("edits", "Edits", "ReplacementChunks") if isinstance(payload.get(k), list)), None)
+    if edits is not None:
+        return f"> {name} {path[:_CALL_LINE_LIMIT]} ({len(edits)} edits)\n"
+    old_text = next((payload[k] for k in ("old_string", "Target", "TargetContent") if isinstance(payload.get(k), str)), None)
+    new_text = next((payload[k] for k in ("new_string", "Replacement", "ReplacementContent") if isinstance(payload.get(k), str)), None)
+    if old_text is not None or new_text is not None:
+        return f"> {name} {path[:_CALL_LINE_LIMIT]} (-{_line_count(old_text or '')}/+{_line_count(new_text or '')} lines)\n"
+    return f"> {name} {path[:_CALL_LINE_LIMIT]}\n"
+
+
 def _call_line(name: object, holder: object, key: str) -> str:
-    """``> <tool> <arguments as compact JSON>`` for a tool call whose arguments are ``holder[key]``."""
+    """``> <tool> <summary or compact JSON>`` for a tool call whose arguments are ``holder[key]``."""
     if not isinstance(name, str) or not isinstance(holder, dict) or key not in holder:
         return ""
+    summary = _summarize_file_tool(name, holder[key])
+    if summary is not None:
+        return summary
     try:
         arguments = json.dumps(holder[key], ensure_ascii=False, separators=(",", ":"))
     except (TypeError, ValueError):
         return ""
-    return f"> {name} {arguments[:160]}\n"
+    return f"> {name} {arguments[:_CALL_LINE_LIMIT]}\n"
 
 
 def _render_agy(event: dict[str, Any]) -> str:

@@ -156,15 +156,55 @@ class RepairReceipt:
     repairs: tuple[RepairItem, ...]
 
 
-def _strip_single_json_fence(text: str) -> str:
+_JSON_FENCE_RE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.IGNORECASE | re.DOTALL)
+
+
+def _extract_unique_repair_json(text: str) -> dict[str, Any]:
+    """Extract a single unambiguous JSON object from raw text, a fenced block, or prose-wrapped output."""
     stripped = text.strip()
-    if stripped.startswith("```") and stripped.endswith("```"):
-        lines = stripped.splitlines()
-        if (len(lines) >= 3
-                and re.fullmatch(r"```(?:json)?", lines[0].strip(), re.IGNORECASE)
-                and lines[-1].strip() == "```"):
-            return "\n".join(lines[1:-1])
-    return text
+    if not stripped:
+        raise ValueError("empty repair output")
+    try:
+        parsed = json.loads(stripped, object_pairs_hook=_review_object)
+    except (ValueError, RecursionError):
+        parsed = None
+    if isinstance(parsed, dict):
+        return parsed
+
+    fenced_objects: list[dict[str, Any]] = []
+    for match in _JSON_FENCE_RE.finditer(stripped):
+        try:
+            candidate = json.loads(match.group(1).strip(), object_pairs_hook=_review_object)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(candidate, dict):
+            fenced_objects.append(candidate)
+    if len(fenced_objects) == 1:
+        return fenced_objects[0]
+    if len(fenced_objects) > 1:
+        raise ValueError("multiple JSON fences in repair output")
+
+    decoder = json.JSONDecoder(object_pairs_hook=_review_object)
+    found: list[dict[str, Any]] = []
+    idx = 0
+    length = len(stripped)
+    while idx < length:
+        brace = stripped.find("{", idx)
+        if brace < 0:
+            break
+        try:
+            candidate, end = decoder.raw_decode(stripped, brace)
+        except (ValueError, RecursionError):
+            idx = brace + 1
+            continue
+        if isinstance(candidate, dict):
+            found.append(candidate)
+            if len(found) > 1:
+                raise ValueError("multiple JSON objects in repair output")
+        idx = end
+    if len(found) == 1:
+        return found[0]
+    raise ValueError("no valid JSON object in repair output")
 
 
 def validate_repair_receipt(raw: str | dict[str, Any], scope: RepairScope) -> RepairReceipt:
@@ -172,7 +212,7 @@ def validate_repair_receipt(raw: str | dict[str, Any], scope: RepairScope) -> Re
     if isinstance(raw, str):
         try:
             raw.encode("utf-8")
-            raw = json.loads(_strip_single_json_fence(raw), object_pairs_hook=_review_object)
+            raw = _extract_unique_repair_json(raw)
         except (ValueError, RecursionError) as exc:
             raise SchemaValidationError("Invalid repair JSON") from exc
     try:
