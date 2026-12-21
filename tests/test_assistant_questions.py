@@ -155,6 +155,8 @@ class AssistantQuestionTests(unittest.TestCase):
             {"id": "opt_1", "label": "see [docs](https://example.com)"},
             {"id": "opt_1", "label": "data:text/plain,hello"},
             {"id": "opt_1", "label": "data: text/plain,hello"},
+            {"id": "opt_1", "label": "data: ;base64,SGVsbG8="},
+            {"id": "opt_1", "label": "data: ,hello"},
             {"id": "opt_1", "label": "javascript:alert(1)"},
             {"id": "opt_1", "label": "javascript: alert(1)"},
             {"id": "opt_1", "label": "vbscript: msgbox(1)"},

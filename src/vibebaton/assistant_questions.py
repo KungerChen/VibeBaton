@@ -24,7 +24,7 @@ _FENCE_RE = re.compile(r"`{3,}|~{3,}")
 _URL_RE = re.compile(
     r"(?:[a-z][a-z0-9+.-]*://|(?<![a-z0-9+.-])//[a-z0-9-]+(?:\.[a-z0-9-]+)+|www\."
     r"|(?<![a-z0-9+.-])(?:javascript|vbscript):\s*\S"
-    r"|(?<![a-z0-9+.-])data:(?:\S|\s*[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+|\s*,)"
+    r"|(?<![a-z0-9+.-])data:(?:\S|\s*(?:[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+)?(?:;[^,\s]*)*,)"
     r"|(?<![a-z0-9+.-])(?:http|https|ftp|ftps|ws|wss|mailto|tel|sms|sip|sips|xmpp|file|blob|about|urn|magnet|geo|callto|intent|news|irc|ircs):\S"
     r"|(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,15}:[^\s@]+@[^\s@]+\.[^\s@]+)",
     re.IGNORECASE,
