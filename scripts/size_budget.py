@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import os
 from pathlib import Path
 import subprocess
 import sys
+
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 DEFAULT_GROWTH_CAPS = {"src/vibebaton/web_server.py": 200, "src/vibebaton/engine.py": 200}
 
@@ -39,7 +42,8 @@ def count_lines(data: bytes) -> int | None:
 
 
 def git(repo: Path, *args: str, stdin: bytes | None = None) -> bytes:
-    return subprocess.run(["git", "-C", str(repo), *args], input=stdin, capture_output=True, check=True).stdout
+    return subprocess.run(["git", "-C", str(repo), *args], input=stdin, capture_output=True,
+                          check=True, **_NO_WINDOW).stdout
 
 
 def base_lines(repo: Path, rev: str) -> dict[str, int]:

@@ -6,6 +6,8 @@ from runpy import run_path
 import subprocess
 import sys
 
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
 
 @contextmanager
 def _paths(root: Path):
@@ -52,4 +54,4 @@ def dispatch(tool: str, args: list[str], *, invocation: list[str] | None = None,
               "python -I -B -X utf8 scripts/run_wsl_regression.py --standalone.", file=sys.stderr)
         return 2
     return subprocess.call([sys.executable, "-I", "-B", "-X", "utf8",
-                            "scripts/run_wsl_regression.py", "--standalone"], cwd=root)
+                            "scripts/run_wsl_regression.py", "--standalone"], cwd=root, **_NO_WINDOW)
