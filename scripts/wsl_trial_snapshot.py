@@ -16,6 +16,8 @@ import uuid
 from vibebaton.git_ops import _is_ephemeral_artifact, _is_link_or_reparse, _sanitized_git_env
 from vibebaton.regression_lock import STUDIO_GATE, _try_lock, regression_state_dir
 
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
 
 @dataclass(frozen=True)
 class Snapshot:
@@ -113,7 +115,7 @@ def snapshot(root: Path, sealed: bool = False) -> Iterator[Snapshot]:
     def git(*args, env=source, data=None):
         cmd = ["git", "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false",
                "-c", f"core.hooksPath={os.devnull}", *args]
-        return subprocess.check_output(cmd, cwd=root, env=env, input=data).decode().rstrip("\n")
+        return subprocess.check_output(cmd, cwd=root, env=env, input=data, **_NO_WINDOW).decode().rstrip("\n")
 
     def revision():
         top, objects, head, tree = git("rev-parse", "--path-format=absolute", "--show-toplevel",

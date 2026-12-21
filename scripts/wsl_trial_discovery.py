@@ -212,9 +212,10 @@ def _executor_hashes(root: Path) -> dict[str, str]:
 
 def _wsl_pytest_available() -> bool:
     try:
-        from wsl_trial import DISTRO
+        from wsl_trial import DISTRO, NO_WINDOW
     except ImportError:
         DISTRO = "Ubuntu-24.04"
+        NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     code = "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('pytest') else 3)"
     try:
         proc = subprocess.run(
@@ -222,6 +223,7 @@ def _wsl_pytest_available() -> bool:
              "PATH=/usr/local/bin:/usr/bin:/bin", "LC_ALL=C.UTF-8", "/usr/bin/python3", "-I", "-B",
              "-c", code],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+            **NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError):
         return False
@@ -230,6 +232,7 @@ def _wsl_pytest_available() -> bool:
 
 def _run_selection(root: Path, snap, spec: dict) -> int:
     from vibebaton.regression_lock import regression_state_dir
+    from wsl_trial import NO_WINDOW
 
     out = (regression_state_dir(root) / "discovery-runs" /
            f"{snap.sha[:12]}-{uuid.uuid4().hex[:12]}")
@@ -240,7 +243,7 @@ def _run_selection(root: Path, snap, spec: dict) -> int:
         command = [sys.executable, "-I", "-B", "-X", "utf8", str(root / "scripts/wsl_trial.py"),
                    "selection", snap.sha, str(root), str(out), "--selection", str(path)]
         print(f"WSL2 · {spec['tool']} targeted selection · cwd {spec['cwd']}", flush=True)
-        guest_code = subprocess.call(command, cwd=root, env=snap.env)
+        guest_code = subprocess.call(command, cwd=root, env=snap.env, **NO_WINDOW)
         result = out / "results.json"
         if guest_code and not result.is_file():
             return guest_code
@@ -259,7 +262,7 @@ def _run_selection(root: Path, snap, spec: dict) -> int:
                    _VIBEBATON_CASES=str(cases), VIBEBATON_DSH_CREDENTIALS=str(Path(folder) / ".absent"))
         env.pop("OPENCODE_API_KEY", None)
         code = subprocess.call([sys.executable, "-B", "-m", spec["tool"], *spec["args"]],
-                               cwd=root / spec["cwd"], env=env)
+                               cwd=root / spec["cwd"], env=env, **NO_WINDOW)
         if code:
             return guest_code or code
         actual = Counter(key for key, skip in json.loads(cases.read_bytes()))

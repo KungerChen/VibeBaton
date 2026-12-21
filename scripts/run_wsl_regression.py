@@ -22,7 +22,7 @@ sys.path[:0] = [str(HERE), str(HERE.parents[2] if HERE.parent.name == "_assets" 
 from vibebaton.regression_lock import STUDIO_GATE, STUDIO_MILESTONE, full_run_slot, regression_state_dir
 from vibebaton.regression_proof import NATIVE, checked_attempts, executor_hashes
 from vibebaton.studio_settings import regression_settings
-from wsl_trial import COMMAND, MILESTONE, PARTITION, current_review, git, ref, report_baseline
+from wsl_trial import COMMAND, MILESTONE, NO_WINDOW, PARTITION, current_review, git, ref, report_baseline
 from wsl_trial_checkout import checkout, check_platforms, repository, revision
 from wsl_trial_studio import current_studio_gate
 
@@ -109,7 +109,7 @@ def run_linux(sha, stage, out, modules, diagnostic, active, options=None, *, sna
     if not diagnostic:
         cmd += ["--modules", *[n[:-3] for n in sorted(modules)]]
     print(f"WSL2 · {len(modules)} modules · {mode} · SHA {sha}", flush=True)
-    rc = subprocess.call(cmd, env=snap.env if snap is not None else None)
+    rc = subprocess.call(cmd, env=snap.env if snap is not None else None, **NO_WINDOW)
     data = load(out/"results.json")
     tree = snap.tree if snap is not None else ref("HEAD^{tree}")
     require(data["clean"] and data["removed"] and data["candidate"] == sha and data["source_tree"] == tree
@@ -155,7 +155,7 @@ def run_native(sha, out, modules, options=None, *, targeted=False):
            *[n[:-3] for n in sorted(modules)]]
     print(f"Windows · {len(modules)} modules · SHA {sha}", flush=True)
     with (out/"run-0.log").open("xb") as log:
-        with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **NO_WINDOW) as proc:
             for line in proc.stdout:
                 log.write(line)
                 if line.startswith(b"[") and b" tests " in line and len(line) < 190:

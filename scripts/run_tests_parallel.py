@@ -41,6 +41,7 @@ import regression_metrics as metrics
 from vibebaton.regression_lock import STUDIO_GATE, full_run_slot, has_regression_runner, regression_state_dir
 
 DEFAULT_JOBS = 8 if sys.platform == "win32" else 14
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 # The first two groups cover the 14 concurrency probes and modules with >=500 direct Git calls
 # in the first full Windows profile (baa482e, first attempts only).
 # The final pair exercises CLI stub readiness and process cleanup after timeout.
@@ -115,7 +116,7 @@ def commit_id(root, env):
         return None
     try:
         proc = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], env=env, cwd=root,
-                              capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+                              capture_output=True, timeout=10, stdin=subprocess.DEVNULL, **_NO_WINDOW)
         if proc.returncode == 0 and re.fullmatch(rb"[0-9a-f]{40,64}", proc.stdout.strip()):
             return proc.stdout.strip().decode("ascii")
     except (OSError, subprocess.TimeoutExpired):
@@ -137,7 +138,7 @@ def run_module(root, path, env, scratch, measure, collect=False):
         env = dict(env, HOME=str(home), USERPROFILE=str(home), _VIBEBATON_NATIVE_ROOT=str(root))
         env.pop("OPENCODE_API_KEY", None)
         with subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **_NO_WINDOW) as proc:
             output, _ = proc.communicate()
             record.update(pid=proc.pid, exit_code=proc.returncode)
     except OSError as exc:

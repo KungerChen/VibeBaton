@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from wsl_trial import DISTRO, git
+from wsl_trial import DISTRO, NO_WINDOW, git
 
 
 def repository(path):
@@ -107,4 +107,4 @@ def check_platforms(linux, native):
             "if subprocess.check_output(['findmnt','-no','FSTYPE','/dev/shm']).strip() != b'tmpfs' "
             "or shutil.disk_usage('/dev/shm').free < 2 * 1024**3: sys.exit('WSL needs 2 GiB free on /dev/shm')\n"
             "print('WSL', sys.version.split()[0], subprocess.check_output(['git','--version']).decode().strip())",
-        ], check=True, stdin=subprocess.DEVNULL)
+        ], check=True, stdin=subprocess.DEVNULL, **NO_WINDOW)
