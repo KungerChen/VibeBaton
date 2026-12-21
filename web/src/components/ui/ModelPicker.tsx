@@ -41,6 +41,7 @@ export interface ModelPickerProps {
   id?: string;
   className?: string;
   compact?: boolean;
+  'data-assistant-popup'?: string;
 }
 
 type Row =
@@ -69,6 +70,7 @@ function focusOnMount(node: HTMLInputElement | null) {
 export function ModelPicker({
   options, value, onChange, getOptionDisabledReason, placeholder, ariaLabel, disabled, allowAuto,
   autoLabel, allowCustom, customPlaceholder, locale, id, className = '', compact,
+  'data-assistant-popup': assistantPopup,
 }: ModelPickerProps) {
   const context = useI18n();
   const copy = MESSAGES[locale ?? context.locale].modelPicker;
@@ -186,7 +188,7 @@ export function ModelPicker({
         <span className="model-picker__caret" aria-hidden="true">▾</span>
       </button>
       <Popover open={open} anchorRef={triggerRef} onClose={dismiss} className="model-picker__popover"
-        aria-label={ariaLabel ?? copy.placeholder}>
+        data-assistant-popup={assistantPopup} aria-label={ariaLabel ?? copy.placeholder}>
         <input
           ref={node => { searchRef.current = node; focusOnMount(node); }}
           className="model-picker__search"

@@ -46,7 +46,7 @@ import scenarioList from './brainstormScenarios.json';
 import { MarkdownView, MarkdownInline } from '../ui/MarkdownView';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
-import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection } from './GuidedLaunchBar';
+import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { repairLaunchFields, repairSlotRows, useRepairPreview, type RepairPreviewFetch, type RepairPreviewView } from './repairPreview';
@@ -365,7 +365,7 @@ type BrainstormLabels = (typeof MESSAGES)['en']['guided']['brainstorm'];
 
 export type LineupDraft = Pick<SavedLineupProfile, 'roles' | 'model_overrides' | 'panelists'>;
 
-export interface GuidedBrainstormStepProps {
+export interface GuidedBrainstormStepProps extends LaunchShellProps {
   firstUse?: import('./GuidedWorkbench').FirstUseState;
   onLastUsedSaved?(): void;
   lineupEditorRequested?: boolean;
@@ -380,6 +380,7 @@ export interface GuidedBrainstormStepProps {
   /** If supplied, the host returns the paste draft and its token through `carriedDraft`. */
   onCarryDraft?(draft: string): void;
   onLabLineupApplied?: (kept: string[]) => void;
+  onLaunchStateChange?: (state: { providers: readonly string[]; customized: boolean; hasPendingLaunch: boolean } | null) => void;
   defaultsVersion?: number;
   providersVersion?: number;
   /** This project has no config of its own yet, so the launch bar says the default lineup is used. */
@@ -407,13 +408,10 @@ export interface GuidedBrainstormStepProps {
   sceneTable?: SceneTable | null;
   onSceneModeUpdated?(sceneMode: SceneModeResponse): void;
   onOpenSceneSettings?(): void;
-  onOpenProviders?(): void;
   launchBlockCode?: string;
   lineupDraftRef?: React.RefObject<LineupDraft | null>;
   /** Why the workspace cannot build right now (readiness is blocked); starting stays disabled while set. */
   launchBlock?: string | null;
-  /** Opens the Workspace & Tools wizard, where `launchBlock` is fixed. */
-  onOpenSetup?(): void;
   /** Checks readiness again right before a new launch; false stops it before anything is saved or sent. */
   checkReadiness?(lineup: WorkflowLineup): Promise<boolean>;
 }
@@ -732,7 +730,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   onBusyChange,
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
-  onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
+  launchResult, active = true, sceneOffer, policySlot, onOpenSetup, onOpenProviders,
+  onLaunchStateChange,
+  launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
   const labels = MESSAGES[locale].guided.brainstorm;
@@ -1025,7 +1025,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const shownRecommendation = (pasting ? !!pasted && !!rfc.markdown.trim() && !needsPasteReview : canLaunch(card) && !revisionPending)
     ? activeRecommendation : null;
   const showLaunchCard = shownRecommendation !== null;
-  const composerPrimary = !suppressPrimary && !shownRecommendation;
+  const composerPrimary = active && !suppressPrimary && !shownRecommendation && !confirmRestart;
   const readyProviders = useMemo(() => [...new Set(models.models.map((model) => model.provider))], [models]);
   const restorablePanelists = applySavedPanelists(lastCustomPanelists, shownRecommendation?.panelists, readyProviders, catalog);
   const panelistsForRun = customPanelists === undefined && !panelAutoTeam ? restorablePanelists : customPanelists;
@@ -1047,7 +1047,14 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   // The launch sends exactly this request (or the saved pending one), and the card and its confirmation show it.
   const markdown = pendingLaunch?.rfc_markdown ?? (pasting ? rfc.markdown : turn?.rfc_markdown ?? '');
   const reviewedRfc = confirmationState?.rfc === markdown;
-  const confirming = reviewedRfc && confirmationState.open;
+  // 当前草稿持有确认状态，离开页面只关闭确认区。
+  useEffect(() => {
+    if (!active) {
+      closeConfirmation();
+      setConfirmRestart(false);
+    }
+  }, [active]);
+  const confirming = active && reviewedRfc && confirmationState.open;
   const readProjectDefaults = showLaunchCard || showPasteEditor;
   useEffect(() => {
     if (!readProjectDefaults) return;
@@ -1099,6 +1106,18 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const refreshSize = refreshFor && !pasting ? turn?.guide?.size ?? undefined : undefined;
   // First use waits for an accepted recommendation or a hand-edited team; a pending replay is never gated.
   const firstUseBlocked = (firstUse === 'loading' || firstUse === 'first') && selectedLineup.customized !== true && !pendingLaunch;
+  const effectiveProvidersKey = Object.values(selectedLineup.roles).join('\0');
+  const customizedLineup = selectedLineup.customized === true;
+  const hasPendingLaunch = !!pendingLaunch;
+  useEffect(() => {
+    if (!onLaunchStateChange) return;
+    onLaunchStateChange({
+      providers: effectiveProvidersKey ? effectiveProvidersKey.split('\0') : [],
+      customized: customizedLineup,
+      hasPendingLaunch,
+    });
+    return () => { onLaunchStateChange(null); };
+  }, [onLaunchStateChange, effectiveProvidersKey, customizedLineup, hasPendingLaunch]);
   const launchable = (pasting
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent && !replanLaunchBlocked
     : canLaunch(card) && !!recommendation && !typing && !revisionPending && !retryError && !replanLaunchBlocked)
@@ -1145,14 +1164,17 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     onAllowChange: (next) => { setRepairAllow(next); setRepairChanged(false); },
     onRetry: repair.retry,
   } : null;
-  const confirmation = confirming ? launchConfirmation(request, catalog, activeRecommendation, {
-    locale, copy: m3, inherited: revisionLaunch,
-    bindings: confirmationBindings,
-    budget: budgetLabel,
-    limits: limitsLabel,
-    missingSections: skip?.kind === 'confirm'
-      ? skip.missingSections.map((section) => translateRfcSection(section, locale, MESSAGES[locale].wizard)) : [],
-  }) : null;
+  const confirmation = confirming ? {
+    ...launchConfirmation(request, catalog, activeRecommendation, {
+      locale, copy: m3, inherited: revisionLaunch,
+      bindings: confirmationBindings,
+      budget: budgetLabel,
+      limits: limitsLabel,
+      missingSections: skip?.kind === 'confirm'
+        ? skip.missingSections.map((section) => translateRfcSection(section, locale, MESSAGES[locale].wizard)) : [],
+    }),
+    error: !busy ? error : null,
+  } : null;
 
   const receiveRecommendation = useEffectEvent((text: string, next: WorkflowRecommendation, refresh: boolean) => {
     if (pasting) {
@@ -1676,7 +1698,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                   {labels.restart}
                 </button>
               ) : null}
-              {confirmRestart ? (
+              {active && confirmRestart ? (
                 <Modal open title={labels.restartConfirm} onClose={() => setConfirmRestart(false)}>
                   <p>{labels.restartConfirmBody}</p>
                   <div className="guided-brainstorm__restart-actions">
@@ -1749,7 +1771,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             ) : null}
           </>
         ) : null}
-        {error && !busy ? (
+        {error && !busy && !confirming ? (
           <div className="guided-brainstorm__failure" role="alert">
             <p>{error}</p>
             {failedText && !pasting ? (
@@ -1854,7 +1876,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         )}
         {shownRecommendation ? (
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
-            primary={!suppressPrimary}
+            active={active} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
+            onOpenSetup={onOpenSetup} onOpenProviders={onOpenProviders}
+            primary={!suppressPrimary && !confirmRestart}
             lineupEditorRequested={lineupEditorRequested}
             onLineupEditorOpened={onLineupEditorOpened}
             upgradeSession={upgradeSession}

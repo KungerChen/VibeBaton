@@ -560,3 +560,5 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261221-075000-step2-ui-p0-p1a-closeout | 2026-12-21 | Step 2（UI-P0 精简底座 + UI-P1a 深链协议）交付：M1/M2 自举通过，M3 完整整合 T3.1a/T3.1b(Opus)/T3.2 并完成去重收口，Fable PASS_WITH_NOTES，全量 4,559/4,559 通过 | [LOG.md](LOG.md#20261221-075000-step2-ui-p0-p1a-closeout) | 已合入并推送
 | 20261221-172600-phase35a-closeout | 2026-12-21 | Phase 35a 收官：渠道窗口隔离、canonical_model_key 下沉、TOML 锁内收敛、终态 providers 卡片页 | [LOG.md](LOG.md#20261221-172600-phase35a-closeout) | 已验·待主工作区合入（`origin/feat/phase35a`） |
 20261221-182800-phase35b-closeout | 2026-12-21 | Phase 35b 收官：统一 ModelPicker、9 处选择器迁移、#06 完整换型影响预览与防静默落盘 | [LOG.md](LOG.md#20261221-182800-phase35b-closeout) | 已验·待主工作区合入（`origin/feat/phase35b`）
+20261221-132128-m2-launch-remediation | 2026-12-21 | UI-P2 M2 发车与配置浮层回归修复 | [LOG.md](LOG.md#20261221-132128-m2-launch-remediation) | 前端已自测，待审核节点 Python 全量和用户验收
+20261221-134100-step4-ui-p2-closeout | 2026-12-21 | Step 4（UI-P2 蓝图发车面外壳定型）收官：Sheet/ActionDock/launchReadiness、发车确认模态与预留钩子③、内联 SceneModeOffer 与 Phase 35b 4 项收口，双异族终审 B1-B5 全部修毕，全量 3,565 前端 + 4,608 Python 通过 | [LOG.md](LOG.md#20261221-134100-step4-ui-p2-closeout) | 已合入并推送

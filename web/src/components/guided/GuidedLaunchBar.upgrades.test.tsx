@@ -13,6 +13,8 @@ import type { LaunchRequest } from './GuidedBrainstormStep';
 import { GuidedLaunchBar, launchConfirmation, type GuidedLaunchBarProps, type UpgradedSelection } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -25,28 +27,23 @@ const SLOTS = {
     kind: 'role', id: 'bulk_worker', from_spec: 'codex_sub:gpt-6.2-sol@max+fast',
     to_spec: 'codex_sub:gpt-6.3-sol@medium', scope: 'run_only', slot_id: 'slot-run-role',
     original_fingerprint: 'fp-run-role',
-  },
-  runPanelist: {
+  }, runPanelist: {
     kind: 'panelist', id: 'ux_copy', from_spec: 'gpt-6.2-sol@low',
     to_spec: 'gpt-6.3-sol@low', scope: 'run_only', slot_id: 'slot-run-panelist',
     original_fingerprint: 'fp-run-panelist',
-  },
-  runScene: {
+  }, runScene: {
     kind: 'scene', id: 'backend_core:review:0', from_spec: 'codex_sub:gpt-6.2-sol@high',
     to_spec: 'codex_sub:gpt-6.3-sol@medium', scope: 'run_only', slot_id: 'slot-run-scene',
     original_fingerprint: 'fp-run-scene',
-  },
-  fallback: {
+  }, fallback: {
     kind: 'fallback', id: 'bulk_worker:1', from_spec: 'gpt-6.2-sol@high',
     to_spec: 'gpt-6.3-sol@medium', scope: 'project_fallback', slot_id: 'slot-fallback',
     original_fingerprint: 'fp-fallback',
-  },
-  projectRole: {
+  }, projectRole: {
     kind: 'role', id: 'bulk_worker', from_spec: 'codex_sub:gpt-6.2-sol@max+fast',
     to_spec: 'codex_sub:gpt-6.3-sol@medium', scope: 'project_role', slot_id: 'slot-project-role',
     original_fingerprint: 'fp-project-role',
-  },
-  deviceScene: {
+  }, deviceScene: {
     kind: 'scene', id: 'backend_core:review:0', from_spec: 'codex_sub:gpt-6.2-sol@high',
     to_spec: 'codex_sub:gpt-6.3-sol@medium', scope: 'device_scene', slot_id: 'slot-device-scene',
     original_fingerprint: 'fp-device-scene',
@@ -68,8 +65,7 @@ function upgrades(): UpgradeReply {
     {
       fingerprint: 'model-upgrade:codex_sub:gpt-6.2-astra->gpt-6.3-astra',
       provider: 'codex_sub', from_model: 'gpt-6.2-astra', to_model: 'gpt-6.3-astra',
-      from_label: 'GPT-6.2 Astra', to_label: 'GPT-6.3 Astra', availability: 'feed',
-      price_from: price, price_to: null,
+      from_label: 'GPT-6.2 Astra', to_label: 'GPT-6.3 Astra', availability: 'feed', price_from: price, price_to: null,
       slots: [{
         kind: 'role', id: 'critical_executor', from_spec: 'codex_sub:gpt-6.2-astra',
         to_spec: 'codex_sub:gpt-6.3-astra', scope: 'run_only', slot_id: 'slot-astra-role',
@@ -80,8 +76,7 @@ function upgrades(): UpgradeReply {
       fingerprint: 'model-upgrade:claude_sub:opus-4.6->opus-4.7',
       provider: 'claude_sub', from_model: 'opus-4.6', to_model: 'opus-4.7',
       from_label: 'Opus 4.6', to_label: 'Opus 4.7', availability: 'provider_list',
-      price_from: price, price_to: { ...price },
-      slots: [{
+      price_from: price, price_to: { ...price }, slots: [{
         kind: 'panelist', id: 'security', from_spec: 'opus-4.6', to_spec: 'opus-4.7',
         scope: 'run_only', slot_id: 'slot-opus-panelist', original_fingerprint: 'fp-opus-panelist',
       }],
@@ -100,11 +95,7 @@ const catalog = (refreshing: boolean): ModelCatalogResponse => ({
 });
 
 let root: Root;
-afterEach(async () => {
-  await act(async () => root.unmount());
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 function card() {
   const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
@@ -112,12 +103,10 @@ function card() {
   const scenes = emptySceneTable();
   scenes.backend_core.review.push(SLOTS.deviceScene.from_spec, 'untouched');
   const request: LaunchRequest = {
-    rfc_markdown: '# Test', mode: 'panel', preset: null, scenes,
-    lineup: {
+    rfc_markdown: '# Test', mode: 'panel', preset: null, scenes, lineup: {
       customized: false, roles: { bulk_worker: sol.provider, critical_executor: astra.provider },
       model_overrides: { bulk_worker: SLOTS.runRole.from_spec, critical_executor: astra.slots[0].from_spec },
-    },
-    panelists: [
+    }, panelists: [
       { id: 'ux_copy', perspective: 'UX', provider: sol.provider, model: SLOTS.runPanelist.from_spec },
       { id: 'security', perspective: 'Security', provider: opus.provider, model: opus.from_model },
     ],
@@ -129,8 +118,7 @@ function card() {
     applyRoleModelUpgrades: vi.fn<BatonApiClient['applyRoleModelUpgrades']>(async body => {
       if ('fingerprints' in body) return { changed: body.fingerprints };
       return { changed: [], results: body.selected_slot_ids.map(slot_id => ({ slot_id, status: 'applied' as const })) };
-    }),
-    dismissModelUpgrades: vi.fn<BatonApiClient['dismissModelUpgrades']>(async () => ({ ok: true })),
+    }), dismissModelUpgrades: vi.fn<BatonApiClient['dismissModelUpgrades']>(async () => ({ ok: true })),
     updateSceneMode: vi.fn<BatonApiClient['updateSceneMode']>(async ({ state, table }) => ({
       state, customized: true, table: table ?? scenes, eligible: true, usable_models: 4, families: 2,
       min_models: 4, min_families: 2, recommended: { table: scenes, sources: {}, ranking_as_of: null }, adjustments: [], options: [],
@@ -141,7 +129,8 @@ function card() {
   const confirm = vi.fn();
   const skipped = new Set<string>();
   const onSkip = vi.fn((ids: readonly string[]) => ids.forEach(id => skipped.add(id)));
-  const render = (overrides: Partial<GuidedLaunchBarProps> = {}, current = request, customized = true) => act(async () => {
+  const render = (overrides: Partial<GuidedLaunchBarProps> = {}, current = request, customized = true,
+    workspaceOption: { workspace?: typeof workspace | null } = {}) => act(async () => {
     const recommendation: WorkflowRecommendation = {
       mode: current.mode, preset: null, size: 'large', lineup: current.lineup,
       reason_code: 'large_panel', explanation_key: 'workflow.large_panel', explanation_codes: [], fallback: false,
@@ -149,6 +138,7 @@ function card() {
     };
     const confirmation = launchConfirmation(current, BUILTIN_MODEL_CATALOG, recommendation,
       { locale: 'en', copy: m3, inherited: false, budget: 'Balanced', missingSections: [] });
+    const currentWorkspace = 'workspace' in workspaceOption ? workspaceOption.workspace : workspace;
     root.render(<I18nProvider><CrossReviewLaunchContext.Provider value={{
       ...initialCrossReviewLaunch, pendingSnapshot: null, dispatch,
     }}>
@@ -158,7 +148,8 @@ function card() {
         pending={false} disabled={false} catalog={BUILTIN_MODEL_CATALOG} confirmation={confirmation}
         onLineupChange={vi.fn()} onModeChange={vi.fn()} onSwitch={vi.fn()} onDismissSwitch={vi.fn()} onLaunch={vi.fn()}
         upgradeSession={{ skipped, onSkip }} onUpgradesApplied={applied} onConfirm={confirm}
-        upgradeContext={{ client: api, workspace, request: current, sceneMode: { state: 'off', customized, table: scenes, adjustments: [] } }}
+        upgradeContext={{ client: api, workspace: currentWorkspace as typeof workspace, request: current,
+          sceneMode: { state: 'off', customized, table: scenes, adjustments: [] } }}
         {...overrides} />
     </CrossReviewLaunchContext.Provider></I18nProvider>);
   });
@@ -186,9 +177,11 @@ describe('model upgrades on the launch card', () => {
     await render();
     expect(api.queryModelUpgrades).toHaveBeenCalledWith({
       lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
-      panelists: request.panelists, scenes: request.scenes,
+      panelists: request.panelists, scenes: request.scenes, expected_workspace: workspace,
     });
     const [notice] = collectElements(container, el => propsOf(el)['aria-label'] === copy.title);
+    const [dialog] = collectElements(container, el => el.tagName === 'DIALOG' && el.open);
+    expect(dialog.contains(notice)).toBe(true);
     expect(notice.textContent).toMatch(/^[\x20-\x7E]+$/);
     expect(notice.textContent).toContain(' | ');
     for (const text of [copy.title, 'GPT-6.2 Sol -> GPT-6.3 Sol', 'max+fast -> medium', copy.unverified,
@@ -204,6 +197,78 @@ describe('model upgrades on the launch card', () => {
     }
     for (const action of [copy.all, copy.choose, copy.apply, copy.skip, copy.dismiss]) expect(button(action)).toBeDefined();
     expect(collectElements(container, el => propsOf(el)['data-primary'] === 'true')).toEqual([button(launchCopy.confirm)]);
+  });
+
+  const workspaceCases: Array<[string, { workspace?: typeof workspace | null }]> = [
+    ['missing', { workspace: undefined }],
+    ['invalid', { workspace: { path: '', generation: 0 } }],
+  ];
+
+  test.each(workspaceCases)('omits expected_workspace when the workspace identity is %s', async (_kind, workspaceOption) => {
+    const { render, api, request } = card();
+    await render({}, request, true, workspaceOption);
+    expect(api.queryModelUpgrades).toHaveBeenCalledOnce();
+    expect(api.queryModelUpgrades.mock.calls[0][0]).toEqual({
+      lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
+      panelists: request.panelists, scenes: request.scenes,
+    });
+    expect(api.queryModelUpgrades.mock.calls[0][0]).not.toHaveProperty('expected_workspace');
+  });
+
+  test('switching workspace re-queries with the new identity and discards the late old preview', async () => {
+    const { render, api, request, container } = card();
+    const nextWorkspace = { path: '/other-repo', generation: 4 };
+    const first = deferred<UpgradeReply>();
+    const second = deferred<UpgradeReply>();
+    api.queryModelUpgrades.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await render({}, request, true, { workspace });
+    expect(api.queryModelUpgrades).toHaveBeenCalledWith({
+      lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
+      panelists: request.panelists, scenes: request.scenes, expected_workspace: workspace,
+    });
+    await render({}, request, true, { workspace: nextWorkspace });
+    expect(api.queryModelUpgrades).toHaveBeenCalledTimes(2);
+    expect(api.queryModelUpgrades).toHaveBeenLastCalledWith({
+      lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
+      panelists: request.panelists, scenes: request.scenes, expected_workspace: nextWorkspace,
+    });
+    await act(async () => second.resolve({ upgrades: [astra], refreshing: false }));
+    expect(container.textContent).toContain(astra.to_label);
+    expect(container.textContent).not.toContain(sol.to_label);
+    await act(async () => first.resolve(upgrades()));
+    expect(container.textContent).toContain(astra.to_label);
+    expect(container.textContent).not.toContain(sol.to_label);
+  });
+
+  test('styles every rendered upgrade selector and covers long content, actions and errors', async () => {
+    const { render, container } = card();
+    await render();
+    const [notice] = collectElements(container, el => propsOf(el)['aria-label'] === copy.title);
+    expect(notice).toBeDefined();
+    const renderedClasses = new Set<string>();
+    for (const element of collectElements(notice, () => true)) {
+      for (const token of element.className.split(/\s+/)) {
+        if (token.startsWith('guided-launch-bar__upgrade')) renderedClasses.add(token);
+      }
+    }
+    expect([...renderedClasses].sort()).toEqual([
+      'guided-launch-bar__upgrade',
+      'guided-launch-bar__upgrade-row',
+      'guided-launch-bar__upgrade-scope',
+      'guided-launch-bar__upgrade-slots',
+      'guided-launch-bar__upgrade-target',
+    ]);
+    const css = readFileSync(new URL('./GuidedLaunchBar.css', import.meta.url), 'utf8');
+    for (const token of [...renderedClasses, 'guided-launch-bar__upgrade-status']) {
+      expect(css, token).toContain(`.${token}`);
+    }
+    expect(css).toContain('.guided-launch-bar__upgrade-message {');
+    expect(css).toMatch(/\.guided-launch-bar__upgrade-row\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(css).toMatch(/\.guided-launch-bar__upgrade-slots code\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(css).toMatch(/\.guided-launch-bar__upgrade-target\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(css).toMatch(/\.guided-launch-bar__upgrade-status\[data-upgrade-status='failed'\]\s*\{[^}]*--status-failed/);
+    expect(css).toMatch(/\.guided-launch-bar__upgrade\s+\.guided-launch-bar__confirm-actions\s*\{/);
+    expect(css).toMatch(/\.guided-launch-bar__upgrade-message\[role='alert'\],\s*\.guided-launch-bar__upgrade-error\s*\{/);
   });
 
   test.each([{ savedLaunch: {} }, { locked: true }])('no refresh or query for %o', async props => {
@@ -282,27 +347,20 @@ describe('model upgrades on the launch card', () => {
     await render();
     expect(slot(SLOTS.deviceScene.slot_id!)?.textContent).toContain(SLOTS.deviceScene.id);
     for (const id of PERSISTENT_IDS) await choose(id);
-    await act(async () => {
-      const replace = propsOf(button(copy.apply)).onClick as () => void;
-      replace();
-      replace();
-    });
+    await act(async () => { const replace = propsOf(button(copy.apply)).onClick as () => void; replace(); replace(); });
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(1);
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledWith({
-      expected_workspace: workspace,
-      selected_slot_ids: PERSISTENT_IDS,
+      expected_workspace: workspace, selected_slot_ids: PERSISTENT_IDS,
     });
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     await act(async () => project.resolve({
-      changed: [sol.fingerprint],
-      results: PERSISTENT_IDS.map(slot_id => ({ slot_id, status: 'applied' as const })),
+      changed: [sol.fingerprint], results: PERSISTENT_IDS.map(slot_id => ({ slot_id, status: 'applied' as const })),
     }));
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).toHaveBeenCalledTimes(1);
     const next = applied.mock.calls[0][0];
     expect(next.lineup).toEqual({ ...request.lineup, model_overrides: {
-      bulk_worker: SLOTS.runRole.to_spec,
-      critical_executor: astra.slots[0].to_spec,
+      bulk_worker: SLOTS.runRole.to_spec, critical_executor: astra.slots[0].to_spec,
     } });
     expect(next.panelists?.map(p => p.model)).toEqual([SLOTS.runPanelist.to_spec, opus.to_model]);
     expect(next.scenes?.backend_core.review[0]).toBe(SLOTS.deviceScene.to_spec);
@@ -320,8 +378,7 @@ describe('model upgrades on the launch card', () => {
     await choose(SLOTS.projectRole.slot_id!);
     await click(copy.apply);
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledWith({
-      expected_workspace: workspace,
-      selected_slot_ids: [SLOTS.projectRole.slot_id],
+      expected_workspace: workspace, selected_slot_ids: [SLOTS.projectRole.slot_id],
     });
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     const next = applied.mock.calls[0][0];
@@ -368,8 +425,7 @@ describe('model upgrades on the launch card', () => {
     for (const id of PERSISTENT_IDS) await choose(id);
     await click(copy.apply);
     await act(async () => first.resolve({
-      changed: [sol.fingerprint],
-      results: [
+      changed: [sol.fingerprint], results: [
         { slot_id: SLOTS.fallback.slot_id!, status: 'applied' },
         { slot_id: SLOTS.projectRole.slot_id!, status: 'failed', error: 'disk full' },
       ],
@@ -378,6 +434,10 @@ describe('model upgrades on the launch card', () => {
     expect(slot(SLOTS.fallback.slot_id!)?.getAttribute('data-upgrade-status')).toBe('applied');
     expect(slot(SLOTS.projectRole.slot_id!)?.getAttribute('data-upgrade-status')).toBe('failed');
     expect(slot(SLOTS.projectRole.slot_id!)?.textContent).toContain('disk full');
+    expect(collectElements(slot(SLOTS.projectRole.slot_id!)!, el => el.className === 'guided-launch-bar__upgrade-status')[0]?.textContent)
+      .toContain(copy.statusFailed);
+    expect(collectElements(slot(SLOTS.projectRole.slot_id!)!, el => el.className === 'guided-launch-bar__upgrade-error')[0]?.textContent)
+      .toBe('disk full');
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
     await click(copy.apply);
@@ -397,8 +457,7 @@ describe('model upgrades on the launch card', () => {
     await render();
     for (const id of PERSISTENT_IDS) await choose(id);
     api.applyRoleModelUpgrades.mockResolvedValueOnce({
-      changed: [sol.fingerprint],
-      results: [
+      changed: [sol.fingerprint], results: [
         { slot_id: SLOTS.fallback.slot_id!, status: 'applied' },
         { slot_id: SLOTS.projectRole.slot_id!, status: 'pending' },
       ],
@@ -410,8 +469,7 @@ describe('model upgrades on the launch card', () => {
     expect(applied).not.toHaveBeenCalled();
     await click(copy.apply);
     expect(api.applyRoleModelUpgrades).toHaveBeenLastCalledWith({
-      expected_workspace: workspace,
-      selected_slot_ids: [SLOTS.projectRole.slot_id],
+      expected_workspace: workspace, selected_slot_ids: [SLOTS.projectRole.slot_id],
     });
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).toHaveBeenCalledOnce();
@@ -420,8 +478,7 @@ describe('model upgrades on the launch card', () => {
   test('stops at a failed scene write, shows applied and failed statuses, then retries cleanly', async () => {
     const { render, click, choose, api, applied, container, slot } = card();
     api.applyRoleModelUpgrades.mockResolvedValueOnce({
-      changed: [sol.fingerprint],
-      results: [
+      changed: [sol.fingerprint], results: [
         { slot_id: SLOTS.fallback.slot_id!, status: 'applied' },
         { slot_id: SLOTS.projectRole.slot_id!, status: 'applied' },
         { slot_id: SLOTS.deviceScene.slot_id!, status: 'failed', error: 'disk' },
@@ -439,8 +496,7 @@ describe('model upgrades on the launch card', () => {
     await click(copy.apply);
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(2);
     expect(api.applyRoleModelUpgrades).toHaveBeenLastCalledWith({
-      expected_workspace: workspace,
-      selected_slot_ids: [SLOTS.deviceScene.slot_id],
+      expected_workspace: workspace, selected_slot_ids: [SLOTS.deviceScene.slot_id],
     });
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain(copy.sceneFailed);
@@ -466,6 +522,10 @@ describe('model upgrades on the launch card', () => {
     api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [astra], refreshing: false });
     await click(copy.refresh);
     expect(api.queryModelUpgrades).toHaveBeenCalledTimes(2);
+    expect(api.queryModelUpgrades).toHaveBeenLastCalledWith({
+      lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
+      panelists: request.panelists, scenes: request.scenes, expected_workspace: workspace,
+    });
     expect(container.textContent).toContain(astra.to_label);
     expect(container.textContent).not.toContain(copy.conflict);
   });
@@ -531,6 +591,10 @@ describe('model upgrades on the launch card', () => {
     api.queryModelUpgrades.mockRejectedValueOnce(new Error('offline'));
     await render();
     expect(container.textContent).toContain(copy.queryFailed);
+    expect(collectElements(container, el => propsOf(el)['aria-label'] === copy.title
+      && collectElements(el, child => propsOf(child).role === 'status'
+        && child.className === 'guided-launch-bar__upgrade-message' && child.textContent === copy.queryFailed).length === 1))
+      .toHaveLength(1);
     await click(launchCopy.confirm);
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(applied).not.toHaveBeenCalled();
@@ -539,7 +603,7 @@ describe('model upgrades on the launch card', () => {
 
   test.each([true, false])('polls serially and rechecks only once (initial refreshing %s)', async refreshing => {
     vi.useFakeTimers();
-    const { api, render } = card();
+    const { api, render, request } = card();
     api.refreshModelCatalogInBackground.mockResolvedValueOnce({ ok: true, started: true });
     api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [], refreshing })
       .mockResolvedValueOnce({ ...upgrades(), refreshing: true });
@@ -553,6 +617,12 @@ describe('model upgrades on the launch card', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(api.getModelCatalog).toHaveBeenCalledTimes(2);
     expect(api.queryModelUpgrades).toHaveBeenCalledTimes(2);
+    for (const [query] of api.queryModelUpgrades.mock.calls) {
+      expect(query).toEqual({
+        lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
+        panelists: request.panelists, scenes: request.scenes, expected_workspace: workspace,
+      });
+    }
     expect(api.refreshModelCatalogInBackground).toHaveBeenCalledTimes(1);
   });
 
@@ -590,10 +660,7 @@ describe('model upgrades on the launch card', () => {
     await choose(SLOTS.projectRole.slot_id!);
     await click(copy.apply);
     await render({ confirmation: null });
-    await act(async () => {
-      read.resolve(catalog(false));
-      project.resolve({ changed: [sol.fingerprint] });
-    });
+    await act(async () => { read.resolve(catalog(false)); project.resolve({ changed: [sol.fingerprint] }); });
     expect(api.queryModelUpgrades).toHaveBeenCalledTimes(1);
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
@@ -622,8 +689,7 @@ describe('model upgrades on the launch card', () => {
     // Even if primary flips false before resolving, the in-flight upgrade completes and unlocks cleanly once returned.
     await render({ primary: false });
     await act(async () => pendingApply.resolve({
-      changed: [sol.fingerprint],
-      results: [{ slot_id: SLOTS.deviceScene.slot_id!, status: 'applied' }],
+      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.deviceScene.slot_id!, status: 'applied' }],
     }));
     expect(applied).toHaveBeenCalledTimes(1);
     const next = applied.mock.calls[0][0];
@@ -649,8 +715,7 @@ describe('model upgrades on the launch card', () => {
     refreshed.backend_core.review[0] = 'codex_sub:gpt-6.3-sol@high';
     await render({}, { ...request, scenes: refreshed });
     await act(async () => project.resolve({
-      changed: [fallbackOnly.fingerprint],
-      results: [{ slot_id: SLOTS.fallback.slot_id!, status: 'applied' }],
+      changed: [fallbackOnly.fingerprint], results: [{ slot_id: SLOTS.fallback.slot_id!, status: 'applied' }],
     }));
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
@@ -666,38 +731,24 @@ describe('model upgrades on the launch card', () => {
     const updatedScenes = structuredClone(request.scenes!);
     updatedScenes.frontend_core.execute.push('codex_sub:refreshed');
     const updated = {
-      ...request,
-      lineup: {
+      ...request, lineup: {
         ...request.lineup,
         model_overrides: { ...request.lineup.model_overrides, critical_executor: 'codex_sub:manual-executor' },
-      },
-      panelists: [
-        request.panelists![0],
-        { ...request.panelists![1], model: 'opus-4.7' },
-      ],
-      scenes: updatedScenes,
+      }, panelists: [request.panelists![0], { ...request.panelists![1], model: 'opus-4.7' }], scenes: updatedScenes,
     };
     await render({}, updated, false);
     await act(async () => project.resolve({
-      changed: [sol.fingerprint],
-      results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
+      changed: [sol.fingerprint], results: [{ slot_id: SLOTS.projectRole.slot_id!, status: 'applied' }],
     }));
     expect(applied).toHaveBeenCalledExactlyOnceWith({
       lineup: {
-        ...updated.lineup,
-        model_overrides: {
-          bulk_worker: SLOTS.projectRole.to_spec,
-          critical_executor: 'codex_sub:manual-executor',
+        ...updated.lineup, model_overrides: {
+          bulk_worker: SLOTS.projectRole.to_spec, critical_executor: 'codex_sub:manual-executor',
         },
-      },
-      panelists: [
+      }, panelists: [
         { ...request.panelists![0], model: SLOTS.runPanelist.to_spec },
         { ...request.panelists![1], model: 'opus-4.7' },
-      ],
-      scenes: {
-        ...updatedScenes,
-        backend_core: { review: [SLOTS.runScene.to_spec, 'untouched'], execute: [] },
-      },
+      ], scenes: { ...updatedScenes, backend_core: { review: [SLOTS.runScene.to_spec, 'untouched'], execute: [] } },
     });
   });
 });

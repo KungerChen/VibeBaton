@@ -1,12 +1,17 @@
+import { ActionDock } from '../ui/ActionDock';
+import { Modal } from '../ui/Modal';
+import { readinessReasonTexts } from './ReadinessCapsule';
+import { formatQuotaPillText } from './QuotaStatus';
 import { Term } from '../term/Term';
 import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import type { LaunchReadinessResult } from './launchReadiness';
+import { type ReactNode, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
   ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, LaunchNotReadyEntry, PanelSpecialist,
-  ModelCatalogResponse, ProjectSize, RecommendedLineup, RoleFallbackWarning, SavedLineupProfile, WorkflowLineup, WorkflowMode,
+  ModelCatalogResponse, ProjectSize, RecommendedLineup, RoleFallbackWarning, SavedLineupProfile, UpgradeQuery, WorkflowLineup, WorkflowMode,
   BatonApiClient, ModelUpgrade, SceneModeResponse, SceneTable, UpgradePrice, UpgradeScope, UpgradeSlot, UpgradeSlotStatus, WorkflowRecommendation,
 } from '../../api/client';
-import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
+import { isWorkspaceIdentity, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type GuidedM3Messages, type Locale } from '../../i18n/messages';
 import {
@@ -309,6 +314,7 @@ export interface LaunchConfirmation {
   limits?: string;
   missingSections: string | null;
   bindings?: LaunchBindings;
+  error?: string | null;
 }
 
 export interface LaunchBindings {
@@ -386,7 +392,22 @@ export interface LaunchUpgradeContext {
   sceneMode: Pick<SceneModeResponse, 'state' | 'customized' | 'table' | 'saved_table' | 'adjustments'> | (() => Promise<SceneModeResponse>);
 }
 
-export interface GuidedLaunchBarProps {
+export interface LaunchShellSlots {
+  /** App 负责请求场景推荐并处理选择和隐藏，工作台只提供挂载位置。 */
+  sceneOffer?: ReactNode;
+  policySlot?: ReactNode;
+}
+
+export interface LaunchShellProps extends LaunchShellSlots {
+  /** 工作台按当前阵容统一计算，胶囊与发车栏共享结果。 */
+  launchResult?: LaunchReadinessResult;
+  active?: boolean;
+  /** 打开本页配置或通过 App 的设置深链进入渠道页。 */
+  onOpenSetup?(): void;
+  onOpenProviders?(): void;
+}
+
+export interface GuidedLaunchBarProps extends LaunchShellProps {
   lineupEditorRequested?: boolean;
   onLineupEditorOpened?(): void;
   upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
@@ -436,7 +457,7 @@ export interface GuidedLaunchBarProps {
   leanTeam?: boolean;
   /** The switch to stop once the plan is ready; absent for a revision, which keeps its parent's choice. */
   pauseAfterPlan?: { checked: boolean; onChange(checked: boolean): void } | null;
-  /** When set, the card lists what will take effect and asks to confirm in place of the start button. */
+  /** The parent owns the request snapshot displayed in the confirmation dialog. */
   confirmation?: LaunchConfirmation | null;
   onBindingRowChange?(criterionIndex: number, commands: string[], criterionText?: string): void;
   /** Merge these fields into a new start request before persisting it for retries. */
@@ -602,8 +623,18 @@ function upgradedSavedTable(current: Pick<SceneModeResponse, 'table' | 'saved_ta
 }
 
 /** Share the query with the React key so late binding suggestions cannot interrupt a replacement. */
-function upgradeQuery({ lineup: { roles, model_overrides }, panelists, scenes }: LaunchUpgradeContext['request']) {
-  return { lineup: { roles, model_overrides }, ...(panelists && { panelists }), ...(scenes && { scenes }) };
+function upgradeQuery(
+  { lineup: { roles, model_overrides }, panelists, scenes }: LaunchUpgradeContext['request'],
+  workspace?: WorkspaceIdentity | null,
+): UpgradeQuery {
+  const expected = isWorkspaceIdentity(workspace) && workspace.path.length > 0 && workspace.generation >= 1
+    ? workspace : null;
+  return {
+    lineup: { roles, model_overrides },
+    ...(panelists && { panelists }),
+    ...(scenes && { scenes }),
+    ...(expected ? { expected_workspace: expected } : {}),
+  };
 }
 
 function UpgradeNotice({ context, session, pending, applying, onReplace, refreshRequested, onCatalogUpdated, onTargets }: {
@@ -613,7 +644,7 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
   onReplace(targets: ModelUpgrade[], selection: UpgradeReplaceSelection, previous: UpgradeSlotStateMap): Promise<UpgradeRunOutcome>;
   onCatalogUpdated?(catalog: ModelCatalogResponse): void;
 }) {
-  const { client, request } = context;
+  const { client, request, workspace } = context;
   const catalogUpdatedRef = useRef(onCatalogUpdated);
   catalogUpdatedRef.current = onCatalogUpdated;
   const targetsRef = useRef(onTargets);
@@ -640,7 +671,7 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
     let closed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let polling = false;
-    const query = upgradeQuery(request);
+    const query = upgradeQuery(request, workspace);
     async function read(initial: boolean) {
       try {
         const result = await client.queryModelUpgrades(query);
@@ -756,16 +787,16 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
     setResults(({ [slotId]: _, ...rest }) => rest);
   };
   return (
-    <section className="guided-launch-bar__bindings" aria-label={copy.title}>
-      {queryFailed && <p role="status">{copy.queryFailed}</p>}
+    <section className="guided-launch-bar__bindings guided-launch-bar__upgrade" aria-label={copy.title}>
+      {queryFailed && <p role="status" className="guided-launch-bar__upgrade-message">{copy.queryFailed}</p>}
       {error ? (
-        <p role="alert">
+        <p role="alert" className="guided-launch-bar__upgrade-message">
           {copy[error]}
           {error === 'conflict' && !disabled ? (
             <button type="button" className="guided-launch-bar__link" onClick={refreshPreview}>{copy.refresh}</button>
           ) : null}
         </p>
-      ) : dismissalFailed && !busy && <p role="alert">{copy.dismissFailed}</p>}
+      ) : dismissalFailed && !busy && <p role="alert" className="guided-launch-bar__upgrade-message">{copy.dismissFailed}</p>}
       {visible.length > 0 && <>
         <h4>{copy.title}</h4>
         {hasPersistent && <p className="guided-launch-bar__panel-help">{copy.saveHint}</p>}
@@ -798,7 +829,7 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
                   <code>{slot.from_spec}</code><span>{arrow}</span><code>{slot.to_spec}</code>
                   {state ? <span className="guided-launch-bar__upgrade-status" data-upgrade-status={state.status}>
                     {copy[STATUS_LABEL[state.status]]}</span> : null}
-                  {state?.status === 'failed' && state.error ? <span>{state.error}</span> : null}
+                  {state?.status === 'failed' && state.error ? <span className="guided-launch-bar__upgrade-error">{state.error}</span> : null}
                 </>;
                 const attrs = { 'data-upgrade-scope': scope, 'data-upgrade-status': state?.status };
                 return persistent && slotId ? <li key={`${slot.kind}:${slot.id}:${slotId}`} data-upgrade-slot={slotId} {...attrs}>
@@ -891,7 +922,7 @@ export function GuidedLaunchBar({
   providers, catalog, profiles, pending, disabled, locked = false, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onLaunch, primary = true,
   flow, leanFlow, leanTeam = false, confirmation: confirmationView, onConfirm, onCancelConfirm, budget, runLimits,
-  configIsDefault, onOpenBudget, sceneModeOn, onOpenSceneSettings,
+  launchResult, active = true, sceneOffer, policySlot, configIsDefault, onOpenBudget, sceneModeOn, onOpenSceneSettings,
   onBindingRowChange, approvalPolicy: suppliedPolicy, approvalPolicyInherited: suppliedInheritance, savedLaunch: suppliedLaunch,
   pauseAfterPlan, repairPreview, budgetSource,
 }: GuidedLaunchBarProps) {
@@ -1168,10 +1199,31 @@ export function GuidedLaunchBar({
   const reason = crossReviewState?.status === 'ineligible' ? crossReviewState.reason
     : modelEligibility.reason ?? (!snapshot ? 'ineligible' : null);
   const awaitingCrossReview = mode === 'panel' && crossReview !== null && needsCrossReviewConfirmation(crossReview);
-  const launchDisabled = disabled || pending || awaitingCrossReview || applying;
-  const crossReviewConfirm = primary && mode === 'panel' && !controlsDisabled && crossReviewState?.status === 'confirming'
+  const [collapsed, setCollapsed] = useState(false);
+  const blocked = launchResult?.state === 'blocked' || launchResult?.state === 'cooldown';
+  const busy = pending || applying;
+  const launchDisabled = disabled || busy || awaitingCrossReview || blocked || launchResult?.state === 'checking';
+  const label = pending ? copy.launch.launching : copy.launch.action;
+  const status = launchResult && copy.readiness[launchResult.state];
+  const dockReason = blocked && launchResult && (launchResult.items.length ? (
+    <ul>{launchResult.items.map((item, index) => (
+      <li key={index}>{item.code === 'cooldown' ? formatQuotaPillText(item.quota, locale, Date.now() / 1000)
+        : item.code === 'launch_blocked' ? item.message
+        : item.code === 'check_failed' ? copy.readiness.checkFailed
+        : readinessReasonTexts({ state: 'blocked', reasons: [item] }, false, locale)}</li>
+    ))}</ul>
+  ) : status);
+  const crossReviewConfirm = active && primary && mode === 'panel' && !controlsDisabled && crossReviewState?.status === 'confirming'
     ? crossReviewState : null;
-  const confirmation = primary && !crossReviewConfirm ? confirmationView : null;
+  const confirmation = active && primary && !crossReviewConfirm ? confirmationView : null;
+  const yieldPrimary = !active || !primary || !!crossReviewConfirm || !!confirmationView;
+  function cancelConfirmation() {
+    if (busy) return false;
+    onCancelConfirm?.();
+  }
+  useEffect(() => {
+    if (!active && confirmationView) onCancelConfirm?.();
+  }, [active, confirmationView, onCancelConfirm]);
   // A changed team needs a fresh query, but only opening the card starts a background scan.
   const refreshRequested = useRef(false);
   useLayoutEffect(() => {
@@ -1230,11 +1282,13 @@ export function GuidedLaunchBar({
   }, []);
 
   return (
-    <section ref={cardRef} className="guided-launch-bar" aria-label={copy.launch.title}>
+    <section ref={cardRef} className="guided-launch-bar" aria-label={copy.launch.title}
+      data-state={launchResult?.state} data-pending-count={launchResult?.pendingCount}>
+      {active && !confirmationView ? sceneOffer : null}
       {!confirmationView && approval?.budget?.conflict && (
         <p role="alert">{messages.unattended.UNATTENDED_PREVIEW_CHANGED}</p>
       )}
-      <div className="guided-launch-bar__recommendation">
+      <div className="guided-launch-bar__recommendation" hidden={collapsed} inert={collapsed}>
         <span className="guided-launch-bar__eyebrow">{copy.recommendation.title}</span>
         <p className="guided-launch-bar__headline">{recommendationHeadline(recommendation, copy.recommendation)}</p>
         <ul className="guided-launch-bar__reasons">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
@@ -1360,9 +1414,11 @@ export function GuidedLaunchBar({
       ) : null}
 
       {showSwitch ? (
-        <WorkflowSwitchPill currentSize={previousSize} recommendedSize={recommendation.size}
-          recommendedMode={recommendation.mode} disabled={controlsDisabled || panelBlocked} unavailable={panelBlocked}
-          onSwitch={onSwitch} onDismiss={onDismissSwitch} />
+        <div hidden={collapsed} inert={collapsed}>
+          <WorkflowSwitchPill currentSize={previousSize} recommendedSize={recommendation.size}
+            recommendedMode={recommendation.mode} disabled={controlsDisabled || panelBlocked} unavailable={panelBlocked}
+            onSwitch={onSwitch} onDismiss={onDismissSwitch} />
+        </div>
       ) : null}
 
       <details ref={editor} className="guided-launch-bar__drawer">
@@ -1649,17 +1705,22 @@ export function GuidedLaunchBar({
             </div>
           ) : null}
         </div>
-        {confirmationView ? null : (
-          <button type="button" className="guided-launch-bar__launch" disabled={launchDisabled}
-            data-primary={primary && !crossReviewConfirm ? 'true' : undefined} onClick={onLaunch}>
-            {pending ? copy.launch.launching : copy.launch.action}
-          </button>
-        )}
       </div>
+      <ActionDock primaryClassName="guided-launch-bar__launch" yieldPrimary={yieldPrimary}
+        summary={launchResult && <>{status} &middot; {copy.readiness.pendingCount.replace('{count}', String(launchResult.pendingCount))}</>}
+        secondaryActions={
+          <button type="button" className="guided-launch-bar__link" aria-expanded={!collapsed}
+            onClick={() => setCollapsed(!collapsed)}>{copy.recommendation.title}</button>
+        }
+        primary={dockReason && !busy && !yieldPrimary ? { label, reason: dockReason }
+          : {
+            label, disabled: launchDisabled || !active || !primary,
+            onClick: () => { if (!yieldPrimary && !launchDisabled) onLaunch(); },
+          }} />
 
       {confirmation ? (
+        <Modal open title={copy.launch.confirmTitle} onClose={cancelConfirmation}>
         <section className="guided-launch-bar__confirm" data-confirm-open="true" aria-label={copy.launch.confirmTitle}>
-          <span className="guided-launch-bar__eyebrow">{copy.launch.confirmTitle}</span>
           <dl className="guided-launch-bar__facts">
             <dt>{copy.launch.confirmDocument}</dt>
             <dd><MarkdownInline text={confirmation.title} locale={locale} /></dd>
@@ -1781,12 +1842,16 @@ export function GuidedLaunchBar({
           {confirmation.missingSections ? (
             <p className="guided-launch-bar__confirm-warning" role="alert">{confirmation.missingSections}</p>
           ) : null}
+          {confirmation.error ? (
+            <p className="guided-launch-bar__confirm-warning" role="alert">{confirmation.error}</p>
+          ) : null}
+          <div data-launch-policy-slot="true">{policySlot}</div>
           <div className="guided-launch-bar__confirm-actions">
-            <button type="button" className="guided-setup__button" disabled={pending || applying} onClick={onCancelConfirm}>
+            <button type="button" className="guided-setup__button" disabled={pending || applying} onClick={cancelConfirmation}>
               {copy.launch.back}
             </button>
             <button type="button" className="guided-launch-bar__confirm-start" data-primary="true"
-              autoFocus disabled={launchDisabled || phase.blocked}
+              disabled={launchDisabled || phase.blocked}
               onClick={() => {
                 const fields: LaunchApprovalFields = savedLaunch ?? {
                   ...(approvalOverride !== undefined && { approval_policy: approvalOverride }),
@@ -1799,6 +1864,7 @@ export function GuidedLaunchBar({
             </button>
           </div>
         </section>
+        </Modal>
       ) : null}
     </section>
   );

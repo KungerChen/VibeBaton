@@ -45,6 +45,12 @@
   color: var(--selected-fg);
 }
 .settings-centre button:disabled { opacity: 0.6; }
+.settings-centre [data-location-highlight='true'] {
+  animation: settings-pulse 1s ease-in-out 2;
+}
+@keyframes settings-pulse {
+  50% { outline-offset: 5px; outline-color: transparent; }
+}
 .settings-centre :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .settings-content {
   display: grid;

@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import type { DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosis';
 import { useI18n } from '../../i18n';
+import { formatProviderDisplay } from '../../i18n/presets';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
@@ -123,7 +124,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
       provider: opt.provider,
       model: opt.model,
       effort: opt.effort || undefined,
-      group: provider,
+      group: formatProviderDisplay(provider),
     })));
   if (configuredModel && hasCustomConfigured) {
     const colon = configuredModel.indexOf(':');
@@ -133,7 +134,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
       label: configuredModel,
       provider,
       model: colon > 0 ? configuredModel.slice(colon + 1) : configuredModel,
-      group: provider,
+      group: formatProviderDisplay(provider),
     });
   }
 

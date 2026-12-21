@@ -44,21 +44,6 @@
   color: var(--muted-foreground);
 }
 
-.guided-workbench__setup-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  margin-bottom: 1rem;
-}
-
-.guided-workbench__setup-head h2 {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: var(--fs-title);
-  font-weight: var(--fw-strong);
-}
-
 .guided-workbench__step--current {
   background: var(--selected-bg);
   color: var(--selected-fg);
@@ -373,6 +358,16 @@
 }
 
 @media (max-width: 760px) {
+  .guided-brainstorm:has(.action-dock) {
+    padding-bottom: calc(52px + env(safe-area-inset-bottom));
+  }
+
+  .guided-brainstorm .action-dock {
+    position: fixed;
+    inset: auto 0 env(safe-area-inset-bottom);
+    z-index: 10;
+  }
+
   .guided-workbench {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);

@@ -1,8 +1,8 @@
 // 统一模型选择器：搜索跨渠道过滤、渠道隔离的上下文窗口、徽标、禁用原因、自动与自定义、键盘导航与 Escape 回焦。
 import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
-import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { expect, test, vi } from 'vitest';
+import { launchDom } from '../../testSupport/launch';
+import { collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
 import { ModelPicker, type ModelPickerOption, type ModelPickerProps } from './ModelPicker';
 
 const OPTIONS: ModelPickerOption[] = [
@@ -13,21 +13,13 @@ const OPTIONS: ModelPickerOption[] = [
   { id: 'codex_sub:gpt', label: 'GPT', provider: 'codex_sub', model: 'gpt-6', contextWindow: 400_000 },
 ];
 
-let cleanup: (() => Promise<void>) | null = null;
-afterEach(async () => {
-  await cleanup?.();
-  cleanup = null;
-  vi.unstubAllGlobals();
-});
-
 async function mount(props: Partial<ModelPickerProps> = {}) {
-  const { doc, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+  const { doc, render: renderUI } = launchDom();
   const onChange = vi.fn();
-  const render = (next: Partial<ModelPickerProps>) => act(async () => root.render(createElement(ModelPicker, {
+  const render = (next: Partial<ModelPickerProps>) => renderUI(createElement(ModelPicker, {
     options: OPTIONS, value: '', onChange, locale: 'en', ariaLabel: 'Model', ...props, ...next,
-  })));
+  }));
   await render({});
-  cleanup = async () => { await act(async () => root.unmount()); };
   const trigger = collectElements(doc.body, el => el.getAttribute('aria-haspopup') === 'listbox')[0];
   const search = () => collectElements(doc.body, el => el.getAttribute('role') === 'combobox')[0];
   const rows = () => collectElements(doc.body, el => el.getAttribute('role') === 'option');
@@ -40,6 +32,19 @@ async function mount(props: Partial<ModelPickerProps> = {}) {
   const click = (row: TestElement) => act(async () => (propsOf(row).onClick as () => void)());
   return { doc, trigger, search, rows, active, open, key, type, click, onChange, render };
 }
+
+test('助手标记只在显式传入时出现在弹层根节点', async () => {
+  const ui = await mount();
+  await ui.open();
+  const markers = () => collectElements(ui.doc.body, el => el.hasAttribute('data-assistant-popup'));
+  expect(markers()).toHaveLength(0);
+  await ui.render({ 'data-assistant-popup': 'model' });
+  expect(markers()).toHaveLength(1);
+  const panel = ui.search().closest('.ui-popover');
+  expect(markers()[0] === panel).toBe(true);
+  expect(panel?.getAttribute('role')).toBe('dialog');
+  expect(panel?.getAttribute('data-assistant-popup')).toBe('model');
+});
 
 test('opens a searchable popover grouped by channel with channel-isolated windows and badges', async () => {
   const ui = await mount();

@@ -7297,3 +7297,27 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `size_budget.py --base 5a5d7838 --max-net-production 900 --max-net-total 2000 --max-bundle-gzip 602469 --file-growth src/vibebaton/web_server.py=0 --file-growth src/vibebaton/engine.py=50`：PASS（生产 `+874` / 测试 `+1,040` / 合计 `+1,914` / `web_server.py` `-2`）
   - `run_wsl_regression.py --standalone --ref feat/phase35b`（`ebb6c21d`，后续仅改前端文件）：313 模块，**4,572 passed / 7 skipped / 0 failed**，`164.633s`，SHA256 `d4ec0ef79f5581cd743e95164f9e694b4188784914227ca10f03e87136ea51bb`
 - **双异族终审**：GPT-6.3 Astra XHigh（3 项真实 AC08 缺陷 + 1 项旧测试）与 Gemini 4 Neon High（2 项真实 AC06/AC08 缺陷）**全部修复并复验通过**；Claude Fable 5.2 遇 5h 限流（11:00 PT 恢复）。非阻断备注（后续酌情跟进）：`SceneModeSettings`/`DiagnosisDefaults` 分组头使用显示名、预览请求带 `expected_workspace`、`GuidedSetupStep.tsx:1849` `.guided-setup__role-grid` 样式与 `guided-launch-bar__upgrade-*` 样式补齐。
+
+## 20261221-132128-m2-launch-remediation
+
+2026-12-21 13:21 PT，`baton/b8d016/ms-m2`，按 UI-P2 M2 反馈修复。工作树起点 `82042e63`，未提交。
+
+- 复现前端全量 5 项失败。GuidedWorkbench 自动打开配置时避让深链和当前浮层，窄屏安全区与固定动作栏归入工作台布局。ActionDock 保留发车按钮类名，Modal 在缺少 showModal 的环境同步 open 属性。更新预算和工具分组深链断言，补充发车按钮身份与弹窗关闭回归。
+- 首次预算生产 +702、合计 +2830。SceneModeOffer 共用目标列和选择按钮，复用运行限制类型、测试 DOM，紧凑整理发车测试夹具。基准 `9abfa819` 复验生产 +647、测试 +1143、合计 +1790，主包 gzip 581583 字节。
+- 位置生成检查、类型检查、定向 70 项、全量 219 文件 3563 项、构建、体量、禁建文件及三项受保护文件检查通过。Vite 提示大分块。Edge 和 Chrome 无头启动失败或超时，内置浏览器宿主不可用，375px 实机及双语主题走查待补。
+- 受阻。当前进程无 Studio 审核上下文，`run_wsl_regression.py --milestone` 拒绝当前自举目录，未执行 Python 全量。由引擎在登记节点复跑并核验回执。待用户验收。回退参考为本轮相对起点的工作树差异。
+
+<a id="20261221-134100-step4-ui-p2-closeout"></a>
+## 20261221-134100-step4-ui-p2-closeout  Step 4（UI-P2）：蓝图发车面外壳定型收官交付
+
+- 2026-12-21 13:41 PT。基线 `main@7365a9d7`（含链接工作树 `shared_dirs` 修复），分支 `feat/step4-ui-p2`，隔离工作树 `D:\Projects\VibeBaton-wt-uip2`。原 Phase 35a CLI 配额 RFC 已归档至 `docs/RFC_PHASE35A_CLI_QUOTA.md` 并登记 `docs/RFC_HISTORY.md`。
+- **执行来源**：自举运行 `run-20261221-111206-190fd06291104162a564cf1524b8d016` 完成 **M1**（8/8 任务 + 9/9 门禁 + Claude Opus 5.5 High 大审一次通过）与 **M2**（8/8 任务 + 自愈修复 + 9/9 门禁全绿，含 `run_wsl_regression.py --milestone`）。
+- **双异族 L0 终审与 B1–B5 闭环**：
+  - Claude Fable 5.2 Medium 只读终审：`PASS_WITH_NOTES`（零阻断，AC01–AC06 与 Non-Goals 核验通过）。
+  - Codex GPT-6.3 Astra XHigh 只读终审发现 5 项真实交互/状态阻断（B1 手动改阵容绕过冷却、B2 非运行态冷却时钟停止无法自恢复、B3 发车超时错误被确认弹窗遮挡、B4 首次使用阻塞未进统一 `launchReadiness`、B5 `ActionDock` 原因弹层未响应外部点击互斥），宿主全部定点修复并补齐回归单测（同步更新 `GuidedWorkbench.phase31.test.tsx` 两处旧原生 `disabled` 断言为 `aria-disabled="true"`）。
+- **门禁与预算**：
+  - `gen_studio_locations.py --check` / `typecheck`：PASS（0 错误）
+  - `npm.cmd --prefix web test`：219/219 文件、**3,565/3,565 用例通过**
+  - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `581,956` 字节 ≤ `612,927`，较基线 `583,740` 净降）
+  - `size_budget.py --base 7365a9d7 --max-net-production 720 --max-net-total 1900 --max-bundle-gzip 612927`：PASS（生产 `+667` / 测试 `+1,135` / 合计 `+1,802`）
+  - `run_wsl_regression.py --standalone --ref feat/step4-ui-p2`（`6c215e23`，后续仅改前端 8 个文件）：315 模块（WSL2 311 + Windows 16），**4,608 passed / 7 skipped / 0 failed**，`151.794s`，SHA256 `bae29674c5a76ab8bbdb6f2227f88aae4c436971829a036de00b91547c7a047f`
