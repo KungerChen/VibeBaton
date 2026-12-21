@@ -61,13 +61,13 @@ const FIVE_ITEMS: InboxItem[] = [
 ];
 
 async function mountInbox(element: ReactElement) {
-  const containerListeners = new Map<string, Listener>();
   const documentListeners = new Map<string, Listener[]>();
 
   class TestNode {
     readonly nodeType: number;
     readonly ownerDocument: Record<string, unknown>;
     readonly children: TestNode[] = [];
+    readonly listeners = new Map<string, Listener>();
     readonly style: Record<string, string> = {};
     readonly attrs = new Map<string, string>();
     parentNode: TestNode | null = null;
@@ -79,9 +79,11 @@ async function mountInbox(element: ReactElement) {
     }
 
     addEventListener(type: string, cb: Listener, capture = false) {
-      if (!capture) containerListeners.set(type, cb);
+      if (!capture) this.listeners.set(type, cb);
     }
-    removeEventListener() {}
+    removeEventListener(type: string, cb: Listener) {
+      if (this.listeners.get(type) === cb) this.listeners.delete(type);
+    }
     setAttribute(k: string, v: string) {
       this.attrs.set(k, v);
       if (k === 'disabled') this.disabled = true;
@@ -89,6 +91,21 @@ async function mountInbox(element: ReactElement) {
     removeAttribute(k: string) {
       this.attrs.delete(k);
       if (k === 'disabled') this.disabled = false;
+    }
+    getAttribute(k: string) {
+      return this.attrs.get(k) ?? null;
+    }
+    hasAttribute(k: string) {
+      return this.attrs.has(k);
+    }
+    closest(_selector: string): TestNode | null {
+      return null;
+    }
+    get isConnected() {
+      return true;
+    }
+    getBoundingClientRect() {
+      return { top: 100, left: 100, right: 160, bottom: 120, width: 60, height: 20 };
     }
     appendChild(c: TestNode) {
       this.insertBefore(c, null);
@@ -133,7 +150,7 @@ async function mountInbox(element: ReactElement) {
     createTextNode: (text: string) => new TestNode('#text', text),
     querySelector(selector: string) {
       return selector === '[data-decision-inbox-popover="true"]'
-        ? container.find('SECTION', (node) => node.attrs.has('data-decision-inbox-popover')) ?? null
+        ? (documentObj.body as TestNode).find('DIV', (node) => node.attrs.has('data-decision-inbox-popover')) ?? null
         : null;
     },
     addEventListener(type: string, cb: Listener) {
@@ -149,12 +166,15 @@ async function mountInbox(element: ReactElement) {
     },
   };
 
+  documentObj.body = new TestNode('BODY');
   const externalInput = new TestNode('INPUT');
   documentObj.activeElement = externalInput;
 
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('document', documentObj);
   vi.stubGlobal('window', {
+    innerWidth: 1024,
+    innerHeight: 768,
     HTMLIFrameElement: class HTMLIFrameElement {},
     localStorage: { getItem: () => 'en' },
     addEventListener() {},
@@ -169,18 +189,22 @@ async function mountInbox(element: ReactElement) {
 
   const click = async (target: TestNode) => {
     await act(async () => {
-      containerListeners.get('click')?.({
+      const event = {
         type: 'click',
         target,
         button: 0,
         preventDefault() {},
         stopPropagation() {},
-      });
+      };
+      for (let node: TestNode | null = target; node; node = node.parentNode) {
+        node.listeners.get('click')?.(event);
+      }
     });
   };
 
   return {
     container,
+    body: documentObj.body as TestNode,
     documentObj,
     externalInput,
     click,
@@ -245,7 +269,7 @@ describe('DecisionInbox', () => {
     await loaded.click(trigger);
     expect(trigger.attrs.get('aria-expanded')).toBe('true');
 
-    const text = loaded.container.text;
+    const text = loaded.body.text;
     for (const item of FIVE_ITEMS) {
       expect(text).toContain(MESSAGES.en.guided.inbox.kinds[item.kind]);
       expect(text).toContain(item.run_id.slice(-6));
@@ -287,7 +311,7 @@ describe('DecisionInbox', () => {
     expect(mounted.trigger().attrs.get('aria-expanded')).toBe('true');
 
     const targetItem = FIVE_ITEMS[1];
-    const rowButton = mounted.container.find(
+    const rowButton = mounted.body.find(
       'BUTTON',
       (node) => !node.attrs.has('aria-expanded') && node.text.includes(targetItem.run_id.slice(-6)),
     );
@@ -297,6 +321,7 @@ describe('DecisionInbox', () => {
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onOpen).toHaveBeenCalledWith(targetItem);
     expect(mounted.trigger().attrs.get('aria-expanded')).toBe('false');
+    expect(mounted.documentObj.activeElement).toBe(mounted.trigger());
   });
 
   test('renders sibling archive button when onArchive is passed and calls it without triggering onOpen', async () => {
@@ -314,7 +339,7 @@ describe('DecisionInbox', () => {
 
     await mounted.click(mounted.trigger());
     const targetItem = FIVE_ITEMS[0];
-    const archiveButton = mounted.container.find(
+    const archiveButton = mounted.body.find(
       'BUTTON',
       (node) => node.attrs.get('data-archive-run') === targetItem.run_id,
     );
@@ -327,12 +352,12 @@ describe('DecisionInbox', () => {
     expect(onArchive).toHaveBeenCalledWith(targetItem);
     expect(onOpen).not.toHaveBeenCalled();
     expect(
-      mounted.container.find('BUTTON', (node) => node.attrs.get('data-archive-run') === targetItem.run_id)?.attrs.get('disabled'),
+      mounted.body.find('BUTTON', (node) => node.attrs.get('data-archive-run') === targetItem.run_id)?.attrs.get('disabled'),
     ).toBe('');
 
     await act(async () => { release(); });
     expect(
-      mounted.container.find('BUTTON', (node) => node.attrs.get('data-archive-run') === targetItem.run_id)?.attrs.has('disabled'),
+      mounted.body.find('BUTTON', (node) => node.attrs.get('data-archive-run') === targetItem.run_id)?.attrs.has('disabled'),
     ).toBe(false);
   });
 
@@ -343,7 +368,7 @@ describe('DecisionInbox', () => {
       createElement(DecisionInbox, { items: FIVE_ITEMS.slice(0, 2), locale: 'en', onOpen }),
     );
     activeMount = mounted;
-    const popovers = () => mounted.container.findAll('SECTION', (node) => node.attrs.has('data-decision-inbox-popover'));
+    const popovers = () => mounted.body.findAll('DIV', (node) => node.attrs.has('data-decision-inbox-popover'));
     expect(popovers()).toHaveLength(0);
 
     await act(async () => { openDecisionInbox(); });
@@ -358,6 +383,11 @@ describe('DecisionInbox', () => {
     expect(mounted.trigger().attrs.get('aria-expanded')).toBe('true');
     expect(popovers()).toEqual([popover]);
     expect(onOpen).not.toHaveBeenCalled();
+
+    await mounted.dispatchDocument('keydown', { key: 'Escape' });
+    expect(mounted.trigger().attrs.get('aria-expanded')).toBe('false');
+    expect(popovers()).toHaveLength(0);
+    expect(mounted.documentObj.activeElement).toBe(mounted.trigger());
   });
 
   test('resumes a pending landing when the inbox subscribes and highlights the mounted popover', async () => {
@@ -370,7 +400,7 @@ describe('DecisionInbox', () => {
     try {
       expect(navigate).not.toHaveBeenCalled();
       activeMount = await mountInbox(createElement(DecisionInbox, { items: FIVE_ITEMS, locale: 'en', onOpen: noop }));
-      const popover = activeMount.container.find('SECTION', (node) => node.attrs.has('data-decision-inbox-popover'));
+      const popover = activeMount.body.find('DIV', (node) => node.attrs.has('data-decision-inbox-popover'));
 
       expect(popover?.attrs.get('data-location-highlight')).toBe('true');
       expect(navigate).toHaveBeenCalledExactlyOnceWith({ view: 'blueprint' }, { replace: true, state: undefined });
@@ -397,8 +427,8 @@ describe('DecisionInbox', () => {
     activeMount = mounted;
     await mounted.click(mounted.trigger());
 
-    expect(mounted.container.text).toContain(notice);
-    expect(mounted.container.text).toContain(ordinary.message);
+    expect(mounted.body.text).toContain(notice);
+    expect(mounted.body.text).toContain(ordinary.message);
   });
 
   test.each([
@@ -414,8 +444,8 @@ describe('DecisionInbox', () => {
     activeMount = mounted;
     await mounted.click(mounted.trigger());
 
-    expect(mounted.container.text).toContain(notice);
-    expect(mounted.container.text).not.toContain('login has expired');
+    expect(mounted.body.text).toContain(notice);
+    expect(mounted.body.text).not.toContain('login has expired');
   });
 
   test.each([
@@ -433,7 +463,7 @@ describe('DecisionInbox', () => {
     activeMount = mounted;
     await mounted.click(mounted.trigger());
 
-    const popover = mounted.container.find('SECTION', (node) => node.attrs.has('data-decision-inbox-popover'));
+    const popover = mounted.body.find('DIV', (node) => node.attrs.has('data-decision-inbox-popover'));
     assert(popover, 'Expected the open inbox popover');
     const rows = popover.findAll('BUTTON', (node) => node.attrs.has('data-inbox-run'));
     expect(rows.map((row) => row.attrs.get('data-inbox-run'))).toEqual(items.map((item) => item.run_id));
@@ -607,7 +637,11 @@ describe('Since-you-left section and paused in-flight review (#09)', () => {
     const { collectElements, propsOf, TestDocument } = await import('../../testSupport/reactDom');
     const doc = new TestDocument();
     vi.stubGlobal('document', doc);
-    vi.stubGlobal('window', { ...doc.defaultView, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } });
+    vi.stubGlobal('window', {
+      ...doc.defaultView, innerWidth: 1024, innerHeight: 768,
+      addEventListener() {}, removeEventListener() {},
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const el = doc.createElement('div');
     doc.body.appendChild(el);
@@ -615,11 +649,11 @@ describe('Since-you-left section and paused in-flight review (#09)', () => {
     await act(async () => { root.render(createElement(DecisionInbox, props)); });
     const btn = collectElements(el, (node) => node.tagName === 'BUTTON')[0];
     await act(async () => { btn.dispatchEvent(new Event('click', { bubbles: true })); });
-    const findAttr = (attr: string, value?: string) => collectElements(el, (node) => {
+    const findAttr = (attr: string, value?: string) => collectElements(doc.body, (node) => {
       const got = node.attributes[attr] ?? propsOf(node)[attr];
       return value === undefined ? got !== undefined : got === value;
     });
-    return { el, root, findAttr };
+    return { el, body: doc.body, root, findAttr };
   }
 
   test('renders digest, mark-all secondary button, loading/error/empty states, and #09 in-flight review', async () => {
@@ -630,7 +664,7 @@ describe('Since-you-left section and paused in-flight review (#09)', () => {
     const plainPaused = makeItem('paused', 'run-p2', { stage: 'build', milestone_id: 'M2', task_id: null }, {
       in_flight_review: null,
     });
-    const { el, root, findAttr } = await openInbox({
+    const { body, root, findAttr } = await openInbox({
       locale: 'en',
       items: [pausedItem, plainPaused],
       onOpen: vi.fn(),
@@ -643,7 +677,7 @@ describe('Since-you-left section and paused in-flight review (#09)', () => {
     });
     try {
       expect(findAttr('data-briefing-run', 'run-overnight-1')).toHaveLength(1);
-      expect(el.textContent).toContain('Independent review still running (M1)');
+      expect(body.textContent).toContain('Independent review still running (M1)');
       expect(findAttr('data-in-flight-review')).toHaveLength(1);
       expect(findAttr('data-primary', 'true')).toHaveLength(0);
       const markAll = findAttr('data-briefing-mark-all', 'true')[0];

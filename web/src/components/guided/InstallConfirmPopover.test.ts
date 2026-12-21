@@ -1,6 +1,5 @@
 import { act, createElement, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CliDriver } from '../../api/client';
 import { I18nProvider } from '../../i18n';
@@ -46,19 +45,13 @@ function baseProps(overrides: Partial<InstallConfirmPopoverProps> = {}): Install
   };
 }
 
-function renderMarkup(locale: 'en' | 'zh', overrides: Partial<InstallConfirmPopoverProps> = {}): string {
-  vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
-  return renderToStaticMarkup(createElement(I18nProvider, {
-    children: createElement(InstallConfirmPopover, baseProps(overrides)),
-  }));
-}
-
 type KeyEventStub = { key?: string; target?: TestNode; preventDefault?: () => void; stopPropagation?: () => void };
 type Listener = (event: KeyEventStub) => void;
 
 interface FakeDocument {
   documentElement: { lang: string };
   title: string;
+  body: TestNode;
   createElement(tag: string): TestNode;
   createElementNS(namespace: string, tag: string): TestNode;
   createTextNode(text: string): TestNode;
@@ -99,9 +92,31 @@ class TestNode {
     this.textContent = value;
   }
 
+  get text(): string {
+    return this.textContent + this.children.map((child) => child.text).join('');
+  }
+
+  get isConnected(): boolean {
+    return this.parentNode !== null;
+  }
+
   addEventListener() {}
 
   removeEventListener() {}
+
+  closest(selector: string): TestNode | null {
+    const classes = selector.split(',').map((part) => part.trim()).filter((part) => part.startsWith('.'));
+    let node: TestNode | null = this;
+    while (node) {
+      if (classes.some((part) => node?.className.split(/\s+/).includes(part.slice(1)))) return node;
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  getBoundingClientRect() {
+    return { top: 100, left: 100, right: 160, bottom: 120, width: 60, height: 20 };
+  }
 
   setAttribute(name: string, value: string) {
     this.attrs.set(name, String(value));
@@ -153,6 +168,7 @@ async function mount(
   props: InstallConfirmPopoverProps,
 ): Promise<{
   container: TestNode;
+  body: TestNode;
   captured: Set<string>;
   dispatch(type: string, event: KeyEventStub): void;
 }> {
@@ -161,6 +177,7 @@ async function mount(
   const documentObj: FakeDocument = {
     documentElement: { lang: '' },
     title: '',
+    body: null as unknown as TestNode,
     createElement: (tag) => new TestNode(tag, documentObj),
     createElementNS: (_namespace, tag) => new TestNode(tag, documentObj),
     createTextNode: (text) => new TestNode('#text', documentObj, text),
@@ -174,11 +191,16 @@ async function mount(
       listeners.get(type)?.delete(listener);
     },
   };
+  documentObj.body = new TestNode('BODY', documentObj);
 
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('window', {
+    innerWidth: 1024,
+    innerHeight: 768,
     HTMLIFrameElement: class HTMLIFrameElement {},
     localStorage: { getItem: () => locale },
+    addEventListener() {},
+    removeEventListener() {},
   });
   vi.stubGlobal('document', documentObj);
 
@@ -193,6 +215,7 @@ async function mount(
 
   return {
     container,
+    body: documentObj.body,
     captured,
     dispatch(type, event) {
       const bucket = listeners.get(type);
@@ -213,60 +236,66 @@ afterEach(() => {
 });
 
 describe('InstallConfirmPopover', () => {
-  test.each(['en', 'zh'] as const)('renders the exact registry command and localized copy in %s', (locale) => {
+  test.each(['en', 'zh'] as const)('renders the exact registry command and localized copy in %s', async (locale) => {
     const copy = MESSAGES[locale].guided.m3.installConfirm;
-    const html = renderMarkup(locale, { title: copy.title, description: copy.description });
+    const harness = await mount(locale, baseProps({ title: copy.title, description: copy.description }));
+    const dialog = harness.body.find('div', (node) => node.getAttribute('role') === 'dialog');
 
-    expect(html).toContain('role="dialog"');
-    expect(html).toMatch(/aria-labelledby="[^"]+"/);
-    expect(html).toMatch(/aria-describedby="[^"]+"/);
-    expect(html).toContain(copy.title);
-    expect(html).toContain(copy.description);
-    expect(html).toContain(copy.command);
-    expect(html).toContain(copy.confirm);
-    expect(html).toContain(copy.cancel);
-    expect(html).toContain(`<code>${command}</code>`);
+    expect(dialog).toBeDefined();
+    expect(dialog?.getAttribute('role')).toBe('dialog');
+    expect(dialog?.getAttribute('data-confirm-open')).toBe('true');
+    expect(dialog?.getAttribute('aria-labelledby')).toBeTruthy();
+    expect(dialog?.getAttribute('aria-describedby')).toBeTruthy();
+    expect(harness.body.text).toContain(copy.title);
+    expect(harness.body.text).toContain(copy.description);
+    expect(harness.body.text).toContain(copy.command);
+    expect(harness.body.text).toContain(copy.confirm);
+    expect(harness.body.text).toContain(copy.cancel);
+    expect(harness.body.find('code')?.textContent).toBe(command);
   });
 
-  test('shows the title, description and command the caller supplies', () => {
+  test('shows the title, description and command the caller supplies', async () => {
     const setup = MESSAGES.zh.guided.setup;
-    const html = renderMarkup('zh', {
+    const harness = await mount('zh', baseProps({
       title: setup.installPrereq('Node.js'), description: setup.prereqInstallNote,
       command: ['winget', 'install', '--id', 'OpenJS.NodeJS.LTS'],
-    });
-    expect(html).toContain('<h2 class="guided-install-confirm__title"');
-    expect(html).toContain('安装 Node.js</h2>');
-    expect(html).toContain(setup.prereqInstallNote);
-    expect(html).toContain('<code>winget install --id OpenJS.NodeJS.LTS</code>');
-    expect(html).not.toContain(MESSAGES.zh.guided.m3.installConfirm.title);
-    expect(html).not.toContain(MESSAGES.zh.guided.m3.installConfirm.description);
+    }));
+    const title = harness.body.find('h2', (node) => node.className === 'guided-install-confirm__title');
+    expect(title).toBeDefined();
+    expect(title?.textContent).toBe('安装 Node.js');
+    expect(harness.body.text).toContain(setup.prereqInstallNote);
+    expect(harness.body.find('code')?.textContent).toBe('winget install --id OpenJS.NodeJS.LTS');
+    expect(harness.body.text).not.toContain(MESSAGES.zh.guided.m3.installConfirm.title);
+    expect(harness.body.text).not.toContain(MESSAGES.zh.guided.m3.installConfirm.description);
   });
 
-  test('renders nothing and exposes no action while closed', () => {
+  test('renders nothing and exposes no action while closed', async () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
-    const html = renderMarkup('en', { open: false, onConfirm, onCancel });
+    const harness = await mount('en', baseProps({ open: false, onConfirm, onCancel }));
 
-    expect(html).toBe('');
+    expect(harness.body.children).toHaveLength(0);
+    expect(harness.container.children).toHaveLength(0);
     expect(vi.mocked(Button)).not.toHaveBeenCalled();
     expect(onConfirm).not.toHaveBeenCalled();
     expect(onCancel).not.toHaveBeenCalled();
   });
 
-  test('opening the confirmation starts nothing', () => {
+  test('opening the confirmation starts nothing', async () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
-    renderMarkup('en', { onConfirm, onCancel });
+    const harness = await mount('en', baseProps({ onConfirm, onCancel }));
 
+    expect(harness.body.find('div', (node) => node.getAttribute('role') === 'dialog')).toBeDefined();
     expect(onConfirm).not.toHaveBeenCalled();
     expect(onCancel).not.toHaveBeenCalled();
   });
 
-  test('runs only after Confirm is clicked and never after Cancel', () => {
+  test('runs only after Confirm is clicked and never after Cancel', async () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
     const copy = MESSAGES.en.guided.m3.installConfirm;
-    renderMarkup('en', { onConfirm, onCancel });
+    await mount('en', baseProps({ onConfirm, onCancel }));
 
     const buttons = vi.mocked(Button).mock.calls.map(([props]) => props);
     const confirm = buttons.find((props) => props.children === copy.confirm);
@@ -283,22 +312,24 @@ describe('InstallConfirmPopover', () => {
     expect(onConfirm).toHaveBeenCalledOnce();
   });
 
-  test('shows a parent-supplied failure as text without turning it into markup', () => {
-    const html = renderMarkup('en', { error: 'EACCES <denied>' });
+  test('shows a parent-supplied failure as text without turning it into markup', async () => {
+    const harness = await mount('en', baseProps({ error: 'EACCES <denied>' }));
     const copy = MESSAGES.en.guided.m3.installConfirm;
+    const alert = harness.body.find('p', (node) => node.getAttribute('role') === 'alert');
 
-    expect(html).toContain('role="alert"');
-    expect(html).toContain(copy.failed);
-    expect(html).toContain('EACCES &lt;denied&gt;');
-    expect(html).not.toContain('EACCES <denied>');
+    expect(alert).toBeDefined();
+    expect(harness.body.text).toContain(copy.failed);
+    expect(alert?.text).toContain('EACCES <denied>');
+    expect(harness.body.find('denied')).toBeUndefined();
   });
 
-  test('shows progress, marks the dialog busy, and disables confirmation while installing', () => {
+  test('shows progress, marks the dialog busy, and disables confirmation while installing', async () => {
     const copy = MESSAGES.zh.guided.m3.installConfirm;
-    const html = renderMarkup('zh', { busy: true });
+    const harness = await mount('zh', baseProps({ busy: true }));
+    const dialog = harness.body.find('div', (node) => node.getAttribute('role') === 'dialog');
 
-    expect(html).toContain('aria-busy="true"');
-    expect(html).toContain(copy.installing);
+    expect(dialog?.getAttribute('aria-busy')).toBe('true');
+    expect(harness.body.text).toContain(copy.installing);
     const buttons = vi.mocked(Button).mock.calls.map(([props]) => props);
     const confirm = buttons.find((props) => props.disabled === true);
     expect(confirm?.children).toBe(copy.installing);
@@ -315,7 +346,7 @@ describe('InstallConfirmPopover', () => {
     expect(onCancel).toHaveBeenCalledOnce();
     expect(onConfirm).not.toHaveBeenCalled();
 
-    const title = harness.container.find('h2');
+    const title = harness.body.find('h2');
     expect(title).toBeDefined();
     act(() => {
       harness.dispatch('pointerdown', { target: title });
@@ -337,26 +368,26 @@ describe('InstallConfirmPopover', () => {
 
     expect(harness.captured.has('keydown')).toBe(true);
     act(() => {
+      harness.dispatch('keydown', { key: 'Enter', preventDefault, stopPropagation });
+    });
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(stopPropagation).not.toHaveBeenCalled();
+
+    act(() => {
       harness.dispatch('keydown', { key: 'Escape', preventDefault, stopPropagation });
     });
     expect(onCancel).toHaveBeenCalledOnce();
     expect(preventDefault).toHaveBeenCalledOnce();
     expect(stopPropagation).toHaveBeenCalledOnce();
-
-    act(() => {
-      harness.dispatch('keydown', { key: 'Enter', preventDefault, stopPropagation });
-    });
-    expect(preventDefault).toHaveBeenCalledOnce();
-    expect(stopPropagation).toHaveBeenCalledOnce();
   });
 
-  test('on narrow screens the panel flows under the Install button instead of hanging off its end', async () => {
+  test('caps the panel width to the viewport without self-positioning', async () => {
     // The frontend dependencies omit @types/node, so type only the Node API used here.
     const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
     const css = readFileSync(new URL('./InstallConfirmPopover.css', import.meta.url), 'utf8');
-    const narrow = css.match(/@media \(max-width: 40rem\) \{([\s\S]*?)\n\}/);
-    expect(narrow).not.toBeNull();
-    expect(narrow?.[1]).toMatch(/\.guided-install-confirm \{[^}]*flex-basis: 100%/);
-    expect(narrow?.[1]).toMatch(/\.guided-install-confirm__panel \{[^}]*position: static;[^}]*width: 100%/);
+    expect(css).toContain('width: min(24rem, calc(100vw - 2rem));');
+    expect(css).not.toMatch(/\.guided-install-confirm__panel\s*\{[^}]*position:\s*absolute/);
+    expect(css).not.toMatch(/\.guided-install-confirm__panel\s*\{[^}]*z-index:/);
+    expect(css).not.toContain('@media (max-width: 40rem)');
   });
 });

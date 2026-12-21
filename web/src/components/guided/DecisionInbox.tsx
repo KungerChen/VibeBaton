@@ -1,5 +1,5 @@
 import { notifyLandingData } from '../../lib/locationLanding';
-import { useExclusiveOverlay } from '../../lib/overlay';
+import { useOverlay } from '../../lib/overlay';
 import './DecisionInbox.css';
 import { Archive, Inbox } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
@@ -10,6 +10,7 @@ import { limitPauseNotice } from '../../i18n/runLimits';
 import { syncAssistantHost } from '../assistant/AssistantRoot';
 import { Button } from '../ui/button';
 import { MarkdownInline } from '../ui/MarkdownView';
+import { Popover } from '../ui/Popover';
 import { BriefingRunBlock } from './BriefingRunBlock';
 import { ShortRunId } from './ContextDrawer';
 import { decisionReasonNotice } from './GuidedDecisionModal';
@@ -55,7 +56,8 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
   const trigger = useRef<HTMLButtonElement>(null);
   const briefingRef = useRef<HTMLElement>(null);
   const popoverId = useId();
-  useExclusiveOverlay(popoverId, open, () => setOpen(false));
+  // 互斥层负责替换其他顶层浮层；触发器回焦交给 Popover 的子层。
+  useOverlay(popoverId, open, () => setOpen(false), 'exclusive', null);
 
   useEffect(() => {
     const request = (section?: 'briefing') => {
@@ -70,7 +72,10 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
   }, []);
 
   useEffect(() => {
-    if (open) notifyLandingData();
+    if (open) {
+      notifyLandingData();
+      queueMicrotask(notifyLandingData);
+    }
   }, [open]);
 
   useLayoutEffect(() => {
@@ -81,7 +86,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
     if (!open) return;
     function onOutside(event: MouseEvent) {
       const target = event.target as Element | null;
-      if (container.current?.contains(target) || target?.closest?.('.assistant-root')) return;
+      if (container.current?.contains(target) || target?.closest?.('.decision-inbox__popover') || target?.closest?.('.assistant-root')) return;
       setOpen(false);
     }
     document.addEventListener('mousedown', onOutside);
@@ -135,125 +140,124 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
           <span className="decision-inbox__since-badge" data-briefing-mark="true">{briefingCopy.title}</span>
         )}
       </Button>
-      {open && (
-        <section id={popoverId} aria-label={copy.label} className="decision-inbox__popover" data-decision-inbox-popover="true">
-          {items.length > 0 ? (
-            <ul className="decision-inbox__list">
-              {items.map((item) => {
-                const { task_id, milestone_id, stage } = item.target;
-                const target = task_id ? copy.targetTask(task_id) : milestone_id ? copy.targetMilestone(milestone_id)
-                  : stage === 'signoff' ? copy.targetSignOff : copy.targetRun;
-                const notice = item.limit ? null : decisionReasonNotice(item, locale);
-                const holdsUp = formatBlockedScope(item.blocked, locale);
-                const inFlight = item.kind === 'paused' ? item.in_flight_review : null;
-                return (
-                  <li key={item.id} className="decision-inbox__row">
-                    <button type="button" className="decision-inbox__item" data-inbox-run={item.run_id}
-                      onClick={() => { setOpen(false); trigger.current?.focus(); onOpen(item); }}>
-                      <span className="decision-inbox__item-heading">
-                        <ShortRunId runId={item.run_id} />
-                        <span className="decision-inbox__kind" data-kind={item.kind} data-severity={item.severity}
-                          data-limit={item.limit?.limit}>
-                          {item.limit ? limitsCopy.badge : copy.kinds[item.kind]}
-                        </span>
-                        <span>{target}</span>
+      <Popover open={open} anchorRef={trigger} onClose={() => setOpen(false)}
+        id={popoverId} aria-label={copy.label} className="decision-inbox__popover" data-decision-inbox-popover="true">
+        {items.length > 0 ? (
+          <ul className="decision-inbox__list">
+            {items.map((item) => {
+              const { task_id, milestone_id, stage } = item.target;
+              const target = task_id ? copy.targetTask(task_id) : milestone_id ? copy.targetMilestone(milestone_id)
+                : stage === 'signoff' ? copy.targetSignOff : copy.targetRun;
+              const notice = item.limit ? null : decisionReasonNotice(item, locale);
+              const holdsUp = formatBlockedScope(item.blocked, locale);
+              const inFlight = item.kind === 'paused' ? item.in_flight_review : null;
+              return (
+                <li key={item.id} className="decision-inbox__row">
+                  <button type="button" className="decision-inbox__item" data-inbox-run={item.run_id}
+                    onClick={() => { setOpen(false); trigger.current?.focus(); onOpen(item); }}>
+                    <span className="decision-inbox__item-heading">
+                      <ShortRunId runId={item.run_id} />
+                      <span className="decision-inbox__kind" data-kind={item.kind} data-severity={item.severity}
+                        data-limit={item.limit?.limit}>
+                        {item.limit ? limitsCopy.badge : copy.kinds[item.kind]}
                       </span>
-                      <span className="decision-inbox__message"
-                        data-auth-expired={notice?.reason === 'auth_expired' ? 'true' : undefined}
-                        data-gate-environment-error={notice?.reason === 'gate_environment_error' ? 'true' : undefined}>
-                        {notice ? <MarkdownInline text={notice.text} locale={locale} disableLinks />
-                          : <MarkdownInline text={item.limit ? limitPauseNotice(item.limit, locale) ?? item.message : item.message} locale={locale} disableLinks />}
+                      <span>{target}</span>
+                    </span>
+                    <span className="decision-inbox__message"
+                      data-auth-expired={notice?.reason === 'auth_expired' ? 'true' : undefined}
+                      data-gate-environment-error={notice?.reason === 'gate_environment_error' ? 'true' : undefined}>
+                      {notice ? <MarkdownInline text={notice.text} locale={locale} disableLinks />
+                        : <MarkdownInline text={item.limit ? limitPauseNotice(item.limit, locale) ?? item.message : item.message} locale={locale} disableLinks />}
+                    </span>
+                    {inFlight && (
+                      <span className="decision-inbox__blocked" data-in-flight-review={inFlight.target_id}>
+                        {briefingCopy.inFlightReview(inFlight.target_id || item.run_id)}
                       </span>
-                      {inFlight && (
-                        <span className="decision-inbox__blocked" data-in-flight-review={inFlight.target_id}>
-                          {briefingCopy.inFlightReview(inFlight.target_id || item.run_id)}
-                        </span>
-                      )}
-                      {holdsUp ? <span className="decision-inbox__blocked" data-field="blocked">{holdsUp}</span> : null}
-                    </button>
-                    {onArchive && (
-                      <button
-                        type="button"
-                        className="decision-inbox__archive"
-                        data-archive-run={item.run_id}
-                        aria-label={copy.archiveAria(item.run_id)}
-                        disabled={archivingRuns.has(item.run_id)}
-                        onClick={() => void handleArchive(item)}
-                      >
-                        <Archive size={13} aria-hidden="true" />
-                        <span>{copy.archive}</span>
-                      </button>
                     )}
-                  </li>
-                );
-              })}
-            </ul>
-          ) : <p className="decision-inbox__note">{copy.empty}</p>}
-          {runWindow !== undefined && <p className="decision-inbox__note">{copy.windowNote(runWindow)}</p>}
-          {showBriefingSection && briefing ? (
-            <section
-              ref={briefingRef}
-              className="decision-inbox__since"
-              data-briefing-section="true"
-              data-briefing-state={briefingState}
-              aria-label={briefingCopy.title}
-            >
-              <header className="overnight-briefing__header">
-                <div className="overnight-briefing__heading">
-                  <h3 className="overnight-briefing__section-title">{briefingCopy.title}</h3>
-                  {cursorText && <p className="overnight-briefing__cursor">{cursorText}</p>}
-                </div>
-                {briefingState === 'digest' && briefing.onMarkRead && (
-                  <Button size="sm" variant="outline" data-briefing-mark-all="true"
-                    onClick={() => void briefing.onMarkRead?.()}>
-                    {briefingCopy.markAll}
-                  </Button>
-                )}
-              </header>
-              <div className="overnight-briefing__body">
-                {briefingState === 'loading' && <p className="overnight-briefing__empty">{briefingCopy.loading}</p>}
-                {briefingState === 'error' && (
-                  <p className="overnight-briefing__empty" role="alert">
-                    {briefingCopy.loadFailed}
-                  </p>
-                )}
-                {briefingState === 'no-cursor' && <p className="overnight-briefing__empty">{briefingCopy.noCursor}</p>}
-                {briefingState === 'empty' && <p className="overnight-briefing__empty">{briefingCopy.empty}</p>}
-                {briefingState === 'digest' && data && cursor && (
-                  <div className="overnight-briefing__runs">
-                    {data.runs.map((run) => (
-                      <BriefingRunBlock
-                        key={run.run_id}
-                        run={run}
-                        cursorEventId={cursor.event_id}
-                        locale={locale}
-                        client={briefing.client}
-                        workspaceKey={briefing.workspaceKey}
-                        onOpenRun={(nextRunId, stage) => {
-                          setOpen(false);
-                          trigger.current?.focus();
-                          briefing.onOpenRun?.(nextRunId, stage);
-                        }}
-                        onOpenItem={(item) => {
-                          setOpen(false);
-                          trigger.current?.focus();
-                          onOpen(item);
-                        }}
-                        onMarkRead={(runId) => briefing.onMarkRead?.(runId)}
-                      />
-                    ))}
-                  </div>
-                )}
+                    {holdsUp ? <span className="decision-inbox__blocked" data-field="blocked">{holdsUp}</span> : null}
+                  </button>
+                  {onArchive && (
+                    <button
+                      type="button"
+                      className="decision-inbox__archive"
+                      data-archive-run={item.run_id}
+                      aria-label={copy.archiveAria(item.run_id)}
+                      disabled={archivingRuns.has(item.run_id)}
+                      onClick={() => void handleArchive(item)}
+                    >
+                      <Archive size={13} aria-hidden="true" />
+                      <span>{copy.archive}</span>
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        ) : <p className="decision-inbox__note">{copy.empty}</p>}
+        {runWindow !== undefined && <p className="decision-inbox__note">{copy.windowNote(runWindow)}</p>}
+        {showBriefingSection && briefing ? (
+          <section
+            ref={briefingRef}
+            className="decision-inbox__since"
+            data-briefing-section="true"
+            data-briefing-state={briefingState}
+            aria-label={briefingCopy.title}
+          >
+            <header className="overnight-briefing__header">
+              <div className="overnight-briefing__heading">
+                <h3 className="overnight-briefing__section-title">{briefingCopy.title}</h3>
+                {cursorText && <p className="overnight-briefing__cursor">{cursorText}</p>}
               </div>
-            </section>
-          ) : briefing?.onOpen ? (
-            <button type="button" className="decision-inbox__briefing" data-briefing-entry="true"
-              onClick={() => { trigger.current?.focus(); setOpen(false); briefing.onOpen?.(); }}>
-              {briefingCopy.entryLabel}
-            </button>
-          ) : null}
-        </section>
-      )}
+              {briefingState === 'digest' && briefing.onMarkRead && (
+                <Button size="sm" variant="outline" data-briefing-mark-all="true"
+                  onClick={() => void briefing.onMarkRead?.()}>
+                  {briefingCopy.markAll}
+                </Button>
+              )}
+            </header>
+            <div className="overnight-briefing__body">
+              {briefingState === 'loading' && <p className="overnight-briefing__empty">{briefingCopy.loading}</p>}
+              {briefingState === 'error' && (
+                <p className="overnight-briefing__empty" role="alert">
+                  {briefingCopy.loadFailed}
+                </p>
+              )}
+              {briefingState === 'no-cursor' && <p className="overnight-briefing__empty">{briefingCopy.noCursor}</p>}
+              {briefingState === 'empty' && <p className="overnight-briefing__empty">{briefingCopy.empty}</p>}
+              {briefingState === 'digest' && data && cursor && (
+                <div className="overnight-briefing__runs">
+                  {data.runs.map((run) => (
+                    <BriefingRunBlock
+                      key={run.run_id}
+                      run={run}
+                      cursorEventId={cursor.event_id}
+                      locale={locale}
+                      client={briefing.client}
+                      workspaceKey={briefing.workspaceKey}
+                      onOpenRun={(nextRunId, stage) => {
+                        setOpen(false);
+                        trigger.current?.focus();
+                        briefing.onOpenRun?.(nextRunId, stage);
+                      }}
+                      onOpenItem={(item) => {
+                        setOpen(false);
+                        trigger.current?.focus();
+                        onOpen(item);
+                      }}
+                      onMarkRead={(runId) => briefing.onMarkRead?.(runId)}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        ) : briefing?.onOpen ? (
+          <button type="button" className="decision-inbox__briefing" data-briefing-entry="true"
+            onClick={() => { trigger.current?.focus(); setOpen(false); briefing.onOpen?.(); }}>
+            {briefingCopy.entryLabel}
+          </button>
+        ) : null}
+      </Popover>
     </div>
   );
 }
