@@ -445,9 +445,12 @@ def get_usage(server: _CanvasHTTPServer) -> tuple[int, dict[str, int | float]]:
     return 200, summarize_usage(ledger.path)
 
 
-def get_quota(server: _CanvasHTTPServer, query: dict[str, list[str]]) -> tuple[int, dict[str, object]]:
+def get_quota(
+    server: _CanvasHTTPServer, query: dict[str, list[str]], local_desktop: bool = True,
+) -> tuple[int, dict[str, object]]:
     """Expose only numeric quota facts. Engine error summaries can contain private provider text."""
-    from . import opencode_api
+    from . import agy_quota, opencode_api, quota_parser
+    from .assistant_telemetry import summarize_provider_usage
     from .web_server import _BadRequest
 
     provider = query.get("provider", [""])[0].strip()
@@ -457,15 +460,45 @@ def get_quota(server: _CanvasHTTPServer, query: dict[str, list[str]]) -> tuple[i
     with server.config_lock:
         store, path, root = server.store, server.credentials_path, server.repo_path
     result: dict[str, object] = {
-        "provider": provider, "remaining_percent": None, "reset_at": None, "cooldown_until": None,
-        "monthly_cost_usd": None, "requests": None, "unlimited": False,
+        "provider": provider, "source": "none", "remaining_percent": None, "reset_at": None,
+        "cooldown_until": None, "requests": None, "monthly_cost_usd": None, "unlimited": False,
+        "fetched_at": None, "sync_failed": False, "groups": [], "local_ledger": None,
     }
-    if provider == opencode_api.OPENCODE_PROVIDER_ID:
+    resolved = False
+    if provider in (opencode_api.OPENCODE_PROVIDER_ID, "opencode", "opencode_cli", "dsh_opencode"):
         try:
-            result.update(server.assistant_quota.read(path, refresh=refresh))
+            snapshot = server.assistant_quota.read(path, refresh=refresh)
         except opencode_api.OpenCodeApiError:
             # The local cooldown remains valid even if remote metering is unavailable.
             result["sync_failed"] = True
+        else:
+            if snapshot:
+                result.update(snapshot)
+                result["source"] = "official_api"
+                result["fetched_at"] = int(time.time())
+                resolved = True
+    elif provider == agy_quota.PROVIDER_ID:
+        cache = getattr(server, "assistant_agy_quota", agy_quota.AGY_QUOTA_CACHE)
+        snapshot = cache.read(refresh=refresh, allow_spawn=local_desktop)
+        if snapshot["source"] == agy_quota.SOURCE_OFFICIAL_CLI:
+            result.update(snapshot)
+            resolved = True
+        else:
+            result["sync_failed"] = bool(snapshot["sync_failed"])
+    elif provider in ("claude_sub", "codex_sub"):
+        snapshot = quota_parser.get_passive_quota_snapshot(provider)
+        windows: list[dict[str, object]] = [] if snapshot is None else [
+            {"window": item["window"], "remaining_percent": item["remaining_percent"], "reset_at": item["reset_at"]}
+            for item in snapshot["windows"]
+        ]
+        if windows:
+            lowest = min(windows, key=lambda item: float(cast(float, item["remaining_percent"])))
+            result.update(
+                source="stream_event", remaining_percent=lowest["remaining_percent"],
+                reset_at=lowest["reset_at"], fetched_at=snapshot["fetched_at"],
+                groups=[{"id": "default", "windows": windows}],
+            )
+            resolved = True
     with server.config_lock:
         deadline = server.assistant_cooldowns.get((root, provider), 0)
         if deadline > time.time():
@@ -480,6 +513,16 @@ def get_quota(server: _CanvasHTTPServer, query: dict[str, list[str]]) -> tuple[i
                 result[name] = max(stamp, float(cast(float, result[name]) or 0))
         if quota.get("quota_kind") == "billing_exhausted":
             result.update(remaining_percent=0, unlimited=False)
+    if not resolved:
+        ledger = _usage_ledger(server, root)
+        summary = summarize_provider_usage(ledger.path, provider)
+        result["local_ledger"] = summary
+        result["fetched_at"] = int(time.time())
+        has_signal = (
+            cast(int, summary["calls"]) > 0 or result["cooldown_until"] is not None
+            or result["remaining_percent"] is not None
+        )
+        result["source"] = "local_ledger" if has_signal else "none"
     return 200, result
 
 

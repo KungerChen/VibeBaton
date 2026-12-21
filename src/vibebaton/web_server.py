@@ -36,7 +36,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from vibebaton import RESOURCE_ROOT
 from . import (
-    __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
+    __version__, agy_quota, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
     handoff, live_output, model_catalog, panel_ranking, presets, pricing, rfc_format, run_queries, scene_mode, signoff_diff,
     studio_settings,
     studio_startup,
@@ -3686,6 +3686,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self.card_registry = CardRegistry()
         self.assistant_sessions = SessionRegistry(on_remove=self.card_registry.reap_session)
         self.assistant_quota = web_opencode.QuotaCache()
+        self.assistant_agy_quota = agy_quota.AGY_QUOTA_CACHE
         self.assistant_cooldowns: dict[tuple[Path, str], float] = {}
         self.config_lock = threading.Lock()
         self.workspace_generation = 1
@@ -4631,7 +4632,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(*web_assistant.get_usage(self.server))
 
     def _get_assistant_quota(self) -> None:
-        self._send_json(*web_assistant.get_quota(self.server, parse_qs(urlsplit(self.path).query)))
+        local_desktop = self._is_trusted_local_request()
+        self._send_json(*web_assistant.get_quota(
+            self.server, parse_qs(urlsplit(self.path).query), local_desktop=local_desktop,
+        ))
 
     def _get_assistant_chat_telemetry(self, session_id: str) -> None:
         self._send_json(*web_assistant.get_chat_telemetry(self.server, session_id))
