@@ -443,7 +443,7 @@ def get_quota(
     server: _CanvasHTTPServer, query: dict[str, list[str]], local_desktop: bool = True,
 ) -> tuple[int, dict[str, object]]:
     """Expose only numeric quota facts. Engine error summaries can contain private provider text."""
-    from . import agy_quota, opencode_api, quota_parser
+    from . import agy_quota, opencode_api, pty_quota_probe, quota_parser, studio_settings
     from .assistant_telemetry import summarize_provider_usage
     from .web_server import _BadRequest
 
@@ -457,6 +457,7 @@ def get_quota(
         "provider": provider, "source": "none", "remaining_percent": None, "reset_at": None,
         "cooldown_until": None, "requests": None, "monthly_cost_usd": None, "unlimited": False,
         "fetched_at": None, "sync_failed": False, "groups": [], "local_ledger": None,
+        "probe_timeout": False,
     }
     resolved = False
     if provider in (opencode_api.OPENCODE_PROVIDER_ID, "opencode", "opencode_cli", "dsh_opencode"):
@@ -485,7 +486,41 @@ def get_quota(
             {"window": item["window"], "remaining_percent": item["remaining_percent"], "reset_at": item["reset_at"]}
             for item in snapshot["windows"]
         ]
-        if windows:
+        probe_settings = studio_settings.pty_quota_probe_settings(path)
+        if probe_settings["enabled"]:
+            probe_cache = getattr(server, "assistant_pty_quota", pty_quota_probe.PTY_QUOTA_CACHE)
+            interval_sec = int(probe_settings["interval_minutes"]) * 60
+            auto_probe = bool(probe_settings["auto_probe"])
+            should_probe = local_desktop and (
+                refresh or (auto_probe and probe_cache.is_stale(provider, interval_sec))
+            )
+            if should_probe:
+                probe = probe_cache.read(
+                    provider, refresh=refresh, allow_spawn=True,
+                    max_age_sec=None if refresh else interval_sec,
+                )
+            else:
+                probe = probe_cache.read(provider, allow_spawn=False)
+            if probe.get("probe_timeout"):
+                result["probe_timeout"] = True
+            pty_windows = [] if probe["source"] != pty_quota_probe.SOURCE_PTY_PROBE else [
+                {"window": item["window"], "remaining_percent": item["remaining_percent"], "reset_at": item["reset_at"]}
+                for group in probe["groups"] for item in group["windows"]
+            ]
+            newer_pty = (
+                probe["source"] == pty_quota_probe.SOURCE_PTY_PROBE and bool(pty_windows)
+                and (snapshot is None or int(cast(int, probe["fetched_at"])) > int(snapshot["fetched_at"]))
+            )
+            if newer_pty:
+                result.update(
+                    source=pty_quota_probe.SOURCE_PTY_PROBE,
+                    remaining_percent=probe["remaining_percent"],
+                    reset_at=probe["reset_at"],
+                    fetched_at=probe["fetched_at"],
+                    groups=probe["groups"],
+                )
+                resolved = True
+        if windows and result["source"] != pty_quota_probe.SOURCE_PTY_PROBE:
             lowest = min(windows, key=lambda item: float(cast(float, item["remaining_percent"])))
             result.update(
                 source="stream_event", remaining_percent=lowest["remaining_percent"],

@@ -37,7 +37,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from vibebaton import RESOURCE_ROOT
 from . import (
     __version__, agy_quota, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
-    handoff, live_output, model_catalog, model_upgrades, panel_ranking, presets, pricing, rfc_format, run_queries, scene_mode, signoff_diff,
+    handoff, live_output, model_catalog, model_upgrades, panel_ranking, presets, pricing, pty_quota_probe,
+    rfc_format, run_queries, scene_mode, signoff_diff,
     studio_settings,
     studio_startup,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
@@ -3671,6 +3672,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self.assistant_sessions = SessionRegistry(on_remove=self.card_registry.reap_session)
         self.assistant_quota = web_opencode.QuotaCache()
         self.assistant_agy_quota = agy_quota.AGY_QUOTA_CACHE
+        self.assistant_pty_quota = pty_quota_probe.PTY_QUOTA_CACHE
         self.assistant_cooldowns: dict[tuple[Path, str], float] = {}
         self.config_lock = threading.Lock()
         self.upgrade_slots = {}
