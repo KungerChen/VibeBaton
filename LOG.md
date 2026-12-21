@@ -7235,3 +7235,4 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **验证**：
   - 真实 `claude -p --model fable --effort low --permission-mode plan` 跨工作树探针实测：12s 直接读取 `.baton/runs/` 文件并精确算出 `SHA256(b'review:' + raw)`（`MATCH=True`）。
   - 定向 WSL2 + Windows 补验（`test_review_parts` / `test_repair_review` / `test_panel_isolation` / `test_stdlib_only`）：4 模块 **99/99 通过**（SHA256 `f914c9217cf5bb4d453445986a8fc143cc0589eb2b4c8d2ca986bd15894678e7`）。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref fix/claude-local-review-parts`（提交 `7f34de02`）通过，310 模块（WSL2 306 + Windows 16），4,565 例（4,558 通过，7 跳过，0 失败），151.930s；报告 `.git/vibebaton-regression/wsl-runs/7f34de02e2d2-add5fbcf1573/report.json`，SHA256 `9277798de98c6a04304dcd6c87f68611c9918f28f19e1000ee90f0175ad5f3d3`。
