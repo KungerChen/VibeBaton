@@ -2,12 +2,12 @@ import { useEffect } from 'react';
 import { useLiveClock } from '../../engine/liveClock';
 import type { Locale } from '../../i18n/messages';
 import {
-  formatRemainingPercent, normalizeAccountQuota, normalizeAssistantLocal, normalizeChannelCooldown,
+  formatChannelStatus, formatRemainingPercent, normalizeAccountQuota, normalizeAssistantLocal, normalizeChannelCooldown,
   type AccountQuota,
 } from '../../lib/providerQuota';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { quotaFreshness, useAssistantStore, type AssistantStore } from './assistantStore';
-import { ASSISTANT_STRINGS, formatDollars, formatQuotaRecovery } from './strings';
+import { ASSISTANT_STRINGS, formatDollars } from './strings';
 import type { AssistantQuota, QuotaWindowName } from './types';
 import './assistantMetrics.css';
 
@@ -86,15 +86,10 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
   const copy = ASSISTANT_STRINGS[locale].quota;
   const entry = provider && Object.hasOwn(state.quotas, provider) ? state.quotas[provider] : undefined;
   const quota = entry?.quota;
-  const wallNowSec = Date.now() / 1000;
-  const cooldownDeadline = quota?.cooldown_until;
-  const liveCooldown = cooldownDeadline != null && Number.isFinite(cooldownDeadline) && cooldownDeadline > wallNowSec;
-  // The shared live clock ticks active countdowns; wall time also applies clock jumps on rerender.
-  const liveNowSec = useLiveClock(liveCooldown);
-  const nowSec = Math.max(liveNowSec, wallNowSec);
-
+  const nowSec = Date.now() / 1000;
   const account = quota ? normalizeAccountQuota(quota) : null;
   const cooldown = quota ? normalizeChannelCooldown(cooldownEntry(quota), nowSec) : null;
+  useLiveClock(cooldown !== null);
   const local = quota?.local_ledger && quota.provider.trim()
     ? normalizeAssistantLocal({ ...quota.local_ledger, provider: quota.provider }) : null;
 
@@ -109,7 +104,6 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
   // Resolved official API zero snapshots keep the legacy meter-only fallback until a cooldown arrives.
   const showLocal = local && !(legacy && quota?.source === 'official_api' && legacy.remainingPercent === 0
     && quota.cooldown_until == null);
-  const cooldownSeconds = cooldown?.until != null ? Math.max(0, Math.ceil(cooldown.until - nowSec)) : 0;
   const low = legacyBilling !== null
     || (account?.windows.some((window) => window.remainingPercent !== null && window.remainingPercent <= 25) ?? false);
   const status = cooldown ? 'cooldown' : quota?.unlimited ? 'unlimited' : low ? 'low' : 'normal';
@@ -139,7 +133,7 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
       <div className="space-y-3">
         {cooldown && <div className="space-y-1">
           <div className="font-medium tabular-nums text-[var(--foreground)]">
-            {copy.coolingHeading.replace('{time}', formatQuotaRecovery(cooldownSeconds, locale))}
+            {formatChannelStatus(cooldown, locale, nowSec)}
           </div>
           <div className="text-[var(--muted-foreground)]">{copy.windowLimit}</div>
           {onSwitchModel && <button type="button"

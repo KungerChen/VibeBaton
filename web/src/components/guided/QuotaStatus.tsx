@@ -4,9 +4,10 @@ import { formatProviderDisplay } from '../../i18n/presets';
 import {
   activeCooldowns,
   formatResetClock,
-  normalizeChannelCooldown,
+  buildProviderQuotaView,
+  cooldownRemainingSec,
+  formatCountdownLabel,
   type ChannelCooldown,
-  type ProviderQuotaView,
 } from '../../lib/providerQuota';
 import type { ProviderQuotaEntry } from '../../types/graph';
 
@@ -41,7 +42,7 @@ function toNormalizedQuota(entry: ChannelCooldown, nowSec: number): NormalizedPr
     displayName: formatProviderDisplay(entry.provider),
     kind: entry.kind,
     targetSec: billing ? null : entry.until,
-    remainingSec: billing || entry.until === null ? 0 : Math.max(0, Math.ceil(entry.until - nowSec)),
+    remainingSec: cooldownRemainingSec(entry, nowSec),
     summary: entry.summary,
   };
 }
@@ -51,11 +52,7 @@ export function activeProviderQuotas(
   quotas: readonly QuotaRowInput[] | null | undefined,
   nowSec: number,
 ): NormalizedProviderQuota[] {
-  const view: ProviderQuotaView = { byProvider: new Map() };
-  for (const row of quotas ?? []) {
-    const cooldown = normalizeChannelCooldown(toProviderQuotaEntry(row), nowSec);
-    if (cooldown) view.byProvider.set(cooldown.provider, { cooldown });
-  }
+  const view = buildProviderQuotaView({ cooldowns: quotas?.map(toProviderQuotaEntry), nowSec });
   return activeCooldowns(view).map((entry) => toNormalizedQuota(entry, nowSec));
 }
 
@@ -75,11 +72,11 @@ export function formatQuotaDrawerText(entry: NormalizedProviderQuota, locale: Lo
   if (entry.kind === 'billing_exhausted') {
     return copy.drawerBilling(entry.displayName);
   }
-  const remaining = formatDurationSec(entry.remainingSec, locale, true);
   if (entry.kind === 'reset_window' && entry.targetSec !== null) {
+    const remaining = formatDurationSec(entry.remainingSec, locale, true);
     return copy.drawerWaitingReset(entry.displayName, remaining, formatResetClock(entry.targetSec, nowSec));
   }
-  return copy.drawerCooldown(entry.displayName, remaining);
+  return formatCountdownLabel(entry.displayName, entry.remainingSec, locale);
 }
 
 export interface QuotaStatusSectionProps {

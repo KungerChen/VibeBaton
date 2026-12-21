@@ -1,3 +1,5 @@
+import { ASSISTANT_STRINGS, formatQuotaRecovery } from '../components/assistant/strings';
+import { formatLiveDuration } from '../engine/liveClock';
 import { MESSAGES, type Locale } from '../i18n/messages';
 import { formatProviderDisplay } from '../i18n/presets';
 import type { ProviderQuotaEntry } from '../types/graph';
@@ -161,6 +163,26 @@ export function formatResetClock(epochSec: number, nowSec?: number): string {
   return `${mon}-${day} ${hhmm}`;
 }
 
+export function cooldownRemainingSec(entry: ChannelCooldown, nowSec: number): number {
+  return entry.kind === 'billing_exhausted' || entry.until === null
+    ? 0 : Math.max(0, Math.ceil(entry.until - nowSec));
+}
+
+// 三处状态正文沿用助手的英文时钟格式，紧凑标签保留原有的时长格式。
+export function formatCountdownLabel(name: string, seconds: number, locale: Locale): string {
+  if (locale === 'en') {
+    const heading = ASSISTANT_STRINGS.en.quota.coolingHeading.replace('{time}', formatQuotaRecovery(seconds, locale));
+    return `${name}: ${heading}`;
+  }
+  return MESSAGES[locale].guided.quota.pillCooldown(name, formatLiveDuration(seconds, locale));
+}
+
+export function formatChannelStatus(entry: ChannelCooldown, locale: Locale, nowSec: number): string {
+  if (entry.kind !== 'cooldown') return formatCooldownText(entry, locale, nowSec);
+  const seconds = cooldownRemainingSec(entry, nowSec);
+  return seconds ? formatCountdownLabel(formatProviderDisplay(entry.provider), seconds, locale) : '';
+}
+
 export function formatCooldownText(entry: ChannelCooldown, locale: Locale, nowSec: number): string {
   const copy = MESSAGES[locale].guided.quota;
   const name = formatProviderDisplay(entry.provider);
@@ -169,14 +191,7 @@ export function formatCooldownText(entry: ChannelCooldown, locale: Locale, nowSe
   if (entry.until === null) return '';
   if (entry.kind === 'reset_window') return copy.pillReset(name, formatResetClock(entry.until, nowSec));
 
-  const total = Math.ceil(entry.until - nowSec);
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor(total / 60) % 60;
-  const seconds = String(total % 60).padStart(total >= 60 ? 2 : 1, '0');
-  const en = locale === 'en';
-  const h = hours ? hours + (en ? 'h ' : '小时') : '';
-  const m = total >= 60 ? String(minutes).padStart(hours ? 2 : 1, '0') + (en ? 'm ' : '分') : '';
-  return copy.pillCooldown(name, h + m + seconds + (en ? 's' : '秒'));
+  return copy.pillCooldown(name, formatLiveDuration(cooldownRemainingSec(entry, nowSec), locale));
 }
 
 export function formatRemainingPercent(value: number | null | undefined): string {

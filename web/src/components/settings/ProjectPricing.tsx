@@ -8,7 +8,7 @@ import { useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { isConfirmedSubscriptionProvider } from '../../lib/launchPolicy';
 import {
-  buildProviderQuotaView, formatCooldownText, formatRemainingPercent, formatResetClock,
+  buildProviderQuotaView, formatChannelStatus, formatRemainingPercent, formatResetClock,
 } from '../../lib/providerQuota';
 import type { CustomPricingUpdate, PricingModelEntry, PricingStatusResponse } from '../../types/graph';
 import { Badge, type BadgeProps } from '../ui/badge';
@@ -67,15 +67,14 @@ export function ProjectPricing({ client, onClose, pendingChange, id, nested }: {
   const busy = loading || operation !== null;
   // Pricing rows are model-level; channel billing domains and quota summaries come from cached provider quotas.
   const quotaEntries = typeof client.cachedQuotas === 'function' ? client.cachedQuotas() : [];
-  const liveNowSec = useLiveClock(quotaEntries.length > 0);
-  const quotaNowSec = Math.floor(liveNowSec);
+  const quotaNowSec = useLiveClock(quotaEntries.length > 0);
   const quotaView = buildProviderQuotaView({ cooldowns: quotaEntries, nowSec: quotaNowSec });
   const providerQuotas = Array.from(quotaView.byProvider.entries())
     .sort(([left], [right]) => left.localeCompare(right))
     .flatMap(([provider, domains]) => {
       const parts: string[] = [];
       if (domains.cooldown) {
-        const text = formatCooldownText(domains.cooldown, locale, quotaNowSec);
+        const text = formatChannelStatus(domains.cooldown, locale, quotaNowSec);
         if (text) parts.push(text);
         if (domains.cooldown.summary) parts.push(domains.cooldown.summary);
       }
