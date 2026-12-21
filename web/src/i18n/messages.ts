@@ -2067,6 +2067,13 @@ function messages(locale: Locale) {
     approvalPolicy: approvalPolicyMessages(locale),
     settings: locale === 'en' ? SETTINGS_EN : SETTINGS_ZH,
     palette: locale === 'en' ? PALETTE_EN : PALETTE_ZH,
+    modelPicker: {
+      placeholder: text('Choose a model', '选择模型'),
+      search: text('Search models', '搜索模型'),
+      auto: text('Auto', '自动选择'),
+      custom: (model: string) => text(`Use custom model: ${model}`, `使用自定义模型：${model}`),
+      empty: text('No matching models', '没有匹配的模型'),
+    },
     landing: {
       unavailable: text('This place cannot be opened right now: {reason}. Staying at {parent}.', '无法打开目标位置：{reason}，已停留在{parent}'),
       pendingSelection: text('Handle the pending decision first; the selected task will show afterwards', '请先处理待决事项，处理后会显示所选任务'),
