@@ -58,6 +58,7 @@ import {
   type GuidedDecisionOption,
 } from './GuidedDecisionModal';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
+import { Sheet } from '../ui/Sheet';
 import { launchReadiness } from './launchReadiness';
 import { type LaunchShellSlots, fallbackWarningText, LaunchApprovalContext, type LaunchApprovalFields } from './GuidedLaunchBar';
 import { GuidedSetupStep, workspaceReadiness, type SetupReadinessInput, type SetupReadinessReport } from './GuidedSetupStep';
@@ -1033,6 +1034,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
   const handleWorkspaceChanged = useCallback((path: string) => {
     restoredSession.current = false;
     entryChecked.current = false;
+    setSetupOpen(false);
     setWorkspacePath(path);
     setWorkspaceInfo(null);
     setWorkspaceGeneration((generation) => generation + 1);
@@ -1045,7 +1047,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
     setViewedRunId(null);
     setStep('setup');
   }, []);
-  const setupPanel = useRef<HTMLDivElement>(null);
   const checkedVersion = useRef(providersVersion);
   useEffect(() => {
     if (!setupReport || checkedVersion.current === providersVersion) return;
@@ -1153,7 +1154,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
   // A ready workspace still needs the wizard while the first team awaits consent.
   const advancing = readiness?.state === 'ready' && !checkFailed && Boolean(session) && !guidedSession.error;
   const blueprintCustomized = shownStep === 'brainstorm' && session?.workflow.lineup.customized === true;
-  const setupShown = setupOpen || (shownStep === 'setup' && (readiness !== null || checkFailed) && (!advancing || firstUse === 'first'));
+  const needsSetup = shownStep === 'setup' && (readiness !== null || checkFailed) && (!advancing || firstUse === 'first');
+  const setupShown = active && setupOpen;
+  const launchActive = active && shownStep === 'brainstorm' && !setupShown;
+  // Capture the visit before preflight and persistence, even if startRun is called after a page switch.
+  const launchVisit = useMemo(() => ({ launchActive, workspaceGeneration }), [launchActive, workspaceGeneration]);
+  const currentVisit = useRef(launchVisit);
+  useLayoutEffect(() => { currentVisit.current = launchVisit; }, [launchVisit]);
   const launchBlock = checkFailed || readiness?.state === 'blocked'
     ? readinessReasonTexts(readiness, checkFailed, locale).join(locale === 'zh' ? '；' : '; ') : null;
   const checkBeforeLaunch = setupReport ? async (launchTeam: WorkflowLineup): Promise<boolean> => {
@@ -1211,17 +1218,24 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
   // A scan or folder read that came back clears an earlier failed check.
   useEffect(() => { setRecheckFailed(false); }, [setupReport?.input.scan, setupReport?.input.workspace]);
 
+  useLayoutEffect(() => {
+    setSetupOpen(false);
+    setConfirmReset(false);
+    if (!active) entryChecked.current = true;
+  }, [active, shownStep, workspaceGeneration]);
   useEffect(() => {
     if (entryChecked.current || (readiness === null && !checkFailed)) return;
     entryChecked.current = true;
-    // Entering with something missing opens the wizard, but never over a run; on setup it shows anyway.
     const workspaceIssue = readiness?.reasons.some(({ code }) => code === 'no_git' || code === 'no_commits');
-    if (!runId && shownStep !== 'setup' && (checkFailed || workspaceIssue)) setSetupOpen(true);
-  }, [readiness?.state, checkFailed, runId, shownStep]);
-
+    if (active && !runId && shownStep === 'brainstorm' && (checkFailed || workspaceIssue)) setSetupOpen(true);
+  }, [active, readiness, checkFailed, runId, shownStep]);
+  // Only a new setup requirement opens the wizard. Returning to the page does not.
   useEffect(() => {
-    if (setupOpen) setupPanel.current?.scrollIntoView?.({ block: 'start' });
-  }, [setupOpen]);
+    if (needsSetup && active) setSetupOpen(true);
+  }, [needsSetup]);
+  useLayoutEffect(() => {
+    if (!launchActive && crossReview.confirmation.status === 'confirming') dispatchCrossReview({ type: 'cancel' });
+  }, [launchActive, crossReview.confirmation.status]);
   const savedPolicy = approvalUpdate?.runId === shownRunId ? approvalUpdate.result : undefined;
   const snapshotVersion = snapshot?.approval_policy?.version ?? 0;
   const newerPolicy = savedPolicy && savedPolicy.version > snapshotVersion ? savedPolicy : undefined;
@@ -1738,6 +1752,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
             dispatchCrossReview({ type: 'ineligible', reason: 'ineligible' });
           } else {
             dispatchCrossReview({ type: 'serverPlanChanged', snapshot: failure.snapshot });
+            if (launchVisit !== currentVisit.current) dispatchCrossReview({ type: 'cancel' });
           }
           // Blueprint already clears the saved attempt and closes its launch confirmation on preflight refusal.
           throw new ApiError(failure.status, failure.message, { code: 'LAUNCH_PREFLIGHT' });
@@ -1760,7 +1775,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
         (loadedWorkspace ? client.withRunWorkspace(loadedWorkspace) : client).previewRepair(body, signal),
     }),
   }), [client, replanContext, copy.crossReview.planChanged, copy.m3.brainstorm.stale, flushSession, awaitingCrossReview, locale,
-    loadedWorkspace, rawSaveSession, onToast]);
+    loadedWorkspace, rawSaveSession, onToast, launchVisit]);
 
   // Viewing an older run never writes the session: these two effects only follow the current run.
   useEffect(() => {
@@ -1853,7 +1868,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
   let primaryTarget: 'export_case' | 'setup' | 'brainstorm' | 'back_to_current' | 'go_current' | 'confirm_stop'
     | 'retry_stop' | 'task_decision' | 'run_decision' | 'failed_decision' | 'resume_banner' | 'failed_banner'
     | 'overview' | 'task' | 'drawer_details' | 'signoff' | 'signoff_resume' | null = null;
-  if (recoveryOpen) primaryTarget = null;
+  if (!active || recoveryOpen) primaryTarget = null;
   else if (route !== null && caseExportRunId !== null) primaryTarget = 'export_case';
   else if (setupShown) primaryTarget = 'setup';
   else if (shownStep === 'brainstorm') primaryTarget = 'brainstorm';
@@ -2340,66 +2355,63 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
           <p className="guided-workbench__hint" role="status">{locale === 'zh' ? '正在加载会话…' : 'Loading session…'}</p>
         ) : null}
         {shownStep === 'setup' && setupMounted && !setupShown ? (
-          <p className="guided-workbench__hint" role="status">{copy.m3.readiness.checkingHint}</p>
+          needsSetup ? <button type="button" className="guided-workbench__button" onClick={() => setSetupOpen(true)}>
+            {copy.m3.readiness.openSetup}
+          </button> : <p className="guided-workbench__hint" role="status">{copy.m3.readiness.checkingHint}</p>
         ) : null}
         {/* The wizard stays mounted: it owns what readiness is read from, and only shows when needed or asked for. */}
         {setupMounted ? (
-          <div ref={setupPanel} hidden={!setupShown}
-            className={`guided-workbench__panel guided-workbench__setup${shownStep === 'brainstorm' ? ' guided-workbench__panel--wide' : ''}`}>
-            {setupOpen && shownStep !== 'setup' ? (
-              <div className="guided-workbench__setup-head">
-                <h2>{copy.m3.readiness.panelTitle}</h2>
-                <button type="button" className="guided-workbench__button" onClick={() => setSetupOpen(false)}>
-                  {copy.m3.readiness.hide}
-                </button>
-              </div>
-            ) : null}
-            <GuidedSetupStep
-              locale={locale}
-              activePrimary={primaryTarget === 'setup'}
-              api={client}
-              apiMode={apiMode}
-              onToast={onToast}
-              guidedSession={session && !resetBusy ? guidedSession : undefined}
-              onWorkspaceChanged={({ path, generation }, saveError) => {
-                if (saveError) onToast?.(saveError, 'err');
-                if (generation === undefined) handleWorkspaceChanged(path);
-                else dispatchWorkspaceChanged({ path, generation });
-              }}
-              blueprintCustomized={blueprintCustomized}
-              firstUse={firstUse}
-              onFirstUseRead={reportFirstUse}
-              onAcceptRecommendation={async (selected) => {
-                await client.saveLastUsedLineup({
-                  roles: selected.roles, model_overrides: selected.model_overrides ?? {},
-                  profile_id: null, profile_name: null,
-                });
-                setFirstUse('accepted');
-              }}
-              onConfigureManually={() => setEditorRequested(true)}
-              initialRoles={lineup?.roles ?? null}
-              initialModelOverrides={lineup?.model_overrides ?? null}
-              onReadiness={reportSetup}
-              deferInitialScan={landingPending}
-              autoContinue={!landingPending && shownStep === 'setup' && advancing && !setupOpen && !resetBusy && !workspaceSwitchPending}
-              continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
-              onReady={(ready) => {
-                if (switchingWorkspace.current) return;
-                setSetupOpen(false);
-                // During a run the wizard only fixes the folder and tools; the stage stays with the run.
-                if (runId || resetBusy || resetInFlight.current) return;
-                if (blueprintCustomized) return;
-                setLineup(ready);
-                // A serialized value replaces the previous selection instead of recursively merging role maps.
-                if (session && guidedSession.canSave !== false) {
-                  saveSession({ active_stage: 'blueprint', workflow: {
-                    guided_selected_lineup: JSON.stringify(ready), guided_selected_run_id: session.active_run_id,
-                  } });
-                  void flushSession().then(() => setStep(nextStep('setup'))).catch(() => {});
-                } else setStep(nextStep('setup'));
-              }}
-            />
-          </div>
+          <Sheet open={setupShown} title={copy.m3.readiness.panelTitle} onClose={() => setSetupOpen(false)}>
+            <div className="guided-workbench__setup" hidden={!setupShown}>
+              {shownStep !== 'setup' && <button type="button" className="guided-workbench__button"
+                onClick={() => setSetupOpen(false)}>{copy.m3.readiness.hide}</button>}
+              <GuidedSetupStep
+                locale={locale}
+                activePrimary={primaryTarget === 'setup'}
+                api={client}
+                apiMode={apiMode}
+                onToast={onToast}
+                guidedSession={session && !resetBusy ? guidedSession : undefined}
+                onWorkspaceChanged={({ path, generation }, saveError) => {
+                  if (saveError) onToast?.(saveError, 'err');
+                  if (generation === undefined) handleWorkspaceChanged(path);
+                  else dispatchWorkspaceChanged({ path, generation });
+                }}
+                blueprintCustomized={blueprintCustomized}
+                firstUse={firstUse}
+                onFirstUseRead={reportFirstUse}
+                onAcceptRecommendation={async (selected) => {
+                  await client.saveLastUsedLineup({
+                    roles: selected.roles, model_overrides: selected.model_overrides ?? {},
+                    profile_id: null, profile_name: null,
+                  });
+                  setFirstUse('accepted');
+                }}
+                onConfigureManually={() => setEditorRequested(true)}
+                initialRoles={lineup?.roles ?? null}
+                initialModelOverrides={lineup?.model_overrides ?? null}
+                onReadiness={reportSetup}
+                deferInitialScan={landingPending}
+                autoContinue={!landingPending && shownStep === 'setup' && advancing && !setupOpen && !resetBusy && !workspaceSwitchPending}
+                continueLabel={shownStep === 'setup' ? undefined : copy.m3.readiness.done}
+                onReady={(ready) => {
+                  if (switchingWorkspace.current) return;
+                  setSetupOpen(false);
+                  // During a run the wizard only fixes the folder and tools; the stage stays with the run.
+                  if (runId || resetBusy || resetInFlight.current) return;
+                  if (blueprintCustomized) return;
+                  setLineup(ready);
+                  // A serialized value replaces the previous selection instead of recursively merging role maps.
+                  if (session && guidedSession.canSave !== false) {
+                    saveSession({ active_stage: 'blueprint', workflow: {
+                      guided_selected_lineup: JSON.stringify(ready), guided_selected_run_id: session.active_run_id,
+                    } });
+                    void flushSession().then(() => setStep(nextStep('setup'))).catch(() => {});
+                  } else setStep(nextStep('setup'));
+                }}
+              />
+            </div>
+          </Sheet>
         ) : null}
 
         {shownStep === 'brainstorm' && lineup && (
@@ -2419,7 +2431,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
                 <GuidedBrainstormStep
                   key={restoredDraftVersion}
                   locale={locale}
-                  active={active} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
+                  active={launchActive} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
                   suppressPrimary={!active || primaryTarget !== 'brainstorm'}
                   lineup={lineup}
                   api={brainstormApi}

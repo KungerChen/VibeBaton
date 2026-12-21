@@ -546,3 +546,15 @@
   justify-content: flex-end;
   gap: 0.5rem;
 }
+
+@media (max-width: 760px) {
+  .guided-brainstorm:has(.action-dock) {
+    padding-bottom: calc(52px + env(safe-area-inset-bottom));
+  }
+
+  .guided-brainstorm .action-dock {
+    position: fixed;
+    inset: auto 0 env(safe-area-inset-bottom);
+    z-index: 10;
+  }
+}

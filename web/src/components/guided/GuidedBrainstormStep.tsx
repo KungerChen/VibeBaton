@@ -1023,7 +1023,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const shownRecommendation = (pasting ? !!pasted && !!rfc.markdown.trim() && !needsPasteReview : canLaunch(card) && !revisionPending)
     ? activeRecommendation : null;
   const showLaunchCard = shownRecommendation !== null;
-  const composerPrimary = !suppressPrimary && !shownRecommendation;
+  const composerPrimary = active && !suppressPrimary && !shownRecommendation && !confirmRestart;
   const readyProviders = useMemo(() => [...new Set(models.models.map((model) => model.provider))], [models]);
   const restorablePanelists = applySavedPanelists(lastCustomPanelists, shownRecommendation?.panelists, readyProviders, catalog);
   const panelistsForRun = customPanelists === undefined && !panelAutoTeam ? restorablePanelists : customPanelists;
@@ -1046,7 +1046,12 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const markdown = pendingLaunch?.rfc_markdown ?? (pasting ? rfc.markdown : turn?.rfc_markdown ?? '');
   const reviewedRfc = confirmationState?.rfc === markdown;
   // 当前草稿持有确认状态，离开页面只关闭确认区。
-  useEffect(() => { if (!active) closeConfirmation(); }, [active]);
+  useEffect(() => {
+    if (!active) {
+      closeConfirmation();
+      setConfirmRestart(false);
+    }
+  }, [active]);
   const confirming = active && reviewedRfc && confirmationState.open;
   const readProjectDefaults = showLaunchCard || showPasteEditor;
   useEffect(() => {
@@ -1676,7 +1681,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
                   {labels.restart}
                 </button>
               ) : null}
-              {confirmRestart ? (
+              {active && confirmRestart ? (
                 <Modal open title={labels.restartConfirm} onClose={() => setConfirmRestart(false)}>
                   <p>{labels.restartConfirmBody}</p>
                   <div className="guided-brainstorm__restart-actions">
@@ -1856,7 +1861,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
             active={active} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
             onOpenSetup={onOpenSetup} onOpenProviders={onOpenProviders}
-            primary={!suppressPrimary}
+            primary={!suppressPrimary && !confirmRestart}
             lineupEditorRequested={lineupEditorRequested}
             onLineupEditorOpened={onLineupEditorOpened}
             upgradeSession={upgradeSession}

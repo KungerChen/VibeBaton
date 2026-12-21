@@ -4,7 +4,7 @@ import { BatonApiClient, type CliDriver, type GuidedSession, type WorkspaceInfo 
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
 import { LAUNCH_NOW_SEC, launchDom } from '../../testSupport/launch';
-import { collectElements, findAncestor, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
@@ -88,7 +88,7 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = []) {
   const click = (el: TestElement) => act(async () => {
     el.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
   });
-  return { doc, primary, find, click, show };
+  return { doc, primary, find, click, show, client };
 }
 
 test.each([
@@ -124,4 +124,82 @@ test('真实蓝图只在确认区挂载策略，切页返回后恢复唯一发�
   await show(slots);
   expect(find('policy')).toBeUndefined();
   expect(primary()[0].textContent).toBe(MESSAGES.en.guided.m3.launch.action);
+});
+
+test('配置抽屉保留输入和检查结果，切页后不重开', async () => {
+  const { find, click, show, primary, client } = await mountShell();
+  const scans = vi.mocked(client.scanCliRegistry).mock.calls.length;
+  const toggle = find('readiness-capsule__pill');
+  toggle.focus();
+  await click(toggle);
+  expect(find('sheet').open).toBe(true);
+  expect(primary().length).toBeLessThanOrEqual(1);
+  const input = find('guided-setup__input');
+  const change = propsOf(input).onChange as (event: { target: { value: string } }) => void;
+  await act(async () => change({ target: { value: '/draft' } }));
+  await click(find('sheet__close'));
+  expect(find('sheet').hasAttribute('inert')).toBe(true);
+  expect(find('sheet').hasAttribute('hidden')).toBe(true);
+  expect(find('guided-launch-bar').getAttribute('data-state')).toBe('ready');
+  await click(toggle);
+  expect(find('guided-setup__input').value).toBe('/draft');
+  expect(client.scanCliRegistry).toHaveBeenCalledTimes(scans);
+  await show({ active: false });
+  await show();
+  expect(find('sheet').open).toBe(false);
+  expect(primary()).toHaveLength(1);
+});
+
+test('????????????????????????', async () => {
+  const { find, show, click, client } = await mountShell(repo, [{
+    provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
+    quota_kind: 'unknown', rate_limit_summary: '',
+  }]);
+  const check = (state: string, count: number) => {
+    for (const name of ['readiness-capsule', 'guided-launch-bar']) {
+      expect(find(name).getAttribute('data-state')).toBe(state);
+      expect(find(name).getAttribute('data-pending-count')).toBe(String(count));
+    }
+  };
+  check('cooldown', 1);
+  await click(find('action-dock__primary'));
+  expect(find('action-dock__reason')).toBeDefined();
+  await show({ active: false });
+  await show({ liveNowSec: LAUNCH_NOW_SEC + 1 });
+  expect(find('action-dock__reason')).toBeUndefined();
+  await show({ liveNowSec: LAUNCH_NOW_SEC + 60 });
+  check('ready', 0);
+  vi.spyOn(client, 'refreshQuotas').mockResolvedValue([]);
+  let finish!: (workspace: WorkspaceInfo) => void;
+  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const scan = await vi.mocked(client.scanCliRegistry).mock.results[0].value;
+  vi.mocked(client.scanCliRegistry).mockResolvedValueOnce({
+    ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
+  });
+  await click(find('readiness-capsule__refresh'));
+  check('checking', 0);
+  await act(async () => finish({ ...repo, path: '/other' }));
+  expect(find('readiness-capsule__path').textContent).toBe('/other');
+  check('partial', 1);
+});
+
+test('???????????????????????', async () => {
+  const { client, click, primary, find, show } = await mountShell();
+  const start = vi.spyOn(client, 'startRun');
+  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+  const scans = vi.mocked(client.scanCliRegistry);
+  scans.mockClear();
+  let finish!: (workspace: WorkspaceInfo) => void;
+  vi.mocked(client.getWorkspaceInfo).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await click(primary()[0]);
+  await click(primary()[0]);
+  expect(find('guided-launch-bar__confirm')).toBeDefined();
+  await show({ active: false });
+  await show();
+  expect(find('guided-launch-bar__confirm')).toBeUndefined();
+  await act(async () => finish({ ...repo, has_commits: false }));
+  expect(scans).toHaveBeenCalledWith(repo.path, true);
+  expect(start).not.toHaveBeenCalled();
+  expect(find('guided-launch-bar').getAttribute('data-state')).toBe('blocked');
+  expect(find('guided-launch-bar__confirm')).toBeUndefined();
 });
