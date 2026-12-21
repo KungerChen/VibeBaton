@@ -30,11 +30,15 @@ function relativeTime(deadline: number, locale: Locale, nowSec: number): string 
   return locale === 'zh' ? relative.replace(/^(\d+)(?=\p{L})/u, '$1 ') : relative;
 }
 
+function isLowPercent(value: number | null): boolean {
+  return value !== null && Math.round(Math.max(0, Math.min(100, value))) <= 25;
+}
+
 function Meter({ label, value, resetAt, locale, copy, nowSec }: {
   label: string; value: number | null; resetAt: number | null; locale: Locale; copy: QuotaCopy; nowSec: number;
 }) {
   const percent = value === null ? null : Math.round(Math.max(0, Math.min(100, value)));
-  const low = percent !== null && percent <= 25;
+  const low = isLowPercent(value);
   const remaining = percent === null ? formatRemainingPercent(value)
     : copy.remaining.replace('{percent}', String(percent));
   const reset = resetAt != null ? copy.reset.replace('{time}', relativeTime(resetAt, locale, nowSec)) : '';
@@ -97,7 +101,7 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
   const showLocal = local && !(legacy && quota?.source === 'official_api' && legacy.remainingPercent === 0
     && quota.cooldown_until == null);
   const low = legacyBilling !== null
-    || (account?.windows.some((window) => window.remainingPercent !== null && window.remainingPercent <= 25) ?? false);
+    || (account?.windows.some((window) => isLowPercent(window.remainingPercent)) ?? false);
   const status = cooldown ? 'cooldown' : quota?.unlimited ? 'unlimited' : low ? 'low' : 'normal';
   const destination = state.connection?.provider === provider ? state.connection?.dataDestination : null;
   useEffect(() => {
