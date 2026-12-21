@@ -7,9 +7,7 @@ import type { BatonApiClient } from '../../api/client';
 import { useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { isConfirmedSubscriptionProvider } from '../../lib/launchPolicy';
-import {
-  buildProviderQuotaView, formatChannelStatus, formatRemainingPercent, formatResetClock,
-} from '../../lib/providerQuota';
+import { activeCooldowns, buildProviderQuotaView, formatChannelStatus } from '../../lib/providerQuota';
 import type { CustomPricingUpdate, PricingModelEntry, PricingStatusResponse } from '../../types/graph';
 import { Badge, type BadgeProps } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -66,32 +64,13 @@ export function ProjectPricing({ client, onClose, pendingChange, id, nested }: {
   const syncing = operation === 'sync';
   const busy = loading || operation !== null;
   // Pricing rows are model-level; channel billing domains and quota summaries come from cached provider quotas.
-  const quotaEntries = typeof client.cachedQuotas === 'function' ? client.cachedQuotas() : [];
-  const quotaNowSec = useLiveClock(quotaEntries.length > 0);
-  const quotaView = buildProviderQuotaView({ cooldowns: quotaEntries, nowSec: quotaNowSec });
-  const providerQuotas = Array.from(quotaView.byProvider.entries())
-    .sort(([left], [right]) => left.localeCompare(right))
-    .flatMap(([provider, domains]) => {
-      const parts: string[] = [];
-      if (domains.cooldown) {
-        const text = formatChannelStatus(domains.cooldown, locale, quotaNowSec);
-        if (text) parts.push(text);
-        if (domains.cooldown.summary) parts.push(domains.cooldown.summary);
-      }
-      if (domains.account) {
-        const windows = domains.account.windows.map(({ window, remainingPercent, resetAt }) =>
-          resetAt === null
-            ? `${window} ${formatRemainingPercent(remainingPercent)}`
-            : `${window} ${formatRemainingPercent(remainingPercent)} · ${formatResetClock(resetAt, quotaNowSec)}`);
-        if (windows.length) parts.push(windows.join(' / '));
-      }
-      if (!parts.length) return [];
-      return [{
-        provider,
-        subscription: isConfirmedSubscriptionProvider(provider),
-        summary: parts.join(' · '),
-      }];
-    });
+  const cooldowns = client.cachedQuotas?.() ?? [];
+  const nowSec = useLiveClock(cooldowns.length > 0);
+  const providerQuotas = activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec })).map(entry => ({
+    provider: entry.provider,
+    subscription: isConfirmedSubscriptionProvider(entry.provider),
+    summary: [formatChannelStatus(entry, locale, nowSec), entry.summary].filter(Boolean).join(' · '),
+  }));
 
   useEffect(() => {
     let active = true;

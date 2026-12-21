@@ -2,18 +2,12 @@ import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
 import {
-  activeCooldowns,
-  formatResetClock,
-  buildProviderQuotaView,
-  cooldownRemainingSec,
-  formatCountdownLabel,
-  type ChannelCooldown,
+  activeCooldowns, buildProviderQuotaView, cooldownRemainingSec, formatCountdownLabel, formatResetClock,
+  type ChannelCooldown, type QuotaRowInput,
 } from '../../lib/providerQuota';
-import type { ProviderQuotaEntry } from '../../types/graph';
 
-export type QuotaRowInput = Record<string, unknown> | ProviderQuotaEntry;
-
-export type NormalizedQuotaKind = 'billing_exhausted' | 'reset_window' | 'cooldown';
+export type { QuotaRowInput };
+export type NormalizedQuotaKind = ChannelCooldown['kind'];
 
 export interface NormalizedProviderQuota {
   provider: string;
@@ -25,15 +19,6 @@ export interface NormalizedProviderQuota {
 }
 
 export { formatResetClock };
-
-function toProviderQuotaEntry(row: QuotaRowInput): ProviderQuotaEntry {
-  const raw = row as Record<string, unknown>;
-  return {
-    ...raw,
-    provider: typeof raw.provider === 'string' ? raw.provider : '',
-    rate_limit_summary: typeof raw.rate_limit_summary === 'string' ? raw.rate_limit_summary : '',
-  } as ProviderQuotaEntry;
-}
 
 function toNormalizedQuota(entry: ChannelCooldown, nowSec: number): NormalizedProviderQuota {
   const billing = entry.kind === 'billing_exhausted';
@@ -52,7 +37,7 @@ export function activeProviderQuotas(
   quotas: readonly QuotaRowInput[] | null | undefined,
   nowSec: number,
 ): NormalizedProviderQuota[] {
-  const view = buildProviderQuotaView({ cooldowns: quotas?.map(toProviderQuotaEntry), nowSec });
+  const view = buildProviderQuotaView({ cooldowns: quotas ?? [], nowSec });
   return activeCooldowns(view).map((entry) => toNormalizedQuota(entry, nowSec));
 }
 

@@ -64,6 +64,17 @@ test('空数据和无效数字不产生默认域', () => {
   expect(buildProviderQuotaView({ accounts: [empty], nowSec: 100 }).byProvider.size).toBe(0);
 });
 
+test('兼容旧渠道记录，忽略无效供应商和非文本摘要', () => {
+  const cooldowns = [
+    { provider: 42, cooldown_until: 200 },
+    { provider: ' alpha ', cooldown_until: 130, rate_limit_summary: 429 },
+  ];
+  expect(activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec: 100 }))).toEqual([{
+    domain: 'channel_cooldown', provider: 'alpha', kind: 'cooldown',
+    until: 130, consecutive429s: 0, summary: '',
+  }]);
+});
+
 test('重置时间优先，余额告警不显示倒计时', () => {
   const reset = normalizeChannelCooldown({ ...channel, reset_at: 200 }, 100)!;
   expect(reset).toMatchObject({ kind: 'reset_window', until: 200 });

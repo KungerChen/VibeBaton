@@ -1,8 +1,7 @@
-import { act, createElement, type ComponentProps, type RefObject } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act, createElement, type ComponentProps } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import type { Locale } from '../../i18n/messages';
 import { collectElements, stubTestDom, type TestDocument, type TestElement } from '../../testSupport/reactDom';
 import type { PricingModelEntry, PricingStatusResponse, ProviderQuotaEntry } from '../../types/graph';
 import { ProjectPricing } from './ProjectPricing';
@@ -13,76 +12,42 @@ function model(name: string): PricingModelEntry {
   return { model: name, source: 'builtin', input_per_1m: 1, cached_input_per_1m: 0.1, output_per_1m: 2 };
 }
 
-function catalog(models: PricingModelEntry[]): PricingStatusResponse {
-  return {
-    models,
-    cache: {
-      path: '', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24,
-      auto_sync: false, source_url: '',
-    },
-    custom_path: '',
-  };
-}
-
 function mockClient({
   models = [], quotas = [],
 }: { models?: PricingModelEntry[]; quotas?: ProviderQuotaEntry[] } = {}) {
-  const response = catalog(models);
+  const response: PricingStatusResponse = {
+    models, custom_path: '', cache: {
+      path: '', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24,
+      auto_sync: false, source_url: '',
+    },
+  };
   return {
     getPricing: vi.fn<PricingClient['getPricing']>().mockResolvedValue(response),
-    syncPricing: vi.fn<PricingClient['syncPricing']>().mockResolvedValue({
-      ok: true, fetched: false, skipped_fresh: true, model_count: models.length, error: null, catalog: response,
-    }),
-    saveCustomPricing: vi.fn<PricingClient['saveCustomPricing']>().mockResolvedValue(response),
-    cachedQuotas: vi.fn<NonNullable<PricingClient['cachedQuotas']>>().mockReturnValue(quotas),
+    syncPricing: vi.fn<PricingClient['syncPricing']>(),
+    saveCustomPricing: vi.fn<PricingClient['saveCustomPricing']>(),
+    cachedQuotas: () => quotas,
   };
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
-async function settle() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-}
-
-let root: Root | undefined;
+let root: ReturnType<typeof stubTestDom>['root'];
 
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
-  root = undefined;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-async function mount({
-  client = mockClient(),
-  pendingChange = { current: null },
-  onClose = vi.fn(),
-  id,
-  locale = 'zh',
-}: {
-  client?: PricingClient;
-  pendingChange?: RefObject<Promise<void> | null>;
-  onClose?: () => void;
-  id?: string;
-  locale?: Locale;
-} = {}) {
-  const { container, doc, root: mounted } = stubTestDom(createRoot, { locale, stubGlobal: vi.stubGlobal });
-  const testRoot = mounted as unknown as Root;
-  root = testRoot;
+async function mount(client: PricingClient, pending: Promise<void> | null = null, id?: string) {
+  const { container, doc, root: mounted } = stubTestDom(createRoot, { locale: 'zh', stubGlobal: vi.stubGlobal });
+  root = mounted;
+  const onClose = vi.fn();
   await act(async () => {
-    testRoot.render(createElement(I18nProvider, null, createElement(ProjectPricing, {
-      client, pendingChange, onClose, id,
+    root.render(createElement(I18nProvider, null, createElement(ProjectPricing, {
+      client, pendingChange: { current: pending }, onClose, id,
     })));
   });
-  await settle();
-  return { client, container, doc, onClose };
+  return { container, doc, onClose };
 }
 
 function providerRow(doc: TestDocument, provider: string): TestElement | undefined {
@@ -108,7 +73,7 @@ test('renders metered and subscription labels with provider quota summaries', as
     ],
   });
 
-  const { container, doc } = await mount({ client });
+  const { container, doc } = await mount(client);
 
   const metered = providerRow(doc, 'openai_http');
   expect(metered).toBeDefined();
@@ -126,15 +91,21 @@ test('renders metered and subscription labels with provider quota summaries', as
 
   expect(container.textContent).toContain('openai-model');
   expect(container.textContent).toContain('codex-model');
+
+  act(() => { vi.advanceTimersByTime(300_000); });
+  expect(providerRow(doc, 'openai_http')).toBeUndefined();
+  expect(doc.body.textContent).not.toContain('429 capacity');
+  expect(providerRow(doc, 'codex_sub')?.textContent).toContain('plan limit');
+  act(() => { vi.advanceTimersByTime(300_000); });
+  expect(providerRow(doc, 'codex_sub')).toBeUndefined();
+  expect(doc.body.textContent).not.toContain('plan limit');
 });
 
 test('Sheet keeps the landing id and waits for pendingChange before locating pricing rows', async () => {
-  const pending = deferred<void>();
-  const pendingChange: RefObject<Promise<void> | null> = { current: pending.promise };
+  let resolve!: () => void;
+  const pending = new Promise<void>(done => { resolve = done; });
   const client = mockClient({ models: [model('deep-link-model')] });
-  const onClose = vi.fn();
-
-  const { container, doc } = await mount({ client, pendingChange, onClose, id: 'settings-pricing' });
+  const { container, doc, onClose } = await mount(client, pending, 'settings-pricing');
 
   const dialog = collectElements(doc.body, (el) => el.tagName === 'DIALOG'
     && (el.getAttribute('class') ?? '').split(/\s+/).includes('sheet'))[0];
@@ -148,10 +119,9 @@ test('Sheet keeps the landing id and waits for pendingChange before locating pri
   expect(target!.textContent).not.toContain('deep-link-model');
 
   await act(async () => {
-    pending.resolve();
-    await pending.promise;
+    resolve();
+    await pending;
   });
-  await settle();
 
   expect(client.getPricing).toHaveBeenCalledTimes(1);
   expect(dialog!.contains(target!)).toBe(true);
@@ -164,27 +134,4 @@ test('Sheet keeps the landing id and waits for pendingChange before locating pri
     close!.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
   });
   expect(onClose).toHaveBeenCalledOnce();
-});
-
-test('hides a provider quota summary once its cooldown reaches zero', async () => {
-  const nowSec = 1_800_000_000;
-  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
-  vi.setSystemTime(nowSec * 1000);
-  const client = mockClient({
-    quotas: [{
-      provider: 'openai_http', cooldown_until: nowSec + 5, consecutive_429s: 2, reset_at: null,
-      quota_kind: 'transient_429', rate_limit_summary: '429 capacity',
-    }],
-  });
-
-  const { doc } = await mount({ client });
-  expect(providerRow(doc, 'openai_http')?.textContent).toContain('429 capacity');
-
-  await act(async () => {
-    vi.advanceTimersByTime(10_000);
-    await Promise.resolve();
-  });
-
-  expect(providerRow(doc, 'openai_http')).toBeUndefined();
-  expect(doc.body.textContent).not.toContain('429 capacity');
 });

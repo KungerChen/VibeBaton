@@ -563,3 +563,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261221-132128-m2-launch-remediation | 2026-12-21 | UI-P2 M2 发车与配置浮层回归修复 | [LOG.md](LOG.md#20261221-132128-m2-launch-remediation) | 前端已自测，待审核节点 Python 全量和用户验收
 20261221-134100-step4-ui-p2-closeout | 2026-12-21 | Step 4（UI-P2 蓝图发车面外壳定型）收官：Sheet/ActionDock/launchReadiness、发车确认模态与预留钩子③、内联 SceneModeOffer 与 Phase 35b 4 项收口，双异族终审 B1-B5 全部修毕，全量 3,565 前端 + 4,608 Python 通过 | [LOG.md](LOG.md#20261221-134100-step4-ui-p2-closeout) | 已合入并推送
 20261221-144217-p35-m1-remediation | 2026-12-21 | Phase 35 M1 费用锁与旧事件兼容修复 | [LOG.md](LOG.md#20261221-144217-p35-m1-remediation) | 待审核节点复验
+20261221-154100-p35-m2-remediation | 2026-12-21 | Phase 35 M2 配额收敛与体量修复，六道门禁本地通过 | [LOG.md](LOG.md#20261221-154100-p35-m2-remediation) | 待审核节点复验

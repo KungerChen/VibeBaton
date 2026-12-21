@@ -1,44 +1,34 @@
-.modal__panel:has(> .pricing-modal) {
+.modal__panel:has(> .pricing-modal),
+.sheet__panel:has(> .sheet__body > .pricing-modal) {
   display: flex;
   flex-direction: column;
   width: min(100%, 58rem);
   overflow: hidden;
 }
 
-.sheet__panel:has(> .sheet__body > .pricing-modal) {
-  display: flex;
-  flex-direction: column;
-  width: min(100%, 68rem);
-  overflow: hidden;
-}
+.sheet__panel:has(> .sheet__body > .pricing-modal) { width: min(100%, 68rem); }
 
-.sheet__body:has(> .pricing-modal) {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
+.sheet__body:has(> .pricing-modal),
 .pricing-modal {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
   min-height: 0;
 }
 
-.pricing-modal__sync {
+.pricing-modal { gap: 0.75rem; }
+
+.pricing-modal__sync,
+.pricing-modal__sync-status,
+.pricing-modal__search,
+.pricing-modal__pagination,
+.pricing-modal__quota-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
 }
 
-.pricing-modal__sync-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-}
+.pricing-modal__sync-status { min-width: 0; }
 
 .pricing-modal__interval {
   color: var(--muted-foreground);
@@ -55,13 +45,6 @@
 
 .pricing-modal__saved {
   align-self: flex-start;
-}
-
-.pricing-modal__search {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
 }
 
 .pricing-modal__search-field {
@@ -88,11 +71,7 @@
 }
 
 .pricing-modal__pagination {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   justify-content: flex-end;
-  gap: 0.5rem;
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
 }
@@ -125,10 +104,6 @@
 }
 
 .pricing-modal__quota-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
   min-width: 0;
   padding: 0.375rem 0.5rem;
   border: 1px solid var(--border);

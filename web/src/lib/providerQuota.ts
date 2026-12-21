@@ -54,8 +54,10 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function normalizeChannelCooldown(entry: ProviderQuotaEntry, nowSec: number): ChannelCooldown | null {
-  const provider = entry.provider.trim();
+export type QuotaRowInput = ProviderQuotaEntry | Record<string, unknown>;
+
+export function normalizeChannelCooldown(entry: QuotaRowInput, nowSec: number): ChannelCooldown | null {
+  const provider = typeof entry.provider === 'string' ? entry.provider.trim() : '';
   if (!provider) return null;
   const reset = finite(entry.reset_at);
   let until = finite(entry.cooldown_until);
@@ -73,7 +75,7 @@ export function normalizeChannelCooldown(entry: ProviderQuotaEntry, nowSec: numb
   return {
     domain: 'channel_cooldown', provider, kind, until,
     consecutive429s: finite(entry.consecutive_429s) ?? 0,
-    summary: entry.rate_limit_summary.trim(),
+    summary: typeof entry.rate_limit_summary === 'string' ? entry.rate_limit_summary.trim() : '',
   };
 }
 
@@ -113,7 +115,7 @@ export function normalizeAssistantLocal(
 
 /** 时间推进时用同一批原始输入和新的 nowSec 重建快照。 */
 export function buildProviderQuotaView(input: {
-  cooldowns?: readonly ProviderQuotaEntry[];
+  cooldowns?: readonly QuotaRowInput[];
   accounts?: readonly unknown[];
   ledgers?: Record<string, LedgerLike>;
   nowSec: number;
@@ -148,19 +150,11 @@ export function activeCooldowns(view: ProviderQuotaView): ChannelCooldown[] {
 
 export function formatResetClock(epochSec: number, nowSec?: number): string {
   const target = new Date(epochSec * 1000);
-  const hh = String(target.getHours()).padStart(2, '0');
-  const mm = String(target.getMinutes()).padStart(2, '0');
-  const hhmm = `${hh}:${mm}`;
-  if (nowSec === undefined) return hhmm;
-  const now = new Date(nowSec * 1000);
-  const sameDay =
-    target.getFullYear() === now.getFullYear()
-    && target.getMonth() === now.getMonth()
-    && target.getDate() === now.getDate();
-  if (sameDay || epochSec - nowSec <= 43_200) return hhmm;
-  const mon = String(target.getMonth() + 1).padStart(2, '0');
-  const day = String(target.getDate()).padStart(2, '0');
-  return `${mon}-${day} ${hhmm}`;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const time = `${pad(target.getHours())}:${pad(target.getMinutes())}`;
+  if (nowSec === undefined || epochSec - nowSec <= 43_200
+    || target.toDateString() === new Date(nowSec * 1000).toDateString()) return time;
+  return `${pad(target.getMonth() + 1)}-${pad(target.getDate())} ${time}`;
 }
 
 export function cooldownRemainingSec(entry: ChannelCooldown, nowSec: number): number {

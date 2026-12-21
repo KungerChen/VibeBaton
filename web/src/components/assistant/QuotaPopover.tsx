@@ -5,7 +5,6 @@ import {
   formatChannelStatus, formatRemainingPercent, normalizeAccountQuota, normalizeAssistantLocal, normalizeChannelCooldown,
   type AccountQuota,
 } from '../../lib/providerQuota';
-import type { ProviderQuotaEntry } from '../../types/graph';
 import { quotaFreshness, useAssistantStore, type AssistantStore } from './assistantStore';
 import { ASSISTANT_STRINGS, formatDollars } from './strings';
 import type { AssistantQuota, QuotaWindowName } from './types';
@@ -70,17 +69,6 @@ function accountGroups(quota: AssistantQuota, account: AccountQuota) {
   return groups;
 }
 
-function cooldownEntry(quota: AssistantQuota): ProviderQuotaEntry {
-  return {
-    provider: quota.provider,
-    cooldown_until: quota.cooldown_until ?? 0,
-    consecutive_429s: 0,
-    reset_at: null,
-    quota_kind: 'window_cooldown',
-    rate_limit_summary: '',
-  };
-}
-
 export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchModel }: QuotaPopoverProps) {
   const state = useAssistantStore(store);
   const copy = ASSISTANT_STRINGS[locale].quota;
@@ -88,8 +76,11 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
   const quota = entry?.quota;
   const nowSec = Date.now() / 1000;
   const account = quota ? normalizeAccountQuota(quota) : null;
-  const cooldown = quota ? normalizeChannelCooldown(cooldownEntry(quota), nowSec) : null;
-  useLiveClock(cooldown !== null);
+  // Only cooldown_until belongs to the channel. reset_at belongs to the account.
+  const cooldown = quota && normalizeChannelCooldown({
+    provider: quota.provider, cooldown_until: quota.cooldown_until,
+  }, nowSec);
+  useLiveClock(!!cooldown);
   const local = quota?.local_ledger && quota.provider.trim()
     ? normalizeAssistantLocal({ ...quota.local_ledger, provider: quota.provider }) : null;
 
