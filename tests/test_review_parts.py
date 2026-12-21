@@ -80,11 +80,16 @@ class ReviewPartsTests(unittest.TestCase):
             ProviderConfig("remote", type="http", command=["codex", "exec"]),
             ProviderConfig("codex", command=["other"]),
             ProviderConfig("local", command=["codex.exe", "exec", "--model", "{model}", "-"]),
+            ProviderConfig("claude_ok", command=["claude.exe", "-p", "--model", "{model}", "--output-format", "json"]),
+            ProviderConfig("claude_no_print", command=["claude", "--model", "{model}"]),
+            ProviderConfig("claude_arg", command=["claude", "--print", "--model", "{model}"], prompt_via="arg"),
+            ProviderConfig("claude_http", type="http", command=["claude", "-p"]),
         )}
         seats = tuple(key + ":model" for key in providers)
-        self.assertEqual(local_lineup(providers, seats), ("local:model",))
+        self.assertEqual(local_lineup(providers, seats), ("local:model", "claude_ok:model"))
+        self.assertEqual(local_lineup(providers, ("claude_ok:model",)), ("claude_ok:model",))
         with self.assertRaises(SplitError):
-            local_lineup(providers, seats[:2])
+            local_lineup(providers, ("remote:model", "codex:model", "claude_no_print:model", "claude_arg:model", "claude_http:model"))
 
 
 class SplitDispatchTests(EngineHarness):

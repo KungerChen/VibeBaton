@@ -7224,3 +7224,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - **附带修复失效回归基线（`fa9c0236`）**：发现 `scripts/wsl_trial.py`、`scripts/wsl_trial_guest.py` 与 `tests/test_panel_report.py` 硬编码的不可达历史提交 `15c6833` 已在 `2026-12-21 05:44:36` 被自动 `git gc` 清理，已统一替换为 `main` 上永久可达的 `[panel]` 父提交 `2ee37453`（`49ef7907~1`），并让 `report_baseline()` 捕获缺失异常返回 `(None, None)`、`wsl_trial_guest.py` 引用 `options['baseline']`。
   - 定向 WSL2 回归（`test_panel_report` / `test_repair_milestone_template` / `test_repair_review` / `test_panel_isolation` / `test_search_lessons`）：5/5 模块 `109/109` 通过（SHA256 `ee5508cf2583e0a23e48045f6b70b1af059065bd05e74460214b9fffc7734bca`）。
   - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref fix/agy-readonly-review-no-shell`（提交 `fa9c0236`）通过，310 模块（WSL2 306 + Windows 16），4,565 例（4,558 通过，7 跳过，0 失败），152.557s；报告 `.git/vibebaton-regression/wsl-runs/fa9c0236b2ab-48f5285bfa9f/report.json`，SHA256 `617f6c300c5f3dff606c53c867260350255c321fa19a714fd82f0cd5673cafa7`。
+<a id="20261221-061800-claude-local-review-parts"></a>
+## 20261221-061800-claude-local-review-parts  扩展 `review_parts.py` 支持 `claude_sub` 本地只读分片
+
+- 2026-12-21 06:18 PST。基线 `ac4b7bef`，分支 `fix/claude-local-review-parts`，隔离工作树 `D:\Projects\VibeBaton-wt-claude-parts`。
+- **背景**：M1 大审（`milestone_reviewer` = `claude_sub:fable@medium`）因审核材料超出单次上限切入本地只读分片，`review_parts.local_lineup()` 此前仅放行 `codex`（`--sandbox read-only`），导致 Claude 席位被拦并报「缺少支持本地只读分片的审核席位 (manual split)」。
+- **改法**：
+  - `src/vibebaton/review_parts.py`：`local_lineup()` 新增放行 `claude` CLI（`claude / claude.exe / claude.cmd / claude.ps1` + `-p` 或 `--print` + `prompt_via == "stdin"` + `read_only_cli_flags(exe) == ["--permission-mode", "plan"]`）。
+  - `tests/test_review_parts.py`：扩展 `test_transport_is_checked_for_every_seat`，覆盖合法 `claude -p` 放行，以及缺 `-p/--print`、非 `stdin`、`type="http"` 拒绝。
+- **验证**：
+  - 真实 `claude -p --model fable --effort low --permission-mode plan` 跨工作树探针实测：12s 直接读取 `.baton/runs/` 文件并精确算出 `SHA256(b'review:' + raw)`（`MATCH=True`）。
+  - 定向 WSL2 + Windows 补验（`test_review_parts` / `test_repair_review` / `test_panel_isolation` / `test_stdlib_only`）：4 模块 **99/99 通过**（SHA256 `f914c9217cf5bb4d453445986a8fc143cc0589eb2b4c8d2ca986bd15894678e7`）。

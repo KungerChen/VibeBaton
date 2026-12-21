@@ -23,13 +23,17 @@ class SplitError(SchemaValidationError):
 
 def local_lineup(providers: Mapping[str, ProviderConfig], lineup: tuple[str, ...]) -> tuple[str, ...]:
     def capable(provider: ProviderConfig | None) -> bool:
-        if not provider or provider.type != "cli" or not provider.command:
+        if not provider or provider.type != "cli" or not provider.command or provider.prompt_via != "stdin":
             return False
         exe, *args = provider.command
+        name = PureWindowsPath(exe).name.lower()
         # Match the actual launcher rewritten by _dispatch_provider, never a role alias.
-        return (PureWindowsPath(exe).name.lower() in ("codex", "codex.exe", "codex.cmd", "codex.ps1")
-                and args[:1] == ["exec"] and provider.prompt_via == "stdin"
-                and read_only_cli_flags(exe) == ["--sandbox", "read-only"])
+        if name in ("codex", "codex.exe", "codex.cmd", "codex.ps1"):
+            return args[:1] == ["exec"] and read_only_cli_flags(exe) == ["--sandbox", "read-only"]
+        if name in ("claude", "claude.exe", "claude.cmd", "claude.ps1"):
+            return (("-p" in args or "--print" in args)
+                    and read_only_cli_flags(exe) == ["--permission-mode", "plan"])
+        return False
 
     seats = tuple(s for s in lineup if capable(providers.get(s.partition(":")[0])))
     if not seats:
