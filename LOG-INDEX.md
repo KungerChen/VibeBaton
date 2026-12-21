@@ -557,3 +557,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261221-061800-claude-local-review-parts | 2026-12-21 | 扩展 review_parts.local_lineup() 支持 claude -p --permission-mode plan 本地只读分片 | [LOG.md](LOG.md#20261221-061800-claude-local-review-parts) | 已合入并推送（7f34de02 全量回归通过）
 20261221-060506-m1-acl-output | 2026-12-21 | M1 Windows ACL 本地化输出回归 | [LOG.md](LOG.md#20261221-060506-m1-acl-output) | 待登记门禁重跑
 20261221-070017-m2-escape | 2026-12-21 | M2 嵌套确认框 Escape 只关闭一层 | [LOG.md](LOG.md#20261221-070017-m2-escape) | 待登记门禁重跑
+20261221-075000-step2-ui-p0-p1a-closeout | 2026-12-21 | Step 2（UI-P0 精简底座 + UI-P1a 深链协议）交付：M1/M2 自举通过，M3 完整整合 T3.1a/T3.1b(Opus)/T3.2 并完成去重收口，Fable PASS_WITH_NOTES，全量 4,559/4,559 通过 | [LOG.md](LOG.md#20261221-075000-step2-ui-p0-p1a-closeout) | 已合入并推送

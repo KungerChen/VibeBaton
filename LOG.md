@@ -7248,3 +7248,14 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - Modal、MemoryDrawer、GuidedTourOverlay 将 React 事件传给 handleOverlayEscape，使 stopPropagation 同时阻止 React 父层处理。DiagnosisDefaults.test.ts 验证第二次独立按键才关闭设置，期间无配置写入。回退可撤销这四个文件的本轮差异。
 - 位置映射、类型检查、前端 211 文件 3432 项测试、构建通过。保留 App.test.ts 的 act 警告及构建分块提示。未做真实浏览器走查。
 - 待登记门禁重跑。修复进程缺少 Studio 门禁上下文，--milestone 走 bootstrap 时找不到 D:\Projects\evidence\run-id.txt，Python 全量未启动。由引擎在审核节点重跑。
+<a id="20261221-075000-step2-ui-p0-p1a-closeout"></a>
+## 20261221-075000-step2-ui-p0-p1a-closeout  Step 2：`UI-P0` 精简底座 + `UI-P1a` 深链协议收口交付
+
+- 2026-12-21 07:50 PST。基线 `main@acbb6d14`，分支 `feat/ui-p0-p1a-closeout`，隔离工作树 `D:\Projects\VibeBaton-wt-uip0-closeout`。原 Phase 34c `.baton/00_RFC.md` 已归档至 `docs/RFC_STUDIO_WORKBENCH_P34C.md` 并登记 `docs/RFC_HISTORY.md`；Step 2 终版 RFC 写入 `.baton/00_RFC.md`。
+- **执行来源**：自举运行 `run-20261221-054209-7aaded2472ed42e6ac60cbcccfe90b05` 完成 **M1**（`5d7eb64e`）与 **M2**（`ae4d9f5b`）并经 `claude_sub:fable@medium` 大审签收通过；M3 阶段因并发暂停触发 `T3.1a`/`T3.1b` `unregistered_task_checkout`，宿主完整抢救并整合 `T3.2`（`23a2193a`）、`T3.1a`（DeepSeek 6 文件：`DecisionInbox`/`InstallConfirmPopover`）、`T3.1b`（Claude Opus 5.5 4 文件：`AssistantToolbar`），并补齐 `T3.2` 微审修补（`Preferences.tsx` 键盘过渡起点、`ui.css` 分段外观对齐、`projectCache.test.ts` / `palette.test.ts` / `movedControlsInventory.test.ts` / `RunLimitsStudio.test.ts` / `AssistantRoot.test.ts` 断言适配、`Popover.tsx` 与 `InstallConfirmPopover.tsx` SSR/轻量 DOM 守卫）及 `T3.3` 测试去重（`guidedLoop` / `workbenchReadiness` / `workbenchRoute` 复用 `testSupport/reactDom.ts`）。`SignoffDiffViewer` 按计划排除，未触碰主工作区原有 17 个文件。
+- **验证与终审**：
+  - `python scripts/gen_studio_locations.py --check`：通过。
+  - 前端：`typecheck` 0 错误；`vitest run` `212/212` 文件、`3,434/3,434` 用例全绿（去重后 `40/40` 全绿）；`build -- --configLoader runner` 成功。
+  - `python -B -X utf8 scripts/size_budget.py --base acbb6d14 --max-net-production 350 --max-net-total 2000 --max-bundle-gzip 597319`（2026-12-21 用户拍板方案一）：**通过**——生产 `162,110 → 162,447`（**`+337`**）、测试 `204,472 → 206,064`（**`+1,592`**）、合计 **`+1,929`**，首屏主包 gzip **`570,764`** 字节（≤ `597,319`）。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/ui-p0-p1a-closeout`（提交 `96e5349e`）通过，310 模块（WSL2 306 + Windows 16），4,566 例（4,559 通过，7 跳过，0 失败），149.079s；报告 `.git/vibebaton-regression/wsl-runs/96e5349e7975-ff623db2ffdb/report.json`，SHA256 `3397a30b59a06d4fb45fcf9d40e433f05789a558febd81f2dcd5cd1ddcdef998`。
+  - Claude Fable 5.2（Medium）只读终审（`4e486901..96e5349e`）：**`PASS_WITH_NOTES`**（无阻断项）；非阻断备注：1) 右侧停靠面板下 `context`/`quota` 锚点改为视口夹取而非面板内右对齐，建议目视确认；2) `DecisionInbox` 打开时用快捷键开非模态 exclusive 层的低风险回焦边角；3) `DecisionInbox` 外点白名单未含 portal 到 body 的助手弹层；4) 退出动画 `assistant-tools-out` 与 `lastPopup` 双态已简化为瞬时关闭。
