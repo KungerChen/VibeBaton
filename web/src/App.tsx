@@ -882,6 +882,7 @@ function AppContent() {
           )}
           <GuidedWorkbench
             subscriptionOnly={subscriptionOnly}
+            onResetSubscriptionOnly={() => setSubscriptionOnly(undefined)}
             policySlot={(props) => <LaunchPolicySlot {...props} locale={locale} onToggle={setSubscriptionOnly} />}
             active={!inLab && route.view !== 'settings'}
             locale={locale}

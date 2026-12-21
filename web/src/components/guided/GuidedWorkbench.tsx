@@ -813,6 +813,7 @@ export interface ModelUpgradeSession {
 export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot'> {
   policySlot?: GuidedBrainstormStepProps['policySlot'];
   subscriptionOnly?: boolean;
+  onResetSubscriptionOnly?: () => void;
   /** The app keeps the workbench mounted while the Lab is open. */
   active?: boolean;
   route?: Exclude<Route, { view: 'settings' }> | null;
@@ -876,7 +877,7 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 const RecoveryDialog = lazy(() => import('./RecoveryDialog'));
 
-export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnly, active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
+export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnly, onResetSubscriptionOnly, active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
@@ -2460,6 +2461,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
                   locale={locale}
                   active={launchActive} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
                   {...projectPolicy} subscriptionOnly={subscriptionOnly ?? projectPolicy.subscriptionOnly}
+                  onResetSubscriptionOnly={onResetSubscriptionOnly}
                   onLaunchStateChange={setEffectiveLaunchState}
                   suppressPrimary={!active || primaryTarget !== 'brainstorm'}
                   lineup={lineup}

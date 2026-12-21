@@ -370,6 +370,7 @@ export type LineupDraft = Pick<SavedLineupProfile, 'roles' | 'model_overrides' |
 export interface GuidedBrainstormStepProps extends Omit<LaunchShellProps, 'policySlot'> {
   policySlot?: LaunchShellProps['policySlot'] | ((props: Omit<LaunchPolicySlotProps, 'locale' | 'onToggle'>) => React.ReactNode);
   subscriptionOnly?: boolean;
+  onResetSubscriptionOnly?: () => void;
   fallbacks?: LaunchLineupLike['fallbacks'];
   billingKinds?: LaunchLineupLike['billingKinds'];
   firstUse?: import('./GuidedWorkbench').FirstUseState;
@@ -737,7 +738,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   onBusyChange,
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
-  launchResult, active = true, sceneOffer, policySlot, subscriptionOnly, fallbacks, billingKinds, onOpenSetup, onOpenProviders,
+  launchResult, active = true, sceneOffer, policySlot, subscriptionOnly, onResetSubscriptionOnly, fallbacks, billingKinds, onOpenSetup, onOpenProviders,
   onLaunchStateChange,
   launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
@@ -1116,7 +1117,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
   const localSummary = summarizeLaunchPolicy({ ...request.lineup, roles: policyRoles, fallbacks, billingKinds }, lock === true);
   const summary = refused && lock ? { ...localSummary, blocked: true, meteredProviders: refused } : localSummary;
-  const confirmationResult: LaunchShellProps['launchResult'] = confirming && summary.blocked ? {
+  const policyBlocked = !pendingLaunch && summary.blocked;
+  const confirmationResult: LaunchShellProps['launchResult'] = confirming && policyBlocked ? {
     state: 'blocked', pendingCount: (launchResult?.pendingCount ?? 0) + 1,
     items: [...(launchResult?.items ?? []), { code: 'launch_blocked', message: m3.launchPolicy.blockedTitle }],
   } : launchResult;
@@ -1564,6 +1566,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setRecommendation(null);
     setRevisionPending(false);
     closeConfirmation();
+    onResetSubscriptionOnly?.();
     revisionPrior.current = '';
     initializedSelection.current = false;
     appliedLabTokenRef.current = null;
@@ -1581,7 +1584,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
 
   function launch() {
     if ((!launchable && !pendingLaunch) || !session || !sessionReady || repairBlocked) return;
-    if (summary.blocked) return;
+    if (policyBlocked) return;
     void launchFlight.current(async () => {
       onBusyChange?.(true);
       setBusyAction('launch');
