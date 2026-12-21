@@ -7279,3 +7279,21 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --ref feat/phase35a-m1`：313 模块（WSL2 309 + Windows 16），**4,569 passed / 7 skipped / 0 failed**，`153.843s`，SHA256 `292dff9c911beb3a737b7adb268137d0080ffc8e317dc0ba701866b40d38176a`
   - `size_budget.py --base 7102d5f0 --max-net-production 950 --max-net-total 2200 --max-bundle-gzip 599302 --file-growth src/vibebaton/web_server.py=0 --file-growth src/vibebaton/engine.py=50`：PASS（生产 `+911`，测试 `+969`，合计 `+1,880`；按用户授权的推荐预算执行）
 - **终审（Claude Opus 5.5 高只读，`7102d5f0..08ce57c2`）**：**`PASS_WITH_NOTES`**，零阻断问题。5 条非阻断备注（留待 `Phase 35b` 酌情跟进）：(1) DSH 卡片内渠道名显示 `DeepSeek Harness · OpenCode Go`（`presets.ts` 正式渠道名）；(2) `ProviderTools` 改用 `Segmented`/`Button` 同步影响引导向导，旧样式 `.guided-setup__filters` / `.guided-setup__chip` 可在后续清理；(3) `repair_scope.py` 代码块 JSON 剥离为顺手引擎修复，`_set_toml_role_keys` 仅剩测试引用；(4) `deepseek_http` 仅读自身渠道/顶层窗口符合隔离；(5) `web_server.py:2505` 等处单行压缩风格可后续整理。
+
+<a id="20261221-182800-phase35b-closeout"></a>
+## Phase 35b 收官交付：统一 `<ModelPicker />`、9 处桌面选择器替换与 `#06` 完整换型影响预览
+
+- **日期**：2026-12-21
+- **分支 / 提交**：`feat/phase35b`（基线 `feat/phase35a@5a5d7838` → `cca2b525`；因主工作区有另一会话 32 个未提交文件且重叠 `model_catalog.py`，推送至远端 `origin/feat/phase35b`，未覆盖主工作区）
+- **交付内容**：
+  - **AC04 `#06` 服务端**（`8a7190ae`，GPT-6.3 Astra Medium）：新建 `src/vibebaton/model_upgrades.py`（`web_server.py` 净增 `-2` 行），升级指纹含槽位/effort/speed；`POST /api/models/upgrades` 覆盖 `run_only`/`project_role`/`project_fallback`/`device_scene` 四域预览并带 `slot_id`/`original_fingerprint`/`workspace_generation`；带 `expected_workspace` 失配返回 409 零写入（旧接口保留 400），支持幂等重试与单槽 `applied`/`pending`/`failed`；`updateSceneMode` 增可选 `expected_workspace`（409）。
+  - **AC06 统一 `<ModelPicker />`**（`d3ba6999` + Neon 修复，Claude Opus 5.5 Medium）：基于 `UI-P0` `Popover`，含搜索/渠道分组/渠道隔离窗口/`+fast`/预警/键盘导航/`Escape` 回焦/外部点击关闭与多实例互斥，以及三方预留② `getOptionDisabledReason`。
+  - **AC07 9 处桌面选择器迁移**（`6bfb2cb`、`8e3e2ad`、`ebb6c21d`、`9c1ece8`，DeepSeek V4.1 Flash Fast Max）：迁移 `ProjectDefaults`、`AssistantSettings`、`SceneModeSettings`、`DiagnosisDefaults`、`L0ModelSwitcher`、`NodeModelEditor`、`FailureRecoverySection`、`AssistantToolbar`、`GuidedLaunchBar`（角色+专家）；清理 `GuidedSetupStep.css` 孤儿 `.guided-setup__filters`/`.guided-setup__chip`。
+  - **AC08 `#06` 前端与防静默落盘**（`ebb6c21d` + Astra/Neon 终审修复）：逐槽展示作用域/`slot.id`/新旧规格，持久化槽位默认不勾选，空选禁用替换按钮，`project_role` 不覆盖 `run_only` 阵容，非 legacy 路径消除 `device_scene` 双写，修复 `GuidedBrainstormStep.tsx` 静默落盘。
+- **门禁与预算**：
+  - `gen_studio_locations.py --check` / `typecheck`：PASS（0 错误）
+  - `npm.cmd --prefix web test`：213/213 文件、**3,471/3,471 用例通过**（212 文件在 `task-3300` + `ModelPicker.test.ts` 6/6 在 `task-3312`）
+  - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `578,018` 字节 ≤ `602,469`）
+  - `size_budget.py --base 5a5d7838 --max-net-production 900 --max-net-total 2000 --max-bundle-gzip 602469 --file-growth src/vibebaton/web_server.py=0 --file-growth src/vibebaton/engine.py=50`：PASS（生产 `+874` / 测试 `+1,040` / 合计 `+1,914` / `web_server.py` `-2`）
+  - `run_wsl_regression.py --standalone --ref feat/phase35b`（`ebb6c21d`，后续仅改前端文件）：313 模块，**4,572 passed / 7 skipped / 0 failed**，`164.633s`，SHA256 `d4ec0ef79f5581cd743e95164f9e694b4188784914227ca10f03e87136ea51bb`
+- **双异族终审**：GPT-6.3 Astra XHigh（3 项真实 AC08 缺陷 + 1 项旧测试）与 Gemini 4 Neon High（2 项真实 AC06/AC08 缺陷）**全部修复并复验通过**；Claude Fable 5.2 遇 5h 限流（11:00 PT 恢复）。非阻断备注（后续酌情跟进）：`SceneModeSettings`/`DiagnosisDefaults` 分组头使用显示名、预览请求带 `expected_workspace`、`GuidedSetupStep.tsx:1849` `.guided-setup__role-grid` 样式与 `guided-launch-bar__upgrade-*` 样式补齐。
