@@ -17,7 +17,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Literal, Protocol, TypeVar, TypedDict, cast
 from uuid import uuid4
 
-from . import assistant_probe, assistant_tools_actions, case_export, cli_registry, credentials, model_catalog, pricing
+from . import assistant_probe, assistant_suggestions, assistant_tools_actions, case_export, cli_registry, credentials, model_catalog, pricing
 from . import assistant_tools_repo as _assistant_tools_repo  # Registers the repository tools.
 from .assistant_action_fence import FenceStripper, light_notice
 from .assistant_actions import ACTIONS, ActionContext, card_log_entry
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from .db import StateStore
 
 
-TurnEventName = Literal["card", "boundary", "navigate"]
+TurnEventName = Literal["card", "boundary", "navigate", "question"]
 TurnEvent = tuple[TurnEventName, dict[str, object]]
 SessionMode = Literal["project", "temporary"]
 _ToolValue = TypeVar("_ToolValue")
@@ -1267,34 +1267,7 @@ def compact_session(
 def _next_suggestions(
     mode: SessionMode, turn: TurnState, view: AssistantView, store: StateStore, failed: bool,
 ) -> list[str]:
-    zh = view.get("locale") == "zh"
-    if mode == "temporary":
-        return (
-            ["能举个例子吗？", "请用更简单的话解释。", "请总结要点。"] if zh
-            else ["Can you give an example?", "Can you explain that more simply?", "Summarize the main points."]
-        )
-    if any(kind == "card" for kind, _ in turn.emitted_events):
-        return (["这项变更有什么影响？", "执行后该怎么验证？"] if zh
-                else ["What would this change affect?", "How can I verify the result?"])
-    run_id = view.get("run_id")
-    if run_id:
-        for event in reversed(store.get_events(run_id, limit=8)):
-            milestone = event.get("milestone_id")
-            if event.get("kind") == "milestone_rejected" and isinstance(milestone, str):
-                return (
-                    [f"{milestone} 为什么被退回？", "下一步要检查什么？"] if zh
-                    else [f"Why was {milestone} sent back?", "What should I check next?"]
-                )
-            if event.get("kind") == "milestone_gate_failed":
-                return (["哪项门禁没有通过？", "给我看相关证据。"] if zh
-                        else ["Which gate failed?", "Show me the relevant evidence."])
-        if failed:
-            return (["失败发生在哪一步？", "给我看相关证据。"] if zh
-                    else ["Where did the run fail?", "Show me the relevant evidence."])
-        return (["目前进展到哪一步？", "下一步需要我做什么？"] if zh
-                else ["How far has the run progressed?", "What needs my attention next?"])
-    return (["帮我梳理当前工作区的进展。", "接下来有哪些待确认事项？"] if zh
-            else ["Summarize progress in this workspace.", "What decisions are pending?"])
+    return assistant_suggestions.next_suggestions(mode, turn, view, store, failed)
 
 
 def answer(
