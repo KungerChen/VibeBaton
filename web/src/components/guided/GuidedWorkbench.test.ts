@@ -67,6 +67,7 @@ import { summarizeRepairFailures } from './FailureRecoverySection';
 import { LEGACY_REPAIR_EVENTS, V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
 import { compileLineAnnotations, draftKey } from './signoffAnnotations';
 import { Button } from '../ui/button';
+import { Sheet } from '../ui/Sheet';
 
 /** Two line notes as the sign-off page compiles them for a revision. */
 const LINE_NOTES = compileLineAnnotations([
@@ -606,7 +607,8 @@ describe('GuidedWorkbench live interactions', () => {
     const rerender = await mount();
 
     await land('#/run/r1/build?panel=setup', rerender);
-    expect(find((node) => String(node.props.className).includes('guided-workbench__setup')).props.hidden).toBe(false);
+    expect(find((node) => node.type === Sheet).props.open).toBe(true);
+    expect(find((node) => node.type === GuidedSetupStep)).toBeTruthy();
     await land('#/run/r1/build?dialog=export-case', rerender);
     expect(find((node) => node.type === ExportCaseModal).props).toMatchObject({ open: true, runId: 'r1' });
 
@@ -1246,9 +1248,14 @@ describe('GuidedWorkbench live interactions', () => {
   const body = () => find((node) => node.props.className === 'guided-workbench__body');
   const capsule = () => find((node) => node.type === ReadinessCapsule);
   const wizard = () => find((node) => node.type === GuidedSetupStep);
-  const wizardPanel = () => find((node) => node.type === 'div' && typeof node.props.className === 'string'
-    && node.props.className.split(' ').includes('guided-workbench__setup'));
+  const sheet = () => find((node) => node.type === Sheet);
   const brainstorm = () => find((node) => node.type === GuidedBrainstormStep);
+  const shownStep = () => body().props['data-step'];
+  const sharedLaunchResult = () => {
+    expect(capsule().props.launchResult).toBeDefined();
+    if (shownStep() === 'brainstorm') expect(brainstorm().props.launchResult).toBe(capsule().props.launchResult);
+    return capsule().props.launchResult;
+  };
 
   /** The wizard reports what it read; `recheck` stands in for reading the folder and scanning again. */
   async function report(input: SetupReadinessInput, recheck = vi.fn(async (): Promise<SetupReadinessInput | null> => input)) {
@@ -1278,18 +1285,20 @@ describe('GuidedWorkbench live interactions', () => {
     atStage('setup');
     await mount();
     expect(body().props['data-step']).toBe('setup');
-    expect(wizardPanel().props.hidden).toBe(true);
+    expect(sheet().props.open).toBe(false);
+    expect(wizard()).toBeTruthy();
     expect(wizard().props.autoContinue).toBe(false);
     expect(find((node) => node.props.role === 'status' && node.props.children === readinessCopy.checkingHint)).toBeTruthy();
     await report(readinessInput());
     expect(wizard().props.autoContinue).toBe(true);
-    expect(wizardPanel().props.hidden).toBe(true);
+    expect(sheet().props.open).toBe(false);
     // autoContinue runs the wizard's own Continue, which hands its team to onReady.
     await act(async () => { (wizard().props.onReady as (team: RecommendedLineup) => void)(readyTeam); });
     expect(stored.active_stage).toBe('blueprint');
     expect(body().props['data-step']).toBe('brainstorm');
     expect(wizard().props.autoContinue).toBe(false);
-    expect(wizardPanel().props.hidden).toBe(true);
+    expect(sheet().props.open).toBe(false);
+    expect(wizard()).toBeTruthy();
   });
 
   test('shows launch warnings on the live build after a successful launch', async () => {
@@ -1320,9 +1329,10 @@ describe('GuidedWorkbench live interactions', () => {
     atStage('setup');
     await mount();
     await report(readinessInput({ ready: false }));
-    expect(wizardPanel().props.hidden).toBe(false);
+    expect(sheet().props.open).toBe(true);
     expect(wizard().props.autoContinue).toBe(false);
     expect(capsule().props.readiness).toEqual({ state: 'blocked', reasons: [{ code: 'no_team' }] });
+    expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
     expect(body().props['data-step']).toBe('setup');
     expect(stored.active_stage).toBe('setup');
   });
@@ -1333,13 +1343,15 @@ describe('GuidedWorkbench live interactions', () => {
     await report(readinessInput({ workspace: { has_commits: false } }));
     expect(capsule().props.readiness).toEqual({ state: 'blocked', reasons: [{ code: 'no_commits' }] });
     expect(body().props['data-step']).toBe('live');
-    expect(wizardPanel().props.hidden).toBe(true);
+    expect(sheet().props.open).toBe(false);
+    expect(wizard()).toBeTruthy();
     await act(async () => { (capsule().props.onToggle as () => void)(); });
-    expect(wizardPanel().props.hidden).toBe(false);
+    expect(sheet().props.open).toBe(true);
     expect(body().props['data-step']).toBe('live');
     // Continue inside the wizard during a run only closes it.
     await act(async () => { (wizard().props.onReady as (team: RecommendedLineup) => void)(readyTeam); vi.advanceTimersByTime(500); });
-    expect(wizardPanel().props.hidden).toBe(true);
+    expect(sheet().props.open).toBe(false);
+    expect(wizard()).toBeTruthy();
     expect(body().props['data-step']).toBe('live');
     expect(stored.active_stage).toBe('build');
     expect(api.saveGuidedSession).not.toHaveBeenCalled();
@@ -1350,16 +1362,19 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
     expect(body().props['data-step']).toBe('brainstorm');
     expect(brainstorm().props.launchBlock).toBeNull();
-    expect(wizardPanel().props.hidden).toBe(true);
+    expect(sheet().props.open).toBe(false);
+    expect(wizard()).toBeTruthy();
     await report(readinessInput({ workspace: { is_git_repo: false, branch: null, has_commits: false } }));
-    expect(wizardPanel().props.hidden).toBe(false);
+    expect(sheet().props.open).toBe(true);
     expect(brainstorm().props.launchBlock).toBe(readinessCopy.noGit);
+    expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
     expect(body().props['data-step']).toBe('brainstorm');
     const hide = find((node) => node.type === 'button' && node.props.children === readinessCopy.hide);
     await act(async () => { (hide.props.onClick as () => void)(); });
-    expect(wizardPanel().props.hidden).toBe(true);
+    expect(sheet().props.open).toBe(false);
+    expect(wizard()).toBeTruthy();
     await act(async () => { (brainstorm().props.onOpenSetup as () => void)(); });
-    expect(wizardPanel().props.hidden).toBe(false);
+    expect(sheet().props.open).toBe(true);
     await report(readinessInput());
     expect(brainstorm().props.launchBlock).toBeNull();
     expect(stored.active_stage).toBe('blueprint');
@@ -1368,18 +1383,31 @@ describe('GuidedWorkbench live interactions', () => {
   test('checks again on a manual refresh and right before a launch; only a blocked or failed check stops it', async () => {
     atStage('blueprint');
     await mount();
-    const recheck = await report(readinessInput(), vi.fn(async (): Promise<SetupReadinessInput | null> => readinessInput({ ready: false })));
+    // Like the real wizard, a successful recheck applies the fresh scan and reports it before resolving.
+    const recheck = vi.fn(async (): Promise<SetupReadinessInput | null> => null);
+    const scanned = (input: SetupReadinessInput) => async () => {
+      (wizard().props.onReadiness as (value: SetupReadinessReport) => void)({ input, checking: false, recheck });
+      return input;
+    };
+    recheck.mockImplementation(scanned(readinessInput()));
+    await report(readinessInput(), recheck);
+    expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
+    recheck.mockImplementationOnce(scanned(readinessInput({ ready: false })));
     const team: WorkflowLineup = { roles: { brainstorm_and_final_gate: 'codex' }, model_overrides: {} };
     const check = () => brainstorm().props.checkReadiness as (lineup: WorkflowLineup) => Promise<boolean>;
     let allowed: boolean | undefined;
     await act(async () => { allowed = await check()(team); });
     expect(recheck).toHaveBeenCalledOnce();
     expect(allowed).toBe(false);
-    recheck.mockResolvedValueOnce(readinessInput());
+    expect(capsule().props.readiness).toEqual({ state: 'blocked', reasons: [{ code: 'no_team' }] });
+    expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
+    recheck.mockImplementationOnce(scanned(readinessInput()));
     await act(async () => { allowed = await check()(team); });
+    expect(capsule().props.readiness).toEqual({ state: 'ready', reasons: [] });
     expect(allowed).toBe(true);
+    expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
     // A tool the launched team uses is not ready: partly ready does not stop it; the server checks the team.
-    recheck.mockResolvedValueOnce(readinessInput());
+    recheck.mockImplementationOnce(scanned(readinessInput()));
     await act(async () => { allowed = await check()({ ...team, roles: { brainstorm_and_final_gate: 'claude_sub' } }); });
     expect(allowed).toBe(true);
     recheck.mockResolvedValueOnce(null);
@@ -1387,9 +1415,11 @@ describe('GuidedWorkbench live interactions', () => {
     expect(allowed).toBe(false);
     expect(capsule().props.failed).toBe(true);
     expect(brainstorm().props.launchBlock).toBe(readinessCopy.checkFailed);
+    expect(sharedLaunchResult()).toMatchObject({ state: 'blocked', pendingCount: 1 });
     await act(async () => { (capsule().props.onRefresh as () => void)(); });
     expect(recheck).toHaveBeenCalledTimes(5);
     expect(capsule().props.failed).toBe(false);
+    expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
   });
 
   test('a changed team is checked against the tools the last scan found', async () => {
@@ -1397,9 +1427,11 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
     await report(readinessInput());
     expect(capsule().props.readiness).toEqual({ state: 'ready', reasons: [] });
+    expect(sharedLaunchResult()).toMatchObject({ state: 'ready', pendingCount: 0 });
     const owner = brainstorm().props.guidedSession as GuidedSessionState;
     await act(async () => { owner.save({ workflow: { lineup: { roles: { brainstorm_and_final_gate: 'claude_sub' } } } }); });
     expect(capsule().props.readiness).toEqual({ state: 'partial', reasons: [{ code: 'tools_unavailable', providers: ['claude_sub'] }] });
+    expect(sharedLaunchResult()).toMatchObject({ state: 'partial', pendingCount: 1 });
     expect(brainstorm().props.launchBlock).toBeNull();
   });
 

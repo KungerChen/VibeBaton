@@ -6,13 +6,15 @@ import {
   type LineupProfilesResponse, type SceneModeResponse, type UpgradeReply,
 } from '../../api/client';
 import { phasePreview } from '../../testSupport/phasePreview';
+import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
 import App from '../../App';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { dispatchWorkspaceChanged, subscribeWorkspaceChanged } from '../../lib/workspaceEvents';
 import { collectElements, propsOf, stubTestDom, TestDocument, TestNode, type TestElement } from '../../testSupport/reactDom';
+import type { ProviderQuotaEntry } from '../../types/graph';
 import type { LaunchPayload } from './GuidedBrainstormStep';
-import { GuidedWorkbench } from './GuidedWorkbench';
+import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 
 function deferred<T>() {
@@ -54,7 +56,7 @@ function upgrades(): UpgradeReply {
   ] };
 }
 
-function server(options: { draft?: boolean; restored?: boolean; replan?: boolean; replay?: boolean; customized?: boolean; fail?: 'project' | 'scene' } = {}) {
+function server(options: { draft?: boolean; restored?: boolean; replan?: boolean; replay?: boolean; customized?: boolean; fail?: 'project' | 'scene'; quotas?: ProviderQuotaEntry[] } = {}) {
   const driver: CliDriver = {
     id: 'codex', name: 'Codex', tier: 'official', binary: 'codex', summary_en: '', summary_zh: '', prereq: [],
     install_cmd: [], login_cmd: [], official_url: '', command_template: [], version_cmd: [], provider_ids: ['codex_sub'], env_keys: [],
@@ -106,6 +108,8 @@ function server(options: { draft?: boolean; restored?: boolean; replan?: boolean
   client.mode = 'local';
   const api = {
     withRunWorkspace: vi.fn(() => client),
+    cachedQuotas: vi.fn<BatonApiClient['cachedQuotas']>(() => options.quotas ?? []),
+    refreshQuotas: vi.fn<BatonApiClient['refreshQuotas']>(async () => options.quotas ?? []),
     previewUnattended: vi.fn<UnattendedClient['previewUnattended']>(async () => phasePreview(workspace, false, 'legacy')),
     requestChanges: vi.fn<BatonApiClient['requestChanges']>(async () => ({
       ok: true, action: 'revise', run_id: 'parent', status: 'SUPERSEDED', revision_run_id: 'child',
@@ -175,22 +179,22 @@ describe('Phase 31 workbench', () => {
   });
 
   async function mount(client: BatonApiClient, locale: 'en' | 'zh', sceneTable?: LaunchPayload['scenes'],
-    onSceneModeUpdated?: (sceneMode: SceneModeResponse) => void) {
+    onSceneModeUpdated?: (sceneMode: SceneModeResponse) => void, workbenchProps: Partial<GuidedWorkbenchProps> = {}) {
     const { container, win, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
     Object.assign(win, {
       matchMedia: () => ({ matches: true }),
       localStorage: { getItem: (key: string) => key === 'vibebaton.locale' ? locale : null, setItem() {}, removeItem() {} },
     });
     root = mounted as unknown as Root;
-    await renderWorkbench(client, locale, sceneTable, onSceneModeUpdated);
+    await renderWorkbench(client, locale, sceneTable, onSceneModeUpdated, workbenchProps);
     return container;
   }
 
   async function renderWorkbench(client: BatonApiClient, locale: 'en' | 'zh', sceneTable?: LaunchPayload['scenes'],
-    onSceneModeUpdated?: (sceneMode: SceneModeResponse) => void) {
+    onSceneModeUpdated?: (sceneMode: SceneModeResponse) => void, workbenchProps: Partial<GuidedWorkbenchProps> = {}) {
     await act(async () => root!.render(<I18nProvider><GuidedWorkbench sceneTable={sceneTable}
       onSceneModeUpdated={onSceneModeUpdated} locale={locale} apiMode="local" client={client}
-      liveSnapshot={null} onFollowRun={vi.fn()} /></I18nProvider>));
+      liveSnapshot={null} onFollowRun={vi.fn()} {...workbenchProps} /></I18nProvider>));
   }
 
   function button(container: TestElement, label: string) {
@@ -203,6 +207,10 @@ describe('Phase 31 workbench', () => {
     const target = button(container, label);
     expect(propsOf(target).disabled, label).toBeFalsy();
     await act(async () => { target.dispatchEvent(new Event('click', { bubbles: true })); });
+  }
+
+  function sheet(container: TestElement) {
+    return collectElements(container, el => el.tagName === 'DIALOG' && el.className.split(/\s+/).includes('sheet'))[0];
   }
 
   function singlePrimary(container: TestElement, label: string) {
@@ -329,7 +337,12 @@ describe('Phase 31 workbench', () => {
     api.saveLastUsedLineup.mockReturnValueOnce(save.promise);
     const container = await mount(client, locale);
     singlePrimary(container, first.accept);
-    expect(propsOf(collectElements(container, el => String(propsOf(el).className).includes('guided-workbench__setup'))[0]).hidden).toBe(false);
+    const dialog = sheet(container);
+    expect(dialog.open).toBe(true);
+    expect(dialog.hasAttribute('hidden')).toBe(false);
+    expect(dialog.hasAttribute('inert')).toBe(false);
+    expect(collectElements(dialog, el => el.tagName === 'H2')[0].textContent)
+      .toBe(MESSAGES[locale].guided.m3.readiness.panelTitle);
     await click(container, first.accept);
     expect((await api.getGuidedSession()).active_stage).toBe('setup');
     await act(async () => save.reject(new Error('write failed')));
@@ -338,6 +351,9 @@ describe('Phase 31 workbench', () => {
     expect(api.saveLastUsedLineup).toHaveBeenCalledTimes(2);
     expect(api.saveLastUsedLineup.mock.calls[1][0]).toEqual(api.saveLastUsedLineup.mock.calls[0][0]);
     expect((await api.getGuidedSession()).active_stage).toBe('blueprint');
+    expect(sheet(container).open).toBe(false);
+    expect(sheet(container).hasAttribute('hidden')).toBe(true);
+    expect(sheet(container).hasAttribute('inert')).toBe(true);
     expect(propsOf(button(container, copy.launch.action)).disabled).toBe(false);
     await click(container, copy.launch.action);
     await click(container, copy.launch.confirm);
@@ -368,9 +384,14 @@ describe('Phase 31 workbench', () => {
     const readiness = collectElements(container, el => propsOf(el).className === 'readiness-capsule__pill')[0];
     await act(async () => { readiness.dispatchEvent(new Event('click', { bubbles: true })); });
     expect(propsOf(readiness)['aria-expanded']).toBe(true);
+    expect(sheet(container).open).toBe(true);
+    expect(sheet(container).hasAttribute('hidden')).toBe(false);
     // The lineup edit stays local until launch, so the session is also still untouched here.
     expect((await api.getGuidedSession()).workflow.lineup.customized).not.toBe(true);
     await act(async () => { readiness.dispatchEvent(new Event('click', { bubbles: true })); });
+    expect(sheet(container).open).toBe(false);
+    expect(sheet(container).hasAttribute('hidden')).toBe(true);
+    expect(sheet(container).hasAttribute('inert')).toBe(true);
     expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
     await click(container, copy.launch.action);
     await click(container, copy.launch.confirm);
@@ -387,12 +408,71 @@ describe('Phase 31 workbench', () => {
     const pill = collectElements(container, el => propsOf(el).className === 'readiness-capsule__pill')[0];
     await act(async () => { pill.dispatchEvent(new Event('click', { bubbles: true })); });
     expect(propsOf(pill)['aria-expanded']).toBe(true);
+    expect(sheet(container).open).toBe(true);
     expect(container.textContent.includes(copy.lineup.firstUse.title)).toBe(!saved);
     expect(api.startRun.mock.calls[0][0].lineup?.model_overrides).toEqual(manual.model_overrides);
     expect(manual.model_overrides).not.toHaveProperty('critical_executor');
     expect((await api.getGuidedSession()).workflow.lineup.model_overrides)
       .toEqual({ ...manual.model_overrides, critical_executor: null });
     expect(api.saveLastUsedLineup).toHaveBeenCalledOnce();
+  });
+
+  test('the capsule and the dock keep the same readiness state and pending count through cooldown expiry, refresh, partial readiness and a failed check', async () => {
+    const cooldown: ProviderQuotaEntry[] = [{
+      provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
+      quota_kind: 'unknown', rate_limit_summary: '',
+    }];
+    const { api, client } = server({ draft: true, quotas: cooldown });
+    const container = await mount(client, 'en', undefined, undefined, { liveNowSec: LAUNCH_NOW_SEC });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const both = (state: string, count: number) => {
+      const capsule = collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule'))[0];
+      const dock = collectElements(container, el => el.className.split(/\s+/).includes('guided-launch-bar'))[0];
+      expect(capsule.getAttribute('data-state')).toBe(state);
+      expect(dock.getAttribute('data-state')).toBe(state);
+      expect(capsule.getAttribute('data-pending-count')).toBe(String(count));
+      expect(dock.getAttribute('data-pending-count')).toBe(String(count));
+      // What both ends actually show, in the user's language.
+      const shown = MESSAGES.en.guided.m3.readiness;
+      const label = shown[state as 'ready' | 'partial' | 'blocked' | 'cooldown' | 'checking'];
+      const pending = shown.pendingCount.replace('{count}', String(count));
+      const within = (parent: TestElement, name: string) => collectElements(parent, el => el.className.split(/\s+/).includes(name));
+      expect(within(capsule, 'readiness-capsule__label').map(el => el.textContent)).toEqual([label]);
+      expect(within(capsule, 'readiness-capsule__pill')[0].textContent).toContain(pending);
+      expect(within(dock, 'action-dock__summary').map(el => el.textContent)).toEqual([`${label} · ${pending}`]);
+      return capsule;
+    };
+    const quotaPills = () => collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__quota-pill'));
+    const refresh = () => collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__refresh'))[0];
+
+    expect(both('cooldown', 1)).toBeDefined();
+    expect(quotaPills()).toHaveLength(1);
+    await renderWorkbench(client, 'en', undefined, undefined, { liveNowSec: LAUNCH_NOW_SEC + 60 });
+    both('ready', 0);
+    expect(quotaPills()).toHaveLength(0);
+
+    let finishWorkspace!: (workspace: Awaited<ReturnType<typeof api.getWorkspaceInfo>>) => void;
+    api.getWorkspaceInfo.mockReturnValueOnce(new Promise((resolve) => { finishWorkspace = resolve; }));
+    const scan = await api.scanCliRegistry.mock.results[0].value;
+    api.scanCliRegistry.mockResolvedValueOnce({
+      ...scan, lineup: { ...scan.lineup, roles: { critical_executor: 'other' }, providers_ready: ['other'] },
+    });
+    await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
+    both('checking', 0);
+    await act(async () => finishWorkspace({ path: '/other', branch: 'main', is_git_repo: true, has_commits: true, has_rfc: false }));
+    both('partial', 1);
+    expect(collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__path'))[0].textContent)
+      .toBe('/other');
+
+    api.scanCliRegistry.mockRejectedValueOnce(new Error('scan failed'));
+    await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
+    const failed = both('blocked', 1);
+    expect(failed.getAttribute('data-failed')).toBe('true');
+
+    api.scanCliRegistry.mockResolvedValueOnce(structuredClone(scan));
+    await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });
+    both('ready', 0);
+    expect(quotaPills()).toHaveLength(0);
   });
 
   test.each(['en', 'zh'] as const)('a configured user reaches Blueprint automatically (%s)', async (locale) => {
