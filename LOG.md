@@ -7221,3 +7221,6 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 - **验证**：
   - 真实 `agy --model gemini-4-neon --effort high --mode plan --sandbox --output-format json` 探针实测（21.4s）：`status: "SUCCESS"`，无 `denied_actions`，直接读取文件核验并返回完整合法审查 JSON（`verdict: "PASS"`）。
   - `python scripts/search_lessons.py --build` / `--check` 通过（81 条）。
+  - **附带修复失效回归基线（`fa9c0236`）**：发现 `scripts/wsl_trial.py`、`scripts/wsl_trial_guest.py` 与 `tests/test_panel_report.py` 硬编码的不可达历史提交 `15c6833` 已在 `2026-12-21 05:44:36` 被自动 `git gc` 清理，已统一替换为 `main` 上永久可达的 `[panel]` 父提交 `2ee37453`（`49ef7907~1`），并让 `report_baseline()` 捕获缺失异常返回 `(None, None)`、`wsl_trial_guest.py` 引用 `options['baseline']`。
+  - 定向 WSL2 回归（`test_panel_report` / `test_repair_milestone_template` / `test_repair_review` / `test_panel_isolation` / `test_search_lessons`）：5/5 模块 `109/109` 通过（SHA256 `ee5508cf2583e0a23e48045f6b70b1af059065bd05e74460214b9fffc7734bca`）。
+  - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref fix/agy-readonly-review-no-shell`（提交 `fa9c0236`）通过，310 模块（WSL2 306 + Windows 16），4,565 例（4,558 通过，7 跳过，0 失败），152.557s；报告 `.git/vibebaton-regression/wsl-runs/fa9c0236b2ab-48f5285bfa9f/report.json`，SHA256 `617f6c300c5f3dff606c53c867260350255c321fa19a714fd82f0cd5673cafa7`。
