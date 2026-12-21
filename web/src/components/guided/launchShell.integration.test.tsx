@@ -1,12 +1,13 @@
 import { act } from 'react';
 import { expect, onTestFinished, test, vi } from 'vitest';
-import { BatonApiClient, type CliDriver, type GuidedSession, type WorkspaceInfo } from '../../api/client';
+import { BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type WorkspaceInfo } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
 import { LAUNCH_NOW_SEC, launchDom } from '../../testSupport/launch';
 import { collectElements, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
+import { SceneModeOffer } from './SceneModeOffer';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 const RFC = '# Service status\n\n## Goals\n\nShow the latest health check to operators.\n\n'
@@ -109,13 +110,26 @@ test.each([
 
 test('真实蓝图只在确认区挂载策略，切页返回后恢复唯一发车操作', async () => {
   const { primary, find, click, show, doc } = await mountShell();
-  const slots = { policySlot: <span className="policy" />, sceneOffer: <span className="offer" /> };
+  const table = emptySceneTable();
+  const slots = { policySlot: <span className="policy" />, sceneOffer: (
+    <SceneModeOffer locale="en" onChoose={vi.fn()} onHide={vi.fn()} sceneMode={{
+      state: 'unset', eligible: true, customized: false, usable_models: 6, families: 3, min_models: 4, min_families: 2,
+      table, recommended: { table, sources: {}, ranking_as_of: null }, options: [], adjustments: [],
+    }} />
+  ) };
   await show(slots);
-  expect(find('offer')).toBeDefined();
+  expect(find('guided-launch-bar').contains(find('scene-mode-offer'))).toBe(true);
+  const [toggle] = collectElements(find('action-dock__secondary'), el => el.hasAttribute('aria-expanded'));
+  await click(toggle);
+  for (const attr of ['hidden', 'inert']) expect(find('guided-launch-bar__recommendation').hasAttribute(attr)).toBe(true);
+  await click(toggle);
+  expect(find('guided-launch-bar__recommendation').hasAttribute('inert')).toBe(false);
   expect(primary()).toHaveLength(1);
   expect(primary()[0].textContent).toBe(MESSAGES.en.guided.m3.launch.action);
   await click(primary()[0]);
   const [slot] = collectElements(doc.body, el => el.getAttribute('data-launch-policy-slot') === 'true');
+  expect(find('scene-mode-offer')).toBeUndefined();
+  expect(find('modal').open).toBe(true);
   expect(slot.contains(find('policy'))).toBe(true);
   expect(primary()).toHaveLength(1);
   expect(primary()[0].textContent).toBe(MESSAGES.en.guided.m3.launch.confirm);
@@ -150,7 +164,7 @@ test('配置抽屉保留输入和检查结果，切页后不重开', async () =>
   expect(primary()).toHaveLength(1);
 });
 
-test('????????????????????????', async () => {
+test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned', async () => {
   const { find, show, click, client } = await mountShell(repo, [{
     provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
     quota_kind: 'unknown', rate_limit_summary: '',
@@ -162,7 +176,11 @@ test('????????????????????????', async () => {
     }
   };
   check('cooldown', 1);
-  await click(find('action-dock__primary'));
+  const button = find('action-dock__primary');
+  expect(button.getAttribute('aria-disabled')).toBe('true');
+  await act(async () => {
+    button.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Enter' }));
+  });
   expect(find('action-dock__reason')).toBeDefined();
   await show({ active: false });
   await show({ liveNowSec: LAUNCH_NOW_SEC + 1 });
@@ -183,7 +201,7 @@ test('????????????????????????', async () => {
   check('partial', 1);
 });
 
-test('???????????????????????', async () => {
+test('Leaving during launch verification cancels confirmation and prevents stale launch', async () => {
   const { client, click, primary, find, show } = await mountShell();
   const start = vi.spyOn(client, 'startRun');
   vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);

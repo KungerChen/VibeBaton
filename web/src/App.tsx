@@ -194,9 +194,9 @@ function AppContent() {
   }, [client, mode, authRequired]);
 
   const [sceneMode, setSceneMode] = useState<SceneModeResponse | null>(null);
-  const [sceneOfferOpen, setSceneOfferOpen] = useState(false);
+  const [sceneOfferAllowed, setSceneOfferAllowed] = useState(false);
   const [sceneOfferHidden, setSceneOfferHidden] = useState(false);
-  const sceneModeRequests = useRef({ sent: 0, applied: 0 });
+  const sceneModeRequests = useRef({ sent: 0, applied: 0, workspace: 0, write: 0 });
   const [upgradeSkipped, setUpgradeSkipped] = useState<ReadonlySet<string>>(() => new Set());
   const [upgradeFailedDismissals, setUpgradeFailedDismissals] = useState<ReadonlySet<string>>(() => new Set());
   const upgradeSession = useMemo<ModelUpgradeSession>(() => ({
@@ -298,7 +298,7 @@ function AppContent() {
     wasInSettings.current = route.view === 'settings';
   }, [route, effectiveRoute, inLab]);
 
-  function openSettings(section: SettingsSection, query?: { group: 'lineups' } | { dialog: 'pricing' }) {
+  function openSettings(section: SettingsSection, query?: { group: 'lineups' | 'tools' | 'run-policy' | 'expression' } | { dialog: 'pricing' }) {
     const switching = route.view === 'settings';
     const base = switching ? baseRouteRef.current : route;
     baseRouteRef.current = base;
@@ -453,23 +453,13 @@ function AppContent() {
     }
   }, [mode, authRequired, recentRuns, liveRunStatus, workspaceChangeCount]);
 
-  const maybeOpenSceneOffer = useEffectEvent((response: SceneModeResponse) => {
-    if (
-      response.state === 'unset'
-      && response.eligible
-      && !sceneOfferHidden
-      && !inLab
-      && !openingRunLink
-      && !landingRequested
-      && route.view !== 'settings'
-      && !paletteOpen
-      && !glossaryState.open
-      && !hasActiveOverlay()
-      && !isPaletteBlocked(typeof document !== 'undefined' ? document.body : null)
-    ) {
-      setSceneOfferOpen(true);
-    }
-  });
+  function applyScene(updated: SceneModeResponse) {
+    const requests = sceneModeRequests.current;
+    if (requests.workspace !== workspaceChangeCount) return;
+    requests.write++;
+    requests.applied = requests.sent;
+    setSceneMode(updated);
+  }
 
   const lastSceneRefresh = useRef(0);
   const refreshSceneMode = useEffectEvent(() => {
@@ -481,7 +471,8 @@ function AppContent() {
       if (requestId <= requests.applied) return;
       requests.applied = requestId;
       setSceneMode(response);
-      maybeOpenSceneOffer(response);
+      setSceneOfferAllowed(response.state === 'unset' && response.eligible
+        && !hasActiveOverlay() && !isPaletteBlocked(typeof document !== 'undefined' ? document.body : null));
     }, () => {});
   });
 
@@ -738,6 +729,11 @@ function AppContent() {
     setBriefing(null);
     initialSnapshotHydratedRef.current = false;
     runStore.reset();
+    const requests = sceneModeRequests.current;
+    requests.workspace++;
+    requests.applied = requests.sent;
+    setSceneMode(null);
+    setSceneOfferHidden(false);
     setWorkspaceChangeCount((count) => count + 1);
   });
 
@@ -882,7 +878,7 @@ function AppContent() {
               onOpenGlossary={() => openGlossary()} />
           )}
           <GuidedWorkbench
-            active={!inLab}
+            active={!inLab && route.view !== 'settings'}
             locale={locale}
             client={client}
             runClient={activeRunLink?.client}
@@ -919,16 +915,24 @@ function AppContent() {
             }}
             labLineup={labLineup}
             onLabLineupDone={() => setLabLineup(null)}
-            onOpenBudget={() => openSettings('project')}
+            onOpenBudget={() => openSettings('project', { group: 'run-policy' })}
             onOpenPricing={() => openSettings('data', { dialog: 'pricing' })}
             sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}
-            onSceneModeUpdated={(updated) => {
-              sceneModeRequests.current.applied = sceneModeRequests.current.sent;
-              setSceneMode(updated);
-            }}
+            onSceneModeUpdated={applyScene}
+            sceneOffer={mode === 'local' && !authRequired && !inLab && !openingRunLink && !landingRequested
+              && route.view !== 'settings' && !paletteOpen && !glossaryState.open && sceneOfferAllowed
+              && !sceneOfferHidden && sceneMode?.eligible && sceneMode.state === 'unset' ? (
+                <SceneModeOffer locale={locale} sceneMode={sceneMode} onHide={() => setSceneOfferHidden(true)}
+                  onChoose={async state => {
+                    const requests = sceneModeRequests.current;
+                    const write = ++requests.write;
+                    const updated = await client.updateSceneMode({ state, expected_workspace: briefingWorkspace });
+                    if (write === requests.write) applyScene(updated);
+                  }} />
+              ) : null}
             onOpenSceneSettings={() => openSettings('data', { group: 'lineups' })}
-            onOpenExpressionStyle={() => openSettings('preferences')}
-            onOpenProviders={() => openSettings('providers')}
+            onOpenExpressionStyle={() => openSettings('preferences', { group: 'expression' })}
+            onOpenProviders={() => openSettings('providers', { group: 'tools' })}
             resetActionRef={resetActionRef}
             lockGuidedSessionRef={lockGuidedSessionRef}
             lineupDraftRef={lineupDraftRef}
@@ -974,22 +978,6 @@ function AppContent() {
         resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
       <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
         onClose={() => setGlossaryState({ open: false })} locale={locale} />
-      {mode === 'local' && sceneOfferOpen && sceneMode?.state === 'unset' && (
-        <SceneModeOffer
-          locale={locale}
-          sceneMode={sceneMode}
-          onChoose={async (state) => {
-            const updated = await client.updateSceneMode({ state });
-            sceneModeRequests.current.applied = sceneModeRequests.current.sent;
-            setSceneMode(updated);
-            setSceneOfferOpen(false);
-          }}
-          onHide={() => {
-            setSceneOfferOpen(false);
-            setSceneOfferHidden(true);
-          }}
-        />
-      )}
       {paletteOpen && <PaletteLauncher commands={commands} locale={locale} exclusive={route.view !== 'settings'}
         onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />}
       <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion}

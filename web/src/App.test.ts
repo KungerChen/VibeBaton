@@ -25,6 +25,7 @@ const noop = () => {};
 
 async function fetchLandingApp(path: string) {
   switch (path) {
+    case '/api/config/roles': return Response.json({ roles: {}, providers: {}, model_catalog: [], budget_profile: 'balanced' });
     case '/api/health': return Response.json({ status: 'ok' });
     case '/api/attention/dismissed': return Response.json({ fingerprints: [] });
     case '/api/runs': return Response.json({ runs: [] });
@@ -37,8 +38,11 @@ async function fetchLandingApp(path: string) {
 test.each([
   ['local', 'onOpenPricing', '?dialog=pricing', 'settings-pricing'],
   ['local', 'onOpenSceneSettings', '?group=lineups', 'settings-lineups'],
+  ['local', 'onOpenExpressionStyle', '?group=expression', 'settings-expression'],
+  ['local', 'onOpenProviders', '?group=tools', 'settings-tools'],
+  ['local', 'onOpenBudget', '?group=run-policy', 'settings-run-policy'],
   ['demo', 'onOpenPricing', '', 'settings-cases'],
-] as const)('%s %s opens the data target and preserves Back', async (mode, action, query, id) => {
+] as const)('%s %s opens the settings target and preserves Back', async (mode, action, query, id) => {
   const document = new TestDocument();
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -72,12 +76,14 @@ test.each([
   const root = createRoot(container as unknown as HTMLElement);
   try {
     await act(async () => root.render(createElement(App)));
+    const path = '#/settings/' + (action === 'onOpenExpressionStyle' ? 'preferences'
+      : action === 'onOpenProviders' ? 'providers' : action === 'onOpenBudget' ? 'project' : 'data');
     const props = vi.mocked(GuidedWorkbench).mock.calls.at(-1)![0];
     expect(props.apiMode).toBe(mode);
     await act(async () => {
       props[action]!();
       // 落点处理完成后，路由会在当前历史项中清除查询参数。
-      expect(location.hash).toBe('#/settings/data' + query);
+      expect(location.hash).toBe(path + query);
     });
     await act(async () => { await vi.dynamicImportSettled(); });
     const target = getElementById(id);
@@ -85,7 +91,8 @@ test.each([
     if (mode === 'local') expect(target.getAttribute('data-location-highlight')).toBe('true');
     else expect(getElementById('settings-pricing')).toBeNull();
     if (query === '?dialog=pricing') expect(target.className).toContain('pricing-modal');
-    expect(location.hash).toBe('#/settings/data');
+    expect(location.hash).toBe(path);
+    expect(vi.mocked(GuidedWorkbench).mock.lastCall?.[0].active).toBe(false);
     await act(async () => history.back());
     expect(location.hash).toBe('#/blueprint');
     expect(getElementById(id)).toBeNull();
@@ -480,8 +487,8 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
     await act(async () => root.render(createElement(App)));
     await act(async () => { await Promise.resolve(); });
     // Trigger visibilitychange(hidden) followed by pagehide -> only 1 leave request!
-    assistantStore.setCurrentWorkspace({ path: '/repo', generation: 1 });
     await act(async () => {
+      assistantStore.setCurrentWorkspace({ path: '/repo', generation: 1 });
       doc.visibilityState = 'hidden';
       docListeners.get('visibilitychange')?.forEach((fn) => fn());
       winListeners.get('pagehide')?.forEach((fn) => fn());
