@@ -302,6 +302,7 @@ export function BottomDock({
   const [gateDetailOpen, setGateDetailOpen] = useState(false);
   const [gateAnnouncement, setGateAnnouncement] = useState('');
   const prevRunningRef = useRef<ReturnType<typeof runningGates>>([]);
+  const prevRunningCallIdsRef = useRef<Set<number>>(new Set());
   const liveAsk = useRef(0);
   const timeline = useRef<HTMLOListElement>(null);
   const followTimeline = useRef(true);
@@ -401,6 +402,13 @@ export function BottomDock({
     setLiveCall(null);
     setShownCall((shown) => (shown === liveCall.id ? null : shown));
   }, [terminalShown, liveCall]);
+  useEffect(() => {
+    const prev = prevRunningCallIdsRef.current;
+    prevRunningCallIdsRef.current = runningIds;
+    if (!terminalShown || !liveCall?.live || !prev.has(liveCall.id) || runningIds.has(liveCall.id)) return;
+    const finished = calls.find((item) => item.eventId === liveCall.id);
+    if (finished?.artifactKey) finishLiveCall(finished);
+  });
   useEffect(() => () => { liveAsk.current += 1; }, []);
 
   function toggle() {
@@ -491,6 +499,12 @@ export function BottomDock({
     );
   }
 
+  function finishLiveCall(call: ModelCall) {
+    if (!call.artifactKey) return;
+    setLiveCall((cur) => (cur?.id === call.eventId ? null : cur));
+    openCall(call);
+  }
+
   /** Follow the call's live output while it runs; a call that does not run opens its saved output. */
   function openLiveOrSavedCall(call: ModelCall, load: NonNullable<BottomDockProps['loadLiveOutput']>) {
     setShownCall(call.eventId);
@@ -509,9 +523,13 @@ export function BottomDock({
     if (!call) return null;
     if (loadLiveOutput && liveCall?.id === call.eventId) {
       if (!liveCall.live) return <p className="bottom-dock__muted">{relay.handoff.loading}</p>;
+      const ask = liveAsk.current;
       return (
         <LiveCallOutput key={call.eventId} mode="call" enabled locale={locale} compactHeader
-          load={(offset, raw) => loadLiveOutput(call.eventId, offset, raw)} />
+          load={(offset, raw) => loadLiveOutput(call.eventId, offset, raw).then((chunk) => {
+            if (!chunk.running && call.artifactKey && ask === liveAsk.current) finishLiveCall(call);
+            return chunk;
+          })} />
       );
     }
     const state = call.artifactKey

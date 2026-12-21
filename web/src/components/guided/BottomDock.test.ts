@@ -704,7 +704,7 @@ describe('dock interactions', () => {
       expect(dock.tabs()).toEqual(['timeline', 'terminal', 'gates', 'relay']);
     });
 
-    test('an ended call keeps its text and says so; opening it again reads its saved output', async () => {
+    test('an ended call with saved output switches automatically to the saved output view', async () => {
       const dock = await liveDock();
       await dock.open(2);
       await dock.answer(liveChunk('', 0));
@@ -712,24 +712,47 @@ describe('dock interactions', () => {
       await dock.tick(2000);
       // The call succeeded and its live file was removed.
       await dock.answer(liveChunk('', 10, { running: false, available: false }));
-      expect(dock.liveText()?.textContent).toBe('last line\n');
-      expect(dock.liveView()?.getAttribute('data-phase')).toBe('ended');
-      expect(dock.artifact().textContent).toContain(live.ended);
-      // Nothing changes by itself: no more live reads and no saved output.
-      await dock.tick(60_000);
-      expect(dock.loadLiveOutput).toHaveBeenCalledTimes(3);
-      expect(dock.loadArtifact).not.toHaveBeenCalled();
-      expect(dock.liveText()?.textContent).toBe('last line\n');
-
-      // Asked again, the call no longer runs, so its saved output is read. The text stays until the answer.
-      await dock.open(2);
-      expect(dock.liveText()?.textContent).toBe('last line\n');
-      await dock.answer(liveChunk('', 0, { running: false, available: false }));
       expect(dock.loadArtifact.mock.calls).toEqual([['plan_attempt_1']]);
       expect(dock.liveView()).toBeUndefined();
       expect(dock.artifact().textContent).toContain('Saved reply');
+      // Polling stops automatically once the saved output takes over.
       await dock.tick(60_000);
-      expect(dock.loadLiveOutput).toHaveBeenCalledTimes(4);
+      expect(dock.loadLiveOutput).toHaveBeenCalledTimes(3);
+    });
+
+    test('a followed running call switches to its saved output as soon as role_completed arrives', async () => {
+      const dock = await liveDock();
+      await dock.open(2);
+      await dock.answer(liveChunk('', 0));
+      await dock.answer(liveChunk('working...\n', 11));
+      expect(dock.liveText()?.textContent).toBe('working...\n');
+      expect(dock.loadArtifact).not.toHaveBeenCalled();
+
+      await dock.rerender({
+        snapshot: {
+          ...snapshot,
+          events: [
+            ...snapshot.events,
+            { id: 5, kind: 'role_completed', actor: 'tactical_planner:sonnet', message: 'Completed', created_at: 105 },
+          ],
+        },
+      });
+      expect(dock.loadArtifact.mock.calls).toEqual([['plan_attempt_1']]);
+      expect(dock.liveView()).toBeUndefined();
+      expect(dock.artifact().textContent).toContain('Saved reply');
+    });
+
+    test('an ended call without an artifact key keeps its ended live output', async () => {
+      const dock = await liveDock();
+      const call3 = { ...liveChunk('', 0).call!, id: 3, artifact_key: null };
+      await dock.open(3);
+      await dock.answer(liveChunk('', 0, { call: call3 }));
+      await dock.answer(liveChunk('ephemeral output\n', 17, { call: call3 }));
+      await dock.tick(2000);
+      await dock.answer(liveChunk('', 17, { call: call3, running: false, available: false }));
+      expect(dock.loadArtifact).not.toHaveBeenCalled();
+      expect(dock.liveView()?.getAttribute('data-phase')).toBe('ended');
+      expect(dock.liveText()?.textContent).toBe('ephemeral output\n');
     });
 
     test('a call still running when opened again stays on its live output', async () => {
