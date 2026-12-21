@@ -493,7 +493,7 @@ function upgradedSelection(
   allowScenes = true,
 ): UpgradedSelection {
   const next: UpgradedSelection = {};
-  const roleSlots = slots.filter(slot => slot.kind === 'role');
+  const roleSlots = slots.filter(slot => slot.kind === 'role' && (slot.scope ?? 'run_only') === 'run_only');
   if (roleSlots.length) {
     const nextOverrides = { ...current.lineup.model_overrides };
     let lineupChanged = false;
@@ -791,6 +791,7 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
                 const state = slotId ? results[slotId] : undefined;
                 const body = <>
                   <span className="guided-launch-bar__upgrade-scope">{copy[SCOPE_LABEL[scope]]}</span>
+                  <code className="guided-launch-bar__upgrade-target">{slot.id}</code>
                   <span className="sr-only">{slot.scope ?? scope}</span>
                   <code>{slot.from_spec}</code><span>{arrow}</span><code>{slot.to_spec}</code>
                   {state ? <span className="guided-launch-bar__upgrade-status" data-upgrade-status={state.status}>
@@ -1087,11 +1088,19 @@ export function GuidedLaunchBar({
           if (!selection.legacy) for (const slot of sceneSlots) results[slot.slot_id!] = { status: 'failed', ...(error ? { error } : {}), stage: 'scene' };
           return { ok: false as const, error: 'sceneFailed' as const, results, changed };
         };
-        if (current.customized && (!selection.legacy || allowScenes)) {
+        if (!selection.legacy) {
+          if (fetched) {
+            latestCallbacks.current.onSceneModeUpdated?.(fetched);
+            savedSceneTable = fetched.table;
+          } else if (current.customized) {
+            savedSceneTable = upgradedSceneSlotTable(current, sceneSlots);
+          }
+          for (const slot of sceneSlots) results[slot.slot_id!] = { status: 'applied', stage: 'scene' };
+        } else if (current.customized && allowScenes) {
           if (current.state === 'unset') return failScene();
           let table: SceneTable;
           try {
-            table = selection.legacy ? upgradedSavedTable(current, targets) : upgradedSceneSlotTable(current, sceneSlots);
+            table = upgradedSavedTable(current, targets);
           } catch (error) {
             return failScene(errorText(error));
           }
@@ -1100,13 +1109,10 @@ export function GuidedLaunchBar({
             latestCallbacks.current.onSceneModeUpdated?.(saved);
             if (!active()) return { ok: false };
             savedSceneTable = saved.table;
-            if (!selection.legacy) for (const slot of sceneSlots) results[slot.slot_id!] = { status: 'applied', stage: 'scene' };
           } catch (error) {
             if (isConflictError(error)) return { ok: false, conflict: true, error: 'conflict', results, changed };
             return failScene(errorText(error));
           }
-        } else if (!selection.legacy) {
-          for (const slot of sceneSlots) results[slot.slot_id!] = { status: 'applied', stage: 'scene' };
         }
       }
 

@@ -276,13 +276,11 @@ describe('model upgrades on the launch card', () => {
   });
 
   test('explicit opt-in persists selected slots with expected_workspace and selected_slot_ids', async () => {
-    const { render, button, click, choose, api, applied, dispatch, request, container } = card();
+    const { render, button, click, choose, api, applied, dispatch, request, container, slot } = card();
     const project = deferred<ProjectResult>();
-    const scene = deferred<SceneModeResponse>();
     api.applyRoleModelUpgrades.mockReturnValueOnce(project.promise);
-    const saved = await api.updateSceneMode({ state: 'off' });
-    api.updateSceneMode.mockClear().mockReturnValueOnce(scene.promise);
     await render();
+    expect(slot(SLOTS.deviceScene.slot_id!)?.textContent).toContain(SLOTS.deviceScene.id);
     for (const id of PERSISTENT_IDS) await choose(id);
     await act(async () => {
       const replace = propsOf(button(copy.apply)).onClick as () => void;
@@ -299,12 +297,7 @@ describe('model upgrades on the launch card', () => {
       changed: [sol.fingerprint],
       results: PERSISTENT_IDS.map(slot_id => ({ slot_id, status: 'applied' as const })),
     }));
-    expect(api.updateSceneMode).toHaveBeenCalledWith({
-      state: 'off', expected_workspace: workspace,
-      table: expect.objectContaining({ backend_core: { review: [SLOTS.deviceScene.to_spec, 'untouched'], execute: [] } }),
-    });
-    expect(applied).not.toHaveBeenCalled();
-    await act(async () => scene.resolve({ ...saved, table: api.updateSceneMode.mock.calls[0][0].table! }));
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).toHaveBeenCalledTimes(1);
     const next = applied.mock.calls[0][0];
     expect(next.lineup).toEqual({ ...request.lineup, model_overrides: {
@@ -312,12 +305,27 @@ describe('model upgrades on the launch card', () => {
       critical_executor: astra.slots[0].to_spec,
     } });
     expect(next.panelists?.map(p => p.model)).toEqual([SLOTS.runPanelist.to_spec, opus.to_model]);
-    expect(next.scenes).toEqual(api.updateSceneMode.mock.calls[0][0].table);
+    expect(next.scenes?.backend_core.review[0]).toBe(SLOTS.deviceScene.to_spec);
     expect(request.scenes!.backend_core.review[0]).toBe(SLOTS.runScene.from_spec);
     api.queryModelUpgrades.mockResolvedValue({ upgrades: [], refreshing: false });
     await render({}, { ...request, ...next });
     expect(dispatch).toHaveBeenCalledWith({ type: 'lineupChanged' });
     expect(container.textContent).toContain(sol.to_model);
+  });
+
+  test('checking only project_role does not overwrite the run_only lineup override', async () => {
+    const { render, click, choose, api, applied, slot } = card();
+    await render();
+    expect(slot(SLOTS.projectRole.slot_id!)?.textContent).toContain(SLOTS.projectRole.id);
+    await choose(SLOTS.projectRole.slot_id!);
+    await click(copy.apply);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledWith({
+      expected_workspace: workspace,
+      selected_slot_ids: [SLOTS.projectRole.slot_id],
+    });
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
+    const next = applied.mock.calls[0][0];
+    expect(next.lineup?.model_overrides?.bulk_worker).toBe(SLOTS.runRole.to_spec);
   });
 
   test('individual role selection leaves other slots alone and needs no file writes', async () => {
@@ -367,10 +375,10 @@ describe('model upgrades on the launch card', () => {
     expect(api.applyRoleModelUpgrades).toHaveBeenLastCalledWith({
       expected_workspace: workspace, selected_slot_ids: [SLOTS.projectRole.slot_id],
     });
-    expect(api.updateSceneMode).toHaveBeenCalledOnce();
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).toHaveBeenCalledOnce();
     expect(container.textContent).not.toContain(copy.projectFailed);
-    expect(applied.mock.calls[0][0].lineup?.model_overrides?.bulk_worker).toBe(SLOTS.projectRole.to_spec);
+    expect(applied.mock.calls[0][0].lineup?.model_overrides?.bulk_worker).toBe(SLOTS.runRole.to_spec);
     expect(applied.mock.calls[0][0].scenes?.backend_core.review[0]).toBe(SLOTS.deviceScene.to_spec);
   });
 
@@ -395,13 +403,20 @@ describe('model upgrades on the launch card', () => {
       expected_workspace: workspace,
       selected_slot_ids: [SLOTS.projectRole.slot_id],
     });
-    expect(api.updateSceneMode).toHaveBeenCalledOnce();
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).toHaveBeenCalledOnce();
   });
 
   test('stops at a failed scene write, shows applied and failed statuses, then retries cleanly', async () => {
     const { render, click, choose, api, applied, container, slot } = card();
-    api.updateSceneMode.mockRejectedValueOnce(new Error('disk'));
+    api.applyRoleModelUpgrades.mockResolvedValueOnce({
+      changed: [sol.fingerprint],
+      results: [
+        { slot_id: SLOTS.fallback.slot_id!, status: 'applied' },
+        { slot_id: SLOTS.projectRole.slot_id!, status: 'applied' },
+        { slot_id: SLOTS.deviceScene.slot_id!, status: 'failed', error: 'disk' },
+      ],
+    });
     await render();
     for (const id of PERSISTENT_IDS) await choose(id);
     await click(copy.apply);
@@ -409,15 +424,19 @@ describe('model upgrades on the launch card', () => {
     expect(slot(SLOTS.projectRole.slot_id!)?.getAttribute('data-upgrade-status')).toBe('applied');
     expect(slot(SLOTS.deviceScene.slot_id!)?.getAttribute('data-upgrade-status')).toBe('failed');
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(1);
-    expect(api.updateSceneMode).toHaveBeenCalledTimes(1);
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
     await click(copy.apply);
-    expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(1);
-    expect(api.updateSceneMode).toHaveBeenCalledTimes(2);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(2);
+    expect(api.applyRoleModelUpgrades).toHaveBeenLastCalledWith({
+      expected_workspace: workspace,
+      selected_slot_ids: [SLOTS.deviceScene.slot_id],
+    });
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain(copy.sceneFailed);
     expect(applied).toHaveBeenCalledOnce();
     const next = applied.mock.calls[0][0];
-    expect(next.lineup?.model_overrides?.bulk_worker).toBe(SLOTS.projectRole.to_spec);
+    expect(next.lineup?.model_overrides?.bulk_worker).toBe(SLOTS.runRole.to_spec);
     expect(next.panelists?.[0].model).toBe(SLOTS.runPanelist.to_spec);
     expect(next.scenes?.backend_core.review[0]).toBe(SLOTS.deviceScene.to_spec);
   });
@@ -443,18 +462,18 @@ describe('model upgrades on the launch card', () => {
 
   test('HTTP 409 from the scene save also reports conflict without applying locally', async () => {
     const { render, click, choose, api, applied, container } = card();
-    api.updateSceneMode.mockRejectedValueOnce(new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' }));
+    api.applyRoleModelUpgrades.mockRejectedValueOnce(new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' }));
     await render();
     await choose(SLOTS.deviceScene.slot_id!);
     await click(copy.apply);
     expect(container.textContent).toContain(copy.conflict);
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
   });
 
   test.each(['project', 'scene'])('a rejected %s write marks requested slots failed with a retryable message', async stage => {
     const { render, click, choose, api, applied, container, slot } = card();
-    if (stage === 'project') api.applyRoleModelUpgrades.mockRejectedValueOnce(new Error('disk'));
-    else api.updateSceneMode.mockRejectedValueOnce(new Error('disk'));
+    api.applyRoleModelUpgrades.mockRejectedValueOnce(new Error('disk'));
     await render();
     await choose(stage === 'project' ? SLOTS.projectRole.slot_id! : SLOTS.deviceScene.slot_id!);
     await click(copy.apply);
@@ -462,7 +481,7 @@ describe('model upgrades on the launch card', () => {
     expect(slot(stage === 'project' ? SLOTS.projectRole.slot_id! : SLOTS.deviceScene.slot_id!)?.getAttribute('data-upgrade-status'))
       .toBe('failed');
     expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(1);
-    expect(api.updateSceneMode).toHaveBeenCalledTimes(stage === 'project' ? 0 : 1);
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
     await render({ confirmation: null });
     api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [astra], refreshing: false });
@@ -572,16 +591,16 @@ describe('model upgrades on the launch card', () => {
 
   test('toggling primary while a scene write is pending keeps launch locked and commits the saved result', async () => {
     const { api, render, button, click, choose, confirm, applied, request } = card();
-    const scene = deferred<SceneModeResponse>();
-    const saved = await api.updateSceneMode({ state: 'off', table: request.scenes });
-    api.updateSceneMode.mockClear().mockReturnValueOnce(scene.promise);
+    const pendingApply = deferred<ProjectResult>();
+    api.applyRoleModelUpgrades.mockReturnValueOnce(pendingApply.promise);
     await render();
     await choose(SLOTS.deviceScene.slot_id!);
     await act(async () => {
       (propsOf(button(copy.apply)).onClick as () => void)();
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    expect(api.updateSceneMode).toHaveBeenCalledTimes(1);
+    expect(api.applyRoleModelUpgrades).toHaveBeenCalledTimes(1);
+    expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(propsOf(button(launchCopy.confirm)).disabled).toBe(true);
 
     // Simulate opening and closing readiness panel (`primary` false -> true) while scene write is still pending.
@@ -592,7 +611,10 @@ describe('model upgrades on the launch card', () => {
 
     // Even if primary flips false before resolving, the in-flight upgrade completes and unlocks cleanly once returned.
     await render({ primary: false });
-    await act(async () => scene.resolve({ ...saved, state: 'on', table: api.updateSceneMode.mock.calls[0][0].table! }));
+    await act(async () => pendingApply.resolve({
+      changed: [sol.fingerprint],
+      results: [{ slot_id: SLOTS.deviceScene.slot_id!, status: 'applied' }],
+    }));
     expect(applied).toHaveBeenCalledTimes(1);
     const next = applied.mock.calls[0][0];
     expect(next.scenes?.backend_core.review[0]).toBe(SLOTS.deviceScene.to_spec);
