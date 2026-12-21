@@ -558,3 +558,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261221-060506-m1-acl-output | 2026-12-21 | M1 Windows ACL 本地化输出回归 | [LOG.md](LOG.md#20261221-060506-m1-acl-output) | 待登记门禁重跑
 20261221-070017-m2-escape | 2026-12-21 | M2 嵌套确认框 Escape 只关闭一层 | [LOG.md](LOG.md#20261221-070017-m2-escape) | 待登记门禁重跑
 20261221-075000-step2-ui-p0-p1a-closeout | 2026-12-21 | Step 2（UI-P0 精简底座 + UI-P1a 深链协议）交付：M1/M2 自举通过，M3 完整整合 T3.1a/T3.1b(Opus)/T3.2 并完成去重收口，Fable PASS_WITH_NOTES，全量 4,559/4,559 通过 | [LOG.md](LOG.md#20261221-075000-step2-ui-p0-p1a-closeout) | 已合入并推送
+| 20261221-172600-phase35a-closeout | 2026-12-21 | Phase 35a 收官：渠道窗口隔离、canonical_model_key 下沉、TOML 锁内收敛、终态 providers 卡片页 | [LOG.md](LOG.md#20261221-172600-phase35a-closeout) | 已验·待主工作区合入（`origin/feat/phase35a`） |

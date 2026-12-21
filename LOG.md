@@ -7259,3 +7259,23 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `python -B -X utf8 scripts/size_budget.py --base acbb6d14 --max-net-production 350 --max-net-total 2000 --max-bundle-gzip 597319`（2026-12-21 用户拍板方案一）：**通过**——生产 `162,110 → 162,447`（**`+337`**）、测试 `204,472 → 206,064`（**`+1,592`**）、合计 **`+1,929`**，首屏主包 gzip **`570,764`** 字节（≤ `597,319`）。
   - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/ui-p0-p1a-closeout`（提交 `96e5349e`）通过，310 模块（WSL2 306 + Windows 16），4,566 例（4,559 通过，7 跳过，0 失败），149.079s；报告 `.git/vibebaton-regression/wsl-runs/96e5349e7975-ff623db2ffdb/report.json`，SHA256 `3397a30b59a06d4fb45fcf9d40e433f05789a558febd81f2dcd5cd1ddcdef998`。
   - Claude Fable 5.2（Medium）只读终审（`4e486901..96e5349e`）：**`PASS_WITH_NOTES`**（无阻断项）；非阻断备注：1) 右侧停靠面板下 `context`/`quota` 锚点改为视口夹取而非面板内右对齐，建议目视确认；2) `DecisionInbox` 打开时用快捷键开非模态 exclusive 层的低风险回焦边角；3) `DecisionInbox` 外点白名单未含 portal 到 body 的助手弹层；4) 退出动画 `assistant-tools-out` 与 `lastPopup` 双态已简化为瞬时关闭。
+
+<a id="20261221-172600-phase35a-closeout"></a>
+## Phase 35a 收官交付：渠道窗口隔离、身份归一下沉、TOML 锁内收敛与终态供应商卡片页
+
+- **日期**：2026-12-21
+- **分支 / 提交**：`feat/phase35a`（基线 `7102d5f0` → `08ce57c2`；因主工作区有另一会话 32 个未提交文件且重叠 `model_catalog.py` 与 `test_opencode_api.py`，暂推送至远端 `origin/feat/phase35a`，未覆盖主工作区）
+- **交付内容**：
+  - **引擎顺手修复**：`7102d5f0`（`rfc_checker.py` 支持中文/全角序号标题）、`589295b7`（`repair_scope.py` 剥离单个完整包裹的 markdown JSON 代码块）。
+  - **AC01 渠道上下文窗口隔离**（`T1.1` + `T1.3` + Opus 5.5 B001–B003 修复）：`model_catalog.py` 按渠道写 `provider_context_windows` 并独立拷贝，`dsh_profiles.py:468,484` 剔除内置假值 `1_000_000`，`assistant.py` / `web_assistant.py` 与前端 `client.ts` / `AssistantSettings` / `AssistantToolbar` / `OpenCodeApiSettings` 优先按当前渠道读取（`opencode_http`），保留用户手改窗口与标记；更新 `test_opencode_api.py:515` 断言。
+  - **AC02 预留①下沉**（`T1.1`）：`_split_identity`、`_model_and_effort`、`canonical_model_key` 下沉至 `model_catalog.py`（复用 `_EFFORT_IDS`），`panel_cross_review.py` 完整 re-export。
+  - **AC03 TOML 锁内收敛**（`T1.2` + Opus 5.5 B001–B003 修复）：`_edit_repo_toml_locked` 收敛 3+1=4 处 TOML 写点（caller-holds-lock，升级路径补重载并区分写后重载失败，保留 400/409/500 原响应语义，`web_server.py` 净增 `-4` 行）。
+  - **AC05 终态供应商卡片页**（`T2.1` Gemini 4 Neon High + `T2.2` DeepSeek V4.1 Flash Fast Max）：`ProviderTools.tsx` / `ProviderTools.css` 基于 `UI-P0` 基元升级（`settings-pill`、干净态 `0` 主按钮、`SAFE-001` 只写掩码、不建 `providerQuota.ts`），修复 `SettingsCentre` / `GuidedSetupStep` 的 `providersOnly` 跳过目录拉取缺陷；补齐 4 个测试文件（`+175` 净行）。
+- **门禁与预算（`08ce57c2`）**：
+  - `python scripts/gen_studio_locations.py --check`：PASS
+  - `npm.cmd --prefix web run typecheck`：PASS（0 错误）
+  - `npm.cmd --prefix web test`：PASS（全部测试文件通过）
+  - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `573,780` 字节 ≤ `599,302`）
+  - `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --ref feat/phase35a-m1`：313 模块（WSL2 309 + Windows 16），**4,569 passed / 7 skipped / 0 failed**，`153.843s`，SHA256 `292dff9c911beb3a737b7adb268137d0080ffc8e317dc0ba701866b40d38176a`
+  - `size_budget.py --base 7102d5f0 --max-net-production 950 --max-net-total 2200 --max-bundle-gzip 599302 --file-growth src/vibebaton/web_server.py=0 --file-growth src/vibebaton/engine.py=50`：PASS（生产 `+911`，测试 `+969`，合计 `+1,880`；按用户授权的推荐预算执行）
+- **终审（Claude Opus 5.5 高只读，`7102d5f0..08ce57c2`）**：**`PASS_WITH_NOTES`**，零阻断问题。5 条非阻断备注（留待 `Phase 35b` 酌情跟进）：(1) DSH 卡片内渠道名显示 `DeepSeek Harness · OpenCode Go`（`presets.ts` 正式渠道名）；(2) `ProviderTools` 改用 `Segmented`/`Button` 同步影响引导向导，旧样式 `.guided-setup__filters` / `.guided-setup__chip` 可在后续清理；(3) `repair_scope.py` 代码块 JSON 剥离为顺手引擎修复，`_set_toml_role_keys` 仅剩测试引用；(4) `deepseek_http` 仅读自身渠道/顶层窗口符合隔离；(5) `web_server.py:2505` 等处单行压缩风格可后续整理。
