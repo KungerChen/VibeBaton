@@ -4,6 +4,7 @@
 
 | 期 | 文档 | 简介 | 浏览器走查 |
 |---|---|---|---|
+| Step 4 (UI-P2) | [RFC_STEP4_UI_P2.md](RFC_STEP4_UI_P2.md) | 蓝图发车面外壳定型：`Sheet` / `ActionDock` / `launchReadiness` 单一真相源、确认弹窗与策略预留位③、非模态内联 `SceneModeOffer` 及 Phase 35b 4 项收口；双异族终审 B1–B5 闭环，2026-12-21 合入 `main`（`b6c30572`） | — |
 | P35a (CLI 配额) | [RFC_PHASE35A_CLI_QUOTA.md](RFC_PHASE35A_CLI_QUOTA.md) | 全 CLI 三档通用额度面板（`agy_quota.py` 官方直查 + 多窗口采集 + `UsageLedger` 本地台账兜底）与极简 `QuotaPopover` 新鲜度状态机；2026-12-21 合入 `main`（`4040c125`） | — |
 | P34c | [RFC_STUDIO_WORKBENCH_P34C.md](RFC_STUDIO_WORKBENCH_P34C.md) | 无 handler 锁内助手、移除 6 处 `local_desktop=True` 默认值、受控 `resolve_decision` 卡（排除 `/finalize`）与受控 `execute_recovery` 卡（复用 `plan_id`）；2026-12-20 合入 `main`（`cc76f495`，净增 `+612`） | — |
 | P34b | [RFC_STUDIO_WORKBENCH_P34B.md](RFC_STUDIO_WORKBENCH_P34B.md) | 共享只读查询层 `run_queries.py`（`assistant_tools_run.py` 瘦身至 1,750 行、`web_server.py` 净减 14 行）、四态分诊（含死锁归入 `waiting_recovery`）、只读 `get_run_facts`（剥离 `plan_id`）、拔除 `App.tsx` DOM 爬虫改为受控 `onSelectedTaskChange(runId, taskId)`、运行级对话跨任务/跨 `tool_tier` 连续、聊天日志 `run_id` 兼容旧日志、3 套中英文对称只读配方及非默认预设「先给结论」；2026-12-20 合入 `main`（`2327a242`，净增 `+875`） | — |
