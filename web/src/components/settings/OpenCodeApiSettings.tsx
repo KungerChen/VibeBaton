@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import {
   CredentialRows, OPENCODE_CREDENTIAL_KEY, useCredentialStatuses, type CredentialStatusSource,
@@ -542,23 +543,17 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, credent
             </summary>
             <div className="opencode-settings__sub-body" data-opencode-usage="true">
               <div className="opencode-settings__toolbar">
-                <div className="settings-segmented" role="group" aria-label={copy.usageTitle}>
-                  {(['7d', '30d', '90d'] as const).map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      data-opencode-range={r}
-                      disabled={busy || savingKey}
-                      aria-pressed={range === r}
-                      onClick={() => {
-                        setRange(r);
-                        void loadUsage(r);
-                      }}
-                    >
-                      {r}
-                    </button>
-                  ))}
-                </div>
+                <Segmented
+                  aria-label={copy.usageTitle}
+                  value={range}
+                  options={(['7d', '30d', '90d'] as const).map((value) => ({
+                    value, label: value, disabled: busy || savingKey,
+                  }))}
+                  onChange={(value) => {
+                    setRange(value);
+                    void loadUsage(value);
+                  }}
+                />
                 <Button
                   size="sm"
                   variant="outline"

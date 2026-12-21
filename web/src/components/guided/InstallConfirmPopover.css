@@ -1,13 +1,8 @@
 .guided-install-confirm {
-  position: relative;
   display: inline-flex;
 }
 
 .guided-install-confirm__panel {
-  position: absolute;
-  top: calc(100% + 0.4rem);
-  left: 0;
-  z-index: 50;
   display: grid;
   gap: 0.5rem;
   box-sizing: border-box;
@@ -73,18 +68,4 @@
   display: flex;
   justify-content: flex-end;
   gap: 0.5rem;
-}
-
-/* Narrow screens: the absolutely placed panel would start after the Install
-   button and run off the right edge, so let it wrap onto its own line. */
-@media (max-width: 40rem) {
-  .guided-install-confirm {
-    display: flex;
-    flex-basis: 100%;
-  }
-
-  .guided-install-confirm__panel {
-    position: static;
-    width: 100%;
-  }
 }

@@ -169,8 +169,9 @@ function find(container: TestElement, predicate: (el: TestElement) => boolean, l
   return element;
 }
 
-function modeRadio(container: TestElement, mode: string): TestElement {
-  return find(container, (el) => el.getAttribute('data-assistant-mode') === mode, `${mode} mode`);
+function modeRadio(container: TestElement, mode: keyof typeof ASSISTANT_STRINGS.en.settings.modes): TestElement {
+  return find(container, (el) => el.getAttribute('role') === 'radio'
+    && el.textContent === ASSISTANT_STRINGS.en.settings.modes[mode], `${mode} mode`);
 }
 
 function byAttribute(container: TestElement, attribute: string, label: string): TestElement {
@@ -208,14 +209,16 @@ describe('AssistantSettings modes', () => {
     const { container, client } = await mount({ running: true });
     const copy = ASSISTANT_STRINGS.en;
 
-    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-mode'))).toHaveLength(3);
+    expect(collectElements(container, (el) => el.getAttribute('role') === 'radiogroup'
+      && el.getAttribute('aria-label') === copy.settings.connection)).toHaveLength(1);
+    expect(collectElements(container, (el) => el.getAttribute('role') === 'radio')).toHaveLength(3);
     // The page uses the same device scope badge as every other settings section.
     expect(byAttribute(container, 'data-scope', 'device scope badge').textContent)
       .toBe(MESSAGES.en.settings.device);
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(0);
     expect(primaries(container)).toHaveLength(1);
 
-    await change(modeRadio(container, 'cli'), 'cli');
+    await click(modeRadio(container, 'cli'));
 
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(2);
     expect(byAttribute(container, 'data-assistant-cli-args', 'CLI args').textContent.trim())
@@ -226,7 +229,7 @@ describe('AssistantSettings modes', () => {
     expect(byAttribute(container, 'data-assistant-cli-effort', 'CLI effort picker')).toBeDefined();
     expect(primaries(container)).toHaveLength(1);
 
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
 
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(0);
     expect(byAttribute(container, 'data-assistant-base-url', 'endpoint field')).toBeDefined();
@@ -244,7 +247,7 @@ describe('AssistantSettings modes', () => {
   test('selecting a ready CLI fills the model and effort pickers', async () => {
     const { container } = await mount({ running: false });
 
-    await change(modeRadio(container, 'cli'), 'cli');
+    await click(modeRadio(container, 'cli'));
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-shared-quota'))).toHaveLength(0);
     expect(propsOf(byAttribute(container, 'data-assistant-cli-model', 'CLI model picker')).value)
       .toBe('fixture-cli');
@@ -272,7 +275,7 @@ describe('AssistantSettings modes', () => {
 
   test('API mode can switch from the custom endpoint to a baton.toml provider', async () => {
     const { container } = await mount();
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
     await change(byAttribute(container, 'data-assistant-source', 'API source'), 'workspace_http');
 
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-base-url'))).toHaveLength(0);
@@ -292,7 +295,7 @@ describe('AssistantSettings modes', () => {
     const client = makeClient({ getModels: vi.fn(async () => models) });
     const { container } = await mount({ client });
 
-    await change(modeRadio(container, 'cli'), 'cli');
+    await click(modeRadio(container, 'cli'));
     const picker = byAttribute(container, 'data-assistant-cli-model', 'CLI model picker');
     expect(picker.tagName).toBe('INPUT');
 
@@ -410,7 +413,7 @@ describe('AssistantSettings endpoint edits', () => {
     const client = makeClient({ getModels });
     const { container } = await mount({ client });
 
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
     expect(byAttribute(container, 'data-assistant-model', 'API model').tagName).toBe('SELECT');
 
     await change(byAttribute(container, 'data-assistant-base-url', 'base url'), 'https://other.example/v1');
@@ -433,7 +436,7 @@ describe('AssistantSettings endpoint edits', () => {
 describe('AssistantSettings probe freshness', () => {
   test('changing the endpoint clears a completed probe result', async () => {
     const { container } = await mount();
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
     await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-probe-result'))).toHaveLength(1);
 
@@ -448,7 +451,7 @@ describe('AssistantSettings probe freshness', () => {
       probe: vi.fn(() => new Promise<ProbeResponse>((resolve) => { finish = resolve; })),
     });
     const { container } = await mount({ client });
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
     await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
 
     await change(byAttribute(container, 'data-assistant-base-url', 'base url'), 'https://other.example/v1');
@@ -484,7 +487,7 @@ describe('AssistantSettings probe freshness', () => {
     });
     const { container } = await mount({ client });
 
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
     await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
     await change(byAttribute(container, 'data-assistant-base-url', 'base url'), 'https://other.example/v1');
     await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
@@ -510,7 +513,7 @@ describe('AssistantSettings probe freshness', () => {
       updateConfig: vi.fn(() => new Promise<AssistantConfig>((resolve) => { finishSave = resolve; })),
     });
     const { container } = await mount({ client });
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
     await click(byAttribute(container, 'data-assistant-save', 'save button'));
 
     const key = byAttribute(container, 'data-assistant-api-key', 'key field');
@@ -542,16 +545,16 @@ describe('AssistantSettings model discovery failures', () => {
     const client = makeClient({ getModels: vi.fn(async () => { throw failure; }) });
 
     const { container } = await mount({ client });
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
 
     expect(byAttribute(container, 'data-assistant-models-error', 'model discovery error').textContent)
       .toBe('Model listing failed (HTTP 401)');
     expect(byAttribute(container, 'data-assistant-model', 'API model').tagName).toBe('INPUT');
 
-    await change(modeRadio(container, 'cli'), 'cli');
+    await click(modeRadio(container, 'cli'));
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(2);
 
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
     await change(byAttribute(container, 'data-assistant-source', 'API source'), 'workspace_http');
     const picker = byAttribute(container, 'data-assistant-model', 'API model');
     expect(picker.tagName).toBe('SELECT');
@@ -570,7 +573,7 @@ describe('AssistantSettings masked key', () => {
     });
     const { container } = await mount({ client });
 
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
     const key = byAttribute(container, 'data-assistant-api-key', 'key field');
     expect(propsOf(key).value).toBe(MASK);
     expect(propsOf(key).type).toBe('text');
@@ -601,7 +604,7 @@ describe('AssistantSettings probe and usage', () => {
     const { container } = await mount();
     const copy = ASSISTANT_STRINGS.en;
 
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
     await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
 
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-probe-check'))).toHaveLength(4);
@@ -645,7 +648,7 @@ describe('AssistantSettings probe and usage', () => {
     ).textContent).toBe('1');
     expect(container.textContent).toContain(ASSISTANT_STRINGS.en.settings.unreportedCalls);
 
-    await change(modeRadio(container, 'cli'), 'cli');
+    await click(modeRadio(container, 'cli'));
     await change(find(
       container, (el) => el.getAttribute('data-assistant-cli-choice') === 'codex_sub', 'codex choice',
     ), 'codex_sub');
@@ -775,7 +778,7 @@ describe('AssistantSettings probe and usage', () => {
       }),
     });
 
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
 
     const sourceSelect = byAttribute(container, 'data-assistant-source', 'API source');
     expect(propsOf(sourceSelect).value).toBe('openai_http');
@@ -811,7 +814,7 @@ describe('AssistantSettings probe and usage', () => {
       }),
     });
 
-    await change(modeRadio(container, 'api'), 'api');
+    await click(modeRadio(container, 'api'));
 
     expect(propsOf(byAttribute(container, 'data-assistant-source', 'API source')).value).toBe('custom');
     expect(propsOf(byAttribute(container, 'data-assistant-base-url', 'endpoint field')).value)

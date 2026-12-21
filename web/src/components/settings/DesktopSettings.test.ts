@@ -103,12 +103,14 @@ describe('DesktopSettings', () => {
 
     await mounted.click(trigger);
     expect(mounted.find('data-studio-restart-confirm-dialog')).toBeDefined();
+    expect(mounted.find('data-confirm-open')).toBeDefined();
     expect(mounted.fetchImpl.mock.calls.some(([u]) => u === '/api/studio/restart')).toBe(false);
 
     const confirmBtn = mounted.find('data-studio-restart-confirm');
     assert(confirmBtn, 'Expected confirm button in modal');
     await mounted.click(confirmBtn);
     await act(async () => { await Promise.resolve(); });
+    expect(mounted.find('data-confirm-open')).toBeUndefined();
 
     expect(mounted.fetchImpl.mock.calls.some(([u, i]) => u === '/api/studio/restart' && i?.method === 'POST')).toBe(true);
     expect(mounted.find('data-studio-restarting')).toBeDefined();

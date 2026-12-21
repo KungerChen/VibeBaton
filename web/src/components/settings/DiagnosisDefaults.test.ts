@@ -246,6 +246,21 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
 });
 
 describe('DiagnosisDefaults in the project settings', () => {
+  test('两次独立的 Escape 依次关闭自动应用确认框和设置窗口', async () => {
+    const { props, settingSwitch, confirmDialogs, button, puts } = await mount();
+    const control = settingSwitch('auto_apply');
+    control.focus();
+    await click(control);
+    const cancel = button(confirmDialogs()[0], 'Cancel');
+    cancel.focus();
+    await escape(cancel);
+    expect(confirmDialogs()).toHaveLength(0);
+    expect(props.onClose).not.toHaveBeenCalled();
+    await escape(control);
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(puts()).toHaveLength(0);
+  });
+
   test('shows both switches with the project scope and the server values', async () => {
     const { settingSwitch, settingsPanel } = await mount();
     const copy = MESSAGES.en.settings.diagnosis;
@@ -274,6 +289,7 @@ describe('DiagnosisDefaults in the project settings', () => {
 
     const [dialog] = confirmDialogs();
     assert(dialog?.open, 'The warning opens');
+    expect(collectElements(dialog, (el) => el.getAttribute('data-confirm-open') === 'true')).toHaveLength(1);
     expect(props.onClose).not.toHaveBeenCalled();
     expect(puts()).toHaveLength(0);
     const copy = MESSAGES.en.settings.diagnosis.confirm;
@@ -288,6 +304,7 @@ describe('DiagnosisDefaults in the project settings', () => {
     await click(button(dialog, 'Enable anyway'));
     expect(writes).toEqual([{ auto_on_failure: true, auto_apply: true }]);
     expect(confirmDialogs()).toHaveLength(0);
+    expect(collectElements(doc.body, (el) => el.hasAttribute('data-confirm-open'))).toHaveLength(0);
     expect(settingSwitch('auto_apply').getAttribute('aria-checked')).toBe('true');
     expect(doc.activeElement === settingSwitch('auto_apply'), 'Focus returns to the switch').toBe(true);
     expect(props.onClose).not.toHaveBeenCalled();

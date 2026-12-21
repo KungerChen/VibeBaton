@@ -1,6 +1,6 @@
 import { TermHostProvider } from '../term/TermHost';
 import { notifyLandingData } from '../../lib/locationLanding';
-import { useExclusiveOverlay } from '../../lib/overlay';
+import { useExclusiveOverlay, handleOverlayEscape } from '../../lib/overlay';
 import { subscribeGlossaryTermRequests } from '../../lib/overlayLanding';
 import './GlossaryDrawer.css';
 import '../ui/ui.css';
@@ -74,7 +74,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
   const searchRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
   const detailId = useId();
-  useExclusiveOverlay(titleId, open, onClose);
+  const accepted = useExclusiveOverlay(titleId, open, onClose);
 
   const byId = useMemo(
     () => new Map((entries ?? []).map((entry) => [entry.id, entry])),
@@ -115,6 +115,7 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!open || !dialog) return;
+    if (!accepted.current) return;
     if (!dialog.open) dialog.showModal();
     syncAssistantHost();
     searchRef.current?.focus();
@@ -138,18 +139,10 @@ export function GlossaryDrawer({ open, onClose, initialTermId, locale }: Glossar
       className="glossary-drawer"
       data-glossary-term={active?.id ?? (activeId && GLOSSARY_INDEX_BY_ID[activeId] ? activeId : undefined)}
       aria-labelledby={titleId}
-      onCancel={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }}
       onKeyDown={(event) => {
-        if (event.key !== 'Escape' || event.defaultPrevented) return;
-        const target = event.target as HTMLInputElement | null;
-        if (target?.tagName === 'INPUT' && target.type === 'search' && target.value) return;
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
+        const target = event.target as HTMLInputElement;
+        if (event.key === 'Escape' && target.type === 'search' && target.value) event.stopPropagation();
+        else handleOverlayEscape(event.nativeEvent);
       }}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();

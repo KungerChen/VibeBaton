@@ -1097,7 +1097,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       await act(async () => {
         (propsOf(trigger).onClick as () => void)();
       });
-      const inboxBtn = collectElements(dom.container, (el) => el.attributes['data-inbox-run'] === 'r1')[0];
+      const inboxBtn = collectElements(document.body as unknown as TestElement, (el) => el.attributes['data-inbox-run'] === 'r1')[0];
       assert(inboxBtn, 'Missing DecisionInbox item for r1');
       const limitKindNode = collectElements(inboxBtn, (el) => el.attributes['data-limit'] === spec.key)[0];
       assert(limitKindNode, `Missing [data-limit="${spec.key}"] in DecisionInbox`);

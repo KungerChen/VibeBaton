@@ -8,7 +8,7 @@
   --fs-title: 0.9375rem;
   --fs-body: 0.8125rem;
   --fs-meta: 0.75rem;
-  --fs-badge: 0.6875rem;
+  --fs-badge: 0.75rem;
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-strong: 600;
@@ -62,8 +62,12 @@
   --accent-foreground: var(--selected-fg);
   --destructive: var(--status-failed);
   --destructive-foreground: #ffffff;
+  --warning: var(--status-waiting);
+  --error: var(--status-failed);
+  --success: var(--status-passed);
   --border: rgba(23, 23, 21, 0.09);
   --border-strong: rgba(23, 23, 21, 0.16);
+  --divider: color-mix(in srgb, var(--border) 60%, transparent);
   --input: #d7d6d0;
   --ring: #3b3b37;
 
@@ -146,8 +150,12 @@
   --accent-foreground: var(--selected-fg);
   --destructive: var(--status-failed);
   --destructive-foreground: #ffffff;
+  --warning: var(--status-waiting);
+  --error: var(--status-failed);
+  --success: var(--status-passed);
   --border: rgba(255, 255, 245, 0.08);
   --border-strong: rgba(255, 255, 245, 0.14);
+  --divider: color-mix(in srgb, var(--border) 60%, transparent);
   --input: rgba(255, 255, 245, 0.14);
   --ring: #d3d2cc;
 

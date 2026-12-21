@@ -2,7 +2,7 @@ import './CommandPalette.css';
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentType } from 'react';
 import { cachedGlossary, type GlossaryEntry } from '../../data/glossary';
 import { MESSAGES } from '../../i18n/messages';
-import { useExclusiveOverlay } from '../../lib/overlay';
+import { useOverlay } from '../../lib/overlay';
 import type { CommandPaletteProps } from './CommandPalette';
 import { matchPaletteCommands } from './matcher';
 import { buildTermCommands, type PaletteCommand, type PaletteGroup } from './registry';
@@ -257,11 +257,14 @@ export function usePaletteDialog(open: boolean, exclusive: boolean, onClose: () 
   const inputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
   const choseCommandRef = useRef<PaletteCommand | null>(null);
-  useExclusiveOverlay(PALETTE_OVERLAY_ID, open && exclusive, onClose);
+  const accepted = useOverlay(PALETTE_OVERLAY_ID, open, () => {
+    if (composingRef.current) return false;
+    onClose();
+  }, exclusive ? 'exclusive' : 'child', null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!open || !dialog) return;
+    if (!accepted.current || !open || !dialog) return;
     const doc = dialog.ownerDocument;
     const prevActive = doc.activeElement as HTMLElement | null;
     composingRef.current = false;

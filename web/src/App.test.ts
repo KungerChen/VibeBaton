@@ -4,7 +4,8 @@ import { assert, expect, test, vi } from 'vitest';
 import App from './App';
 import { assistantStore } from './components/assistant/assistantStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
-import { GlossaryDrawer } from './components/guided';
+import { GlossaryDrawer, GuidedWorkbench } from './components/guided';
+import type { GuidedWorkbenchProps } from './components/guided/GuidedWorkbench';
 import { GlossaryDrawer as RealGlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
 import appSource from './App.tsx?raw';
 import { HeaderBar } from './components/HeaderBar';
@@ -15,7 +16,7 @@ import { collectElements, TestDocument } from './testSupport/reactDom';
 
 vi.mock('./components/guided', () => ({
   DecisionInbox: () => null,
-  GuidedWorkbench: () => null,
+  GuidedWorkbench: vi.fn((_props: GuidedWorkbenchProps) => null),
   GlossaryDrawer: vi.fn((_props: GlossaryDrawerProps) => null),
 }));
 vi.mock('./components/HeaderBar', () => ({ HeaderBar: vi.fn((_props: HeaderBarProps) => null) }));
@@ -32,6 +33,69 @@ async function fetchLandingApp(path: string) {
     default: throw new Error(`Unexpected request ${path}`);
   }
 }
+
+test.each([
+  ['local', 'onOpenPricing', '?dialog=pricing', 'settings-pricing'],
+  ['local', 'onOpenSceneSettings', '?group=lineups', 'settings-lineups'],
+  ['demo', 'onOpenPricing', '', 'settings-cases'],
+] as const)('%s %s opens the data target and preserves Back', async (mode, action, query, id) => {
+  const document = new TestDocument();
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const getElementById = (key: string) => collectElements(container, (el) => el.getAttribute('id') === key)[0] ?? null;
+  Object.assign(document, { getElementById });
+  const entries = [{ hash: '#/blueprint', state: null as unknown }];
+  const history = {
+    get state() { return entries.at(-1)!.state; },
+    pushState(state: unknown, _: string, hash: string) { entries.push({ state, hash }); },
+    replaceState(state: unknown, _: string, hash: string) { entries[entries.length - 1] = { state, hash }; },
+    back() {
+      if (entries.length > 1) entries.pop();
+      window.dispatchEvent(new Event('popstate'));
+    },
+  };
+  const location = { get hash() { return entries.at(-1)!.hash; } };
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', Object.assign(new EventTarget(), {
+    document, location, history, setInterval, clearInterval, HTMLIFrameElement: class {},
+    localStorage: { getItem: () => 'zh' },
+  }));
+  vi.stubGlobal('fetch', (path: string) => mode === 'demo' && path === '/api/health'
+    ? Promise.resolve(Response.json({ status: 'offline' })) : fetchLandingApp(path));
+  vi.stubGlobal('EventSource', class {
+    addEventListener() {}
+    removeEventListener() {}
+    close() {}
+  });
+  const root = createRoot(container as unknown as HTMLElement);
+  try {
+    await act(async () => root.render(createElement(App)));
+    const props = vi.mocked(GuidedWorkbench).mock.calls.at(-1)![0];
+    expect(props.apiMode).toBe(mode);
+    await act(async () => {
+      props[action]!();
+      // 落点处理完成后，路由会在当前历史项中清除查询参数。
+      expect(location.hash).toBe('#/settings/data' + query);
+    });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    const target = getElementById(id);
+    assert(target);
+    if (mode === 'local') expect(target.getAttribute('data-location-highlight')).toBe('true');
+    else expect(getElementById('settings-pricing')).toBeNull();
+    if (query === '?dialog=pricing') expect(target.className).toContain('pricing-modal');
+    expect(location.hash).toBe('#/settings/data');
+    await act(async () => history.back());
+    expect(location.hash).toBe('#/blueprint');
+    expect(getElementById(id)).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    vi.mocked(GuidedWorkbench).mockClear();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
 
 test.each([
   {

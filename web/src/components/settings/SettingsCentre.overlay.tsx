@@ -4,7 +4,7 @@ import { Fragment, Suspense, useEffect, useId, useLayoutEffect, useRef, type Com
 import { X } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { SETTINGS_SECTIONS } from '../../lib/hashRoute';
-import { useExclusiveOverlay } from '../../lib/overlay';
+import { useOverlay, handleOverlayEscape } from '../../lib/overlay';
 import { syncAssistantHost } from '../assistant/AssistantRoot';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { ProjectDefaults } from './ProjectDefaults';
@@ -44,13 +44,14 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
     pending.current = new MutationObserver(scrollIfReady);
     pending.current.observe(dialog, { childList: true, subtree: true });
   }
-  useExclusiveOverlay('settings', true, onClose);
+  const accepted = useOverlay('settings', true, onClose, 'route');
   useEffect(() => {
     if (local) warmProjectCache(client);
   }, [client, local]);
   useLayoutEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
+    if (!accepted.current) return;
     if (!dialog.open) dialog.showModal();
     syncAssistantHost();
     return () => {
@@ -66,17 +67,7 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
   }, [section]);
   return <TermHostProvider><dialog ref={ref} role="dialog" aria-modal="true" aria-labelledby={title} className="settings-centre"
     data-settings-centre="true" data-term-host="true"
-    onCancel={(event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    }}
-    onKeyDown={(event) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault();
-      event.stopPropagation?.();
-      if (!event.repeat) onClose();
-    }}
+    onKeyDown={handleOverlayEscape}
     onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <div className="settings-shell">
       <header className="settings-header"><h2 id={title}>{copy.title}</h2>

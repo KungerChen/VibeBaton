@@ -1,9 +1,6 @@
 .assistant-root {
   --card-border: var(--border);
   --placeholder: var(--muted-foreground);
-  --error: var(--status-failed);
-  --warning: var(--assistant-warning);
-  --success: var(--assistant-success);
   --info: var(--status-progress);
   --chart-4: var(--decor-tier);
   --chart-2: var(--status-progress);

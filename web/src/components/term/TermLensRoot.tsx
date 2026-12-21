@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { GLOSSARY_INDEX_BY_ID } from '../../data/glossary';
 import { useGlossary } from '../../data/useGlossary';
 import { useI18n } from '../../i18n';
-import { useExclusiveOverlay } from '../../lib/overlay';
+import { handleOverlayEscape, useOverlay } from '../../lib/overlay';
 import { MarkdownInline } from '../ui/MarkdownView';
 import { placePopover } from './placement';
 import { termCardContent } from './termContent';
@@ -38,7 +38,7 @@ export function TermLensRoot() {
   }, []);
   const anchor = open?.anchor;
   const level = open?.level;
-  useExclusiveOverlay(id, level === 'card' && !anchor?.closest('dialog'), () => show(null));
+  useOverlay(id, level === 'card', () => show(null), anchor?.closest('dialog') ? 'child' : 'exclusive', anchor);
 
   useLayoutEffect(() => {
     if (open && (!on || knownTermIds.includes(open.termId))) show(null);
@@ -85,13 +85,8 @@ export function TermLensRoot() {
     }
     function key(event: KeyboardEvent) {
       const mark = markAt(event.target);
-      if (event.key === 'Escape' && current.current) {
+      if (event.key === 'Escape' && current.current?.level === 'hint') {
         cancelTimer();
-        if (current.current.level === 'card' || document.activeElement === current.current.anchor) {
-          event.preventDefault();
-          event.stopPropagation();
-          current.current.anchor.focus();
-        }
         show(null);
       } else if (mark && (event.key === 'Enter' || event.key === ' ')) {
         event.preventDefault();
@@ -148,6 +143,7 @@ export function TermLensRoot() {
       panel.style.left = box.left + 'px';
     }
     position();
+    if (open.level === 'card') panel.addEventListener('keydown', handleOverlayEscape);
     window.addEventListener('resize', position);
     window.addEventListener('scroll', position, true);
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(position);
@@ -158,6 +154,7 @@ export function TermLensRoot() {
       observer?.observe(el, { childList: true, attributeFilter: ['hidden', 'open', 'data-term-id'] });
     }
     return () => {
+      panel.removeEventListener('keydown', handleOverlayEscape);
       resize?.disconnect();
       observer?.disconnect();
       window.removeEventListener('resize', position);

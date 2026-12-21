@@ -107,7 +107,7 @@ class GeneratedRFC(TypedDict):
 
 def _clean_label(label: str) -> str:
     label = label.strip().strip("*_`").strip().rstrip("#").strip()
-    label = re.sub(r"^\d+[.)]\s+", "", label)
+    label = re.sub(r"^(?:\d+[.)]\s+|(?:\d+|[一二三四五六七八九十百零]+)[、．]\s*|[一二三四五六七八九十百零]+\.\s*)", "", label)
     label = re.sub(r"\s+", " ", label)
     return label.rstrip(":：").strip()
 

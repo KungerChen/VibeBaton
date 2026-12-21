@@ -526,3 +526,23 @@ class PlatformPlanTests(unittest.TestCase):
                             [json.dumps({"log_key": "log"})])
                 with chdir(direct), self.assertRaisesRegex(RuntimeError, "open final gate"):
                     current_review(stage, SHA)
+
+
+class NoWindowFlagTests(unittest.TestCase):
+    def test_host_subprocesses_pass_create_no_window_on_windows_only(self):
+        import wsl_trial
+
+        expected = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+        self.assertEqual(wsl_trial.NO_WINDOW, expected)
+        self.assertEqual(parallel._NO_WINDOW, expected)
+
+        with patch.object(wsl_trial.subprocess, "check_output", return_value=b"ok") as mocked_git:
+            wsl_trial.git("status")
+        for key, value in expected.items():
+            self.assertEqual(mocked_git.call_args.kwargs.get(key), value)
+
+        with patch.object(independent.subprocess, "run") as mocked_run:
+            independent.check_platforms(True, ())
+        for key, value in expected.items():
+            self.assertEqual(mocked_run.call_args.kwargs.get(key), value)
+

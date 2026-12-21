@@ -11,6 +11,7 @@ import {
 } from '../assistant/types';
 import { Button } from '../ui/button';
 import { Input, Select, Textarea } from '../ui/input';
+import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { defaultOpenCodeApiClient, type OpenCodeApiClient } from './OpenCodeApiSettings';
 import { PersonaSettings } from './PersonaSettings';
@@ -732,21 +733,12 @@ export function AssistantSettings({
 
     <SettingsGroup title={settings.connection}>
       <div className="settings-item">
-        <span className="sr-only" id={`${id}-connection`}>{settings.connection}</span>
-        <div className="settings-segmented" role="radiogroup" aria-labelledby={`${id}-connection`}>
-          {MODES.map((mode) => <label key={mode}>
-            <input
-              className="sr-only"
-              type="radio"
-              name={`${id}-mode`}
-              value={mode}
-              data-assistant-mode={mode}
-              checked={draft.mode === mode}
-              onChange={(event) => chooseMode(event.currentTarget.value as Mode)}
-            />
-            <span>{settings.modes[mode]}</span>
-          </label>)}
-        </div>
+        <Segmented
+          aria-label={settings.connection}
+          value={draft.mode}
+          options={MODES.map((mode) => ({ value: mode, label: settings.modes[mode] }))}
+          onChange={(mode) => { if (mode !== draft.mode) chooseMode(mode); }}
+        />
       </div>
       {draft.mode === 'default' && <p className="assistant-settings__hint assistant-settings__row-note"
         data-assistant-auto-hint="true">{settings.autoHint}</p>}

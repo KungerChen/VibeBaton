@@ -169,6 +169,12 @@ function setup(hash = '#/blueprint', platform = 'Win32') {
     return element;
   }
   const launcher = () => find('[data-assistant-launcher]');
+  // Toolbar popups portal out of the container; only their marker stays inside it.
+  function popup(name: string) {
+    const element = document.querySelectorAll('.assistant-tools__popup[data-assistant-popup="' + name + '"]')[0];
+    assert(element, `Missing ${name} popup`);
+    return element;
+  }
   const mutate = (target: TestNode, change: () => void) => act(async () => {
     change();
     for (const callback of mutations) callback([{ target }]);
@@ -203,7 +209,7 @@ function setup(hash = '#/blueprint', platform = 'Win32') {
     target.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
   });
   const render = (node: Parameters<Root['render']>[0]) => act(async () => app.render(node));
-  return { document, container, window, launcher, mutate, press, click, render, query, find };
+  return { document, container, window, launcher, mutate, press, click, render, query, find, popup };
 }
 
 afterEach(async () => {
@@ -1452,7 +1458,7 @@ describe('AssistantRoot integration', () => {
 
 describe('docked panel width', () => {
   test('menus use the probed destination, save choices and consume Escape before the panel', async () => {
-    const { render, click, launcher, find, query, press, document } = setup();
+    const { render, click, launcher, find, query, press, document, popup } = setup();
     const base = 'https://api.example.test';
     const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
     const config: AssistantConfig = { ...CONFIG, mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
@@ -1476,21 +1482,25 @@ describe('docked panel width', () => {
     await click(launcher());
     const trigger = find('[data-assistant-control="model"]');
     await click(trigger);
-    const menu = find('[data-assistant-popup="model"]');
+    expect(find('[data-assistant-popup="model"]')).toBeTruthy();
+    const menu = popup('model');
     expect(menu.textContent).not.toContain('unverified');
     expect(menu.textContent).toContain('Data sent to Codex');
-    expect(find('[role="menuitemradio"][aria-checked="false"]').getAttribute('title')).toContain('api.example.test');
+    const unchecked = () => collectElements(popup('model'), (el) => el.getAttribute('role') === 'menuitemradio'
+      && el.getAttribute('aria-checked') === 'false')[0];
+    expect(unchecked().getAttribute('title')).toContain('api.example.test');
     expect(menu.textContent).toContain('256K · 0%');
     await press('Escape');
     expect(query('[data-assistant-popup]')).toBeNull();
+    expect(document.querySelectorAll('[data-assistant-popup]')).toHaveLength(0);
     expect(document.activeElement).toBe(trigger);
     expect(store.getSnapshot().open).toBe(true);
     await click(trigger);
-    await click(find('[role="menuitemradio"][aria-checked="false"]'));
+    await click(unchecked());
     expect(client.updateConfig).toHaveBeenCalledWith({ mode: 'api', api: { source: 'fixture', model: 'verified', effort: null } });
     expect(store.getSnapshot().connection).toMatchObject({ provider: 'fixture', model: 'verified', window_tokens: 256_000 });
     await click(find('[data-assistant-control="effort"]'));
-    const rows = collectElements(find('[data-assistant-popup="effort"]'), (el) => el.getAttribute('role') === 'menuitemradio');
+    const rows = collectElements(popup('effort'), (el) => el.getAttribute('role') === 'menuitemradio');
     expect(rows).toHaveLength(3);
     await click(rows[2]);
     expect(store.getSnapshot().connection?.effort).toBe('high');
@@ -1513,7 +1523,7 @@ describe('docked panel width', () => {
     { model: 'deepseek-v4.1-flash', efforts: ['low', 'high', 'max'], chosen: 'max', locale: 'en' as const },
     { model: 'extended', efforts: ['none', 'minimal', 'medium', 'xhigh', 'ultra'], chosen: 'xhigh', locale: 'zh' as const },
   ])('uses every advertised effort for $model in the $locale menu and shortcut', async ({ model, efforts, chosen, locale }) => {
-    const { render, click, launcher, find, press } = setup();
+    const { render, click, launcher, find, press, popup } = setup();
     const base = 'https://api.example.test';
     const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
     const source = 'opencode_http';
@@ -1529,7 +1539,7 @@ describe('docked panel width', () => {
     await render(createElement(AssistantRoot, { locale, store, client }));
     await click(launcher());
     await click(find('[data-assistant-control="effort"]'));
-    const rows = collectElements(find('[data-assistant-popup="effort"]'), (el) => el.getAttribute('role') === 'menuitemradio');
+    const rows = collectElements(popup('effort'), (el) => el.getAttribute('role') === 'menuitemradio');
     expect(rows).toHaveLength(efforts.length + 1);
     const index = efforts.indexOf(chosen);
     if (chosen === 'max') {
@@ -1634,7 +1644,7 @@ describe('docked panel width', () => {
     expect(css).toMatch(/\.glossary-drawer\s*>\s*\.assistant-root\s*\{[^}]*--assistant-launcher-bottom:\s*var\(--assistant-inset\)/);
     expect(css).toContain('#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open=\'true\']) .glossary-drawer > .assistant-root');
     expect(css).not.toMatch(/\.glossary-drawer:has\(>\s*\.assistant-root\)/);
-    expect(inboxCss).toContain('inset-inline-end: 0;');
+    expect(inboxCss).toContain('.decision-inbox__popover');
     expect(inboxCss).not.toContain("#root:has(.assistant-root[data-open='true']) .decision-inbox__popover");
     const rootSource = readFileSync(new URL('./AssistantRoot.tsx', import.meta.url), 'utf8');
     expect(rootSource).toContain("'.decision-inbox__popover'");

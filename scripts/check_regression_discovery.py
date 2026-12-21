@@ -9,6 +9,8 @@ import sys
 import tempfile
 import textwrap
 
+_NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
 REAL_FILES = (
     "pyproject.toml", "conftest.py", "tests/__init__.py", "tests/_regression/__init__.py",
     "scripts/regression_discovery.py", "scripts/wsl_trial_discovery.py",
@@ -222,7 +224,7 @@ def check(root: Path) -> None:
             cases = root / (args.split()[0] + ".json")
             env.update(_VIBEBATON_WSL_SELECTION="1", _VIBEBATON_CASES=str(cases))
         proc = subprocess.run([sys.executable, "-B", "-m", *args.split()], cwd=cwd, capture_output=True,
-                              env=env)
+                              env=env, **_NO_WINDOW)
         if observe:
             self_case, = json.loads(cases.read_bytes())
             assert self_case[0].endswith("test_ok") and self_case[1] is False, self_case
@@ -266,7 +268,8 @@ def check(root: Path) -> None:
     (win / "harness.py").write_text(textwrap.dedent(HARNESS), encoding="utf-8")
     env = dict(os.environ, PYTEST_ADDOPTS="", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
     env.pop("PYTHONPATH", None)
-    proc = subprocess.run([sys.executable, "-B", "harness.py"], cwd=win, capture_output=True, text=True, env=env)
+    proc = subprocess.run([sys.executable, "-B", "harness.py"], cwd=win, capture_output=True,
+                          text=True, env=env, **_NO_WINDOW)
     if proc.returncode:
         raise AssertionError((proc.returncode, proc.stdout[-2000:], proc.stderr[-2000:]))
     print(proc.stdout.strip())

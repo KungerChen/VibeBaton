@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
+import { Popover } from '../ui/Popover';
 import './InstallConfirmPopover.css';
 
 export interface InstallConfirmPopoverProps {
@@ -14,6 +15,15 @@ export interface InstallConfirmPopoverProps {
   error?: string | null;
   onConfirm(): void;
   onCancel(): void;
+}
+
+function previousElement(node: HTMLElement): HTMLElement | null {
+  if (node.previousElementSibling) return node.previousElementSibling as HTMLElement;
+  const siblings = node.parentNode?.childNodes ? Array.from(node.parentNode.childNodes) : [];
+  for (let index = siblings.indexOf(node) - 1; index >= 0; index--) {
+    if (siblings[index].nodeType === 1) return siblings[index] as HTMLElement;
+  }
+  return null;
 }
 
 /**
@@ -34,62 +44,81 @@ export function InstallConfirmPopover({
   const { messages } = useI18n();
   const copy = messages.guided.m3.installConfirm;
   const rootRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const [anchorHost, setAnchorHost] = useState<HTMLDivElement | null>(null);
   const titleId = useId();
   const descriptionId = useId();
   const command = argv.join(' ');
   const failure = error?.trim() || null;
 
+  useLayoutEffect(() => {
+    if (!open) {
+      anchorRef.current = null;
+      setAnchorHost(null);
+      return;
+    }
+    const node = rootRef.current;
+    if (!node) return;
+    anchorRef.current = previousElement(node) ?? node;
+    setAnchorHost(node);
+  }, [open]);
+
   useEffect(() => {
     if (!open || typeof document === 'undefined') return;
     const onPointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) onCancel();
-    };
-    // Capture phase: an enclosing dialog (Settings) closes itself on Escape and
-    // stops propagation, so a bubbling listener would never see the key.
-    // preventDefault also keeps a native modal <dialog> from firing cancel.
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
+      const target = event.target as Element | null;
+      if (rootRef.current?.contains(target) || target?.closest?.('.guided-install-confirm__panel')) return;
       onCancel();
     };
     document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, onCancel]);
 
   if (!open) return null;
 
-  return (
-    <div className="guided-install-confirm" data-confirm-open="true" ref={rootRef}>
-      <div
-        className="guided-install-confirm__panel"
-        role="dialog"
-        aria-labelledby={titleId}
-        aria-describedby={descriptionId}
-        aria-busy={busy || undefined}
-      >
-        <h2 className="guided-install-confirm__title" id={titleId}>{title}</h2>
-        <p className="guided-install-confirm__description" id={descriptionId}>{description}</p>
-        <p className="guided-install-confirm__command-label">{copy.command}</p>
-        <pre className="guided-install-confirm__command"><code>{command}</code></pre>
-        {failure ? (
-          <p className="guided-install-confirm__error" role="alert">
-            {copy.failed} {failure}
-          </p>
-        ) : null}
-        <div className="guided-install-confirm__actions">
-          <Button variant="ghost" size="sm" onClick={onCancel}>
-            {copy.cancel}
-          </Button>
-          <Button variant="default" primary={primary} size="sm" disabled={busy} onClick={onConfirm}>
-            {busy ? copy.installing : copy.confirm}
-          </Button>
+  const panelContent = (
+    <>
+      <h2 className="guided-install-confirm__title" id={titleId}>{title}</h2>
+      <p className="guided-install-confirm__description" id={descriptionId}>{description}</p>
+      <p className="guided-install-confirm__command-label">{copy.command}</p>
+      <pre className="guided-install-confirm__command"><code>{command}</code></pre>
+      {failure ? (
+        <p className="guided-install-confirm__error" role="alert">
+          {copy.failed} {failure}
+        </p>
+      ) : null}
+      <div className="guided-install-confirm__actions">
+        <Button variant="ghost" size="sm" onClick={onCancel}>
+          {copy.cancel}
+        </Button>
+        <Button variant="default" primary={primary} size="sm" disabled={busy} onClick={onConfirm}>
+          {busy ? copy.installing : copy.confirm}
+        </Button>
+      </div>
+    </>
+  );
+
+  if (typeof document === 'undefined') {
+    return (
+      <div className="guided-install-confirm">
+        <div role="dialog" tabIndex={-1} className="ui-popover guided-install-confirm__panel"
+          data-confirm-open="true" aria-labelledby={titleId} aria-describedby={descriptionId}
+          aria-busy={busy || undefined}>
+          {panelContent}
         </div>
       </div>
+    );
+  }
+
+  return (
+    <div className="guided-install-confirm" ref={rootRef}>
+      {anchorHost && <Popover open={open} anchorRef={anchorRef} onClose={onCancel} className="guided-install-confirm__panel"
+        data-confirm-open="true" aria-labelledby={titleId} aria-describedby={descriptionId}
+        aria-busy={busy || undefined}>
+        {panelContent}
+      </Popover>}
     </div>
   );
 }

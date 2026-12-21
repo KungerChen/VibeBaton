@@ -1,6 +1,8 @@
 import './ui.css';
+import { createPortal } from 'react-dom';
+import { mountTopLayerHost } from '../../lib/topLayerHost';
 import { CircleAlert, CircleCheck } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ToastHostProps, ToastItem } from '../types';
 
 const TOAST_DURATION_MS = 3000;
@@ -40,7 +42,14 @@ export function useToasts(): {
 }
 
 export function ToastHost({ toasts }: ToastHostProps) {
-  return (
+  const [host] = useState(() => typeof document === 'undefined' ? null : document.createElement('div'));
+  const home = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!host || !home.current?.parentNode) return;
+    if (host.style) host.style.display = 'contents';
+    return mountTopLayerHost(host, home.current.parentNode);
+  }, [host]);
+  const content = (
     <div className="toast-host" aria-live="polite" aria-relevant="additions">
       {toasts.map(({ id, message, kind }) => {
         const Icon = kind === 'err' ? CircleAlert : CircleCheck;
@@ -54,4 +63,5 @@ export function ToastHost({ toasts }: ToastHostProps) {
       })}
     </div>
   );
+  return host ? <><div ref={home} hidden />{createPortal(content, host)}</> : content;
 }

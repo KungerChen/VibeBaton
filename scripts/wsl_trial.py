@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 from runpy import run_path
@@ -16,6 +17,7 @@ COMMAND = "python scripts/run_tests_parallel.py"
 MILESTONE = f'python -I -B -X utf8 "{Path(__file__).resolve().with_name("run_wsl_regression.py")}" --milestone'
 DISTRO = "Ubuntu-24.04"
 BASELINE = "2ee37453"
+NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 # A platform partition can cover the whole inventory. The coordinator already
 # owns the slot. Older checkouts predate the locked_wait entry point.
 PARTITION = ("import sys; sys.path.insert(0,'scripts'); from run_tests_parallel import main; "
@@ -78,7 +80,7 @@ def load_selection(parser, path):
 
 
 def git(*args, data=None, cwd=None):
-    return subprocess.check_output(["git", *args], input=data, cwd=cwd)
+    return subprocess.check_output(["git", *args], input=data, cwd=cwd, **NO_WINDOW)
 
 
 def ref(name):
@@ -215,7 +217,7 @@ def main():
             raise RuntimeError("Gate moved while preparing candidate")
     # The guest watches this pipe. A cancelled Windows owner closes it even on forced exit.
     with (args.out / "guest.err").open("wb") as errors, subprocess.Popen(
-        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, **NO_WINDOW
     ) as proc:
         try:
             proc.stdin.write(blob)

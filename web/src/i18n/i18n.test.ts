@@ -22,6 +22,9 @@ const OPENCODE_PATTERN = /opencode/i;
 const CONDESCENDING_PATTERN = /小白|菜鸟|傻瓜|笨蛋|noob|dummy/i;
 const QUICK_START_IDENTIFIERS = /^MESSAGES\.zh\.quickStart\.(?:legendTiers\[\d+\]\.key|legendEdges\[\d+\]\.tone|shortcuts\[\d+\]\.keys)$/;
 const PRESETS = [...EMBEDDED_PRESETS, claudeOnlyPreset, codexOnlyPreset, deepseekBulkPreset];
+// UI primitives added this phase (IconButton, Segmented, Menu, Tooltip) will keep their copy
+// under dedicated namespaces; these prefixes reserve the shared parity assertion for them.
+const UI_PRIMITIVE_NAMESPACES = ['ui', 'ui.iconButton', 'ui.segmented', 'ui.menu', 'ui.tooltip'] as const;
 
 function collectStrings(value: unknown, path = 'root', out: { path: string; text: string }[] = []) {
   if (typeof value === 'string') {
@@ -43,6 +46,51 @@ function collectStrings(value: unknown, path = 'root', out: { path: string; text
     }
   }
   return out;
+}
+
+function placeholdersOf(text: string) {
+  const names = [...text.matchAll(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map((match) => match[1]);
+  return [...new Set(names)].sort();
+}
+
+function entriesForPrefix(prefix?: string) {
+  const matches = (path: string) => !prefix
+    || path === `root.${prefix}`
+    || path.startsWith(`root.${prefix}.`)
+    || path.startsWith(`root.${prefix}[`);
+  return {
+    en: collectStrings(MESSAGES.en).filter(({ path }) => matches(path)),
+    zh: collectStrings(MESSAGES.zh).filter(({ path }) => matches(path)),
+  };
+}
+
+function expectLocaleParity(prefix?: string) {
+  const { en, zh } = entriesForPrefix(prefix);
+  const scope = prefix ? ` in ${prefix}` : '';
+  const enByKey = new Map(en.map(({ path, text }) => [path, text]));
+  const zhByKey = new Map(zh.map(({ path, text }) => [path, text]));
+
+  const missingInZh = [...enByKey.keys()].filter((key) => !zhByKey.has(key)).sort();
+  const missingInEn = [...zhByKey.keys()].filter((key) => !enByKey.has(key)).sort();
+  expect(missingInZh, `Missing keys in zh${scope}: ${missingInZh.join(', ')}`).toEqual([]);
+  expect(missingInEn, `Missing keys in en${scope}: ${missingInEn.join(', ')}`).toEqual([]);
+
+  for (const [locale, entries] of Object.entries({ en, zh })) {
+    for (const { path, text } of entries) {
+      expect(text.trim(), `Empty message at ${locale}.${path}`).not.toBe('');
+    }
+  }
+
+  for (const key of [...enByKey.keys()].filter((key) => zhByKey.has(key)).sort()) {
+    const enPlaceholders = placeholdersOf(enByKey.get(key)!);
+    const zhPlaceholders = placeholdersOf(zhByKey.get(key)!);
+    expect(
+      zhPlaceholders,
+      `Placeholder mismatch at ${key}: en={${enPlaceholders.join(', ')}}, zh={${zhPlaceholders.join(', ')}}`,
+    ).toEqual(enPlaceholders);
+  }
+
+  return { en, zh };
 }
 
 describe('i18n guarantees', () => {
@@ -80,18 +128,21 @@ describe('i18n guarantees', () => {
     }
   });
 
-  test('both locales have the same non-empty message keys', () => {
-    const en = collectStrings(MESSAGES.en);
-    const zh = collectStrings(MESSAGES.zh);
-    expect(zh.map(({ path }) => path).sort()).toEqual(en.map(({ path }) => path).sort());
+  test('both locales have the same non-empty message keys and {name} placeholders', () => {
+    const { en, zh } = expectLocaleParity();
 
     for (const [locale, entries] of Object.entries({ en, zh })) {
       for (const { path, text } of entries) {
-        expect(text.trim(), `Empty message at ${locale}.${path}`).not.toBe('');
         const copy = /^root\.(quickStart|tutorialDiagrams)\./.test(path) ? text.replaceAll('OpenCode Go', '') : text;
         expect(copy, `Unexpected provider name at ${locale}.${path}`).not.toMatch(OPENCODE_PATTERN);
       }
     }
+  });
+
+  test.each(UI_PRIMITIVE_NAMESPACES)('%s UI primitive copy keeps EN/ZH parity once added', (prefix) => {
+    const { en, zh } = entriesForPrefix(prefix);
+    if (en.length === 0 && zh.length === 0) return;
+    expectLocaleParity(prefix);
   });
 
   test('Chinese labels and copy contain Han characters', () => {

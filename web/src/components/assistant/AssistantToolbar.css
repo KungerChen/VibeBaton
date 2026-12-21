@@ -117,12 +117,18 @@
   transition: height 320ms var(--ease), background-color 240ms var(--ease);
 }
 
-.assistant-tools__popup {
-  position: absolute;
-  z-index: 30;
-  box-sizing: border-box;
+.assistant-tools__popup-mark { display: none; }
+
+/* 弹层由 ui/Popover、ui/Menu portal 出 .assistant-root，补回助手作用域变量并压过基元默认样式，外观不变；T3.3 收口。 */
+.assistant-tools__popup.ui-popover {
+  --card-border: var(--border);
+  --info: var(--status-progress);
+  --chart-4: var(--decor-tier);
+  --chart-2: var(--status-progress);
+  max-height: min(480px, calc(100vh - 16px));
   overflow-y: auto;
   overscroll-behavior: contain;
+  overflow-wrap: normal;
   font-size: var(--fs-meta);
   line-height: 16px;
   color: var(--foreground);
@@ -130,12 +136,15 @@
   will-change: opacity, transform;
   animation: assistant-tools-in 160ms var(--ease);
 }
-.assistant-tools__popup[role="dialog"] { overflow: visible; }
+.assistant-tools__popup[role="dialog"] { overflow: visible; padding: 0; border: 0; background: none; box-shadow: none; }
+.assistant-tools__dialog { max-height: inherit; }
 .assistant-tools__popup .assistant-metrics { border-radius: 12px; line-height: 16px; }
+.assistant-tools__popup .assistant-metrics button { line-height: inherit; }
 .assistant-tools__popup .assistant-metrics .text-sm { --fs-title: 0.875rem; font-size: var(--fs-title); line-height: 20px; }
 .assistant-tools__popup .assistant-metrics .text-xl { line-height: 28px; }
 .assistant-tools__popup .assistant-metrics .rounded-md { border-radius: 6px; }
 .assistant-tools__popup[role="menu"] {
+  display: block;
   padding: 8px;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -143,13 +152,17 @@
   box-shadow: var(--assistant-menu-shadow);
   transform-origin: bottom left;
 }
-.assistant-root__surface .assistant-tools__popup:focus-visible { outline-offset: -2px; }
-.assistant-tools__popup[aria-hidden="true"] {
-  pointer-events: none;
-  animation: assistant-tools-out 120ms var(--ease) both;
+.assistant-tools__popup.ui-popover:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.assistant-tools__popup.ui-popover button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.assistant-tools__popup.ui-menu .assistant-tools__rows button { border-radius: 6px; }
+.assistant-tools__popup.ui-menu .assistant-tools__rows button:disabled { color: inherit; }
+.assistant-tools__popup.ui-menu .assistant-tools__rows button:is(:hover:not(:disabled), [aria-checked="true"]) {
+  background: var(--secondary);
+  color: var(--foreground);
 }
+.assistant-tools__popup[data-reduced-motion],
+.assistant-tools__popup[data-reduced-motion] * { animation: none !important; transition: none !important; }
 @keyframes assistant-tools-in { from { opacity: 0; transform: translateY(4px) scale(.98); } }
-@keyframes assistant-tools-out { to { opacity: 0; transform: translateY(4px) scale(.98); } }
 
 .assistant-tools__list { color: var(--muted-foreground); }
 .assistant-tools__privacy { padding: 0 8px 6px; border-bottom: 1px solid var(--card-border); overflow-wrap: anywhere; }

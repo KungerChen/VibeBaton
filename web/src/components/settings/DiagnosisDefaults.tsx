@@ -163,7 +163,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
     </SettingsGroup>
       {confirming && (
         <Modal open nested title={copy.confirm.title} onClose={() => setConfirming(false)}>
-          <div className="diagnosis-defaults__confirm" data-diagnosis-auto-apply-confirm="true">
+          <div className="diagnosis-defaults__confirm" data-diagnosis-auto-apply-confirm="true" data-confirm-open="true">
             <p>{copy.confirm.consequence}</p>
             <ul role="list">
               <li>{copy.confirm.oncePerFailure}</li>

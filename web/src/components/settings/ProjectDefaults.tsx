@@ -12,6 +12,7 @@ import { sameWorkspace } from '../../lib/workspaceEvents';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
+import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
 import { SettingsGroup, SettingsRow, SettingsSwitchRow } from './SettingsLayout';
@@ -253,20 +254,26 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
           <legend className="sr-only">{copy.title}</legend>
           <SettingsGroup id="settings-run-policy" title={layout.runPolicy} scope="project">
             <SettingsRow label={<Term id="budget-profile">{copy.budget}</Term>} description={layout.budgetHelp}>
-              <div className="settings-segmented" role="radiogroup" aria-label={copy.budget}>
-                {profiles.map((profile) => (
-                  <label key={profile} title={messages.budgetProfile.options[profile].tooltip}>
-                    <input type="radio" className="sr-only" data-budget-option={profile === 'max_quality' ? 'performance' : profile}
-                      name={budgetGroupId + '-budget'} value={profile}
-                      checked={config.budget_profile === profile}
-                      onChange={() => void save('budget', async () => {
-                        const result = await client.setBudgetProfile(profile, workspace);
-                        applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
-                      })} />
-                    <span className="sr-only">{copy.scope}: </span>{messages.budgetProfile.options[profile].label}
-                  </label>
-                ))}
-              </div>
+              <Segmented
+                aria-label={copy.budget}
+                value={config.budget_profile}
+                options={profiles.map((profile) => ({
+                  value: profile,
+                  label: (
+                    <span title={messages.budgetProfile.options[profile].tooltip}>
+                      <span className="sr-only">{copy.scope}: </span>
+                      {messages.budgetProfile.options[profile].label}
+                    </span>
+                  ),
+                }))}
+                onChange={(profile) => {
+                  if (profile === config.budget_profile) return;
+                  void save('budget', async () => {
+                    const result = await client.setBudgetProfile(profile, workspace);
+                    applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
+                  });
+                }}
+              />
             </SettingsRow>
             {unattended && workspace && setUnattended && (
               <div role="group" aria-label={unattendedCopy.title} className="border-t border-border">

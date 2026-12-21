@@ -298,13 +298,14 @@ function AppContent() {
     wasInSettings.current = route.view === 'settings';
   }, [route, effectiveRoute, inLab]);
 
-  function openSettings(section: SettingsSection) {
+  function openSettings(section: SettingsSection, query?: { group: 'lineups' } | { dialog: 'pricing' }) {
     const switching = route.view === 'settings';
     const base = switching ? baseRouteRef.current : route;
     baseRouteRef.current = base;
     setBaseRoute(base);
     const baseHash = base.view === 'none' ? '' : formatRoute(base);
-    navigate({ view: 'settings', section }, {
+    const params = mode === 'local' ? query : undefined;
+    navigate({ view: 'settings', section, params }, {
       replace: switching,
       state: { settingsBase: baseHash, settingsFrom: switching ? window.history.state?.settingsFrom : baseHash },
     });
@@ -919,13 +920,13 @@ function AppContent() {
             labLineup={labLineup}
             onLabLineupDone={() => setLabLineup(null)}
             onOpenBudget={() => openSettings('project')}
-            onOpenPricing={() => openSettings('data')}
+            onOpenPricing={() => openSettings('data', { dialog: 'pricing' })}
             sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}
             onSceneModeUpdated={(updated) => {
               sceneModeRequests.current.applied = sceneModeRequests.current.sent;
               setSceneMode(updated);
             }}
-            onOpenSceneSettings={() => openSettings('data')}
+            onOpenSceneSettings={() => openSettings('data', { group: 'lineups' })}
             onOpenExpressionStyle={() => openSettings('preferences')}
             onOpenProviders={() => openSettings('providers')}
             resetActionRef={resetActionRef}
