@@ -15,11 +15,13 @@
   color: var(--text-strong);
   font-size: var(--fs-title);
   font-weight: var(--fw-strong);
+  overflow-wrap: anywhere;
 }
 
 .guided-decision-drawer__subtitle {
   margin: -0.75rem 0 1rem;
   color: var(--muted-foreground);
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 760px) {

@@ -2936,3 +2936,23 @@ describe('startReplannedRevision with line notes', () => {
     }
   });
 });
+
+describe('workbench and sign-off scroll containment CSS', () => {
+  test('clipping and scrollable containers establish position: relative for sr-only and hidden absolute children', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const workbenchCss = readFileSync(new URL('./GuidedWorkbench.css', import.meta.url), 'utf8');
+    const diffCss = readFileSync(new URL('./SignoffDiffViewer.css', import.meta.url), 'utf8');
+    const dockCss = readFileSync(new URL('./BottomDock.css', import.meta.url), 'utf8');
+
+    const guidedApp = workbenchCss.match(/\.guided-app\s*\{[^}]*\}/)?.[0];
+    const stage = workbenchCss.match(/\.guided-workbench__stage\s*\{[^}]*overflow-y:\s*auto[^}]*\}/)?.[0];
+    const sessionBar = workbenchCss.match(/\.guided-workbench__session-bar\s*\{[^}]*\}/)?.[0];
+    const diffCount = diffCss.match(/\.signoff-diff__count\s*\{[^}]*\}/)?.[0];
+    const bottomDock = dockCss.match(/\.bottom-dock\s*\{[^}]*\}/)?.[0];
+
+    for (const rule of [guidedApp, stage, sessionBar, diffCount, bottomDock]) {
+      expect(rule).toBeTruthy();
+      expect(rule).toContain('position: relative');
+    }
+  });
+});

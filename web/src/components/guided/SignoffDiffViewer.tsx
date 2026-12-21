@@ -224,8 +224,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
   const fileOrder = diff.files.map((file) => file.path);
   const compiledTooLong = compiledAnnotationsTooLong(notes, fileOrder);
   const titles = planTitles(diff.milestones);
-  const defaultOpen = new Set(diff.files.filter((file) => file.priority <= 2).slice(0, 5).map((file) => file.path));
-  const isOpen = (path: string) => openOverrides.get(path) ?? defaultOpen.has(path);
+  const isOpen = (path: string) => openOverrides.get(path) ?? false;
 
   async function loadFull(path: string) {
     if (loads.get(path)?.state === 'loading') return;

@@ -553,4 +553,24 @@ describe('markdown rendering and plain-language descriptions', () => {
     expect(text(htmlZh)).toContain(zhCopy.exitCodeOkHint);
     expect(text(htmlZh)).toContain(zhCopy.exitCodeFailHint);
   });
+
+  test('run-level receipt grid and receipt items constrain width and wrap long commands', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./EvidenceMatrix.css', import.meta.url), 'utf8');
+    const runLevel = css.match(/\.evidence-matrix__run-level\s*\{[^}]*\}/)?.[0];
+    const receipts = css.match(/\.evidence-matrix__receipts\s*\{[^}]*\}/)?.[0];
+    const receiptItem = css.match(/\.evidence-matrix__receipts li\s*\{[^}]*\}/)?.[0];
+    const codeRule = css.match(/\.evidence-matrix code,\s*\.evidence-matrix__output\s*\{[^}]*\}/)?.[0];
+    expect(runLevel).toBeTruthy();
+    expect(receipts).toBeTruthy();
+    expect(receiptItem).toBeTruthy();
+    expect(codeRule).toBeTruthy();
+    expect(runLevel).toContain('grid-template-columns: minmax(0, 1fr)');
+    expect(runLevel).toContain('min-width: 0');
+    expect(receipts).toContain('grid-template-columns: minmax(0, 1fr)');
+    expect(receipts).toContain('min-width: 0');
+    expect(receiptItem).toContain('min-width: 0');
+    expect(receiptItem).toContain('overflow-wrap: anywhere');
+    expect(codeRule).toContain('overflow-wrap: anywhere');
+  });
 });

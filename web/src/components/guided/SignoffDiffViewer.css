@@ -25,6 +25,7 @@
 }
 
 .signoff-diff__count {
+  position: relative;
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;

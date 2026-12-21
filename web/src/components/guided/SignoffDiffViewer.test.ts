@@ -207,8 +207,11 @@ async function mount(overrides: Partial<HarnessProps> = {}, storage?: object) {
   const button = (name: string) => all((el) => el.attributes['data-action'] === name)[0];
   const editorTitle = () => all((el) => (el.attributes.class ?? '').split(' ').includes('signoff-diff__editor-title'))[0]?.textContent;
   const isOpen = (path: string) => section(path).attributes['data-open'] === 'true';
+  const open = async (path: string) => {
+    if (!isOpen(path)) await click(action(section(path), 'toggle'));
+  };
   return { container, props, rerender, all, sections, section, inside, action, lineButton, click, keyDown, textarea, type,
-    hasField: () => textarea() !== undefined, button, editorTitle, isOpen, text: () => container.textContent };
+    hasField: () => textarea() !== undefined, button, editorTitle, isOpen, open, text: () => container.textContent };
 }
 
 describe('views', () => {
@@ -372,22 +375,24 @@ describe('repair risk at sign-off (AC23, AC34, AC35)', () => {
 });
 
 describe('files', () => {
-  test('opens at most the first five files of priority 1 and 2 and toggles the rest', async () => {
+  test('starts with all files collapsed and toggles each file on click', async () => {
     const view = await mount();
-    expect(FILES.filter(({ path }) => view.isOpen(path)).map(({ path }) => path)).toEqual([
-      'src/core.py', 'src/retry.py', 'src/fix_only.py', 'src/p2_a.py', 'src/p2_b.py',
-    ]);
-    expect(view.isOpen('src/p2_c.py')).toBe(false);
-    const toggle = view.action(view.section('src/p2_c.py'), 'toggle');
+    expect(FILES.filter(({ path }) => view.isOpen(path))).toEqual([]);
+    const toggle = view.action(view.section('src/core.py'), 'toggle');
     expect(toggle.attributes['aria-expanded']).toBe('false');
     await view.click(toggle);
-    expect(view.isOpen('src/p2_c.py')).toBe(true);
+    expect(view.isOpen('src/core.py')).toBe(true);
     await view.click(view.action(view.section('src/core.py'), 'toggle'));
     expect(view.isOpen('src/core.py')).toBe(false);
+    const otherToggle = view.action(view.section('src/p2_c.py'), 'toggle');
+    expect(otherToggle.attributes['aria-expanded']).toBe('false');
+    await view.click(otherToggle);
+    expect(view.isOpen('src/p2_c.py')).toBe(true);
   });
 
   test('shows the lines with both numbers, a sign and a type for each line', async () => {
     const view = await mount();
+    await view.open('src/core.py');
     const rows = view.inside(view.section('src/core.py'), (el) => el.tagName === 'TR' && 'data-line-type' in el.attributes);
     expect(rows.map((row) => row.attributes['data-line-type'])).toEqual(['context', 'del', 'context', 'del', 'add', 'context']);
     expect(rows[1].textContent).toBe('11-    old_call()');
@@ -449,6 +454,7 @@ describe('files', () => {
       old_start: 0, old_lines: 0, new_start: 1, new_lines: 1, header: '@@ -0,0 +1 @@',
       lines: [{ type: 'add', old: null, new: 1, text: 'x'.repeat(2000), clipped: true }],
     }] })]) });
+    await view.open('src/long.py');
     expect(view.section('src/long.py').textContent).toContain(EN.lineClipped);
   });
 });
@@ -457,6 +463,7 @@ describe('line notes', () => {
   test('a click on a line number writes a note on that line, quoted with its sign', async () => {
     const storage = memoryStorage();
     const view = await mount({}, storage);
+    await view.open('src/core.py');
     expect(view.text()).toContain(EN.notesHint);
     const button = view.lineButton('src/core.py', 'new', 12);
     expect(button.attributes['aria-label']).toBe(EN.annotateLineNew(12));
@@ -477,6 +484,8 @@ describe('line notes', () => {
 
   test('Shift and a click on another line of the same side and block covers the lines between', async () => {
     const view = await mount();
+    await view.open('src/core.py');
+    await view.open('src/retry.py');
     await view.click(view.lineButton('src/core.py', 'old', 11));
     await view.click(view.lineButton('src/core.py', 'old', 13), { shiftKey: true });
     expect(view.text()).toContain(EN.rangeOld(11, 13));
@@ -504,6 +513,7 @@ describe('line notes', () => {
 
   test('Shift and a click in another block of the same file starts a new one-line selection', async () => {
     const view = await mount({ diff: diffOf([file('src/two.py', { priority: 1, hunks: TWO_HUNKS })]) });
+    await view.open('src/two.py');
     await view.click(view.lineButton('src/two.py', 'new', 2));
     await view.click(view.lineButton('src/two.py', 'new', 22), { shiftKey: true });
     expect(view.editorTitle()).toBe(EN.rangeNew(22, 22));
@@ -513,6 +523,8 @@ describe('line notes', () => {
 
   test('saving, cancelling or opening a note to edit forgets where a Shift range would start', async () => {
     const view = await mount({}, seeded([note({ id: 'n9', path: 'src/retry.py', start: 1, end: 1, text: 'Retry note.' })]));
+    await view.open('src/core.py');
+    await view.open('src/retry.py');
     await view.click(view.lineButton('src/core.py', 'old', 11));
     await view.type('First.');
     await view.click(view.button('save'));
@@ -531,6 +543,7 @@ describe('line notes', () => {
 
   test('cancel closes the field without a note; Esc does the same; both hand focus back to the line', async () => {
     const view = await mount();
+    await view.open('src/core.py');
     await view.click(view.lineButton('src/core.py', 'old', 11));
     await view.type('Never mind.');
     await view.click(view.button('cancel'));
@@ -553,6 +566,7 @@ describe('line notes', () => {
 
   test('saving hands focus back to the line that opened the field, or to the end of an edited note', async () => {
     const view = await mount();
+    await view.open('src/core.py');
     await view.click(view.lineButton('src/core.py', 'new', 12));
     await view.click(view.lineButton('src/core.py', 'new', 10), { shiftKey: true });
     await view.type('Whole function.');
@@ -569,6 +583,8 @@ describe('line notes', () => {
 
   test('a note being written hides while notes are not allowed and comes back with its text', async () => {
     const view = await mount({}, seeded([note({ id: 'n9', path: 'src/retry.py', start: 1, end: 1, text: 'Earlier note.' })]));
+    await view.open('src/core.py');
+    await view.open('src/retry.py');
     await view.click(view.lineButton('src/core.py', 'new', 12));
     await view.type('Half written');
     await view.rerender({ canAnnotate: false });
@@ -594,6 +610,7 @@ describe('line notes', () => {
 
   test('typing a note does not render the viewer again; saving does', async () => {
     const view = await mount();
+    await view.open('src/core.py');
     await view.click(view.lineButton('src/core.py', 'new', 12));
     const before = viewerReads;
     await view.type('W');
@@ -611,6 +628,7 @@ describe('line notes', () => {
 
   test('line numbers say which side they count, and a line with a note says so in words', async () => {
     const view = await mount({}, seeded([note()]));
+    await view.open('src/core.py');
     expect(view.lineButton('src/core.py', 'new', 12).attributes['aria-label']).toBe(EN.annotateLineNew(12));
     expect(view.lineButton('src/core.py', 'old', 11).attributes['aria-label']).toBe(EN.annotateLineOld(11));
     expect(EN.annotateLineNew(12)).not.toBe(EN.annotateLineOld(12));
@@ -620,6 +638,7 @@ describe('line notes', () => {
 
   test('a note can be edited from its line and deleted from the list, which also finds its file', async () => {
     const view = await mount({}, seeded([note(), note({ id: 'n2', path: 'src/retry.py', start: 1, end: 1, text: 'Second.' })]));
+    await view.open('src/core.py');
     expect(controller.annotations).toHaveLength(2);
     const items = view.all((el) => el.attributes['data-annotation-item'] !== undefined);
     expect(items.map((el) => el.attributes['data-annotation-item'])).toEqual(['n1', 'n2']);
@@ -670,6 +689,7 @@ describe('line notes', () => {
   test('at 100 notes no line takes another and the reason is shown', async () => {
     const full = Array.from({ length: MAX_ANNOTATIONS }, (_, index) => note({ id: `n${index}`, start: 12, end: 12 }));
     const view = await mount({}, seeded(full));
+    await view.open('src/core.py');
     expect(view.text()).toContain(EN.limitCount(MAX_ANNOTATIONS));
     const button = view.lineButton('src/core.py', 'new', 10);
     expect(button.hasAttribute('disabled')).toBe(true);
@@ -679,6 +699,7 @@ describe('line notes', () => {
 
   test('a note over 2,000 characters cannot be saved and says why', async () => {
     const view = await mount();
+    await view.open('src/core.py');
     await view.click(view.lineButton('src/core.py', 'new', 10));
     const save = () => view.all((el) => el.attributes['data-action'] === 'save')[0];
     expect(save().hasAttribute('disabled')).toBe(true);
@@ -716,6 +737,7 @@ describe('line notes', () => {
   test('without revision rights line numbers are plain text, no draft shows and storage is untouched', async () => {
     const storage = seeded([note()]);
     const view = await mount({ canAnnotate: false }, storage);
+    await view.open('src/core.py');
     expect(view.all((el) => 'data-line-side' in el.attributes)).toEqual([]);
     expect(view.section('src/core.py').textContent).toContain('12+    new_call()');
     expect(view.text()).not.toContain(note().text);
@@ -728,6 +750,7 @@ describe('line notes', () => {
 
   test('without local storage the viewer still works and says drafts stay on this page', async () => {
     const view = await mount();
+    await view.open('src/core.py');
     expect(view.text()).toContain(EN.storageUnavailable);
     await view.click(view.lineButton('src/core.py', 'new', 12));
     await view.type('Kept in memory.');
@@ -740,6 +763,7 @@ describe('line notes', () => {
   test('when saving a draft fails, the viewer says drafts are not kept on this computer', async () => {
     const storage = { ...memoryStorage(), setItem: vi.fn(() => { throw new Error('quota'); }) };
     const view = await mount({}, storage);
+    await view.open('src/core.py');
     expect(view.text()).not.toContain(EN.storageUnavailable);
     await view.click(view.lineButton('src/core.py', 'new', 12));
     await view.type('Not saved here.');
@@ -751,6 +775,7 @@ describe('line notes', () => {
 
   test('every line button is a real button reachable by keyboard', async () => {
     const view = await mount();
+    await view.open('src/core.py');
     const buttons = view.inside(view.section('src/core.py'), (el) => 'data-line-side' in el.attributes);
     expect(buttons.map((el) => [el.tagName, el.attributes.type, el.attributes['data-line-side'], el.attributes['data-line-number']]))
       .toEqual([

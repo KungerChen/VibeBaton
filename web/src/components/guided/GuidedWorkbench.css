@@ -4,6 +4,7 @@
 }
 
 .guided-app {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -144,15 +145,18 @@
   flex-direction: column;
 }
 
-.guided-workbench__body[data-step='live'] > .guided-workbench__terms > .guided-workbench__live,
-.guided-workbench__stage {
+.guided-workbench__body[data-step='live'] > .guided-workbench__terms > .guided-workbench__live {
   flex: 1 1 0;
   min-height: 22rem;
   height: auto;
 }
 
-/* Sign-Off scrolls inside its stage, so the dock under it stays in view. */
+/* Sign-Off scrolls inside its stage, so the dock under it stays in view and can grow taller. */
 .guided-workbench__stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 10rem;
+  height: auto;
   overflow-y: auto;
 }
 
@@ -314,6 +318,7 @@
 }
 
 .guided-workbench__session-bar {
+  position: relative;
   justify-content: flex-end;
   padding: 0.5rem 1rem;
   background: transparent;

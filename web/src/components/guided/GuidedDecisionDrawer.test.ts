@@ -124,4 +124,24 @@ describe('GuidedDecisionDrawer', () => {
     expect(onStale).toHaveBeenCalledOnce();
     expect(onResolved).not.toHaveBeenCalled();
   });
+
+  test('constrains decision grid tracks and wraps long tokens inside the drawer', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./GuidedDecisionModal.css', import.meta.url), 'utf8');
+    for (const selector of ['.guided-decision', '.guided-decision__context', '.guided-decision__block']) {
+      const escaped = selector.replace('.', '\\.');
+      const rule = css.match(new RegExp(`${escaped}\\s*\\{[^}]*\\}`))?.[0];
+      assert(rule, `missing rule for ${selector}`);
+      expect(rule).toContain('grid-template-columns: minmax(0, 1fr)');
+    }
+    for (const selector of ['.guided-decision__task-title', '.guided-decision__milestone']) {
+      const escaped = selector.replace('.', '\\.');
+      const rule = css.match(new RegExp(`${escaped}\\s*\\{[^}]*\\}`))?.[0];
+      assert(rule, `missing rule for ${selector}`);
+      expect(rule).toContain('overflow-wrap: anywhere');
+    }
+    const codeRule = css.match(/\.guided-decision__paths code,\s*\.guided-decision__issue code\s*\{[^}]*\}/)?.[0];
+    assert(codeRule, 'missing wrapping rule for decision code paths');
+    expect(codeRule).toContain('overflow-wrap: anywhere');
+  });
 });

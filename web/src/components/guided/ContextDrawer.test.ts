@@ -914,4 +914,12 @@ describe('run controls and run decisions name their run', () => {
     expect(zhHtml).toContain('· 前端</span>');
     expect(zhHtml).toContain('· 文案</span>');
   });
+
+  test('constrains drawer panel grid track so wide children cannot widen the column', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./ContextDrawer.css', import.meta.url), 'utf8');
+    const rule = css.match(/\.context-drawer__panel\s*\{[^}]*\}/)?.[0];
+    assert(rule);
+    expect(rule).toContain('grid-template-columns: minmax(0, 1fr)');
+  });
 });
