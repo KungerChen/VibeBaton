@@ -41,7 +41,9 @@ export function assistantChoices(config: AssistantConfig, options: AssistantMode
     for (const row of rows) {
       if (channel === 'api' && !config.probes[destination]?.[row.id]?.plain) continue;
       const limit = config.advanced.context_window_tokens;
-      const window = row.context_window ? (limit === 128_000 ? row.context_window : Math.min(row.context_window, limit)) : limit;
+      const modelWindow = (row as AssistantModelOption & { provider_context_windows?: Record<string, number> })
+        .provider_context_windows?.[provider] ?? row.context_window;
+      const window = modelWindow ? (limit === 128_000 ? modelWindow : Math.min(modelWindow, limit)) : limit;
       choices.push({ ...row, window, channel, provider, destination: channel === 'api' && URL.canParse(destination)
         ? new URL(destination).hostname : destination });
     }

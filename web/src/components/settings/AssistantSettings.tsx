@@ -171,8 +171,9 @@ function destinationFor(
   return config ? defaultDestination(config, models) : '';
 }
 
-function positiveContextWindow(option: AssistantModelOption | undefined): number | null {
-  const cw = option?.context_window;
+function positiveContextWindow(option: AssistantModelOption | undefined, provider: string): number | null {
+  const entry = option as (AssistantModelOption & { provider_context_windows?: Record<string, number> }) | undefined;
+  const cw = entry?.provider_context_windows?.[provider] ?? option?.context_window;
   return typeof cw === 'number' && Number.isFinite(cw) && cw > 0 ? Math.round(cw) : null;
 }
 
@@ -186,21 +187,21 @@ function activeModelContextWindow(
     const cli = models.clis?.find((item) => item.name === draft.cli.provider);
     if (!cli) return null;
     const model = cli.models.find((item) => item.id === draft.cli.model) ?? cli.models[0];
-    return positiveContextWindow(model);
+    return positiveContextWindow(model, cli.name);
   }
   if (draft.mode === 'api') {
     if (draft.api.source === 'custom') {
-      return positiveContextWindow(models.models.find((item) => item.id === draft.api.model));
+      return positiveContextWindow(models.models.find((item) => item.id === draft.api.model), draft.api.source);
     }
     const provider = models.providers.find((item) => item.name === draft.api.source);
     const model = provider?.models.find((item) => item.id === draft.api.model) ?? provider?.models[0];
-    return positiveContextWindow(model);
+    return positiveContextWindow(model, draft.api.source);
   }
   if (!config) return null;
   const probes = config.probes ?? {};
   if (config.api.source === 'custom' && config.api.base_url.trim() && config.api.model.trim()) {
     if (probes[config.api.base_url]?.[config.api.model]?.plain) {
-      return positiveContextWindow(models.models.find((item) => item.id === config.api.model));
+      return positiveContextWindow(models.models.find((item) => item.id === config.api.model), config.api.source);
     }
   }
   for (const provider of models.providers) {
@@ -208,7 +209,7 @@ function activeModelContextWindow(
     if (!baseUrl.trim()) continue;
     for (const model of provider.models) {
       if (model.id.trim() && probes[baseUrl]?.[model.id]?.plain) {
-        return positiveContextWindow(model);
+        return positiveContextWindow(model, provider.name);
       }
     }
   }
@@ -216,7 +217,7 @@ function activeModelContextWindow(
     || (config.cli.provider === option.name && Boolean(config.cli.model)));
   if (!cli) return null;
   const model = cli.models.find((item) => item.id === config.cli.model) ?? cli.models[0];
-  return positiveContextWindow(model);
+  return positiveContextWindow(model, cli.name);
 }
 
 function messageOf(cause: unknown): string {
@@ -309,7 +310,7 @@ export function AssistantSettings({
       return null;
     }
     const nextApi = { ...current.api, base_url: nextBaseUrl, model: nextModel, effort: nextEffort };
-    const cw = positiveContextWindow(selectedOption);
+    const cw = positiveContextWindow(selectedOption, providerName);
     return {
       ...current,
       api: nextApi,
@@ -523,7 +524,7 @@ export function AssistantSettings({
     const effort = current.provider === cli.name && allowed.includes(current.effort ?? '')
       ? current.effort : null;
     const nextCli = { provider: cli.name, model, effort };
-    const cw = positiveContextWindow(modelOption);
+    const cw = positiveContextWindow(modelOption, cli.name);
     update({ cli: nextCli, advanced: withModelContextWindow({ ...draft, cli: nextCli }, cw) });
   }
 
@@ -531,7 +532,7 @@ export function AssistantSettings({
     if (!draft) return;
     const effort = model.efforts.includes(draft.cli.effort ?? '') ? draft.cli.effort : null;
     const nextCli = { ...draft.cli, model: model.id, effort };
-    const cw = positiveContextWindow(model);
+    const cw = positiveContextWindow(model, draft.cli.provider);
     update({ cli: nextCli, advanced: withModelContextWindow({ ...draft, cli: nextCli }, cw) });
   }
 
@@ -553,7 +554,7 @@ export function AssistantSettings({
       model,
       effort,
     };
-    const cw = source === 'custom' ? null : positiveContextWindow(selectedOption);
+    const cw = source === 'custom' ? null : positiveContextWindow(selectedOption, source);
     update({
       api: nextApi,
       advanced: withModelContextWindow({ ...draft, api: nextApi }, cw),
@@ -567,7 +568,7 @@ export function AssistantSettings({
     if (!draft) return;
     const effort = model.efforts.includes(draft.api.effort ?? '') ? draft.api.effort : null;
     const nextApi = { ...draft.api, model: model.id, effort };
-    const cw = positiveContextWindow(model);
+    const cw = positiveContextWindow(model, draft.api.source);
     update({ api: nextApi, advanced: withModelContextWindow({ ...draft, api: nextApi }, cw) });
   }
 

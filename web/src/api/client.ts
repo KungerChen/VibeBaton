@@ -467,6 +467,10 @@ export interface ModelCatalogEntry {
   status: 'latest' | 'legacy' | 'synced';
   cost_tier: 'flagship' | 'standard' | 'eco';
   rank: number;
+  /** Generic context window when no provider-specific entry applies. */
+  context_window?: number;
+  /** Per-provider context windows; each provider's own window wins over context_window. */
+  provider_context_windows?: Record<string, number>;
   efforts: string[];
   default_effort: string;
   /** Allowed efforts per provider; an empty list means the tool takes no effort at all. */

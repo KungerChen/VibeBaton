@@ -7,7 +7,7 @@ import { collectElements, stubTestDom, type TestElement } from '../../testSuppor
 import { resolveAssistantConnection } from './AssistantRoot';
 import { createAssistantStore } from './assistantStore';
 import { AssistantToolbar, assistantChoices } from './AssistantToolbar';
-import type { AssistantConfig, AssistantModelsResponse } from './types';
+import type { AssistantConfig, AssistantModelOption, AssistantModelsResponse } from './types';
 
 const CONFIG: AssistantConfig = {
   mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: 'low' },
@@ -19,6 +19,17 @@ const MODELS: AssistantModelsResponse = {
   source: 'custom', providers: [], models: [], allow_manual: true, readiness: [],
   clis: [{ name: 'codex_sub', tool: 'Codex', args: [], models: [{ id: 'gpt-6', label: 'GPT-6', efforts: ['low', 'high'] }] }],
 };
+function windowedModel(
+  id: string, label: string,
+  extra: { context_window?: number; provider_context_windows?: Record<string, number> } = {},
+): AssistantModelOption {
+  return { id, label, efforts: ['low'], ...extra } as AssistantModelOption;
+}
+
+const PROBE_OK = {
+  plain: true, sse_text: false, tools: false, stream_tools: false, timestamp: '2026-12-06T00:00:00Z', reason: '',
+};
+
 // 与 ComposerGhostInput 的 POPUP 选择器同义：测试 DOM 不支持 :not()，按属性逐项判断。
 const isOpenPopup = (el: TestElement) => el.hasAttribute('data-assistant-popup')
   && el.getAttribute('aria-hidden') !== 'true' && !el.hasAttribute('hidden');
@@ -60,6 +71,95 @@ async function mount() {
   }
   return { doc, root, panel, control, surfaces, press, click, assistantClose };
 }
+
+test('assistantChoices reads provider_context_windows by channel and keeps the fallbacks', () => {
+  const windows = {
+    alpha_http: 400_000,
+    beta_http: 750_000,
+    codex_sub: 300_000,
+    claude_sub: 600_000,
+  };
+  const urls = {
+    alpha_http: 'https://alpha.example/v1',
+    beta_http: 'https://beta.example/v1',
+    fallback_http: 'https://fallback.example/v1',
+    missing_http: 'https://missing.example/v1',
+    plain_http: 'https://plain.example/v1',
+  };
+  const models: AssistantModelsResponse = {
+    ...structuredClone(MODELS),
+    providers: [
+      {
+        name: 'alpha_http', base_url: urls.alpha_http,
+        models: [windowedModel('shared', 'Shared', {
+          context_window: 128_000, provider_context_windows: windows,
+        })],
+      },
+      {
+        name: 'beta_http', base_url: urls.beta_http,
+        models: [windowedModel('shared', 'Shared', {
+          context_window: 128_000, provider_context_windows: windows,
+        })],
+      },
+      {
+        name: 'fallback_http', base_url: urls.fallback_http,
+        models: [windowedModel('shared', 'Shared', { context_window: 256_000 })],
+      },
+      {
+        name: 'missing_http', base_url: urls.missing_http,
+        models: [windowedModel('shared', 'Shared', {
+          context_window: 220_000, provider_context_windows: { other_http: 999_000 },
+        })],
+      },
+      {
+        name: 'plain_http', base_url: urls.plain_http,
+        models: [{ id: 'plain', label: 'Plain', efforts: ['low'] }],
+      },
+    ],
+    clis: [
+      {
+        name: 'codex_sub', tool: 'codex', args: [],
+        models: [windowedModel('shared-cli', 'Shared CLI', {
+          context_window: 128_000, provider_context_windows: windows,
+        })],
+      },
+      {
+        name: 'claude_sub', tool: 'claude', args: [],
+        models: [windowedModel('shared-cli', 'Shared CLI', {
+          context_window: 128_000, provider_context_windows: windows,
+        })],
+      },
+    ],
+  };
+  const config: AssistantConfig = {
+    ...structuredClone(CONFIG),
+    probes: Object.fromEntries(Object.values(urls).map((url) => [url, { shared: PROBE_OK, plain: PROBE_OK }])),
+  };
+
+  const choices = assistantChoices(config, models, null);
+  const windowOf = (channel: 'api' | 'cli', provider: string) => choices
+    .find((choice) => choice.channel === channel && choice.provider === provider)?.window;
+
+  expect(windowOf('api', 'alpha_http')).toBe(400_000);
+  expect(windowOf('api', 'beta_http')).toBe(750_000);
+  expect(windowOf('api', 'fallback_http')).toBe(256_000);
+  expect(windowOf('api', 'missing_http')).toBe(220_000);
+  expect(windowOf('api', 'plain_http')).toBe(128_000);
+  expect(windowOf('cli', 'codex_sub')).toBe(300_000);
+  expect(windowOf('cli', 'claude_sub')).toBe(600_000);
+
+  const capped = assistantChoices({
+    ...config,
+    advanced: { ...config.advanced, context_window_tokens: 300_000 },
+  }, models, null);
+  const cappedWindowOf = (channel: 'api' | 'cli', provider: string) => capped
+    .find((choice) => choice.channel === channel && choice.provider === provider)?.window;
+  expect(cappedWindowOf('api', 'alpha_http')).toBe(300_000);
+  expect(cappedWindowOf('api', 'beta_http')).toBe(300_000);
+  expect(cappedWindowOf('api', 'fallback_http')).toBe(256_000);
+  expect(cappedWindowOf('api', 'plain_http')).toBe(300_000);
+  expect(cappedWindowOf('cli', 'claude_sub')).toBe(300_000);
+});
 
 test('menus portal through ui/Menu, keep the panel marker, clamp to the viewport and close before the assistant', async () => {
   const { doc, root, panel, control, surfaces, press, click, assistantClose } = await mount();
