@@ -1,10 +1,11 @@
 import { Term } from '../term/Term';
-import { useId } from 'react';
+import { useId, useRef } from 'react';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../theme';
 import { DEFAULT_EXPRESSION_STYLE, setExpressionStyle, useExpressionStyle } from '../../lib/expressionStyle';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
+import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { setTypewriterOn, useTypewriterPref } from '../guided/typewriterStore';
 import { useTermLensStore, setTermLensOn, resetKnownTerms } from '../term/termStore';
@@ -54,6 +55,7 @@ export function Preferences() {
     soundVolume, setSoundVolume, previewSound } = useTheme();
   const { on, knownTermIds } = useTermLensStore();
   const typewriter = useTypewriterPref();
+  const themeOrigin = useRef<HTMLElement | null>(null);
   const volume = Math.round(soundVolume * 100);
   const count = locale === 'zh' ? `（${knownTermIds.length}）` : ` (${knownTermIds.length})`;
 
@@ -61,18 +63,18 @@ export function Preferences() {
     <p className="settings-hint">{layout.deviceNote} <ScopeBadge scope="device" /></p>
     <SettingsGroup id="settings-appearance" title={layout.appearance}>
       <SettingsRow label={copy.theme} description={layout.themeHelp}>
-        <div className="settings-segmented" role="group" aria-label={copy.theme}>{(['light', 'dark'] as const).map((value) =>
-          <button key={value} type="button" data-pref-theme={value} aria-pressed={theme === value}
-            onClick={(event) => setTheme(value, event.currentTarget)}>{copy[value]}</button>)}</div>
+        <span onClickCapture={(event) => { themeOrigin.current = event.target as HTMLElement; }}>
+          <Segmented aria-label={copy.theme} value={theme} onChange={(value) => setTheme(value, themeOrigin.current)}
+            options={(['light', 'dark'] as const).map((value) => ({ value, label: copy[value] }))} />
+        </span>
       </SettingsRow>
       <SettingsRow label={copy.language} description={layout.languageHelp}>
-        <div className="settings-segmented" role="group" aria-label={copy.language}>{(['en', 'zh'] as const).map((value) =>
-          <button key={value} type="button" data-pref-locale={value} aria-pressed={locale === value}
-            onClick={() => setLocale(value)}>{value === 'en' ? 'English' : '中文'}</button>)}</div>
+        <Segmented aria-label={copy.language} value={locale} onChange={setLocale}
+          options={(['en', 'zh'] as const).map((value) => ({ value, label: value === 'en' ? 'English' : '中文' }))} />
       </SettingsRow>
       <SettingsRow label={copy.motion} description={layout.motionHelp}>
-        <div className="settings-segmented" role="group" aria-label={copy.motion}>{(['system', 'full', 'reduced'] as const).map((value) =>
-          <button key={value} type="button" data-pref-motion={value} aria-pressed={motionPreference === value} onClick={() => setMotionPreference(value)}>{copy[value]}</button>)}</div>
+        <Segmented aria-label={copy.motion} value={motionPreference} onChange={setMotionPreference}
+          options={(['system', 'full', 'reduced'] as const).map((value) => ({ value, label: copy[value] }))} />
       </SettingsRow>
     </SettingsGroup>
     <ExpressionPreferences />

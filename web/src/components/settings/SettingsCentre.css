@@ -32,14 +32,14 @@
   padding: 0.75rem;
   border-inline-end: 1px solid var(--border);
 }
-.settings-centre button:not([class]), .settings-centre form > input:not([class]) {
+.settings-centre button:not([class]):not([role='radio']), .settings-centre form > input:not([class]) {
   padding: 0.375rem 0.5rem;
   border: 1px solid var(--border-strong);
   border-radius: 0.4rem;
   background: var(--card);
 }
 .settings-centre nav button:not([class]) { border-color: transparent; text-align: start; }
-.settings-centre button:is([aria-current='page'], [aria-pressed='true'], [aria-checked='true']):not([class]) {
+.settings-centre button:is([aria-current='page'], [aria-pressed='true'], [aria-checked='true']):not([class]):not([role='radio']) {
   background: var(--selected-bg);
   border-color: var(--selected-border);
   color: var(--selected-fg);
@@ -165,25 +165,6 @@
 .settings-item__description { margin: 0; color: var(--muted-foreground); font-size: var(--fs-meta); line-height: 1.5; }
 .settings-item__control { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 0.5rem; min-width: 0; }
 .settings-item[data-stacked] .settings-item__control { justify-content: flex-start; }
-/* Two or three mutually exclusive choices read as one segmented control. */
-.settings-segmented {
-  display: inline-flex;
-  padding: 0.125rem;
-  border: 1px solid var(--border-strong);
-  border-radius: 0.55rem;
-  background: var(--card);
-}
-.settings-centre .settings-segmented button {
-  padding: 0.25rem 0.75rem;
-  border: 0;
-  border-radius: 0.4rem;
-  background: transparent;
-  color: var(--muted-foreground);
-}
-.settings-centre .settings-segmented button[aria-pressed='true'], .settings-centre .settings-segmented button[aria-checked='true'] {
-  background: var(--selected-bg);
-  color: var(--selected-fg);
-}
 .settings-item--action { display: flex; justify-content: flex-end; }
 .settings-volume { width: 9rem; accent-color: var(--primary); }
 .settings-volume__value { min-width: 2.5rem; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
@@ -198,14 +179,6 @@
 .settings-pill[data-state='set'], .settings-pill[data-state='doctorOk'] { border-color: var(--muted-foreground); color: var(--text-strong); }
 .settings-pill[data-state='doctorFailed'] { border-color: var(--status-failed-border); color: var(--status-failed); }
 .settings-fieldset { display: grid; gap: 1.5rem; min-width: 0; margin: 0; padding: 0; border: 0; }
-.settings-centre .settings-segmented label {
-  padding: 0.25rem 0.75rem;
-  border-radius: 0.4rem;
-  color: var(--muted-foreground);
-  cursor: pointer;
-}
-.settings-centre .settings-segmented label:has(input:checked) { background: var(--selected-bg); color: var(--selected-fg); }
-.settings-centre .settings-segmented label:has(input:focus-visible) { outline: 2px solid var(--ring); outline-offset: 1px; }
 /* A row that opens in place: the summary reads like any other row, with the current value on the right. */
 .settings-details { grid-template-columns: minmax(0, 1fr); }
 .settings-details > summary {
