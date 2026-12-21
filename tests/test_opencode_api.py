@@ -512,7 +512,11 @@ class TestAssistantOpenCodeResolution(unittest.TestCase):
             catalog = model_catalog.get_model_catalog(cache_path=cache_file)
             by_id = {entry["id"]: entry for entry in catalog["models"]}
             self.assertEqual(by_id["deepseek-v4.1-flash"].get("context_window"), 1_000_000)
-            self.assertEqual(by_id["custom-oc-model"].get("context_window"), 320_000)
+            self.assertEqual(
+                by_id["custom-oc-model"].get("provider_context_windows"),
+                {"opencode_http": 320_000},
+            )
+            self.assertIsNone(by_id["custom-oc-model"].get("context_window"))
 
             project = BatonConfig(
                 daemon=DaemonSettings(),
