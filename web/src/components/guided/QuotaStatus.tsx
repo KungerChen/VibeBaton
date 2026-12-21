@@ -3,10 +3,11 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
 import {
   activeCooldowns, buildProviderQuotaView, cooldownRemainingSec, formatCountdownLabel, formatResetClock,
-  type ChannelCooldown, type QuotaRowInput,
+  type ChannelCooldown,
 } from '../../lib/providerQuota';
+import type { ProviderQuotaEntry } from '../../types/graph';
 
-export type { QuotaRowInput };
+export type QuotaRowInput = ProviderQuotaEntry | Record<string, unknown>;
 export type NormalizedQuotaKind = ChannelCooldown['kind'];
 
 export interface NormalizedProviderQuota {
@@ -23,10 +24,8 @@ export { formatResetClock };
 function toNormalizedQuota(entry: ChannelCooldown, nowSec: number): NormalizedProviderQuota {
   const billing = entry.kind === 'billing_exhausted';
   return {
-    provider: entry.provider,
-    displayName: formatProviderDisplay(entry.provider),
-    kind: entry.kind,
-    targetSec: billing ? null : entry.until,
+    provider: entry.provider, displayName: formatProviderDisplay(entry.provider),
+    kind: entry.kind, targetSec: billing ? null : entry.until,
     remainingSec: cooldownRemainingSec(entry, nowSec),
     summary: entry.summary,
   };
@@ -37,8 +36,18 @@ export function activeProviderQuotas(
   quotas: readonly QuotaRowInput[] | null | undefined,
   nowSec: number,
 ): NormalizedProviderQuota[] {
-  const view = buildProviderQuotaView({ cooldowns: quotas ?? [], nowSec });
-  return activeCooldowns(view).map((entry) => toNormalizedQuota(entry, nowSec));
+  const numeric = (value: unknown) => typeof value === 'number' ? value : null;
+  const cooldowns = quotas?.map((row): ProviderQuotaEntry => ({
+    provider: typeof row.provider === 'string' ? row.provider : '',
+    cooldown_until: numeric(row.cooldown_until) ?? 0,
+    consecutive_429s: numeric(row.consecutive_429s) ?? 0,
+    reset_at: numeric(row.reset_at),
+    updated_at: numeric(row.updated_at),
+    last_rate_limit_at: numeric(row.last_rate_limit_at),
+    quota_kind: typeof row.quota_kind === 'string' ? row.quota_kind : '',
+    rate_limit_summary: typeof row.rate_limit_summary === 'string' ? row.rate_limit_summary : '',
+  }));
+  return activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec })).map(entry => toNormalizedQuota(entry, nowSec));
 }
 
 export function formatQuotaPillText(entry: NormalizedProviderQuota, locale: Locale, nowSec: number): string {

@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { expect, expectTypeOf, test } from 'vitest';
 import type { ProviderQuotaEntry } from '../types/graph';
 import {
   activeCooldowns, buildProviderQuotaView, formatCooldownText, formatRemainingPercent, formatResetClock,
@@ -64,15 +64,9 @@ test('空数据和无效数字不产生默认域', () => {
   expect(buildProviderQuotaView({ accounts: [empty], nowSec: 100 }).byProvider.size).toBe(0);
 });
 
-test('兼容旧渠道记录，忽略无效供应商和非文本摘要', () => {
-  const cooldowns = [
-    { provider: 42, cooldown_until: 200 },
-    { provider: ' alpha ', cooldown_until: 130, rate_limit_summary: 429 },
-  ];
-  expect(activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec: 100 }))).toEqual([{
-    domain: 'channel_cooldown', provider: 'alpha', kind: 'cooldown',
-    until: 130, consecutive429s: 0, summary: '',
-  }]);
+test('核心冷却接口只接收完整渠道记录', () => {
+  expectTypeOf(normalizeChannelCooldown).parameter(0).toEqualTypeOf<ProviderQuotaEntry>();
+  expectTypeOf<Parameters<typeof buildProviderQuotaView>[0]['cooldowns']>().toEqualTypeOf<readonly ProviderQuotaEntry[] | undefined>();
 });
 
 test('重置时间优先，余额告警不显示倒计时', () => {

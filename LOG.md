@@ -7332,3 +7332,9 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 
 2026-12-21 15:41 PST，baton/4d11c4/ms-m2，基于 38dfd680 修复 M2 生产 +1018、总 +2305 超限。providerQuota 统一兼容旧记录，QuotaStatus 和 QuotaPopover 去掉中间转换，ProjectPricing 复用渠道排序及状态格式，合并重复布局与测试准备。新增无效字段兼容和两渠道先后到期断言。
 原参数六道门禁本地通过。定向 41 项，前端全量 225 文件 3638 项，类型、位置索引、构建通过。构建有大分块提示。相对 b6c30572 生产 +942、测试 +1245、总 +2187，首屏 gzip 588702 字节。未做真实浏览器验收。已自测，待审核节点复验和用户验收。回退参考为上述基点对应七个前端文件的本轮差异。
+
+## 20261221-154824-p35-m2-contract
+
+2026-12-21 15:48 PST，baton/4d11c4/ms-m2，基于 2adfb329 修复 M2-T05。providerQuota.ts 恢复两个 ProviderQuotaEntry 入参契约，QuotaStatus 兼容旧记录，QuotaPopover 仅映射渠道字段。旧记录测试移到适配层。两条新类型断言修复前均报 TS2344，修复后通过。
+六条登记命令本地通过。定向 42 项，全量前端 225 文件 3639 项，类型、位置索引、构建通过，构建仍有大分块提示。相对 b6c30572 生产 +950，总 +2199，预算脚本主包 gzip 588844 字节。未做浏览器验收。回退参考为上述基点的五个前端文件差异。
+AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上下文。engine_review.py 核验冻结命令，未执行未登记的 Python 全量。宿主需在 M2 保留六条命令并追加 G7 `python -I -B -X utf8 scripts/run_wsl_regression.py --milestone`，对新候选重新审核并核验回执。RFC 不变，待复审和用户验收。

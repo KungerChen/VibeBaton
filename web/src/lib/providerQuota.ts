@@ -54,9 +54,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-export type QuotaRowInput = ProviderQuotaEntry | Record<string, unknown>;
-
-export function normalizeChannelCooldown(entry: QuotaRowInput, nowSec: number): ChannelCooldown | null {
+export function normalizeChannelCooldown(entry: ProviderQuotaEntry, nowSec: number): ChannelCooldown | null {
   const provider = typeof entry.provider === 'string' ? entry.provider.trim() : '';
   if (!provider) return null;
   const reset = finite(entry.reset_at);
@@ -115,7 +113,7 @@ export function normalizeAssistantLocal(
 
 /** 时间推进时用同一批原始输入和新的 nowSec 重建快照。 */
 export function buildProviderQuotaView(input: {
-  cooldowns?: readonly QuotaRowInput[];
+  cooldowns?: readonly ProviderQuotaEntry[];
   accounts?: readonly unknown[];
   ledgers?: Record<string, LedgerLike>;
   nowSec: number;

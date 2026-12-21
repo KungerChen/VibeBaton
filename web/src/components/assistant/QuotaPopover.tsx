@@ -78,7 +78,8 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
   const account = quota ? normalizeAccountQuota(quota) : null;
   // Only cooldown_until belongs to the channel. reset_at belongs to the account.
   const cooldown = quota && normalizeChannelCooldown({
-    provider: quota.provider, cooldown_until: quota.cooldown_until,
+    provider: quota.provider, cooldown_until: quota.cooldown_until ?? 0,
+    consecutive_429s: 0, reset_at: null, quota_kind: 'window_cooldown', rate_limit_summary: '',
   }, nowSec);
   useLiveClock(!!cooldown);
   const local = quota?.local_ledger && quota.provider.trim()

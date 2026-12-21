@@ -141,3 +141,13 @@ describe('QuotaStatus', () => {
     expect(await demoClient.refreshQuotas()).toEqual([]);
   });
 });
+
+test('兼容旧渠道记录，忽略无效供应商和非文本摘要', () => {
+  const cooldowns = [
+    { provider: 42, cooldown_until: 200 },
+    { provider: ' alpha ', cooldown_until: 130, rate_limit_summary: 429 },
+  ];
+  expect(activeProviderQuotas(cooldowns, 100)).toEqual([{
+    provider: 'alpha', displayName: 'alpha', kind: 'cooldown', targetSec: 130, remainingSec: 30, summary: '',
+  }]);
+});
