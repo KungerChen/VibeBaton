@@ -1,6 +1,7 @@
 import { Term } from '../term/Term';
 import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import type { LaunchReadinessResult } from './launchReadiness';
+import { type ReactNode, createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
   ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, LaunchNotReadyEntry, PanelSpecialist,
   ModelCatalogResponse, ProjectSize, RecommendedLineup, RoleFallbackWarning, SavedLineupProfile, UpgradeQuery, WorkflowLineup, WorkflowMode,
@@ -386,7 +387,22 @@ export interface LaunchUpgradeContext {
   sceneMode: Pick<SceneModeResponse, 'state' | 'customized' | 'table' | 'saved_table' | 'adjustments'> | (() => Promise<SceneModeResponse>);
 }
 
-export interface GuidedLaunchBarProps {
+export interface LaunchShellSlots {
+  /** App 负责请求场景推荐并处理选择和隐藏，工作台只提供挂载位置。 */
+  sceneOffer?: ReactNode;
+  policySlot?: ReactNode;
+}
+
+export interface LaunchShellProps extends LaunchShellSlots {
+  /** 工作台按当前阵容统一计算，胶囊与发车栏共享结果。 */
+  launchResult?: LaunchReadinessResult;
+  active?: boolean;
+  /** 打开本页配置或通过 App 的设置深链进入渠道页。 */
+  onOpenSetup?(): void;
+  onOpenProviders?(): void;
+}
+
+export interface GuidedLaunchBarProps extends LaunchShellProps {
   lineupEditorRequested?: boolean;
   onLineupEditorOpened?(): void;
   upgradeSession?: import('./GuidedWorkbench').ModelUpgradeSession;
@@ -901,7 +917,7 @@ export function GuidedLaunchBar({
   providers, catalog, profiles, pending, disabled, locked = false, onLineupChange, onModeChange,
   onSwitch, onDismissSwitch, onLaunch, primary = true,
   flow, leanFlow, leanTeam = false, confirmation: confirmationView, onConfirm, onCancelConfirm, budget, runLimits,
-  configIsDefault, onOpenBudget, sceneModeOn, onOpenSceneSettings,
+  launchResult, active = true, sceneOffer, policySlot, configIsDefault, onOpenBudget, sceneModeOn, onOpenSceneSettings,
   onBindingRowChange, approvalPolicy: suppliedPolicy, approvalPolicyInherited: suppliedInheritance, savedLaunch: suppliedLaunch,
   pauseAfterPlan, repairPreview, budgetSource,
 }: GuidedLaunchBarProps) {
@@ -1181,7 +1197,7 @@ export function GuidedLaunchBar({
   const launchDisabled = disabled || pending || awaitingCrossReview || applying;
   const crossReviewConfirm = primary && mode === 'panel' && !controlsDisabled && crossReviewState?.status === 'confirming'
     ? crossReviewState : null;
-  const confirmation = primary && !crossReviewConfirm ? confirmationView : null;
+  const confirmation = active && primary && !crossReviewConfirm ? confirmationView : null;
   // A changed team needs a fresh query, but only opening the card starts a background scan.
   const refreshRequested = useRef(false);
   useLayoutEffect(() => {
@@ -1240,7 +1256,9 @@ export function GuidedLaunchBar({
   }, []);
 
   return (
-    <section ref={cardRef} className="guided-launch-bar" aria-label={copy.launch.title}>
+    <section ref={cardRef} className="guided-launch-bar" aria-label={copy.launch.title}
+      data-state={launchResult?.state} data-pending-count={launchResult?.pendingCount}>
+      {active && !confirmationView ? sceneOffer : null}
       {!confirmationView && approval?.budget?.conflict && (
         <p role="alert">{messages.unattended.UNATTENDED_PREVIEW_CHANGED}</p>
       )}
@@ -1661,7 +1679,7 @@ export function GuidedLaunchBar({
         </div>
         {confirmationView ? null : (
           <button type="button" className="guided-launch-bar__launch" disabled={launchDisabled}
-            data-primary={primary && !crossReviewConfirm ? 'true' : undefined} onClick={onLaunch}>
+            data-primary={active && primary && !crossReviewConfirm ? 'true' : undefined} onClick={onLaunch}>
             {pending ? copy.launch.launching : copy.launch.action}
           </button>
         )}
@@ -1791,6 +1809,7 @@ export function GuidedLaunchBar({
           {confirmation.missingSections ? (
             <p className="guided-launch-bar__confirm-warning" role="alert">{confirmation.missingSections}</p>
           ) : null}
+          <div data-launch-policy-slot="true">{policySlot}</div>
           <div className="guided-launch-bar__confirm-actions">
             <button type="button" className="guided-setup__button" disabled={pending || applying} onClick={onCancelConfirm}>
               {copy.launch.back}

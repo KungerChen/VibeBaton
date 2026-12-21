@@ -58,7 +58,8 @@ import {
   type GuidedDecisionOption,
 } from './GuidedDecisionModal';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
-import { fallbackWarningText, LaunchApprovalContext, type LaunchApprovalFields } from './GuidedLaunchBar';
+import { launchReadiness } from './launchReadiness';
+import { type LaunchShellSlots, fallbackWarningText, LaunchApprovalContext, type LaunchApprovalFields } from './GuidedLaunchBar';
 import { GuidedSetupStep, workspaceReadiness, type SetupReadinessInput, type SetupReadinessReport } from './GuidedSetupStep';
 import { GuidedSignOffPanel, loadSignOffLineage, type SignOffDeliverable, type SignOffSummary } from './GuidedSignOffPanel';
 import { useRepairSummary } from './FailureRecoverySection';
@@ -807,7 +808,7 @@ export interface ModelUpgradeSession {
   onSkip(fingerprints: readonly string[]): void;
 }
 
-export interface GuidedWorkbenchProps {
+export interface GuidedWorkbenchProps extends LaunchShellSlots {
   /** The app keeps the workbench mounted while the Lab is open. */
   active?: boolean;
   route?: Exclude<Route, { view: 'settings' }> | null;
@@ -871,7 +872,7 @@ export interface GuidedWorkbenchProps {
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 const RecoveryDialog = lazy(() => import('./RecoveryDialog'));
 
-export function useGuidedWorkbenchView({ active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
+export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
@@ -1143,6 +1144,11 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
   const authUnverified = useMemo(() => unverifiedProviderIds(setupInput), [setupInput]);
   const readiness = setupReport ? workspaceReadiness(setupReport.input, team) : null;
   const checkFailed = recheckFailed || (setupReport !== null && readiness === null && !setupReport.checking);
+  const launchResult = launchReadiness({
+    readiness, failed: checkFailed, checking: setupReport?.checking ?? true,
+    quotas: topQuotas, nowSec: quotaNowSec,
+    requiredProviders: Object.values(team && Object.keys(team).length ? team : setupInput?.recommended?.roles ?? {}),
+  });
   const setupMounted = Boolean(session || apiMode === 'demo' || (apiMode === undefined && !guidedSession.loading));
   // A ready workspace still needs the wizard while the first team awaits consent.
   const advancing = readiness?.state === 'ready' && !checkFailed && Boolean(session) && !guidedSession.error;
@@ -2274,7 +2280,7 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
               {copy.inbox.archive}
             </button>
           ) : null}
-          <ReadinessCapsule locale={locale} readiness={readiness} failed={checkFailed} checking={setupReport?.checking ?? true}
+          <ReadinessCapsule launchResult={launchResult} locale={locale} readiness={readiness} failed={checkFailed} checking={setupReport?.checking ?? true}
             workspacePath={setupReport?.input.workspace?.path ?? workspacePath} expanded={setupShown}
             quotas={topQuotas} nowSec={quotaNowSec}
             onToggle={() => setSetupOpen((open) => !open)}
@@ -2413,7 +2419,8 @@ export function useGuidedWorkbenchView({ active = true, locale, client, runClien
                 <GuidedBrainstormStep
                   key={restoredDraftVersion}
                   locale={locale}
-                  suppressPrimary={primaryTarget !== 'brainstorm'}
+                  active={active} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
+                  suppressPrimary={!active || primaryTarget !== 'brainstorm'}
                   lineup={lineup}
                   api={brainstormApi}
                   services={client}

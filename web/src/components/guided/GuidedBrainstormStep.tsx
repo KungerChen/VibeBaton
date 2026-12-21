@@ -46,7 +46,7 @@ import scenarioList from './brainstormScenarios.json';
 import { MarkdownView, MarkdownInline } from '../ui/MarkdownView';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
-import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection } from './GuidedLaunchBar';
+import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { repairLaunchFields, repairSlotRows, useRepairPreview, type RepairPreviewFetch, type RepairPreviewView } from './repairPreview';
@@ -365,7 +365,7 @@ type BrainstormLabels = (typeof MESSAGES)['en']['guided']['brainstorm'];
 
 export type LineupDraft = Pick<SavedLineupProfile, 'roles' | 'model_overrides' | 'panelists'>;
 
-export interface GuidedBrainstormStepProps {
+export interface GuidedBrainstormStepProps extends LaunchShellProps {
   firstUse?: import('./GuidedWorkbench').FirstUseState;
   onLastUsedSaved?(): void;
   lineupEditorRequested?: boolean;
@@ -407,13 +407,10 @@ export interface GuidedBrainstormStepProps {
   sceneTable?: SceneTable | null;
   onSceneModeUpdated?(sceneMode: SceneModeResponse): void;
   onOpenSceneSettings?(): void;
-  onOpenProviders?(): void;
   launchBlockCode?: string;
   lineupDraftRef?: React.RefObject<LineupDraft | null>;
   /** Why the workspace cannot build right now (readiness is blocked); starting stays disabled while set. */
   launchBlock?: string | null;
-  /** Opens the Workspace & Tools wizard, where `launchBlock` is fixed. */
-  onOpenSetup?(): void;
   /** Checks readiness again right before a new launch; false stops it before anything is saved or sent. */
   checkReadiness?(lineup: WorkflowLineup): Promise<boolean>;
 }
@@ -732,7 +729,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   onBusyChange,
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
-  onOpenSetup, onOpenProviders, launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
+  launchResult, active = true, sceneOffer, policySlot, onOpenSetup, onOpenProviders,
+  launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
   const labels = MESSAGES[locale].guided.brainstorm;
@@ -1047,7 +1045,9 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   // The launch sends exactly this request (or the saved pending one), and the card and its confirmation show it.
   const markdown = pendingLaunch?.rfc_markdown ?? (pasting ? rfc.markdown : turn?.rfc_markdown ?? '');
   const reviewedRfc = confirmationState?.rfc === markdown;
-  const confirming = reviewedRfc && confirmationState.open;
+  // 当前草稿持有确认状态，离开页面只关闭确认区。
+  useEffect(() => { if (!active) closeConfirmation(); }, [active]);
+  const confirming = active && reviewedRfc && confirmationState.open;
   const readProjectDefaults = showLaunchCard || showPasteEditor;
   useEffect(() => {
     if (!readProjectDefaults) return;
@@ -1854,6 +1854,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         )}
         {shownRecommendation ? (
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
+            active={active} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
+            onOpenSetup={onOpenSetup} onOpenProviders={onOpenProviders}
             primary={!suppressPrimary}
             lineupEditorRequested={lineupEditorRequested}
             onLineupEditorOpened={onLineupEditorOpened}
