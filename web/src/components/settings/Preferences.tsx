@@ -63,8 +63,14 @@ export function Preferences() {
     <p className="settings-hint">{layout.deviceNote} <ScopeBadge scope="device" /></p>
     <SettingsGroup id="settings-appearance" title={layout.appearance}>
       <SettingsRow label={copy.theme} description={layout.themeHelp}>
-        <span onClickCapture={(event) => { themeOrigin.current = event.target as HTMLElement; }}>
-          <Segmented aria-label={copy.theme} value={theme} onChange={(value) => setTheme(value, themeOrigin.current)}
+        <span
+          onClickCapture={(event) => { themeOrigin.current = event.target as HTMLElement; }}
+          onKeyDownCapture={() => { themeOrigin.current = null; }}>
+          <Segmented aria-label={copy.theme} value={theme} onChange={(value) => {
+            const origin = themeOrigin.current ?? (typeof document !== 'undefined' ? document.activeElement as HTMLElement | null : null);
+            themeOrigin.current = null;
+            setTheme(value, origin);
+          }}
             options={(['light', 'dark'] as const).map((value) => ({ value, label: copy[value] }))} />
         </span>
       </SettingsRow>

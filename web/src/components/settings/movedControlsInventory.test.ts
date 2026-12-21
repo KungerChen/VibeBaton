@@ -517,7 +517,10 @@ describe('mounted Settings Centre', () => {
       profiles: [], last_used: { ...props.lineup, profile_id: null, profile_name: null, panel_auto_team: false, updated_at: 1 },
     });
     await renderSection('project');
-    for (const key of ['eco', 'balanced', 'performance']) find((el) => el.attributes['data-budget-option'] === key);
+    for (const key of ['eco', 'balanced', 'max_quality'] as const) {
+      find((el) => el.attributes.role === 'radio'
+        && el.textContent.includes(MESSAGES.en.budgetProfile.options[key].label));
+    }
     expect(container.textContent).toContain(MESSAGES.en.settings.layout.rolesAndModels);
     expect(find((el) => el.tagName === 'H3' && el.textContent.includes(MESSAGES.en.settings.layout.runPolicy)).textContent)
       .toContain(MESSAGES.en.settings.projectDefault);

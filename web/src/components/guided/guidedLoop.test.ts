@@ -12,6 +12,7 @@ import { GuidedBrainstormStep } from './GuidedBrainstormStep';
 import { GuidedSetupStep } from './GuidedSetupStep';
 import { GuidedSignOffPanel } from './GuidedSignOffPanel';
 import type { GuidedSessionState } from './useGuidedSession';
+import { TestDocument, TestElement, TestNode, propsOf } from '../../testSupport/reactDom';
 import { GuidedWorkbench, startReplannedRevision, useGuidedWorkbenchView, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => createElement('div', { 'data-testid': 'live-canvas' }) }));
@@ -121,54 +122,6 @@ describe('Guided loop integration', () => {
 
 // A small React host lets these tests mount the real workbench and its steps in
 // Vitest's Node environment. Only the graph renderer and host scan are stubbed.
-class TestNode {
-  childNodes: TestNode[] = [];
-  parentNode: TestNode | null = null;
-  nodeValue: string | null = null;
-  constructor(public nodeType: number, public nodeName: string, public ownerDocument: TestDocument) {}
-  appendChild(node: TestNode) { node.parentNode?.removeChild(node); this.childNodes.push(node); node.parentNode = this; return node; }
-  removeChild(node: TestNode) { this.childNodes.splice(this.childNodes.indexOf(node), 1); node.parentNode = null; return node; }
-  insertBefore(node: TestNode, before: TestNode) {
-    node.parentNode?.removeChild(node); this.childNodes.splice(this.childNodes.indexOf(before), 0, node); node.parentNode = this; return node;
-  }
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get textContent(): string { return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join(''); }
-  set textContent(value: string) {
-    this.childNodes = []; this.nodeValue = this.nodeType === 3 ? value : null;
-    if (this.nodeType !== 3 && value) this.appendChild(this.ownerDocument.createTextNode(value));
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
-class TestElement extends TestNode {
-  tagName: string;
-  namespaceURI = 'http://www.w3.org/1999/xhtml';
-  style: Record<string, string> = {};
-  attributes: Record<string, string> = {};
-  value = ''; checked = false; selected = false; disabled = false; multiple = false;
-  constructor(tag: string, document: TestDocument) { super(1, tag.toUpperCase(), document); this.tagName = this.nodeName; }
-  setAttribute(name: string, value: string) { this.attributes[name] = String(value); }
-  removeAttribute(name: string) { delete this.attributes[name]; }
-  setAttributeNS(_namespace: string, name: string, value: string) { this.setAttribute(name, value); }
-  get options(): TestElement[] { return this.childNodes.flatMap((child) => child instanceof TestElement
-    ? child.tagName === 'OPTION' ? [child] : child.options : []); }
-  focus() { this.ownerDocument.activeElement = this; }
-}
-class TestDocument {
-  nodeType = 9;
-  documentElement = new TestElement('html', this);
-  body = new TestElement('body', this);
-  activeElement: TestElement | null = this.body;
-  createElement(tag: string) { return new TestElement(tag, this); }
-  createElementNS(_namespace: string, tag: string) { return this.createElement(tag); }
-  createTextNode(value: string) { const node = new TestNode(3, '#text', this); node.nodeValue = value; return node; }
-  addEventListener() {}
-  removeEventListener() {}
-}
-function propsOf(node: TestNode): Record<string, unknown> {
-  const key = Object.keys(node).find((name) => name.startsWith('__reactProps$'));
-  return key ? (node as unknown as Record<string, Record<string, unknown>>)[key] : {};
-}
 function findNode(node: TestNode, predicate: (node: TestNode, props: Record<string, unknown>) => boolean): TestNode | undefined {
   if (predicate(node, propsOf(node))) return node;
   for (const child of node.childNodes) { const found = findNode(child, predicate); if (found) return found; }

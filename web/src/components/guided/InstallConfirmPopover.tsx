@@ -78,28 +78,46 @@ export function InstallConfirmPopover({
 
   if (!open) return null;
 
+  const panelContent = (
+    <>
+      <h2 className="guided-install-confirm__title" id={titleId}>{title}</h2>
+      <p className="guided-install-confirm__description" id={descriptionId}>{description}</p>
+      <p className="guided-install-confirm__command-label">{copy.command}</p>
+      <pre className="guided-install-confirm__command"><code>{command}</code></pre>
+      {failure ? (
+        <p className="guided-install-confirm__error" role="alert">
+          {copy.failed} {failure}
+        </p>
+      ) : null}
+      <div className="guided-install-confirm__actions">
+        <Button variant="ghost" size="sm" onClick={onCancel}>
+          {copy.cancel}
+        </Button>
+        <Button variant="default" primary={primary} size="sm" disabled={busy} onClick={onConfirm}>
+          {busy ? copy.installing : copy.confirm}
+        </Button>
+      </div>
+    </>
+  );
+
+  if (typeof document === 'undefined') {
+    return (
+      <div className="guided-install-confirm">
+        <div role="dialog" tabIndex={-1} className="ui-popover guided-install-confirm__panel"
+          data-confirm-open="true" aria-labelledby={titleId} aria-describedby={descriptionId}
+          aria-busy={busy || undefined}>
+          {panelContent}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="guided-install-confirm" ref={rootRef}>
       {anchorHost && <Popover open={open} anchorRef={anchorRef} onClose={onCancel} className="guided-install-confirm__panel"
         data-confirm-open="true" aria-labelledby={titleId} aria-describedby={descriptionId}
         aria-busy={busy || undefined}>
-        <h2 className="guided-install-confirm__title" id={titleId}>{title}</h2>
-        <p className="guided-install-confirm__description" id={descriptionId}>{description}</p>
-        <p className="guided-install-confirm__command-label">{copy.command}</p>
-        <pre className="guided-install-confirm__command"><code>{command}</code></pre>
-        {failure ? (
-          <p className="guided-install-confirm__error" role="alert">
-            {copy.failed} {failure}
-          </p>
-        ) : null}
-        <div className="guided-install-confirm__actions">
-          <Button variant="ghost" size="sm" onClick={onCancel}>
-            {copy.cancel}
-          </Button>
-          <Button variant="default" primary={primary} size="sm" disabled={busy} onClick={onConfirm}>
-            {busy ? copy.installing : copy.confirm}
-          </Button>
-        </div>
+        {panelContent}
       </Popover>}
     </div>
   );

@@ -954,15 +954,15 @@ describe('7. Switch parity with Settings Preferences', () => {
     // 2. Theme
     await act(async () => cmd('switch.theme').run());
     expect(env.stored.get('vibebaton.theme')).toBe('light');
-    expect(find((el) => el.getAttribute('data-pref-theme') === 'light').getAttribute('aria-pressed')).toBe('true');
-    await clickPref(find((el) => el.getAttribute('data-pref-theme') === 'dark'));
+    expect(find((el) => el.getAttribute('role') === 'radio' && el.textContent === MESSAGES.en.settings.light).getAttribute('aria-checked')).toBe('true');
+    await clickPref(find((el) => el.getAttribute('role') === 'radio' && el.textContent === MESSAGES.en.settings.dark));
     expect(env.stored.get('vibebaton.theme')).toBe('dark');
 
     // 3. Language
     await act(async () => cmd('switch.language').run());
     expect(env.stored.get('vibebaton.locale')).toBe('zh');
-    expect(find((el) => el.getAttribute('data-pref-locale') === 'zh').getAttribute('aria-pressed')).toBe('true');
-    await clickPref(find((el) => el.getAttribute('data-pref-locale') === 'en'));
+    expect(find((el) => el.getAttribute('role') === 'radio' && el.textContent === '中文').getAttribute('aria-checked')).toBe('true');
+    await clickPref(find((el) => el.getAttribute('role') === 'radio' && el.textContent === 'English'));
     expect(env.stored.get('vibebaton.locale')).toBe('en');
 
     // 4. Sound
@@ -975,7 +975,7 @@ describe('7. Switch parity with Settings Preferences', () => {
     // 5. Motion
     await act(async () => cmd('switch.motion').run());
     expect(env.stored.get('vibebaton.motion')).toBe('reduced');
-    expect(find((el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.reduced).getAttribute('aria-pressed')).toBe('true');
+    expect(find((el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.reduced).getAttribute('aria-checked')).toBe('true');
     await clickPref(find((el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.system));
     expect(env.stored.get('vibebaton.motion')).toBe('system');
 
@@ -1164,7 +1164,7 @@ describe('App navigation palette', () => {
     const { find, palette, doc, stored } = await mount('#/settings/preferences');
     const settings = find('[data-settings-centre]');
     const reduced = collectElements(settings, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.reduced)[0];
-    expect(reduced.getAttribute('aria-pressed')).toBe('false');
+    expect(reduced.getAttribute('aria-checked')).toBe('false');
     reduced.focus();
     dispatchKey(reduced, 'k', { metaKey: true });
     await settlePanel();
@@ -1174,7 +1174,7 @@ describe('App navigation palette', () => {
     expect(find('[data-settings-centre]')).toBe(settings);
     expect(settings.open).toBe(true);
     expect(window.location.hash).toBe('#/settings/preferences');
-    expect(reduced.getAttribute('aria-pressed')).toBe('true');
+    expect(reduced.getAttribute('aria-checked')).toBe('true');
     expect(stored.get('vibebaton.motion')).toBe('reduced');
     expect(doc.activeElement).toBe(reduced);
   });
@@ -1838,10 +1838,10 @@ describe('11. Mounted CommandPalette & App Milestone 2 integration', () => {
 
     const first = await mountAppM2({ runs, inboxItems });
 
-    // Click inbox item via DecisionInbox UI
+    // Click inbox item via DecisionInbox UI (portaled to document.body)
     const inboxTrigger = first.find('button', first.find('.decision-inbox'));
     clickElement(inboxTrigger);
-    await act(async () => clickElement(first.find('[data-inbox-run="run-signoff-2"]')));
+    await act(async () => clickElement(first.find('[data-inbox-run="run-signoff-2"]', first.doc.body)));
     const inboxUiHash = window.location.hash;
     expect(inboxUiHash).toBe('#/run/run-signoff-2/signoff');
 

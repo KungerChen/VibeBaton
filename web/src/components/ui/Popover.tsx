@@ -20,8 +20,10 @@ export function menuRows(panel: HTMLElement) {
 export function AnchoredSurface({ anchor, ...props }: ComponentProps<'div'> & { anchor: HTMLElement }) {
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const node = panel.current!;
+    const node = panel.current;
+    if (!node) return;
     function place() {
+      if (!node || typeof anchor.getBoundingClientRect !== 'function' || typeof node.getBoundingClientRect !== 'function') return;
       const a = anchor.getBoundingClientRect();
       const { width, height } = node.getBoundingClientRect();
       const below = a.bottom + 4;
@@ -31,22 +33,32 @@ export function AnchoredSurface({ anchor, ...props }: ComponentProps<'div'> & { 
       node.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px';
     }
     place();
-    if (node.getAttribute('role') === 'menu') {
+    if (node.getAttribute?.('role') === 'menu') {
       const rows = menuRows(node);
-      (rows.find(row => row.getAttribute('aria-checked') === 'true') ?? rows[0] ?? node).focus({ preventScroll: true });
+      (rows.find(row => row.getAttribute('aria-checked') === 'true') ?? rows[0] ?? node).focus?.({ preventScroll: true });
     }
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
     observer?.observe(anchor);
     observer?.observe(node);
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', place);
+      window.addEventListener('scroll', place, true);
+    }
     return () => {
       observer?.disconnect();
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', place);
+        window.removeEventListener('scroll', place, true);
+      }
     };
   }, [anchor]);
-  return createPortal(<div {...props} ref={panel} />, anchor.closest('dialog') ?? anchor.ownerDocument.body);
+  const host = (typeof anchor.closest === 'function' ? anchor.closest('dialog') : null)
+    ?? anchor.ownerDocument?.body
+    ?? (typeof document !== 'undefined' ? document.body : null);
+  const surface = <div {...props} ref={panel} />;
+  return host && host.nodeType === 1 && typeof host.appendChild === 'function'
+    ? createPortal(surface, host)
+    : surface;
 }
 
 export function Popover({ open, anchorRef, onClose, className = '', ...props }: PopoverProps) {

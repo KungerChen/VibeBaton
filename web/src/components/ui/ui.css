@@ -365,9 +365,10 @@
 }
 
 .ui-segmented {
-  padding: 2px;
-  background: var(--muted);
-  border-radius: var(--radius-md);
+  padding: 0.125rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.55rem;
+  background: var(--card);
 }
 
 .ui-segmented > button,
@@ -375,6 +376,14 @@
   min-height: 24px;
   padding-inline: 0.5rem;
   border-radius: var(--radius-sm);
+}
+
+.ui-segmented > button {
+  padding: 0.25rem 0.75rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--muted-foreground);
 }
 
 :is(.ui-menu, .ui-segmented) button:enabled:hover {

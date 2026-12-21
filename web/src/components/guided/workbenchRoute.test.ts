@@ -5,6 +5,7 @@ import type { BatonApiClient, GuidedSession, GuidedSessionPatch } from '../../ap
 import { MESSAGES } from '../../i18n/messages';
 import type { Route } from '../../lib/hashRoute';
 import type { LiveRunSnapshot } from '../../types/graph';
+import { TestDocument, TestElement, TestNode } from '../../testSupport/reactDom';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({
@@ -17,84 +18,6 @@ vi.mock('./GuidedSetupStep', async (load) => {
     GuidedSetupStep: () => createElement('div', { 'data-testid': 'setup-step' }),
   };
 });
-
-class TestNode {
-  childNodes: TestNode[] = [];
-  parentNode: TestNode | null = null;
-  nodeValue: string | null = null;
-  constructor(public nodeType: number, public nodeName: string, public ownerDocument: TestDocument) {}
-  appendChild(node: TestNode) {
-    node.parentNode?.removeChild(node);
-    this.childNodes.push(node);
-    node.parentNode = this;
-    return node;
-  }
-  removeChild(node: TestNode) {
-    this.childNodes.splice(this.childNodes.indexOf(node), 1);
-    node.parentNode = null;
-    return node;
-  }
-  insertBefore(node: TestNode, before: TestNode) {
-    node.parentNode?.removeChild(node);
-    this.childNodes.splice(this.childNodes.indexOf(before), 0, node);
-    node.parentNode = this;
-    return node;
-  }
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get textContent(): string {
-    return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join('');
-  }
-  set textContent(value: string) {
-    this.childNodes = [];
-    this.nodeValue = this.nodeType === 3 ? value : null;
-    if (this.nodeType !== 3 && value) {
-      this.appendChild(this.ownerDocument.createTextNode(value));
-    }
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
-
-class TestElement extends TestNode {
-  tagName: string;
-  namespaceURI = 'http://www.w3.org/1999/xhtml';
-  style: Record<string, string> = {};
-  attributes: Record<string, string> = {};
-  value = '';
-  checked = false;
-  selected = false;
-  disabled = false;
-  multiple = false;
-  constructor(tag: string, document: TestDocument) {
-    super(1, tag.toUpperCase(), document);
-    this.tagName = this.nodeName;
-  }
-  setAttribute(name: string, value: string) { this.attributes[name] = String(value); }
-  removeAttribute(name: string) { delete this.attributes[name]; }
-  setAttributeNS(_namespace: string, name: string, value: string) { this.setAttribute(name, value); }
-  get options(): TestElement[] {
-    return this.childNodes.flatMap((child) =>
-      child instanceof TestElement ? (child.tagName === 'OPTION' ? [child] : child.options) : [],
-    );
-  }
-  focus() { this.ownerDocument.activeElement = this; }
-}
-
-class TestDocument {
-  nodeType = 9;
-  documentElement = new TestElement('html', this);
-  body = new TestElement('body', this);
-  activeElement: TestElement | null = this.body;
-  createElement(tag: string) { return new TestElement(tag, this); }
-  createElementNS(_namespace: string, tag: string) { return this.createElement(tag); }
-  createTextNode(value: string) {
-    const node = new TestNode(3, '#text', this);
-    node.nodeValue = value;
-    return node;
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
 
 function findNode(
   node: TestNode,

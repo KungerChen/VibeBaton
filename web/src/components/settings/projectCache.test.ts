@@ -96,7 +96,10 @@ test('opening Preferences warms all four resources and Project paints from cache
   }
   fixture.refreshPending();
   await fixture.render('project');
-  fixture.find((element) => element.attributes['data-budget-option'] === 'balanced');
+  const budgetOption = (profileKey: 'eco' | 'balanced' | 'max_quality') => fixture.find((element) =>
+    element.attributes.role === 'radio'
+    && element.textContent.includes(MESSAGES.en.budgetProfile.options[profileKey].label));
+  budgetOption('balanced');
   const policyStatus = fixture.find((element) => element.attributes.role === 'status' && Boolean(element.closest('[data-approval-policy]')));
   expect(policyStatus.textContent).toContain(MESSAGES.en.approvalPolicy.presets.smart_guard);
   await fixture.render('data');
@@ -134,7 +137,10 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   });
   const button = (label: string) => find((element) => element.tagName === 'BUTTON' && element.textContent === label);
   const submission = { preventDefault() {} };
-  await trigger(find((element) => element.attributes['data-budget-option'] === 'eco'), 'onChange');
+  const budgetOption = (profileKey: 'eco' | 'balanced' | 'max_quality') => find((element) =>
+    element.attributes.role === 'radio'
+    && element.textContent.includes(MESSAGES.en.budgetProfile.options[profileKey].label));
+  await trigger(budgetOption('eco'), 'onClick');
   await trigger(find((element) => element.attributes['data-limit-field'] === 'max_invocations'), 'onChange', {
     currentTarget: { value: '27' },
   });
@@ -147,7 +153,7 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   await trigger(model, 'onChange', { currentTarget: { value: 'saved-role-model' } });
   await trigger(roleForm as TestElement, 'onSubmit', submission);
   await act(async () => deliverOldConfig(initial));
-  expect(propsOf(find((element) => element.attributes['data-budget-option'] === 'eco')).checked).toBe(true);
+  expect(budgetOption('eco').attributes['aria-checked']).toBe('true');
   await render('data');
   await trigger(find((element) => element.attributes['aria-label'] === MESSAGES.en.guided.setup.deleteProfileAria('First lineup')), 'onClick');
   await openPricing();
@@ -157,7 +163,7 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   refreshPending();
   await render();
   await render('project');
-  expect(propsOf(find((element) => element.attributes['data-budget-option'] === 'eco')).checked).toBe(true);
+  expect(budgetOption('eco').attributes['aria-checked']).toBe('true');
   expect(propsOf(find((element) => element.attributes['data-limit-field'] === 'max_invocations')).value).toBe('27');
   expect(container.textContent).toContain('saved-role-model');
   await render('data');

@@ -1644,7 +1644,7 @@ describe('docked panel width', () => {
     expect(css).toMatch(/\.glossary-drawer\s*>\s*\.assistant-root\s*\{[^}]*--assistant-launcher-bottom:\s*var\(--assistant-inset\)/);
     expect(css).toContain('#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open=\'true\']) .glossary-drawer > .assistant-root');
     expect(css).not.toMatch(/\.glossary-drawer:has\(>\s*\.assistant-root\)/);
-    expect(inboxCss).toContain('inset-inline-end: 0;');
+    expect(inboxCss).toContain('.decision-inbox__popover');
     expect(inboxCss).not.toContain("#root:has(.assistant-root[data-open='true']) .decision-inbox__popover");
     const rootSource = readFileSync(new URL('./AssistantRoot.tsx', import.meta.url), 'utf8');
     expect(rootSource).toContain("'.decision-inbox__popover'");

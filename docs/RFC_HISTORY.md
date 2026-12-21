@@ -4,6 +4,7 @@
 
 | 期 | 文档 | 简介 | 浏览器走查 |
 |---|---|---|---|
+| P34c | [RFC_STUDIO_WORKBENCH_P34C.md](RFC_STUDIO_WORKBENCH_P34C.md) | 无 handler 锁内助手、移除 6 处 `local_desktop=True` 默认值、受控 `resolve_decision` 卡（排除 `/finalize`）与受控 `execute_recovery` 卡（复用 `plan_id`）；2026-12-20 合入 `main`（`cc76f495`，净增 `+612`） | — |
 | P34b | [RFC_STUDIO_WORKBENCH_P34B.md](RFC_STUDIO_WORKBENCH_P34B.md) | 共享只读查询层 `run_queries.py`（`assistant_tools_run.py` 瘦身至 1,750 行、`web_server.py` 净减 14 行）、四态分诊（含死锁归入 `waiting_recovery`）、只读 `get_run_facts`（剥离 `plan_id`）、拔除 `App.tsx` DOM 爬虫改为受控 `onSelectedTaskChange(runId, taskId)`、运行级对话跨任务/跨 `tool_tier` 连续、聊天日志 `run_id` 兼容旧日志、3 套中英文对称只读配方及非默认预设「先给结论」；2026-12-20 合入 `main`（`2327a242`，净增 `+875`） | — |
 | P34a | [RFC_STUDIO_WORKBENCH_P34A.md](RFC_STUDIO_WORKBENCH_P34A.md) | 失败通知外部投递后置、零依赖安静时段（含 Windows `winreg` `TZI` 回退）、`#03` 手机签收目标透明、`#05` 通用决策定位协议、只读 `/api/inbox-briefing` 消除 5 秒双轮询、晨报并入 `DecisionInbox`（净减旧弹窗三件套）与 `#09` 暂停态在途审核；2026-12-20 合入 `main`（`6ad89fd8`，净增 `+452`） | — |
 | 前置修补 | [RFC_PRE_P34_SECURITY_GLOSSARY.md](RFC_PRE_P34_SECURITY_GLOSSARY.md) | SAFE-002 恢复写入限本机桌面、UI-003 晨报游标核验工作区身份、229 条术语库正文按需懒加载（首屏同步 JS gzip9 `682,639` → `565,201` 字节）；2026-12-20 合入 `main`（`4aaf3f5f`） | — |
