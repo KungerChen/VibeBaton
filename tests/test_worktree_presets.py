@@ -483,6 +483,38 @@ class WorkspaceWorktreePresetsHttpTests(unittest.TestCase):
         self.assertEqual(conflict_status, 409)
         self.assertEqual(conflict_body.get("code"), "WORKSPACE_CHANGED")
 
+    def test_linked_worktree_propagates_shared_dir_from_main_repo_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_repo = root / "main-repo"
+            _init_repo(main_repo, {"web/package.json": "{}\n"})
+            dep = main_repo / "web" / "node_modules" / "pkg"
+            dep.mkdir(parents=True)
+            (dep / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
+
+            outside = root / "outside-dir"
+            outside.mkdir(parents=True)
+            (outside / "secret.txt").write_text("nope\n", encoding="utf-8")
+
+            linked = root / "linked-wt"
+            git_ops.create_worktree(main_repo, linked, "feat-linked", "main")
+            if not os.path.lexists(linked / "web" / "node_modules"):
+                self.assertTrue(git_ops._create_dir_link(main_repo / "web" / "node_modules", linked / "web" / "node_modules"))
+            self.assertTrue(git_ops._create_dir_link(outside, linked / "web" / "escaped"))
+
+            nested_gate = root / "nested-gate"
+            git_ops.create_worktree(linked, nested_gate, None, "HEAD")
+            settings = config.WorktreeSettings(
+                shared_dirs=["web/node_modules", "web/escaped"],
+                copy_files=[],
+                explicit=True,
+            )
+            git_ops.apply_worktree_presets(linked, nested_gate, settings)
+            self.assertTrue((nested_gate / "web" / "node_modules" / "pkg" / "index.js").is_file())
+            self.assertFalse((nested_gate / "web" / "escaped").exists())
+            git_ops.remove_worktree(linked, nested_gate, allow_detached=True, force=True, worktree_settings=settings)
+            git_ops.remove_worktree(main_repo, linked, force=True, worktree_settings=settings)
+
 
 if __name__ == "__main__":
     unittest.main()
