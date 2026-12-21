@@ -3,10 +3,10 @@ import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type {
   ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, LaunchNotReadyEntry, PanelSpecialist,
-  ModelCatalogResponse, ProjectSize, RecommendedLineup, RoleFallbackWarning, SavedLineupProfile, WorkflowLineup, WorkflowMode,
+  ModelCatalogResponse, ProjectSize, RecommendedLineup, RoleFallbackWarning, SavedLineupProfile, UpgradeQuery, WorkflowLineup, WorkflowMode,
   BatonApiClient, ModelUpgrade, SceneModeResponse, SceneTable, UpgradePrice, UpgradeScope, UpgradeSlot, UpgradeSlotStatus, WorkflowRecommendation,
 } from '../../api/client';
-import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
+import { isWorkspaceIdentity, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type GuidedM3Messages, type Locale } from '../../i18n/messages';
 import {
@@ -602,8 +602,18 @@ function upgradedSavedTable(current: Pick<SceneModeResponse, 'table' | 'saved_ta
 }
 
 /** Share the query with the React key so late binding suggestions cannot interrupt a replacement. */
-function upgradeQuery({ lineup: { roles, model_overrides }, panelists, scenes }: LaunchUpgradeContext['request']) {
-  return { lineup: { roles, model_overrides }, ...(panelists && { panelists }), ...(scenes && { scenes }) };
+function upgradeQuery(
+  { lineup: { roles, model_overrides }, panelists, scenes }: LaunchUpgradeContext['request'],
+  workspace?: WorkspaceIdentity | null,
+): UpgradeQuery {
+  const expected = isWorkspaceIdentity(workspace) && workspace.path.length > 0 && workspace.generation >= 1
+    ? workspace : null;
+  return {
+    lineup: { roles, model_overrides },
+    ...(panelists && { panelists }),
+    ...(scenes && { scenes }),
+    ...(expected ? { expected_workspace: expected } : {}),
+  };
 }
 
 function UpgradeNotice({ context, session, pending, applying, onReplace, refreshRequested, onCatalogUpdated, onTargets }: {
@@ -613,7 +623,7 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
   onReplace(targets: ModelUpgrade[], selection: UpgradeReplaceSelection, previous: UpgradeSlotStateMap): Promise<UpgradeRunOutcome>;
   onCatalogUpdated?(catalog: ModelCatalogResponse): void;
 }) {
-  const { client, request } = context;
+  const { client, request, workspace } = context;
   const catalogUpdatedRef = useRef(onCatalogUpdated);
   catalogUpdatedRef.current = onCatalogUpdated;
   const targetsRef = useRef(onTargets);
@@ -640,7 +650,7 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
     let closed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let polling = false;
-    const query = upgradeQuery(request);
+    const query = upgradeQuery(request, workspace);
     async function read(initial: boolean) {
       try {
         const result = await client.queryModelUpgrades(query);
@@ -756,16 +766,16 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
     setResults(({ [slotId]: _, ...rest }) => rest);
   };
   return (
-    <section className="guided-launch-bar__bindings" aria-label={copy.title}>
-      {queryFailed && <p role="status">{copy.queryFailed}</p>}
+    <section className="guided-launch-bar__bindings guided-launch-bar__upgrade" aria-label={copy.title}>
+      {queryFailed && <p role="status" className="guided-launch-bar__upgrade-message">{copy.queryFailed}</p>}
       {error ? (
-        <p role="alert">
+        <p role="alert" className="guided-launch-bar__upgrade-message">
           {copy[error]}
           {error === 'conflict' && !disabled ? (
             <button type="button" className="guided-launch-bar__link" onClick={refreshPreview}>{copy.refresh}</button>
           ) : null}
         </p>
-      ) : dismissalFailed && !busy && <p role="alert">{copy.dismissFailed}</p>}
+      ) : dismissalFailed && !busy && <p role="alert" className="guided-launch-bar__upgrade-message">{copy.dismissFailed}</p>}
       {visible.length > 0 && <>
         <h4>{copy.title}</h4>
         {hasPersistent && <p className="guided-launch-bar__panel-help">{copy.saveHint}</p>}
@@ -798,7 +808,7 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
                   <code>{slot.from_spec}</code><span>{arrow}</span><code>{slot.to_spec}</code>
                   {state ? <span className="guided-launch-bar__upgrade-status" data-upgrade-status={state.status}>
                     {copy[STATUS_LABEL[state.status]]}</span> : null}
-                  {state?.status === 'failed' && state.error ? <span>{state.error}</span> : null}
+                  {state?.status === 'failed' && state.error ? <span className="guided-launch-bar__upgrade-error">{state.error}</span> : null}
                 </>;
                 const attrs = { 'data-upgrade-scope': scope, 'data-upgrade-status': state?.status };
                 return persistent && slotId ? <li key={`${slot.kind}:${slot.id}:${slotId}`} data-upgrade-slot={slotId} {...attrs}>

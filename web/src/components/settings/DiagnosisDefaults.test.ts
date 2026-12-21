@@ -421,7 +421,7 @@ describe('DiagnosisDefaults in the project settings', () => {
   });
 
   test('shows a custom configured model even if not in available_models', async () => {
-    const { modelSelect, toggleModelPicker, modelRows } = await mount({
+    const { container, modelSelect, toggleModelPicker, modelRows } = await mount({
       initial: { auto_on_failure: true, auto_apply: false, model: 'custom_http:my-model' },
       availableModels: [],
     });
@@ -429,9 +429,26 @@ describe('DiagnosisDefaults in the project settings', () => {
     await toggleModelPicker();
     expect(modelRows().filter((el) => el.getAttribute('data-model-picker-option'))
       .map((el) => el.getAttribute('data-model-picker-option'))).toEqual(['custom_http:my-model']);
+    const groups = collectElements(container, (el) =>
+      (el.getAttribute('class') ?? '').split(/\s+/).includes('model-picker__group'));
+    expect(groups.map((el) => el.textContent)).toEqual(['custom_http']);
   });
 
-  test('groups available models by provider with non-dsh providers before dsh providers', async () => {
+  test('shows a recognized provider for a custom configured model in its display group', async () => {
+    const { container, modelSelect, toggleModelPicker, modelRows } = await mount({
+      initial: { auto_on_failure: true, auto_apply: false, model: 'claude_sub:claude-custom@high' },
+      availableModels: [],
+    });
+    expect(modelSelect().textContent).toContain('claude_sub:claude-custom@high');
+    await toggleModelPicker();
+    expect(modelRows().filter((el) => el.getAttribute('data-model-picker-option'))
+      .map((el) => el.getAttribute('data-model-picker-option'))).toEqual(['claude_sub:claude-custom@high']);
+    const groups = collectElements(container, (el) =>
+      (el.getAttribute('class') ?? '').split(/\s+/).includes('model-picker__group'));
+    expect(groups.map((el) => el.textContent)).toEqual(['Claude Code']);
+  });
+
+  test('groups available models by provider display name with non-dsh providers before dsh providers', async () => {
     const availableModels: DiagnosisModelOption[] = [
       { provider: 'dsh_qianwen', model: 'qwen-max', effort: '', spec: 'dsh_qianwen:qwen-max', label: 'Qwen Max' },
       { provider: 'claude_sub', model: 'opus', effort: 'high', spec: 'claude_sub:opus@high', label: 'Claude Opus' },
@@ -445,7 +462,7 @@ describe('DiagnosisDefaults in the project settings', () => {
     await toggleModelPicker();
     const groups = collectElements(container, (el) =>
       (el.getAttribute('class') ?? '').split(/\s+/).includes('model-picker__group'));
-    expect(groups.map((el) => el.textContent)).toEqual(['claude_sub', 'agy_sub', 'dsh_qianwen']);
+    expect(groups.map((el) => el.textContent)).toEqual(['Claude Code', 'Antigravity CLI', 'DeepSeek Harness · qianwen']);
     const rows = modelRows().filter((el) => el.getAttribute('data-model-picker-option'));
     expect(rows.map((el) => el.getAttribute('data-model-picker-option'))).toEqual([
       'claude_sub:opus@high', 'agy_sub:gemini-4-neon@medium', 'dsh_qianwen:qwen-max', 'dsh_qianwen:qwen-plus',

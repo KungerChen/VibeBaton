@@ -1840,38 +1840,40 @@ function GuidedSetupBody({
               {firstUseActive ? (
                 <div className="guided-setup__first-use" data-guided-first-use="true">
                   <h4 className="guided-setup__title">{MESSAGES[locale].guided.m3.lineup.firstUse.title}</h4>
-                  <table className="guided-setup__role-grid">
-                    <thead>
-                      <tr>
-                        <th scope="col">{MESSAGES[locale].guided.m3.lineup.role}</th>
-                        <th scope="col">{MESSAGES[locale].guided.m3.lineup.provider}</th>
-                        <th scope="col">{MESSAGES[locale].guided.m3.lineup.model}</th>
-                        <th scope="col">{MESSAGES[locale].guided.m3.lineup.effort}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {Object.entries(effectiveLineup.roles).map(([role, provider]) => {
-                        const spec = effectiveLineup.model_overrides?.[role];
-                        const parsed = spec ? parseRoleSpec(spec, provider) : null;
-                        const modelId = parsed?.model ?? '';
-                        const modelLabel = modelId
-                          ? modelCatalog.models.find((entry) => entry.id === modelId)?.label ?? modelId
-                          : MESSAGES[locale].guided.m3.lineup.defaultModel;
-                        const effortId = parsed?.effort ?? '';
-                        const effortLabel = effortId
-                          ? effortDisplayName(effortId, EFFORT_LABELS[effortId] ?? effortId, locale)
-                          : MESSAGES[locale].guided.m3.lineup.defaultModel;
-                        return (
-                          <tr key={role} data-role={role}>
-                            <th scope="row">{translateRole(role, locale)}</th>
-                            <td>{formatProviderDisplay(parsed?.provider || provider)}</td>
-                            <td>{modelLabel}</td>
-                            <td>{effortLabel}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                  <div className="guided-setup__role-grid-wrap">
+                    <table className="guided-setup__role-grid">
+                      <thead>
+                        <tr>
+                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.role}</th>
+                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.provider}</th>
+                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.model}</th>
+                          <th scope="col">{MESSAGES[locale].guided.m3.lineup.effort}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.entries(effectiveLineup.roles).map(([role, provider]) => {
+                          const spec = effectiveLineup.model_overrides?.[role];
+                          const parsed = spec ? parseRoleSpec(spec, provider) : null;
+                          const modelId = parsed?.model ?? '';
+                          const modelLabel = modelId
+                            ? modelCatalog.models.find((entry) => entry.id === modelId)?.label ?? modelId
+                            : MESSAGES[locale].guided.m3.lineup.defaultModel;
+                          const effortId = parsed?.effort ?? '';
+                          const effortLabel = effortId
+                            ? effortDisplayName(effortId, EFFORT_LABELS[effortId] ?? effortId, locale)
+                            : MESSAGES[locale].guided.m3.lineup.defaultModel;
+                          return (
+                            <tr key={role} data-role={role}>
+                              <th scope="row">{translateRole(role, locale)}</th>
+                              <td>{formatProviderDisplay(parsed?.provider || provider)}</td>
+                              <td>{modelLabel}</td>
+                              <td>{effortLabel}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                   {recommendationError ? <p className="guided-setup__error" role="alert">{recommendationError}</p> : null}
                   <div className="guided-setup__team-actions">
                     <button type="button" className="guided-setup__button guided-setup__button--primary"

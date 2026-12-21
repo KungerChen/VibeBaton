@@ -1522,6 +1522,93 @@ describe('docked panel width', () => {
     expect(store.getSnapshot().open).toBe(false);
   });
 
+  test('the model picker portals as a marked dialog, keeps inside focus, selects, and closes before the panel on outside click and Escape', async () => {
+    const { render, click, launcher, find, query, press, document } = setup();
+    const base = 'https://api.example.test';
+    const probe = { plain: true, stream_tools: false, tools: false, sse_text: true, timestamp: '', reason: '' };
+    const config: AssistantConfig = { ...CONFIG, mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: null },
+      probes: { [base]: { verified: probe } } };
+    const models: AssistantModelsResponse = { ...READY_CLI, workspace: FIRST_WORKSPACE, providers: [{
+      name: 'fixture', base_url: base, models: [
+        { id: 'verified', label: 'Verified', efforts: ['low', 'high'], context_window: 256_000 },
+        { id: 'unverified', label: 'Unverified', efforts: [] },
+      ],
+    }] };
+    let saved = config;
+    const updateConfig = vi.fn(async (patch: Partial<AssistantConfig>) => {
+      saved = { ...saved, ...patch, api: { ...saved.api, ...patch.api } };
+      return saved;
+    });
+    const client = {
+      fetchWorkspaceInfo: async () => FIRST_WORKSPACE, getConfig: async () => saved, getModels: async () => models,
+      updateConfig,
+    };
+    const store = createAssistantStore({ startChat: vi.fn() });
+    await render(createElement(AssistantRoot, { locale: 'en', store, client }));
+    await click(launcher());
+    const trigger = find('[aria-haspopup="listbox"]');
+    const modelPopup = () => document.querySelectorAll('.model-picker__popover[data-assistant-popup="model"]')[0];
+    const search = () => {
+      const current = modelPopup();
+      return current ? collectElements(current, (el) => el.getAttribute('role') === 'combobox')[0] : undefined;
+    };
+    const options = () => collectElements(modelPopup(), (el) => el.getAttribute('role') === 'option');
+
+    await click(trigger);
+    const popup = modelPopup();
+    assert(popup, 'Missing model picker popup');
+    expect(popup.getAttribute('role')).toBe('dialog');
+    expect(popup.getAttribute('data-assistant-popup')).toBe('model');
+    expect(popup.className).toContain('ui-popover');
+    expect(popup.className).toContain('model-picker__popover');
+    expect(document.body.contains(popup)).toBe(true);
+    const panel = find('[data-assistant-panel]');
+    expect(panel.contains(popup)).toBe(false);
+    expect(find('.assistant-root').contains(popup)).toBe(false);
+    const listbox = collectElements(popup, (el) => el.getAttribute('role') === 'listbox')[0];
+    assert(listbox, 'Missing model picker listbox');
+    expect(search()?.closest('[data-assistant-popup]')).toBe(popup);
+    expect(listbox.closest('[data-assistant-popup]')).toBe(popup);
+    expect(document.activeElement).toBe(search());
+
+    const option = options().find((el) => el.textContent.includes('Verified'));
+    assert(option, 'Missing verified model option');
+    expect(option.closest('[data-assistant-popup]')).toBe(popup);
+    await click(option);
+    await act(async () => { await Promise.resolve(); });
+    expect(updateConfig).toHaveBeenCalledWith({ mode: 'api', api: { source: 'fixture', model: 'verified', effort: null } });
+    expect(store.getSnapshot().connection).toMatchObject({ provider: 'fixture', model: 'verified', window_tokens: 256_000 });
+    expect(modelPopup()).toBeUndefined();
+    expect(document.activeElement).toBe(trigger);
+    expect(store.getSnapshot().open).toBe(true);
+    expect(query('[data-assistant-panel]')).not.toBeNull();
+
+    await click(trigger);
+    expect(modelPopup()).toBeTruthy();
+    await act(async () => {
+      find('.assistant-root').dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(modelPopup()).toBeUndefined();
+    expect(document.activeElement).toBe(trigger);
+    expect(store.getSnapshot().open).toBe(true);
+    expect(query('[data-assistant-panel]')).not.toBeNull();
+
+    await click(trigger);
+    expect(modelPopup()).toBeTruthy();
+    expect(document.activeElement).toBe(search());
+    await press('Escape');
+    expect(modelPopup()).toBeUndefined();
+    expect(document.querySelectorAll('[data-assistant-popup]')).toHaveLength(0);
+    expect(document.activeElement).toBe(trigger);
+    expect(store.getSnapshot().open).toBe(true);
+    expect(query('[data-assistant-panel]')).not.toBeNull();
+    await press('Escape');
+    expect(store.getSnapshot().open).toBe(false);
+    expect(query('[data-assistant-panel]')).toBeNull();
+    expect(document.activeElement).toBe(launcher());
+  });
+
   test.each([
     { model: 'deepseek-v4.1-flash', efforts: ['low', 'high', 'max'], chosen: 'max', locale: 'zh' as const },
     { model: 'deepseek-v4.1-flash', efforts: ['low', 'high', 'max'], chosen: 'max', locale: 'en' as const },

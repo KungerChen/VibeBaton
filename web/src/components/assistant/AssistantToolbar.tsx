@@ -263,6 +263,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
         disabled={disabled || pending || !connection}
         compact
         locale={locale}
+        data-assistant-popup="model"
         onChange={pickModel}
       />
       <button {...button('effort', copy.effort + ' · ' + effortLabel(currentEffort))}

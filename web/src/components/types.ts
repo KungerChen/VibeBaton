@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import type { ApiMode, BatonApiClient } from '../api/client';
 import type {
   DoctorRoleResult,
@@ -13,6 +13,29 @@ import type { ScenarioSupport } from '../engine/scenarioSupport';
 import type { DoctorTargets, ModelPinFields } from './nodes/readiness';
 
 export type TransferModalKind = 'import' | 'export-recipe' | 'export-case' | null;
+
+export interface SheetProps {
+  open: boolean;
+  /** Escape、遮罩和关闭按钮只请求关闭，由调用方更新 open。 */
+  onClose(): void;
+  /** 关闭时回焦，省略时由 overlay 记录打开前的焦点。 */
+  triggerRef?: RefObject<HTMLElement | null>;
+  title: string;
+  children: ReactNode;
+}
+
+export interface ActionDockProps {
+  summary: ReactNode;
+  /** 仅放次级动作，不声明 data-primary。 */
+  secondaryActions?: ReactNode;
+  /** 阻塞或冷却时保留可聚焦按钮，aria-disabled 点击仅展开原因。 */
+  primary: { label: string } & (
+    | { onClick(): void; disabled?: boolean; reason?: never }
+    | { reason: NonNullable<ReactNode>; onClick?: never; disabled?: never }
+  );
+  /** 确认层等接管主操作时，底坞按钮移除 data-primary 和主按钮样式。 */
+  yieldPrimary?: boolean;
+}
 
 export interface LeftSidebarProps {
   presets: PresetItem[];

@@ -13,6 +13,8 @@ import type { LaunchRequest } from './GuidedBrainstormStep';
 import { GuidedLaunchBar, launchConfirmation, type GuidedLaunchBarProps, type UpgradedSelection } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -141,7 +143,8 @@ function card() {
   const confirm = vi.fn();
   const skipped = new Set<string>();
   const onSkip = vi.fn((ids: readonly string[]) => ids.forEach(id => skipped.add(id)));
-  const render = (overrides: Partial<GuidedLaunchBarProps> = {}, current = request, customized = true) => act(async () => {
+  const render = (overrides: Partial<GuidedLaunchBarProps> = {}, current = request, customized = true,
+    workspaceOption: { workspace?: typeof workspace | null } = {}) => act(async () => {
     const recommendation: WorkflowRecommendation = {
       mode: current.mode, preset: null, size: 'large', lineup: current.lineup,
       reason_code: 'large_panel', explanation_key: 'workflow.large_panel', explanation_codes: [], fallback: false,
@@ -149,6 +152,7 @@ function card() {
     };
     const confirmation = launchConfirmation(current, BUILTIN_MODEL_CATALOG, recommendation,
       { locale: 'en', copy: m3, inherited: false, budget: 'Balanced', missingSections: [] });
+    const currentWorkspace = 'workspace' in workspaceOption ? workspaceOption.workspace : workspace;
     root.render(<I18nProvider><CrossReviewLaunchContext.Provider value={{
       ...initialCrossReviewLaunch, pendingSnapshot: null, dispatch,
     }}>
@@ -158,7 +162,8 @@ function card() {
         pending={false} disabled={false} catalog={BUILTIN_MODEL_CATALOG} confirmation={confirmation}
         onLineupChange={vi.fn()} onModeChange={vi.fn()} onSwitch={vi.fn()} onDismissSwitch={vi.fn()} onLaunch={vi.fn()}
         upgradeSession={{ skipped, onSkip }} onUpgradesApplied={applied} onConfirm={confirm}
-        upgradeContext={{ client: api, workspace, request: current, sceneMode: { state: 'off', customized, table: scenes, adjustments: [] } }}
+        upgradeContext={{ client: api, workspace: currentWorkspace as typeof workspace, request: current,
+          sceneMode: { state: 'off', customized, table: scenes, adjustments: [] } }}
         {...overrides} />
     </CrossReviewLaunchContext.Provider></I18nProvider>);
   });
@@ -186,7 +191,7 @@ describe('model upgrades on the launch card', () => {
     await render();
     expect(api.queryModelUpgrades).toHaveBeenCalledWith({
       lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
-      panelists: request.panelists, scenes: request.scenes,
+      panelists: request.panelists, scenes: request.scenes, expected_workspace: workspace,
     });
     const [notice] = collectElements(container, el => propsOf(el)['aria-label'] === copy.title);
     expect(notice.textContent).toMatch(/^[\x20-\x7E]+$/);
@@ -204,6 +209,78 @@ describe('model upgrades on the launch card', () => {
     }
     for (const action of [copy.all, copy.choose, copy.apply, copy.skip, copy.dismiss]) expect(button(action)).toBeDefined();
     expect(collectElements(container, el => propsOf(el)['data-primary'] === 'true')).toEqual([button(launchCopy.confirm)]);
+  });
+
+  const workspaceCases: Array<[string, { workspace?: typeof workspace | null }]> = [
+    ['missing', { workspace: undefined }],
+    ['invalid', { workspace: { path: '', generation: 0 } }],
+  ];
+
+  test.each(workspaceCases)('omits expected_workspace when the workspace identity is %s', async (_kind, workspaceOption) => {
+    const { render, api, request } = card();
+    await render({}, request, true, workspaceOption);
+    expect(api.queryModelUpgrades).toHaveBeenCalledOnce();
+    expect(api.queryModelUpgrades.mock.calls[0][0]).toEqual({
+      lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
+      panelists: request.panelists, scenes: request.scenes,
+    });
+    expect(api.queryModelUpgrades.mock.calls[0][0]).not.toHaveProperty('expected_workspace');
+  });
+
+  test('switching workspace re-queries with the new identity and discards the late old preview', async () => {
+    const { render, api, request, container } = card();
+    const nextWorkspace = { path: '/other-repo', generation: 4 };
+    const first = deferred<UpgradeReply>();
+    const second = deferred<UpgradeReply>();
+    api.queryModelUpgrades.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await render({}, request, true, { workspace });
+    expect(api.queryModelUpgrades).toHaveBeenCalledWith({
+      lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
+      panelists: request.panelists, scenes: request.scenes, expected_workspace: workspace,
+    });
+    await render({}, request, true, { workspace: nextWorkspace });
+    expect(api.queryModelUpgrades).toHaveBeenCalledTimes(2);
+    expect(api.queryModelUpgrades).toHaveBeenLastCalledWith({
+      lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
+      panelists: request.panelists, scenes: request.scenes, expected_workspace: nextWorkspace,
+    });
+    await act(async () => second.resolve({ upgrades: [astra], refreshing: false }));
+    expect(container.textContent).toContain(astra.to_label);
+    expect(container.textContent).not.toContain(sol.to_label);
+    await act(async () => first.resolve(upgrades()));
+    expect(container.textContent).toContain(astra.to_label);
+    expect(container.textContent).not.toContain(sol.to_label);
+  });
+
+  test('styles every rendered upgrade selector and covers long content, actions and errors', async () => {
+    const { render, container } = card();
+    await render();
+    const [notice] = collectElements(container, el => propsOf(el)['aria-label'] === copy.title);
+    expect(notice).toBeDefined();
+    const renderedClasses = new Set<string>();
+    for (const element of collectElements(notice, () => true)) {
+      for (const token of element.className.split(/\s+/)) {
+        if (token.startsWith('guided-launch-bar__upgrade')) renderedClasses.add(token);
+      }
+    }
+    expect([...renderedClasses].sort()).toEqual([
+      'guided-launch-bar__upgrade',
+      'guided-launch-bar__upgrade-row',
+      'guided-launch-bar__upgrade-scope',
+      'guided-launch-bar__upgrade-slots',
+      'guided-launch-bar__upgrade-target',
+    ]);
+    const css = readFileSync(new URL('./GuidedLaunchBar.css', import.meta.url), 'utf8');
+    for (const token of [...renderedClasses, 'guided-launch-bar__upgrade-status']) {
+      expect(css, token).toContain(`.${token}`);
+    }
+    expect(css).toContain('.guided-launch-bar__upgrade-message {');
+    expect(css).toMatch(/\.guided-launch-bar__upgrade-row\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(css).toMatch(/\.guided-launch-bar__upgrade-slots code\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(css).toMatch(/\.guided-launch-bar__upgrade-target\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(css).toMatch(/\.guided-launch-bar__upgrade-status\[data-upgrade-status='failed'\]\s*\{[^}]*--status-failed/);
+    expect(css).toMatch(/\.guided-launch-bar__upgrade\s+\.guided-launch-bar__confirm-actions\s*\{/);
+    expect(css).toMatch(/\.guided-launch-bar__upgrade-message\[role='alert'\],\s*\.guided-launch-bar__upgrade-error\s*\{/);
   });
 
   test.each([{ savedLaunch: {} }, { locked: true }])('no refresh or query for %o', async props => {
@@ -378,6 +455,10 @@ describe('model upgrades on the launch card', () => {
     expect(slot(SLOTS.fallback.slot_id!)?.getAttribute('data-upgrade-status')).toBe('applied');
     expect(slot(SLOTS.projectRole.slot_id!)?.getAttribute('data-upgrade-status')).toBe('failed');
     expect(slot(SLOTS.projectRole.slot_id!)?.textContent).toContain('disk full');
+    expect(collectElements(slot(SLOTS.projectRole.slot_id!)!, el => el.className === 'guided-launch-bar__upgrade-status')[0]?.textContent)
+      .toContain(copy.statusFailed);
+    expect(collectElements(slot(SLOTS.projectRole.slot_id!)!, el => el.className === 'guided-launch-bar__upgrade-error')[0]?.textContent)
+      .toBe('disk full');
     expect(api.updateSceneMode).not.toHaveBeenCalled();
     expect(applied).not.toHaveBeenCalled();
     await click(copy.apply);
@@ -466,6 +547,10 @@ describe('model upgrades on the launch card', () => {
     api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [astra], refreshing: false });
     await click(copy.refresh);
     expect(api.queryModelUpgrades).toHaveBeenCalledTimes(2);
+    expect(api.queryModelUpgrades).toHaveBeenLastCalledWith({
+      lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
+      panelists: request.panelists, scenes: request.scenes, expected_workspace: workspace,
+    });
     expect(container.textContent).toContain(astra.to_label);
     expect(container.textContent).not.toContain(copy.conflict);
   });
@@ -531,6 +616,10 @@ describe('model upgrades on the launch card', () => {
     api.queryModelUpgrades.mockRejectedValueOnce(new Error('offline'));
     await render();
     expect(container.textContent).toContain(copy.queryFailed);
+    expect(collectElements(container, el => propsOf(el)['aria-label'] === copy.title
+      && collectElements(el, child => propsOf(child).role === 'status'
+        && child.className === 'guided-launch-bar__upgrade-message' && child.textContent === copy.queryFailed).length === 1))
+      .toHaveLength(1);
     await click(launchCopy.confirm);
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(applied).not.toHaveBeenCalled();
@@ -539,7 +628,7 @@ describe('model upgrades on the launch card', () => {
 
   test.each([true, false])('polls serially and rechecks only once (initial refreshing %s)', async refreshing => {
     vi.useFakeTimers();
-    const { api, render } = card();
+    const { api, render, request } = card();
     api.refreshModelCatalogInBackground.mockResolvedValueOnce({ ok: true, started: true });
     api.queryModelUpgrades.mockResolvedValueOnce({ upgrades: [], refreshing })
       .mockResolvedValueOnce({ ...upgrades(), refreshing: true });
@@ -553,6 +642,12 @@ describe('model upgrades on the launch card', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(api.getModelCatalog).toHaveBeenCalledTimes(2);
     expect(api.queryModelUpgrades).toHaveBeenCalledTimes(2);
+    for (const [query] of api.queryModelUpgrades.mock.calls) {
+      expect(query).toEqual({
+        lineup: { roles: request.lineup.roles, model_overrides: request.lineup.model_overrides },
+        panelists: request.panelists, scenes: request.scenes, expected_workspace: workspace,
+      });
+    }
     expect(api.refreshModelCatalogInBackground).toHaveBeenCalledTimes(1);
   });
 

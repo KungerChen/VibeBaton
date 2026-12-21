@@ -222,6 +222,63 @@ describe('SceneModeSettings', () => {
     expect(Boolean(propsOf(beEffortSelect).disabled || beEffortSelect.hasAttribute('disabled'))).toBe(true);
   });
 
+  test('groups model picker options by display name and keeps raw provider and model IDs when saving', async () => {
+    const initial = baseResponse({
+      options: [
+        {
+          provider: 'codex_sub',
+          model: 'gpt-6.2-sol',
+          label: 'GPT-6.2 Sol',
+          family: 'gpt',
+          efforts: ['high'],
+          default_effort: 'high',
+        },
+        {
+          provider: 'legacy_sub',
+          model: 'legacy-model',
+          label: 'Legacy Model',
+          family: 'legacy',
+          efforts: ['medium'],
+          default_effort: 'medium',
+        },
+        {
+          provider: 'dsh_opencode',
+          model: 'effortless-model',
+          label: 'Effortless',
+          family: 'dsh',
+          efforts: [],
+          default_effort: '',
+        },
+      ],
+    });
+    const { container, updateSceneMode } = await mountSettings(initial);
+    const [beExecCell] = collectElements(container, (el) => el.attributes['data-scene-cell'] === 'backend_core.execute');
+    assert(beExecCell);
+    await openModelPicker(beExecCell);
+    const groups = collectElements(container.ownerDocument.body, (el) =>
+      (el.getAttribute('class') ?? '').split(/\s+/).includes('model-picker__group'));
+    expect(groups.map((el) => el.textContent)).toEqual([
+      'OpenAI Codex', 'legacy_sub', 'DeepSeek Harness · OpenCode Go',
+    ]);
+    const [row] = collectElements(container.ownerDocument.body, (el) =>
+      el.getAttribute('data-model-picker-option') === 'legacy_sub:legacy-model');
+    assert(row);
+    await act(async () => {
+      (propsOf(row).onClick as () => void)();
+      await Promise.resolve();
+    });
+    expect(updateSceneMode).toHaveBeenLastCalledWith({
+      state: 'on',
+      table: {
+        ...initial.table,
+        backend_core: {
+          review: [...initial.table.backend_core.review],
+          execute: ['legacy_sub:legacy-model@medium'],
+        },
+      },
+    });
+  });
+
   test('restore button is enabled only when customized, sends {state: "on", table: null}, and renders both adjustment wordings', async () => {
     const { container, updateSceneMode } = await mountSettings(
       baseResponse({

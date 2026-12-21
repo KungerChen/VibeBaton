@@ -8,8 +8,11 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import {
-  effortDisplayName, GuidedSetupStep, type GuidedSetupApi, type GuidedSetupStepProps,
+  BUILTIN_MODEL_CATALOG, effortDisplayName, GuidedSetupStep, type GuidedSetupApi, type GuidedSetupStepProps,
 } from './GuidedSetupStep';
+
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+const setupCss = readFileSync(new URL('./GuidedSetupStep.css', import.meta.url), 'utf8');
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -144,6 +147,22 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
       expect(screen.button(copy.firstUse.manual)).toBeDefined();
       expect(screen.button(MESSAGES[locale].guided.setup.useLineup)).toBeUndefined();
 
+      const roleWrap = collectElements(screen.container, (el) => el.className === 'guided-setup__role-grid-wrap')[0];
+      const roleTable = collectElements(
+        screen.container, (el) => el.tagName === 'TABLE' && el.className === 'guided-setup__role-grid',
+      )[0];
+      expect(roleWrap).toBeDefined();
+      expect(roleTable).toBeDefined();
+      expect(roleWrap!.contains(roleTable!)).toBe(true);
+      expect(collectElements(roleTable!, (el) => el.tagName === 'TH' && el.attributes.scope === 'col').map((el) => el.textContent))
+        .toEqual([
+          MESSAGES[locale].guided.m3.lineup.role,
+          MESSAGES[locale].guided.m3.lineup.provider,
+          MESSAGES[locale].guided.m3.lineup.model,
+          MESSAGES[locale].guided.m3.lineup.effort,
+        ]);
+      expect(collectElements(roleTable!, (el) => el.tagName === 'TR' && el.attributes['data-role'] !== undefined)).toHaveLength(6);
+
       const rows = collectElements(screen.container, (el) => el.tagName === 'TR');
       const planner = rows.find((row) => row.textContent.includes(translateRole('tactical_planner', locale)));
       expect(planner).toBeDefined();
@@ -158,6 +177,58 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
       expect(critical!.textContent).toContain(effortDisplayName('high', 'High', locale));
     },
   );
+
+  test('keeps a long model name inside the role table without pushing the primary actions out of the first-use card', async () => {
+    const longModelLabel = 'Claude-Opus-5.5-With-An-Extremely-Long-Unbroken-Model-Identifier';
+    const api = {
+      ...setupApi(),
+      getModelCatalog: vi.fn(async () => ({
+        ...BUILTIN_MODEL_CATALOG,
+        cache: { path: 'catalog.json', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24, last_error: null },
+        models: BUILTIN_MODEL_CATALOG.models.map((entry) =>
+          entry.id === 'claude-opus-5-5' ? { ...entry, label: longModelLabel } : entry),
+      })),
+    };
+    const screen = await mountSetup(api, { props: { firstUse: 'first' } });
+    const firstUse = collectElements(screen.container, (el) => el.className === 'guided-setup__first-use')[0]!;
+    const wrap = collectElements(screen.container, (el) => el.className === 'guided-setup__role-grid-wrap')[0]!;
+    const table = collectElements(
+      screen.container, (el) => el.tagName === 'TABLE' && el.className === 'guided-setup__role-grid',
+    )[0]!;
+    const planner = collectElements(
+      table, (el) => el.tagName === 'TR' && el.attributes['data-role'] === 'tactical_planner',
+    )[0]!;
+    const accept = screen.button(MESSAGES.en.guided.m3.lineup.firstUse.accept)!;
+    expect(table.parentNode).toBe(wrap);
+    expect(wrap.parentNode).toBe(firstUse);
+    expect(wrap.contains(accept)).toBe(false);
+    expect(firstUse.contains(accept)).toBe(true);
+    expect(collectElements(planner, (el) => el.tagName === 'TD')[1]?.textContent).toBe(longModelLabel);
+  });
+
+  test('styles the role grid for narrow containers with fixed wrapping columns and grid spacing', () => {
+    const block = (pattern: RegExp) => pattern.exec(setupCss)?.[1] ?? '';
+    const firstUse = block(/\.guided-setup__first-use\s*\{([^}]*)\}/);
+    const wrap = block(/\.guided-setup__role-grid-wrap\s*\{([^}]*)\}/);
+    const grid = block(/\.guided-setup__role-grid\s*\{([^}]*)\}/);
+    const cells = block(/\.guided-setup__role-grid th,\s*\.guided-setup__role-grid td\s*\{([^}]*)\}/);
+    const headers = block(/\.guided-setup__role-grid thead th\s*\{([^}]*)\}/);
+    const narrow = block(/@container \(max-width: 24rem\)\s*\{([\s\S]*?)\n\}/);
+    expect(firstUse).toContain('min-width: 0');
+    expect(firstUse).toContain('gap: 0.5rem');
+    expect(firstUse).toContain('container-type: inline-size');
+    expect(wrap).toContain('max-width: 100%');
+    expect(wrap).toContain('overflow-x: auto');
+    expect(grid).toContain('width: 100%');
+    expect(grid).toContain('table-layout: fixed');
+    expect(grid).toContain('border-collapse: collapse');
+    expect(cells).toContain('padding: 0.5rem');
+    expect(cells).toContain('overflow-wrap: anywhere');
+    expect(headers).toContain('font-size: var(--fs-meta)');
+    expect(headers).toContain('font-weight: var(--fw-strong)');
+    expect(narrow).toContain('padding: 0.25rem');
+    expect(setupCss).not.toMatch(/guided-setup__api-(?:list|row)/);
+  });
 
   test('does not auto-continue before the first-use state is known', async () => {
     const api = setupApi();
@@ -287,6 +358,11 @@ describe('GuidedSetupStep first-use recommended lineup', () => {
       });
       expect(screen.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.title);
       expect(screen.button(MESSAGES.en.guided.setup.useLineup)).toBeDefined();
+      expect(collectElements(
+        screen.container,
+        (el) => el.tagName === 'TABLE' || el.className === 'guided-setup__role-grid-wrap'
+          || el.className === 'guided-setup__role-grid',
+      )).toEqual([]);
       expect(onReady).toHaveBeenCalledOnce();
     },
   );

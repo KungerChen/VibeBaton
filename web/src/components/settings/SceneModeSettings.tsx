@@ -7,7 +7,7 @@ import {
   type SceneTable,
 } from '../../api/client';
 import { useI18n } from '../../i18n';
-import { translateRole } from '../../i18n/presets';
+import { formatProviderDisplay, translateRole } from '../../i18n/presets';
 import { formatRoleSpec, parseRoleSpec } from '../guided/GuidedSetupStep';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
@@ -159,7 +159,7 @@ export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSet
                             model: opt.model,
                             effort: (id === modelValue ? parsed?.effort : opt.default_effort) || undefined,
                             speed: id === modelValue ? parsed?.speed || undefined : undefined,
-                            group: opt.provider,
+                            group: formatProviderDisplay(opt.provider),
                           };
                         });
 
