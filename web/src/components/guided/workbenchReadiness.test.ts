@@ -3,9 +3,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { BatonApiClient, CliDriver, GuidedSession, GuidedSessionPatch, WorkspaceInfo } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import { hasActiveOverlay } from '../../lib/overlay';
 import type { LiveRunSnapshot } from '../../types/graph';
-import { TestDocument, TestElement, TestNode, propsOf } from '../../testSupport/reactDom';
-import { GuidedWorkbench } from './GuidedWorkbench';
+import { collectElements, findAncestor, resolveControlLabelText, TestElement, TestNode, propsOf, stubTestDom } from '../../testSupport/reactDom';
+import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => createElement('div', { 'data-testid': 'live-canvas' }) }));
 
@@ -78,31 +79,79 @@ describe('the workbench with its real Workspace & tools wizard', () => {
   let root: Root | undefined;
   let container: TestElement;
 
-  async function mount(server: ReturnType<typeof fakeServer>) {
-    const document = new TestDocument();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
-      addEventListener() {}, removeEventListener() {},
-      localStorage: { getItem: () => null, setItem() {}, removeItem() {} } });
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
-    function Host() {
+  async function mount(server: ReturnType<typeof fakeServer>, props: Partial<GuidedWorkbenchProps> = {}) {
+    const { container: rootContainer, win, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    Object.assign(win, {
+      matchMedia: () => ({ matches: true }),
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    });
+    container = rootContainer;
+    root = mounted as unknown as Root;
+    function Host({ changes }: { changes: Partial<GuidedWorkbenchProps> }) {
       const [snapshot, setSnapshot] = useState<LiveRunSnapshot | null>(null);
       const follow = useCallback((id: string) => { void server.client.getRun(id).then(setSnapshot); }, []);
-      return createElement(GuidedWorkbench, { locale: 'en', apiMode: 'local', client: server.client, liveSnapshot: snapshot, onFollowRun: follow });
+      return createElement(GuidedWorkbench, { locale: 'en', apiMode: 'local', client: server.client, liveSnapshot: snapshot,
+        onFollowRun: follow, ...changes });
     }
-    await act(async () => { root!.render(createElement(Host)); });
-    for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    const settle = async () => {
+      for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    };
+    const show = async (changes: Partial<GuidedWorkbenchProps> = {}) => {
+      await act(async () => { root!.render(createElement(Host, { changes })); });
+      await settle();
+    };
+    await show(props);
+    return show;
   }
   function byClass(name: string) {
     const node = findNode(container, (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes(name));
     assert(node, `Expected .${name}; got ${container.textContent}`);
-    return node;
+    return node as TestElement;
   }
   const step = () => propsOf(byClass('guided-workbench__body'))['data-step'];
   const capsuleState = () => propsOf(byClass('readiness-capsule'))['data-state'];
-  const wizardHidden = () => propsOf(byClass('guided-workbench__setup')).hidden;
+  const sheet = () => {
+    const dialog = findNode(container, (node) => node instanceof TestElement
+      && node.tagName === 'DIALOG' && node.className.split(/\s+/).includes('sheet'));
+    assert(dialog, 'Expected the workspace Sheet');
+    return dialog as TestElement;
+  };
+  function expectSheet(open: boolean) {
+    const dialog = sheet();
+    expect(dialog.open).toBe(open);
+    expect(dialog.hasAttribute('hidden')).toBe(!open);
+    expect(dialog.hasAttribute('inert')).toBe(!open);
+    return dialog;
+  }
+  const setupMounted = () => Boolean(findNode(container, (_node, props) => props.className === 'guided-workbench__setup'));
+  const visiblePrimaries = () => {
+    const hidden = (el: TestElement) => el.hasAttribute('hidden') || el.hasAttribute('inert')
+      || el.getAttribute('aria-hidden') === 'true' || (el.tagName === 'DIALOG' && !el.open);
+    return collectElements(container, el => propsOf(el)['data-primary'] === 'true' && !hidden(el)
+      && !findAncestor(el, hidden));
+  };
+
+  /** A native, enabled button in the Tab order with no hidden, inert or closed ancestor. */
+  function expectKeyboardReachable(control: TestElement) {
+    const outOfReach = (el: TestElement) => el.hasAttribute('hidden') || el.hasAttribute('inert')
+      || el.getAttribute('aria-hidden') === 'true' || (el.tagName === 'DIALOG' && !el.open);
+    expect(control.tagName).toBe('BUTTON');
+    expect(control.getAttribute('type')).toBe('button');
+    expect(control.disabled || control.hasAttribute('disabled')).toBe(false);
+    expect(control.getAttribute('aria-disabled')).not.toBe('true');
+    const tabIndex = control.getAttribute('tabindex');
+    expect(tabIndex === null || Number(tabIndex) >= 0, `tabindex=${tabIndex}`).toBe(true);
+    expect(outOfReach(control) || findAncestor(control, outOfReach) !== null).toBe(false);
+  }
+  /** Tab to the control and activate it; Enter or Space on a native button dispatches a click. */
+  async function pressWithKeyboard(control: TestElement) {
+    expectKeyboardReachable(control);
+    await act(async () => {
+      control.focus();
+      control.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+  }
 
   afterEach(async () => {
     if (root) await act(async () => { root!.unmount(); });
@@ -115,6 +164,7 @@ describe('the workbench with its real Workspace & tools wizard', () => {
     await mount(server);
     expect(step()).toBe('setup');
     expect(server.saved().active_stage).toBe('setup');
+    expectSheet(true);
     expect(server.calls.saveLastUsedLineup).not.toHaveBeenCalled();
     const accept = findNode(container, (_node, props) => props['data-primary'] === 'true');
     assert(accept);
@@ -123,14 +173,15 @@ describe('the workbench with its real Workspace & tools wizard', () => {
     expect(step()).toBe('brainstorm');
     expect(server.saved().active_stage).toBe('blueprint');
     expect(capsuleState()).toBe('ready');
-    expect(wizardHidden()).toBe(true);
+    expectSheet(false);
+    expect(setupMounted()).toBe(true);
     expect(propsOf(byClass('guided-setup__button--primary'))['data-primary']).toBeUndefined();
     expect(propsOf(byClass('guided-brainstorm__send'))['data-primary']).toBe('true');
     expect(server.calls.saveLastUsedLineup).toHaveBeenCalledOnce();
     expect(container.textContent).toContain('/repo');
 
     await act(async () => { (propsOf(byClass('readiness-capsule__pill')).onClick as () => void)(); });
-    expect(wizardHidden()).toBe(false);
+    expectSheet(true);
     expect(propsOf(byClass('guided-brainstorm__send'))['data-primary']).toBeUndefined();
     const primary = findNode(container, (_node, props) => props['data-primary'] === 'true');
     expect(primary?.textContent).toBe(MESSAGES.en.guided.m3.readiness.done);
@@ -142,7 +193,7 @@ describe('the workbench with its real Workspace & tools wizard', () => {
     expect(step()).toBe('setup');
     expect(server.saved().active_stage).toBe('setup');
     expect(capsuleState()).toBe('blocked');
-    expect(wizardHidden()).toBe(false);
+    expectSheet(true);
     const primary = findNode(container, (_node, props) => props['data-primary'] === 'true');
     expect(primary?.textContent).toBe(MESSAGES.en.guided.setup.initGit);
     expect(propsOf(byClass('readiness-capsule__pill'))['aria-expanded']).toBe(true);
@@ -155,13 +206,72 @@ describe('the workbench with its real Workspace & tools wizard', () => {
     await mount(server);
     expect(step()).toBe('live');
     expect(capsuleState()).toBe('blocked');
-    expect(wizardHidden()).toBe(true);
+    expectSheet(false);
+    expect(setupMounted()).toBe(true);
     expect(server.saved().active_stage).toBe('build');
     expect(server.saved().active_run_id).toBe('run-1');
     expect(server.calls.saveGuidedSession).not.toHaveBeenCalledWith(expect.objectContaining({ active_stage: expect.anything() }));
 
     await act(async () => { (propsOf(byClass('readiness-capsule__pill')).onClick as () => void)(); });
+    expectSheet(true);
     const primary = findNode(container, (_node, props) => props['data-primary'] === 'true');
     expect(primary?.textContent).toBe(MESSAGES.en.guided.setup.install);
+  });
+
+  test('the configuration Sheet keeps its draft, closes by Escape and keyboard, restores focus and stays closed across page activity', async () => {
+    const server = fakeServer(session('build', 'run-1'));
+    const show = await mount(server);
+    expect(step()).toBe('live');
+    expectSheet(false);
+    const scans = server.calls.scanCliRegistry.mock.calls.length;
+    const pill = byClass('readiness-capsule__pill');
+    await pressWithKeyboard(pill);
+    const dialog = expectSheet(true);
+    expect(hasActiveOverlay()).toBe(true);
+    const title = collectElements(dialog, el => el.tagName === 'H2')[0];
+    expect(title.textContent).toBe(MESSAGES.en.guided.m3.readiness.panelTitle);
+    expect(dialog.getAttribute('aria-labelledby')).toBe(title.getAttribute('id'));
+    const close = collectElements(dialog, el => el.className.split(/\s+/).includes('sheet__close'))[0];
+    expect(resolveControlLabelText(close, dialog)).not.toBe('');
+    const input = () => collectElements(dialog, el => el.className.split(/\s+/).includes('guided-setup__input'))[0];
+    const change = propsOf(input()).onChange as (event: { target: { value: string } }) => void;
+    await act(async () => change({ target: { value: '/draft' } }));
+    expect(propsOf(input()).value).toBe('/draft');
+    expect(visiblePrimaries().length).toBeLessThanOrEqual(1);
+    expect(dialog.contains(visiblePrimaries()[0] ?? null)).toBe(true);
+
+    expectKeyboardReachable(close);
+    close.focus();
+    const escape = Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' });
+    await act(async () => { close.dispatchEvent(escape); await Promise.resolve(); });
+    expect(escape.defaultPrevented).toBe(true);
+    expect(hasActiveOverlay()).toBe(false);
+    expectSheet(false);
+    expect(container.ownerDocument.activeElement).toBe(pill);
+    expect(propsOf(input()).value).toBe('/draft');
+    expect(server.calls.scanCliRegistry).toHaveBeenCalledTimes(scans);
+
+    await pressWithKeyboard(pill);
+    expectSheet(true);
+    expect(propsOf(input()).value).toBe('/draft');
+    expect(visiblePrimaries().length).toBeLessThanOrEqual(1);
+    await show({ active: false });
+    expectSheet(false);
+    expect(visiblePrimaries()).toHaveLength(0);
+    await show({ active: true });
+    expectSheet(false);
+    expect(propsOf(input()).value).toBe('/draft');
+    expect(server.calls.scanCliRegistry).toHaveBeenCalledTimes(scans);
+    expect(visiblePrimaries().length).toBeLessThanOrEqual(1);
+
+    const pillAfterReturn = byClass('readiness-capsule__pill');
+    await pressWithKeyboard(pillAfterReturn);
+    expectSheet(true);
+    expect(propsOf(input()).value).toBe('/draft');
+    const reopenedClose = collectElements(sheet(), el => el.className.split(/\s+/).includes('sheet__close'))[0];
+    await pressWithKeyboard(reopenedClose);
+    expectSheet(false);
+    expect(container.ownerDocument.activeElement).toBe(pillAfterReturn);
+    expect(server.calls.scanCliRegistry).toHaveBeenCalledTimes(scans);
   });
 });

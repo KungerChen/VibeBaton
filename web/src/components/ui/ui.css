@@ -289,6 +289,73 @@
   flex-shrink: 0;
 }
 
+.sheet {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: transparent;
+  color: var(--foreground);
+}
+
+.sheet::backdrop { background: var(--backdrop); }
+.sheet[open] { display: flex; justify-content: flex-end; }
+
+.sheet__panel {
+  display: flex;
+  flex-direction: column;
+  width: var(--sheet-width, 380px);
+  height: var(--sheet-height, 100%);
+  margin-top: auto;
+  background: var(--card);
+  box-shadow: var(--shadow-lg);
+}
+
+@keyframes sheet-in { from { transform: var(--sheet-enter, translateX(100%)); } }
+@media (prefers-reduced-motion: no-preference) {
+  .sheet[open] .sheet__panel { animation: sheet-in 160ms var(--ease); }
+}
+
+@container (max-width: 600px) {
+  .sheet__panel { --sheet-width: 100%; --sheet-height: 85%; --sheet-enter: translateY(100%); }
+}
+@media (max-width: 600px) {
+  .sheet__panel { --sheet-width: 100%; --sheet-height: 85%; --sheet-enter: translateY(100%); }
+}
+
+.sheet__header, .action-dock, .action-dock__secondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sheet__header { padding: 8px 16px; border-bottom: 1px solid var(--divider); }
+.sheet__title { flex: 1; margin: 0; font-size: var(--fs-title); overflow-wrap: anywhere; }
+.sheet__close { flex: none; }
+.sheet__body { flex: 1; padding: 16px; overflow: auto; overscroll-behavior: contain; }
+
+.action-dock {
+  box-sizing: border-box;
+  height: 52px;
+  flex: none;
+  padding: 8px;
+  border-top: 1px solid var(--divider);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: var(--fs-body);
+}
+.action-dock__summary { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action-dock__secondary { gap: 4px; overflow: auto; padding: 4px; scrollbar-width: none; }
+.action-dock__secondary:empty { display: none; }
+.action-dock__secondary > *, .action-dock__primary { flex: none; }
+.action-dock__primary[aria-disabled="true"] { background: var(--secondary); color: var(--secondary-foreground); }
+.ui-popover.action-dock__reason { width: min(320px, calc(100vw - 16px)); padding: 8px; }
+
 .toast-host {
   position: fixed;
   inset-inline-end: 1rem;

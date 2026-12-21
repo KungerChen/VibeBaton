@@ -18,8 +18,17 @@ import { GuidedWorkbench, startReplannedRevision, useGuidedWorkbenchView, type G
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => createElement('div', { 'data-testid': 'live-canvas' }) }));
 vi.mock('./GuidedSetupStep', async (load) => {
   const actual = await load<typeof import('./GuidedSetupStep')>();
-  return { ...actual, GuidedSetupStep: ({ onFirstUseRead, onReady }: import('./GuidedSetupStep').GuidedSetupStepProps) => {
+  return { ...actual, GuidedSetupStep: ({ onFirstUseRead, onReady, onReadiness }: import('./GuidedSetupStep').GuidedSetupStepProps) => {
     useEffect(() => { onFirstUseRead?.('configured'); }, [onFirstUseRead]);
+    useEffect(() => {
+      const input = {
+        workspace: { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false },
+        drivers: [],
+        scan: { drivers: [], http_api_keys_present: [], scanned_at: 0 },
+        recommended: { ...lineup, ready: true },
+      };
+      onReadiness?.({ input, checking: false, recheck: async () => input });
+    }, [onReadiness]);
     return createElement('button', { onClick: () => onReady(lineup) }, 'Use team');
   } };
 });
@@ -294,7 +303,8 @@ describe('mounted four-stage loop', () => {
   }
   /** Starting a build is two clicks: the start button, then the confirmation. */
   async function launchAndConfirm() {
-    await click(byClass('guided-launch-bar__launch'));
+    await click(byClass('action-dock__primary'));
+    expect(findNode(container, (node) => node.nodeName === 'DIALOG' && (node as TestElement).open === true)).toBeDefined();
     await click(byClass('guided-launch-bar__confirm-start'));
   }
   async function submitBlueprintMessage(text: string) {
@@ -533,9 +543,10 @@ describe('mounted four-stage loop', () => {
   test('duplicate launch and a refresh during its response restore the one active run', async () => {
     server = fakeServer(blueprintSession());
     await mount();
-    const launch = byClass('guided-launch-bar__launch');
+    const launch = byClass('action-dock__primary');
     expect(propsOf(launch).disabled).toBe(false);
     await click(launch);
+    expect(findNode(container, (node) => node.nodeName === 'DIALOG' && (node as TestElement).open === true)).toBeDefined();
     expect(server.calls.startRun).not.toHaveBeenCalled();
     await act(async () => {
       const onClick = propsOf(byClass('guided-launch-bar__confirm-start')).onClick as () => void; onClick(); onClick();
@@ -752,7 +763,7 @@ describe('mounted four-stage loop', () => {
     await wait();
     expect(propsOf(byClass('rfc-step__markdown')).value).toBe(pasted);
     expect(propsOf(byClass('rfc-step__markdown')).readOnly).toBe(true);
-    await click(byClass('guided-launch-bar__launch'));
+    await click(byClass('action-dock__primary'));
     expect(container.textContent).toContain('Health endpoint');
     await click(byClass('guided-launch-bar__confirm-start'));
     const payloads = server.calls.startRun.mock.calls.map(([payload]) => payload);
@@ -785,7 +796,7 @@ describe('mounted four-stage loop', () => {
       revision_context: { prior_rfc: '# Blueprint', requested_changes: 'Fix tests' },
       failure_context: expect.stringContaining('failed check'),
     }));
-    const launch = byClass('guided-launch-bar__launch'); expect(propsOf(launch).disabled).toBe(false);
+    const launch = byClass('action-dock__primary'); expect(propsOf(launch).disabled).toBe(false);
     await launchAndConfirm();
     expect(server.calls.requestChanges).toHaveBeenCalledWith('run-1', expect.stringContaining('# Revised blueprint'));
     expect(server.calls.startRun).not.toHaveBeenCalled();

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { BatonApiClient } from '../../api/client';
 import { formatLiveEventMessage } from '../../i18n/liveEvents';
+import { launchReadiness } from './launchReadiness';
 import { ReadinessCapsule, type ReadinessCapsuleProps } from './ReadinessCapsule';
 import { QuotaStatusSection, activeProviderQuotas, formatResetClock } from './QuotaStatus';
 
@@ -48,12 +49,23 @@ describe('QuotaStatus', () => {
       { provider: 'openai_http', cooldown_until: nowSec + 3600, reset_at: null, quota_kind: 'billing_exhausted', rate_limit_summary: 'insufficient_quota' },
     ];
 
-    const enHtml = renderToStaticMarkup(createElement(ReadinessCapsule, capsuleProps({ locale: 'en', quotas, nowSec })));
+    const launchResult = launchReadiness({
+      readiness: { state: 'ready', reasons: [] }, failed: false, checking: false,
+      quotas, nowSec, requiredProviders: ['claude_sub', 'openai_http'],
+    });
+    expect(launchResult.state).toBe('cooldown');
+    expect(launchResult.pendingCount).toBe(2);
+
+    const enHtml = renderToStaticMarkup(createElement(ReadinessCapsule,
+      capsuleProps({ locale: 'en', launchResult, quotas, nowSec })));
+    expect(enHtml).toContain('data-state="cooldown"');
+    expect(enHtml).toContain('data-pending-count="2"');
     expect(enHtml).toContain(`Claude Code: resets ${expectedClock}`);
     expect(enHtml).toContain('OpenAI API: credit exhausted');
     expect(enHtml).not.toContain('>claude_sub<');
 
-    const zhHtml = renderToStaticMarkup(createElement(ReadinessCapsule, capsuleProps({ locale: 'zh', quotas, nowSec })));
+    const zhHtml = renderToStaticMarkup(createElement(ReadinessCapsule,
+      capsuleProps({ locale: 'zh', launchResult, quotas, nowSec })));
     expect(zhHtml).toContain(`Claude Code ${expectedClock} 重置`);
     expect(zhHtml).toContain('OpenAI API 额度耗尽');
   });

@@ -18,6 +18,8 @@ import {
   mergeTeamRows, notReadyHint, panelEffort, panelistRows, panelistsShareOneModel, panelToggleState, recommendationHeadline,
   recommendationReasons, requestFlow, rfcTitle, synthesizerLabel, teamRows, type GuidedLaunchBarProps, type LaunchApprovalFields,
 } from './GuidedLaunchBar';
+import { launchInput } from '../../testSupport/launch';
+import { launchReadiness } from './launchReadiness';
 import { buildSnapshot } from './crossReview';
 import { initialWorkflow, isStaleRecommendation, launchRequest, refreshedRecommendation, startKeyedLaunch } from './GuidedBrainstormStep';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
@@ -48,8 +50,7 @@ function props(overrides: Partial<GuidedLaunchBarProps> = {}): GuidedLaunchBarPr
     providers: ['codex_sub'], catalog: BUILTIN_MODEL_CATALOG,
     profiles: [{ id: 'one', name: 'My team', roles: lineup.roles, model_overrides: lineup.model_overrides!, updated_at: 1 }],
     pending: false, disabled: false, configIsDefault: false, onLineupChange: vi.fn(), onModeChange: vi.fn(),
-    onSwitch: vi.fn(), onDismissSwitch: vi.fn(), onLaunch: vi.fn(),
-    ...overrides,
+    onSwitch: vi.fn(), onDismissSwitch: vi.fn(), onLaunch: vi.fn(), ...overrides,
   };
 }
 
@@ -75,9 +76,7 @@ describe('GuidedLaunchBar', () => {
       const edited = render(true);
       expect(edited).toContain(custom);
       expect(edited).not.toContain(automatic);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    } finally { vi.unstubAllGlobals(); }
   });
 
   test('shows one conclusion, the ordered reasons and the disabled panel reason', () => {
@@ -118,7 +117,7 @@ describe('GuidedLaunchBar', () => {
 
   test('a pending start disables the launch action and leaves the size switch visible', () => {
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ pending: true })));
-    expect(html).toMatch(/class="guided-launch-bar__launch" disabled=""/);
+    expect(html).toMatch(/<button[^>]*action-dock__primary[^>]*disabled=""/);
     expect(html).toContain(MESSAGES.en.guided.m3.launch.launching);
     expect(html).toContain('data-current-size="medium"');
   });
@@ -153,9 +152,7 @@ describe('default project lineup notice', () => {
       assert(button);
       expect(button[0]).toContain('guided-launch-bar__link');
       expect(button[1]).toBe(launch.defaultLineupOpenConfig);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    } finally { vi.unstubAllGlobals(); }
   });
 
   test('renders independently of the lineup budget sentence', () => {
@@ -274,9 +271,7 @@ describe('unified model pickers in the team editor', () => {
       expect(panelist.options.find(option => option.id === 'custom-unknown')).toMatchObject({
         label: 'custom-unknown', effort: 'high',
       });
-    } finally {
-      spy.mockRestore();
-    }
+    } finally { spy.mockRestore(); }
   });
 });
 
@@ -372,8 +367,7 @@ describe('recommendation display helpers', () => {
     };
     expect(fallbackWarningText(warning, 'en'))
       .toBe('L1 Tactical Planner is using fallback OpenAI Codex because Claude Code is not ready.');
-    expect(fallbackWarningText(warning, 'zh'))
-      .toBe('L1 战术规划 的主工具 Claude Code 未就绪，本次运行改用备用 OpenAI Codex。');
+    expect(fallbackWarningText(warning, 'zh')) .toBe('L1 战术规划 的主工具 Claude Code 未就绪，本次运行改用备用 OpenAI Codex。');
   });
 
   test('reasons keep backend order, fill names and stop at three', () => {
@@ -482,9 +476,7 @@ describe('pause after planning switch', () => {
       expect(block).toContain(copy.pauseAfterPlanHint);
       expect(html).not.toContain(copy.leanSwitch);
       expect(onChange).not.toHaveBeenCalled();
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    } finally { vi.unstubAllGlobals(); }
   });
 
   test('reports its change, shows when on, and is absent when not given (a revision)', async () => {
@@ -537,10 +529,8 @@ describe('launch confirmation', () => {
     expect(view).toEqual({
       title: 'Health endpoint',
       team: [{ role: 'planner+coder', roleLabel: 'planner, coder', tool: 'OpenAI Codex', model, effort }],
-      mode: m3.launch.modePanel,
-      flow: { text: m3.launch.flowFullSmall, reason: m3.launch.flowWhy.panel_mode },
-      budget: 'Balanced',
-      missingSections: null,
+      mode: m3.launch.modePanel, flow: { text: m3.launch.flowFullSmall, reason: m3.launch.flowWhy.panel_mode },
+      budget: 'Balanced', missingSections: null,
     });
     expect(JSON.stringify(view)).not.toMatch(/codex_sub|gpt-6\.2-sol@high/);
     const overnight = launchConfirmation({ ...saved, mode: 'overnight', lean_flow: false }, BUILTIN_MODEL_CATALOG,
@@ -553,7 +543,7 @@ describe('launch confirmation', () => {
       .toEqual({ text: m3.launch.flowInherited, reason: null });
   });
 
-  test('the card shows the flow, labels each per-run choice and confirms in place of the start button', () => {
+  test('the card shows the flow, labels each per-run choice and confirms in a modal', () => {
     const view = launchConfirmation(saved, BUILTIN_MODEL_CATALOG, { size: 'small', flow: 'lean' },
       { ...context, missingSections: ['Constraints'] });
     const onConfirm = vi.fn();
@@ -567,16 +557,14 @@ describe('launch confirmation', () => {
     expect(html.match(/type="checkbox" role="switch"/g)).toHaveLength(2);
     // Both the suggested workflow switch and loading a saved team affect only this run.
     expect(html.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(8);
-    expect(html).not.toContain('class="guided-launch-bar__launch"');
+    expect(html).toMatch(/<dialog[^>]*>[\s\S]*guided-launch-bar__confirm/);
     // Without a run limits row, the budget row keeps the link to project settings.
     expect(html).toContain('data-open-budget');
     for (const text of ['Health endpoint', 'OpenAI Codex', m3.launch.modePanel, m3.launch.flowFullSmall,
       m3.launch.flowWhy.panel_mode, 'Balanced', m3.launch.projectDefault, m3.launch.changeBudget, m3.launch.confirm,
-      'The document is missing these sections: Constraints.']) {
-      expect(html).toContain(text);
-    }
+      'The document is missing these sections: Constraints.']) { expect(html).toContain(text); }
     const closed = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ flow: { text: 'Flow sentence.', reason: null } })));
-    expect(closed).toContain('class="guided-launch-bar__launch"');
+    expect(closed).toContain('action-dock__primary');
     expect(closed).not.toContain('Use the lean flow');
     expect(closed.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(4);
   });
@@ -879,24 +867,15 @@ describe('a panel that cannot be formed', () => {
       { id: 'safety', perspective: 'Source & Safety', provider: 'codex_sub', model: 'gpt-6.2-sol' },
     ];
     const autoWithSaved = renderToStaticMarkup(createElement(GuidedLaunchBar, props({
-      mode: 'panel',
-      panelFailure: null,
-      providers: ['claude_sub', 'codex_sub'],
-      panelAutoTeam: true,
-      onPanelAutoTeamChange: vi.fn(),
-      savedPanelists: customPanelists,
-      onRestoreSavedPanelists: vi.fn(),
+      mode: 'panel', panelFailure: null, providers: ['claude_sub', 'codex_sub'], panelAutoTeam: true,
+      onPanelAutoTeamChange: vi.fn(), savedPanelists: customPanelists, onRestoreSavedPanelists: vi.fn(),
       recommendation: { ...recommendation, panelists: recPanelists, panel_blocked: null, panel_ranking_as_of: '2026-11-23' },
     })));
     expect(autoWithSaved).toContain(MESSAGES.en.guided.m3.recommendation.panelAutoTeam);
     expect(autoWithSaved).toContain(MESSAGES.en.guided.m3.recommendation.panelRestoreLast);
 
     const edited = renderToStaticMarkup(createElement(GuidedLaunchBar, props({
-      mode: 'panel',
-      panelFailure: null,
-      panelists: customPanelists,
-      onPanelistsChange: vi.fn(),
-      panelAutoTeam: false,
+      mode: 'panel', panelFailure: null, panelists: customPanelists, onPanelistsChange: vi.fn(), panelAutoTeam: false,
       onPanelAutoTeamChange: vi.fn(),
       recommendation: { ...recommendation, panelists: recPanelists, panel_blocked: null, panel_ranking_as_of: '2026-11-23' },
     })));
@@ -933,8 +912,7 @@ describe('acceptance checks in the launch confirmation', () => {
     const view = launchConfirmation(saved, BUILTIN_MODEL_CATALOG, { size: 'small', flow: 'lean' }, context);
     return renderToStaticMarkup(createElement(GuidedLaunchBar, props({
       confirmation: { ...view, bindings: bindingsView } as never,
-      onConfirm: vi.fn(), onCancelConfirm: vi.fn(), onBindingRowChange: vi.fn(),
-      ...overrides,
+      onConfirm: vi.fn(), onCancelConfirm: vi.fn(), onBindingRowChange: vi.fn(), ...overrides,
     })));
   };
   const confirmSection = (html: string) => html.slice(html.indexOf('guided-launch-bar__confirm'));
@@ -950,8 +928,7 @@ describe('acceptance checks in the launch confirmation', () => {
     expect(section).toContain(m3.launch.bindingsNoBinding);
     expect(section).toContain(m3.launch.bindingsClear);
     // The table is visible when the confirmation opens, not inside a closed <details>.
-    expect(section.slice(0, section.indexOf(m3.launch.bindingsTitle)))
-      .not.toMatch(/<details(?![^>]*\bopen\b)/);
+    expect(section.slice(0, section.indexOf(m3.launch.bindingsTitle))) .not.toMatch(/<details(?![^>]*\bopen\b)/);
     expect(section).toContain(m3.launch.confirm);
   });
 
@@ -1050,15 +1027,76 @@ describe('approval policy for this launch', () => {
     return { container, control, select, click, render, displayedPreset, confirm, find };
   }
 
+  test.each(['blocked', 'cooldown'] as const)('%s explains the gate without launching', async state => {
+    const onLaunch = vi.fn();
+    const launchResult = launchReadiness(launchInput(state === 'blocked'
+      ? { blockingReasons: ['Missing workspace'] }
+      : { quotas: [{ provider: 'codex_sub', cooldown_until: 1_800_000_060, consecutive_429s: 1,
+        reset_at: null, quota_kind: 'unknown', rate_limit_summary: '' }] }));
+    const { find, click, container, render } = await renderInteractive({ launchResult, disabled: true, onLaunch });
+    const trigger = find(el => el.className.includes('action-dock__primary'));
+    expect(trigger.getAttribute('aria-disabled')).toBe('true');
+    const summary = find(el => el.className.includes('action-dock__summary'));
+    expect(summary.textContent).toContain(m3.readiness[state]);
+    expect(summary.textContent).toContain(m3.readiness.pendingCount.replace('{count}', '1'));
+    if (state === 'blocked') await click(m3.launch.action);
+    else await act(async () => {
+      trigger.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Enter' }));
+    });
+    const [panel] = collectElements(container.ownerDocument.body, el => el.className.includes('action-dock__reason'));
+    expect(panel.textContent).toContain(state === 'blocked' ? 'Missing workspace' : 'Codex');
+    expect(onLaunch).not.toHaveBeenCalled();
+    await render({ pending: true });
+    expect(propsOf(trigger).disabled).toBe(true);
+    await render({ disabled: false, launchResult: launchReadiness(launchInput({ checking: true })) });
+    expect(propsOf(trigger).disabled).toBe(true);
+    await render({ disabled: false, confirmation: view });
+    expect(propsOf(find(el => el.className.includes('guided-launch-bar__confirm-start'))).disabled).toBe(true);
+  });
+
+  test('folds size and recommendation together, keeping the toggle reachable', async () => {
+    const { container, click } = await renderInteractive();
+    const folded = () => collectElements(container, el => el.hasAttribute('hidden') && el.hasAttribute('inert'));
+    await click(m3.recommendation.title);
+    expect(folded()).toHaveLength(2);
+    expect(collectElements(folded()[1], el => el.tagName === 'BUTTON').length).toBeGreaterThan(0);
+    await click(m3.recommendation.title);
+    expect(folded()).toHaveLength(0);
+  });
+
+  test.each(['back', 'Escape', 'backdrop', 'inactive'])('controlled modal closes via %s', async via => {
+    const onCancelConfirm = vi.fn();
+    const { find, render, click, container } = await renderInteractive({ onCancelConfirm });
+    const trigger = find(el => el.className.includes('action-dock__primary'));
+    trigger.focus();
+    await render({ confirmation: view });
+    const dialog = find(el => el.tagName === 'DIALOG' && el.open);
+    find(el => el.className.includes('modal__close')).focus();
+    const slot = find(el => el.getAttribute('data-launch-policy-slot') === 'true');
+    expect(dialog.contains(slot)).toBe(true);
+    expect(slot.textContent).toBe('');
+    expect(trigger.hasAttribute('data-primary')).toBe(false);
+    await render({ confirmation: view, policySlot: createElement('span', null, 'Policy') });
+    expect(slot.textContent).toBe('Policy');
+    if (via === 'inactive') await render({ confirmation: view, active: false });
+    else if (via === 'back') await click(m3.launch.back);
+    else await act(async () => {
+      dialog.dispatchEvent(Object.assign(new Event(via === 'Escape' ? 'keydown' : 'click',
+        { bubbles: true, cancelable: true }), { key: via }));
+    });
+    expect(onCancelConfirm).toHaveBeenCalledOnce();
+    await render();
+    expect(trigger.getAttribute('data-primary')).toBe('true');
+    expect(container.ownerDocument.activeElement === trigger).toBe(true);
+  });
+
   const workspace = { path: '/repo', generation: 3 };
   const preview: UnattendedPreview = {
     workspace, confirmation: 'reviewed', approval_policy: smartGuard, pause_after_plan: false,
-    settings: { enabled: true, use_recommended_limits: false, confirm_node_budget: true },
-    limits: {
+    settings: { enabled: true, use_recommended_limits: false, confirm_node_budget: true }, limits: {
       invocations: { warn: 12, stop: 20 }, model_minutes: { warn: 42, stop: 70 },
       reported_cost_usd: { warn: 45, stop: null }, rework: { warn: 4, stop: 6 },
-    },
-    usage: { invocations: 4, model_minutes: 13, reported_cost_usd: 2, rework: 1 },
+    }, usage: { invocations: 4, model_minutes: 13, reported_cost_usd: 2, rework: 1 },
     remaining: { invocations: 16, model_minutes: 57, reported_cost_usd: null, rework: 5 },
     history_coverage: { reported: 3, total: 6 }, coverage: { reported: 3, total: 4 },
   };
@@ -1260,7 +1298,7 @@ describe('approval policy for this launch', () => {
     const launchLabel = overrides.confirmation ? m3.launch.confirm : m3.launch.action;
     expect(actions).toHaveLength(1);
     expect(actions[0]).toContain('data-primary="true"');
-    expect(actions[0]).toContain(overrides.confirmation ? 'guided-launch-bar__confirm-start' : 'guided-launch-bar__launch');
+    expect(actions[0]).toContain(overrides.confirmation ? 'guided-launch-bar__confirm-start' : 'action-dock__primary');
     expect(actions[0]).toContain(overrides.pending ? m3.launch.launching : launchLabel);
   });
 
@@ -1275,8 +1313,7 @@ describe('approval policy for this launch', () => {
         confirmation: { status: 'confirming', enabled: false, planChanged: false, snapshot: {
           seats: [], planned_calls: 1, synthesizer: { provider: 'codex_sub', model: 'gpt-6' },
         } },
-      },
-      children: createElement(GuidedLaunchBar, props({ mode: 'panel', confirmation: view })),
+      }, children: createElement(GuidedLaunchBar, props({ mode: 'panel', confirmation: view })),
     }));
     expect(crossReview).not.toContain('data-confirm-open');
     expect(primaryButtons(crossReview)).toHaveLength(1);
@@ -1376,9 +1413,7 @@ describe('approval policy for this launch', () => {
     await render({ sceneModeOn: true, onOpenSceneSettings, confirmation: view });
     const adjustButtons = collectElements(container, (el) => el.attributes['data-action'] === 'scene-adjust');
     expect(adjustButtons.length).toBe(1);
-    await act(async () => {
-      adjustButtons[0].dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
-    });
+    await act(async () => { adjustButtons[0].dispatchEvent(new Event('click', { bubbles: true, cancelable: true })); });
     expect(onOpenSceneSettings).toHaveBeenCalledTimes(1);
   });
 });

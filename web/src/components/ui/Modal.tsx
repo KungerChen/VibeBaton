@@ -25,6 +25,11 @@ export function Modal({ open, title, wide = false, nested = false, onClose, chil
     const dialog = dialogRef.current;
     if (!accepted.current || !dialog || !canOpenModalDialog(open, dialog)) return;
 
+    if (typeof dialog.showModal !== 'function') {
+      dialog.setAttribute('open', '');
+      return () => dialog.removeAttribute('open');
+    }
+
     function nativeClose() {
       if (dialog && !dialog.open && !reconcileDialogClose(titleId) && dialog.isConnected) dialog.showModal();
     }

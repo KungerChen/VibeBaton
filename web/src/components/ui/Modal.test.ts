@@ -55,3 +55,22 @@ test.each([false, true])('原生 close 与栈同步，允许关闭为 %s', async
     vi.unstubAllGlobals();
   }
 });
+
+test('keeps the open attribute in sync without native showModal', async () => {
+  const { root, container } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+  const render = (open: boolean) => act(async () => root.render(
+    createElement(Modal, { open, title: 'Test', children: null, onClose: vi.fn() })));
+  try {
+    await render(false);
+    const dialog = container.querySelectorAll('dialog')[0];
+    Object.defineProperty(dialog, 'showModal', { value: undefined });
+    await render(true);
+    expect(dialog.getAttribute('open')).toBe('');
+    await render(false);
+    expect(dialog.getAttribute('open')).toBeNull();
+    expect(hasActiveOverlay()).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

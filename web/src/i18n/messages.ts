@@ -154,6 +154,8 @@ function workspaceMessages(locale: Locale) {
     readiness: {
       ready: text('Ready', '已就绪'),
       partial: text('Partly ready', '部分可用'),
+      cooldown: text('Provider cooling down', '渠道冷却中'),
+      pendingCount: text('Pending: {count}', '待处理 {count} 项'),
       blocked: text('Cannot build yet', '暂不可施工'),
       checking: text('Checking...', '正在检查…'),
       checkingHint: text('Checking your project folder and coding tools...', '正在检查项目文件夹和编程工具…'),

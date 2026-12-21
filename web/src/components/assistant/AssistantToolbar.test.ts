@@ -325,3 +325,77 @@ test('quota opens a focused ui/Popover dialog that closes on outside pointerdown
     await act(async () => root.unmount());
   }
 });
+
+test('the model picker portal is marked, ignores inside interaction and closes before the assistant', async () => {
+  const models: AssistantModelsResponse = {
+    ...structuredClone(MODELS),
+    clis: [{
+      name: 'codex_sub', tool: 'Codex', args: [], models: [
+        { id: 'gpt-6', label: 'GPT-6', efforts: ['low', 'high'] },
+        { id: 'gpt-7', label: 'GPT-7', efforts: ['low'] },
+      ],
+    }],
+  };
+  const { doc, root, panel, click, assistantClose, select } = await mount({ models });
+  const modelPopup = () => collectElements(doc.body, el => el.getAttribute('data-assistant-popup') === 'model')[0];
+  const escape = () => act(async () => {
+    doc.body.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
+    await Promise.resolve();
+  });
+  try {
+    const trigger = collectElements(panel, el => el.getAttribute('aria-haspopup') === 'listbox')[0];
+    expect(collectElements(doc.body, isOpenPopup)).toHaveLength(0);
+    await click(trigger);
+    const popup = modelPopup();
+    expect(popup).toBeTruthy();
+    expect(popup.getAttribute('role')).toBe('dialog');
+    expect(popup.className).toContain('ui-popover');
+    expect(popup.className).toContain('model-picker__popover');
+    expect(panel.contains(popup)).toBe(false);
+    expect(doc.body.contains(popup)).toBe(true);
+    expect(collectElements(doc.body, isOpenPopup).map(el => el.getAttribute('data-assistant-popup'))).toEqual(['model']);
+    const search = collectElements(popup, el => el.getAttribute('role') === 'combobox')[0];
+    const row = collectElements(popup, el => el.getAttribute('role') === 'option'
+      && el.textContent.includes('GPT-7'))[0];
+    // Composer and toolbar guards treat targets with closest('[data-assistant-popup]') as inside the portal.
+    expect(search.closest('[data-assistant-popup]')).toBe(popup);
+    expect(row.closest('[data-assistant-popup]')).toBe(popup);
+    expect(doc.activeElement).toBe(search);
+
+    // Choosing an option closes only the picker and returns focus to the model trigger.
+    await click(row);
+    await act(async () => { await Promise.resolve(); });
+    expect(select).toHaveBeenCalledOnce();
+    expect(select.mock.calls[0][0]).toMatchObject({ id: 'gpt-7', provider: 'codex_sub' });
+    expect(modelPopup()).toBeUndefined();
+    expect(doc.activeElement).toBe(trigger);
+    expect(assistantClose).not.toHaveBeenCalled();
+    expect(hasActiveOverlay()).toBe(true);
+
+    // Outside pointerdown closes only the picker before the assistant.
+    await click(trigger);
+    expect(modelPopup()).toBeTruthy();
+    await act(async () => {
+      doc.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(modelPopup()).toBeUndefined();
+    expect(assistantClose).not.toHaveBeenCalled();
+    expect(doc.activeElement).toBe(trigger);
+    expect(hasActiveOverlay()).toBe(true);
+
+    // Escape closes the popup child layer first, then a second Escape reaches the assistant.
+    await click(trigger);
+    expect(modelPopup()).toBeTruthy();
+    expect(doc.activeElement).toBe(collectElements(doc.body, el => el.getAttribute('role') === 'combobox')[0]);
+    await escape();
+    expect(modelPopup()).toBeUndefined();
+    expect(doc.activeElement).toBe(trigger);
+    expect(assistantClose).not.toHaveBeenCalled();
+    expect(hasActiveOverlay()).toBe(true);
+    await escape();
+    expect(assistantClose).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
