@@ -24,11 +24,27 @@ _FENCE_RE = re.compile(r"`{3,}|~{3,}")
 _URL_RE = re.compile(
     r"(?:[a-z][a-z0-9+.-]*://|(?<![a-z0-9+.-])//[^\s/]+|www\."
     r"|(?<![a-z0-9+.-])(?:javascript|vbscript):\s*\S"
-    r"|(?<![a-z0-9+.-])data:(?:\S|\s*(?:[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+)?(?:;[^,;\s]*)*,)"
     r"|(?<![a-z0-9+.-])(?:http|https|ftp|ftps|ws|wss|mailto|tel|sms|sip|sips|xmpp|file|blob|about|urn|magnet|geo|callto|intent|news|irc|ircs):\S"
     r"|(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,15}:[^\s@]+@[^\s@]+\.[^\s@]+)",
     re.IGNORECASE,
 )
+_DATA_PREFIX_RE = re.compile(r"(?<![a-z0-9+.-])data:", re.IGNORECASE)
+_MEDIA_TYPE_RE = re.compile(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+", re.IGNORECASE)
+
+
+def _has_url(value: str) -> bool:
+    if _URL_RE.search(value):
+        return True
+    for match in _DATA_PREFIX_RE.finditer(value):
+        rest = value[match.end():]
+        if not rest:
+            continue
+        if not rest[0].isspace():
+            return True
+        trimmed = rest.lstrip()
+        if trimmed and (trimmed.startswith((",", ";")) or _MEDIA_TYPE_RE.match(trimmed)):
+            return True
+    return False
 _CONTROL_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
 _TOP_LEVEL_FIELDS = frozenset({"questions"})
 _QUESTION_FIELDS = frozenset({"id", "prompt", "options", "allow_custom"})
@@ -85,7 +101,7 @@ def _text(value: object, field: str, maximum: int, *, multiline: bool = False) -
             raise InvalidQuestion(f"{field} must be {'plain' if multiline else 'single-line plain'} text")
     if _FENCE_RE.search(value):
         raise InvalidQuestion(f"{field} must not contain code fences")
-    if _URL_RE.search(value):
+    if _has_url(value):
         raise InvalidQuestion(f"{field} must not contain URLs")
     return value
 
@@ -99,7 +115,7 @@ def _description(value: object, field: str) -> str:
         raise InvalidQuestion(f"{field} must be single-line plain text")
     if _FENCE_RE.search(value):
         raise InvalidQuestion(f"{field} must not contain code fences")
-    if _URL_RE.search(value):
+    if _has_url(value):
         raise InvalidQuestion(f"{field} must not contain URLs")
     return value
 

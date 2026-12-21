@@ -155,6 +155,7 @@ class AssistantQuestionTests(unittest.TestCase):
             {"id": "opt_1", "label": "see [docs](https://example.com)"},
             {"id": "opt_1", "label": "data:text/plain,hello"},
             {"id": "opt_1", "label": "data: text/plain,hello"},
+            {"id": "opt_1", "label": "data: text/plain; charset=utf-8,hello"},
             {"id": "opt_1", "label": "data: ;base64,SGVsbG8="},
             {"id": "opt_1", "label": "data: ,hello"},
             {"id": "opt_1", "label": "javascript:alert(1)"},
@@ -194,11 +195,11 @@ class AssistantQuestionTests(unittest.TestCase):
         import time
         started = time.monotonic()
         semicolon_label = "data: " + (";" * 40)
-        ok = propose_question(
-            self.payload(self.question(options=[{"id": "opt_1", "label": semicolon_label}, {"id": "opt_2", "label": "Other"}])),
-            self.turn,
-        )
-        self.assertEqual(ok["questions"][0]["options"][0]["label"], semicolon_label)
+        with self.assertRaises(InvalidQuestion):
+            propose_question(
+                self.payload(self.question(options=[{"id": "opt_1", "label": semicolon_label}, {"id": "opt_2", "label": "Other"}])),
+                self.turn,
+            )
         self.assertLess(time.monotonic() - started, 0.2)
 
         multiline = propose_question(self.payload(self.question(prompt="First line\nSecond line")), self.turn)
