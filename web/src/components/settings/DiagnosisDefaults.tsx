@@ -5,7 +5,7 @@ import type { DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosi
 import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
-import { Select } from '../ui/input';
+import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Modal } from '../ui/Modal';
 import { SettingsGroup, SettingsRow, SettingsSwitchRow } from './SettingsLayout';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
@@ -116,6 +116,26 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
   const modelGroups = groupModelsByProvider(availableModels);
   const configuredModel = config?.model ?? null;
   const hasCustomConfigured = configuredModel !== null && !availableModels.some((opt) => opt.spec === configuredModel);
+  const modelOptions: ModelPickerOption[] = modelGroups.flatMap(([provider, options]) =>
+    options.map((opt) => ({
+      id: opt.spec,
+      label: opt.label,
+      provider: opt.provider,
+      model: opt.model,
+      effort: opt.effort || undefined,
+      group: provider,
+    })));
+  if (configuredModel && hasCustomConfigured) {
+    const colon = configuredModel.indexOf(':');
+    const provider = colon > 0 ? configuredModel.slice(0, colon) : 'custom';
+    modelOptions.push({
+      id: configuredModel,
+      label: configuredModel,
+      provider,
+      model: colon > 0 ? configuredModel.slice(colon + 1) : configuredModel,
+      group: provider,
+    });
+  }
 
   return (
     <div className="diagnosis-defaults" data-diagnosis-defaults="true">
@@ -130,32 +150,23 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
             htmlFor={`${id}-model`}
             description={<span id={`${id}-model-help`}>{!config.auto_on_failure ? copy.modelNeedsAuto : copy.modelHelp}</span>}
           >
-            <Select
+            <ModelPicker
               id={`${id}-model`}
-              className="diagnosis-defaults__select w-auto"
               value={configuredModel ?? ''}
-              aria-describedby={`${id}-model-help`}
-              data-diagnosis-setting="model"
+              options={modelOptions}
+              allowAuto
+              autoLabel={copy.modelAuto}
+              ariaLabel={copy.model}
               disabled={saving}
-              onChange={(event) => {
-                const nextValue = event.currentTarget.value;
+              onChange={(nextValue) => {
+                if (nextValue === (configuredModel ?? '')) return;
                 void save({
                   auto_on_failure: config.auto_on_failure,
                   auto_apply: config.auto_apply,
                   model: nextValue || null,
                 });
               }}
-            >
-              <option value="">{copy.modelAuto}</option>
-              {modelGroups.map(([provider, options]) => (
-                <optgroup key={provider} label={provider}>
-                  {options.map((opt) => (
-                    <option key={opt.spec} value={opt.spec}>{opt.label}</option>
-                  ))}
-                </optgroup>
-              ))}
-              {hasCustomConfigured && <option value={configuredModel}>{configuredModel}</option>}
-            </Select>
+            />
           </SettingsRow>
           {renderSwitchRow('auto_apply', copy.autoApply, copy.autoApplyHelp)}
         </>

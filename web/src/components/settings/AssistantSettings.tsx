@@ -11,6 +11,7 @@ import {
 } from '../assistant/types';
 import { Button } from '../ui/button';
 import { Input, Select, Textarea } from '../ui/input';
+import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { defaultOpenCodeApiClient, type OpenCodeApiClient } from './OpenCodeApiSettings';
@@ -175,6 +176,16 @@ function positiveContextWindow(option: AssistantModelOption | undefined, provide
   const entry = option as (AssistantModelOption & { provider_context_windows?: Record<string, number> }) | undefined;
   const cw = entry?.provider_context_windows?.[provider] ?? option?.context_window;
   return typeof cw === 'number' && Number.isFinite(cw) && cw > 0 ? Math.round(cw) : null;
+}
+
+function toModelPickerOption(model: AssistantModelOption, provider: string): ModelPickerOption {
+  return {
+    id: model.id,
+    label: model.label,
+    provider,
+    model: model.id,
+    contextWindow: positiveContextWindow(model, provider),
+  };
 }
 
 function activeModelContextWindow(
@@ -711,6 +722,9 @@ export function AssistantSettings({
     });
   }
   const cliEfforts = selectedCli?.models.find((model) => model.id === draft.cli.model)?.efforts ?? [];
+  const cliModelOptions = selectedCli
+    ? selectedCli.models.map((model) => toModelPickerOption(model, selectedCli.name))
+    : [];
   const providerNames = providers.map((provider) => provider.name);
   if (draft.api.source !== 'custom' && !providerNames.includes(draft.api.source)) {
     providerNames.unshift(draft.api.source);
@@ -720,6 +734,7 @@ export function AssistantSettings({
   const apiModels = draft.api.source === 'custom'
     ? (customModels ? models?.models ?? [] : [])
     : (providers.find((provider) => provider.name === draft.api.source)?.models ?? []);
+  const apiModelOptions = apiModels.map((model) => toModelPickerOption(model, draft.api.source));
   const selectedApiModel = apiModels.find((model) => model.id === draft.api.model);
   const manualApiModel = draft.api.source === 'custom'
     && (!customModels || models?.allow_manual === true);
@@ -796,19 +811,16 @@ export function AssistantSettings({
             ))}
           </Select>)}
           {select(`${id}-cli-model`, copy.model, selectedCli.models.length > 0
-            ? <Select
+            ? <ModelPicker
               id={`${id}-cli-model`}
-              data-assistant-cli-model="true"
+              ariaLabel={copy.model}
               value={draft.cli.model}
-              onChange={(event) => {
-                const model = selectedCli.models.find((option) => option.id === event.currentTarget.value);
-                if (model) chooseCliModel(model);
+              options={cliModelOptions}
+              onChange={(value) => {
+                const model = selectedCli.models.find((option) => option.id === value);
+                if (model && model.id !== draft.cli.model) chooseCliModel(model);
               }}
-            >
-              {selectedCli.models.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-              {draft.cli.model && !selectedCli.models.some((model) => model.id === draft.cli.model)
-                && <option value={draft.cli.model}>{draft.cli.model}</option>}
-            </Select>
+            />
             : <Input
               id={`${id}-cli-model`}
               data-assistant-cli-model="true"
@@ -901,18 +913,16 @@ export function AssistantSettings({
           />, settings.apiKeyHint)}
         </>}
         {select(`${id}-model`, copy.model, apiModels.length > 0 && !manualApiModel
-          ? <Select
+          ? <ModelPicker
             id={`${id}-model`}
-            data-assistant-model="true"
+            ariaLabel={copy.model}
             value={draft.api.model}
-            onChange={(event) => {
-              const model = apiModels.find((option) => option.id === event.currentTarget.value);
-              if (model) chooseApiModel(model);
+            options={apiModelOptions}
+            onChange={(value) => {
+              const model = apiModels.find((option) => option.id === value);
+              if (model && model.id !== draft.api.model) chooseApiModel(model);
             }}
-          >
-            {apiModels.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-            {draft.api.model && !selectedApiModel && <option value={draft.api.model}>{draft.api.model}</option>}
-          </Select>
+          />
           : <Input
             id={`${id}-model`}
             data-assistant-model="true"

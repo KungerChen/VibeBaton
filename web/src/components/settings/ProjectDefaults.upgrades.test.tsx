@@ -196,6 +196,24 @@ async function mount(options: MountOptions = {}) {
     assert(found, `Missing ${name} control in ${role}`);
     return found;
   };
+  const modelTrigger = (role: string) => {
+    const found = collectElements(row(role), (el) =>
+      el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox')[0];
+    assert(found, `Missing model picker in ${role}`);
+    return found;
+  };
+  const modelText = (role: string) => modelTrigger(role).textContent ?? '';
+  const modelRows = () => collectElements(container.ownerDocument.body, (el) =>
+    el.hasAttribute('data-model-picker-option'));
+  const openModelPicker = async (role: string) => {
+    await click(modelTrigger(role));
+  };
+  const pickModel = async (role: string, modelId: string) => {
+    await openModelPicker(role);
+    const option = modelRows().find((el) => el.getAttribute('data-model-picker-option') === modelId);
+    assert(option, `Missing model option ${modelId}`);
+    await click(option);
+  };
   const upgradeButton = (role: string) => {
     const found = collectElements(row(role), (el) =>
       el.tagName === 'BUTTON' && el.attributes['data-role-upgrade'] === role)[0];
@@ -219,7 +237,7 @@ async function mount(options: MountOptions = {}) {
   };
   return {
     container, client, config, query, untouched, onToast, onSaved,
-    row, control, upgradeButton, change, click, submit,
+    row, control, modelTrigger, modelText, modelRows, openModelPicker, pickModel, upgradeButton, change, click, submit,
   };
 }
 
@@ -263,16 +281,17 @@ describe('ProjectDefaults model upgrade hints', () => {
 
   test('clicking a hint updates only that row draft and dropdowns, then the existing save writes it', async () => {
     const mounted = await mount();
-    expect(propsOf(mounted.control('critical_executor', 'model')).value).toBe('gpt-6.2-sol');
+    expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Sol');
     expect(propsOf(mounted.control('critical_executor', 'effort')).value).toBe('max');
-    expect(propsOf(mounted.control('bulk_worker', 'model')).value).toBe('gpt-6.2-astra');
+    expect(mounted.modelText('bulk_worker')).toContain('GPT-6.2 Astra');
 
     await mounted.click(mounted.upgradeButton('critical_executor'));
-    expect(propsOf(mounted.control('critical_executor', 'model')).value).toBe('gpt-6.3-sol');
+    expect(mounted.modelText('critical_executor')).toContain('GPT-6.3 Sol');
     expect(propsOf(mounted.control('critical_executor', 'effort')).value).toBe('medium');
-    expect(collectElements(mounted.control('critical_executor', 'model'), (el) => el.tagName === 'OPTION')
-      .map((el) => propsOf(el).value)).toContain('gpt-6.3-sol');
-    expect(propsOf(mounted.control('bulk_worker', 'model')).value).toBe('gpt-6.2-astra');
+    await mounted.openModelPicker('critical_executor');
+    expect(mounted.modelRows().map((el) => el.getAttribute('data-model-picker-option'))).toContain('gpt-6.3-sol');
+    await mounted.click(mounted.modelTrigger('critical_executor'));
+    expect(mounted.modelText('bulk_worker')).toContain('GPT-6.2 Astra');
     expect(collectElements(mounted.row('critical_executor'), (el) => el.attributes['data-role-upgrade'] === 'critical_executor'))
       .toHaveLength(0);
     const save = collectElements(mounted.row('critical_executor'), (el) =>
@@ -307,8 +326,8 @@ describe('ProjectDefaults model upgrade hints', () => {
   test.each(unusableReplies)('keeps normal editing when the query has no usable result (%s)', async (_label, reply) => {
     const mounted = await mount({ queryModelUpgrades: vi.fn<QueryUpgrades>(reply) });
     expect(collectElements(mounted.container, (el) => 'data-role-upgrade' in el.attributes)).toHaveLength(0);
-    await mounted.change(mounted.control('critical_executor', 'model'), 'gpt-6.2-astra');
-    expect(propsOf(mounted.control('critical_executor', 'model')).value).toBe('gpt-6.2-astra');
+    await mounted.pickModel('critical_executor', 'gpt-6.2-astra');
+    expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Astra');
     const save = collectElements(mounted.row('critical_executor'), (el) =>
       el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.projectDefaults.save)[0];
     assert(save, 'Expected normal editing to still show the row save button');
@@ -325,9 +344,9 @@ describe('ProjectDefaults model upgrade hints', () => {
     const mounted = await mount({
       queryModelUpgrades: vi.fn<QueryUpgrades>(() => reply.promise),
     });
-    expect(propsOf(mounted.control('critical_executor', 'model')).value).toBe('gpt-6.2-sol');
-    await mounted.change(mounted.control('critical_executor', 'model'), 'gpt-6.2-astra');
-    expect(propsOf(mounted.control('critical_executor', 'model')).value).toBe('gpt-6.2-astra');
+    expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Sol');
+    await mounted.pickModel('critical_executor', 'gpt-6.2-astra');
+    expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Astra');
 
     await act(async () => {
       reply.resolve({ upgrades: upgradeFixtures(), refreshing: false });
@@ -335,7 +354,7 @@ describe('ProjectDefaults model upgrade hints', () => {
     });
     expect(collectElements(mounted.row('critical_executor'), (el) =>
       el.tagName === 'BUTTON' && 'data-role-upgrade' in el.attributes)).toHaveLength(0);
-    expect(propsOf(mounted.control('critical_executor', 'model')).value).toBe('gpt-6.2-astra');
+    expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Astra');
     await mounted.submit('critical_executor');
     expect(mounted.client.updateRole).toHaveBeenCalledWith(
       'critical_executor',
@@ -352,18 +371,18 @@ describe('ProjectDefaults model upgrade hints', () => {
       .mockReturnValueOnce(second.promise);
     const mounted = await mount({ queryModelUpgrades: query });
     expect(query).toHaveBeenCalledTimes(1);
-    await mounted.change(mounted.control('critical_executor', 'model'), 'gpt-6.2-astra');
+    await mounted.pickModel('critical_executor', 'gpt-6.2-astra');
     await mounted.submit('critical_executor');
     expect(query).toHaveBeenCalledTimes(2);
     expect(query.mock.calls[1][0].lineup.model_overrides.critical_executor).toBe('codex_sub:gpt-6.2-astra@max');
-    expect(propsOf(mounted.control('critical_executor', 'model')).value).toBe('gpt-6.2-astra');
+    expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Astra');
 
     await act(async () => {
       second.resolve({ upgrades: upgradeFixtures(), refreshing: false });
       await second.promise;
     });
     expect(mounted.upgradeButton('critical_executor').textContent).toContain('GPT-6.3 Astra');
-    expect(propsOf(mounted.control('critical_executor', 'model')).value).toBe('gpt-6.2-astra');
+    expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Astra');
 
     await act(async () => {
       first.resolve({
@@ -374,10 +393,10 @@ describe('ProjectDefaults model upgrade hints', () => {
     });
     expect(mounted.upgradeButton('critical_executor').textContent).toContain('GPT-6.3 Astra');
     expect(mounted.upgradeButton('critical_executor').textContent).not.toContain('GPT-6.3 Sol');
-    expect(propsOf(mounted.control('critical_executor', 'model')).value).toBe('gpt-6.2-astra');
+    expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Astra');
 
     await mounted.click(mounted.upgradeButton('critical_executor'));
-    expect(propsOf(mounted.control('critical_executor', 'model')).value).toBe('gpt-6.3-astra');
+    expect(mounted.modelText('critical_executor')).toContain('GPT-6.3 Astra');
     expect(propsOf(mounted.control('critical_executor', 'effort')).value).toBe('medium');
     expect(mounted.client.updateRole).toHaveBeenCalledTimes(1);
   });
@@ -385,12 +404,28 @@ describe('ProjectDefaults model upgrade hints', () => {
   test('omitting the optional query method leaves editing and saving intact', async () => {
     const mounted = await mount({ queryModelUpgrades: null });
     expect(collectElements(mounted.container, (el) => 'data-role-upgrade' in el.attributes)).toHaveLength(0);
-    await mounted.change(mounted.control('critical_executor', 'model'), 'gpt-6.2-astra');
+    await mounted.pickModel('critical_executor', 'gpt-6.2-astra');
     await mounted.submit('critical_executor');
     expect(mounted.client.updateRole).toHaveBeenCalledWith(
       'critical_executor',
       { model: 'gpt-6.2-astra@max' },
       mounted.config.workspace,
     );
+  });
+
+  test('shows channel-resolved context windows in the model picker', async () => {
+    const catalog = baseCatalog();
+    catalog.models = catalog.models.map((entry) => entry.id === 'gpt-6.2-sol'
+      ? { ...entry, context_window: 128_000, provider_context_windows: { codex_sub: 400_000 } }
+      : entry.id === 'gpt-6.2-astra' ? { ...entry, context_window: 200_000 } : entry);
+    const mounted = await mount({ catalog });
+    await mounted.openModelPicker('critical_executor');
+    const rows = mounted.modelRows();
+    const solWindow = rows.find((el) => el.getAttribute('data-model-picker-option') === 'gpt-6.2-sol')
+      ?.querySelectorAll('[data-model-picker-window]')[0]?.textContent;
+    const astraWindow = rows.find((el) => el.getAttribute('data-model-picker-option') === 'gpt-6.2-astra')
+      ?.querySelectorAll('[data-model-picker-window]')[0]?.textContent;
+    expect(solWindow).toBe('400K');
+    expect(astraWindow).toBe('200K');
   });
 });

@@ -12,6 +12,7 @@ import { sameWorkspace } from '../../lib/workspaceEvents';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
+import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
@@ -45,8 +46,6 @@ function limitDraft(limits?: RunLimits): Record<RunLimitKey, string> {
     max_reported_cost_usd: limits && limits.max_reported_cost_usd > 0 ? String(limits.max_reported_cost_usd) : '',
   };
 }
-
-const CUSTOM_MODEL = '__custom__';
 
 function modelWithEffort(model: string, effort: string, speed = ''): string {
   return model && effort ? model + '@' + withSpeed(effort, speed) : model;
@@ -100,7 +99,6 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     ? { ...remoteCatalog, efforts: remoteCatalog.efforts ?? BUILTIN_MODEL_CATALOG.efforts }
     : BUILTIN_MODEL_CATALOG;
   const [editedRoles, setEditedRoles] = useState<Record<string, Partial<Pick<RoleConfig, 'provider' | 'model'>>>>({});
-  const [customMode, setCustomMode] = useState<Record<string, boolean>>({});
   const [openRoles, setOpenRoles] = useState<Record<string, boolean>>({});
   const [upgrades, setUpgrades] = useState<{ key: string; rows: ModelUpgrade[] } | null>(null);
   const [failed, setFailed] = useState(false);
@@ -125,7 +123,6 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     if (!sameWorkspace(workspace ?? null, updated.workspace ?? null)) {
       setEditedPolicy(null);
       setEditedRoles({});
-      setCustomMode({});
       setOpenRoles({});
       setEditedLimits({});
       setLimitsError(null);
@@ -440,7 +437,25 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
               const providerModels = modelsForProvider(catalog.models, draft.provider);
               const selectedModel = providerModels.find((model) => model.id === parsed.model);
               const efforts = effortOptionsFor(selectedModel, draft.provider, catalog.efforts);
-              const custom = customMode[role] === true;
+              const modelOptions: ModelPickerOption[] = providerModels.map((entry) => ({
+                id: entry.id,
+                label: entry.label,
+                provider: draft.provider,
+                model: entry.id,
+                effort: entry.id === parsed.model && parsed.effort ? parsed.effort : undefined,
+                speed: entry.id === parsed.model && parsed.speed === FAST_SPEED ? FAST_SPEED : undefined,
+                contextWindow: entry.provider_context_windows?.[draft.provider] ?? entry.context_window,
+              }));
+              if (parsed.model && !selectedModel) {
+                modelOptions.push({
+                  id: parsed.model,
+                  label: `${parsed.model} (${copy.customModelTag})`,
+                  provider: draft.provider,
+                  model: parsed.model,
+                  effort: parsed.effort || undefined,
+                  speed: parsed.speed === FAST_SPEED ? FAST_SPEED : undefined,
+                });
+              }
               const roleLabel = translateRole(role, locale);
               // Collapsed to one summary line until the user opens it; fields can only be edited while open,
               // and the save button sits in the header, so folding never hides unsaved work.
@@ -510,7 +525,6 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                             ...(target.provider !== currentDraft.provider && { provider: target.provider }),
                             model: modelWithEffort(target.model, target.effort, target.speed),
                           });
-                          setCustomMode((current) => ({ ...current, [role]: false }));
                         }}
                       >
                         {`${messages.guided.m3.lineup.firstUse.newModel}${locale === 'zh' ? '：' : ': '}${label}`}
@@ -529,7 +543,6 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                         const provider = groupedProviders.resolveToolSelection(event.currentTarget.value, draft.provider);
                         const models = modelsForProvider(catalog.models, provider);
                         const target = models.find((model) => model.id === parsed.model) ?? models[0];
-                        setCustomMode((current) => ({ ...current, [role]: !target }));
                         editRole(role, { provider, model: target ? catalogSpec(target, provider, parsed.effort, parsed.speed) : '' });
                       }}>
                         {!draft.provider && <option value="">-</option>}
@@ -542,7 +555,6 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                           const provider = event.currentTarget.value;
                           const models = modelsForProvider(catalog.models, provider);
                           const target = models.find((model) => model.id === parsed.model) ?? models[0];
-                          setCustomMode((current) => ({ ...current, [role]: !target }));
                           editRole(role, { provider, model: target ? catalogSpec(target, provider, parsed.effort, parsed.speed) : '' });
                         }}>
                           {groupedProviders.dshChannels.map((channel) => (
@@ -551,25 +563,27 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                         </Select>
                       </label>
                     )}
-                    <label className="grid min-w-0 gap-1 text-xs">{copy.model}<span className="sr-only"> ({copy.scope})</span>
-                      <Select name="model" value={custom ? CUSTOM_MODEL : parsed.model} onChange={(event) => {
-                        const value = event.currentTarget.value;
-                        setCustomMode((current) => ({ ...current, [role]: value === CUSTOM_MODEL }));
-                        if (value === CUSTOM_MODEL) return;
-                        const picked = parseRoleSpec(value, draft.provider);
-                        const effort = value.includes('@') ? picked.effort : parsed.effort;
-                        const entry = providerModels.find((model) => model.id === picked.model);
-                        editRole(role, { model: entry
-                          ? catalogSpec(entry, draft.provider, effort, parsed.speed)
-                          : modelWithEffort(picked.model, effort) });
-                      }}>
-                        {!parsed.model && <option value="">-</option>}
-                        {providerModels.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-                        {parsed.model && !selectedModel && parsed.model !== CUSTOM_MODEL
-                          && <option value={parsed.model}>{parsed.model} ({copy.customModelTag})</option>}
-                        <option value={CUSTOM_MODEL}>{copy.customModelOption}</option>
-                      </Select>
-                    </label>
+                    <div className="grid min-w-0 gap-1 text-xs">
+                      <label htmlFor={`${budgetGroupId}-${role}-model`}>{copy.model}<span className="sr-only"> ({copy.scope})</span></label>
+                      <ModelPicker
+                        id={`${budgetGroupId}-${role}-model`}
+                        className="w-full"
+                        ariaLabel={`${copy.model} (${copy.scope})`}
+                        value={parsed.model}
+                        options={modelOptions}
+                        allowCustom
+                        disabled={saving !== null}
+                        onChange={(value) => {
+                          if (!value || value === parsed.model) return;
+                          const entry = providerModels.find((model) => model.id === value);
+                          if (!entry) {
+                            editRole(role, { model: value });
+                            return;
+                          }
+                          editRole(role, { model: catalogSpec(entry, draft.provider, parsed.effort, parsed.speed) });
+                        }}
+                      />
+                    </div>
                     {selectedModel && !efforts.length ? (
                       <p className="self-center text-xs text-muted-foreground">{messages.guided.setup.effortUnsupported}</p>
                     ) : (
@@ -603,12 +617,6 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                       </div>
                     )}
                   </div>
-                  {custom && (
-                    <label className="grid min-w-0 gap-1 text-xs">{copy.customModelInput}<span className="sr-only"> ({copy.scope})</span>
-                      <Input name="customModel" value={draft.model}
-                        onChange={(event) => editRole(role, { model: event.currentTarget.value })} />
-                    </label>
-                  )}
                   {effortSourceFor(selectedModel, draft.provider) === 'default' && (
                     <p className="text-xs text-muted-foreground">{messages.guided.setup.effortUnverified}</p>
                   )}
