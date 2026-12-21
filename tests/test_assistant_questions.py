@@ -156,6 +156,7 @@ class AssistantQuestionTests(unittest.TestCase):
             {"id": "opt_1", "label": "data:text/plain,hello"},
             {"id": "opt_1", "label": "data: text/plain,hello"},
             {"id": "opt_1", "label": "data: text/plain; charset=utf-8,hello"},
+            {"id": "opt_1", "label": "data: text/plain;name=a%20b.txt,hello"},
             {"id": "opt_1", "label": "data: ;base64,SGVsbG8="},
             {"id": "opt_1", "label": "data: ,hello"},
             {"id": "opt_1", "label": "javascript:alert(1)"},

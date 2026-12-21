@@ -30,7 +30,7 @@ _URL_RE = re.compile(
 )
 _DATA_PREFIX_RE = re.compile(r"(?<![a-z0-9+.-])data:", re.IGNORECASE)
 _MEDIA_TYPE_RE = re.compile(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+", re.IGNORECASE)
-_DATA_PARAM_RE = re.compile(r"[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+", re.IGNORECASE)
+_DATA_PARAM_RE = re.compile(r'[a-z0-9!#$&^_.+-]+=(?:[a-z0-9!#$&^_.+%-]+|"[^"]*")', re.IGNORECASE)
 
 
 def _is_data_url_header(header: str) -> bool:
