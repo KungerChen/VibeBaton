@@ -67,6 +67,7 @@ class PolicySettings:
     max_quota_sleep_sec: int = 21600
     # Legacy runs still use the int-coerced value. V1 also checks its original type.
     review_limit_coerced: bool = field(default=False, repr=False)
+    subscription_only: bool = False
 
 
 class ApprovalPolicySummary(TypedDict):
@@ -605,6 +606,9 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     )
 
     p_raw = raw.get("policies", {})
+    subscription_only = p_raw.get("subscription_only", PolicySettings.subscription_only)
+    if not isinstance(subscription_only, bool):
+        raise ValueError("Invalid policies.subscription_only. Expected true or false.")
     try:
         approval_gates = normalize_gates(
             p_raw.get("require_human_approval_at", list(APPROVAL_PRESETS["smart_guard"]))
@@ -633,6 +637,7 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         ),
         gate_timeout_sec=gate_timeout_sec,
         max_quota_sleep_sec=raw_max_quota_sleep,
+        subscription_only=subscription_only,
     )
 
     n_raw = raw.get("notifications", {})
