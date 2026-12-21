@@ -817,6 +817,7 @@ def cmd_ui(args: argparse.Namespace) -> int:
     """Serve the local canvas and open it in the default browser or desktop app window."""
     from .desktop_app import launch_studio_window
     from .web_server import VibeBatonWebServer
+    from .windows_icon import start_windows_taskbar_icon_guard
 
     disconnect_grace = float(getattr(args, "disconnect_grace_sec", 8.0))
     server = VibeBatonWebServer(
@@ -824,6 +825,7 @@ def cmd_ui(args: argparse.Namespace) -> int:
         assistant_profile_path=getattr(args, "assistant_profile_path", None),
         exit_on_disconnect_sec=disconnect_grace if getattr(args, "exit_on_disconnect", False) else None,
     )
+    icon_guard = None
     try:
         print(f"Listening on {server.url}", flush=True)
         if not args.no_open:
@@ -832,7 +834,9 @@ def cmd_ui(args: argparse.Namespace) -> int:
                 app_mode=bool(getattr(args, "app", False)),
                 open_browser=webbrowser.open,
             )
-            if mode == "browser_fallback":
+            if mode == "app":
+                icon_guard = start_windows_taskbar_icon_guard()
+            elif mode == "browser_fallback":
                 print(
                     "[info] No Edge/Chrome app-mode browser found; opened in default browser.",
                     flush=True,
@@ -843,6 +847,8 @@ def cmd_ui(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        if icon_guard is not None:
+            icon_guard.stop()
         server.shutdown()
     return 0
 

@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 from urllib.request import urlopen
 
-from vibebaton import cli, desktop_app
+from vibebaton import cli, desktop_app, windows_icon
 from vibebaton.web_server import VibeBatonWebServer, _CanvasHTTPServer, create_server
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -241,6 +241,156 @@ class TestUpgradeRefreshSemantics(unittest.TestCase):
         self.assertIn("./icon-192.png", index_html)
         self.assertIn("./manifest.webmanifest", index_html)
 
+
+
+class _FakeIconBackend:
+    def __init__(self) -> None:
+        self.windows: list[tuple[int, str, str]] = []
+        self.dpi_by_hwnd: dict[int, tuple[int, int | None, int | None]] = {}
+        self.icons_by_hwnd: dict[int, dict[int, int]] = {}
+        self.loaded_sizes: list[int] = []
+        self.destroyed_handles: list[int] = []
+        self.set_calls: list[tuple[int, int, int]] = []
+        self._next_handle = 1000
+
+    def list_windows(self) -> list[tuple[int, str, str]]:
+        return list(self.windows)
+
+    def get_window_dpi(self, hwnd: int) -> tuple[int, int | None, int | None]:
+        return self.dpi_by_hwnd.get(hwnd, (96, None, None))
+
+    def load_icon(self, icon_path: Path, size_px: int) -> int | None:
+        self.loaded_sizes.append(size_px)
+        self._next_handle += 1
+        return self._next_handle
+
+    def destroy_icon(self, hicon: int) -> None:
+        self.destroyed_handles.append(hicon)
+
+    def get_icon(self, hwnd: int, icon_type: int) -> int:
+        return self.icons_by_hwnd.get(hwnd, {}).get(icon_type, 0)
+
+    def set_icon(self, hwnd: int, icon_type: int, hicon: int) -> bool:
+        self.set_calls.append((hwnd, icon_type, hicon))
+        self.icons_by_hwnd.setdefault(hwnd, {})[icon_type] = hicon
+        return True
+
+
+class TestWindowsTaskbarIconGuard(unittest.TestCase):
+    def test_is_studio_app_window_title_matches_app_and_rejects_tabs(self) -> None:
+        self.assertTrue(windows_icon.is_studio_app_window_title("VibeBaton — Multi-Agent Workflow Canvas"))
+        self.assertTrue(windows_icon.is_studio_app_window_title("VibeBaton - Multi-Agent Workflow Canvas"))
+        self.assertTrue(windows_icon.is_studio_app_window_title("VibeBaton — 多智能体工作流画布"))
+        self.assertTrue(windows_icon.is_studio_app_window_title("[! 2] VibeBaton - Multi-Agent Workflow Canvas"))
+        self.assertTrue(windows_icon.is_studio_app_window_title("[⚠ 提醒 1] VibeBaton — 多智能体工作流画布"))
+
+        self.assertFalse(
+            windows_icon.is_studio_app_window_title("VibeBaton — Multi-Agent Workflow Canvas - Microsoft Edge")
+        )
+        self.assertFalse(windows_icon.is_studio_app_window_title("VibeBaton - Multi-Agent Workflow Canvas - Google Chrome"))
+        self.assertFalse(windows_icon.is_studio_app_window_title("VibeBaton - Brave"))
+        self.assertFalse(windows_icon.is_studio_app_window_title(""))
+        self.assertFalse(windows_icon.is_studio_app_window_title("Visual Studio Code"))
+
+    def test_icon_pixel_sizes_for_dpi(self) -> None:
+        self.assertEqual(windows_icon.icon_pixel_sizes_for_dpi(96), (32, 16))
+        self.assertEqual(windows_icon.icon_pixel_sizes_for_dpi(144), (48, 24))
+        self.assertEqual(windows_icon.icon_pixel_sizes_for_dpi(192), (64, 32))
+        self.assertEqual(
+            windows_icon.icon_pixel_sizes_for_dpi(144, big_metric=48, small_metric=24),
+            (48, 24),
+        )
+        self.assertEqual(
+            windows_icon.icon_pixel_sizes_for_dpi(72, big_metric=16, small_metric=8),
+            (32, 16),
+        )
+
+    def test_resolve_studio_icon_path_and_non_windows_noop(self) -> None:
+        resolved = windows_icon.resolve_studio_icon_path(REPO_ROOT)
+        self.assertIsNotNone(resolved)
+        self.assertTrue(resolved.is_file())
+        self.assertEqual(resolved.name, "favicon.ico")
+        self.assertIsNone(windows_icon.start_windows_taskbar_icon_guard(resolved, platform="linux"))
+
+    def test_sync_once_repairs_only_when_needed_and_tracks_dpi_changes(self) -> None:
+        backend = _FakeIconBackend()
+        hwnd = 4242
+        backend.windows = [
+            (hwnd, windows_icon.CHROME_WIDGET_CLASS, "VibeBaton — Multi-Agent Workflow Canvas"),
+            (9999, windows_icon.CHROME_WIDGET_CLASS, "VibeBaton — Multi-Agent Workflow Canvas - Microsoft Edge"),
+            (8888, "CabinetWClass", "VibeBaton — Multi-Agent Workflow Canvas"),
+        ]
+        backend.dpi_by_hwnd[hwnd] = (144, 48, 24)
+        backend.icons_by_hwnd[hwnd] = {
+            windows_icon.ICON_BIG: 55,  # stale 16px Chromium icon
+            windows_icon.ICON_SMALL: 56,
+        }
+
+        guard = windows_icon.WindowsTaskbarIconGuard(
+            REPO_ROOT / "web" / "public" / "favicon.ico",
+            backend=backend,
+        )
+
+        # First sync applies 48px and 24px icons to Studio --app window only.
+        self.assertEqual(guard.sync_once(), 1)
+        self.assertEqual(backend.loaded_sizes, [48, 24])
+        self.assertEqual(len(backend.set_calls), 2)
+        h_48 = backend.icons_by_hwnd[hwnd][windows_icon.ICON_BIG]
+        h_24 = backend.icons_by_hwnd[hwnd][windows_icon.ICON_SMALL]
+
+        # Second sync when icons already match sends no WM_SETICON.
+        backend.set_calls.clear()
+        self.assertEqual(guard.sync_once(), 0)
+        self.assertEqual(backend.set_calls, [])
+
+        # Chromium overwrites ICON_BIG after a title change -> repaired immediately.
+        backend.icons_by_hwnd[hwnd][windows_icon.ICON_BIG] = 77
+        self.assertEqual(guard.sync_once(), 1)
+        self.assertEqual(backend.set_calls, [(hwnd, windows_icon.ICON_BIG, h_48)])
+        self.assertEqual(backend.icons_by_hwnd[hwnd][windows_icon.ICON_BIG], h_48)
+
+        # Window moves to a 192 DPI monitor -> loads 64px/32px icons and updates both.
+        backend.set_calls.clear()
+        backend.dpi_by_hwnd[hwnd] = (192, 64, 32)
+        self.assertEqual(guard.sync_once(), 1)
+        self.assertEqual(backend.loaded_sizes, [48, 24, 64, 32])
+        self.assertEqual(len(backend.set_calls), 2)
+        self.assertNotEqual(backend.icons_by_hwnd[hwnd][windows_icon.ICON_BIG], h_48)
+        self.assertNotEqual(backend.icons_by_hwnd[hwnd][windows_icon.ICON_SMALL], h_24)
+
+        guard.release_icons()
+        self.assertEqual(len(backend.destroyed_handles), 4)
+
+    def test_cmd_ui_starts_and_stops_icon_guard_only_in_app_mode(self) -> None:
+        class _FakeGuard:
+            def __init__(self) -> None:
+                self.stopped = False
+
+            def stop(self) -> None:
+                self.stopped = True
+
+        fake_guard = _FakeGuard()
+        with tempfile.TemporaryDirectory() as repo:
+            with (
+                redirect_stdout(io.StringIO()),
+                patch.object(VibeBatonWebServer, "serve_forever", autospec=True, side_effect=KeyboardInterrupt),
+                patch.object(desktop_app, "launch_studio_window", return_value="app"),
+                patch.object(windows_icon, "start_windows_taskbar_icon_guard", return_value=fake_guard) as start_guard,
+            ):
+                rc = cli.main(["ui", "--repo", repo, "--port", "0", "--app"])
+            self.assertEqual(rc, 0)
+            start_guard.assert_called_once()
+            self.assertTrue(fake_guard.stopped)
+
+            with (
+                redirect_stdout(io.StringIO()),
+                patch.object(VibeBatonWebServer, "serve_forever", autospec=True, side_effect=KeyboardInterrupt),
+                patch.object(desktop_app, "launch_studio_window", return_value="browser"),
+                patch.object(windows_icon, "start_windows_taskbar_icon_guard") as start_guard_browser,
+            ):
+                rc_browser = cli.main(["ui", "--repo", repo, "--port", "0"])
+            self.assertEqual(rc_browser, 0)
+            start_guard_browser.assert_not_called()
 
 
 if __name__ == "__main__":
