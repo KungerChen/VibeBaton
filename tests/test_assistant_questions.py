@@ -184,7 +184,7 @@ class AssistantQuestionTests(unittest.TestCase):
             with self.subTest(option=option), self.assertRaises(InvalidQuestion):
                 propose_question(self.payload(question), self.turn)
 
-        for label in ("Option: fast path", "Data: keep current", "Time:10am", "Ratio 1:2", "metadata:yes"):
+        for label in ("Option: fast path", "Data: keep current", "Data: read/write access", "Time:10am", "Ratio 1:2", "metadata:yes"):
             with self.subTest(allowed_label=label):
                 ok = propose_question(
                     self.payload(self.question(options=[{"id": "opt_1", "label": label}, {"id": "opt_2", "label": "Other"}])),
@@ -195,11 +195,11 @@ class AssistantQuestionTests(unittest.TestCase):
         import time
         started = time.monotonic()
         semicolon_label = "data: " + (";" * 40)
-        with self.assertRaises(InvalidQuestion):
-            propose_question(
-                self.payload(self.question(options=[{"id": "opt_1", "label": semicolon_label}, {"id": "opt_2", "label": "Other"}])),
-                self.turn,
-            )
+        ok = propose_question(
+            self.payload(self.question(options=[{"id": "opt_1", "label": semicolon_label}, {"id": "opt_2", "label": "Other"}])),
+            self.turn,
+        )
+        self.assertEqual(ok["questions"][0]["options"][0]["label"], semicolon_label)
         self.assertLess(time.monotonic() - started, 0.2)
 
         multiline = propose_question(self.payload(self.question(prompt="First line\nSecond line")), self.turn)

@@ -41,8 +41,11 @@ def _has_url(value: str) -> bool:
             continue
         if not rest[0].isspace():
             return True
-        trimmed = rest.lstrip()
-        if trimmed and (trimmed.startswith((",", ";")) or _MEDIA_TYPE_RE.match(trimmed)):
+        comma = rest.find(",")
+        if comma < 0:
+            continue
+        header = rest[:comma].strip()
+        if not header or header.startswith(";") or _MEDIA_TYPE_RE.match(header):
             return True
     return False
 _CONTROL_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
