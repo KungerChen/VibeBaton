@@ -30,6 +30,22 @@ _URL_RE = re.compile(
 )
 _DATA_PREFIX_RE = re.compile(r"(?<![a-z0-9+.-])data:", re.IGNORECASE)
 _MEDIA_TYPE_RE = re.compile(r"[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+", re.IGNORECASE)
+_DATA_PARAM_RE = re.compile(r"[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+", re.IGNORECASE)
+
+
+def _is_data_url_header(header: str) -> bool:
+    if not header:
+        return True
+    parts = [part.strip() for part in header.split(";")]
+    head, params = parts[0], parts[1:]
+    if head and not _MEDIA_TYPE_RE.fullmatch(head):
+        return False
+    for index, param in enumerate(params):
+        if param.lower() == "base64" and index == len(params) - 1:
+            continue
+        if not _DATA_PARAM_RE.fullmatch(param):
+            return False
+    return True
 
 
 def _has_url(value: str) -> bool:
@@ -44,8 +60,7 @@ def _has_url(value: str) -> bool:
         comma = rest.find(",")
         if comma < 0:
             continue
-        header = rest[:comma].strip()
-        if not header or header.startswith(";") or _MEDIA_TYPE_RE.match(header):
+        if _is_data_url_header(rest[:comma].strip()):
             return True
     return False
 _CONTROL_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
