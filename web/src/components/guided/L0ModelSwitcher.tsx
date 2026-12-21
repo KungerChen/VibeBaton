@@ -3,6 +3,7 @@ import type { L0ModelOption, ModelCatalogResponse } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
+import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { effortDisplayName, effortOptionsFor, effortSourceFor, modelsForProvider } from './GuidedSetupStep';
 import './L0ModelSwitcher.css';
 
@@ -91,9 +92,37 @@ export function L0ModelSwitcher({
   const hasReady = models.some((model) => model.ready !== false);
   const selectable = !loading && !(detail && models.length === 0);
   const unavailableReason = copy.toolNotReady;
+  const modelOptions: ModelPickerOption[] = models.map((model) => {
+    const ready = model.ready !== false;
+    const recommended = ready && model.spec === autoSelected;
+    const entry = catalog?.models.find((item) => item.id === model.model && item.providers.includes(model.provider));
+    const [baseEffort, speed] = model.effort.split('+', 2);
+    return {
+      id: model.spec,
+      label: model.label,
+      provider: model.provider,
+      model: model.model,
+      effort: baseEffort || undefined,
+      speed: speed || undefined,
+      contextWindow: entry?.provider_context_windows?.[model.provider] ?? entry?.context_window,
+      provider_context_windows: entry?.provider_context_windows,
+      badge: recommended ? copy.recommended : undefined,
+      disabledReason: ready ? null : model.reason?.trim() || unavailableReason,
+    };
+  });
+  if (missingSelection !== null && !loading && !detail) {
+    const missing = splitL0Spec(missingSelection);
+    modelOptions.push({
+      id: missingSelection,
+      label: missingSelection,
+      provider: missing.provider,
+      model: missing.model || missingSelection,
+      disabledReason: unavailableReason,
+    });
+  }
 
-  function handleChange(event: ChangeEvent<HTMLSelectElement>) {
-    const spec = event.currentTarget.value;
+  function handleModelChange(spec: string) {
+    if (spec === modelSelectValue) return;
     const model = models.find((entry) => entry.spec === spec);
     if (spec === '') onChange(null);
     else if (model && model.ready !== false) onChange(spec);
@@ -110,39 +139,18 @@ export function L0ModelSwitcher({
       <label id={labelId} className="l0-model-switcher__label" htmlFor={selectId}>
         {label ?? copy.label}
       </label>
-      <Select
+      <ModelPicker
         id={selectId}
         className="l0-model-switcher__select w-auto"
+        options={modelOptions}
         value={modelSelectValue}
+        allowAuto
+        autoLabel={copy.auto}
+        ariaLabel={label ?? copy.label}
         disabled={!selectable}
-        aria-describedby={currentId}
-        onChange={handleChange}
-      >
-        <option value="">{copy.auto}</option>
-        {models.map((model) => {
-          const ready = model.ready !== false;
-          const recommended = ready && model.spec === autoSelected;
-          const reason = model.reason?.trim() || unavailableReason;
-          return (
-            <option
-              key={model.spec}
-              value={model.spec}
-              disabled={!ready}
-              data-recommended={recommended ? 'true' : undefined}
-              title={ready ? undefined : reason}
-            >
-              {model.label}
-              {recommended ? ` · ${copy.recommended}` : ''}
-              {ready ? '' : ` — ${reason}`}
-            </option>
-          );
-        })}
-        {missingSelection !== null ? (
-          <option value={missingSelection} disabled>
-            {missingSelection}{!loading && !detail ? ` — ${unavailableReason}` : ''}
-          </option>
-        ) : null}
-      </Select>
+        locale={locale}
+        onChange={handleModelChange}
+      />
       {catalog && activeModel && efforts.length > 0 ? (
         <Select
           id={effortId}

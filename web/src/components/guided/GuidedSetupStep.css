@@ -57,29 +57,11 @@
   color: var(--muted-foreground);
 }
 
-.guided-setup__filters,
 .guided-setup__team-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-}
-
-.guided-setup__chip {
-  padding: 4px 12px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted-foreground);
-  font: inherit;
-  font-size: var(--fs-meta);
-  cursor: pointer;
-}
-
-.guided-setup__chip[aria-pressed='true'] {
-  background: var(--selected-bg);
-  color: var(--selected-fg);
-  font-weight: var(--fw-strong);
 }
 
 .guided-setup__version {

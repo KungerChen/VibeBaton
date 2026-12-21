@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type NodeModelsResponse, type PutNodeModelRequest, type SceneTargetOption } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import { closeAllOverlays } from '../../lib/overlay';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { manualModelsTitle, NodeModelEditor, nodeModelText, type NodeModelEditorProps } from './NodeModelEditor';
 
@@ -30,14 +31,22 @@ let root: Root | undefined;
 afterEach(() => {
   if (root) act(() => root!.unmount());
   root = undefined;
+  closeAllOverlays();
   vi.unstubAllGlobals();
 });
+
+function optionLabel(row: TestElement): string {
+  const label = collectElements(row, (el) => el.getAttribute('class')?.split(/\s+/).includes('model-picker__label') === true)[0];
+  return label?.textContent ?? row.textContent;
+}
 
 async function mount(overrides: Partial<NodeModelEditorProps> = {}) {
   const document = new TestDocument();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('document', document);
-  vi.stubGlobal('window', { document, HTMLIFrameElement: class HTMLIFrameElement {} });
+  vi.stubGlobal('window', Object.assign(new EventTarget(), {
+    document, HTMLIFrameElement: class HTMLIFrameElement {}, innerWidth: 1024, innerHeight: 768,
+  }));
   const onSave = vi.fn<NodeModelEditorProps['onSave']>(async () => undefined);
   let props: NodeModelEditorProps = { locale: 'en', current: TASK, options: OPTIONS, editable: true, onSave, ...overrides };
   const container = document.createElement('div');
@@ -55,16 +64,54 @@ async function mount(overrides: Partial<NodeModelEditorProps> = {}) {
   };
   const select = (name: string, field: 'model' | 'effort') =>
     collectElements(slot(name), (el) => el.tagName === 'SELECT' && el.getAttribute('data-field') === field)[0];
+  const trigger = (name: string) => {
+    const [found] = collectElements(slot(name), (el) => el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox');
+    if (!found) throw new Error(`Expected the ${name} model picker`);
+    return found;
+  };
+  const rows = () => collectElements(document.body, (el) => el.getAttribute('role') === 'option');
+  const openPicker = async (name: string) => {
+    await act(async () => { (propsOf(trigger(name)).onClick as () => void)(); });
+  };
+  const closePicker = async (name: string) => {
+    await act(async () => { (propsOf(trigger(name)).onClick as () => void)(); });
+  };
   const button = (action: 'apply' | 'reset') => all((el) => el.tagName === 'BUTTON' && el.getAttribute('data-action') === action)[0];
   return {
     container, render, select, button,
     onSave: props.onSave as typeof onSave,
     selects: () => all((el) => el.tagName === 'SELECT'),
-    value: (name: string, field: 'model' | 'effort') => propsOf(select(name, field)).value,
-    optionTexts: (name: string, field: 'model' | 'effort') => select(name, field).options.map((option) => option.textContent),
     disabled: (action: 'apply' | 'reset') => propsOf(button(action)).disabled,
-    async choose(name: string, field: 'model' | 'effort', value: string) {
-      await act(async () => { (propsOf(select(name, field)).onChange as (event: object) => void)({ currentTarget: { value } }); });
+    effortValue: (name: string) => propsOf(select(name, 'effort')).value,
+    effortOptionTexts: (name: string) => select(name, 'effort').options.map((option) => option.textContent),
+    async chooseEffort(name: string, value: string) {
+      await act(async () => { (propsOf(select(name, 'effort')).onChange as (event: object) => void)({ currentTarget: { value } }); });
+    },
+    async chooseModel(name: string, value: string) {
+      await openPicker(name);
+      const row = rows().find((el) => (value === ''
+        ? el.getAttribute('data-model-picker-row') === 'auto'
+        : el.getAttribute('data-model-picker-option') === value));
+      if (!row) throw new Error(`Expected model option ${value} in ${name}`);
+      await act(async () => { (propsOf(row).onClick as () => void)(); });
+    },
+    async selectedModel(name: string) {
+      await openPicker(name);
+      const row = rows().find((el) => el.getAttribute('aria-selected') === 'true');
+      const value = row?.getAttribute('data-model-picker-option')
+        ?? (row?.getAttribute('data-model-picker-row') === 'auto' ? '' : undefined);
+      await closePicker(name);
+      return value;
+    },
+    async modelMenu(name: string) {
+      await openPicker(name);
+      const labels = rows().map(optionLabel);
+      const groups = collectElements(document.body, (el) => el.getAttribute('class')?.split(/\s+/).includes('model-picker__group') === true)
+        .map((group) => group.textContent);
+      const saved = rows().find((row) => row.getAttribute('data-model-picker-option') === 'saved');
+      const result = { labels, groups, savedLabel: saved ? optionLabel(saved) : undefined };
+      await closePicker(name);
+      return result;
     },
     async click(action: 'apply' | 'reset') {
       await act(async () => { (propsOf(button(action)).onClick as () => void)(); });
@@ -80,10 +127,12 @@ describe('NodeModelEditor', () => {
     for (const text of [EN.executeModel, EN.taskReviewModel, EN.taskReviewNote, EN.model, EN.effort]) {
       expect(editor.container.textContent).toContain(text);
     }
-    expect(editor.optionTexts('execute_model', 'model')).toEqual([EN.useDefault, 'Claude Code / Claude Opus 5.5', 'OpenAI Codex / GPT-6.2 Sol']);
+    const execute = await editor.modelMenu('execute_model');
+    expect(execute.labels).toEqual([EN.useDefault, 'Claude Opus 5.5', 'GPT-6.2 Sol']);
+    expect(execute.groups).toEqual(['Claude Code', 'OpenAI Codex']);
     // The review list also offers the API model, which cannot build.
-    expect(editor.optionTexts('review_model', 'model')).toContain('Gemini API / Gemini 4 Neon');
-    expect(editor.value('execute_model', 'model')).toBe('');
+    expect((await editor.modelMenu('review_model')).labels).toContain('Gemini 4 Neon');
+    expect(await editor.selectedModel('execute_model')).toBe('');
     expect(propsOf(editor.select('execute_model', 'effort')).disabled).toBe(true);
     expect(editor.disabled('apply')).toBe(true);
     expect(editor.disabled('reset')).toBe(true);
@@ -92,16 +141,16 @@ describe('NodeModelEditor', () => {
 
   test('picking a model takes its default effort; Apply sends the whole choice with the other slot as it was', async () => {
     const editor = await mount({ current: { ...TASK, review_model: 'claude_sub:claude-opus-5-5@max' } });
-    expect(editor.value('review_model', 'model')).toBe('claude_sub:claude-opus-5-5');
-    expect(editor.value('review_model', 'effort')).toBe('max');
+    expect(await editor.selectedModel('review_model')).toBe('claude_sub:claude-opus-5-5');
+    expect(editor.effortValue('review_model')).toBe('max');
 
-    await editor.choose('execute_model', 'model', 'codex_sub:gpt-6.2-sol');
-    expect(editor.value('execute_model', 'effort')).toBe('medium');
-    expect(editor.optionTexts('execute_model', 'effort')).toEqual(['Low', 'Medium', 'High']);
+    await editor.chooseModel('execute_model', 'codex_sub:gpt-6.2-sol');
+    expect(editor.effortValue('execute_model')).toBe('medium');
+    expect(editor.effortOptionTexts('execute_model')).toEqual(['Low', 'Medium', 'High']);
     expect(editor.onSave).not.toHaveBeenCalled();
     expect(editor.disabled('apply')).toBe(false);
 
-    await editor.choose('execute_model', 'effort', 'high');
+    await editor.chooseEffort('execute_model', 'high');
     await editor.click('apply');
     expect(editor.onSave).toHaveBeenCalledExactlyOnceWith({
       node_kind: 'task', target_id: 'M1-T2', execute_model: 'codex_sub:gpt-6.2-sol@high', review_model: 'claude_sub:claude-opus-5-5@max',
@@ -110,9 +159,9 @@ describe('NodeModelEditor', () => {
 
   test('a model without efforts is sent without one, and choosing the default again sends null', async () => {
     const editor = await mount({ current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' } });
-    await editor.choose('review_model', 'model', 'gemini_http:gemini-4-neon');
+    await editor.chooseModel('review_model', 'gemini_http:gemini-4-neon');
     expect(propsOf(editor.select('review_model', 'effort')).disabled).toBe(true);
-    await editor.choose('execute_model', 'model', '');
+    await editor.chooseModel('execute_model', '');
     await editor.click('apply');
     expect(editor.onSave).toHaveBeenCalledExactlyOnceWith({
       node_kind: 'task', target_id: 'M1-T2', execute_model: null, review_model: 'gemini_http:gemini-4-neon',
@@ -131,17 +180,18 @@ describe('NodeModelEditor', () => {
       current: { ...TASK, execute_model: 'agy_sub:gemini-4-neon@high', review_model: 'claude_sub:claude-opus-5-5@high+fast' },
     });
     // A tool that is not ready now, and a speed the effort list does not offer.
-    expect(editor.value('execute_model', 'model')).toBe('saved');
-    expect(editor.optionTexts('execute_model', 'model')[1]).toBe('agy_sub:gemini-4-neon@high');
-    expect(editor.optionTexts('review_model', 'model')[1]).toBe('claude_sub:claude-opus-5-5@high+fast');
+    expect(await editor.selectedModel('execute_model')).toBe('saved');
+    expect((await editor.modelMenu('execute_model')).savedLabel).toBe('agy_sub:gemini-4-neon@high');
+    expect(await editor.selectedModel('review_model')).toBe('saved');
+    expect((await editor.modelMenu('review_model')).savedLabel).toBe('claude_sub:claude-opus-5-5@high+fast');
     expect(propsOf(editor.select('review_model', 'effort')).disabled).toBe(true);
     expect(editor.disabled('apply')).toBe(true);
 
-    await editor.choose('review_model', 'model', 'claude_sub:claude-opus-5-5');
-    expect(editor.value('review_model', 'effort')).toBe('high');
-    await editor.choose('review_model', 'model', 'saved');
+    await editor.chooseModel('review_model', 'claude_sub:claude-opus-5-5');
+    expect(editor.effortValue('review_model')).toBe('high');
+    await editor.chooseModel('review_model', 'saved');
     expect(editor.disabled('apply')).toBe(true);
-    await editor.choose('review_model', 'model', 'codex_sub:gpt-6.2-sol');
+    await editor.chooseModel('review_model', 'codex_sub:gpt-6.2-sol');
     await editor.click('apply');
     expect(editor.onSave).toHaveBeenCalledExactlyOnceWith({
       node_kind: 'task', target_id: 'M1-T2', execute_model: 'agy_sub:gemini-4-neon@high', review_model: 'codex_sub:gpt-6.2-sol@medium',
@@ -150,26 +200,26 @@ describe('NodeModelEditor', () => {
 
   test('an unapplied pick is dropped once the saved choice changes, and does not come back with the old choice', async () => {
     const editor = await mount();
-    await editor.choose('execute_model', 'model', 'codex_sub:gpt-6.2-sol');
+    await editor.chooseModel('execute_model', 'codex_sub:gpt-6.2-sol');
     expect(editor.disabled('apply')).toBe(false);
     await editor.render({ current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' } });
-    expect(editor.value('execute_model', 'model')).toBe('claude_sub:claude-opus-5-5');
+    expect(await editor.selectedModel('execute_model')).toBe('claude_sub:claude-opus-5-5');
     expect(editor.disabled('apply')).toBe(true);
     await editor.render({ current: TASK });
-    expect(editor.value('execute_model', 'model')).toBe('');
+    expect(await editor.selectedModel('execute_model')).toBe('');
     expect(editor.disabled('apply')).toBe(true);
     expect(editor.onSave).not.toHaveBeenCalled();
   });
 
   test('a pick whose model left the lists is dropped, so Apply cannot send it', async () => {
     const editor = await mount();
-    await editor.choose('execute_model', 'model', 'codex_sub:gpt-6.2-sol');
+    await editor.chooseModel('execute_model', 'codex_sub:gpt-6.2-sol');
     await editor.render({ options: { ...OPTIONS, execute: [OPUS] } });
-    expect(editor.value('execute_model', 'model')).toBe('');
+    expect(await editor.selectedModel('execute_model')).toBe('');
     expect(editor.disabled('apply')).toBe(true);
     // The model coming back to the lists does not bring the abandoned pick back.
     await editor.render({ options: OPTIONS });
-    expect(editor.value('execute_model', 'model')).toBe('');
+    expect(await editor.selectedModel('execute_model')).toBe('');
     expect(editor.disabled('apply')).toBe(true);
     expect(editor.onSave).not.toHaveBeenCalled();
   });
@@ -181,18 +231,18 @@ describe('NodeModelEditor', () => {
     expect(editor.container.textContent).toContain(EN.reviewModel);
     expect(editor.container.textContent).toContain(EN.fixModel);
     expect(editor.container.textContent).not.toContain(EN.taskReviewNote);
-    expect(editor.optionTexts('review_model', 'model')).toContain('Gemini API / Gemini 4 Neon');
-    expect(editor.optionTexts('fix_model', 'model')).not.toContain('Gemini API / Gemini 4 Neon');
+    expect((await editor.modelMenu('review_model')).labels).toContain('Gemini 4 Neon');
+    expect((await editor.modelMenu('fix_model')).labels).not.toContain('Gemini 4 Neon');
   });
 
   test('a refused save explains the code in place and keeps the choices; an unknown code shows the server text', async () => {
     const editor = await mount();
     editor.onSave.mockRejectedValueOnce(new ApiError(409, 'Task M1-T2 is RUNNING', { code: 'NODE_NOT_EDITABLE' }));
-    await editor.choose('execute_model', 'model', 'claude_sub:claude-opus-5-5');
+    await editor.chooseModel('execute_model', 'claude_sub:claude-opus-5-5');
     await editor.click('apply');
     const alert = () => collectElements(editor.container, (el) => el.getAttribute('role') === 'alert')[0]?.textContent;
     expect(alert()).toBe(EN.errors.NODE_NOT_EDITABLE);
-    expect(editor.value('execute_model', 'model')).toBe('claude_sub:claude-opus-5-5');
+    expect(await editor.selectedModel('execute_model')).toBe('claude_sub:claude-opus-5-5');
     expect(editor.disabled('apply')).toBe(false);
 
     editor.onSave.mockRejectedValueOnce(new ApiError(500, 'Disk full', { code: 'disk_full' }));
@@ -207,6 +257,7 @@ describe('NodeModelEditor', () => {
     await editor.click('apply');
     await editor.render({ editable: false });
     expect(editor.selects()).toEqual([]);
+    expect(collectElements(editor.container, (el) => el.getAttribute('aria-haspopup') === 'listbox')).toEqual([]);
     expect(alert()).toBe(EN.errors.NODE_NOT_EDITABLE);
   });
 
@@ -214,7 +265,7 @@ describe('NodeModelEditor', () => {
     let finish!: () => void;
     const editor = await mount();
     editor.onSave.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
-    await editor.choose('execute_model', 'model', 'claude_sub:claude-opus-5-5');
+    await editor.chooseModel('execute_model', 'claude_sub:claude-opus-5-5');
     await editor.click('apply');
     expect(propsOf(collectElements(editor.container, (el) => el.tagName === 'FIELDSET')[0]).disabled).toBe(true);
     expect(editor.disabled('apply')).toBe(true);
@@ -222,7 +273,7 @@ describe('NodeModelEditor', () => {
     expect(editor.onSave).toHaveBeenCalledOnce();
     await act(async () => finish());
     await editor.render({ current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' } });
-    expect(editor.value('execute_model', 'model')).toBe('claude_sub:claude-opus-5-5');
+    expect(await editor.selectedModel('execute_model')).toBe('claude_sub:claude-opus-5-5');
     expect(editor.disabled('apply')).toBe(true);
     expect(editor.disabled('reset')).toBe(false);
   });
