@@ -1123,6 +1123,7 @@ export interface UpgradeQuery {
   lineup: Pick<WorkflowLineup, 'roles' | 'model_overrides'>;
   panelists?: GuidedLaunchRunRequest['panelists'];
   scenes?: SceneTable;
+  expected_workspace?: WorkspaceIdentity;
 }
 
 export interface UpgradePrice {
@@ -1131,11 +1132,24 @@ export interface UpgradePrice {
   cached_input_per_1m: number;
 }
 
+export type UpgradeScope = 'run_only' | 'project_role' | 'project_fallback' | 'device_scene';
+export type UpgradeSlotStatus = 'applied' | 'pending' | 'failed';
+
 export interface UpgradeSlot {
   kind: 'role' | 'panelist' | 'scene' | 'fallback';
   id: string;
   from_spec: string;
   to_spec: string;
+  scope?: UpgradeScope;
+  slot_id?: string;
+  original_fingerprint?: string;
+}
+
+export interface UpgradeSlotResult {
+  slot_id: string;
+  scope?: UpgradeScope;
+  status: UpgradeSlotStatus;
+  error?: string;
 }
 
 export interface ModelUpgrade {
@@ -1151,10 +1165,16 @@ export interface ModelUpgrade {
   slots: UpgradeSlot[];
 }
 
-export interface UpgradeReply { upgrades: ModelUpgrade[]; refreshing: boolean }
+export interface UpgradeReply {
+  upgrades: ModelUpgrade[];
+  refreshing: boolean;
+  workspace?: WorkspaceIdentity;
+  workspace_generation?: number;
+}
 export interface Selection { fingerprints: string[] }
 export interface ProjectSelection extends Selection { expected_workspace: WorkspaceIdentity }
-export interface ProjectResult { changed: string[]; skipped?: string }
+export interface SlotSelection { selected_slot_ids: string[]; expected_workspace: WorkspaceIdentity }
+export interface ProjectResult { changed: string[]; skipped?: string; results?: UpgradeSlotResult[] }
 export interface BackgroundRefreshResult { ok: true; started: boolean }
 
 export interface SceneTargetOption {
@@ -2792,7 +2812,7 @@ export class BatonApiClient {
     return this.requestJson('/api/scene-mode');
   }
 
-  async updateSceneMode(body: { state: 'on' | 'off'; table?: SceneTable | null }): Promise<SceneModeResponse> {
+  async updateSceneMode(body: { state: 'on' | 'off'; table?: SceneTable | null; expected_workspace?: WorkspaceIdentity }): Promise<SceneModeResponse> {
     if (this.mode !== 'local') return demoSceneModeResponse('off');
     return this.requestJson('/api/scene-mode', { method: 'PUT', body });
   }
@@ -3015,12 +3035,13 @@ export class BatonApiClient {
     return this.requestJson('/api/models/catalog/sync', { method: 'POST', body: { background: true } });
   }
 
-  queryModelUpgrades({ lineup, panelists, scenes }: UpgradeQuery): Promise<UpgradeReply> {
+  queryModelUpgrades({ lineup, panelists, scenes, expected_workspace }: UpgradeQuery): Promise<UpgradeReply> {
     // A launch may include presentation and workflow fields outside the query contract.
     const body: UpgradeQuery = {
       lineup: { roles: lineup.roles, model_overrides: lineup.model_overrides },
       panelists: panelists?.map(({ id, provider, model }) => ({ id, provider, model })),
       scenes,
+      ...(expected_workspace ? { expected_workspace } : {}),
     };
     return this.requestJson('/api/models/upgrades', { method: 'POST', body });
   }
@@ -3029,7 +3050,7 @@ export class BatonApiClient {
     return this.requestJson('/api/models/upgrades/dismiss', { method: 'POST', body });
   }
 
-  applyRoleModelUpgrades(body: ProjectSelection): Promise<ProjectResult> {
+  applyRoleModelUpgrades(body: ProjectSelection | SlotSelection): Promise<ProjectResult> {
     return this.requestJson('/api/config/role-models', { method: 'POST', body });
   }
 

@@ -214,7 +214,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     return {
-      container, state, services, api, onLaunched, byClass, launchButton, hasConfirm, click, settle,
+      container, doc: document, state, services, api, onLaunched, byClass, launchButton, hasConfirm, click, settle,
       rerender: async (next: Partial<GuidedBrainstormStepProps>) => {
         current = { ...current, ...next };
         await render();
@@ -256,20 +256,32 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
     const lane = await mount({ firstUse: 'first' });
     expect(lane.launchButton().disabled).toBe(true);
     expect(lane.state.session.workflow.lineup.customized).toBeUndefined();
-    const modelSelect = collectElements(lane.container, (el) =>
-      el.tagName === 'SELECT' && propsOf(el).value === 'claude-opus-5-5')[0];
-    expect(modelSelect).toBeDefined();
+    const role = collectElements(lane.container, (el) =>
+      el.tagName === 'FIELDSET' && propsOf(el)['aria-label'] === 'L2 Critical Executor')[0];
+    expect(role).toBeDefined();
+    const trigger = collectElements(role, (el) =>
+      el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox')[0];
+    expect(trigger).toBeDefined();
+    await act(async () => { (propsOf(trigger).onClick as () => void)(); });
+    const option = collectElements(lane.doc.body, (el) =>
+      propsOf(el)['data-model-picker-option'] === 'claude-sonnet-5-5')[0];
+    expect(option).toBeDefined();
     await act(async () => {
-      (propsOf(modelSelect).onChange as (event: unknown) => void)({ currentTarget: { value: 'claude-sonnet-5-5' } });
+      (propsOf(option).onClick as () => void)();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     await lane.settle();
-    expect(lane.state.session.workflow.lineup.customized).toBe(true);
-    expect(lane.state.session.workflow.lineup.model_overrides?.critical_executor).toContain('claude-sonnet-5-5');
+    expect(lane.state.session.workflow.lineup.customized).toBeUndefined();
     expect(lane.launchButton().disabled).toBe(false);
+    expect(lane.container.textContent).toContain('Claude Sonnet 5.5');
     expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.blocked);
     await lane.click('guided-launch-bar__launch');
     expect(lane.hasConfirm()).toBe(true);
+    await lane.click('guided-launch-bar__confirm-start');
+    await lane.settle();
+    expect(lane.state.session.workflow.lineup.customized).toBe(true);
+    expect(lane.state.session.workflow.lineup.model_overrides?.critical_executor).toContain('claude-sonnet-5-5');
+    expect(lane.api.startRun.mock.calls[0][0].lineup.model_overrides.critical_executor).toContain('claude-sonnet-5-5');
   });
 
   test.each(['configured', 'failed', 'accepted'] as const)('the first-use gate does not restrict the %s state', async (firstUse) => {
@@ -394,7 +406,8 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
       await lane.settle();
-      expect(lane.state.session.workflow.lineup.model_overrides?.critical_executor).toBe('claude_sub:claude-fable-5-2@high');
+      // Upgrades stay local to the confirmation preview until the launch is confirmed.
+      expect(lane.state.session.workflow.lineup.model_overrides?.critical_executor).toBe('claude_sub:claude-opus-5-5@high');
       expect(lane.state.session.workflow.lineup.customized).toBeUndefined();
       await lane.click('guided-launch-bar__launch');
       expect(lane.hasConfirm()).toBe(true);
@@ -408,6 +421,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
       });
       expect(payload.panelists).toEqual(upgradedPanelists);
       expect(payload.scenes).toEqual(upgradedScenes);
+      expect(lane.state.session.workflow.lineup.model_overrides?.critical_executor).toBe('claude_sub:claude-fable-5-2@high');
     } finally {
       renderBar.mockRestore();
     }

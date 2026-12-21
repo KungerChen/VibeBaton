@@ -233,6 +233,7 @@
 }
 
 .guided-launch-bar__role label,
+.guided-launch-bar__role .guided-launch-bar__field,
 .guided-launch-bar__saved label {
   display: flex;
   flex-direction: column;
@@ -243,6 +244,7 @@
 }
 
 .guided-launch-bar__role select,
+.guided-launch-bar__role .model-picker,
 .guided-launch-bar__saved select {
   width: 100%;
   background: var(--card);
@@ -542,3 +544,5 @@
   padding-bottom: 0.25rem;
   cursor: pointer;
 }
+
+

@@ -1372,11 +1372,10 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   }
 
   function changeLineup(next: RecommendedLineup) {
-    // A hand-edited team is kept by every later recommendation.
+    // A hand-edited team is kept by every later recommendation; it is saved on launch.
     const custom = { ...next, customized: true };
     setLaunchNotReady([]);
     setSelectedLineup(custom);
-    saveWorkflow(custom, mode, preset);
   }
 
   /** Replace this run's team, specialists and scenes after upgrades were applied on the confirmation card. */
@@ -1390,7 +1389,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         ...(selection.lineup.budget ? { budget: selection.lineup.budget } : {}),
       };
       setSelectedLineup(nextLineup);
-      saveWorkflow(nextLineup, mode, preset, selection.lineup.size);
     }
     if (selection.panelists) setCustomPanelists(selection.panelists);
     if (selection.scenes !== undefined) setScenes(selection.scenes);
@@ -1402,7 +1400,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setMode(next);
     const nextPreset = next === recommendation?.mode ? recommendation.preset : null;
     setPreset(nextPreset);
-    saveWorkflow(selectedLineup, next, nextPreset);
   }
 
   function changeModel(next: string | null) {
@@ -1553,6 +1550,11 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         // A pasted RFC becomes this run's blueprint draft, so a later revision or replan starts from it.
         if (pasting && !pendingLaunch) {
           guidedSession.save({ brainstorm: { latest_rfc_draft: request.rfc_markdown, guided_pasted_rfc: request.rfc_markdown } });
+        }
+        // Preview edits stay ephemeral until the user explicitly confirms this launch.
+        if (!pendingLaunch) {
+          saveWorkflow(selectedLineup, mode, preset,
+            (selectedLineup as RecommendedLineup & { size?: ProjectSize }).size);
         }
         const runId = await startKeyedLaunch({ api: api ?? defaultApi(), session, persistence: guidedSession,
           pending: pendingLaunch, request: { ...request, ...repairFields }, onPrepared: setPendingLaunch,
@@ -1876,7 +1878,6 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             onLineupChange={changeLineup} onModeChange={changeMode}
             onSwitch={() => {
               setMode(shownRecommendation.mode);
-              saveWorkflow(selectedLineup, shownRecommendation.mode, shownRecommendation.preset, shownRecommendation.size ?? undefined);
               setPreset(shownRecommendation.preset);
               setShowSwitch(false);
             }}

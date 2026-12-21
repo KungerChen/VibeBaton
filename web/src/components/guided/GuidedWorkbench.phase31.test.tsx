@@ -151,9 +151,9 @@ function server(options: { draft?: boolean; restored?: boolean; replan?: boolean
     queryModelUpgrades: vi.fn<BatonApiClient['queryModelUpgrades']>(async () => upgrades()),
     refreshModelCatalogInBackground: vi.fn(async () => ({ ok: true as const, started: false })),
     dismissModelUpgrades: vi.fn<BatonApiClient['dismissModelUpgrades']>(async () => ({ ok: true })),
-    applyRoleModelUpgrades: vi.fn<BatonApiClient['applyRoleModelUpgrades']>(async ({ fingerprints }) => {
+    applyRoleModelUpgrades: vi.fn<BatonApiClient['applyRoleModelUpgrades']>(async body => {
       if (options.fail === 'project') throw new Error('project write failed');
-      return { changed: fingerprints };
+      return { changed: 'fingerprints' in body ? body.fingerprints : body.selected_slot_ids };
     }),
     updateSceneMode: vi.fn<BatonApiClient['updateSceneMode']>(async ({ state, table }) => {
       if (options.fail === 'scene') throw new Error('scene write failed');
@@ -356,15 +356,21 @@ describe('Phase 31 workbench', () => {
     expect(drawer.open).toBe(true);
     expect(propsOf(button(container, copy.launch.action)).disabled).toBe(true);
     expect(container.textContent).toContain(copy.lineup.firstUse.blocked);
-    const select = collectElements(drawer, el => el.tagName === 'SELECT' && propsOf(el).value === 'gpt-6.2-astra')[0];
-    const change = propsOf(select).onChange as (event: { currentTarget: { value: string } }) => void;
-    await act(async () => { change({ currentTarget: { value: '' } }); });
+    const picker = collectElements(drawer, el => el.tagName === 'BUTTON'
+      && el.getAttribute('aria-haspopup') === 'listbox' && el.textContent?.includes('gpt-6.2-astra'))[0];
+    expect(picker).toBeDefined();
+    await act(async () => { picker.dispatchEvent(new Event('click', { bubbles: true })); });
+    const auto = collectElements(container.ownerDocument.body as unknown as TestNode, el =>
+      el.getAttribute('data-model-picker-row') === 'auto')[0];
+    expect(auto).toBeDefined();
+    await act(async () => { auto.dispatchEvent(new Event('click', { bubbles: true })); });
     expect(propsOf(button(container, copy.launch.action)).disabled).toBe(false);
     const readiness = collectElements(container, el => propsOf(el).className === 'readiness-capsule__pill')[0];
     await act(async () => { readiness.dispatchEvent(new Event('click', { bubbles: true })); });
     expect(propsOf(readiness)['aria-expanded']).toBe(true);
-    expect(container.textContent).not.toContain(copy.lineup.firstUse.title);
-    await click(container, copy.readiness.done);
+    // The lineup edit stays local until launch, so the session is also still untouched here.
+    expect((await api.getGuidedSession()).workflow.lineup.customized).not.toBe(true);
+    await act(async () => { readiness.dispatchEvent(new Event('click', { bubbles: true })); });
     expect(api.saveLastUsedLineup).not.toHaveBeenCalled();
     await click(container, copy.launch.action);
     await click(container, copy.launch.confirm);
@@ -635,6 +641,8 @@ describe('Phase 31 workbench', () => {
       await click(container, labels.all);
       expect(api.applyRoleModelUpgrades).toHaveBeenCalledOnce();
       expect(api.updateSceneMode).toHaveBeenCalledTimes(2);
+      expect((await api.getGuidedSession()).workflow.lineup.model_overrides.bulk_worker).toBe(replay.lineup.model_overrides.bulk_worker);
+      await click(container, copy.confirm);
       expect((await api.getGuidedSession()).workflow.lineup.model_overrides.bulk_worker).toBe('codex_sub:gpt-6.3-sol@medium');
     }
   });
@@ -908,9 +916,9 @@ describe('Phase 31 workbench', () => {
     await click(container, copy.back);
 
     const upgradedPickers = () => collectElements(container, el => el.tagName === 'FIELDSET')
-      .map(row => collectElements(row, el => el.tagName === 'SELECT'))
-      .filter(row => row[1] && propsOf(row[1]).value === 'gpt-6.3-sol')
-      .map(row => row[2]);
+      .filter(row => collectElements(row, el => el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox'
+        && (el.textContent?.includes('GPT-6.3 Sol') || el.textContent?.includes('gpt-6.3-sol'))).length > 0)
+      .map(row => collectElements(row, el => el.tagName === 'SELECT')[1]);
     if (!refreshing) {
       expect(upgradedPickers()).toHaveLength(2);
       for (const picker of upgradedPickers()) expect(propsOf(picker).disabled).toBe(true);
@@ -924,7 +932,7 @@ describe('Phase 31 workbench', () => {
     }
     const editor = collectElements(container, el => Boolean(propsOf(el).className?.toString().includes('guided-launch-bar__panel-editor')))[0];
     const firstSeat = collectElements(editor, el => el.tagName === 'FIELDSET')[0];
-    const effortSelect = collectElements(firstSeat, el => el.tagName === 'SELECT')[2];
+    const effortSelect = collectElements(firstSeat, el => el.tagName === 'SELECT')[1];
     const onEffortChange = propsOf(effortSelect).onChange as (event: { currentTarget: { value: string } }) => void;
     await act(async () => { onEffortChange({ currentTarget: { value: 'medium' } }); });
 
@@ -969,9 +977,9 @@ describe('Phase 31 workbench', () => {
     await click(container, copy.back);
 
     const pickers = collectElements(container, el => el.tagName === 'FIELDSET')
-      .map(row => collectElements(row, el => el.tagName === 'SELECT'))
-      .filter(row => row[1] && propsOf(row[1]).value === 'gpt-6.3-sol')
-      .map(row => row[2]);
+      .filter(row => collectElements(row, el => el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox'
+        && (el.textContent?.includes('GPT-6.3 Sol') || el.textContent?.includes('gpt-6.3-sol'))).length > 0)
+      .map(row => collectElements(row, el => el.tagName === 'SELECT')[1]);
     expect(pickers).toHaveLength(2);
     for (const picker of pickers) {
       expect(propsOf(picker).disabled).toBeFalsy();
@@ -980,7 +988,7 @@ describe('Phase 31 workbench', () => {
     }
     const editor = collectElements(container, el => Boolean(propsOf(el).className?.toString().includes('guided-launch-bar__panel-editor')))[0];
     const firstSeat = collectElements(editor, el => el.tagName === 'FIELDSET')[0];
-    const effortSelect = collectElements(firstSeat, el => el.tagName === 'SELECT')[2];
+    const effortSelect = collectElements(firstSeat, el => el.tagName === 'SELECT')[1];
     const onEffortChange = propsOf(effortSelect).onChange as (event: { currentTarget: { value: string } }) => void;
     await act(async () => { onEffortChange({ currentTarget: { value: 'medium' } }); });
 

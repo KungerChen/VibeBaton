@@ -10,6 +10,7 @@ import {
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { APPROVAL_GATES, gatesForPreset, type ApprovalGate } from '../../policy/approvalPolicy';
+import * as modelPickerModule from '../ui/ModelPicker';
 import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { CrossReviewLaunchContext } from '../inspector/launchWizard';
 import {
@@ -224,6 +225,58 @@ describe('effort pickers follow the server lists', () => {
     expect(html).toContain(MESSAGES.en.guided.setup.effortUnsupported);
     expect(html).toContain('guided-launch-bar__unverified');
     expect(html.match(/guided-launch-bar__effort-none/g)).toHaveLength(1);
+  });
+});
+
+describe('unified model pickers in the team editor', () => {
+  const sol: ModelCatalogEntry = {
+    id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', family: 'openai', providers: ['codex_sub'], status: 'latest',
+    cost_tier: 'standard', rank: 1, efforts: ['low', 'medium', 'high'], default_effort: 'high',
+    provider_efforts: { codex_sub: ['low', 'medium', 'high'] }, provider_speeds: { codex_sub: ['fast'] },
+    context_window: 200_000, provider_context_windows: { codex_sub: 400_000, openai_http: 1_000_000 },
+  };
+  const catalog = { ...BUILTIN_MODEL_CATALOG, models: [sol] };
+
+  test('role and specialist pickers carry auto, custom, channel windows, effort, +fast and disabled reasons', () => {
+    const spy = vi.spyOn(modelPickerModule, 'ModelPicker');
+    try {
+      renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+        lineup: { ...lineup, model_overrides: { planner: 'codex_sub:gpt-6.2-sol@high+fast' } },
+        catalog, providers: ['claude_sub'],
+      })));
+      const role = spy.mock.calls.map(call => call[0]).find(picker => String(picker.id).includes('-role-'));
+      assert(role);
+      expect(role.allowAuto).toBe(true);
+      expect(role.autoLabel).toBe(MESSAGES.en.guided.setup.modelGroupLatest);
+      expect(role.allowCustom).toBe(true);
+      expect(role.options.find(option => option.id === 'gpt-6.2-sol')).toMatchObject({
+        label: 'GPT-6.2 Sol', provider: 'codex_sub', model: 'gpt-6.2-sol',
+        effort: 'high', speed: 'fast', contextWindow: 400_000,
+        provider_context_windows: { codex_sub: 400_000, openai_http: 1_000_000 },
+      });
+      expect(role.getOptionDisabledReason?.({ id: 'x', label: 'x', provider: 'codex_sub', model: 'x' }))
+        .toBe(MESSAGES.en.guided.m3.l0Model.toolNotReady);
+      expect(role.getOptionDisabledReason?.({ id: 'x', label: 'x', provider: 'claude_sub', model: 'x' })).toBeNull();
+
+      spy.mockClear();
+      renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+        lineup: { ...lineup, model_overrides: { planner: 'codex_sub:custom-unknown@high' } },
+        mode: 'panel', panelFailure: null, providers: ['codex_sub'],
+        panelists: [{ id: 'ux_copy', perspective: 'UX', provider: 'codex_sub', model: 'custom-unknown@high' }],
+        onPanelistsChange: vi.fn(), catalog,
+        recommendation: { ...recommendation, panelists: [{ id: 'ux_copy', perspective: 'UX', provider: 'codex_sub', model: 'custom-unknown@high' }] },
+      })));
+      const panelist = spy.mock.calls.map(call => call[0]).find(picker => String(picker.id).includes('-panelist-'));
+      assert(panelist);
+      expect(panelist.allowAuto).toBeFalsy();
+      expect(panelist.allowCustom).toBe(true);
+      expect(panelist.options.map(option => option.id)).toContain('custom-unknown');
+      expect(panelist.options.find(option => option.id === 'custom-unknown')).toMatchObject({
+        label: 'custom-unknown', effort: 'high',
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
