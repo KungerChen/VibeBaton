@@ -202,19 +202,23 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
       if (!found) throw new Error(`Expected .${name} in: ${container.textContent}`);
       return found;
     };
-    const launchButton = () => propsOf(byClass('guided-launch-bar__launch'));
-    const hasConfirm = () => collectElements(container, (el) => {
-      const props = propsOf(el);
-      const classes = props.className;
-      return props['data-confirm-open'] === 'true'
-        || (typeof classes === 'string' && classes.split(/\s+/).includes('guided-launch-bar__confirm'));
-    }).length > 0;
+    const launchButton = () => propsOf(byClass('action-dock__primary'));
+    const hasConfirm = () => {
+      const dialog = collectElements(container, (el) => el.tagName === 'DIALOG' && el.open)[0];
+      return !!dialog && collectElements(dialog, (el) => el.getAttribute('data-confirm-open') === 'true').length > 0;
+    };
     const click = async (name: string) => act(async () => {
       (propsOf(byClass(name)).onClick as () => void)();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
+    const clickButton = async (text: string) => act(async () => {
+      const target = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === text)[0];
+      if (!target) throw new Error(`Expected button ${text} in: ${container.textContent}`);
+      (propsOf(target).onClick as () => void)();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     return {
-      container, doc: document, state, services, api, onLaunched, byClass, launchButton, hasConfirm, click, settle,
+      container, doc: document, state, services, api, onLaunched, byClass, launchButton, hasConfirm, click, clickButton, settle,
       rerender: async (next: Partial<GuidedBrainstormStepProps>) => {
         current = { ...current, ...next };
         await render();
@@ -227,7 +231,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
     const lane = await mount({ locale, firstUse: 'first' });
     expect(lane.launchButton().disabled).toBe(true);
     expect(lane.container.textContent).toContain(MESSAGES[locale].guided.m3.lineup.firstUse.blocked);
-    await lane.click('guided-launch-bar__launch');
+    await lane.click('action-dock__primary');
     expect(lane.hasConfirm()).toBe(false);
     expect(lane.api.startRun).not.toHaveBeenCalled();
   });
@@ -240,7 +244,12 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
     await lane.rerender({ firstUse: 'accepted' });
     expect(lane.launchButton().disabled).toBe(false);
     expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.blocked);
-    await lane.click('guided-launch-bar__launch');
+    await lane.click('action-dock__primary');
+    expect(lane.hasConfirm()).toBe(true);
+    await lane.clickButton(MESSAGES.en.guided.m3.launch.back);
+    expect(lane.hasConfirm()).toBe(false);
+    expect(lane.api.startRun).not.toHaveBeenCalled();
+    await lane.click('action-dock__primary');
     expect(lane.hasConfirm()).toBe(true);
     await lane.click('guided-launch-bar__confirm-start');
     await lane.settle();
@@ -275,7 +284,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
     expect(lane.launchButton().disabled).toBe(false);
     expect(lane.container.textContent).toContain('Claude Sonnet 5.5');
     expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.blocked);
-    await lane.click('guided-launch-bar__launch');
+    await lane.click('action-dock__primary');
     expect(lane.hasConfirm()).toBe(true);
     await lane.click('guided-launch-bar__confirm-start');
     await lane.settle();
@@ -288,7 +297,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
     const lane = await mount({ firstUse });
     expect(lane.launchButton().disabled).toBe(false);
     expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.blocked);
-    await lane.click('guided-launch-bar__launch');
+    await lane.click('action-dock__primary');
     expect(lane.hasConfirm()).toBe(true);
     await lane.click('guided-launch-bar__confirm-start');
     await lane.settle();
@@ -330,7 +339,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
     });
     expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.blocked);
     expect(lane.launchButton().disabled).toBe(false);
-    await lane.click('guided-launch-bar__launch');
+    await lane.click('action-dock__primary');
     expect(lane.hasConfirm()).toBe(true);
     await lane.click('guided-launch-bar__confirm-start');
     await lane.settle();
@@ -348,14 +357,14 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
     expect(blocked.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.blocked);
     expect(blocked.launchButton().disabled).toBe(true);
     expect(blocked.container.textContent).toContain(MESSAGES.en.guided.m3.readiness.launchBlocked.replace('{reason}', reason));
-    await blocked.click('guided-launch-bar__launch');
+    await blocked.click('action-dock__primary');
     expect(blocked.hasConfirm()).toBe(false);
   });
 
   test('a customized lineup with no other blocker can launch', async () => {
     const allowed = await mount({ firstUse: 'first', initial: savedSession({ customized: true }) });
     expect(allowed.launchButton().disabled).toBe(false);
-    await allowed.click('guided-launch-bar__launch');
+    await allowed.click('action-dock__primary');
     expect(allowed.hasConfirm()).toBe(true);
   });
 
@@ -409,7 +418,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
       // Upgrades stay local to the confirmation preview until the launch is confirmed.
       expect(lane.state.session.workflow.lineup.model_overrides?.critical_executor).toBe('claude_sub:claude-opus-5-5@high');
       expect(lane.state.session.workflow.lineup.customized).toBeUndefined();
-      await lane.click('guided-launch-bar__launch');
+      await lane.click('action-dock__primary');
       expect(lane.hasConfirm()).toBe(true);
       await lane.click('guided-launch-bar__confirm-start');
       await lane.settle();

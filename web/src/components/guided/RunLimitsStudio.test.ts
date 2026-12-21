@@ -713,6 +713,9 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
       const dom = setupDom(locale);
       root = dom.root;
       const onOpenBudget = vi.fn();
+      const onLaunch = vi.fn();
+      const onConfirm = vi.fn();
+      const onCancelConfirm = vi.fn();
       const summary = mod.formatRunLimitsSummary(SAMPLE_LIMITS, locale);
       const expectedScope = locale === 'en' ? 'Project default' : '项目默认';
 
@@ -721,11 +724,21 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
           createElement(I18nProvider, {
             children: createElement(
               GuidedLaunchBar,
-              launchBarProps({ runLimits: summary, onOpenBudget }) as GuidedLaunchBarProps,
+              launchBarProps({ runLimits: summary, onOpenBudget, onLaunch }) as GuidedLaunchBarProps,
             ),
           }),
         );
       });
+
+      expect(collectElements(dom.container, (el) => el.hasAttribute('data-confirm-open'))).toHaveLength(0);
+      const mainPrimary = collectElements(dom.container, (el) => el.getAttribute('data-primary') === 'true');
+      expect(mainPrimary).toHaveLength(1);
+      expect(mainPrimary[0].className.split(/\s+/)).toContain('action-dock__primary');
+      await act(async () => {
+        (propsOf(mainPrimary[0]).onClick as () => void)();
+      });
+      expect(onLaunch).toHaveBeenCalledOnce();
+      expect(collectElements(dom.container, (el) => el.hasAttribute('data-confirm-open'))).toHaveLength(0);
 
       const mainLimits = collectElements(dom.container, (el) => 'data-run-limits' in el.attributes)[0];
       assert(mainLimits, `Missing [data-run-limits] on main launch card (${locale})`);
@@ -767,17 +780,23 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
           createElement(I18nProvider, {
             children: createElement(
               GuidedLaunchBar,
-              launchBarProps({ runLimits: summary, confirmation, onOpenBudget }) as GuidedLaunchBarProps,
+              launchBarProps({ runLimits: summary, confirmation, onOpenBudget, onConfirm, onCancelConfirm }) as GuidedLaunchBarProps,
             ),
           }),
         );
       });
 
+      const confirmDialog = collectElements(dom.container, (el) => el.tagName === 'DIALOG' && el.open)[0];
+      assert(confirmDialog, `Missing open confirmation dialog (${locale})`);
       const confirmSection = collectElements(
         dom.container,
         (el) => el.attributes['data-confirm-open'] === 'true',
       )[0];
       assert(confirmSection, `Missing confirmation section (${locale})`);
+      expect(confirmDialog.contains(confirmSection)).toBe(true);
+      const confirmPrimary = collectElements(dom.container, (el) => el.getAttribute('data-primary') === 'true');
+      expect(confirmPrimary).toHaveLength(1);
+      expect(confirmPrimary[0].className.split(/\s+/)).toContain('guided-launch-bar__confirm-start');
       const dl = collectElements(confirmSection, (el) => el.tagName === 'DL')[0];
       assert(dl, `Missing confirmation <dl> (${locale})`);
       const confirmLimitsNodes = collectElements(dl, (el) => 'data-run-limits' in el.attributes);
@@ -797,6 +816,21 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
         (propsOf(confirmOpenBtn).onClick as () => void)();
       });
       expect(onOpenBudget).toHaveBeenCalledTimes(2);
+
+      const confirmStart = collectElements(confirmSection, (el) =>
+        el.tagName === 'BUTTON' && el.className.split(/\s+/).includes('guided-launch-bar__confirm-start'))[0];
+      assert(confirmStart, `Missing confirmation start button (${locale})`);
+      await act(async () => {
+        (propsOf(confirmStart).onClick as () => void)();
+      });
+      expect(onConfirm).toHaveBeenCalledOnce();
+      const backButton = collectElements(confirmSection, (el) =>
+        el.tagName === 'BUTTON' && el.textContent === MESSAGES[locale].guided.m3.launch.back)[0];
+      assert(backButton, `Missing confirmation back button (${locale})`);
+      await act(async () => {
+        (propsOf(backButton).onClick as () => void)();
+      });
+      expect(onCancelConfirm).toHaveBeenCalledOnce();
 
       await act(async () => root?.unmount());
       root = undefined;

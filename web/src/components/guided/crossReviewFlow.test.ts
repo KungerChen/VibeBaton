@@ -13,8 +13,17 @@ import { GuidedWorkbench } from './GuidedWorkbench';
 
 vi.mock('./GuidedSetupStep', async (load) => ({
   ...await load<typeof import('./GuidedSetupStep')>(),
-  GuidedSetupStep: ({ onFirstUseRead }: import('./GuidedSetupStep').GuidedSetupStepProps) => {
+  GuidedSetupStep: ({ onFirstUseRead, onReadiness }: import('./GuidedSetupStep').GuidedSetupStepProps) => {
     useEffect(() => { onFirstUseRead?.('configured'); }, [onFirstUseRead]);
+    useEffect(() => {
+      const input = {
+        workspace: { path: '/repo', is_git_repo: true, branch: 'main', has_commits: true, has_rfc: false },
+        drivers: [],
+        scan: { drivers: [], http_api_keys_present: [], scanned_at: 0 },
+        recommended: { ...LINEUP, ready: true, source: 'cli' as const, notes_en: '', notes_zh: '' },
+      };
+      onReadiness?.({ input, checking: false, recheck: async () => input });
+    }, [onReadiness]);
     return null;
   },
 }));
@@ -209,6 +218,7 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), wo
   const confirm = () => click(button(dialogCopy.confirmEnable));
   const launch = async () => {
     await click(button(actionCopy.launch.action));
+    expect(dialog()).toBeDefined();
     await click(button(actionCopy.launch.confirm));
   };
   return { query, container, doc, find, trigger, control, dialog, button, confirm, launch, settle, start, startRun, pendingAtStart,
@@ -437,6 +447,29 @@ test('role-only upgrade preserves confirmed plan_changed seats when resetting cr
     cross_review: true,
     cross_review_snapshot: CHANGED,
   }));
+});
+
+test('cancelling the launch confirmation keeps cross-review consent and reopening starts the same request', async () => {
+  const workbench = await mount(TWO);
+  await click(workbench.trigger());
+  await workbench.confirm();
+  expect(workbench.trigger().getAttribute('aria-checked')).toBe('true');
+  await click(workbench.button(m3.launch.action));
+  const confirmation = workbench.dialog();
+  assert(confirmation);
+  expect(confirmation.textContent).toContain(m3.launch.confirmTitle);
+  expect(confirmation.textContent).toContain(m3.launch.confirm);
+  await click(workbench.button(m3.launch.back));
+  expect(workbench.dialog()).toBeUndefined();
+  expect(workbench.trigger().getAttribute('aria-checked')).toBe('true');
+  expect(propsOf(workbench.button(m3.launch.action)).disabled).toBe(false);
+  expect(workbench.startRun).not.toHaveBeenCalled();
+  await workbench.launch();
+  expect(workbench.startRun).toHaveBeenCalledOnce();
+  expect(workbench.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    mode: 'panel', cross_review: true, cross_review_snapshot: TWO,
+  }));
+  expect(JSON.parse(String(workbench.pendingAtStart[0]))).toEqual(workbench.start.mock.calls[0][0]);
 });
 
 test('server ineligibility disables cross-review and explains the refusal', async () => {
