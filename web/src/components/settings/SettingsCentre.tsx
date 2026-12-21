@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react';
+import { useCallback, useEffect, useState, type RefObject } from 'react';
 import type { ApiMode, BatonApiClient } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { SettingsSection } from '../../lib/hashRoute';
@@ -18,6 +18,7 @@ import { AssistantSettings } from './AssistantSettings';
 import { CliScanCacheSetting } from './CliScanCacheSetting';
 import { CredentialSettings } from './CredentialSettings';
 import { OpenCodeApiSettings } from './OpenCodeApiSettings';
+import { invalidateProjectModelCatalog } from './projectCache';
 
 export { LANDING_IDS };
 
@@ -56,6 +57,12 @@ export default function SettingsContent({ section, client, mode, permission, req
   const { locale, messages } = useI18n();
   const copy = messages.settings;
   const local = mode === 'local';
+  const [providerCatalogVersion, setProviderCatalogVersion] = useState(0);
+  const handleProviderModelsChanged = useCallback(() => {
+    invalidateProjectModelCatalog(client);
+    setProviderCatalogVersion((version) => version + 1);
+    onDefaultsSaved?.();
+  }, [client, onDefaultsSaved]);
   useEffect(() => {
     const unregister = LANDING_IDS.filter((id) => id !== 'settings.data.pricing')
       .map((id) => registerLanding(id, () => landSettingsGroup(id)));
@@ -72,10 +79,12 @@ export default function SettingsContent({ section, client, mode, permission, req
     {section === 'providers' && local && <>
       {/* Most-used first: the tools and their checks, then keys, then the scan cache. */}
       <GuidedSetupStep locale={locale} api={client} providersOnly deferInitialScan={landingPending}
-        activePrimary={false} onReady={() => {}} onCatalogSynced={onDefaultsSaved} />
+        activePrimary={false} onReady={() => {}} onCatalogSynced={onDefaultsSaved}
+        onToast={onToast} catalogVersion={providerCatalogVersion} />
       <CredentialSettings client={client} onToast={onToast}
         renderOpenCode={(credentials) => (
-          <OpenCodeApiSettings credentials={credentials} onToast={onToast} onModelsChanged={onDefaultsSaved} />
+          <OpenCodeApiSettings credentials={credentials} onToast={onToast}
+            onModelsChanged={handleProviderModelsChanged} />
         )} />
       <CliScanCacheSetting client={client} onToast={onToast} />
     </>}
