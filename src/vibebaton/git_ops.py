@@ -783,6 +783,30 @@ def _file_sha256(path: Path) -> str | None:
         return None
 
 
+def _allowed_shared_roots(repo_root: Path) -> tuple[Path, ...]:
+    """Return allowed base roots for ``shared_dirs`` targets.
+
+    Includes ``repo_root`` and, when ``repo_root`` is a linked Git worktree,
+    the parent working tree of the shared ``.git`` directory so junctions
+    pointing to main-repo dependencies (e.g. ``web/node_modules``) propagate
+    into task and isolated gate worktrees without allowing arbitrary external
+    targets.
+    """
+    roots: list[Path] = [repo_root]
+    if (repo_root / ".git").is_file():
+        try:
+            common = _run_git(repo_root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).stdout.strip()
+            if common:
+                common_path = Path(common).resolve()
+                if common_path.name == ".git":
+                    main_root = common_path.parent.resolve()
+                    if main_root != repo_root and main_root.is_dir():
+                        roots.append(main_root)
+        except (GitError, OSError):
+            pass
+    return tuple(roots)
+
+
 def apply_worktree_presets(
     repo: Path,
     worktree_dir: Path,
@@ -793,6 +817,7 @@ def apply_worktree_presets(
     """Mount configured ``shared_dirs`` links and optionally copy ``copy_files`` into ``worktree_dir``."""
     repo_root = repo.resolve()
     wt_root = worktree_dir.resolve()
+    allowed_roots = _allowed_shared_roots(repo_root)
     shared_dirs, copy_files = effective_worktree_presets(settings)
     meta_path = _preset_meta_path(wt_root)
     meta = _read_preset_meta(meta_path)
@@ -810,7 +835,7 @@ def apply_worktree_presets(
             src_resolved = src.resolve()
         except OSError:
             continue
-        if not src_resolved.is_relative_to(repo_root) or src_resolved == repo_root:
+        if not any(src_resolved.is_relative_to(root) and src_resolved != root for root in allowed_roots):
             continue
         if not _parent_chain_safe(wt_root, rel):
             continue
