@@ -1140,21 +1140,32 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
   // An already-open palette must also see changes that arrive after App rendered.
   useEffect(() => { onPaletteTargetsChange?.(); }, [runId, followedStage, hasDock, onPaletteTargetsChange]);
   // Readiness is shown on the capsule and only ever blocks launching; it never changes the stage.
+  const [effectiveLaunchState, setEffectiveLaunchState] = useState<{
+    providers: readonly string[]; customized: boolean; hasPendingLaunch: boolean;
+  } | null>(null);
   const team = session && Object.keys(session.workflow.lineup.roles).length ? session.workflow.lineup.roles : lineup?.roles ?? null;
   // A ready tool without an auth check still counts as ready, but its sign-in is unverified.
   const setupInput = setupReport?.input;
   const authUnverified = useMemo(() => unverifiedProviderIds(setupInput), [setupInput]);
   const readiness = setupReport ? workspaceReadiness(setupReport.input, team) : null;
   const checkFailed = recheckFailed || (setupReport !== null && readiness === null && !setupReport.checking);
+  const requiredProviders = effectiveLaunchState
+    ? effectiveLaunchState.providers
+    : Object.values(team && Object.keys(team).length ? team : setupInput?.recommended?.roles ?? {});
+  const blueprintCustomized = shownStep === 'brainstorm' && session?.workflow.lineup.customized === true;
+  const firstUseLaunchBlocked = shownStep === 'brainstorm'
+    && firstUse === 'first'
+    && !(effectiveLaunchState?.customized ?? blueprintCustomized)
+    && !effectiveLaunchState?.hasPendingLaunch;
   const launchResult = launchReadiness({
     readiness, failed: checkFailed, checking: setupReport?.checking ?? true,
     quotas: topQuotas, nowSec: quotaNowSec,
-    requiredProviders: Object.values(team && Object.keys(team).length ? team : setupInput?.recommended?.roles ?? {}),
+    requiredProviders,
+    blockingReasons: firstUseLaunchBlocked ? [copy.m3.lineup.firstUse.blocked] : undefined,
   });
   const setupMounted = Boolean(session || apiMode === 'demo' || (apiMode === undefined && !guidedSession.loading));
   // A ready workspace still needs the wizard while the first team awaits consent.
   const advancing = readiness?.state === 'ready' && !checkFailed && Boolean(session) && !guidedSession.error;
-  const blueprintCustomized = shownStep === 'brainstorm' && session?.workflow.lineup.customized === true;
   const needsSetup = shownStep === 'setup' && (readiness !== null || checkFailed) && (!advancing || firstUse === 'first');
   const setupShown = active && setupOpen;
   const launchActive = active && shownStep === 'brainstorm' && !setupShown;
@@ -2434,6 +2445,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, active = true, 
                   key={restoredDraftVersion}
                   locale={locale}
                   active={launchActive} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
+                  onLaunchStateChange={setEffectiveLaunchState}
                   suppressPrimary={!active || primaryTarget !== 'brainstorm'}
                   lineup={lineup}
                   api={brainstormApi}

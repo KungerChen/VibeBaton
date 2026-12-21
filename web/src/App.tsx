@@ -891,7 +891,7 @@ function AppContent() {
             recentRuns={recentRuns}
             syncStatus={runSyncStatus}
             reconnecting={liveReconnecting}
-            liveNowSec={liveNowSec}
+            liveNowSec={isSelectedRunActive ? liveNowSec : undefined}
             controlsBusy={controlsBusy}
             onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
             onSelectedTaskChange={handleSelectedTaskChange}

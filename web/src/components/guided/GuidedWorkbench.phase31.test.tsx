@@ -359,7 +359,7 @@ describe('Phase 31 workbench', () => {
     await click(container, copy.lineup.firstUse.manual);
     const drawer = collectElements(container, el => propsOf(el).className === 'guided-launch-bar__drawer')[0];
     expect(drawer.open).toBe(true);
-    expect(propsOf(button(container, copy.launch.action)).disabled).toBe(true);
+    expect(button(container, copy.launch.action).getAttribute('aria-disabled')).toBe('true');
     expect(container.textContent).toContain(copy.lineup.firstUse.blocked);
     const picker = collectElements(drawer, el => el.tagName === 'BUTTON'
       && el.getAttribute('aria-haspopup') === 'listbox' && el.textContent?.includes('gpt-6.2-astra'))[0];
@@ -509,7 +509,7 @@ describe('Phase 31 workbench', () => {
     const action = button(container, MESSAGES.en.guided.m3.launch.action);
     expect(propsOf(action).disabled).toBe(true);
     await act(async () => read.resolve({ ...profiles, last_used: null }));
-    expect(propsOf(action).disabled).toBe(true);
+    expect(action.getAttribute('aria-disabled')).toBe('true');
     expect(api.startRun).not.toHaveBeenCalled();
   });
 

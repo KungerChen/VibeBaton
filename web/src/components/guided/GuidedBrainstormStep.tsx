@@ -380,6 +380,7 @@ export interface GuidedBrainstormStepProps extends LaunchShellProps {
   /** If supplied, the host returns the paste draft and its token through `carriedDraft`. */
   onCarryDraft?(draft: string): void;
   onLabLineupApplied?: (kept: string[]) => void;
+  onLaunchStateChange?: (state: { providers: readonly string[]; customized: boolean; hasPendingLaunch: boolean } | null) => void;
   defaultsVersion?: number;
   providersVersion?: number;
   /** This project has no config of its own yet, so the launch bar says the default lineup is used. */
@@ -730,6 +731,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
   launchResult, active = true, sceneOffer, policySlot, onOpenSetup, onOpenProviders,
+  onLaunchStateChange,
   launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
   GuidedBrainstormStepProps & { services: GuidedBrainstormServices; guidedSession: GuidedSessionState }) {
@@ -1104,6 +1106,18 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const refreshSize = refreshFor && !pasting ? turn?.guide?.size ?? undefined : undefined;
   // First use waits for an accepted recommendation or a hand-edited team; a pending replay is never gated.
   const firstUseBlocked = (firstUse === 'loading' || firstUse === 'first') && selectedLineup.customized !== true && !pendingLaunch;
+  const effectiveProvidersKey = Object.values(selectedLineup.roles).join('\0');
+  const customizedLineup = selectedLineup.customized === true;
+  const hasPendingLaunch = !!pendingLaunch;
+  useEffect(() => {
+    if (!onLaunchStateChange) return;
+    onLaunchStateChange({
+      providers: effectiveProvidersKey ? effectiveProvidersKey.split('\0') : [],
+      customized: customizedLineup,
+      hasPendingLaunch,
+    });
+    return () => { onLaunchStateChange(null); };
+  }, [onLaunchStateChange, effectiveProvidersKey, customizedLineup, hasPendingLaunch]);
   const launchable = (pasting
     ? !!rfc.markdown.trim() && !!rfc.readiness && pastedCurrent && !replanLaunchBlocked
     : canLaunch(card) && !!recommendation && !typing && !revisionPending && !retryError && !replanLaunchBlocked)
@@ -1150,14 +1164,17 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     onAllowChange: (next) => { setRepairAllow(next); setRepairChanged(false); },
     onRetry: repair.retry,
   } : null;
-  const confirmation = confirming ? launchConfirmation(request, catalog, activeRecommendation, {
-    locale, copy: m3, inherited: revisionLaunch,
-    bindings: confirmationBindings,
-    budget: budgetLabel,
-    limits: limitsLabel,
-    missingSections: skip?.kind === 'confirm'
-      ? skip.missingSections.map((section) => translateRfcSection(section, locale, MESSAGES[locale].wizard)) : [],
-  }) : null;
+  const confirmation = confirming ? {
+    ...launchConfirmation(request, catalog, activeRecommendation, {
+      locale, copy: m3, inherited: revisionLaunch,
+      bindings: confirmationBindings,
+      budget: budgetLabel,
+      limits: limitsLabel,
+      missingSections: skip?.kind === 'confirm'
+        ? skip.missingSections.map((section) => translateRfcSection(section, locale, MESSAGES[locale].wizard)) : [],
+    }),
+    error: !busy ? error : null,
+  } : null;
 
   const receiveRecommendation = useEffectEvent((text: string, next: WorkflowRecommendation, refresh: boolean) => {
     if (pasting) {
@@ -1754,7 +1771,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             ) : null}
           </>
         ) : null}
-        {error && !busy ? (
+        {error && !busy && !confirming ? (
           <div className="guided-brainstorm__failure" role="alert">
             <p>{error}</p>
             {failedText && !pasting ? (

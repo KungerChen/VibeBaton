@@ -222,3 +222,15 @@ test('Leaving during launch verification cancels confirmation and prevents stale
   expect(find('guided-launch-bar').getAttribute('data-state')).toBe('blocked');
   expect(find('guided-launch-bar__confirm')).toBeUndefined();
 });
+
+test('Launch timeout error renders inside the open confirmation modal', async () => {
+  const { client, click, primary, find } = await mountShell();
+  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+  vi.spyOn(client, 'startRun').mockRejectedValueOnce(new Error('network timeout'));
+  await click(primary()[0]);
+  expect(find('guided-launch-bar__confirm')).toBeDefined();
+  await click(primary()[0]);
+  const confirm = find('guided-launch-bar__confirm');
+  expect(confirm).toBeDefined();
+  expect(confirm.textContent).toContain('The start result is unknown');
+});

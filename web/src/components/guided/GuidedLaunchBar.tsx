@@ -314,6 +314,7 @@ export interface LaunchConfirmation {
   limits?: string;
   missingSections: string | null;
   bindings?: LaunchBindings;
+  error?: string | null;
 }
 
 export interface LaunchBindings {
@@ -1840,6 +1841,9 @@ export function GuidedLaunchBar({
           ) : null}
           {confirmation.missingSections ? (
             <p className="guided-launch-bar__confirm-warning" role="alert">{confirmation.missingSections}</p>
+          ) : null}
+          {confirmation.error ? (
+            <p className="guided-launch-bar__confirm-warning" role="alert">{confirmation.error}</p>
           ) : null}
           <div data-launch-policy-slot="true">{policySlot}</div>
           <div className="guided-launch-bar__confirm-actions">

@@ -204,3 +204,15 @@ test('主操作让位时收起原因弹层且不再争取主操作', async () =>
   await click(ui.primary());
   expect(readyLaunch).toHaveBeenCalledOnce();
 });
+
+test('点击外部区域时关闭原因弹层以保持浮层互斥', async () => {
+  const ui = createDock();
+  await ui.render({ primary: { label: '发车', reason: '渠道冷却中' } });
+  await click(ui.primary());
+  expect(ui.panels()).toHaveLength(1);
+  await act(async () => {
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  });
+  expect(ui.panels()).toHaveLength(0);
+  expect(ui.primary().getAttribute('aria-expanded')).toBe('false');
+});
