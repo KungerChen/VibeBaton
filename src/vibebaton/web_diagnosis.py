@@ -298,6 +298,8 @@ def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dic
         if expected_ws is not None and expected_ws != (str(server.repo_path), server.workspace_generation):
             raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the diagnosis settings could be saved")
         loader = server.loader
+        if loader.path.suffix.lower() != ".toml":
+            raise _BadRequest("Diagnosis settings editing requires a TOML configuration")
         current_cfg = loader.current
         if has_model:
             next_model = requested_model
@@ -320,8 +322,7 @@ def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dic
             loader, config = _edit_repo_toml_locked(
                 server, "diagnosis", {"auto_on_failure": settings.auto_on_failure, "auto_apply": settings.auto_apply,
                                       "model": next_model}, mismatch="The edit did not change exactly the [diagnosis] keys",
-                edit_error="Cannot edit diagnosis settings", save_error="Cannot save the diagnosis settings",
-                toml_error="Diagnosis settings editing requires a TOML configuration")
+                edit_error="Cannot edit diagnosis settings", save_error="Cannot save the diagnosis settings")
         except _TomlEditFailure as exc:
             return exc.args
         if config.diagnosis != settings:
