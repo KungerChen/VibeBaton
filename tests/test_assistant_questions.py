@@ -154,6 +154,7 @@ class AssistantQuestionTests(unittest.TestCase):
             {"id": "opt_1", "label": "www.example.com"},
             {"id": "opt_1", "label": "see [docs](https://example.com)"},
             {"id": "opt_1", "label": "data:text/plain,hello"},
+            {"id": "opt_1", "label": "-data:text/plain,hello"},
             {"id": "opt_1", "label": "data: text/plain,hello"},
             {"id": "opt_1", "label": "data: text/plain; charset=utf-8,hello"},
             {"id": "opt_1", "label": "data: text/plain;name=a%20b.txt,hello"},
@@ -164,6 +165,7 @@ class AssistantQuestionTests(unittest.TestCase):
             {"id": "opt_1", "label": "data: ;base64,SGVsbG8="},
             {"id": "opt_1", "label": "data: ,hello"},
             {"id": "opt_1", "label": "javascript:alert(1)"},
+            {"id": "opt_1", "label": "-javascript:alert(1)"},
             {"id": "opt_1", "label": "javascript: alert(1)"},
             {"id": "opt_1", "label": "vbscript: msgbox(1)"},
             {"id": "opt_1", "label": "tel:+15551234"},
@@ -199,6 +201,8 @@ class AssistantQuestionTests(unittest.TestCase):
             "Data: read/write access, local only",
             "Time:10am",
             "Ratio 1:2",
+            "Score:+10 points",
+            "Version:1.2",
             "metadata:yes",
         ):
             with self.subTest(allowed_label=label):
