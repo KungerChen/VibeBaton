@@ -242,14 +242,14 @@ describe('AssistantRoot integration', () => {
     expect(loading.getAttribute('role')).toBe('status');
     expect(loading.textContent).toContain('正在检查工作区');
     expect(loading.closest('.assistant-panel__actions')).toBeTruthy();
-    expect(query('[data-assistant-control="model"]')).toBeNull();
+    expect(query('[aria-haspopup="listbox"]')).toBeNull();
     expect(find('textarea').hasAttribute('disabled')).toBe(true);
     await act(async () => { confirmWorkspace(FIRST_WORKSPACE); });
     expect(find('[data-assistant-loading]')).toBe(loading);
     expect(loading.textContent).toContain('正在加载模型');
     await act(async () => { finishDiscovery({ ...READY_CLI, workspace: FIRST_WORKSPACE }); });
     expect(query('[data-assistant-loading]')).toBeNull();
-    expect(find('[data-assistant-control="model"]').textContent).toContain('gpt-6');
+    expect(find('[aria-haspopup="listbox"]').getAttribute('aria-label')).toContain('gpt-6');
     expect(find('textarea').hasAttribute('disabled')).toBe(false);
     expect(store.getSnapshot().draft).toBe('保留这段草稿');
   });
@@ -1480,19 +1480,23 @@ describe('docked panel width', () => {
     const store = createAssistantStore({ startChat: vi.fn() });
     await render(createElement(AssistantRoot, { locale: 'en', store, client }));
     await click(launcher());
-    const trigger = find('[data-assistant-control="model"]');
+    const trigger = find('[aria-haspopup="listbox"]');
     await click(trigger);
-    expect(find('[data-assistant-popup="model"]')).toBeTruthy();
-    const menu = popup('model');
+    const listbox = () => {
+      const el = document.body.querySelectorAll('[role="listbox"]')[0];
+      assert(el, 'Missing [role="listbox"]');
+      return el;
+    };
+    const menu = listbox();
     expect(menu.textContent).not.toContain('unverified');
-    expect(menu.textContent).toContain('Data sent to Codex');
-    const unchecked = () => collectElements(popup('model'), (el) => el.getAttribute('role') === 'menuitemradio'
-      && el.getAttribute('aria-checked') === 'false')[0];
-    expect(unchecked().getAttribute('title')).toContain('api.example.test');
-    expect(menu.textContent).toContain('256K · 0%');
+    expect(menu.textContent).toContain('OpenAI Codex · Codex');
+    expect(menu.textContent).toContain('api.example.test');
+    const unchecked = () => collectElements(listbox(), (el) => el.getAttribute('role') === 'option'
+      && el.getAttribute('aria-selected') === 'false')[0];
+    expect(menu.textContent).toContain('256K');
+    expect(menu.textContent).toContain('0%');
     await press('Escape');
-    expect(query('[data-assistant-popup]')).toBeNull();
-    expect(document.querySelectorAll('[data-assistant-popup]')).toHaveLength(0);
+    expect(document.body.querySelectorAll('[role="listbox"]')).toHaveLength(0);
     expect(document.activeElement).toBe(trigger);
     expect(store.getSnapshot().open).toBe(true);
     await click(trigger);
