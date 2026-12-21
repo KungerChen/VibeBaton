@@ -185,24 +185,31 @@ class AssistantQuotaTiersTests(AssistantChatCase):
         self.assertEqual(len(result), 1)
         self.assertEqual((result[0][0], result[0][1]["source"]), (200, "official_cli"))
     def test_pty_probe_default_off_and_remote_session_never_spawn(self) -> None:
-        with patch.object(pty_quota_probe, "resolve_executable", side_effect=AssertionError("must not resolve")), \
-             patch.object(pty_quota_probe, "_run_pty_command", side_effect=AssertionError("must not spawn")):
+        with patch.object(pty_quota_probe, "resolve_executable", side_effect=AssertionError("must not resolve")) as mock_resolve, \
+             patch.object(pty_quota_probe, "_run_pty_command", side_effect=AssertionError("must not spawn")) as mock_run, \
+             patch.object(pty_quota_probe, "_fetch_snapshot", side_effect=AssertionError("must not fetch")) as mock_fetch:
             status, local_disabled = web_assistant.get_quota(
                 self.studio, {"provider": ["claude_sub"], "refresh": ["1"]}, local_desktop=True)
             self.assertEqual((status, local_disabled["source"], local_disabled["probe_timeout"]),
                              (200, "none", False))
             self.assertEqual(local_disabled["local_ledger"]["calls"], 0)
+            mock_resolve.assert_not_called()
+            mock_run.assert_not_called()
+            mock_fetch.assert_not_called()
         self._enable_pty_probe(auto_probe=True)
         for provider in ("claude_sub", "codex_sub"):
             with self.subTest(provider=provider), \
-                 patch.object(pty_quota_probe, "resolve_executable", side_effect=AssertionError("must not resolve")), \
-                 patch.object(pty_quota_probe, "_run_pty_command", side_effect=AssertionError("must not spawn")), \
-                 patch.object(pty_quota_probe, "_fetch_snapshot", side_effect=AssertionError("must not fetch")):
+                 patch.object(pty_quota_probe, "resolve_executable", side_effect=AssertionError("must not resolve")) as mock_resolve, \
+                 patch.object(pty_quota_probe, "_run_pty_command", side_effect=AssertionError("must not spawn")) as mock_run, \
+                 patch.object(pty_quota_probe, "_fetch_snapshot", side_effect=AssertionError("must not fetch")) as mock_fetch:
                 status, remote = web_assistant.get_quota(
                     self.studio, {"provider": [provider], "refresh": ["1"]}, local_desktop=False)
                 self.assertEqual((status, remote["source"], remote["probe_timeout"], remote["groups"]),
                                  (200, "none", False, []))
                 self.assertEqual(remote["local_ledger"]["calls"], 0)
+                mock_resolve.assert_not_called()
+                mock_run.assert_not_called()
+                mock_fetch.assert_not_called()
 
     def test_pty_probe_local_cache_refresh_and_newer_stream_event_precedence(self) -> None:
         self._enable_pty_probe(auto_probe=False)

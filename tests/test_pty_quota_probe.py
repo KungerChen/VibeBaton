@@ -411,6 +411,25 @@ class PtyQuotaFetchAndRunnerTests(unittest.TestCase):
                 kill_tree.assert_called_once_with(888)
                 self.assertEqual((session.writes, session.closed), ([], True))
 
+    def test_split_trust_prompt_does_not_write_before_ready(self) -> None:
+        session = _FakeSession([b"\x1b[2JDo you tr", b"ust the files in this folder?\r\n"], pid=889)
+        with patch.object(pty_quota_probe, "_open_pty_session", return_value=session), \
+             patch.object(cli_runner, "kill_process_tree") as kill_tree:
+            result = pty_quota_probe._run_pty_command(
+                "claude_sub", "/trusted/claude", tempfile.gettempdir(), timeout_sec=2.0,
+            )
+        self.assertEqual((result.started, result.timed_out, result.blocked), (True, True, True))
+        kill_tree.assert_called_once_with(889)
+        self.assertEqual((session.writes, session.closed), ([], True))
+
+    def test_trailing_context_percent_does_not_overwrite_quota_window(self) -> None:
+        parsed = pty_quota_probe.parse_pty_quota_windows(
+            "claude_sub",
+            "Weekly limit: 60% left\nResets in 2h\nContext remaining: 10%\n",
+            now=NOW,
+        )
+        self.assertEqual(parsed, [{"window": "weekly", "remaining_percent": 60.0, "reset_at": NOW + 2 * 3600}])
+
     def test_multiline_reset_countdown_does_not_split_window_section(self) -> None:
         weekly_5h = pty_quota_probe.parse_pty_quota_windows(
             "claude_sub", "Weekly limit: 60% left\nResets in 5h\n", now=NOW,

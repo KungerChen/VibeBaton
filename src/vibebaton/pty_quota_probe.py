@@ -156,17 +156,50 @@ def is_blocked_prompt(text: str) -> bool:
     return _BLOCKED_PROMPT_RE.search(strip_ansi(text)) is not None
 
 
-def resolve_executable(provider: str, env: Mapping[str, str] | None = None) -> str | None:
-    """Resolve the provider binary through trusted absolute PATH entries only."""
+def _is_within_path(candidate: Path, root: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def resolve_executable(
+    provider: str, env: Mapping[str, str] | None = None, *, workspace_root: Path | None = None,
+) -> str | None:
+    """Resolve the provider binary through trusted absolute PATH entries outside the workspace."""
     if provider not in PROVIDER_IDS:
         return None
+    env_map = dict(os.environ if env is None else env)
+    try:
+        blocked_roots = [Path.cwd().resolve()]
+    except OSError:
+        blocked_roots = []
+    if workspace_root is not None:
+        try:
+            blocked_roots.append(workspace_root.resolve())
+        except OSError:
+            pass
+    raw_path = env_map.get("PATH", "")
+    if raw_path and blocked_roots:
+        filtered: list[str] = []
+        for entry in raw_path.split(os.pathsep):
+            if not entry:
+                continue
+            entry_path = Path(entry)
+            if not entry_path.is_absolute():
+                continue
+            if any(_is_within_path(entry_path, root) for root in blocked_roots):
+                continue
+            filtered.append(entry)
+        env_map["PATH"] = os.pathsep.join(filtered)
     if _is_windows():
         names = ("claude.exe", "claude") if provider == PROVIDER_CLAUDE else ("codex.exe", "codex")
     else:
         names = ("claude",) if provider == PROVIDER_CLAUDE else ("codex",)
     for name in names:
-        found = cli_runner._which_without_curdir(name, env=env)
-        if found:
+        found = cli_runner._which_without_curdir(name, env=env_map)
+        if found and not any(_is_within_path(Path(found), root) for root in blocked_roots):
             return found
     return None
 
@@ -589,7 +622,9 @@ def _run_pty_command(
             elif chunk == b"":
                 break
             now = time.monotonic()
-            if not sent and not blocked and (had_output or now - started_at >= _INPUT_DELAY_SEC):
+            ready_text = strip_ansi(output.decode("utf-8", "replace"))
+            is_ready = bool(re.search(r"(?:\bready\b|[>❯›]\s*$)", ready_text, re.I | re.M))
+            if not sent and not blocked and is_ready:
                 try:
                     session.write(input_bytes)
                 except OSError:
@@ -644,23 +679,25 @@ def _window_from_line(line: str) -> WindowName | None:
 
 
 def _parse_percent(text: str) -> float | None:
-    remaining: float | None = None
-    for match in _PERCENT_RE.finditer(text):
-        raw = match.group("val1") or match.group("val2") or match.group("val3")
-        if raw is None:
-            continue
-        try:
-            value = float(raw)
-        except ValueError:
-            continue
-        if not math.isfinite(value) or not 0.0 <= value <= 100.0:
-            continue
-        mode = (match.group("mode1") or match.group("mode2") or "").lower()
-        if mode in ("used", "consumed"):
-            value = 100.0 - value
-        value = round(value, 4)
-        remaining = 0.0 if value == 0.0 else value
-    return remaining
+    for line in text.splitlines():
+        if re.search(r"\bcontext\b", line, re.I):
+            break
+        for match in _PERCENT_RE.finditer(line):
+            raw = match.group("val1") or match.group("val2") or match.group("val3")
+            if raw is None:
+                continue
+            try:
+                value = float(raw)
+            except ValueError:
+                continue
+            if not math.isfinite(value) or not 0.0 <= value <= 100.0:
+                continue
+            mode = (match.group("mode1") or match.group("mode2") or "").lower()
+            if mode in ("used", "consumed"):
+                value = 100.0 - value
+            value = round(value, 4)
+            return 0.0 if value == 0.0 else value
+    return None
 
 
 def _parse_duration_text(text: str) -> float | None:
