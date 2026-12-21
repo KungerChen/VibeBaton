@@ -22,9 +22,9 @@ MAX_DESCRIPTION_CHARS = 120
 _GROUP_ID_CHARS = 12
 _FENCE_RE = re.compile(r"`{3,}|~{3,}")
 _URL_RE = re.compile(
-    r"(?:[a-z][a-z0-9+.-]*://|(?<![a-z0-9+.-])//[a-z0-9-]+(?:\.[a-z0-9-]+)+|www\."
+    r"(?:[a-z][a-z0-9+.-]*://|(?<![a-z0-9+.-])//[^\s/]+|www\."
     r"|(?<![a-z0-9+.-])(?:javascript|vbscript):\s*\S"
-    r"|(?<![a-z0-9+.-])data:(?:\S|\s*(?:[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+)?(?:;[^,\s]*)*,)"
+    r"|(?<![a-z0-9+.-])data:(?:\S|\s*(?:[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+)?(?:;[^,;\s]*)*,)"
     r"|(?<![a-z0-9+.-])(?:http|https|ftp|ftps|ws|wss|mailto|tel|sms|sip|sips|xmpp|file|blob|about|urn|magnet|geo|callto|intent|news|irc|ircs):\S"
     r"|(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,15}:[^\s@]+@[^\s@]+\.[^\s@]+)",
     re.IGNORECASE,
@@ -76,6 +76,8 @@ def _mapping(value: object, allowed: frozenset[str], scope: str) -> Mapping[str,
 def _text(value: object, field: str, maximum: int, *, multiline: bool = False) -> str:
     if not isinstance(value, str):
         raise InvalidQuestion(f"{field} must be text")
+    if not value.strip() or len(value) > maximum:
+        raise InvalidQuestion(f"{field} must contain 1 to {maximum} characters")
     for char in value:
         if multiline and char in ("\n", "\t"):
             continue
@@ -85,22 +87,20 @@ def _text(value: object, field: str, maximum: int, *, multiline: bool = False) -
         raise InvalidQuestion(f"{field} must not contain code fences")
     if _URL_RE.search(value):
         raise InvalidQuestion(f"{field} must not contain URLs")
-    if not value.strip() or len(value) > maximum:
-        raise InvalidQuestion(f"{field} must contain 1 to {maximum} characters")
     return value
 
 
 def _description(value: object, field: str) -> str:
     if not isinstance(value, str):
         raise InvalidQuestion(f"{field} must be text")
+    if len(value) > MAX_DESCRIPTION_CHARS:
+        raise InvalidQuestion(f"{field} must contain at most {MAX_DESCRIPTION_CHARS} characters")
     if any(unicodedata.category(char) in _CONTROL_CATEGORIES for char in value):
         raise InvalidQuestion(f"{field} must be single-line plain text")
     if _FENCE_RE.search(value):
         raise InvalidQuestion(f"{field} must not contain code fences")
     if _URL_RE.search(value):
         raise InvalidQuestion(f"{field} must not contain URLs")
-    if len(value) > MAX_DESCRIPTION_CHARS:
-        raise InvalidQuestion(f"{field} must contain at most {MAX_DESCRIPTION_CHARS} characters")
     return value
 
 

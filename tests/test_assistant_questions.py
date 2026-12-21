@@ -167,6 +167,8 @@ class AssistantQuestionTests(unittest.TestCase):
             {"id": "opt_1", "label": "https:/example.org/path"},
             {"id": "opt_1", "label": "http:example.org"},
             {"id": "opt_1", "label": "//example.org/path"},
+            {"id": "opt_1", "label": "//user@example.org/path"},
+            {"id": "opt_1", "label": "//localhost/path"},
             {"id": "opt_1", "label": 5},
             {"id": "opt_1", "label": "ok", "description": "d" * 121},
             {"id": "opt_1", "label": "ok", "description": "line\nbreak"},
@@ -188,6 +190,16 @@ class AssistantQuestionTests(unittest.TestCase):
                     self.turn,
                 )
                 self.assertEqual(ok["questions"][0]["options"][0]["label"], label)
+
+        import time
+        started = time.monotonic()
+        semicolon_label = "data: " + (";" * 40)
+        ok = propose_question(
+            self.payload(self.question(options=[{"id": "opt_1", "label": semicolon_label}, {"id": "opt_2", "label": "Other"}])),
+            self.turn,
+        )
+        self.assertEqual(ok["questions"][0]["options"][0]["label"], semicolon_label)
+        self.assertLess(time.monotonic() - started, 0.2)
 
         multiline = propose_question(self.payload(self.question(prompt="First line\nSecond line")), self.turn)
         self.assertEqual(multiline["questions"][0]["prompt"], "First line\nSecond line")
