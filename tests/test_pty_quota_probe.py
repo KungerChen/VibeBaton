@@ -407,9 +407,28 @@ class PtyQuotaFetchAndRunnerTests(unittest.TestCase):
                     result = pty_quota_probe._run_pty_command(
                         "claude_sub", "/trusted/claude", tempfile.gettempdir(), timeout_sec=2.0,
                     )
-                self.assertEqual((result.started, result.timed_out, result.blocked), (True, False, True))
+                self.assertEqual((result.started, result.timed_out, result.blocked), (True, True, True))
                 kill_tree.assert_called_once_with(888)
                 self.assertEqual((session.writes, session.closed), ([], True))
+
+    def test_multiline_reset_countdown_does_not_split_window_section(self) -> None:
+        weekly_5h = pty_quota_probe.parse_pty_quota_windows(
+            "claude_sub", "Weekly limit: 60% left\nResets in 5h\n", now=NOW,
+        )
+        self.assertEqual(weekly_5h, [{"window": "weekly", "remaining_percent": 60.0, "reset_at": NOW + 5 * 3600}])
+        weekly_7d = pty_quota_probe.parse_pty_quota_windows(
+            "claude_sub", "Weekly limit: 60% left\nResets in 7d\n", now=NOW,
+        )
+        self.assertEqual(weekly_7d, [{"window": "weekly", "remaining_percent": 60.0, "reset_at": NOW + 7 * 86400}])
+        both = pty_quota_probe.parse_pty_quota_windows(
+            "codex_sub",
+            "5h limit: 72% left\nResets in 2h\nWeekly limit: 60% left\nResets in 5h\n",
+            now=NOW,
+        )
+        self.assertEqual(both, [
+            {"window": "5h", "remaining_percent": 72.0, "reset_at": NOW + 2 * 3600},
+            {"window": "weekly", "remaining_percent": 60.0, "reset_at": NOW + 5 * 3600},
+        ])
 
     def test_provider_slash_inputs_and_completed_exit_skip_termination(self) -> None:
         for provider, fixture, expected_input in (

@@ -503,6 +503,12 @@ def get_quota(
                 probe = probe_cache.read(provider, allow_spawn=False)
             if probe.get("probe_timeout"):
                 result["probe_timeout"] = True
+            # Re-read passive stream quota after waiting on PTY probe so newer stream events always win.
+            snapshot = quota_parser.get_passive_quota_snapshot(provider)
+            windows = [] if snapshot is None else [
+                {"window": item["window"], "remaining_percent": item["remaining_percent"], "reset_at": item["reset_at"]}
+                for item in snapshot["windows"]
+            ]
             pty_windows = [] if probe["source"] != pty_quota_probe.SOURCE_PTY_PROBE else [
                 {"window": item["window"], "remaining_percent": item["remaining_percent"], "reset_at": item["reset_at"]}
                 for group in probe["groups"] for item in group["windows"]

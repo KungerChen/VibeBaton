@@ -581,6 +581,7 @@ def _run_pty_command(
                 text = strip_ansi(output.decode("utf-8", "replace"))
                 if is_blocked_prompt(text):
                     blocked = True
+                    timed_out = True
                     break
                 windows = parse_pty_quota_windows(provider, text, now=time.time())
                 if len(windows) >= len(_VALID_WINDOWS):
@@ -628,8 +629,11 @@ def _run_pty_command(
 
 
 def _window_from_line(line: str) -> WindowName | None:
-    five = _FIVE_HOUR_RE.search(line)
-    weekly = _WEEKLY_RE.search(line)
+    if re.match(rf"^\s*{_RESET_WORD}\b", line, re.I):
+        return None
+    cleaned = _RELATIVE_RESET_RE.sub("", line)
+    five = _FIVE_HOUR_RE.search(cleaned)
+    weekly = _WEEKLY_RE.search(cleaned)
     if five and weekly:
         return "5h" if five.start() <= weekly.start() else "weekly"
     if five:

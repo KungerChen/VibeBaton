@@ -343,6 +343,62 @@ class AssistantQuotaTiersTests(AssistantChatCase):
             self.assertEqual((status, body["source"], body["remaining_percent"], body["probe_timeout"]),
                              (200, "pty_probe", 42.0, False))
 
+    def test_newer_stream_event_arriving_during_pty_probe_wins_on_success_and_timeout(self) -> None:
+        studio_settings.save_pty_quota_probe_settings(
+            self.studio.credentials_path, enabled=True, auto_probe=False, interval_minutes=15,
+        )
+        for timed_out in (False, True):
+            with self.subTest(timed_out=timed_out):
+                quota_parser.clear_passive_quota_snapshots()
+                cache = pty_quota_probe.PtyQuotaCache()
+                self.studio.assistant_pty_quota = cache
+                started, release = threading.Event(), threading.Event()
+
+                def fake_fetch(provider: str):
+                    started.set()
+                    release.wait(5.0)
+                    if timed_out:
+                        return {
+                            "provider": provider, "source": "none", "remaining_percent": None,
+                            "reset_at": None, "cooldown_until": None, "requests": None,
+                            "monthly_cost_usd": None, "unlimited": False, "fetched_at": None,
+                            "sync_failed": True, "probe_timeout": True, "groups": [],
+                        }
+                    return {
+                        "provider": provider, "source": "pty_probe", "remaining_percent": 40.0,
+                        "reset_at": 1798356133, "cooldown_until": None, "requests": None,
+                        "monthly_cost_usd": None, "unlimited": False, "fetched_at": 1797861000,
+                        "sync_failed": False, "probe_timeout": False,
+                        "groups": [{"id": "default", "windows": [
+                            {"window": "5h", "remaining_percent": 40.0, "reset_at": 1798356133},
+                        ]}],
+                    }
+
+                holder: list[tuple[int, dict[str, object]]] = []
+
+                def worker() -> None:
+                    holder.append(web_assistant.get_quota(
+                        self.studio, {"provider": ["claude_sub"], "refresh": ["1"]}, local_desktop=True,
+                    ))
+
+                with patch.object(pty_quota_probe, "_fetch_snapshot", side_effect=fake_fetch):
+                    thread = threading.Thread(target=worker)
+                    thread.start()
+                    try:
+                        self.assertTrue(started.wait(5.0))
+                        quota_parser.record_passive_quota_windows(
+                            "claude_sub",
+                            _passive_fixture("claude_rate_limit_windows.jsonl"),
+                            now=1797862000,
+                        )
+                    finally:
+                        release.set()
+                        thread.join(timeout=5.0)
+                self.assertEqual(len(holder), 1)
+                status, body = holder[0]
+                self.assertEqual((status, body["source"], body["fetched_at"]), (200, "stream_event", 1797862000))
+                self.assertEqual(bool(body.get("probe_timeout")), timed_out)
+
 
 if __name__ == "__main__":
     unittest.main()
