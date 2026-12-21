@@ -40,7 +40,7 @@ function Meter({ label, value, resetAt, locale, copy }: {
       <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--secondary)]" role="progressbar"
         aria-label={label} aria-valuenow={percent} aria-valuetext={low ? `${copy.low} · ${remaining}` : remaining}>
         <div className="assistant-quota-meter__fill h-full rounded-full" data-low={low || undefined}
-          style={{ width: `${percent}%`, background: low ? 'var(--warning)' : undefined }} />
+          style={{ width: `${percent}%`, background: low ? 'var(--warning)' : 'var(--muted-foreground)' }} />
       </div>
     </div>
   );
@@ -72,7 +72,7 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
   ].filter(Boolean).join(' · ');
   const legacy = !groups.length && percent != null && !quota?.unlimited;
   const ledger = quota?.local_ledger;
-  const showLedger = !groups.length && !legacy && !notes && cooldown <= 0
+  const showLedger = !groups.length && !legacy && !notes
     && !!ledger && (ledger.calls > 0 || ledger.tokens > 0 || ledger.estimated_cost_usd > 0);
   const empty = !groups.length && !legacy && !notes && !showLedger && cooldown <= 0;
   const freshness = quotaFreshness(entry);

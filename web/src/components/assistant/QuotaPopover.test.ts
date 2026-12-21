@@ -7,6 +7,8 @@ import { createAssistantStore } from './assistantStore';
 import { QuotaPopover } from './QuotaPopover';
 import type { AssistantQuota } from './types';
 
+const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+
 let root: Root | undefined;
 const NOW = Date.UTC(2026, 11, 21, 12) / 1000;
 const base: AssistantQuota = {
@@ -62,13 +64,34 @@ test('renders each group as 5h then weekly meters with a warning color at or bel
   expect(meters.map((bar) => fill(bar).style.width)).toEqual(['20%', '64%', '90%']);
   expect(fill(meters[0]).style.background).toBe('var(--warning)');
   expect(meters[0].attributes['aria-valuetext']).toBe('Low quota · Remaining 20%');
-  expect(fill(meters[1]).style.background ?? '').toBe('');
+  expect(fill(meters[1]).style.background).toBe('var(--muted-foreground)');
   expect(container.textContent).toContain('Remaining 64% · Resets in 3 days');
   expect(container.textContent).toContain('Gemini Pro');
   expect(collectElements(container, (el) => 'data-group' in el.attributes)
     .map((group) => group.childNodes[0].textContent)).toEqual(['default', 'Gemini Pro']);
   expect(header(container).textContent).toBe('');
   expect(container.textContent).not.toMatch(FORBIDDEN);
+});
+
+test('colors each window by its own value even when the summary is low', async () => {
+  const { container } = await renderQuota('en', {
+    ...base, remaining_percent: 20,
+    groups: [
+      { id: 'default', windows: [{ window: '5h', remaining_percent: 20, reset_at: null },
+        { window: 'weekly', remaining_percent: 25, reset_at: null }] },
+      { id: 'Pro', windows: [{ window: '5h', remaining_percent: 26, reset_at: null },
+        { window: 'weekly', remaining_percent: 64, reset_at: null }] },
+    ],
+  });
+  expect((container.childNodes[0] as TestElement).attributes['data-status']).toBe('low');
+  expect(bars(container).map((bar) => [fill(bar).style.background, fill(bar).attributes['data-low']])).toEqual([
+    ['var(--warning)', 'true'], ['var(--warning)', 'true'],
+    ['var(--muted-foreground)', undefined], ['var(--muted-foreground)', undefined],
+  ]);
+  // The stylesheet must not repaint every meter from the popover's summary status.
+  const css = readFileSync(new URL('./assistantMetrics.css', import.meta.url), 'utf8');
+  const warningRules = css.split('}').filter((rule) => rule.includes('var(--warning)') && rule.includes('quota-meter'));
+  expect(warningRules.map((rule) => rule.split('{')[0].trim())).toEqual(['.assistant-quota-meter__fill[data-low]']);
 });
 
 test('omits the countdown for a full window without a reset time', async () => {
@@ -96,6 +119,26 @@ test('falls back to the three-column local usage, then to the empty message', as
   expect(collectElements(container, (el) => 'data-ledger' in el.attributes)).toHaveLength(0);
   expect(container.textContent).toContain('暂无额度详情');
   expect(header(container).textContent).toBe('');
+});
+
+test('keeps local usage beside a live cooldown and after it ends', async () => {
+  const ledger = { calls: 3, tokens: 1_200, estimated_cost_usd: 0.05, period: '7d' };
+  const { container, store } = await renderQuota('en', {
+    ...base, source: 'local_ledger', cooldown_until: NOW + 120, local_ledger: ledger,
+  });
+  const grid = () => collectElements(container, (el) => 'data-ledger' in el.attributes);
+  expect(grid()).toHaveLength(1);
+  expect(container.textContent).toContain('Calls');
+  expect(container.textContent).toContain('Rate limited for');
+  expect(header(container).textContent).toBe('Local usage');
+  expect((container.childNodes[0] as TestElement).attributes['data-status']).toBe('cooldown');
+
+  vi.setSystemTime((NOW + 121) * 1000);
+  act(() => { root!.render(createElement(QuotaPopover, { store, locale: 'en', provider: base.provider })); });
+  expect((container.childNodes[0] as TestElement).attributes['data-status']).toBe('normal');
+  expect(header(container).textContent).toBe('Local usage');
+  expect(grid()).toHaveLength(1);
+  expect(container.textContent).not.toContain('Quota details unavailable');
 });
 
 test('shows a short header word only for failed refreshes, keeping stale meters', async () => {

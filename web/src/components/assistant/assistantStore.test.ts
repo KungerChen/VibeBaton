@@ -1101,6 +1101,44 @@ describe('Quota freshness and popover reopen', () => {
     expect(quotaFreshness(fresh.store.getSnapshot().quotas.first)).toBe('failed_empty');
   });
 
+  test('a failed refresh adopts a ledger or groups the previous empty snapshot lacked', async () => {
+    const { store, fetchQuota } = scriptedChats();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(6_000_000);
+    fetchQuota.mockResolvedValueOnce(base);
+    await store.refreshQuota('first');
+    const ledger = { calls: 6, tokens: 84_000, estimated_cost_usd: 0.28, period: '7d' };
+    clock.mockReturnValue(6_090_000);
+    fetchQuota.mockResolvedValueOnce({ ...base, source: 'local_ledger', fetched_at: 6_090, sync_failed: true,
+      local_ledger: ledger });
+    await store.refreshQuota('first', true);
+    let entry = store.getSnapshot().quotas.first;
+    expect(entry).toMatchObject({ error: true, syncedAt: 6_000_000,
+      quota: { source: 'local_ledger', fetched_at: 6_090, local_ledger: ledger } });
+    expect(quotaFreshness(entry)).toBe('failed_stale');
+
+    // A rate-limit placeholder carries only a cooldown; failed groups still show beside it.
+    clock.mockRestore();
+    const placeholder = scriptedChats();
+    // Automatic refreshes after the turn fail, so only the rate-limit placeholder remains.
+    placeholder.fetchQuota.mockRejectedValue(new Error('offline'));
+    placeholder.store.setConnection(fixtureConnection);
+    const sent = placeholder.store.send('Hit the limit');
+    placeholder.turns[0].emit({ type: 'error', session_id: sessionId, code: 'MODEL_ERROR', error: 'Rate limit',
+      provider: 'first', retry_after_sec: 100 });
+    placeholder.turns[0].finish();
+    await sent;
+    await placeholder.store.refreshQuota('first');
+    const deadline = placeholder.store.getSnapshot().quotas.first?.quota?.cooldown_until;
+    expect(deadline).toBeGreaterThan(Date.now() / 1000);
+    placeholder.fetchQuota.mockResolvedValueOnce({ ...windows, sync_failed: true });
+    await placeholder.store.refreshQuota('first', true);
+    entry = placeholder.store.getSnapshot().quotas.first;
+    expect(entry).toMatchObject({ error: true, quota: { groups: windows.groups, source: 'stream_event',
+      fetched_at: windows.fetched_at, cooldown_until: deadline } });
+    expect(entry?.syncedAt).toBeUndefined();
+    expect(quotaFreshness(entry)).toBe('failed_stale');
+  });
+
   test('reopening refetches only after 60 seconds since the last successful sync', async () => {
     const { store, fetchQuota } = scriptedChats();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000_000);

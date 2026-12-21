@@ -346,7 +346,11 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       const cooldown_until = previousDeadline && previousDeadline > Date.now() / 1000
         ? Math.max(previousDeadline, quota.cooldown_until ?? 0)
         : quota.cooldown_until;
-      const meter = quota.sync_failed && previous ? {
+      // A failed refresh keeps the previous meter but may fill in windows or a ledger it lacked.
+      const nowSeconds = Date.now() / 1000;
+      const adopt = !hasQuotaData(previous && { ...previous, cooldown_until: null }, nowSeconds)
+        && hasQuotaData({ ...quota, cooldown_until: null }, nowSeconds);
+      const meter = quota.sync_failed && previous && !adopt ? {
         ...previous,
         provider_label: quota.provider_label ?? previous.provider_label,
         remaining_percent: quota.remaining_percent ?? previous.remaining_percent,

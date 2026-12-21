@@ -90,7 +90,7 @@
   transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.assistant-metrics--quota[data-status='low'] .assistant-quota-meter__fill { background: var(--warning); }
+.assistant-quota-meter__fill[data-low] { background: var(--warning); }
 
 .assistant-compact-banner__action { min-width: 3.5rem; }
 
