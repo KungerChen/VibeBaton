@@ -1,6 +1,6 @@
 """Phase 35a M1-T3: four-tier assistant quota cascade and local ledger fallback."""
 from __future__ import annotations
-import io, json, time, unittest
+import io, json, threading, time, unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -133,5 +133,34 @@ class AssistantQuotaTiersTests(AssistantChatCase):
         status, limited = self.get(QUOTA + "gemini_sub")
         self.assertEqual((status, limited["source"], limited["local_ledger"]["calls"]), (200, "local_ledger", 0))
         self.assertGreater(limited["cooldown_until"], time.time())
+    def test_get_quota_releases_server_config_lock_while_agy_subprocess_runs(self) -> None:
+        started, release = threading.Event(), threading.Event()
+        class _BlockingProcess(_FakeProcess):
+            def wait(self, timeout: float | None = None) -> int:
+                started.set(); release.wait(5.0); return 0
+        result: list[tuple[int, dict[str, object]]] = []
+        errors: list[BaseException] = []
+        def call_quota() -> None:
+            try:
+                result.append(web_assistant.get_quota(self.studio, {"provider": ["agy_sub"]}, local_desktop=True))
+            except BaseException as exc:
+                errors.append(exc)
+        with patch.object(agy_quota, "resolve_agy_executable", return_value="/trusted/agy"), \
+             patch.object(agy_quota.subprocess, "Popen", side_effect=lambda *a, **kw: _BlockingProcess(_agy_fixture("usage_multi_group.json"))):
+            worker = threading.Thread(target=call_quota, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(started.wait(5.0), "agy subprocess did not start")
+                acquired = self.studio.config_lock.acquire(timeout=0.5)
+                if acquired:
+                    self.studio.config_lock.release()
+                self.assertTrue(acquired, "server.config_lock stayed held during agy subprocess execution")
+            finally:
+                release.set()
+                worker.join(timeout=5.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(len(result), 1)
+        self.assertEqual((result[0][0], result[0][1]["source"]), (200, "official_cli"))
 if __name__ == "__main__":
     unittest.main()

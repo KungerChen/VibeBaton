@@ -276,8 +276,9 @@ class PassiveQuotaWindowTests(unittest.TestCase):
         claude_wall = parse_quota_signal("claude_sub", stderr="You've hit your session limit · resets 5pm", now=now)
         self.assertEqual((claude_wall.quota_kind, claude_wall.reset_at, claude_wall.reliable_reset), ("window_cooldown", None, False))
         dsh_text = parse_quota_signal("dsh_opencode", stderr="Rate limit reached. Please try again in 6.514s.", now=now)
-        self.assertEqual((dsh_text.quota_kind, round(dsh_text.retry_after_sec or 0.0, 3), dsh_text.reset_at,
-                          dsh_text.reliable_reset), ("window_cooldown", 6.514, None, False))
+        self.assertEqual((dsh_text.quota_kind, dsh_text.reset_at, dsh_text.reliable_reset),
+                         ("window_cooldown", None, False))
+        self.assertAlmostEqual(dsh_text.retry_after_sec, 6.514)
         agy_text = parse_quota_signal("agy_sub", stderr="Please try again in 30s", now=now)
         self.assertEqual((agy_text.retry_after_sec, agy_text.reset_at, agy_text.reliable_reset), (30.0, None, False))
         billing = parse_quota_signal("claude_sub", stderr="Your credit balance is too low", now=now)

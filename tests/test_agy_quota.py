@@ -198,13 +198,11 @@ class AgyQuotaCacheTests(unittest.TestCase):
             self.assertTrue(started.wait(5.0), "subprocess did not start"); time.sleep(0.05)
             acquired_cache_lock = cache._condition.acquire(timeout=0.5)
             if acquired_cache_lock: cache._condition.release()
-            config_lock = threading.Lock(); acquired_config_lock = config_lock.acquire(timeout=0.5)
-            if acquired_config_lock: config_lock.release()
             remote_during_fetch = cache.read(refresh=True, allow_spawn=False); spawns_during = len(spawned); release.set()
             for thread in threads:
                 thread.join(timeout=5); self.assertFalse(thread.is_alive(), "waiter thread did not wake")
         self.assertEqual((errors, len(spawned), spawns_during, remote_during_fetch["groups"]), ([], 1, 1, []))
-        self.assertTrue(acquired_cache_lock and acquired_config_lock)
+        self.assertTrue(acquired_cache_lock)
         for result in results:
             assert result is not None
             self.assertEqual((result["sync_failed"], result["provider"], result["source"], len(result["groups"])),
