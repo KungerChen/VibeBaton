@@ -12,6 +12,7 @@ import tempfile
 import threading
 import tomllib
 import unittest
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,42 @@ from vibebaton.schemas import RunStatus
 from vibebaton.web_server import create_server
 
 REPO = Path(__file__).resolve().parents[1]
+
+
+@contextmanager
+def _web_node_modules():
+    modules = REPO / "web" / "node_modules"
+    if modules.is_dir():
+        yield
+        return
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(REPO), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, check=True, timeout=10,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        yield
+        return
+    source = Path(common).resolve().parent
+    if source == REPO.resolve() or not (source / "web" / "node_modules").is_dir():
+        yield
+        return
+    for name in ("package.json", "package-lock.json"):
+        installed = source / "web" / name
+        requested = REPO / "web" / name
+        if requested.is_file() and (
+            not installed.is_file()
+            or requested.read_text(encoding="utf-8") != installed.read_text(encoding="utf-8")
+        ):
+            yield
+            return
+    from vibebaton.git_ops import _attach_shared_node_modules, _detach_shared_node_modules
+
+    _attach_shared_node_modules(source, REPO)
+    try:
+        yield
+    finally:
+        _detach_shared_node_modules(REPO)
 
 
 class WebFullStackTests(unittest.TestCase):
@@ -82,12 +119,13 @@ class WebFullStackTests(unittest.TestCase):
         web_dir = REPO / "web"
         built_index = web_dir / "dist" / "index.html"
         if not built_index.is_file():
-            subprocess.run(
-                ["npm.cmd" if os.name == "nt" else "npm", "run", "build"],
-                cwd=web_dir,
-                check=True,
-                timeout=120,
-            )
+            with _web_node_modules():
+                subprocess.run(
+                    ["npm.cmd" if os.name == "nt" else "npm", "run", "build"],
+                    cwd=web_dir,
+                    check=True,
+                    timeout=120,
+                )
 
         base = self.start_server()
         with urlopen(base, timeout=30) as response:
@@ -167,10 +205,11 @@ class WebFullStackTests(unittest.TestCase):
         self.enterContext(all_ready_host())
         built_index = REPO / "web" / "dist" / "index.html"
         if not built_index.is_file():
-            subprocess.run(
-                ["npm.cmd" if os.name == "nt" else "npm", "run", "build", "--", "--configLoader", "runner"],
-                cwd=REPO / "web", check=True, timeout=120,
-            )
+            with _web_node_modules():
+                subprocess.run(
+                    ["npm.cmd" if os.name == "nt" else "npm", "run", "build", "--", "--configLoader", "runner"],
+                    cwd=REPO / "web", check=True, timeout=120,
+                )
 
         def git(*args: str) -> str:
             return subprocess.run(

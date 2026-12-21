@@ -4,6 +4,7 @@ import os
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -14,6 +15,11 @@ from tests.test_engine_poll_and_cleanup import EngineHarness
 from vibebaton.config import ProviderConfig
 from vibebaton.review_parts import ReviewParts, SplitError, local_lineup
 from vibebaton.schemas import RunLimitPause
+
+
+def _has_inherited_ace(path):
+    # icacls 的本地化输出可能使用系统代码页，继承标记始终是 ASCII。
+    return b"(I)" in subprocess.check_output(["icacls", str(path)])
 
 
 class ReviewPartsTests(unittest.TestCase):
@@ -49,6 +55,16 @@ class ReviewPartsTests(unittest.TestCase):
         with self.assertRaises(SplitError):
             packet.verify()
 
+    def test_icacls_localized_output(self):
+        from unittest.mock import patch
+
+        run = subprocess.check_output
+        for marker in ("(I)(F)", "(F)"):
+            data = f"用户:{marker}".encode("gbk")
+            cmd = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({data!r})"]
+            with patch.object(subprocess, "check_output", lambda args, **kw: run(cmd, **kw)):
+                self.assertEqual(_has_inherited_ace(Path(".")), marker == "(I)(F)")
+
     @unittest.skipUnless(os.name == "nt", "Windows NTFS ACL check")
     def test_windows_review_dir_inherits_parent_acl(self):
         # Use Path.mkdir rather than TemporaryDirectory because Python 3.12+
@@ -57,10 +73,7 @@ class ReviewPartsTests(unittest.TestCase):
         test_root.mkdir(exist_ok=False)
         self.addCleanup(shutil.rmtree, test_root, True)
 
-        parent_acl = subprocess.run(
-            ["icacls", str(test_root)], capture_output=True, text=True, check=True
-        )
-        self.assertIn("(I)", parent_acl.stdout)
+        self.assertTrue(_has_inherited_ace(test_root))
 
         files = {"F1": "content"}
         text = json.dumps(dict(criteria=["ok"], artifacts=files, approvals=[]),
@@ -70,10 +83,7 @@ class ReviewPartsTests(unittest.TestCase):
         self.assertEqual(packet.manifest.parent.parent, test_root.resolve())
         packet.verify()
 
-        review_acl = subprocess.run(
-            ["icacls", str(packet.manifest.parent)], capture_output=True, text=True, check=True
-        )
-        self.assertIn("(I)", review_acl.stdout)
+        self.assertTrue(_has_inherited_ace(packet.manifest.parent))
 
     def test_transport_is_checked_for_every_seat(self):
         providers = {p.name: p for p in (
