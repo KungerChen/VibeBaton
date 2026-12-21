@@ -137,6 +137,66 @@ def _render_claude(event: dict[str, Any]) -> str:
     return ""
 
 
+def _render_opencode(kind: object, event: dict[str, Any]) -> str | None:
+    """Render OpenCode events wrapped in ``part``, background waits, and structured errors."""
+    part = event.get("part")
+    if kind == "text" and isinstance(part, dict) and isinstance(part.get("text"), str):
+        return _line("", part["text"])
+    if kind == "reasoning" and isinstance(part, dict) and isinstance(part.get("text"), str):
+        return _line("· ", part["text"]) if part["text"] else ""
+    if kind == "tool_use" and isinstance(part, dict):
+        tool, state = part.get("tool"), part.get("state")
+        status = state.get("status") if isinstance(state, dict) else None
+        if isinstance(tool, str) and tool and status in ("pending", "running", "completed", "error"):
+            header = f"> {tool[:100]} [{status}]"
+            if "input" in state and state["input"] is not None:
+                try:
+                    arguments = json.dumps(state["input"], ensure_ascii=False, separators=(",", ":"))
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    header += f" {arguments[:MAX_LINE_CHARS]}"
+            parts = [header + "\n"]
+            output = state.get("output")
+            if isinstance(output, str) and output:
+                out = output[:MAX_LINE_CHARS]
+                parts.append(out if out.endswith("\n") else out + "\n")
+            tool_error = state.get("error")
+            if isinstance(tool_error, str) and tool_error:
+                parts.append(_line("[error] ", tool_error, MAX_LINE_CHARS))
+            return "".join(parts)
+        return ""
+    if kind == "background_wait":
+        jobs = event.get("jobs")
+        if isinstance(jobs, list) and jobs:
+            titles = [
+                job["title"].strip()
+                for job in jobs
+                if isinstance(job, dict) and isinstance(job.get("title"), str) and job["title"].strip()
+            ]
+            if titles:
+                return f"[waiting] background jobs ({len(jobs)}): {', '.join(titles)[:MAX_LINE_CHARS]}\n"
+            return f"[waiting] background jobs: {len(jobs)}\n"
+        return ""
+    if kind == "error" and not event.get("message") and isinstance(event.get("error"), dict):
+        err = event["error"]
+        err_name = err.get("name")
+        data = err.get("data")
+        err_msg = err.get("message")
+        data_msg = data.get("message") if isinstance(data, dict) else None
+        detail = err_msg if isinstance(err_msg, str) and err_msg else (
+            data_msg if isinstance(data_msg, str) and data_msg else None
+        )
+        if isinstance(err_name, str) and err_name:
+            if detail:
+                return _line(f"[error] {err_name[:120]}: ", detail, MAX_LINE_CHARS)
+            return _line("[error] ", err_name, 120)
+        if detail:
+            return _line("[error] ", detail, MAX_LINE_CHARS)
+        return ""
+    return None
+
+
 def render_line(line: str) -> str:
     """Display text for one raw output line: a model's words, a tool call, or nothing.
 
@@ -164,6 +224,11 @@ def render_line(line: str) -> str:
             return content if event.get("delta") is True else _line("", content, MAX_LINE_CHARS)
         if isinstance(content, list):
             return _render_claude({"type": "assistant", "message": message})
+    # OpenCode wraps text, reasoning, and tool activity in part. Render them directly before
+    # falling through to the generic guards below (which drop non-OpenCode reasoning/tool output).
+    opencode_rendered = _render_opencode(kind, event)
+    if opencode_rendered is not None:
+        return opencode_rendered
     if kind == "error" and event.get("severity") == "warning":
         return _line("[warning] ", event.get("message"), 500)
     if kind in ("thinking", "reasoning", "tool_result", "tool_output"):
@@ -174,22 +239,6 @@ def render_line(line: str) -> str:
         return _line("> ", event.get("name"), 100)
     if kind == "result" and "status" in event and event["status"] != "success":
         return _line("[error] ", event["status"], 100)
-    # OpenCode wraps public text and tool activity in part. Tool inputs, outputs, reasoning
-    # and background job titles can contain private data and stay out of the readable view.
-    part = event.get("part")
-    if kind == "text" and isinstance(part, dict) and isinstance(part.get("text"), str):
-        return _line("", part["text"], MAX_LINE_CHARS)
-    if kind == "tool_use" and isinstance(part, dict):
-        tool, state = part.get("tool"), part.get("state")
-        status = state.get("status") if isinstance(state, dict) else None
-        if isinstance(tool, str) and tool and status in ("pending", "running", "completed", "error"):
-            return f"> {tool[:100]} [{status}]\n"
-    if kind == "background_wait":
-        jobs = event.get("jobs")
-        if isinstance(jobs, list) and jobs:
-            return f"[waiting] background jobs: {len(jobs)}\n"
-    if kind == "error" and not event.get("message") and isinstance(event.get("error"), dict):
-        return _line("[error] ", event["error"].get("name"), 120)
     if isinstance(kind, str) and kind in _CODEX_TYPES:
         return _render_codex(event)
     if isinstance(kind, str) and kind in _CLAUDE_TYPES:

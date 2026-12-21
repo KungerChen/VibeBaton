@@ -141,7 +141,7 @@ class LiveOutputApiTests(GuidedApiTestCase):
         self.write_live(key, data + answer[:-3])
         first = self.ok(call=call)
         self.assertTrue(first["running"])
-        self.assertEqual(first["text"], "> shell [running]\n[waiting] background jobs: 1\n")
+        self.assertEqual(first["text"], "> shell [running]\n[waiting] background jobs (1): private\n")
         self.assertEqual(first["offset"], len(data))
         self.assertEqual(self.ok(call=call, raw=1)["text"].encode(), data)
         self.write_live(key, answer[-3:] + b"\n", append=True)

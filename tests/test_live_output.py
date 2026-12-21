@@ -231,23 +231,30 @@ class RenderLineTests(unittest.TestCase):
             "[error] stream disconnected\n",
         )
 
-    def test_opencode_progress_uses_only_public_fields(self) -> None:
+    def test_opencode_progress_renders_full_activity(self) -> None:
         def render(kind, **fields):
             return render_line(json.dumps({"type": kind, **fields}))
 
         self.assertEqual(render("text", part={"type": "text", "text": "ok"}), "ok\n")
-        self.assertEqual(render("text", part={"text": "x" * 2010}), "x" * 2000 + "\n")
+        self.assertEqual(render("text", part={"text": "x" * 2010}), "x" * 2010 + "\n")
         self.assertEqual(render("text", text="legacy"), "legacy\n")
-        state = {"status": "completed", "input": {"command": "private"}, "output": "private"}
+        self.assertEqual(render("reasoning", part={"type": "reasoning", "text": "thinking step"}),
+                         "· thinking step\n")
+        state = {"status": "completed", "input": {"command": "ls"}, "output": "output text"}
         self.assertEqual(render("tool_use", part={"type": "tool", "tool": "read", "state": state}),
-                         "> read [completed]\n")
+                         '> read [completed] {"command":"ls"}\noutput text\n')
+        self.assertEqual(render("tool_use", part={"tool": "shell", "state": {"status": "error", "error": "boom"}}),
+                         "> shell [error]\n[error] boom\n")
         self.assertEqual(render("tool_use", part={"tool": "shell", "state": {"status": "error"}}),
                          "> shell [error]\n")
+        self.assertEqual(render("error", error={"name": "APIError", "data": {"message": "rate limit"}}),
+                         "[error] APIError: rate limit\n")
         self.assertEqual(render("error", error={"name": "APIError", "data": {"headers": "private"}}),
                          "[error] APIError\n")
-        self.assertEqual(render("background_wait", jobs=[{"title": "private"}, {"title": "private"}]),
+        self.assertEqual(render("background_wait", jobs=[{"title": "build"}, {"title": "test"}]),
+                         "[waiting] background jobs (2): build, test\n")
+        self.assertEqual(render("background_wait", jobs=[{"kind": "shell"}, {"kind": "shell"}]),
                          "[waiting] background jobs: 2\n")
-        self.assertEqual(render("reasoning", part={"type": "reasoning", "text": "private"}), "")
         self.assertEqual(render("step_finish", part={"tokens": {"input": 42}}), "")
         for bad in (None, 123, [], {}, {"tool": 5}, {"tool": "read", "state": []}):
             with self.subTest(bad=bad):
