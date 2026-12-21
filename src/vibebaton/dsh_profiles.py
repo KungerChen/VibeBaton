@@ -465,7 +465,7 @@ def _builtin_account_provider() -> DshLocalProvider:
         display_name="DeepSeek Account",
         api_key_env=None,
         models=tuple(
-            DshLocalModel(id=mid, name=label, efforts=efforts, context_window=1_000_000)
+            DshLocalModel(id=mid, name=label, efforts=efforts)
             for mid, label, efforts in _BUILTIN_DSH_ACCOUNT_MODELS
         ),
         source_profile="builtin",
@@ -481,7 +481,7 @@ def _builtin_deepseek_provider() -> DshLocalProvider:
         display_name="DeepSeek Official API",
         api_key_env="DEEPSEEK_API_KEY",
         models=tuple(
-            DshLocalModel(id=mid, name=label, efforts=efforts, context_window=1_000_000)
+            DshLocalModel(id=mid, name=label, efforts=efforts)
             for mid, label, efforts in _BUILTIN_DSH_DEEPSEEK_MODELS
         ),
         source_profile="builtin",
