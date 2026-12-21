@@ -379,9 +379,8 @@ export function ProjectPricing({ client, onClose, pendingChange, id, nested }: {
       </div>
   );
   if (!onClose) return content;
-  // Sheet registers an exclusive overlay, which would dismiss the Settings route overlay, so nested keeps Modal's child layer.
-  if (nested || typeof document === 'undefined') {
+  if (typeof document === 'undefined') {
     return <Modal open nested={nested} title={copy.title} onClose={onClose}>{content}</Modal>;
   }
-  return <Sheet open onClose={onClose} title={copy.title}>{content}</Sheet>;
+  return <Sheet open nested={nested} onClose={onClose} title={copy.title}>{content}</Sheet>;
 }

@@ -8,12 +8,12 @@ import { Button } from './button';
 import { canOpenModalDialog } from './Modal';
 import './ui.css';
 
-export function Sheet({ open, onClose, triggerRef, title, children }: SheetProps) {
+export function Sheet({ open, onClose, triggerRef, title, nested = false, children }: SheetProps) {
   const { messages } = useI18n();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const trigger = triggerRef?.current ?? undefined;
-  const accepted = useOverlay(titleId, open, onClose, 'exclusive', trigger);
+  const accepted = useOverlay(titleId, open, onClose, nested ? 'child' : 'exclusive', trigger);
 
   // 原生模态边界隔离背景焦点，关闭时保留表单节点和本地状态。
   useLayoutEffect(() => {

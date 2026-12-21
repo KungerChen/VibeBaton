@@ -21,6 +21,7 @@ export interface SheetProps {
   /** 关闭时回焦，省略时由 overlay 记录打开前的焦点。 */
   triggerRef?: RefObject<HTMLElement | null>;
   title: string;
+  nested?: boolean;
   children: ReactNode;
 }
 
