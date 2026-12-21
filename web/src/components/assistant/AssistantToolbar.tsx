@@ -1,6 +1,8 @@
 import './AssistantToolbar.css';
 import { useReducedMotion } from '../../lib/motion';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import { Menu } from '../ui/Menu';
+import { Popover } from '../ui/Popover';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
 import { ContextPopover, useAnimatedPercent } from './ContextPopover';
@@ -72,6 +74,15 @@ function MenuMark({ active }: { active: boolean }) {
   </svg>;
 }
 
+// Menu 聚焦选中项时不滚动，这里把它滚进可见区；对话框弹层打开即聚焦，键盘可从 portal 外直接进入。
+function revealChecked(node: HTMLElement | null) {
+  node?.querySelector?.('[aria-checked="true"]')?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+}
+
+function focusSurface(node: HTMLElement | null) {
+  node?.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
+}
+
 interface Props {
   store: AssistantStore;
   controls?: AssistantControls;
@@ -86,20 +97,10 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
   const zh = locale === 'zh';
   const [popup, setPopup] = useState<Popup | null>(null);
   const reduced = useReducedMotion();
-  const [lastPopup, setLastPopup] = useState<Popup | null>(null);
-  const shown = popup ?? lastPopup;
-  useLayoutEffect(() => {
-    if (popup || reduced) {
-      setLastPopup(popup);
-    } else if (lastPopup) {
-      const timer = setTimeout(() => setLastPopup(null), 120);
-      return () => clearTimeout(timer);
-    }
-  }, [popup, reduced, lastPopup]);
   const [error, setError] = useState(false);
   const [pending, setPending] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLElement | null>(null);
   const id = useId();
   const selected = controls?.choices.find((option) => isSelected(option, connection));
   const provider = connection?.provider ?? '';
@@ -137,60 +138,24 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
     : ['high', 'xhigh', 'max', 'ultra'].includes(currentEffort) ? 3 : 1;
   const trigger = (name: Popup) => root.current?.querySelector?.<HTMLButtonElement>('[data-assistant-control="' + name + '"]');
 
-  function close(restore = true) {
-    setPopup(null);
-    if (restore && popup) trigger(popup)?.focus({ preventScroll: true });
+  function open(name: Popup | null, anchor = name && trigger(name)) {
+    anchorRef.current = anchor || null;
+    setPopup(name);
   }
 
+  // Popover 不处理外部点击；弹层已 portal 出工具栏，按标记属性判断是否仍在弹层内。
   useLayoutEffect(() => {
-    const box = panel.current;
-    const anchor = popup && trigger(popup);
-    const card = root.current?.closest?.('.assistant-panel__composer-card');
-    if (!popup || !box || !anchor || !card) return;
-    function align() {
-      if (!card || !anchor || !popup || !box || !card.getBoundingClientRect) return;
-      const frame = card.getBoundingClientRect();
-      const outer = card.closest('.assistant-panel')?.getBoundingClientRect();
-      if (!outer) return;
-      const menu = popup === 'model' || popup === 'effort';
-      const at = menu ? anchor.getBoundingClientRect() : frame;
-      const width = Math.min(outer.width - 16, widths[popup]);
-      const desired = menu ? at.left : at.right - width;
-      const left = Math.max(outer.left + 8, Math.min(desired, outer.right - 8 - width));
-      // The card is the containing block. Clamp to the panel's inner edges, including on resize.
-      box.style.width = width + 'px';
-      box.style.left = left - frame.left - card.clientLeft + 'px';
-      box.style.bottom = frame.bottom - card.clientTop - at.top + 6 + 'px';
-      box.style.maxHeight = Math.min(480, Math.max(0, at.top - outer.top - 14)) + 'px';
-    }
-    align();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(align);
-    observer?.observe(card);
-    if (root.current) observer?.observe(root.current);
-    const assistant = card.closest('.assistant-panel');
-    if (assistant) observer?.observe(assistant);
-    const first = box.querySelector?.<HTMLElement>('[aria-checked="true"]') ?? box;
-    first.focus({ preventScroll: true });
-    first.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
-    const doc = box.ownerDocument;
+    const doc = root.current?.ownerDocument;
+    if (!popup || !doc) return;
     const outside = (event: Event) => {
-      if (!root.current?.contains(event.target as Node)) setPopup(null);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setPopup(null);
-      anchor.focus({ preventScroll: true });
+      const target = event.target as Element | null;
+      if (!root.current?.contains(target) && !target?.closest?.('[data-assistant-popup]')) setPopup(null);
     };
     doc.addEventListener('pointerdown', outside, true);
     doc.addEventListener('focusin', outside, true);
-    doc.addEventListener('keydown', escape, true);
     return () => {
-      observer?.disconnect();
       doc.removeEventListener('pointerdown', outside, true);
       doc.removeEventListener('focusin', outside, true);
-      doc.removeEventListener('keydown', escape, true);
     };
   }, [popup]);
 
@@ -202,7 +167,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
     setPending(true);
     try {
       await controls.select(option, effort);
-      close();
+      setPopup(null);
     } catch {
       setError(true);
     } finally {
@@ -215,11 +180,16 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
       type: 'button' as const, title, 'aria-label': title, 'data-assistant-control': name,
       'aria-expanded': popup === name, 'aria-controls': popup === name ? id : undefined,
       'aria-haspopup': name === 'model' || name === 'effort' ? 'menu' as const : 'dialog' as const,
-      onClick: () => { setError(false); setPopup(popup === name ? null : name); },
+      onClick: (event: MouseEvent<HTMLButtonElement>) => {
+        setError(false);
+        open(popup === name ? null : name, event.currentTarget);
+      },
     };
   }
   const locked = disabled || pending;
-  const menu = shown === 'model' || shown === 'effort';
+  const menu = popup === 'model' || popup === 'effort';
+  const Surface = menu ? Menu : Popover;
+  const panelWidth = () => root.current?.closest?.('.assistant-panel')?.getBoundingClientRect?.().width ?? Infinity;
   useEffect(() => {
     const doc = root.current?.ownerDocument;
     function cycle(event: KeyboardEvent) {
@@ -273,19 +243,13 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
         <span>{quotaLabel}</span>
       </button>
     </div>
-    {shown && <div key={shown} className="assistant-tools__popup" id={id} ref={panel} role={menu ? 'menu' : 'dialog'}
-      data-assistant-popup={popup ?? undefined} inert={!popup} aria-hidden={!popup} aria-label={copy[shown]} tabIndex={-1} aria-busy={pending}
-      onKeyDown={(event) => {
-        if (!menu || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-        const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'));
-        if (!rows.length) return;
-        event.preventDefault();
-        const current = rows.indexOf(event.target as HTMLButtonElement);
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : current + (event.key === 'ArrowUp' ? -1 : 1);
-        rows[(next + rows.length) % rows.length].focus();
-      }}>
-      {menu && <div className="assistant-tools__list">
-        {shown === 'model' ? <>
+    {/* 弹层 portal 到 body；标记留在面板内，供 AssistantRoot、AssistantPanel、ComposerGhostInput 按 [data-assistant-popup] 查询。 */}
+    {popup && <span className="assistant-tools__popup-mark" data-assistant-popup={popup} />}
+    {popup && <Surface key={popup} open anchorRef={anchorRef} onClose={() => setPopup(null)}
+      className="assistant-tools__popup" id={id} data-assistant-popup={popup} data-reduced-motion={reduced || undefined}
+      aria-label={copy[popup]} aria-busy={pending} style={{ width: Math.min(widths[popup], panelWidth() - 16) }}>
+      {menu ? <div className="assistant-tools__list" ref={revealChecked}>
+        {popup === 'model' ? <>
           <div className="assistant-tools__privacy">{zh ? '数据发送至 ' : 'Data sent to '}{connection?.dataDestination || providerLabel}</div>
           <div className="assistant-tools__rows">
             {controls?.choices.map((option) => {
@@ -297,7 +261,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
               return <button type="button" role="menuitemradio" aria-checked={active} disabled={locked}
                 title={label} aria-label={option.id + ' · ' + label}
                 key={JSON.stringify([option.channel, option.provider, option.id])} tabIndex={active ? 0 : -1}
-                onClick={() => active ? close() : void choose(option, option.efforts.includes(currentEffort) ? currentEffort : null)}>
+                onClick={() => active ? setPopup(null) : void choose(option, option.efforts.includes(currentEffort) ? currentEffort : null)}>
                 <span><MenuMark active={active} /><span>{option.id}</span></span>
                 <span data-warning={warn || undefined}>{warn ? '≈' + pct + (zh ? ' · 将触发压缩' : ' · Will compact')
                   : formatTokenCount(option.window, locale) + ' · ' + pct}</span>
@@ -309,7 +273,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
           <div className="assistant-tools__rows">
             {effortRows.map((effort) => <button key={effort} type="button" role="menuitemradio"
               aria-checked={effort === currentEffort} tabIndex={effort === currentEffort ? 0 : -1} disabled={locked}
-              onClick={() => effort === currentEffort ? close() : void choose(selected, effort || null)}>
+              onClick={() => effort === currentEffort ? setPopup(null) : void choose(selected, effort || null)}>
               <span><MenuMark active={effort === currentEffort} />{effortLabel(effort)}{zh && effort === 'max' && '（Max）'}</span>
               <span>{Object.hasOwn(descriptions, effort) ? descriptions[effort] : null}</span>
             </button>)}
@@ -319,10 +283,11 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
           </div>
         </>}
         {error && <p role="alert">{copy.failed}</p>}
+      </div> : <div className="assistant-tools__dialog" ref={focusSurface}>
+        {popup === 'context' ? <ContextPopover store={store} locale={locale} windowTokens={windowTokens ?? undefined} />
+          : <QuotaPopover store={store} locale={locale} provider={provider}
+            providerLabel={providerLabel} onSwitchModel={() => open('model')} />}
       </div>}
-      {shown === 'context' && <ContextPopover store={store} locale={locale} windowTokens={windowTokens ?? undefined} />}
-      {shown === 'quota' && <QuotaPopover store={store} locale={locale} provider={provider}
-        providerLabel={providerLabel} onSwitchModel={() => setPopup('model')} />}
-    </div>}
+    </Surface>}
   </div>;
 }
