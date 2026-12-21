@@ -3,7 +3,7 @@ import { WORKSPACE_CHANGED_EVENT, WORKSPACE_READINESS_CHANGED_EVENT } from '../.
 import type { AssistantApiClient, AssistantChat } from './api';
 import {
   autoCompactRatio, canCompact, contextPercent, contextWindowTokens, createAssistantStore, isGenerating,
-  latestPendingCard, pendingCards, quotaCooldownSeconds,
+  latestPendingCard, pendingCards, QUOTA_REOPEN_TTL_MS, quotaCooldownSeconds, quotaFreshness,
 } from './assistantStore';
 import type {
   AssistantCompactResult, AssistantProfile, AssistantProfileResponse, AssistantQuota, BoundaryView, CardView,
@@ -1033,4 +1033,128 @@ test('a card refused for a remote session ends as failed and is not offered for 
   expect(shown).toMatchObject({ card: { status: 'failed', reason: 'LOCAL_DESKTOP_ONLY' } });
   expect(shown).not.toMatchObject({ card: { awaitingReceipt: true } });
   expect(pendingCards(store.getSnapshot())).toEqual([]);
+});
+
+describe('Quota freshness and popover reopen', () => {
+  const base: AssistantQuota = {
+    provider: 'first', source: 'none', remaining_percent: null, reset_at: null, cooldown_until: null,
+    requests: null, monthly_cost_usd: null, unlimited: false, fetched_at: null, sync_failed: false,
+    groups: [], local_ledger: null,
+  };
+  const windows: AssistantQuota = {
+    ...base, source: 'stream_event', remaining_percent: 64, reset_at: 1_798_213_800, fetched_at: 1_797_861_000,
+    groups: [{ id: 'default', windows: [
+      { window: '5h', remaining_percent: 72, reset_at: 1_797_868_200 },
+      { window: 'weekly', remaining_percent: 64, reset_at: 1_798_213_800 },
+    ] }],
+  };
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  test('classifies the four freshness states from data presence and refresh failure', () => {
+    const now = 1_000_000;
+    const ledger = { ...base, source: 'local_ledger', local_ledger: {
+      calls: 6, tokens: 84_000, estimated_cost_usd: 0.28, period: '7d' } } satisfies AssistantQuota;
+    const zeroLedger = { ...base, local_ledger: { calls: 0, tokens: 0, estimated_cost_usd: 0, period: '7d' } };
+    expect(quotaFreshness({ quota: windows, loading: false, error: false }, now)).toBe('ok_data');
+    expect(quotaFreshness({ quota: ledger, loading: false, error: false }, now)).toBe('ok_data');
+    expect(quotaFreshness({ quota: { ...base, groups: [{ id: 'default', windows: [
+      { window: 'weekly', remaining_percent: 100, reset_at: null }] }] }, loading: false, error: false }, now)).toBe('ok_data');
+    expect(quotaFreshness({ quota: { ...base, cooldown_until: now + 30 }, loading: false, error: false }, now))
+      .toBe('ok_data');
+    expect(quotaFreshness({ quota: { ...base, cooldown_until: now - 1 }, loading: false, error: false }, now))
+      .toBe('ok_empty');
+    expect(quotaFreshness({ quota: zeroLedger, loading: false, error: false }, now)).toBe('ok_empty');
+    expect(quotaFreshness({ quota: base, loading: false, error: false }, now)).toBe('ok_empty');
+    expect(quotaFreshness(undefined, now)).toBe('ok_empty');
+    expect(quotaFreshness({ quota: windows, loading: false, error: true }, now)).toBe('failed_stale');
+    expect(quotaFreshness({ quota: null, loading: false, error: true }, now)).toBe('failed_empty');
+    expect(quotaFreshness({ quota: { ...base, sync_failed: true }, loading: false, error: true }, now))
+      .toBe('failed_empty');
+  });
+
+  test('a failed refresh keeps the previous groups, ledger and success time', async () => {
+    const { store, fetchQuota } = scriptedChats();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(5_000_000);
+    fetchQuota.mockResolvedValueOnce(windows);
+    await store.refreshQuota('first');
+    expect(store.getSnapshot().quotas.first?.syncedAt).toBe(5_000_000);
+
+    clock.mockReturnValue(5_090_000);
+    fetchQuota.mockResolvedValueOnce({ ...base, sync_failed: true });
+    await store.refreshQuota('first', true);
+    let entry = store.getSnapshot().quotas.first;
+    expect(entry).toMatchObject({ error: true, syncedAt: 5_000_000,
+      quota: { remaining_percent: 64, groups: windows.groups, fetched_at: windows.fetched_at, sync_failed: true } });
+    expect(quotaFreshness(entry)).toBe('failed_stale');
+
+    fetchQuota.mockRejectedValueOnce(new Error('offline'));
+    await store.refreshQuota('first', true);
+    entry = store.getSnapshot().quotas.first;
+    expect(entry).toMatchObject({ error: true, syncedAt: 5_000_000, quota: { groups: windows.groups } });
+    expect(quotaFreshness(entry)).toBe('failed_stale');
+
+    const fresh = scriptedChats();
+    fresh.fetchQuota.mockRejectedValueOnce(new Error('offline'));
+    await fresh.store.refreshQuota('first');
+    expect(fresh.store.getSnapshot().quotas.first?.syncedAt).toBeUndefined();
+    expect(quotaFreshness(fresh.store.getSnapshot().quotas.first)).toBe('failed_empty');
+  });
+
+  test('reopening refetches only after 60 seconds since the last successful sync', async () => {
+    const { store, fetchQuota } = scriptedChats();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(10_000_000);
+    fetchQuota.mockResolvedValue(windows);
+
+    await store.reopenQuota('first');
+    expect(fetchQuota).toHaveBeenCalledTimes(1);
+    expect(fetchQuota).toHaveBeenLastCalledWith('first', false);
+
+    clock.mockReturnValue(10_000_000 + QUOTA_REOPEN_TTL_MS);
+    expect(await store.reopenQuota('first')).toEqual(windows);
+    expect(fetchQuota).toHaveBeenCalledTimes(1);
+
+    clock.mockReturnValue(10_000_001 + QUOTA_REOPEN_TTL_MS);
+    await store.reopenQuota('first');
+    expect(fetchQuota).toHaveBeenCalledTimes(2);
+    expect(store.getSnapshot().quotas.first?.syncedAt).toBe(10_000_001 + QUOTA_REOPEN_TTL_MS);
+
+    // A failed sync does not count as fresh, so the next reopen retries.
+    const failing = scriptedChats();
+    failing.fetchQuota.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(windows);
+    await failing.store.reopenQuota('first');
+    await failing.store.reopenQuota('first');
+    expect(failing.fetchQuota).toHaveBeenCalledTimes(2);
+    expect(quotaFreshness(failing.store.getSnapshot().quotas.first)).toBe('ok_data');
+  });
+
+  test('reopen joins an in-flight request and stale or cross-workspace results cannot overwrite newer state', async () => {
+    const { store, fetchQuota } = scriptedChats();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(20_000_000);
+    const old = deferred<AssistantQuota>();
+    const current = deferred<AssistantQuota>();
+    fetchQuota.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+
+    store.setCurrentWorkspace(workspaceA);
+    const first = store.reopenQuota('first');
+    expect(store.reopenQuota('first')).toBe(first);
+    expect(store.refreshQuota('first', true)).toBe(first);
+    await Promise.resolve();
+    expect(fetchQuota).toHaveBeenCalledTimes(1);
+
+    store.setCurrentWorkspace(workspaceB);
+    const latest = store.reopenQuota('first');
+    expect(latest).not.toBe(first);
+    old.resolve({ ...windows, remaining_percent: 1 });
+    expect(await first).toBeNull();
+    expect(store.getSnapshot().quotas.first).toMatchObject({ quota: null, loading: true, error: false });
+    expect(store.getSnapshot().quotas.first?.syncedAt).toBeUndefined();
+
+    clock.mockReturnValue(20_000_500);
+    current.resolve(windows);
+    await latest;
+    expect(store.getSnapshot().quotas.first).toMatchObject({
+      quota: { remaining_percent: 64 }, loading: false, error: false, syncedAt: 20_000_500 });
+    expect(fetchQuota).toHaveBeenCalledTimes(2);
+  });
 });

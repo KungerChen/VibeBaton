@@ -218,16 +218,44 @@ export interface AssistantSessionTelemetry {
   compaction?: AssistantCompaction | null;
 }
 
+export type QuotaSource = 'official_cli' | 'official_api' | 'stream_event' | 'local_ledger' | 'none';
+export type QuotaWindowName = '5h' | 'weekly';
+
+export interface QuotaWindow {
+  window: QuotaWindowName;
+  remaining_percent: number;
+  /** Epoch seconds; null when a full window reports no reset time. */
+  reset_at: number | null;
+}
+
+export interface QuotaGroup {
+  id: string;
+  windows: QuotaWindow[];
+}
+
+/** Provider usage summed from the local UsageLedger when no quota window is known. */
+export interface QuotaLocalLedger {
+  calls: number;
+  tokens: number;
+  estimated_cost_usd: number;
+  period: string;
+}
+
 export interface AssistantQuota {
   provider: string;
   provider_label?: string;
+  source?: QuotaSource;
   remaining_percent: number | null;
   reset_at: number | null;
   cooldown_until: number | null;
   requests: number | null;
   monthly_cost_usd: number | null;
   unlimited: boolean;
+  /** Server epoch seconds of the snapshot; null when nothing was captured. */
+  fetched_at?: number | null;
   sync_failed?: boolean;
+  groups?: QuotaGroup[];
+  local_ledger?: QuotaLocalLedger | null;
 }
 
 export interface ContextDivider extends AssistantCompaction {

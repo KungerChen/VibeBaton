@@ -87,6 +87,29 @@ export interface QuotaState {
   readonly quota: AssistantQuota | null;
   readonly loading: boolean;
   readonly error: boolean;
+  /** Client time (ms) of the last successful sync; absent until one succeeds. */
+  readonly syncedAt?: number;
+}
+
+/** Reopening the quota popover refetches once the last successful sync is older than this. */
+export const QUOTA_REOPEN_TTL_MS = 60_000;
+
+export type QuotaFreshness = 'ok_data' | 'ok_empty' | 'failed_stale' | 'failed_empty';
+
+function hasQuotaData(quota: AssistantQuota | null | undefined, nowSeconds: number): boolean {
+  if (!quota) return false;
+  const ledger = quota.local_ledger;
+  return quota.unlimited || quota.remaining_percent != null || quota.requests != null
+    || quota.monthly_cost_usd != null || quotaCooldownSeconds(quota, nowSeconds) > 0
+    || !!quota.groups?.some((group) => group.windows.length > 0)
+    || !!ledger && (ledger.calls > 0 || ledger.tokens > 0 || ledger.estimated_cost_usd > 0);
+}
+
+/** Classify a quota entry; a failed refresh keeps the previous meter, so it reads as stale rather than empty. */
+export function quotaFreshness(entry: QuotaState | null | undefined, nowSeconds = Date.now() / 1000): QuotaFreshness {
+  const data = hasQuotaData(entry?.quota, nowSeconds);
+  if (entry?.error) return data ? 'failed_stale' : 'failed_empty';
+  return data ? 'ok_data' : 'ok_empty';
 }
 
 export interface AssistantState {
@@ -289,8 +312,11 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     return Object.hasOwn(state.quotas, provider) ? state.quotas[provider] : undefined;
   }
 
-  function setQuota(provider: string, quota: AssistantQuota | null, loading: boolean, error: boolean) {
-    update({ quotas: { ...state.quotas, [provider]: { quota, loading, error } } });
+  function setQuota(
+    provider: string, quota: AssistantQuota | null, loading: boolean, error: boolean,
+    syncedAt = quotaEntry(provider)?.syncedAt,
+  ) {
+    update({ quotas: { ...state.quotas, [provider]: { quota, loading, error, syncedAt } } });
   }
 
   function registerCooldown(provider: string | null, retryAfter: number | undefined) {
@@ -329,7 +355,8 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
         sync_failed: true,
       } : quota;
       const result = { ...meter, cooldown_until };
-      setQuota(provider, result, false, quota.sync_failed === true);
+      const failed = quota.sync_failed === true;
+      setQuota(provider, result, false, failed, failed ? quotaEntry(provider)?.syncedAt : Date.now());
       return result;
     }).catch(() => {
       if (requests === quotaRequests) setQuota(provider, quotaEntry(provider)?.quota ?? null, false, true);
@@ -338,6 +365,13 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     requests.set(provider, request);
     setQuota(provider, quotaEntry(provider)?.quota ?? null, true, false);
     return request;
+  }
+
+  /** Popover reopen: fetch when never synced or the last success is older than the TTL. */
+  function reopenQuota(provider: string): Promise<AssistantQuota | null> {
+    const entry = quotaEntry(provider);
+    const fresh = entry?.syncedAt !== undefined && Date.now() - entry.syncedAt <= QUOTA_REOPEN_TTL_MS;
+    return fresh ? Promise.resolve(entry?.quota ?? null) : refreshQuota(provider);
   }
 
   async function refreshProfile(locale: Locale = state.view.locale ?? 'en'): Promise<AssistantProfileResponse | null> {
@@ -966,6 +1000,7 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     noteLoadedWorkspace,
     refreshWorkspaceInfo,
     refreshQuota,
+    reopenQuota,
     confirmCard,
     refreshCard,
     dismissCard,
