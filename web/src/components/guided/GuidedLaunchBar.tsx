@@ -1,3 +1,7 @@
+import { ActionDock } from '../ui/ActionDock';
+import { Modal } from '../ui/Modal';
+import { readinessReasonTexts } from './ReadinessCapsule';
+import { formatQuotaPillText } from './QuotaStatus';
 import { Term } from '../term/Term';
 import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
 import type { LaunchReadinessResult } from './launchReadiness';
@@ -452,7 +456,7 @@ export interface GuidedLaunchBarProps extends LaunchShellProps {
   leanTeam?: boolean;
   /** The switch to stop once the plan is ready; absent for a revision, which keeps its parent's choice. */
   pauseAfterPlan?: { checked: boolean; onChange(checked: boolean): void } | null;
-  /** When set, the card lists what will take effect and asks to confirm in place of the start button. */
+  /** The parent owns the request snapshot displayed in the confirmation dialog. */
   confirmation?: LaunchConfirmation | null;
   onBindingRowChange?(criterionIndex: number, commands: string[], criterionText?: string): void;
   /** Merge these fields into a new start request before persisting it for retries. */
@@ -1194,10 +1198,31 @@ export function GuidedLaunchBar({
   const reason = crossReviewState?.status === 'ineligible' ? crossReviewState.reason
     : modelEligibility.reason ?? (!snapshot ? 'ineligible' : null);
   const awaitingCrossReview = mode === 'panel' && crossReview !== null && needsCrossReviewConfirmation(crossReview);
-  const launchDisabled = disabled || pending || awaitingCrossReview || applying;
-  const crossReviewConfirm = primary && mode === 'panel' && !controlsDisabled && crossReviewState?.status === 'confirming'
+  const [collapsed, setCollapsed] = useState(false);
+  const blocked = launchResult?.state === 'blocked' || launchResult?.state === 'cooldown';
+  const busy = pending || applying;
+  const launchDisabled = disabled || busy || awaitingCrossReview || blocked || launchResult?.state === 'checking';
+  const label = pending ? copy.launch.launching : copy.launch.action;
+  const status = launchResult && copy.readiness[launchResult.state];
+  const dockReason = blocked && launchResult && (launchResult.items.length ? (
+    <ul>{launchResult.items.map((item, index) => (
+      <li key={index}>{item.code === 'cooldown' ? formatQuotaPillText(item.quota, locale, Date.now() / 1000)
+        : item.code === 'launch_blocked' ? item.message
+        : item.code === 'check_failed' ? copy.readiness.checkFailed
+        : readinessReasonTexts({ state: 'blocked', reasons: [item] }, false, locale)}</li>
+    ))}</ul>
+  ) : status);
+  const crossReviewConfirm = active && primary && mode === 'panel' && !controlsDisabled && crossReviewState?.status === 'confirming'
     ? crossReviewState : null;
   const confirmation = active && primary && !crossReviewConfirm ? confirmationView : null;
+  const yieldPrimary = !active || !primary || !!crossReviewConfirm || !!confirmationView;
+  function cancelConfirmation() {
+    if (busy) return false;
+    onCancelConfirm?.();
+  }
+  useEffect(() => {
+    if (!active && confirmationView) onCancelConfirm?.();
+  }, [active, confirmationView, onCancelConfirm]);
   // A changed team needs a fresh query, but only opening the card starts a background scan.
   const refreshRequested = useRef(false);
   useLayoutEffect(() => {
@@ -1262,7 +1287,7 @@ export function GuidedLaunchBar({
       {!confirmationView && approval?.budget?.conflict && (
         <p role="alert">{messages.unattended.UNATTENDED_PREVIEW_CHANGED}</p>
       )}
-      <div className="guided-launch-bar__recommendation">
+      <div className="guided-launch-bar__recommendation" hidden={collapsed} inert={collapsed}>
         <span className="guided-launch-bar__eyebrow">{copy.recommendation.title}</span>
         <p className="guided-launch-bar__headline">{recommendationHeadline(recommendation, copy.recommendation)}</p>
         <ul className="guided-launch-bar__reasons">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
@@ -1388,9 +1413,11 @@ export function GuidedLaunchBar({
       ) : null}
 
       {showSwitch ? (
-        <WorkflowSwitchPill currentSize={previousSize} recommendedSize={recommendation.size}
-          recommendedMode={recommendation.mode} disabled={controlsDisabled || panelBlocked} unavailable={panelBlocked}
-          onSwitch={onSwitch} onDismiss={onDismissSwitch} />
+        <div hidden={collapsed} inert={collapsed}>
+          <WorkflowSwitchPill currentSize={previousSize} recommendedSize={recommendation.size}
+            recommendedMode={recommendation.mode} disabled={controlsDisabled || panelBlocked} unavailable={panelBlocked}
+            onSwitch={onSwitch} onDismiss={onDismissSwitch} />
+        </div>
       ) : null}
 
       <details ref={editor} className="guided-launch-bar__drawer">
@@ -1677,17 +1704,22 @@ export function GuidedLaunchBar({
             </div>
           ) : null}
         </div>
-        {confirmationView ? null : (
-          <button type="button" className="guided-launch-bar__launch" disabled={launchDisabled}
-            data-primary={active && primary && !crossReviewConfirm ? 'true' : undefined} onClick={onLaunch}>
-            {pending ? copy.launch.launching : copy.launch.action}
-          </button>
-        )}
       </div>
+      <ActionDock yieldPrimary={yieldPrimary}
+        summary={launchResult && <>{status} &middot; {copy.readiness.pendingCount.replace('{count}', String(launchResult.pendingCount))}</>}
+        secondaryActions={
+          <button type="button" className="guided-launch-bar__link" aria-expanded={!collapsed}
+            onClick={() => setCollapsed(!collapsed)}>{copy.recommendation.title}</button>
+        }
+        primary={dockReason && !busy && !yieldPrimary ? { label, reason: dockReason }
+          : {
+            label, disabled: launchDisabled || !active || !primary,
+            onClick: () => { if (!yieldPrimary && !launchDisabled) onLaunch(); },
+          }} />
 
       {confirmation ? (
+        <Modal open title={copy.launch.confirmTitle} onClose={cancelConfirmation}>
         <section className="guided-launch-bar__confirm" data-confirm-open="true" aria-label={copy.launch.confirmTitle}>
-          <span className="guided-launch-bar__eyebrow">{copy.launch.confirmTitle}</span>
           <dl className="guided-launch-bar__facts">
             <dt>{copy.launch.confirmDocument}</dt>
             <dd><MarkdownInline text={confirmation.title} locale={locale} /></dd>
@@ -1811,11 +1843,11 @@ export function GuidedLaunchBar({
           ) : null}
           <div data-launch-policy-slot="true">{policySlot}</div>
           <div className="guided-launch-bar__confirm-actions">
-            <button type="button" className="guided-setup__button" disabled={pending || applying} onClick={onCancelConfirm}>
+            <button type="button" className="guided-setup__button" disabled={pending || applying} onClick={cancelConfirmation}>
               {copy.launch.back}
             </button>
             <button type="button" className="guided-launch-bar__confirm-start" data-primary="true"
-              autoFocus disabled={launchDisabled || phase.blocked}
+              disabled={launchDisabled || phase.blocked}
               onClick={() => {
                 const fields: LaunchApprovalFields = savedLaunch ?? {
                   ...(approvalOverride !== undefined && { approval_policy: approvalOverride }),
@@ -1828,6 +1860,7 @@ export function GuidedLaunchBar({
             </button>
           </div>
         </section>
+        </Modal>
       ) : null}
     </section>
   );

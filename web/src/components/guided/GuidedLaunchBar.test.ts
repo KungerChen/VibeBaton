@@ -18,6 +18,8 @@ import {
   mergeTeamRows, notReadyHint, panelEffort, panelistRows, panelistsShareOneModel, panelToggleState, recommendationHeadline,
   recommendationReasons, requestFlow, rfcTitle, synthesizerLabel, teamRows, type GuidedLaunchBarProps, type LaunchApprovalFields,
 } from './GuidedLaunchBar';
+import { launchInput } from '../../testSupport/launch';
+import { launchReadiness } from './launchReadiness';
 import { buildSnapshot } from './crossReview';
 import { initialWorkflow, isStaleRecommendation, launchRequest, refreshedRecommendation, startKeyedLaunch } from './GuidedBrainstormStep';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
@@ -118,7 +120,7 @@ describe('GuidedLaunchBar', () => {
 
   test('a pending start disables the launch action and leaves the size switch visible', () => {
     const html = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ pending: true })));
-    expect(html).toMatch(/class="guided-launch-bar__launch" disabled=""/);
+    expect(html).toMatch(/<button[^>]*action-dock__primary[^>]*disabled=""/);
     expect(html).toContain(MESSAGES.en.guided.m3.launch.launching);
     expect(html).toContain('data-current-size="medium"');
   });
@@ -553,7 +555,7 @@ describe('launch confirmation', () => {
       .toEqual({ text: m3.launch.flowInherited, reason: null });
   });
 
-  test('the card shows the flow, labels each per-run choice and confirms in place of the start button', () => {
+  test('the card shows the flow, labels each per-run choice and confirms in a modal', () => {
     const view = launchConfirmation(saved, BUILTIN_MODEL_CATALOG, { size: 'small', flow: 'lean' },
       { ...context, missingSections: ['Constraints'] });
     const onConfirm = vi.fn();
@@ -567,7 +569,7 @@ describe('launch confirmation', () => {
     expect(html.match(/type="checkbox" role="switch"/g)).toHaveLength(2);
     // Both the suggested workflow switch and loading a saved team affect only this run.
     expect(html.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(8);
-    expect(html).not.toContain('class="guided-launch-bar__launch"');
+    expect(html).toMatch(/<dialog[^>]*>[\s\S]*guided-launch-bar__confirm/);
     // Without a run limits row, the budget row keeps the link to project settings.
     expect(html).toContain('data-open-budget');
     for (const text of ['Health endpoint', 'OpenAI Codex', m3.launch.modePanel, m3.launch.flowFullSmall,
@@ -576,7 +578,7 @@ describe('launch confirmation', () => {
       expect(html).toContain(text);
     }
     const closed = renderToStaticMarkup(createElement(GuidedLaunchBar, props({ flow: { text: 'Flow sentence.', reason: null } })));
-    expect(closed).toContain('class="guided-launch-bar__launch"');
+    expect(closed).toContain('action-dock__primary');
     expect(closed).not.toContain('Use the lean flow');
     expect(closed.match(/guided-launch-bar__scope">This run only</g)).toHaveLength(4);
   });
@@ -1050,6 +1052,69 @@ describe('approval policy for this launch', () => {
     return { container, control, select, click, render, displayedPreset, confirm, find };
   }
 
+  test.each(['blocked', 'cooldown'] as const)('%s explains the gate without launching', async state => {
+    const onLaunch = vi.fn();
+    const launchResult = launchReadiness(launchInput(state === 'blocked'
+      ? { blockingReasons: ['Missing workspace'] }
+      : { quotas: [{ provider: 'codex_sub', cooldown_until: 1_800_000_060, consecutive_429s: 1,
+        reset_at: null, quota_kind: 'unknown', rate_limit_summary: '' }] }));
+    const { find, click, container, render } = await renderInteractive({ launchResult, disabled: true, onLaunch });
+    const trigger = find(el => el.className.includes('action-dock__primary'));
+    expect(trigger.getAttribute('aria-disabled')).toBe('true');
+    const summary = find(el => el.className.includes('action-dock__summary'));
+    expect(summary.textContent).toContain(m3.readiness[state]);
+    expect(summary.textContent).toContain(m3.readiness.pendingCount.replace('{count}', '1'));
+    if (state === 'blocked') await click(m3.launch.action);
+    else await act(async () => {
+      trigger.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Enter' }));
+    });
+    const [panel] = collectElements(container.ownerDocument.body, el => el.className.includes('action-dock__reason'));
+    expect(panel.textContent).toContain(state === 'blocked' ? 'Missing workspace' : 'Codex');
+    expect(onLaunch).not.toHaveBeenCalled();
+    await render({ pending: true });
+    expect(propsOf(trigger).disabled).toBe(true);
+    await render({ disabled: false, launchResult: launchReadiness(launchInput({ checking: true })) });
+    expect(propsOf(trigger).disabled).toBe(true);
+    await render({ disabled: false, confirmation: view });
+    expect(propsOf(find(el => el.className.includes('guided-launch-bar__confirm-start'))).disabled).toBe(true);
+  });
+
+  test('folds size and recommendation together, keeping the toggle reachable', async () => {
+    const { container, click } = await renderInteractive();
+    const folded = () => collectElements(container, el => el.hasAttribute('hidden') && el.hasAttribute('inert'));
+    await click(m3.recommendation.title);
+    expect(folded()).toHaveLength(2);
+    expect(collectElements(folded()[1], el => el.tagName === 'BUTTON').length).toBeGreaterThan(0);
+    await click(m3.recommendation.title);
+    expect(folded()).toHaveLength(0);
+  });
+
+  test.each(['back', 'Escape', 'backdrop', 'inactive'])('controlled modal closes via %s', async via => {
+    const onCancelConfirm = vi.fn();
+    const { find, render, click, container } = await renderInteractive({ onCancelConfirm });
+    const trigger = find(el => el.className.includes('action-dock__primary'));
+    trigger.focus();
+    await render({ confirmation: view });
+    const dialog = find(el => el.tagName === 'DIALOG' && el.open);
+    find(el => el.className.includes('modal__close')).focus();
+    const slot = find(el => el.getAttribute('data-launch-policy-slot') === 'true');
+    expect(dialog.contains(slot)).toBe(true);
+    expect(slot.textContent).toBe('');
+    expect(trigger.hasAttribute('data-primary')).toBe(false);
+    await render({ confirmation: view, policySlot: createElement('span', null, 'Policy') });
+    expect(slot.textContent).toBe('Policy');
+    if (via === 'inactive') await render({ confirmation: view, active: false });
+    else if (via === 'back') await click(m3.launch.back);
+    else await act(async () => {
+      dialog.dispatchEvent(Object.assign(new Event(via === 'Escape' ? 'keydown' : 'click',
+        { bubbles: true, cancelable: true }), { key: via }));
+    });
+    expect(onCancelConfirm).toHaveBeenCalledOnce();
+    await render();
+    expect(trigger.getAttribute('data-primary')).toBe('true');
+    expect(container.ownerDocument.activeElement === trigger).toBe(true);
+  });
+
   const workspace = { path: '/repo', generation: 3 };
   const preview: UnattendedPreview = {
     workspace, confirmation: 'reviewed', approval_policy: smartGuard, pause_after_plan: false,
@@ -1260,7 +1325,7 @@ describe('approval policy for this launch', () => {
     const launchLabel = overrides.confirmation ? m3.launch.confirm : m3.launch.action;
     expect(actions).toHaveLength(1);
     expect(actions[0]).toContain('data-primary="true"');
-    expect(actions[0]).toContain(overrides.confirmation ? 'guided-launch-bar__confirm-start' : 'guided-launch-bar__launch');
+    expect(actions[0]).toContain(overrides.confirmation ? 'guided-launch-bar__confirm-start' : 'action-dock__primary');
     expect(actions[0]).toContain(overrides.pending ? m3.launch.launching : launchLabel);
   });
 

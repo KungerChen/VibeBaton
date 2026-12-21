@@ -194,6 +194,8 @@ describe('model upgrades on the launch card', () => {
       panelists: request.panelists, scenes: request.scenes, expected_workspace: workspace,
     });
     const [notice] = collectElements(container, el => propsOf(el)['aria-label'] === copy.title);
+    const [dialog] = collectElements(container, el => el.tagName === 'DIALOG' && el.open);
+    expect(dialog.contains(notice)).toBe(true);
     expect(notice.textContent).toMatch(/^[\x20-\x7E]+$/);
     expect(notice.textContent).toContain(' | ');
     for (const text of [copy.title, 'GPT-6.2 Sol -> GPT-6.3 Sol', 'max+fast -> medium', copy.unverified,
