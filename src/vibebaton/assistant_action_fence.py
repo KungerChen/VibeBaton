@@ -65,7 +65,12 @@ def _proposal(payload: object) -> ActionBlock | None:
         boundary = payload["boundary"]
         return {"boundary": boundary} if isinstance(boundary, str) else None
     if families[3]:
-        raw = payload.get("questions", payload.get("ask_user", payload.get("question")))
+        # Exactly one protocol key; besides the descriptive "summary", extra top-level
+        # fields (multi_select, hidden, workspace_*) would bypass propose_question().
+        keys = [key for key in ("questions", "ask_user", "question") if key in payload]
+        if len(keys) != 1 or set(payload) - {keys[0], "summary"}:
+            return None
+        raw = payload[keys[0]]
         if isinstance(raw, dict):
             if set(raw) != {"questions"}:
                 return None

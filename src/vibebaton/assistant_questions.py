@@ -21,7 +21,11 @@ MAX_LABEL_CHARS = 60
 MAX_DESCRIPTION_CHARS = 120
 _GROUP_ID_CHARS = 12
 _FENCE_RE = re.compile(r"`{3,}|~{3,}")
-_URL_RE = re.compile(r"(?:[a-z][a-z0-9+.-]*://|mailto:|www\.)", re.IGNORECASE)
+_URL_RE = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*://|mailto:|www\.|(?<![a-z0-9+.-])(?:data|javascript|vbscript|tel|sms|file|blob"
+    r"|about|urn|magnet|geo|callto|intent):\S)",
+    re.IGNORECASE,
+)
 _CONTROL_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp"}
 _TOP_LEVEL_FIELDS = frozenset({"questions"})
 _QUESTION_FIELDS = frozenset({"id", "prompt", "options", "allow_custom"})
