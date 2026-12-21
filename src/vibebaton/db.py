@@ -4185,7 +4185,7 @@ class StateStore:
                 if decision == "approve" and binding.purpose == ApprovalPurpose.PATHS:
                     # The digest must match the stored request for this candidate and its repair step.
                     if (source != "human" or repair_paths_digest != binding.repair_paths_digest
-                            or not current.pending or current.pending.kind != "repair"):
+                            or not repair_trigger(current)):
                         raise ValueError("Exact path approval needs the confirmed repair_paths_digest")
                     confirmed = self._paths_request_in_conn(conn, run_id, waiting["decision_id"], binding)
                     if confirmed is None:

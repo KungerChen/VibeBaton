@@ -1265,6 +1265,50 @@ class DiagnosisAndPendingGuardTests(DecisionMatrixFixture):
         self.assertEqual(self.store.get_events(run, limit=-1), events)
         self.assertEqual(self.store.get_repair_state(node), before)
 
+    def test_exact_path_approval_succeeds_after_retry_cycle_opening_without_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            rfc = repo / "RFC.md"
+            rfc.write_text("# RFC\n", encoding="utf-8")
+            store = StateStore(Path(tmp) / "state.sqlite")
+            run_id = "retry-paths-no-pending"
+            store.create_run(repo, rfc, run_id=run_id)
+            tasks = [TaskSpec("A", "lookup", allowed_paths=["src/**"])]
+            store.register_plan(run_id, PlanDAG("1", "small", [MilestoneSpec("M1", "delivery", tasks=tasks)]))
+            with store._connect() as conn:
+                conn.execute("UPDATE events SET payload_json=? WHERE run_id=? AND kind='run_created'",
+                             (json.dumps({"repair_contract": 1}), run_id))
+            node = NodeKey(run_id, "milestone", "M1")
+            before = Candidate(node, 0, "C17", "a" * 40, "b" * 40, "c" * 40)
+            first = ReviewRequest("R1", before, "milestone", (), ())
+            state = NodeState(node, 0, 2, before, pending=Pending("review", first))
+            store.commit_repair(node, state, expected_revision=None, operation_id="start", request_id=None)
+            finding = Finding(FILE, "bug", "wrong preset", "AC-1", "fix lookup", "run test", 1)
+            state = store.commit_repair(
+                node, Review(first, "reviewer", VerdictKind.MAJOR_REWORK, "listed", (finding,)),
+                expected_revision=0, operation_id="review", request_id="R1",
+            )
+            store.log_event(run_id, "failure_retried", payload={"task_ids": [], "milestone_ids": ["M1"]})
+            retry = RetryScope.from_event(store.get_events(run_id, limit=-1)[-1])
+            fresh = replace(before, cycle=retry.event_id, candidate_id="C18")
+            opened = store.commit_repair(
+                node, CycleOpening(retry, fresh), operation_id="open-cycle",
+                expected_revision=state.revision, request_id=state.pending.request.review_id,
+            )
+            self.assertIsNone(opened.pending)
+            scope = path_scope(opened)
+            digest = digest_of(scope)
+            decision_id = store.request_repair_paths(scope, "M1")
+            result = store.resolve_decision(
+                run_id, "approve", decision_id=decision_id,
+                expected_policy_version=0, idempotency_key="approve-retry-paths",
+                repair_paths_digest=digest, source="human",
+            )
+            self.assertEqual(result["remaining_open_decisions"], 0)
+            self.assertEqual(store.list_open_decisions(run_id), [])
+            self.assertEqual(store.repair_grants(node)[0].path, FILE)
+
 
 if __name__ == "__main__":
     unittest.main()
