@@ -37,7 +37,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from vibebaton import RESOURCE_ROOT
 from . import (
     __version__, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
-    handoff, live_output, model_catalog, panel_ranking, presets, pricing, rfc_format, run_queries, scene_mode, signoff_diff,
+    handoff, live_output, model_catalog, model_upgrades, panel_ranking, presets, pricing, rfc_format, run_queries, scene_mode, signoff_diff,
     studio_settings,
     studio_startup,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
@@ -2615,28 +2615,6 @@ def _project_model_source(path: Path) -> tuple[str, str | None]:
     return original, None
 
 
-def _project_model_uses(roles: Mapping[str, Any], *, primaries: bool) -> list[model_catalog.UpgradeUse]:
-    uses = []
-    for name, role in roles.items():
-        provider = role.get("provider", "")
-        if primaries and "model" in role:
-            uses.append(model_catalog.UpgradeUse("role", name, role["model"], provider))
-        entries = role.get("fallback", [])
-        if not isinstance(entries, list):
-            raise ValueError(f"Expected an inline fallback array for role {name!r}")
-        for index, entry in enumerate(entries):
-            if isinstance(entry, str):
-                spec, owner = entry, "" if ":" in entry else provider
-            elif isinstance(entry, dict) and isinstance(entry.get("model"), str) and isinstance(entry.get("provider"), str):
-                spec, owner = entry["model"], entry["provider"]
-            elif primaries:
-                raise ValueError(f"Invalid fallback for role {name!r}")
-            else:
-                continue
-            uses.append(model_catalog.UpgradeUse("fallback", f"{name}:{index}", spec, owner))
-    return uses
-
-
 def apply_role_model_upgrades(server: _CanvasHTTPServer, payload: Mapping[str, Any]) -> _JsonResponse:
     """Recompute eligible project slots under the workspace lock and publish one verified edit."""
     with server.config_lock:
@@ -2644,52 +2622,58 @@ def apply_role_model_upgrades(server: _CanvasHTTPServer, payload: Mapping[str, A
             workspace = _expected_workspace(payload)
             if workspace is not None and workspace != (str(server.repo_path), server.workspace_generation):
                 return 409, {"code": "WORKSPACE_CHANGED", "error": "The workspace changed before saving role models"}
-            fingerprints = set(_upgrade_fingerprints(payload))
+            selected = "selected_slot_ids" in payload
+            fingerprints = set() if selected else set(_upgrade_fingerprints(payload))
             path = server.loader.path
             original, skipped = _project_model_source(path)
-            if skipped:
+            if skipped and not selected:
                 return 200, {"changed": [], "skipped": skipped}
-            if workspace is None:
+            if workspace is None and not selected:
                 raise _BadRequest("expected_workspace is required")
-            changed: list[str] = []
 
-            def edit(text: str, expected: dict[str, Any]) -> str:
+            def save(changes):
+                server.loader = _edit_repo_toml_locked(
+                    server, edit=lambda text, data: edit(text, data, changes), original=original,
+                    mismatch="The edit did not change exactly the selected role models",
+                    save_error="Cannot save role models", reload_error="Cannot reload role models")[0]
+
+            def edit(text, expected, slots):
                 arrays = _role_fallback_literals(text)
                 roles = expected.get("roles", {})
-                uses = _project_model_uses(roles, primaries=True)
-                upgrades = model_catalog.model_upgrades(uses, _catalog_models(server))
-                changes = [u for u in upgrades if u["fingerprint"] in fingerprints]
-                if len(changes) != len(fingerprints):
-                    raise ValueError("Unknown or stale project model upgrade")
                 literals: dict[str, dict[str, str]] = {}
                 fallbacks: dict[str, dict[int, str]] = {}
-                for upgrade in changes:
-                    for slot in upgrade["slots"]:
-                        target = slot["to_spec"]
-                        if slot["kind"] == "role":
-                            name = slot["id"]
-                            roles[name]["model"] = target
-                            literals.setdefault(name, {})["model"] = json.dumps(target)
+                for slot in slots:
+                    target = slot["to_spec"]
+                    if slot["kind"] == "role":
+                        name = slot["id"]
+                        roles[name]["model"] = target
+                        literals.setdefault(name, {})["model"] = json.dumps(target)
+                    else:
+                        name, number = slot["id"].rsplit(":", 1)
+                        index = int(number)
+                        entries = roles[name]["fallback"]
+                        if isinstance(entries[index], str):
+                            entries[index] = target
                         else:
-                            name, number = slot["id"].rsplit(":", 1)
-                            index = int(number)
-                            entries = roles[name]["fallback"]
-                            if isinstance(entries[index], str):
-                                entries[index] = target
-                            else:
-                                entries[index]["model"] = target
-                            fallbacks.setdefault(name, {})[index] = target
+                            entries[index]["model"] = target
+                        fallbacks.setdefault(name, {})[index] = target
                 for name, replacements in fallbacks.items():
                     literals.setdefault(name, {})["fallback"] = _edit_fallback_literal(arrays[name], replacements)
                 updated = text
                 for name, fields in literals.items():
                     updated = _set_toml_table_literals(updated, ("roles", name), fields)
-                changed[:] = [u["fingerprint"] for u in changes]
                 return updated
-            server.loader = _edit_repo_toml_locked(
-                server, edit=edit, original=original, mismatch="The edit did not change exactly the selected role models",
-                save_error="Cannot save role models", reload_error="Cannot reload role models")[0]
-            return 200, {"changed": changed}
+
+            roles = tomllib.loads(original).get("roles", {})
+            uses = model_upgrades.project_uses(roles)
+            models = _catalog_models(server)
+            if selected:
+                return model_upgrades.apply(server, payload, uses, models, save, _TomlEditFailure)
+            changes = [u for u in model_catalog.model_upgrades(uses, models) if u["fingerprint"] in fingerprints]
+            if len(changes) != len(fingerprints):
+                raise ValueError("Unknown or stale project model upgrade")
+            save([slot for u in changes for slot in u["slots"]])
+            return 200, {"changed": [u["fingerprint"] for u in changes]}
         except _TomlEditFailure as exc:
             return exc.args
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -3684,6 +3668,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self.assistant_quota = web_opencode.QuotaCache()
         self.assistant_cooldowns: dict[tuple[Path, str], float] = {}
         self.config_lock = threading.Lock()
+        self.upgrade_slots = {}
         self.workspace_generation = 1
         self._launch_lock = threading.Lock()
         self._background_approvals_lock = threading.Lock()
@@ -4740,13 +4725,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_models_upgrades(self) -> None:
         payload = self._read_json_body()
+        expected = _expected_workspace(payload)
         with self.server.config_lock:
+            if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
+                return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
             config = self.server.loader.current
             lineup = self._structured_lineup(payload.get("lineup"), config)
             settings = _workspace_pricing_settings(self.server)
             dismissed = set(studio_settings.load_dismissed_model_upgrades(self.server.credentials_path))
-            original, skipped = _project_model_source(self.server.loader.path)
-            uses = [] if skipped else _project_model_uses(tomllib.loads(original).get("roles", {}), primaries=False)
+            workspace = {"path": str(self.server.repo_path), "generation": self.server.workspace_generation}
+            uses = []
 
         for role, provider in lineup["roles"].items():
             effective = lineup["model_overrides"][role].removeprefix(f"{provider}:")
@@ -4780,8 +4768,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
         cache = _model_catalog_cache_path(self.server.credentials_path)
         snapshot = model_catalog.get_model_catalog(cache_path=cache)
-        upgrades = [u for u in model_catalog.model_upgrades(uses, snapshot["models"])
-                    if u["fingerprint"] not in dismissed]
+        with self.server.config_lock:
+            if (workspace["path"], workspace["generation"]) != (str(self.server.repo_path), self.server.workspace_generation):
+                return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
+            original, _ = _project_model_source(self.server.loader.path)
+            upgrades = model_upgrades.preview(self.server, workspace, original, uses, snapshot["models"], dismissed)
 
         def price(provider: str, model: str) -> model_catalog.UpgradePrice | None:
             owner = config.providers.get(provider)
@@ -4797,7 +4788,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         for upgrade in upgrades:
             upgrade["price_from"] = price(upgrade["provider"], upgrade["from_model"])
             upgrade["price_to"] = price(upgrade["provider"], upgrade["to_model"])
-        self._send_json(200, {"upgrades": upgrades, "refreshing": snapshot["cache"]["refreshing"]})
+        self._send_json(200, {"workspace": workspace, "workspace_generation": workspace["generation"],
+                              "upgrades": upgrades, "refreshing": snapshot["cache"]["refreshing"]})
 
     def _post_models_upgrades_dismiss(self) -> None:
         selected = _upgrade_fingerprints(self._read_json_body())
@@ -4811,7 +4803,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_config_role_models(self) -> None:
         payload = self._read_json_body()
-        if "expected_workspace" not in payload:
+        if "expected_workspace" not in payload and "selected_slot_ids" not in payload:
             raise _BadRequest("expected_workspace is required")
         self._send_json(*apply_role_model_upgrades(self.server, payload))
 
@@ -4971,13 +4963,19 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, self._scene_mode_payload(snapshot, saved))
 
     def _put_scene_mode(self) -> None:
-        snapshot = self._readiness()
         payload = self._read_json_body()
-        unknown = sorted(set(payload) - {"state", "table"})
+        expected = _expected_workspace(payload)
+        with self.server.config_lock:
+            if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
+                return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
+        snapshot = self._readiness()
+        unknown = sorted(set(payload) - {"state", "table", "expected_workspace"})
         if unknown:
             raise _BadRequest(f"Unknown scene-mode field(s): {', '.join(unknown)}")
         try:
             with self.server.config_lock:
+                if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
+                    return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
                 if "table" in payload:
                     table_to_save = payload["table"]
                 else:

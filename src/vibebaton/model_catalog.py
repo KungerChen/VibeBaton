@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import math
 from datetime import date, datetime, timezone
@@ -2292,6 +2293,12 @@ class UpgradeSlot(TypedDict):
     id: str
     from_spec: str
     to_spec: str
+
+
+def upgrade_fingerprint(scope: str, transition: str, slot: UpgradeSlot) -> str:
+    """Keep the legacy dismissal key separate from the exact position and both full specs."""
+    fields = [scope, transition, slot["kind"], slot["id"], slot["from_spec"], slot["to_spec"]]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
 class UpgradePrice(TypedDict):
