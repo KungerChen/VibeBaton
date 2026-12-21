@@ -275,6 +275,8 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("PUT", re.compile(r"/api/studio-settings"), "_put_studio_settings"),
     ("GET", re.compile(r"/api/studio-settings/regression"), "_get_regression_settings"),
     ("PUT", re.compile(r"/api/studio-settings/regression"), "_put_regression_settings"),
+    ("GET", re.compile(r"/api/studio-settings/pty-quota"), "_get_pty_quota_settings"),
+    ("PUT", re.compile(r"/api/studio-settings/pty-quota"), "_put_pty_quota_settings"),
     ("POST", re.compile(r"/api/studio/restart"), "_post_studio_restart"),
     ("GET", re.compile(r"/api/scene-mode"), "_get_scene_mode"),
     ("PUT", re.compile(r"/api/scene-mode"), "_put_scene_mode"),
@@ -938,6 +940,8 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     "_post_studio_restart",
     "_get_regression_settings",
     "_put_regression_settings",
+    "_get_pty_quota_settings",
+    "_put_pty_quota_settings",
 })
 
 
@@ -4904,6 +4908,32 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest(str(exc)) from exc
         except OSError:
             self._send_json(500, {"error": "Studio settings could not be saved"})
+            return
+        self._send_json(200, settings)
+
+    def _get_pty_quota_settings(self) -> None:
+        self._send_json(200, studio_settings.pty_quota_probe_settings(self.server.credentials_path))
+
+    def _put_pty_quota_settings(self) -> None:
+        payload = self._read_json_body()
+        unknown = sorted(set(payload) - {"enabled", "auto_probe", "interval_minutes"})
+        if unknown:
+            raise _BadRequest(f"Unknown PTY quota setting(s): {', '.join(unknown)}")
+        if not payload:
+            raise _BadRequest("At least one PTY quota setting must be provided")
+        kwargs: dict[str, object] = {}
+        for key in ("enabled", "auto_probe", "interval_minutes"):
+            if key in payload:
+                kwargs[key] = payload[key]
+        try:
+            with self.server.config_lock:
+                settings = studio_settings.save_pty_quota_probe_settings(
+                    self.server.credentials_path, **kwargs,
+                )
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        except OSError:
+            self._send_json(500, {"error": "PTY quota settings could not be saved"})
             return
         self._send_json(200, settings)
 

@@ -18,6 +18,9 @@ MAX_DISMISSED_MODEL_UPGRADES = 200
 DEFAULT_MOTION_PREFERENCE = "system"
 VALID_MOTION_PREFERENCES = ("system", "full", "reduced")
 DEFAULT_OPENCODE_USE_GO = True
+MIN_PTY_QUOTA_PROBE_INTERVAL_MIN = 1
+MAX_PTY_QUOTA_PROBE_INTERVAL_MIN = 1440
+DEFAULT_PTY_QUOTA_PROBE_INTERVAL_MIN = 15
 _UNSET = object()
 # An organization-scoped Anthropic key must name a workspace on every Claude API request.
 ANTHROPIC_API_HOST = "api.anthropic.com"
@@ -270,3 +273,61 @@ def save_opencode_use_go(credentials_path: Path, value: object) -> bool:
         raise ValueError("opencode_use_go must be a boolean")
     _write(credentials_path, {**_document(credentials_path), "opencode_use_go": value})
     return value
+
+
+def _pty_quota_bool(value: object) -> bool:
+    return value if isinstance(value, bool) else False
+
+
+def _pty_quota_interval_minutes(value: object) -> int:
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and MIN_PTY_QUOTA_PROBE_INTERVAL_MIN <= value <= MAX_PTY_QUOTA_PROBE_INTERVAL_MIN
+    ):
+        return value
+    return DEFAULT_PTY_QUOTA_PROBE_INTERVAL_MIN
+
+
+def pty_quota_probe_settings(credentials_path: Path) -> dict[str, int | bool]:
+    """Return PTY quota probe settings, falling back to defaults for missing or invalid values."""
+    document = _document(credentials_path)
+    return {
+        "enabled": _pty_quota_bool(document.get("experimental_pty_quota_probe")),
+        "auto_probe": _pty_quota_bool(document.get("experimental_pty_quota_auto")),
+        "interval_minutes": _pty_quota_interval_minutes(document.get("experimental_pty_quota_interval_min")),
+    }
+
+
+def save_pty_quota_probe_settings(
+    credentials_path: Path,
+    *,
+    enabled: object = _UNSET,
+    auto_probe: object = _UNSET,
+    interval_minutes: object = _UNSET,
+) -> dict[str, int | bool]:
+    """Validate and atomically store PTY quota probe settings; raise ValueError for invalid values."""
+    if enabled is _UNSET and auto_probe is _UNSET and interval_minutes is _UNSET:
+        raise ValueError("At least one PTY quota probe setting must be provided")
+    updates: dict[str, object] = {}
+    if enabled is not _UNSET:
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean")
+        updates["experimental_pty_quota_probe"] = enabled
+    if auto_probe is not _UNSET:
+        if not isinstance(auto_probe, bool):
+            raise ValueError("auto_probe must be a boolean")
+        updates["experimental_pty_quota_auto"] = auto_probe
+    if interval_minutes is not _UNSET:
+        if (
+            not isinstance(interval_minutes, int)
+            or isinstance(interval_minutes, bool)
+            or not MIN_PTY_QUOTA_PROBE_INTERVAL_MIN <= interval_minutes <= MAX_PTY_QUOTA_PROBE_INTERVAL_MIN
+        ):
+            raise ValueError(
+                "interval_minutes must be an integer from "
+                f"{MIN_PTY_QUOTA_PROBE_INTERVAL_MIN} to {MAX_PTY_QUOTA_PROBE_INTERVAL_MIN}"
+            )
+        updates["experimental_pty_quota_interval_min"] = interval_minutes
+    _write(credentials_path, {**_document(credentials_path), **updates})
+    return pty_quota_probe_settings(credentials_path)
