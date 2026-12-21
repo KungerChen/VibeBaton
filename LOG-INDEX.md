@@ -552,3 +552,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261220-114200-phase34a-notify-inbox | 2026-12-20 | Phase 34a：失败通知后置、零依赖安静时段、#03 手机签收、#05 定位协议、收件箱/晨报合一与 #09 在途审核 | [LOG.md](LOG.md#20261220-114200-phase34a-notify-inbox) | 已终审，待合入推送
 20261220-121500-phase34b-run-queries-chat | 2026-12-20 | Phase 34b：共享只读查询层、四态分诊、get_run_facts、拔除 DOM 爬虫、运行级对话、3 套配方与非默认「先给结论」 | [LOG.md](LOG.md#20261220-121500-phase34b-run-queries-chat) | 已终审，准备合入推送
 20261220-124200-phase34c-controlled-cards | 2026-12-20 | Phase 34c：无 handler 锁内助手、显式 local_desktop、受控决策卡（排除 /finalize）、受控恢复卡与远端桌面守卫 | [LOG.md](LOG.md#20261220-124200-phase34c-controlled-cards) | 已终审，准备合入推送
+20261220-180000-fix-review-parts-win-acl | 2026-12-20 | 修复 Windows 下 review_parts.py 使用 mkdtemp 剥离继承 ACL 导致沙箱审校拒绝访问；新增 Windows icacls 回归与 WIN-015 经验 | [LOG.md](LOG.md#20261220-180000-fix-review-parts-win-acl) | 已自测，待全量回归与合入

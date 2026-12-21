@@ -168,6 +168,9 @@
 - 新进程退出时旧端口仍能返回 200，启用远程认证时未登录也能收到 401。仅凭状态码可能认错实例。
 - 桌面启动器要核对存活子进程、本次启动标识、工作区与版本，前端校验同时覆盖输入和产物。保留时间戳替换文件、损坏资源以及启动子进程提前退出都要单独测。
 - 实际验证从桌面快捷方式进入，核对服务父进程、版本、运行标识和四层检查。见[桌面启动记录](../LOG.md#20261219-075824-studio-startup)。
+<!-- lesson: WIN-015 | Windows mkdtemp 剥离继承 ACL 导致沙箱审校拒绝访问 | mkdtemp ACL NTFS 沙箱 Permission denied review_parts | src/vibebaton/review_parts.py, tests/test_review_parts.py -->
+- Windows 上 Python 3.12+ 的 `tempfile.mkdtemp` 会以 `0o700` 创建受保护 DACL，剥离父目录继承的 NTFS ACE（包括 `CodexSandboxUsers`），导致只读沙箱审校进程读取 `manifest.json` 时报 `Permission denied`。
+- 凡需由受限沙箱子进程读取的运行期子目录，在 Windows 上改用 `secrets.token_hex` + `Path.mkdir(exist_ok=False)` 原子创建以继承父目录现有 ACL（不得弱化权限或调用 `icacls /grant`），POSIX 仍保留 `tempfile.mkdtemp`。见[Windows ACL 修复记录](../LOG.md#20261220-180000-fix-review-parts-win-acl)。
 
 ---
 

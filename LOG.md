@@ -7194,3 +7194,17 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - 前端（`web/src` 零改动）：`typecheck` 零错误，`vitest run` `205/205` 文件、`3,380/3,380` 用例通过，`build -- --configLoader runner` 成功，`gen_studio_locations.py --check` 通过，`SYNC_JS_GZIP9=568,876` 字节（`≤ 595,000`）。
   - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/phase34c-controlled-cards`（提交 `b7ce2204`）通过，310 模块（WSL2 306 + Windows 15），4,563 例（4,556 通过，7 跳过，0 失败），268.075s；报告 `.git/vibebaton-regression/wsl-runs/b7ce2204ad61-9424f085f747/report.json`，SHA256 `63e61e8bfab221278b00a0a853c31a7fb348eea89f5dde88c7209ef236b9b2af`。
   - Claude Fable 5.2（Medium）首轮审查提出 1 项阻断（B1：`resolve_decision` 绑定开启时而非当前 `policy_version`），全部修复后复审结论 **`PASS_WITH_NOTES`**（无阻塞）。
+<a id="20261220-180000-fix-review-parts-win-acl"></a>
+## 20261220-180000-fix-review-parts-win-acl  修复引擎 Windows `review_parts.py` ACL 缺陷
+
+- 2026-12-20 18:00 PST。基线 `cc76f495`，分支 `fix/review-parts-windows-acl`，隔离工作树 `D:\Projects\VibeBaton-wt-win-acl`。
+- **根因**：Windows 上 Python 3.12+ 的 `tempfile.mkdtemp(prefix="review-", dir=root.resolve())` 会调用 `os.mkdir(path, 0o700)` 创建受保护 DACL，剥离父目录继承的 NTFS ACE（包括 `CodexSandboxUsers`），导致只读沙箱审校子进程读取 `manifest.json` 时报 `Permission denied`。
+- **改法**：
+  - `src/vibebaton/review_parts.py`：新增 `_create_review_dir(root: Path) -> Path`，在 Windows（`os.name == "nt"`）上用 `secrets.token_hex(8)` + `Path.mkdir(exist_ok=False)`（最多 16 次重试）原子创建 `review-<16位十六进制>` 子目录以继承运行目录既有 NTFS ACL（不调用 `icacls /grant`，不弱化权限，零外部依赖）；POSIX 继续使用 `tempfile.mkdtemp`。
+  - `tests/test_review_parts.py`：新增 `@unittest.skipUnless(os.name == "nt", "Windows NTFS ACL check")` 用例 `test_windows_review_dir_inherits_parent_acl`，以 `Path.mkdir` 建立带继承 ACE 的临时父目录，通过 `icacls` 验证 `ReviewParts.create()` 创建的子目录保留 `(I)` 继承 ACE 且 `verify()` 通过。
+  - `docs/ENGINEERING_LESSONS.md`：新增 `WIN-015` 并重建核对 `docs/ENGINEERING_LESSONS_INDEX.json`（共 80 条）。
+- **验证**：
+  - `python scripts/search_lessons.py --build` / `--check` 通过（80 条）。
+  - 定向 WSL2 + Windows 补验（`run_tests_parallel.py test_review_parts test_repair_review test_stdlib_only test_search_lessons`）：98/98 通过（Report SHA256 `dc6d695a641e2332775a82af91c0734fd964573eb87a4105a625867ab89f0a5f`）。
+  - Windows 原生 CPython（`python -B -X utf8 -m unittest tests.test_review_parts -v`）：6/6 通过，`test_windows_review_dir_inherits_parent_acl` 实跑 `ok`。
+  - `size_budget.py --base cc76f495`：生产 `+20`（`162,086 → 162,106`）、测试 `+30`（`204,430 → 204,460`）、合计 `+50`；`web_server.py` 与 `engine.py` 均为 `+0`，无新增超 1,500 行生产文件。

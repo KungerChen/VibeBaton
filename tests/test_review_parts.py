@@ -1,5 +1,9 @@
 import hashlib
 import json
+import os
+import secrets
+import shutil
+import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
@@ -44,6 +48,32 @@ class ReviewPartsTests(unittest.TestCase):
         packet.manifest.write_text(json.dumps(index))
         with self.assertRaises(SplitError):
             packet.verify()
+
+    @unittest.skipUnless(os.name == "nt", "Windows NTFS ACL check")
+    def test_windows_review_dir_inherits_parent_acl(self):
+        # Use Path.mkdir rather than TemporaryDirectory because Python 3.12+
+        # mkdtemp creates a protected DACL without inherited ACEs on Windows.
+        test_root = Path(tempfile.gettempdir()) / f"vb-acl-test-{secrets.token_hex(6)}"
+        test_root.mkdir(exist_ok=False)
+        self.addCleanup(shutil.rmtree, test_root, True)
+
+        parent_acl = subprocess.run(
+            ["icacls", str(test_root)], capture_output=True, text=True, check=True
+        )
+        self.assertIn("(I)", parent_acl.stdout)
+
+        files = {"F1": "content"}
+        text = json.dumps(dict(criteria=["ok"], artifacts=files, approvals=[]),
+                          ensure_ascii=False, separators=(",", ":"))
+        packet = ReviewParts.create(test_root, text, files)
+        self.assertTrue(packet.manifest.parent.name.startswith("review-"))
+        self.assertEqual(packet.manifest.parent.parent, test_root.resolve())
+        packet.verify()
+
+        review_acl = subprocess.run(
+            ["icacls", str(packet.manifest.parent)], capture_output=True, text=True, check=True
+        )
+        self.assertIn("(I)", review_acl.stdout)
 
     def test_transport_is_checked_for_every_seat(self):
         providers = {p.name: p for p in (

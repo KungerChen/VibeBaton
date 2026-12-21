@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import secrets
 import stat
 import tempfile
 from dataclasses import dataclass
@@ -57,6 +59,24 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _create_review_dir(root: Path) -> Path:
+    base = root.resolve()
+    if os.name != "nt":
+        return Path(tempfile.mkdtemp(prefix="review-", dir=base))
+    # Windows Python 3.12+ tempfile.mkdtemp(..., 0o700) sets a protected DACL
+    # that strips inherited parent ACEs (e.g. CodexSandboxUsers), blocking
+    # read-only sandboxed reviewers. Path.mkdir(exist_ok=False) uses atomic
+    # CreateDirectoryW and inherits the run directory's exact NTFS ACL.
+    for _ in range(16):
+        candidate = base / f"review-{secrets.token_hex(8)}"
+        try:
+            candidate.mkdir(exist_ok=False)
+            return candidate
+        except FileExistsError:
+            continue
+    raise OSError("unable to allocate unique review directory")
+
+
 @dataclass(frozen=True)
 class ReviewParts:
     manifest: Path
@@ -67,7 +87,7 @@ class ReviewParts:
     def create(cls, root: Path, text: str, artifacts: Mapping[str, str]) -> ReviewParts:
         data = text.encode()
         try:
-            directory = Path(tempfile.mkdtemp(prefix="review-", dir=root.resolve()))
+            directory = _create_review_dir(root)
             (directory / "full.json").write_bytes(data)
             parts = []
             for source, section in _sections(text, artifacts):
