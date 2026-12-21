@@ -1,0 +1,136 @@
+.launch-policy {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: var(--fs-body);
+}
+
+.launch-policy__control {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.launch-policy__heading {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.launch-policy__title {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.launch-policy__description {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+}
+
+.launch-policy__blocked {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--status-failed-border);
+  border-radius: 0.5rem;
+  background: var(--status-failed-soft);
+  color: var(--status-failed);
+  overflow-wrap: anywhere;
+}
+
+.launch-policy__blocked-title,
+.launch-policy__blocked-body {
+  margin: 0;
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+}
+
+.launch-policy__blocked-title {
+  font-weight: var(--fw-strong);
+}
+
+.launch-policy__blocked-list {
+  margin: 0;
+  padding-left: 1rem;
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}
+
+.launch-policy__blocked code {
+  font-family: var(--font-mono);
+  font-size: inherit;
+}
+
+.launch-policy__fallbacks {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.launch-policy__subheading {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-strong);
+}
+
+.launch-policy__role-list {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.launch-policy__role {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+  font-size: var(--fs-meta);
+  line-height: 1.45;
+}
+
+.launch-policy__role-name {
+  color: var(--muted-foreground);
+}
+
+.launch-policy__chain {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem;
+  min-width: 0;
+  color: var(--text-strong);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.launch-policy__fallback {
+  color: var(--muted-foreground);
+}
+
+.launch-policy__arrow {
+  color: var(--muted-foreground);
+}
+
+.launch-policy__empty {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+@media (max-width: 375px) {
+  .launch-policy__control {
+    flex-direction: column;
+  }
+}

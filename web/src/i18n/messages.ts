@@ -743,6 +743,25 @@ function recommendationMessages(locale: Locale) {
   };
 }
 
+function launchPolicyMessages(locale: Locale) {
+  const text = textFor(locale);
+  return {
+    title: text('Subscription-only mode', '仅用已确认套餐'),
+    description: text(
+      'When on, this run uses subscription tools only. If one hits its limit, it will not switch to a pay-as-you-go API channel.',
+      '开启后，本次运行只使用已确认套餐渠道；额度用尽或限流时，不会切换到按量 API 渠道。',
+    ),
+    fallbackTitle: text('Channel fallback order', '渠道备用顺序'),
+    fallbackAria: text('Channel fallback summary', '渠道备用摘要'),
+    empty: text('No roles in this lineup yet.', '当前阵容还没有角色。'),
+    blockedTitle: text('This lineup includes pay-as-you-go channels', '当前阵容包含按量渠道'),
+    blockedBody: text(
+      'Turn the switch off, or change these channels to subscription tools before starting.',
+      '请关闭此开关，或先将以下渠道换成套餐工具后再启动。',
+    ),
+  };
+}
+
 // M3 Guided contract: all new Guided leaf copy lives under guided.m3.
 function guidedM3Messages(locale: Locale) {
   const text = textFor(locale);
@@ -826,6 +845,7 @@ function guidedM3Messages(locale: Locale) {
       reload: text('Reload session', '重新加载会话'),
     },
     launch: launchMessages(locale),
+    launchPolicy: launchPolicyMessages(locale),
     lineup: lineupMessages(locale),
     recommendation,
     workflowSwitch: {
