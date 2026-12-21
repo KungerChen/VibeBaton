@@ -89,7 +89,11 @@ class RepairScopeTests(unittest.TestCase):
         template = (Path(__file__).parents[1] / "src/vibebaton/prompts/repair_v1_worker.md").read_text("utf8")
         example = json.loads(template.split("```json")[1].split("```")[0])
         paths = tuple(replace(PATH, path=p) for p in example["repairs"][0]["files"])
-        validate_repair_receipt(example, replace(SCOPE, outer=OuterScope(("**",)), paths=paths))
+        fenced_scope = replace(SCOPE, outer=OuterScope(("**",)), paths=paths)
+        validate_repair_receipt(example, fenced_scope)
+        validate_repair_receipt(f"```json\n{json.dumps(example)}\n```\n", fenced_scope)
+        with self.assertRaises(SchemaValidationError):
+            validate_repair_receipt(f"Note:\n```json\n{json.dumps(example)}\n```", fenced_scope)
 
     def test_exact_intersection(self):
         for path in ("ui/i.tsx", "ui/d.tsx", "ui/[ID].tsx", "ui/other.tsx"):
