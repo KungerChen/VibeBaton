@@ -328,6 +328,16 @@ describe('model upgrades on the launch card', () => {
     expect(next.lineup?.model_overrides?.bulk_worker).toBe(SLOTS.runRole.to_spec);
   });
 
+  test('persistent-only upgrade with nothing checked disables apply instead of hiding', async () => {
+    const { render, button, api, container } = card();
+    const persistentOnly = { ...sol, slots: [SLOTS.projectRole] };
+    api.queryModelUpgrades.mockResolvedValue({ upgrades: [persistentOnly], refreshing: false });
+    await render();
+    expect(propsOf(button(copy.apply)).disabled).toBe(true);
+    expect(propsOf(button(copy.all)).disabled).toBe(true);
+    expect(container.textContent).toContain(sol.to_label);
+  });
+
   test('individual role selection leaves other slots alone and needs no file writes', async () => {
     const { render, click, choose, api, applied, request } = card();
     await render();

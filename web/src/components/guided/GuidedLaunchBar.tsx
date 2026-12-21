@@ -728,7 +728,9 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
         session.onSkip(ids);
         if (active.current) { setHidden(previous => [...previous, ...ids]); setChosen(null); }
       } else {
-        const outcome = await onReplace(targets, selectionFor(targets), results);
+        const selection = selectionFor(targets);
+        if (!selection.legacy && !selection.slots.length) return;
+        const outcome = await onReplace(targets, selection, results);
         if (!active.current) return;
         if (outcome.results) setResults(previous => ({ ...previous, ...outcome.results }));
         if (outcome.changed?.length) setSavedFallbacks(previous => [...new Set([...previous, ...outcome.changed!])]);
@@ -811,9 +813,12 @@ function UpgradeNotice({ context, session, pending, applying, onReplace, refresh
           </div>;
         })}
         <div className="guided-launch-bar__confirm-actions">
-          <button type="button" className="guided-setup__button" disabled={disabled}
+          <button type="button" className="guided-setup__button"
+            disabled={disabled || (!selectionFor(visible).legacy && !selectionFor(visible).slots.length)}
             onClick={() => void perform('replace', visible)}>{copy.all}</button>
-          <button type="button" className="guided-setup__button" disabled={disabled || !(chosen ? selected.length : visible.length)}
+          <button type="button" className="guided-setup__button"
+            disabled={disabled || !(chosen ? selected.length : visible.length)
+              || (!selectionFor(chosen ? selected : visible).legacy && !selectionFor(chosen ? selected : visible).slots.length)}
             onClick={() => void perform('replace', chosen ? selected : visible)}>{copy.apply}</button>
           {chosen === null ? <button type="button" className="guided-setup__button" disabled={disabled}
             onClick={() => setChosen([])}>{copy.choose}</button> : null}

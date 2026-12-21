@@ -150,3 +150,31 @@ test('arrow keys move the active option, Enter selects, Escape closes and refocu
   expect(ui.trigger.getAttribute('aria-expanded')).toBe('false');
   expect(ui.doc.activeElement === ui.trigger, 'ui.doc.activeElement').toBe(true);
 });
+
+test('outside pointerdown closes picker and opening a second picker closes the first', async () => {
+  const ui = await mount();
+  await ui.open();
+  expect(ui.trigger.getAttribute('aria-expanded')).toBe('true');
+  const outside = ui.doc.createElement('button');
+  ui.doc.body.appendChild(outside);
+  await act(async () => {
+    outside.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    await Promise.resolve();
+  });
+  expect(ui.trigger.getAttribute('aria-expanded')).toBe('false');
+
+  await ui.open();
+  const secondHost = ui.doc.createElement('div');
+  ui.doc.body.appendChild(secondHost);
+  const { createRoot } = await import('react-dom/client');
+  const secondRoot = createRoot(secondHost as unknown as HTMLElement);
+  try {
+    await act(async () => { secondRoot.render(createElement(ModelPicker, { options: OPTIONS, value: '', onChange: vi.fn(), locale: 'en' })); });
+    const triggers = ui.doc.body.querySelectorAll('button[aria-haspopup="listbox"]');
+    await act(async () => { (propsOf(triggers[triggers.length - 1]).onClick as () => void)(); });
+    expect(ui.trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(triggers[triggers.length - 1].getAttribute('aria-expanded')).toBe('true');
+  } finally {
+    await act(async () => { secondRoot.unmount(); });
+  }
+});

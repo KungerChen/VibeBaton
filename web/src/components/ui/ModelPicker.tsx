@@ -60,6 +60,8 @@ export function formatWindow(tokens: number | null): string | null {
   return String(tokens);
 }
 
+let activeDismiss: (() => void) | null = null;
+
 function focusOnMount(node: HTMLInputElement | null) {
   node?.focus();
 }
@@ -73,6 +75,7 @@ export function ModelPicker({
   const baseId = useId();
   const listId = `${baseId}-list`;
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -106,15 +109,33 @@ export function ModelPicker({
   }, [open, activeId]);
 
   function show() {
+    if (activeDismiss && activeDismiss !== dismiss) activeDismiss();
+    activeDismiss = dismiss;
     const current = rows.findIndex(row => row.kind === 'option' ? row.option.id === value : row.kind === 'auto' && !value);
     setActive(Math.max(0, current));
     setOpen(true);
   }
 
   function dismiss() {
+    if (activeDismiss === dismiss) activeDismiss = null;
     setOpen(false);
     setQuery('');
   }
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointerDown(event: Event) {
+      const target = event.target as Node | null;
+      const popover = searchRef.current?.parentElement;
+      if (target && (triggerRef.current?.contains(target) || popover?.contains(target))) return;
+      dismiss();
+    }
+    document.addEventListener?.('pointerdown', onPointerDown, true);
+    return () => {
+      document.removeEventListener?.('pointerdown', onPointerDown, true);
+      if (activeDismiss === dismiss) activeDismiss = null;
+    };
+  }, [open]);
 
   function close() {
     dismiss();
@@ -167,7 +188,7 @@ export function ModelPicker({
       <Popover open={open} anchorRef={triggerRef} onClose={dismiss} className="model-picker__popover"
         aria-label={ariaLabel ?? copy.placeholder}>
         <input
-          ref={focusOnMount}
+          ref={node => { searchRef.current = node; focusOnMount(node); }}
           className="model-picker__search"
           type="text"
           role="combobox"
