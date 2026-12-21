@@ -204,6 +204,13 @@ class MilestoneTemplateTests(unittest.TestCase):
         review = self.accept(raw, ctx)
         self.assertEqual(review.reviews[-1].review.resolved_deferral_ids, ("D1",))
 
+    def test_review_templates_forbid_shell_commands(self):
+        for template in (TASK_TEMPLATE, MILESTONE_TEMPLATE):
+            with self.subTest(template=template.name):
+                text = template.read_text(encoding="utf-8")
+                self.assertIn("Do not run shell or terminal commands", text)
+                self.assertIn("read-only file tools only", text)
+
 
 if __name__ == "__main__":
     unittest.main()

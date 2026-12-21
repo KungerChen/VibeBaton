@@ -7209,3 +7209,15 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - Windows 原生 CPython（`python -B -X utf8 -m unittest tests.test_review_parts -v`）：6/6 通过，`test_windows_review_dir_inherits_parent_acl` 实跑 `ok`。
   - `size_budget.py --base cc76f495`：生产 `+20`（`162,086 → 162,106`）、测试 `+30`（`204,430 → 204,460`）、合计 `+50`；`web_server.py` 与 `engine.py` 均为 `+0`，无新增超 1,500 行生产文件。
   - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref fix/review-parts-windows-acl`（提交 `ac26ade3`）通过，310 模块（WSL2 306 + Windows 16），4,564 例（4,557 通过，7 跳过，0 失败），149.348s；Windows 专项含 `test_review_parts.py` 6/6；报告 `.git/vibebaton-regression/wsl-runs/ac26ade3a65a-981b989566ce/report.json`，SHA256 `a43040e244879ea24a9ce57a5813fee5fc310b5139888f8636ad1f184c403609`。
+<a id="20261221-055000-fix-agy-readonly-review"></a>
+## 20261221-055000-fix-agy-readonly-review  修复 `agy_sub` 只读审查模式拒绝 shell 命令导致空响应
+
+- 2026-12-21 05:50 PST。基线 `20447633`，分支 `fix/agy-readonly-review-no-shell`，隔离工作树 `D:\Projects\VibeBaton-wt-agy-review`。
+- **根因**：`panel_isolation.py:50` 为 `agy` 只读审查传入 `--mode plan --sandbox`（不含 `--dangerously-skip-permissions`），无头执行进入 `request-review` 权限模式，放行 `read_file` 但拒绝 `run_command`/`Bash`（即使只读 `git status`/`git diff`），并以 `denied_actions`、空 `response` 结束（退出码 0），被引擎判为 `review_unavailable (cli_error)`。
+- **改法**：
+  - `prompts/repair_v1_task_review.md` 与 `prompts/repair_v1_milestone_review.md`：保留 `--mode plan --sandbox` 只读隔离不变，在 `Do not edit code or assign IDs.` 后明确补充 `Do not run shell or terminal commands; inspect the supplied diff, gate receipts, and repository files with read-only file tools only.`。
+  - `tests/test_repair_milestone_template.py`：新增 `test_review_templates_forbid_shell_commands`，锁定两份模板均禁止终端命令并要求只用只读文件工具。
+  - `docs/ENGINEERING_LESSONS.md`：新增 `CLI-006` 并重建核对 `docs/ENGINEERING_LESSONS_INDEX.json`（共 81 条）。
+- **验证**：
+  - 真实 `agy --model gemini-4-neon --effort high --mode plan --sandbox --output-format json` 探针实测（21.4s）：`status: "SUCCESS"`，无 `denied_actions`，直接读取文件核验并返回完整合法审查 JSON（`verdict: "PASS"`）。
+  - `python scripts/search_lessons.py --build` / `--check` 通过（81 条）。

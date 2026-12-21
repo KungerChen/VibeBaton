@@ -119,6 +119,10 @@
 - 先识别 Claude 驱动和完整事件流。仅当通知字段、次数合法，同一会话最后一条是唯一成功结果且有正文时，才略过该通知。其他错误照常阻断。
 - 回放 144 条真实事件，核对答复和用量。再测跨会话、缺少终态和夹带错误。见 [20261220-052200-studio-wsl-signoff](../LOG.md#20261220-052200-studio-wsl-signoff)。
 
+<!-- lesson: CLI-006 | agy 只读审查模式拒绝 shell 命令导致空响应 | agy denied_actions request-review Bash 空响应 plan sandbox task_review | prompts/repair_v1_task_review.md, prompts/repair_v1_milestone_review.md, tests/test_repair_milestone_template.py | CLI-002 -->
+- `agy --mode plan --sandbox` 在无头只读审查时放行只读文件工具（如 `read_file`），但会以 `request-review` 拒绝 `run_command`/`Bash` 并以 `denied_actions`、空 `response` 结束（退出码仍为 0），被引擎判为 `review_unavailable (cli_error)`。
+- 严禁为只读审查添加 `--dangerously-skip-permissions`；必须在 `repair_v1_task_review.md` 与 `repair_v1_milestone_review.md` 明确禁止运行 shell/terminal 命令，要求仅用只读文件工具检查提供的 diff、门禁回执与仓库文件。见 [20261221-055000-fix-agy-readonly-review](../LOG.md#20261221-055000-fix-agy-readonly-review)。
+
 ---
 
 ## 三、Windows 平台与子进程专项避坑
