@@ -36,7 +36,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from vibebaton import RESOURCE_ROOT
 from . import (
-    __version__, agy_quota, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
+    __version__, agy_quota, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, dispatch_policy,
+    evidence, guided_session,
     handoff, live_output, model_catalog, model_upgrades, panel_ranking, presets, pricing, rfc_format, run_queries, scene_mode, signoff_diff,
     studio_settings,
     studio_startup,
@@ -1260,6 +1261,19 @@ def _request_flag(payload: dict[str, Any], key: str) -> bool:
     if not isinstance(value, bool):
         raise _BadRequest(f"{key} must be a boolean")
     return value
+
+
+def _blocked_subscription_providers(lineup: dict[str, Any], config: BatonConfig) -> list[str]:
+    providers: list[str] = []
+    for role, provider in lineup.get("roles", {}).items():
+        providers.append(provider)
+        role_config = config.roles.get(role)
+        if role_config is not None:
+            providers.extend(target.provider for target in role_config.fallback)
+    return sorted({
+        provider for provider in providers
+        if isinstance(provider, str) and not dispatch_policy.is_confirmed_subscription_provider(provider)
+    })
 
 
 def _launch_scenes(payload: dict[str, Any], lineup: dict[str, Any] | None) -> scene_mode.SceneTable | None:
@@ -6746,9 +6760,23 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("mode must be overnight, interactive or panel")
         approval_policy = self._launch_approval_policy(mode, payload)
         cross_review = _request_flag(payload, "cross_review")
+        if "subscription_only" in payload:
+            subscription_only = _request_flag(payload, "subscription_only")
+        else:
+            with self.server.config_lock:
+                subscription_only = self.server.loader.current.policies.subscription_only
         selected_lineup = self._structured_lineup(payload["lineup"]) if "lineup" in payload else None
         if selected_lineup is not None and ("role_providers" in payload or "model_overrides" in payload):
             raise _BadRequest("lineup cannot be combined with role_providers or model_overrides")
+        if subscription_only and selected_lineup is not None:
+            with self.server.config_lock:
+                blocked_providers = _blocked_subscription_providers(selected_lineup, self.server.loader.current)
+            if blocked_providers:
+                self._send_json(400, {
+                    "error": "subscription_only blocks non-subscription providers: " + ", ".join(blocked_providers),
+                    "blocked_providers": blocked_providers,
+                })
+                return
         preset = payload.get("preset")
         if preset is not None and not isinstance(preset, str):
             raise _BadRequest("preset must be a string or null")
@@ -6818,6 +6846,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             }
         effective_lineup = selected_lineup or self._effective_lineup(overrides)
         selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
+        selection["subscription_only"] = subscription_only
         guided = self._run_expected is not None or selected_lineup is not None
         if "unattended" in payload or (guided and self.server.loader.current.unattended.enabled):
             if not self._run_expected:
