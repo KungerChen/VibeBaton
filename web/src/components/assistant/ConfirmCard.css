@@ -4,8 +4,8 @@
   min-width: 0;
   padding: 0.75rem;
   border: 1px solid var(--card-border, var(--border));
-  border-radius: 0.75rem;
-  background: var(--background);
+  border-radius: var(--radius-lg);
+  background: var(--card);
   color: var(--foreground);
   font-size: var(--fs-meta);
   line-height: 16px;
@@ -31,7 +31,7 @@
 .assistant-confirm-card__scope-badge {
   display: inline-block;
   padding-inline: 0.5rem;
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   background: var(--muted);
   color: var(--muted-foreground);
   font-size: var(--fs-badge);

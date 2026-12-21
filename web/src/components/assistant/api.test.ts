@@ -110,6 +110,56 @@ describe('AssistantApiClient', () => {
     ]);
   });
 
+  test('decodes a question group and drops malformed ones without ending the stream', async () => {
+    const valid = {
+      question_group_id: 'a1b2c3d4e5f6', workspace_path: workspace.path, workspace_generation: workspace.generation,
+      questions: [{ id: 'q_1', prompt: 'Which database?', allow_custom: true, options: [
+        { id: 'opt_1', label: 'SQLite', description: 'Single file', recommended: true },
+        { id: 'opt_2', label: 'Postgres', recommended: false },
+      ] }],
+    };
+    const option = valid.questions[0].options[1];
+    const item = valid.questions[0];
+    const malformed: unknown[] = [
+      { ...valid, question_group_id: '' },
+      { ...valid, workspace_generation: '7' },
+      { ...valid, workspace_path: 7 },
+      { ...valid, questions: [] },
+      { ...valid, questions: Array(5).fill(item) },
+      { ...valid, questions: [item, item] },
+      { ...valid, questions: [{ ...item, allow_custom: 'yes' }] },
+      { ...valid, questions: [{ ...item, prompt: '  ' }] },
+      { ...valid, questions: [{ ...item, options: [option] }] },
+      { ...valid, questions: [{ ...item, options: [option, option] }] },
+      { ...valid, questions: [{ ...item, options: [{ ...option, recommended: true }, { ...option, id: 'opt_3', recommended: true }] }] },
+      { ...valid, questions: [{ ...item, options: [option, { ...option, id: 'opt_3', label: 3 }] }] },
+      { ...valid, questions: [{ ...item, options: [option, { ...option, id: 'opt_3', description: null }] }] },
+    ];
+    const done: ChatEvent = {
+      type: 'done', session_id: sessionId, text: 'Choose first.', stopped: false,
+      tier: 'page_only', references: [], usage: null, reported_cost_usd: null, workspace,
+    };
+    const body = malformed.map((payload) => `event: question\ndata: ${JSON.stringify({ session_id: sessionId, ...payload as object })}\n\n`).join('')
+      + 'event: question\ndata: {broken\n\n'
+      + `event: question\ndata: ${JSON.stringify(valid)}\n\n`
+      + `event: question\ndata: ${JSON.stringify({ session_id: sessionId, ...valid })}\n\n` + frame(done);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(eventStream(body));
+    const events: ChatEvent[] = [];
+
+    await new AssistantApiClient(fetch).startChat({ message: 'Plan it' }, (event) => events.push(event)).finished;
+
+    expect(events).toEqual([
+      { type: 'question', session_id: sessionId, question: {
+        groupId: valid.question_group_id, workspacePath: workspace.path, workspaceGeneration: workspace.generation,
+        status: 'pending', questions: [{ id: 'q_1', prompt: 'Which database?', allowCustom: true, options: [
+          { id: 'opt_1', label: 'SQLite', description: 'Single file', recommended: true },
+          { id: 'opt_2', label: 'Postgres' },
+        ] }],
+      } },
+      done,
+    ]);
+  });
+
   test('posts to encoded card routes and reads the workspace details from Studio', async () => {
     const executed = { status: 'executed', receipt: { daily_cost_limit: 0 } };
     const replay = { status: 'failed', reason: 'invalid_limits', replayed: true };

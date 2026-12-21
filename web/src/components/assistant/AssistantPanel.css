@@ -225,6 +225,24 @@
   color: var(--secondary-foreground);
 }
 
+/* Adjacent attachments from one answer read as a single block. */
+.assistant-panel__message[data-attachment-group='middle'],
+.assistant-panel__message[data-attachment-group='end'] {
+  margin-block-start: 0.25rem;
+}
+
+.assistant-panel__message:is([data-attachment-group='start'], [data-attachment-group='middle'])
+  > :is(.assistant-confirm-card, .assistant-boundary-card, .assistant-question-card) {
+  border-end-start-radius: 0.25rem;
+  border-end-end-radius: 0.25rem;
+}
+
+.assistant-panel__message:is([data-attachment-group='middle'], [data-attachment-group='end'])
+  > :is(.assistant-confirm-card, .assistant-boundary-card, .assistant-question-card) {
+  border-start-start-radius: 0.25rem;
+  border-start-end-radius: 0.25rem;
+}
+
 .assistant-panel__message--assistant > .markdown-view {
   gap: 0.625rem;
   font-size: inherit;

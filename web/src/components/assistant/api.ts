@@ -9,7 +9,8 @@ import type {
   AssistantSessionTelemetry, AssistantUsage,
   CardError, CardReceipt, CardResult, CardView, ChatEvent, ChatRequest, ChatStopResponse,
   ConfirmCardResult, DismissCardResult, LogRecord, LogSession, MemoryItem, MemoryOverview, PatchMemoryRequest,
-  ProbeResponse, RefreshCardResult, StudioDestination, WorkspaceDetails, WorkspaceIdentity,
+  ProbeResponse, QuestionItem, QuestionOption, QuestionView, RefreshCardResult, StudioDestination, WorkspaceDetails,
+  WorkspaceIdentity,
 } from './types';
 
 const ROOT = '/api/assistant';
@@ -112,6 +113,107 @@ function studioDestination(value: unknown): StudioDestination | undefined {
   if (route.view !== 'none') return route;
 }
 
+function text(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+// Mirror of assistant_questions.py. Lengths count code points like Python len().
+const QUESTION_FENCE = /`{3,}|~{3,}/;
+const QUESTION_URL = new RegExp(String.raw`(?:[a-z][a-z0-9+.-]*://|(?<![a-z0-9])//[^\s/]+|www\.`
+  + String.raw`|(?<![a-z0-9])(?:javascript|vbscript):\s*\S`
+  + String.raw`|(?<![a-z0-9])(?:http|https|ftp|ftps|ws|wss|mailto|tel|sms|facetime|facetime-audio|skype|sip|sips|xmpp`
+  + String.raw`|file|blob|about|urn|magnet|geo|callto|intent|news|irc|ircs):\S`
+  + String.raw`|(?<![a-z0-9])[a-z][a-z0-9+.-]*-(?:call|phone|sms|tel):\+[0-9][0-9().-]*`
+  + String.raw`|(?<![a-z0-9])[a-z][a-z0-9+.-]{1,20}:(?:[^\s@]+@[^\s@]+\.[^\s@]+|/\S|[^\s?]+\?[a-z0-9_.-]+=`
+  + String.raw`|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?(?:/\S*)?))`, 'i');
+const DATA_PREFIX = /(?<![a-z0-9])data:/gi;
+const MIME_TOKEN = "[!#$%&'*+\\-.^_`{|}~0-9A-Za-z]+";
+const MEDIA_TYPE = new RegExp(`^${MIME_TOKEN}/${MIME_TOKEN}$`);
+const DATA_PARAM = new RegExp(String.raw`^${MIME_TOKEN}=(?:${MIME_TOKEN}|"(?:\\.|[^"\\])*")$`);
+const CONTROL = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
+
+function dataHeader(rest: string): string[] | undefined {
+  const parts: string[] = [];
+  let start = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = 0; index < rest.length; index += 1) {
+    const char = rest[index];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === ';' || char === ',') {
+      parts.push(rest.slice(start, index).trim());
+      if (char === ',') return parts;
+      start = index + 1;
+    }
+  }
+}
+
+function isDataUrlHeader([head, ...params]: string[]): boolean {
+  if (!head && !params.length) return true;
+  if (head && !MEDIA_TYPE.test(head)) return false;
+  return params.every((param, index) => (param.toLowerCase() === 'base64' && index === params.length - 1)
+    || DATA_PARAM.test(param));
+}
+
+function hasUrl(value: string): boolean {
+  if (QUESTION_URL.test(value)) return true;
+  for (const match of value.matchAll(DATA_PREFIX)) {
+    const rest = value.slice(match.index + match[0].length);
+    if (!rest) continue;
+    if (!/^\s/.test(rest)) return true;
+    const parts = dataHeader(rest);
+    if (parts && isDataUrlHeader(parts)) return true;
+  }
+  return false;
+}
+
+function plainText(value: unknown, maximum: number, { multiline = false, required = true } = {}): value is string {
+  if (typeof value !== 'string' || (required && !value.trim()) || [...value].length > maximum) return false;
+  const checked = multiline ? value.replace(/[\n\t]/g, '') : value;
+  return !CONTROL.test(checked) && !QUESTION_FENCE.test(value) && !hasUrl(value);
+}
+
+function onlyFields(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key));
+}
+
+function questionOption(value: unknown, index: number): QuestionOption | undefined {
+  if (!isRecord(value) || !onlyFields(value, ['id', 'label', 'description', 'recommended'])
+    || value.id !== `opt_${index + 1}` || !plainText(value.label, 60)) return;
+  const { label, description, recommended } = value;
+  const id = `opt_${index + 1}`;
+  if ((description !== undefined && !plainText(description, 120, { required: false }))
+    || (recommended !== undefined && typeof recommended !== 'boolean')) return;
+  return { id, label, ...(description ? { description } : {}), ...(recommended ? { recommended } : {}) };
+}
+
+function questionItem(value: unknown, index: number): QuestionItem | undefined {
+  if (!isRecord(value) || !onlyFields(value, ['id', 'prompt', 'options', 'allow_custom'])
+    || value.id !== `q_${index + 1}` || !plainText(value.prompt, 300, { multiline: true })
+    || typeof value.allow_custom !== 'boolean'
+    || !Array.isArray(value.options) || value.options.length < 2 || value.options.length > 6) return;
+  const options = value.options.map(questionOption);
+  if (!options.every((option) => option !== undefined)
+    || options.filter((option) => option.recommended).length > 1) return;
+  return { id: `q_${index + 1}`, prompt: value.prompt, options, allowCustom: value.allow_custom };
+}
+
+/** Mirror the server contract. Any malformed part drops the whole group. */
+function questionView(payload: Record<string, unknown>): QuestionView | undefined {
+  const { question_group_id: groupId, workspace_path: workspacePath, workspace_generation: workspaceGeneration } = payload;
+  if (!onlyFields(payload, ['session_id', 'question_group_id', 'questions', 'workspace_path', 'workspace_generation'])
+    || typeof groupId !== 'string' || !/^[0-9a-f]{12}$/.test(groupId)
+    || !text(workspacePath) || !Number.isSafeInteger(workspaceGeneration)
+    || !Array.isArray(payload.questions) || payload.questions.length < 1 || payload.questions.length > 4) return;
+  const questions = payload.questions.map(questionItem);
+  if (!questions.every((question) => question !== undefined)) return;
+  return { groupId, questions, workspacePath, workspaceGeneration: workspaceGeneration as number, status: 'pending' };
+}
+
 /** The model listing error body still carries workspace choices and readiness. */
 export function assistantModelsFromError(error: unknown): AssistantModelsResponse | null {
   const data = error instanceof ApiError ? error.data : undefined;
@@ -134,15 +236,19 @@ function chatEvent(frame: string): ChatEvent | undefined {
     if (line.startsWith('event:')) type = line.slice(6).replace(/^ /, '');
     if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
   }
-  if (!data.length || !['status', 'delta', 'thinking_delta', 'tool', 'card', 'boundary', 'navigate', 'done', 'error'].includes(type)) return;
+  if (!data.length || !['status', 'delta', 'thinking_delta', 'tool', 'card', 'boundary', 'navigate', 'question', 'done',
+    'error'].includes(type)) return;
 
   let payload: unknown;
   try {
     payload = JSON.parse(data.join('\n'));
   } catch {
+    // A question is optional UI. A damaged one must not end the answer.
+    if (type === 'question') return;
     throw new ApiError(502, 'The assistant sent invalid event data');
   }
   if (!isRecord(payload) || typeof payload.session_id !== 'string' || !payload.session_id) {
+    if (type === 'question') return;
     throw new ApiError(502, 'The assistant event is missing a session ID');
   }
   const { session_id } = payload;
@@ -164,6 +270,10 @@ function chatEvent(frame: string): ChatEvent | undefined {
       return { type, session_id, navigate: { route: navigateNow ? { ...route, navigateNow: true } : route, label } };
     }
     return;
+  }
+  if (type === 'question') {
+    const question = questionView(payload);
+    return question && { type, session_id, question };
   }
   return { ...payload, type } as ChatEvent;
 }

@@ -420,6 +420,64 @@ describe('AssistantPanel', () => {
       .toEqual(['#/settings/providers', '#/blueprint']);
   });
 
+  test('joins adjacent attachments without changing the transcript structure', async () => {
+    const fixture = scriptedChats();
+    const { container } = await mountPanel(fixture.store, { typewriter: false });
+    await showReply(fixture, 'The first answer.',
+      { type: 'card', session_id: 'session-1', card: PREVIEW },
+      { type: 'card', session_id: 'session-1', card: NEXT_PREVIEW },
+      { type: 'navigate', session_id: 'session-1', navigate: { label: 'Blueprint', route: { view: 'blueprint' } } },
+    );
+    await showReply(fixture, 'The second answer.',
+      { type: 'navigate', session_id: 'session-1', navigate: { label: 'Providers', route: { view: 'settings', section: 'providers' } } });
+
+    const [list] = collectElements(container, (el) => el.tagName === 'OL' && el.hasAttribute('aria-live'));
+    expect(list.getAttribute('aria-live')).toBe('polite');
+    const messages = collectElements(list, (el) => el.tagName === 'LI' && el.hasAttribute('data-role'));
+    expect(messages.every((el) => el.parentNode === list)).toBe(true);
+    expect(messages.map((el) => [el.getAttribute('data-role'), el.getAttribute('data-attachment-group')])).toEqual([
+      ['user', null], ['assistant', null], ['card', 'start'], ['card', 'middle'], ['navigate', 'end'],
+      ['user', null], ['assistant', null], ['navigate', null],
+    ]);
+    const links = collectElements(container, (el) => el.tagName === 'A' && el.getAttribute('class') === 'assistant-navigate-link');
+    expect(links.map((el) => el.getAttribute('href'))).toEqual(['#/blueprint', '#/settings/providers']);
+    expect(collectElements(container, (el) => el.tagName === 'TH' && el.getAttribute('scope') === 'row').length)
+      .toBe(collectElements(container, (el) => el.tagName === 'TBODY').reduce((rows, body) =>
+        rows + collectElements(body, (el) => el.tagName === 'TR').length, 0));
+  });
+
+  test('answers a question card with one visible message bound to its workspace', async () => {
+    const fixture = scriptedChats();
+    fixture.store.setCurrentWorkspace(WORKSPACE);
+    const { container } = await mountPanel(fixture.store, { typewriter: false });
+    await showReply(fixture, 'One choice first.', { type: 'question', session_id: 'session-1', question: {
+      groupId: 'group-1', workspacePath: WORKSPACE.path, workspaceGeneration: WORKSPACE.generation, status: 'pending',
+      questions: [{ id: 'q_1', prompt: 'Which database?', allowCustom: true, options: [
+        { id: 'opt_1', label: 'SQLite' }, { id: 'opt_2', label: 'Postgres' },
+      ] }],
+    } });
+    await act(async () => { fixture.store.setDraft('half-written note'); });
+
+    const [item] = collectElements(container, (el) => el.tagName === 'LI' && el.getAttribute('data-role') === 'question');
+    expect(item.textContent).toContain('Which database?');
+    const [option] = collectElements(item, (el) => el.getAttribute('data-question-option') === 'opt_2');
+    await act(async () => { (propsOf(option).onClick as () => void)(); });
+
+    expect(fixture.startChat).toHaveBeenCalledTimes(2);
+    expect(fixture.startChat.mock.calls[1][0]).toMatchObject({
+      message: 'Which database?\n→ Postgres',
+      expected_workspace: { path: WORKSPACE.path, generation: WORKSPACE.generation },
+    });
+    expect(fixture.store.getSnapshot().draft).toBe('half-written note');
+    const roles = collectElements(container, (el) => el.tagName === 'LI' && el.hasAttribute('data-role'))
+      .map((el) => el.getAttribute('data-role'));
+    expect(roles).toEqual(['user', 'assistant', 'question', 'user', 'assistant']);
+    const [card] = collectElements(container, (el) => el.getAttribute('data-question-card') === 'true');
+    expect(card.getAttribute('data-status')).toBe('submitting');
+    expect(collectElements(card, (el) => el.hasAttribute('data-question-option'))
+      .every((el) => el.hasAttribute('disabled') || propsOf(el).disabled === true)).toBe(true);
+  });
+
   test('gives only the latest pending card the primary style and locks conflicting controls while confirming', async () => {
     const fixture = scriptedChats();
     const { confirmCard, dismissCard, store } = fixture;

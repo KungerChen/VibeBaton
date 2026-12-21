@@ -399,6 +399,20 @@ describe('ConfirmCard', () => {
     expect(tableCss).toContain('overflow-wrap: anywhere');
     expect(css).not.toMatch(/overflow-x\s*:/);
   });
+
+  test('shares the attachment card surface with the other assistant cards', async () => {
+    const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+    const css = readFileSync(new URL('./ConfirmCard.css', import.meta.url), 'utf8');
+    const card = css.slice(css.indexOf('.assistant-confirm-card {')).split('}')[0];
+
+    expect(card).toContain('border-radius: var(--radius-lg)');
+    expect(card).toContain('background: var(--card)');
+    expect(css).not.toMatch(/--warning|--status-waiting/);
+    const { html } = renderCard('en', {}, { ...baseCard, rows: [
+      { label: 'Budget profile', before: 'balanced', after: 'eco' }, { label: 'Limit', before: '1', after: '2' },
+    ] });
+    expect(html.match(/<th scope="row"/g) ?? []).toHaveLength(2);
+  });
 });
 
 test.each(['en', 'zh'] as const)('explains in %s that the action only works on the computer running Studio', (locale) => {

@@ -159,3 +159,18 @@ test.each([
   act(() => { vi.advanceTimersByTime(3000); });
   expect(location.hash).toBe('#/blueprint');
 });
+
+test('styles the link as a compact pill in both themes, never as underlined text', async () => {
+  const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+  const css = readFileSync(new URL('./NavigateLink.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rule = (selector: string) => css.slice(css.indexOf(`${selector} {`)).split('}')[0];
+
+  expect(css).not.toMatch(/text-decoration\s*:\s*underline/);
+  expect(css).not.toMatch(/data-theme|#[0-9a-f]{3,8}\b|rgba?\(|--warning|--status-/i);
+  const pill = rule('.assistant-navigate-link');
+  expect(pill).toContain('border-radius: 999px');
+  expect(pill).toContain('text-decoration: none');
+  expect(pill).toContain('background: var(--secondary)');
+  expect(pill).toContain('max-width: 100%');
+  expect(rule('.assistant-navigate-link[data-navigate-elsewhere]')).toContain('background: transparent');
+});

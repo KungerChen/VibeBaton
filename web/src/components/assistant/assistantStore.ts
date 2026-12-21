@@ -11,8 +11,15 @@ import type {
   AssistantCompaction, AssistantCompactResult, AssistantProfile, AssistantProfileResponse, AssistantQuota, AssistantTelemetry,
   BoundaryView, CardAction, CardError, CardResult, CardView,
   ChatChannel, ChatEvent, ChatReference, ChatRequest, ConfirmCardResult, ContextDivider, ConversationMode,
-  DismissCardResult, NavigateView, RefreshCardResult, Tier, TierDecision, ViewContext, WorkspaceIdentity,
+  DismissCardResult, NavigateView, QuestionAnswer, QuestionStatus, QuestionView, RefreshCardResult, Tier, TierDecision,
+  ViewContext, WorkspaceIdentity,
 } from './types';
+
+/** Unsent choices and typed text on a pending question. `question.answers` keeps the last sent answers. */
+export type QuestionEdit = Readonly<{
+  answers: Readonly<Record<string, QuestionAnswer>>;
+  drafts: Readonly<Record<string, string>>;
+}>;
 
 type TranscriptCard = CardView & Readonly<{ awaitingReceipt?: true }>;
 
@@ -33,6 +40,7 @@ type AssistantAttachment = Readonly<{ content?: never } & (
   | CardMessage
   | { role: 'boundary'; boundary: BoundaryView; sourceWorkspace?: WorkspaceIdentity | null }
   | { role: 'navigate'; navigate: NavigateView; sourceWorkspace?: WorkspaceIdentity | null }
+  | { role: 'question'; question: QuestionView; sourceWorkspace?: WorkspaceIdentity | null; edit?: QuestionEdit }
 )>;
 
 interface AnswerTurn {
@@ -278,6 +286,28 @@ function cardAfterError(card: CardView, error: CardError): CardView {
   }
 }
 
+/**
+ * The visible user message for a complete answer set, exactly as it is sent.
+ * Returns null unless every question has one listed option or allowed non-empty custom text.
+ */
+export function questionAnswerText(question: QuestionView, answers: readonly QuestionAnswer[]): string | null {
+  if (answers.length !== question.questions.length) return null;
+  const lines: string[] = [];
+  for (const item of question.questions) {
+    const matches = answers.filter((answer) => answer.questionId === item.id);
+    if (matches.length !== 1) return null;
+    const [answer] = matches;
+    const choice = answer.optionId !== undefined
+      ? item.options.find((option) => option.id === answer.optionId)?.label
+      : item.allowCustom ? answer.custom.trim() : undefined;
+    if (!choice) return null;
+    lines.push(`${item.prompt}\n→ ${choice}`);
+  }
+  return lines.join('\n\n');
+}
+
+export type AnswerQuestionResult = 'sent' | 'invalid' | 'busy' | 'cooldown' | 'workspace_changed' | 'secret' | 'failed';
+
 type WorkspaceClient = Partial<Pick<AssistantApiClient, 'fetchWorkspaceInfo'>>;
 type StoreClient = Pick<AssistantApiClient, 'startChat'> & WorkspaceClient & Partial<Pick<AssistantApiClient,
   'confirmCard' | 'refreshCard' | 'dismissCard' | 'fetchProfile' | 'compactSession' | 'fetchQuota'>>;
@@ -288,6 +318,8 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
   // An untouched conversation uses the server's project default.
   let selectedMode: ConversationMode | undefined;
   let temporaryUndo: { conversation: ConversationSnapshot; mode: typeof selectedMode; workspace: WorkspaceIdentity | null } | null = null;
+  // The question answer in flight that the server has not accepted yet.
+  let unacceptedAnswer: { groupId: string; echo: AssistantMessage } | null = null;
   let compactionRequest: object | null = null;
   let profileRevision = 0;
   let workspaceRead = 0;
@@ -553,6 +585,10 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
         turn.attachments.push({ role: 'navigate', navigate: event.navigate });
         update(session);
         break;
+      case 'question':
+        turn.attachments.push({ role: 'question', question: event.question });
+        update(session);
+        break;
       case 'done': {
         adoptTurnWorkspace(turn, event.workspace);
         const legacyUsage: AssistantTelemetry | undefined = event.usage || event.reported_cost_usd != null ? {
@@ -592,7 +628,27 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     }
   }
 
-  async function send(message: string, expectedWorkspace = state.currentWorkspace): Promise<void> {
+  function send(message: string, expectedWorkspace = state.currentWorkspace): Promise<void> {
+    return startTurn(message, expectedWorkspace);
+  }
+
+  function setQuestion(
+    messages: readonly AssistantMessage[], groupId: string, status: QuestionStatus, answers?: readonly QuestionAnswer[],
+  ): readonly AssistantMessage[] {
+    return messages.map((message) => message.role === 'question' && message.question.groupId === groupId
+      ? { ...message, question: { ...message.question, status, ...(answers ? { answers } : {}) } }
+      : message);
+  }
+
+  /** A question that was not accepted returns to pending with its answers, and its echo leaves the transcript. */
+  function withdrawAnswer(
+    messages: readonly AssistantMessage[], { groupId, echo }: { groupId: string; echo: AssistantMessage },
+  ): readonly AssistantMessage[] {
+    return setQuestion(messages.filter((item) => item !== echo), groupId, 'pending');
+  }
+
+  /** A question answer keeps the composer draft and becomes answered once the server accepts the turn. */
+  async function startTurn(message: string, expectedWorkspace: WorkspaceIdentity | null, groupId?: string): Promise<void> {
     if (activeChat || state.busyCardId || state.compactPhase === 'compacting' || !message.trim()) return;
     if (providerCoolingDown(state)) return;
     if (detectSecret(message)) {
@@ -610,13 +666,22 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     const request: ChatRequest = { message, session_id: state.sessionId, view: state.view,
       ...(selectedMode ? { mode: selectedMode } : {}),
       ...(expectedWorkspace ? { expected_workspace: expectedWorkspace } : {}) };
+    let accepted = false;
+    const pending = groupId ? { groupId, echo: question } : null;
+    unacceptedAnswer = pending;
+    const rollback = () => pending
+      ? withdrawAnswer(state.messages, pending) : state.messages.filter((item) => item !== question);
     const chat = client.startChat(request, (event) => {
-      if (activeChat === chat) applyEvent(event, turn);
+      if (activeChat !== chat) return;
+      if (groupId && !accepted) update({ messages: setQuestion(state.messages, groupId, 'answered') });
+      accepted = true;
+      if (unacceptedAnswer === pending) unacceptedAnswer = null;
+      applyEvent(event, turn);
     });
     activeChat = chat;
     update({
       messages: [...state.messages, question],
-      draft: '',
+      ...(groupId ? {} : { draft: '' }),
       activeAnswer: { text: '', thinking: '', status: 'starting', toolName: null, stopping: false, tierDecision: null, workspace: turn.workspace },
       suggestions: [],
       compactPhase: 'idle',
@@ -630,8 +695,8 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       if (activeChat === chat && state.activeAnswer) {
         if (cause instanceof ApiError && cause.code === 'WORKSPACE_CHANGED') {
           update({
-            messages: state.messages.filter((item) => item !== question),
-            draft: draft || message,
+            messages: rollback(),
+            draft: groupId ? state.draft : draft || message,
             activeAnswer: null,
             connection: null,
             tier: 'offline',
@@ -640,17 +705,22 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
           });
           return;
         }
+        const error = {
+          code: (cause instanceof ApiError && cause.code) || 'REQUEST_FAILED',
+          message: cause instanceof Error ? cause.message : undefined,
+        };
+        if (groupId && !accepted) {
+          update({ messages: rollback(), activeAnswer: null, error });
+          return;
+        }
         const { text, thinking, stopping } = state.activeAnswer;
-        finishAnswer(turn, text, stopping, {
-          error: {
-            code: (cause instanceof ApiError && cause.code) || 'REQUEST_FAILED',
-            message: cause instanceof Error ? cause.message : undefined,
-          },
-        }, [], thinking);
+        finishAnswer(turn, text, stopping, { error }, [], thinking);
       }
     } finally {
+      if (unacceptedAnswer === pending) unacceptedAnswer = null;
       if (activeChat === chat) {
         activeChat = null;
+        if (groupId && !accepted && state.activeAnswer) update({ messages: rollback(), activeAnswer: null });
         // A local abort can close the stream before the server's final event arrives.
         if (state.activeAnswer) {
           finishAnswer(turn, state.activeAnswer.text, state.activeAnswer.stopping, {}, [], state.activeAnswer.thinking);
@@ -658,6 +728,36 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
         if (turn.provider && sameWorkspace(turn.workspace, state.currentWorkspace)) void refreshQuota(turn.provider);
       }
     }
+  }
+
+  /**
+   * Send the answers to a pending question group as one visible user message. The turn is bound to the
+   * question's own workspace (UI-003). A refused or failed send leaves the group pending with its answers.
+   */
+  async function answerQuestion(groupId: string, answers: readonly QuestionAnswer[]): Promise<AnswerQuestionResult> {
+    const message = state.messages.find((item) => item.role === 'question' && item.question.groupId === groupId);
+    if (message?.role !== 'question' || message.question.status !== 'pending') return 'invalid';
+    const { question } = message;
+    const text = questionAnswerText(question, answers);
+    if (text === null) return 'invalid';
+    if (activeChat || state.busyCardId || state.compactPhase === 'compacting') return 'busy';
+    if (providerCoolingDown(state)) return 'cooldown';
+    const workspace = { path: question.workspacePath, generation: question.workspaceGeneration };
+    if (!sameWorkspace(state.currentWorkspace, workspace)) return 'workspace_changed';
+    if (detectSecret(text)) {
+      update({ messages: setQuestion(state.messages, groupId, 'pending', answers), error: { code: 'SECRET_DETECTED' } });
+      return 'secret';
+    }
+    update({ messages: setQuestion(state.messages, groupId, 'submitting', answers) });
+    await startTurn(text, workspace, groupId);
+    const after = state.messages.find((item) => item.role === 'question' && item.question.groupId === groupId);
+    return after?.role === 'question' && after.question.status === 'answered' ? 'sent' : 'failed';
+  }
+
+  /** Keep unsent edits in the transcript so a remounted card, or an undone temporary switch, shows them. */
+  function editQuestion(groupId: string, edit: QuestionEdit) {
+    update({ messages: state.messages.map((message) => message.role === 'question' && message.question.groupId === groupId
+      && message.question.status === 'pending' ? { ...message, edit } : message) });
   }
 
   async function stop(): Promise<void> {
@@ -710,6 +810,8 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     const { activeAnswer, sessionId, draft, messages, dividers, compactPhase, compaction,
       telemetry, suggestions, error } = state;
     if (mode === 'temporary' && state.mode === 'project') {
+      // The detached request can no longer roll back an answer the server has not accepted.
+      const kept = unacceptedAnswer ? withdrawAnswer(messages, unacceptedAnswer) : messages;
       const partial: AssistantMessage[] = activeAnswer && (activeAnswer.text || activeAnswer.thinking)
         ? [{
           role: 'assistant', content: activeAnswer.text, thinking: activeAnswer.thinking, stopped: true,
@@ -719,13 +821,14 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
       temporaryUndo = {
         workspace: state.currentWorkspace, mode: selectedMode,
         conversation: {
-          sessionId, draft, messages: [...messages, ...partial], dividers, activeAnswer: null,
+          sessionId, draft, messages: [...kept, ...partial], dividers, activeAnswer: null,
           compactPhase, compaction, telemetry, suggestions, error,
         },
       };
     } else temporaryUndo = null;
     const previous = activeChat;
     activeChat = null;
+    unacceptedAnswer = null;
     selectedMode = mode ?? selectedMode;
     const total = telemetry?.total_cost_usd;
     update({ ...emptyConversation, mode: selectedMode ?? 'project',
@@ -1009,6 +1112,8 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     refreshCard,
     dismissCard,
     send,
+    answerQuestion,
+    editQuestion,
     stop,
     compact,
     compactIfNeeded,

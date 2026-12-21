@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { ApiError } from '../../api/client';
 import { WORKSPACE_CHANGED_EVENT, WORKSPACE_READINESS_CHANGED_EVENT } from '../../lib/workspaceEvents';
 import type { AssistantApiClient, AssistantChat } from './api';
 import {
   autoCompactRatio, canCompact, contextPercent, contextWindowTokens, createAssistantStore, isGenerating,
-  latestPendingCard, pendingCards, QUOTA_REOPEN_TTL_MS, quotaCooldownSeconds, quotaFreshness,
+  latestPendingCard, pendingCards, questionAnswerText, QUOTA_REOPEN_TTL_MS, quotaCooldownSeconds, quotaFreshness,
 } from './assistantStore';
 import type {
   AssistantCompactResult, AssistantProfile, AssistantProfileResponse, AssistantQuota, BoundaryView, CardView,
   ChatEvent, ChatRequest, ConfirmCardResult, ContextDivider,
-  DismissCardResult, RefreshCardResult, Tier, TierDecision, WorkspaceIdentity,
+  DismissCardResult, QuestionAnswer, QuestionView, RefreshCardResult, Tier, TierDecision, WorkspaceIdentity,
 } from './types';
 import { isStreamingTier, tierFromDecision } from './types';
 
@@ -1194,5 +1195,133 @@ describe('Quota freshness and popover reopen', () => {
     expect(store.getSnapshot().quotas.first).toMatchObject({
       quota: { remaining_percent: 64 }, loading: false, error: false, syncedAt: 20_000_500 });
     expect(fetchQuota).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Assistant question answers', () => {
+  const question: QuestionView = {
+    groupId: 'group-1', workspacePath: workspaceA.path, workspaceGeneration: workspaceA.generation, status: 'pending',
+    questions: [
+      { id: 'q_1', prompt: 'Which database?', allowCustom: true, options: [
+        { id: 'opt_1', label: 'SQLite', recommended: true }, { id: 'opt_2', label: 'Postgres' },
+      ] },
+      { id: 'q_2', prompt: 'Add tests?', allowCustom: false, options: [
+        { id: 'opt_1', label: 'Yes' }, { id: 'opt_2', label: 'No' },
+      ] },
+    ],
+  };
+  const answers: QuestionAnswer[] = [{ questionId: 'q_1', custom: '  DuckDB ' }, { questionId: 'q_2', optionId: 'opt_1' }];
+  const sent = 'Which database?\n→ DuckDB\n\nAdd tests?\n→ Yes';
+
+  async function asked() {
+    const chats = scriptedChats();
+    chats.store.setCurrentWorkspace(workspaceA);
+    const answer = chats.store.send('Plan the storage');
+    const turn = chats.turns.at(-1)!;
+    turn.emit({ type: 'question', session_id: sessionId, question });
+    finishTurn(turn, workspaceA, 'Two choices first.');
+    await answer;
+    chats.store.setDraft('half-written note');
+    return chats;
+  }
+
+  function shown(store: ReturnType<typeof scriptedChats>['store']) {
+    const item = store.getSnapshot().messages.find((message) => message.role === 'question');
+    return item?.role === 'question' ? item.question : undefined;
+  }
+
+  function roles(store: ReturnType<typeof scriptedChats>['store']) {
+    return store.getSnapshot().messages.map((message) => message.role);
+  }
+
+  test('composes the visible message only from a complete, allowed answer set', () => {
+    expect(questionAnswerText(question, answers)).toBe(sent);
+    expect(questionAnswerText(question, answers.slice(0, 1))).toBeNull();
+    expect(questionAnswerText(question, [answers[0], answers[0]])).toBeNull();
+    expect(questionAnswerText(question, [answers[0], { questionId: 'q_2', custom: 'Maybe' }])).toBeNull();
+    expect(questionAnswerText(question, [answers[0], { questionId: 'q_2', optionId: 'opt_9' }])).toBeNull();
+    expect(questionAnswerText(question, [{ questionId: 'q_1', custom: '   ' }, answers[1]])).toBeNull();
+  });
+
+  test('sends the shown text to the question workspace, keeps the draft and moves pending to answered', async () => {
+    const { store, turns, startChat } = await asked();
+    expect(roles(store)).toEqual(['user', 'assistant', 'question']);
+
+    const result = store.answerQuestion('group-1', answers);
+    expect(shown(store)).toMatchObject({ status: 'submitting', answers });
+    expect(store.getSnapshot().draft).toBe('half-written note');
+    expect(store.getSnapshot().messages.at(-1)).toEqual({ role: 'user', content: sent });
+    expect(startChat.mock.calls[1][0]).toMatchObject({
+      message: sent, session_id: sessionId,
+      expected_workspace: { path: workspaceA.path, generation: workspaceA.generation },
+    });
+    await expect(store.answerQuestion('group-1', answers)).resolves.toBe('invalid');
+
+    turns[1].emit({ type: 'status', session_id: sessionId, phase: 'starting', workspace: workspaceA });
+    expect(shown(store)?.status).toBe('answered');
+    finishTurn(turns[1], workspaceA, 'Using DuckDB.');
+    await expect(result).resolves.toBe('sent');
+    expect(store.getSnapshot().draft).toBe('half-written note');
+    await expect(store.answerQuestion('group-1', answers)).resolves.toBe('invalid');
+    expect(startChat).toHaveBeenCalledTimes(2);
+  });
+
+  test('refuses incomplete answers, busy turns, cooldowns and another workspace without sending', async () => {
+    const { store, startChat, turns } = await asked();
+    await expect(store.answerQuestion('missing', answers)).resolves.toBe('invalid');
+    await expect(store.answerQuestion('group-1', answers.slice(1))).resolves.toBe('invalid');
+
+    store.setConnection(fixtureConnection);
+    const other = store.send('Something else');
+    await expect(store.answerQuestion('group-1', answers)).resolves.toBe('busy');
+    turns[1].emit({ type: 'error', session_id: sessionId, code: 'MODEL_ERROR', error: 'Rate limited',
+      provider: 'first', retry_after_sec: 60 });
+    turns[1].finish();
+    await other;
+    store.setDraft('half-written note');
+    await expect(store.answerQuestion('group-1', answers)).resolves.toBe('cooldown');
+
+    store.setCurrentWorkspace(workspaceB);
+    await expect(store.answerQuestion('group-1', answers)).resolves.toBe('workspace_changed');
+    store.setCurrentWorkspace({ ...workspaceA, generation: 9 });
+    await expect(store.answerQuestion('group-1', answers)).resolves.toBe('workspace_changed');
+    expect(startChat).toHaveBeenCalledTimes(2);
+    expect(shown(store)?.status).toBe('pending');
+    expect(store.getSnapshot().draft).toBe('half-written note');
+  });
+
+  test('keeps a detected secret out of transport and leaves the custom answer pending for editing', async () => {
+    const { store, startChat } = await asked();
+    const secret: QuestionAnswer[] = [{ questionId: 'q_1', custom: 'sk-fixture_0123456789' }, answers[1]];
+
+    await expect(store.answerQuestion('group-1', secret)).resolves.toBe('secret');
+
+    expect(startChat).toHaveBeenCalledTimes(1);
+    expect(shown(store)).toMatchObject({ status: 'pending', answers: secret });
+    expect(store.getSnapshot()).toMatchObject({ draft: 'half-written note', error: { code: 'SECRET_DETECTED' } });
+    expect(roles(store)).toEqual(['user', 'assistant', 'question']);
+  });
+
+  test('rolls an unaccepted send back to pending with its answers, without touching the draft', async () => {
+    const { store, turns } = await asked();
+    const failed = store.answerQuestion('group-1', answers);
+    turns[1].fail(new ApiError(503, 'Unavailable'));
+    await expect(failed).resolves.toBe('failed');
+    expect(shown(store)).toMatchObject({ status: 'pending', answers });
+    expect(store.getSnapshot()).toMatchObject({ draft: 'half-written note', activeAnswer: null,
+      error: { code: 'REQUEST_FAILED', message: 'Unavailable' } });
+    expect(roles(store)).toEqual(['user', 'assistant', 'question']);
+
+    const moved = store.answerQuestion('group-1', answers);
+    turns[2].fail(new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' }));
+    await expect(moved).resolves.toBe('failed');
+    expect(shown(store)?.status).toBe('pending');
+    expect(store.getSnapshot()).toMatchObject({ draft: 'half-written note', error: { code: 'WORKSPACE_CHANGED' } });
+
+    const stopped = store.answerQuestion('group-1', answers);
+    await store.stop();
+    await expect(stopped).resolves.toBe('failed');
+    expect(shown(store)?.status).toBe('pending');
+    expect(roles(store)).toEqual(['user', 'assistant', 'question']);
   });
 });

@@ -169,7 +169,7 @@ class NavigationToolParityTests(AssistantChatCase):
                     "get_studio_context", "list_locations", "list_glossary_terms", "list_runs", "get_run_state",
                     "get_task_detail",
                     "get_gate_log", "get_plan_lint", "get_failure_diagnosis", "get_git_summary",
-                    "list_repo_files", "search_repo_code", "read_repo_file", "open_view", "report_boundary",
+                    "list_repo_files", "search_repo_code", "read_repo_file", "open_view", "report_boundary", "ask_user",
                     "propose_set_budget_profile", "propose_set_project_approval_policy", "propose_set_project_limits",
                     "propose_set_role_model", "propose_save_memory", "propose_pause_run", "propose_resume_run",
                     "propose_set_run_approval_policy", "propose_resolve_decision", "propose_execute_recovery",

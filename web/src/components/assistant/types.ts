@@ -310,6 +310,38 @@ export interface CardView {
   readonly replayed?: boolean;
 }
 
+export interface QuestionOption {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly recommended?: boolean;
+}
+
+export interface QuestionItem {
+  readonly id: string;
+  readonly prompt: string;
+  readonly options: readonly QuestionOption[];
+  readonly allowCustom: boolean;
+}
+
+/** One answer per question: a listed option or, when the question allows it, custom text. */
+export type QuestionAnswer = Readonly<{ questionId: string } & (
+  | { optionId: string; custom?: never }
+  | { custom: string; optionId?: never }
+)>;
+
+export type QuestionStatus = 'pending' | 'submitting' | 'answered';
+
+export interface QuestionView {
+  readonly groupId: string;
+  readonly questions: readonly QuestionItem[];
+  readonly workspacePath: string;
+  readonly workspaceGeneration: number;
+  readonly status: QuestionStatus;
+  /** The last submitted answers. A failed send returns to pending and keeps them, including custom text. */
+  readonly answers?: readonly QuestionAnswer[];
+}
+
 export interface MemoryItem {
   id: string;
   created_at: string;
@@ -468,6 +500,7 @@ export type ChatEvent = { session_id: string } & (
   | { type: 'card'; card: CardView }
   | { type: 'boundary'; boundary: BoundaryView }
   | { type: 'navigate'; navigate: NavigateView }
+  | { type: 'question'; question: QuestionView }
   | {
     type: 'done';
     text: string;

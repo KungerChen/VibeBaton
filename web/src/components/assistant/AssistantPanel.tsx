@@ -27,6 +27,7 @@ import { ModeToggle } from './ModeToggle';
 import { NavigateLink } from './NavigateLink';
 import { PANEL_COPY } from './panelCopy';
 import { PersonaAvatar } from './PersonaAvatar';
+import { QuestionCard } from './QuestionCard';
 import { revealedText, useSteadyReveal } from './steadyReveal';
 import { ASSISTANT_STRINGS } from './strings';
 import { isStreamingTier, workspaceName, type ConversationMode } from './types';
@@ -71,6 +72,17 @@ function lastAssistantIndex(messages: readonly AssistantMessage[]): number {
     if (messages[index].role === 'assistant') return index;
   }
   return -1;
+}
+
+const ATTACHMENT_ROLES: ReadonlySet<AssistantMessage['role']> = new Set(['card', 'boundary', 'navigate', 'question']);
+
+/** Where a message sits in a run of adjacent attachments; a lone attachment is not grouped. */
+export function attachmentGroup(messages: readonly AssistantMessage[], index: number): 'start' | 'middle' | 'end' | undefined {
+  const attached = (at: number) => at >= 0 && at < messages.length && ATTACHMENT_ROLES.has(messages[at].role);
+  if (!attached(index)) return undefined;
+  const before = attached(index - 1);
+  const after = attached(index + 1);
+  return before && after ? 'middle' : before ? 'end' : after ? 'start' : undefined;
 }
 
 function dividersBefore(dividers: readonly DividerEntry[], index: number): DividerEntry[] {
@@ -425,6 +437,18 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
       case 'navigate':
         return <NavigateLink route={message.navigate.route} label={message.navigate.label} locale={language}
           sourceWorkspace={message.sourceWorkspace} verifiedWorkspace={verifiedWorkspace} />;
+      case 'question': {
+        const { groupId } = message.question;
+        return <QuestionCard question={message.question} locale={language}
+          currentWorkspace={verifiedWorkspace === undefined ? workspace : verifiedWorkspace}
+          disabled={composerDisabled || cooldown > 0}
+          edit={message.edit} onEdit={(edit) => panelStore.editQuestion(groupId, edit)}
+          onSubmit={(answers) => {
+            setSecretBlocked(false);
+            scroll.scrollToLatest();
+            void panelStore.answerQuestion(groupId, answers);
+          }} />;
+      }
     }
   }
 
@@ -533,6 +557,7 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
                   {content ? (
                     <li className={`assistant-panel__message assistant-panel__message--${message.role}`} data-role={message.role}
                       data-compacted={index < compactedBefore || undefined} data-turn-end={turnEnd || undefined}
+                      data-attachment-group={attachmentGroup(state.messages, index)}
                       data-settled-reply={message === tail || undefined}>
                       {content}
                     </li>
