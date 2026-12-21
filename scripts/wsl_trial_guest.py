@@ -57,8 +57,8 @@ def run(root, report, options):
     assert git("rev-parse", "HEAD").decode() == candidate
     assert git("rev-parse", "HEAD^{tree}").decode() == options["tree"]
     if old:
-        assert git("rev-parse", "15c6833:src/vibebaton/report.py").decode() == options["report_blob"]
-        assert git("show", "15c6833:src/vibebaton/report.py")
+        assert git("rev-parse", f"{old}:src/vibebaton/report.py").decode() == options["report_blob"]
+        assert git("show", f"{old}:src/vibebaton/report.py")
     assert not git("status", "--porcelain")
     report.update(checkout_s=time.monotonic()-start, python=sys.version.split()[0],
                   git=git("--version").decode(), node=bool(shutil.which("node", path=env["PATH"])),

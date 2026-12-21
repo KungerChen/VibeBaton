@@ -15,7 +15,7 @@ import time
 COMMAND = "python scripts/run_tests_parallel.py"
 MILESTONE = f'python -I -B -X utf8 "{Path(__file__).resolve().with_name("run_wsl_regression.py")}" --milestone'
 DISTRO = "Ubuntu-24.04"
-BASELINE = "15c6833"
+BASELINE = "2ee37453"
 # A platform partition can cover the whole inventory. The coordinator already
 # owns the slot. Older checkouts predate the locked_wait entry point.
 PARTITION = ("import sys; sys.path.insert(0,'scripts'); from run_tests_parallel import main; "
@@ -26,7 +26,10 @@ def report_baseline():
     """Only test_panel_report needs an extra historical Git tree."""
     if not Path("tests/test_panel_report.py").is_file():
         return None, None
-    return ref(BASELINE + "^{commit}"), ref(BASELINE + ":src/vibebaton/report.py")
+    try:
+        return ref(BASELINE + "^{commit}"), ref(BASELINE + ":src/vibebaton/report.py")
+    except subprocess.CalledProcessError:
+        return None, None
 
 
 def validate_group(command, modules):

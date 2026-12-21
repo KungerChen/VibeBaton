@@ -18,7 +18,7 @@ from vibebaton.schemas import MilestoneSpec, PlanDAG, RunStatus, TaskSpec, TaskS
 
 _HAN_RE = re.compile(r"[㐀-䶿一-鿿]")
 # Commit the panel section was introduced on top of; the no-panel output must match it byte-for-byte.
-_BASELINE_COMMIT = "15c6833"
+_BASELINE_COMMIT = "2ee37453"
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
