@@ -153,17 +153,35 @@ class AssistantQuestionTests(unittest.TestCase):
             {"id": "opt_1", "label": "https://example.com"},
             {"id": "opt_1", "label": "www.example.com"},
             {"id": "opt_1", "label": "see [docs](https://example.com)"},
+            {"id": "opt_1", "label": "data:text/plain,hello"},
+            {"id": "opt_1", "label": "data: text/plain,hello"},
+            {"id": "opt_1", "label": "javascript:alert(1)"},
+            {"id": "opt_1", "label": "javascript: alert(1)"},
+            {"id": "opt_1", "label": "vbscript: msgbox(1)"},
+            {"id": "opt_1", "label": "tel:+15551234"},
+            {"id": "opt_1", "label": "sip:alice@example.com"},
+            {"id": "opt_1", "label": "acct:bob@example.org"},
             {"id": "opt_1", "label": 5},
             {"id": "opt_1", "label": "ok", "description": "d" * 121},
             {"id": "opt_1", "label": "ok", "description": "line\nbreak"},
             {"id": "opt_1", "label": "ok", "description": "```fence```"},
             {"id": "opt_1", "label": "ok", "description": "https://example.com"},
+            {"id": "opt_1", "label": "ok", "description": "sip:alice@example.com"},
+            {"id": "opt_1", "label": "ok", "description": "javascript: alert(1)"},
             {"id": "opt_1", "label": "ok", "description": 5},
         )
         for option in invalid_options:
             question = self.question(options=[option, {"id": "opt_2", "label": "Other"}])
             with self.subTest(option=option), self.assertRaises(InvalidQuestion):
                 propose_question(self.payload(question), self.turn)
+
+        for label in ("Option: fast path", "Data: keep current", "Time:10am", "Ratio 1:2", "metadata:yes"):
+            with self.subTest(allowed_label=label):
+                ok = propose_question(
+                    self.payload(self.question(options=[{"id": "opt_1", "label": label}, {"id": "opt_2", "label": "Other"}])),
+                    self.turn,
+                )
+                self.assertEqual(ok["questions"][0]["options"][0]["label"], label)
 
         multiline = propose_question(self.payload(self.question(prompt="First line\nSecond line")), self.turn)
         self.assertEqual(multiline["questions"][0]["prompt"], "First line\nSecond line")
