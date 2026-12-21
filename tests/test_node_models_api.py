@@ -349,6 +349,95 @@ class NodeModelsWriteTests(NodeModelsApiCase):
         [decision] = self.store.list_open_decisions(self.run_id)
         self.assertEqual(decision["decision_kind"], "plan_signoff")
 
+    def test_opencode_cli_channel_qualified_models_round_trip(self) -> None:
+        from vibebaton import cli_runner, model_catalog
+
+        opencode_cfg = CONFIG + """
+[providers.opencode_cli]
+command = ["opencode", "run", "--auto", "--model", "{opencode_model}", "--format", "json", "--thinking", "--archived"]
+"""
+        self.config_path.write_text(opencode_cfg, encoding="utf-8")
+        self.cfg = self.server.loader.reload(force=True)
+        extra_entries = [
+            {
+                "id": "opencode-go/deepseek-v4.1-flash",
+                "label": "OpenCode Go · DeepSeek V4.1 Flash",
+                "family": "deepseek",
+                "providers": ["opencode_cli"],
+                "provider_listed": [],
+                "status": "synced",
+                "cost_tier": "eco",
+                "rank": 50,
+                "efforts": ["low", "high", "max"],
+                "default_effort": "high",
+                "provider_efforts": {"opencode_cli": ["low", "high", "max"]},
+                "effort_sources": {"opencode_cli": "opencode_api"},
+            },
+            {
+                "id": "opencode/gpt-6.1-sol",
+                "label": "OpenCode API · GPT-6.1 Sol",
+                "family": "openai",
+                "providers": ["opencode_cli"],
+                "provider_listed": [],
+                "status": "synced",
+                "cost_tier": "standard",
+                "rank": 50,
+                "efforts": ["low", "high", "max"],
+                "default_effort": "high",
+                "provider_efforts": {"opencode_cli": ["low", "high", "max"]},
+                "effort_sources": {"opencode_cli": "opencode_api"},
+            },
+            {
+                "id": "opencode/big-pickle",
+                "label": "OpenCode Free · Big Pickle",
+                "family": "opencode",
+                "providers": ["opencode_cli"],
+                "provider_listed": [],
+                "status": "synced",
+                "cost_tier": "eco",
+                "rank": 50,
+                "efforts": [],
+                "default_effort": "",
+                "provider_efforts": {"opencode_cli": []},
+                "effort_sources": {"opencode_cli": "opencode_api"},
+            },
+        ]
+        base_catalog = model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
+        base_snapshot = make_readiness_snapshot(self.cfg)
+        snapshot = type(base_snapshot)(
+            providers=base_snapshot.providers,
+            catalog=tuple([*base_catalog, *extra_entries]),
+        )
+        self.readiness.return_value = snapshot
+
+        status, body = self.request("GET", self.path)
+        self.assertEqual(status, 200, body)
+        for slot in ("execute", "review"):
+            oc_ids = [opt["model"] for opt in body["options"][slot] if opt["provider"] == "opencode_cli"]
+            self.assertEqual(oc_ids, [
+                "opencode-go/deepseek-v4.1-flash",
+                "opencode/gpt-6.1-sol",
+                "opencode/big-pickle",
+            ])
+
+        for spec, expected_cli_model in (
+            ("opencode_cli:opencode-go/deepseek-v4.1-flash@high", "opencode-go/deepseek-v4.1-flash#high"),
+            ("opencode_cli:opencode/gpt-6.1-sol@max", "opencode/gpt-6.1-sol#max"),
+            ("opencode_cli:opencode/big-pickle", "opencode/big-pickle"),
+        ):
+            with self.subTest(spec=spec):
+                status, body = self.put_task(execute=spec)
+                self.assertEqual(status, 200, body)
+                self.assertEqual(body["tasks"][0]["execute_model"], spec)
+                rendered = cli_runner.format_command_template(
+                    self.cfg.providers["opencode_cli"].command,
+                    model=spec.partition(":")[2],
+                    workdir=self.repo,
+                    prompt_file=self.repo / "p.md",
+                    output_file=self.repo / "o.json",
+                )
+                self.assertEqual(rendered[4], expected_cli_model)
+
 
 if __name__ == "__main__":
     unittest.main()

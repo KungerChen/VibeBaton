@@ -1661,7 +1661,9 @@ def _merge_opencode_catalog_models(
 
     creds_path = resolved_cache_path.parent / "credentials.json"
     use_go = studio_settings.load_opencode_use_go(creds_path)
-    oc_models = opencode_api.load_cached_models(use_go=use_go, credentials_path=creds_path)
+    go_models = opencode_api.load_cached_models(use_go=True, credentials_path=creds_path)
+    std_models = opencode_api.load_cached_models(use_go=False, credentials_path=creds_path)
+    oc_models = go_models if use_go else std_models
 
     merged: list[ModelCatalogEntry] = []
     by_id: dict[str, int] = {}
@@ -1712,6 +1714,37 @@ def _merge_opencode_catalog_models(
                 entry["provider_context_windows"] = {"opencode_http": oc.context_window}
             by_id[oc.id] = len(merged)
             merged.append(entry)
+
+    cli_groups: tuple[tuple[str, str, str, list[opencode_api.OpenCodeModel]], ...] = (
+        ("opencode-go", "OpenCode Go", "eco", go_models),
+        ("opencode", "OpenCode API", "standard", [m for m in std_models if not opencode_api.is_free_model(m)]),
+        ("opencode", "OpenCode Free", "eco", [m for m in std_models if opencode_api.is_free_model(m)]),
+    )
+    for prefix, channel_label, cost_tier, group_models in cli_groups:
+        for oc in group_models:
+            qualified_id = f"{prefix}/{oc.id}"
+            if qualified_id in by_id:
+                continue
+            efforts = _known_efforts(oc.efforts)
+            default_effort = "high" if "high" in efforts else (efforts[0] if efforts else "")
+            cli_entry: ModelCatalogEntry = {
+                "id": qualified_id,
+                "label": f"{channel_label} · {oc.name or oc.id}",
+                "family": _infer_dsh_model_family(oc.id, oc.provider_bucket or "opencode"),
+                "providers": ["opencode_cli"],
+                "provider_listed": [],
+                "status": "synced",
+                "cost_tier": cost_tier,
+                "rank": 50,
+                "efforts": efforts,
+                "default_effort": default_effort,
+                "provider_efforts": {"opencode_cli": efforts},
+                "effort_sources": {"opencode_cli": "opencode_api"},
+            }
+            if type(oc.context_window) is int and oc.context_window > 0:
+                cli_entry["provider_context_windows"] = {"opencode_cli": oc.context_window}
+            by_id[qualified_id] = len(merged)
+            merged.append(cli_entry)
     return merged
 
 

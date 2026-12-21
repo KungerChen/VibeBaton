@@ -462,3 +462,75 @@ class SceneOptionsAndNormalizationTests(unittest.TestCase):
         option_ids = [opt["model"] for opt in scene_mode.target_options(snapshot) if opt["provider"] == "codex_sub"]
         self.assertIn("gpt-6.3-astra", option_ids)
         self.assertNotIn("gpt-3.5-turbo", option_ids)
+
+    def test_opencode_cli_uses_channel_qualified_options_without_affecting_offer_or_recommendation(self) -> None:
+        bare_catalog = list(fixture_catalog())
+        providers = (
+            ProviderReadiness("codex_sub", "cli", True, True),
+            ProviderReadiness("opencode_cli", "cli", True, True),
+        )
+        fallback_snapshot = ReadinessSnapshot(providers=providers, catalog=tuple(bare_catalog))
+        fallback_ids = [o["model"] for o in scene_mode.target_options(fallback_snapshot) if o["provider"] == "opencode_cli"]
+        self.assertEqual(fallback_ids, ["deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "deepseek-v4-pro"])
+
+        qualified_entries = [
+            {
+                "id": "opencode-go/deepseek-v4.1-flash",
+                "label": "OpenCode Go · DeepSeek V4.1 Flash",
+                "family": "deepseek",
+                "providers": ["opencode_cli"],
+                "provider_listed": [],
+                "status": "synced",
+                "cost_tier": "eco",
+                "rank": 50,
+                "efforts": ["low", "high", "max"],
+                "default_effort": "high",
+                "provider_efforts": {"opencode_cli": ["low", "high", "max"]},
+                "effort_sources": {"opencode_cli": "opencode_api"},
+            },
+            {
+                "id": "opencode/gpt-5.6-luna",
+                "label": "OpenCode API · GPT-5.6 Luna",
+                "family": "openai",
+                "providers": ["opencode_cli"],
+                "provider_listed": [],
+                "status": "synced",
+                "cost_tier": "standard",
+                "rank": 50,
+                "efforts": ["low", "medium", "high"],
+                "default_effort": "high",
+                "provider_efforts": {"opencode_cli": ["low", "medium", "high"]},
+                "effort_sources": {"opencode_cli": "opencode_api"},
+            },
+            {
+                "id": "opencode/big-pickle",
+                "label": "OpenCode Free · Big Pickle",
+                "family": "opencode",
+                "providers": ["opencode_cli"],
+                "provider_listed": [],
+                "status": "synced",
+                "cost_tier": "eco",
+                "rank": 50,
+                "efforts": [],
+                "default_effort": "",
+                "provider_efforts": {"opencode_cli": []},
+                "effort_sources": {"opencode_cli": "opencode_api"},
+            },
+        ]
+        qualified_snapshot = ReadinessSnapshot(providers=providers, catalog=tuple([*bare_catalog, *qualified_entries]))
+        oc_options = [o for o in scene_mode.target_options(qualified_snapshot) if o["provider"] == "opencode_cli"]
+        self.assertEqual(
+            [(o["model"], o["label"], o["efforts"], o["default_effort"]) for o in oc_options],
+            [
+                ("opencode-go/deepseek-v4.1-flash", "OpenCode Go · DeepSeek V4.1 Flash", ["low", "high", "max"], "high"),
+                ("opencode/gpt-5.6-luna", "OpenCode API · GPT-5.6 Luna", ["low", "medium", "high"], "high"),
+                ("opencode/big-pickle", "OpenCode Free · Big Pickle", [], ""),
+            ],
+        )
+        # usable_targets, scene_offer, and recommend_scene_table stay unchanged for opencode_cli.
+        self.assertEqual(scene_mode.usable_targets(qualified_snapshot), scene_mode.usable_targets(fallback_snapshot))
+        self.assertEqual(scene_mode.scene_offer(qualified_snapshot), scene_mode.scene_offer(fallback_snapshot))
+        self.assertEqual(
+            scene_mode.recommend_scene_table(qualified_snapshot),
+            scene_mode.recommend_scene_table(fallback_snapshot),
+        )

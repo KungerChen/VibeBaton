@@ -671,3 +671,103 @@ class TestAssistantOpenCodeResolution(unittest.TestCase):
         options = web_assistant._cli_options(cfg, catalog, readiness, providers=effective)
         self.assertEqual([o["name"] for o in options], ["claude_sub", "codex_sub", "opencode_cli", "agy_sub"])
         self.assertEqual(options[2]["tool"], "opencode")
+
+    def test_is_free_model_checks_cost_then_suffix(self) -> None:
+        self.assertTrue(opencode_api.is_free_model(
+            opencode_api.OpenCodeModel(id="beam-contributor", name="Beam", cost_input=0.0, cost_output=0.0),
+        ))
+        self.assertFalse(opencode_api.is_free_model(
+            opencode_api.OpenCodeModel(id="something-free", name="Paid", cost_input=0.1, cost_output=0.2),
+        ))
+        self.assertTrue(opencode_api.is_free_model(
+            opencode_api.OpenCodeModel(id="big-pickle-free", name="Pickle Free"),
+        ))
+        self.assertFalse(opencode_api.is_free_model(
+            opencode_api.OpenCodeModel(id="gpt-6.1-sol", name="GPT-6.1 Sol"),
+        ))
+
+    def test_fetch_models_caches_both_console_buckets_and_merges_cli_channels(self) -> None:
+        opencode_api._MEMORY_CACHE.clear()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cred_path = root / "credentials.json"
+            cache_path = root / "model_catalog_cache.json"
+            console_payload = {
+                "opencode-go": {
+                    "models": {
+                        "deepseek-v4.1-flash": {
+                            "id": "deepseek-v4.1-flash",
+                            "name": "DeepSeek V4.1 Flash",
+                            "type": "chat",
+                            "recommended_api": "chat-completions",
+                            "capabilities": {"reasoning": {"effort": ["low", "high", "max", "none"]}},
+                            "cost": {"text": {"input": {"price": 0.15}, "output": {"price": 0.6}}},
+                            "limit": {"context": 1_000_000},
+                        },
+                        "beam-contributor": {
+                            "id": "beam-contributor",
+                            "name": "Beam Contributor",
+                            "type": "chat",
+                            "recommended_api": "chat-completions",
+                            "capabilities": {"reasoning": {"effort": ["low", "high"]}},
+                            "cost": {"text": {"input": {"price": 0.0}, "output": {"price": 0.0}}},
+                        },
+                    },
+                },
+                "opencode": {
+                    "models": {
+                        "gpt-6.1-sol": {
+                            "id": "gpt-6.1-sol",
+                            "name": "GPT-6.1 Sol",
+                            "type": "chat",
+                            "recommended_api": "responses",
+                            "capabilities": {"reasoning": {"effort": ["low", "high", "max", "none"]}},
+                            "cost": {"text": {"input": {"price": 2.0}, "output": {"price": 10.0}}},
+                        },
+                        "big-pickle": {
+                            "id": "big-pickle",
+                            "name": "Big Pickle",
+                            "type": "chat",
+                            "recommended_api": "chat-completions",
+                            "cost": {"text": {"input": {"price": 0.0}, "output": {"price": 0.0}}},
+                        },
+                    },
+                },
+            }
+            with patch.object(opencode_api, "_http_get_json", return_value=console_payload) as mock_get:
+                res = opencode_api.fetch_models("oc_sk_test", use_go=True, credentials_path=cred_path, force_refresh=True)
+            self.assertEqual(mock_get.call_count, 1)
+            self.assertEqual(res["provider_bucket"], "opencode-go")
+            self.assertEqual(
+                [m.id for m in opencode_api.load_cached_models(use_go=True, credentials_path=cred_path)],
+                ["deepseek-v4.1-flash", "beam-contributor"],
+            )
+            self.assertEqual(
+                [m.id for m in opencode_api.load_cached_models(use_go=False, credentials_path=cred_path)],
+                ["gpt-6.1-sol", "big-pickle"],
+            )
+
+            merged = model_catalog._merge_opencode_catalog_models(
+                model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS), cache_path,
+            )
+            cli_entries = [m for m in merged if "opencode_cli" in m["providers"]]
+            bare_ids = [m["id"] for m in cli_entries if "/" not in m["id"]]
+            self.assertEqual(bare_ids, ["deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "deepseek-v4-pro"])
+            qualified = [m for m in cli_entries if "/" in m["id"]]
+            self.assertEqual(
+                [(m["id"], m["label"], m["cost_tier"], m["efforts"], m["default_effort"]) for m in qualified],
+                [
+                    ("opencode-go/deepseek-v4.1-flash", "OpenCode Go · DeepSeek V4.1 Flash", "eco", ["low", "high", "max"], "high"),
+                    ("opencode-go/beam-contributor", "OpenCode Go · Beam Contributor", "eco", ["low", "high"], "high"),
+                    ("opencode/gpt-6.1-sol", "OpenCode API · GPT-6.1 Sol", "standard", ["low", "high", "max"], "high"),
+                    ("opencode/big-pickle", "OpenCode Free · Big Pickle", "eco", [], ""),
+                ],
+            )
+            by_id = {m["id"]: m for m in qualified}
+            self.assertNotIn("context_window", by_id["opencode-go/deepseek-v4.1-flash"])
+            self.assertEqual(
+                by_id["opencode-go/deepseek-v4.1-flash"].get("provider_context_windows"),
+                {"opencode_cli": 1_000_000},
+            )
+            self.assertEqual(by_id["opencode/gpt-6.1-sol"]["family"], "openai")
+            self.assertEqual(by_id["opencode-go/deepseek-v4.1-flash"]["family"], "deepseek")

@@ -173,6 +173,13 @@ def resolve_opencode_api_key(credentials_path: Path | None = None) -> str | None
     return val.strip() or None if isinstance(val, str) else None
 
 
+def is_free_model(model: OpenCodeModel) -> bool:
+    """Return True when an OpenCode model is free-tier."""
+    if model.cost_input is not None and model.cost_output is not None:
+        return model.cost_input == 0.0 and model.cost_output == 0.0
+    return model.id.lower().endswith("-free")
+
+
 def cache_path(credentials_path: Path | None = None) -> Path:
     return default_credentials_path(credentials_path).parent / "opencode_models_cache.json"
 
@@ -418,20 +425,32 @@ def fetch_models(
                 return payload
 
     parsed_models: list[OpenCodeModel] = []
+    sibling_bucket = "opencode" if use_go else "opencode-go"
+    sibling_use_go = not use_go
+    sibling_models: list[OpenCodeModel] = []
     source = "inference"
 
     if api_key:
         try:
             console_data = _http_get_json(f"{OPENCODE_CONSOLE_BASE}/api/v1/models", api_key, timeout_sec=timeout_sec)
-            if isinstance(console_data, Mapping) and isinstance(provider_obj := console_data.get(bucket), Mapping):
-                raw_map = provider_obj.get("models")
-                if isinstance(raw_map, Mapping):
-                    for entry in raw_map.values():
-                        if isinstance(entry, Mapping):
-                            model = _parse_model_entry(entry, bucket, use_go)
-                            if model is not None:
-                                parsed_models.append(model)
-                    source = "console"
+            if isinstance(console_data, Mapping):
+                if isinstance(provider_obj := console_data.get(bucket), Mapping):
+                    raw_map = provider_obj.get("models")
+                    if isinstance(raw_map, Mapping):
+                        for entry in raw_map.values():
+                            if isinstance(entry, Mapping):
+                                model = _parse_model_entry(entry, bucket, use_go)
+                                if model is not None:
+                                    parsed_models.append(model)
+                        source = "console"
+                if isinstance(sibling_obj := console_data.get(sibling_bucket), Mapping):
+                    sibling_map = sibling_obj.get("models")
+                    if isinstance(sibling_map, Mapping):
+                        for entry in sibling_map.values():
+                            if isinstance(entry, Mapping):
+                                model = _parse_model_entry(entry, sibling_bucket, sibling_use_go)
+                                if model is not None:
+                                    sibling_models.append(model)
         except OpenCodeApiError as exc:
             if exc.status_code == 401:
                 raise
@@ -456,14 +475,27 @@ def fetch_models(
         "cached_at": now,
         "models": serialized,
     }
+    sibling_payload: dict[str, object] | None = None
+    if sibling_models:
+        sibling_payload = {
+            "use_go": sibling_use_go,
+            "provider_bucket": sibling_bucket,
+            "source": "console",
+            "cached_at": now,
+            "models": [m.to_dict() for m in sibling_models],
+        }
     disk_doc = _read_disk_cache(path)
     disk_doc[bucket] = result_payload
+    if sibling_payload is not None:
+        disk_doc[sibling_bucket] = sibling_payload
     try:
         _write_disk_cache(path, disk_doc)
     except OSError:
         pass
     with _CACHE_LOCK:
         _MEMORY_CACHE[key] = (now, result_payload)
+        if sibling_payload is not None:
+            _MEMORY_CACHE[(str(path), sibling_use_go)] = (now, sibling_payload)
     return result_payload
 
 

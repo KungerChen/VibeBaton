@@ -175,10 +175,16 @@ def _catalog(snapshot: ReadinessSnapshot) -> Sequence[ModelCatalogEntry]:
     return model_catalog.ensure_resolved(model_catalog.BUNDLED_MODELS)
 
 
+def _is_opencode_cli_channel_entry(entry: ModelCatalogEntry) -> bool:
+    return "opencode_cli" in entry["providers"] and entry["id"].startswith(("opencode-go/", "opencode/"))
+
+
 def _usable_targets(ready: Sequence[str], catalog: Sequence[ModelCatalogEntry]) -> list[_Target]:
     return [
         (provider, entry) for provider in ready for entry in catalog
-        if provider in entry["providers"] and _is_usable_entry(entry)
+        if provider in entry["providers"]
+        and _is_usable_entry(entry)
+        and not (provider == "opencode_cli" and _is_opencode_cli_channel_entry(entry))
     ]
 
 
@@ -314,17 +320,26 @@ def scene_offer(snapshot: ReadinessSnapshot) -> SceneOffer:
 
 def target_options(snapshot: ReadinessSnapshot) -> list[SceneTargetOption]:
     """List usable provider/model choices and their supported effort options."""
+    catalog = _catalog(snapshot)
+    ready = _ready_providers(snapshot)
+    opencode_cli_entries = [entry for entry in catalog if _is_opencode_cli_channel_entry(entry)]
     options: list[SceneTargetOption] = []
-    for provider, entry in usable_targets(snapshot):
-        efforts = model_catalog.allowed_efforts(entry, provider)
-        options.append({
-            "provider": provider,
-            "model": entry["id"],
-            "label": entry["label"],
-            "family": entry["family"],
-            "efforts": efforts,
-            "default_effort": _default_effort(entry, provider, efforts),
-        })
+    for provider in ready:
+        entries = (
+            opencode_cli_entries
+            if provider == "opencode_cli" and opencode_cli_entries
+            else [entry for entry in catalog if provider in entry["providers"] and _is_usable_entry(entry)]
+        )
+        for entry in entries:
+            efforts = model_catalog.allowed_efforts(entry, provider)
+            options.append({
+                "provider": provider,
+                "model": entry["id"],
+                "label": entry["label"],
+                "family": entry["family"],
+                "efforts": efforts,
+                "default_effort": _default_effort(entry, provider, efforts),
+            })
     return options
 
 
