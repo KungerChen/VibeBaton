@@ -37,7 +37,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from vibebaton import RESOURCE_ROOT
 from . import (
     __version__, agy_quota, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
-    handoff, live_output, model_catalog, panel_ranking, presets, pricing, rfc_format, run_queries, scene_mode, signoff_diff,
+    handoff, live_output, model_catalog, model_upgrades, panel_ranking, presets, pricing, rfc_format, run_queries, scene_mode, signoff_diff,
     studio_settings,
     studio_startup,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
@@ -2440,20 +2440,11 @@ def _set_toml_table_literals(
     return "\n".join(lines)
 
 
-def _set_toml_table_keys(
-    text: str, table: str | tuple[str, ...], updates: dict[str, Any], *, create: bool = False
-) -> str:
+def _set_toml_table_keys(text: str, table: str | tuple[str, ...], updates: dict[str, Any], *, create: bool = False) -> str:
     """Replace scalar values or arrays in a TOML table while retaining its formatting."""
-    # JSON basic string escapes also work in TOML. TOML additionally requires escaping DEL.
-    return _set_toml_table_literals(
-        text,
-        table,
-        {
-            key: json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
-            for key, value in updates.items()
-        },
-        create=create,
-    )
+    literals = {key: None if value is None else json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+                for key, value in updates.items()}
+    return _set_toml_table_literals(text, table, literals, create=create)
 
 
 def _set_toml_role_keys(text: str, role: str, updates: dict[str, str]) -> str:
@@ -2488,6 +2479,46 @@ def _replace_config_file(path: Path, contents: bytes) -> None:
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
+
+
+class _TomlEditFailure(Exception):
+    """Failed locked edit response; ``args`` is the ``(status, body)`` tuple."""
+
+
+def _edit_repo_toml_locked(
+    server: Any, table: str | tuple[str, str] | None = None, fields: Mapping[str, Any] | None = None, *,
+    edit: Callable[[str, dict[str, Any]], str] | None = None, mismatch: str, save_error: str,
+    edit_error: str | None = None, reload_error: str | None = None, original: str | None = None,
+) -> tuple[HotReloadConfig, BatonConfig]:
+    """Validate, write and reload one TOML edit; the caller holds the workspace lock. Unmapped errors propagate."""
+    loader, written = server.loader, False
+    try:
+        config_path = _editable_config_path(server.repo_path, loader.path)
+        if loader.path != config_path and config_path.exists():
+            raise _TomlEditFailure(409, {"error": "A different repo-local baton.toml already exists"})
+        text = loader.path.read_bytes().decode("utf-8") if original is None else original
+        try:
+            if edit is None:
+                updated = _set_toml_table_keys(text, table, fields, create=isinstance(table, str))
+                expected = tomllib.loads(text, parse_float=str)
+                section = expected.setdefault(table, {}) if isinstance(table, str) else expected[table[0]][table[1]]
+                if not isinstance(section, dict): raise TypeError(f"{table if isinstance(table, str) else table[0]} is not a TOML table")
+                for key, value in fields.items():
+                    if value is None: section.pop(key, None)
+                    else: section[key] = str(value) if isinstance(value, float) else value
+            else:
+                updated = edit(text, expected := tomllib.loads(text, parse_float=str))
+            if tomllib.loads(updated, parse_float=str) != expected: raise ValueError(mismatch)
+        except (TypeError, ValueError) as exc:
+            if edit_error is None: raise
+            raise _BadRequest(f"{edit_error} ({exc})") from exc
+        _replace_config_file(config_path, updated.encode("utf-8"))
+        written = True
+        loader = HotReloadConfig(config_path) if loader.path != config_path else loader
+        return loader, loader.reload(force=True)
+    except Exception as exc:
+        if not (written and reload_error or isinstance(exc, OSError)): raise
+        raise _TomlEditFailure(500, {"error": f"{reload_error if written and reload_error else save_error} ({exc})"}) from exc
 
 
 def _role_fallback_literals(text: str) -> dict[str, str]:
@@ -2584,28 +2615,6 @@ def _project_model_source(path: Path) -> tuple[str, str | None]:
     return original, None
 
 
-def _project_model_uses(roles: Mapping[str, Any], *, primaries: bool) -> list[model_catalog.UpgradeUse]:
-    uses = []
-    for name, role in roles.items():
-        provider = role.get("provider", "")
-        if primaries and "model" in role:
-            uses.append(model_catalog.UpgradeUse("role", name, role["model"], provider))
-        entries = role.get("fallback", [])
-        if not isinstance(entries, list):
-            raise ValueError(f"Expected an inline fallback array for role {name!r}")
-        for index, entry in enumerate(entries):
-            if isinstance(entry, str):
-                spec, owner = entry, "" if ":" in entry else provider
-            elif isinstance(entry, dict) and isinstance(entry.get("model"), str) and isinstance(entry.get("provider"), str):
-                spec, owner = entry["model"], entry["provider"]
-            elif primaries:
-                raise ValueError(f"Invalid fallback for role {name!r}")
-            else:
-                continue
-            uses.append(model_catalog.UpgradeUse("fallback", f"{name}:{index}", spec, owner))
-    return uses
-
-
 def apply_role_model_upgrades(server: _CanvasHTTPServer, payload: Mapping[str, Any]) -> _JsonResponse:
     """Recompute eligible project slots under the workspace lock and publish one verified edit."""
     with server.config_lock:
@@ -2613,26 +2622,27 @@ def apply_role_model_upgrades(server: _CanvasHTTPServer, payload: Mapping[str, A
             workspace = _expected_workspace(payload)
             if workspace is not None and workspace != (str(server.repo_path), server.workspace_generation):
                 return 409, {"code": "WORKSPACE_CHANGED", "error": "The workspace changed before saving role models"}
-            fingerprints = set(_upgrade_fingerprints(payload))
+            selected = "selected_slot_ids" in payload
+            fingerprints = set() if selected else set(_upgrade_fingerprints(payload))
             path = server.loader.path
             original, skipped = _project_model_source(path)
-            if skipped:
+            if skipped and not selected:
                 return 200, {"changed": [], "skipped": skipped}
-            if workspace is None:
+            if workspace is None and not selected:
                 raise _BadRequest("expected_workspace is required")
-            expected = tomllib.loads(original, parse_float=str)
-            arrays = _role_fallback_literals(original)
-            roles = expected.get("roles", {})
-            uses = _project_model_uses(roles, primaries=True)
-            upgrades = model_catalog.model_upgrades(uses, _catalog_models(server))
-            changes = [u for u in upgrades if u["fingerprint"] in fingerprints]
-            if len(changes) != len(fingerprints):
-                raise ValueError("Unknown or stale project model upgrade")
 
-            literals: dict[str, dict[str, str]] = {}
-            fallbacks: dict[str, dict[int, str]] = {}
-            for upgrade in changes:
-                for slot in upgrade["slots"]:
+            def save(changes):
+                server.loader = _edit_repo_toml_locked(
+                    server, edit=lambda text, data: edit(text, data, changes), original=original,
+                    mismatch="The edit did not change exactly the selected role models",
+                    save_error="Cannot save role models", reload_error="Cannot reload role models")[0]
+
+            def edit(text, expected, slots):
+                arrays = _role_fallback_literals(text)
+                roles = expected.get("roles", {})
+                literals: dict[str, dict[str, str]] = {}
+                fallbacks: dict[str, dict[int, str]] = {}
+                for slot in slots:
                     target = slot["to_spec"]
                     if slot["kind"] == "role":
                         name = slot["id"]
@@ -2647,15 +2657,25 @@ def apply_role_model_upgrades(server: _CanvasHTTPServer, payload: Mapping[str, A
                         else:
                             entries[index]["model"] = target
                         fallbacks.setdefault(name, {})[index] = target
-            for name, replacements in fallbacks.items():
-                literals.setdefault(name, {})["fallback"] = _edit_fallback_literal(arrays[name], replacements)
-            updated = original
-            for name, fields in literals.items():
-                updated = _set_toml_table_literals(updated, ("roles", name), fields)
-            if tomllib.loads(updated, parse_float=str) != expected:
-                raise ValueError("The edit did not change exactly the selected role models")
-            _replace_config_file(path, updated.encode("utf-8"))
+                for name, replacements in fallbacks.items():
+                    literals.setdefault(name, {})["fallback"] = _edit_fallback_literal(arrays[name], replacements)
+                updated = text
+                for name, fields in literals.items():
+                    updated = _set_toml_table_literals(updated, ("roles", name), fields)
+                return updated
+
+            roles = tomllib.loads(original).get("roles", {})
+            uses = model_upgrades.project_uses(roles)
+            models = _catalog_models(server)
+            if selected:
+                return model_upgrades.apply(server, payload, uses, models, save, _TomlEditFailure)
+            changes = [u for u in model_catalog.model_upgrades(uses, models) if u["fingerprint"] in fingerprints]
+            if len(changes) != len(fingerprints):
+                raise ValueError("Unknown or stale project model upgrade")
+            save([slot for u in changes for slot in u["slots"]])
             return 200, {"changed": [u["fingerprint"] for u in changes]}
+        except _TomlEditFailure as exc:
+            return exc.args
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             return 400, {"error": f"Cannot upgrade role models ({exc})"}
         except OSError as exc:
@@ -2948,36 +2968,17 @@ def _post_config_roles_locked(server: _CanvasHTTPServer, body: dict[str, Any]) -
 
 
 def _save_defaults(server: _CanvasHTTPServer, table: str, fields: dict, *, role: str | None = None) -> _JsonResponse:
-    loader = server.loader
-    if loader.path.suffix.lower() != ".toml":
+    if server.loader.path.suffix.lower() != ".toml":
         raise _BadRequest(f"Editing {table} requires a TOML configuration")
     try:
-        config_path = _editable_config_path(server.repo_path, loader.path)
-        if loader.path != config_path and config_path.exists():
-            return 409, {"error": "A different repo-local baton.toml already exists"}
-
-        original = loader.path.read_bytes().decode("utf-8")
-        expected = tomllib.loads(original, parse_float=str)
-        if role is None:
-            updated = _set_toml_table_keys(original, table, fields, create=True)
-            section = expected.setdefault(table, {})
-        else:
-            updated = _set_toml_role_keys(original, role, fields)
-            section = expected["roles"][role]
-        if not isinstance(section, dict):
-            raise TypeError(f"{table} is not a TOML table")
-        section.update({k: str(v) if isinstance(v, float) else v for k, v in fields.items()})
-        if tomllib.loads(updated, parse_float=str) != expected:
-            raise ValueError(f"The edit did not change exactly the requested {table} keys")
-        _replace_config_file(config_path, updated.encode("utf-8"))
-        if loader.path != config_path:
-            loader = HotReloadConfig(config_path)
-        config = loader.reload(force=True)
+        loader, config = _edit_repo_toml_locked(
+            server, ("roles", role) if role is not None else table, fields,
+            mismatch=f"The edit did not change exactly the requested {table} keys", save_error=f"Cannot save {table}")
         actual = getattr(config, table) if role is None else config.roles[role]
+    except _TomlEditFailure as exc:
+        return exc.args
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise _BadRequest(f"Cannot edit {table} ({exc})") from exc
-    except OSError as exc:
-        return 500, {"error": f"Cannot save {table} ({exc})"}
     if any(getattr(actual, key) != value for key, value in fields.items()):
         return 500, {"error": f"Reloaded {table} did not match the requested values"}
     server.loader = loader
@@ -3077,39 +3078,18 @@ def _put_worktree_presets(server: ThreadingHTTPServer, payload: dict[str, Any]) 
     except ValueError as exc:
         raise _BadRequest(str(exc)) from exc
 
-    literals = {
-        "shared_dirs": json.dumps(settings.shared_dirs, ensure_ascii=False),
-        "copy_files": json.dumps(settings.copy_files, ensure_ascii=False),
-    }
-
     with server.config_lock:
         if expected_workspace is not None and expected_workspace != (str(server.repo_path), server.workspace_generation):
             raise _LineageError("WORKSPACE_CHANGED", "The workspace changed before the worktree presets could be saved")
-        loader = server.loader
-        if loader.path.suffix.lower() != ".toml":
+        if server.loader.path.suffix.lower() != ".toml":
             raise _BadRequest("Worktree presets editing requires a TOML configuration")
         try:
-            config_path = _editable_config_path(server.repo_path, loader.path)
-            if loader.path != config_path and config_path.exists():
-                return 409, {"error": "A different repo-local baton.toml already exists"}
-            original = loader.path.read_bytes().decode("utf-8")
-            try:
-                updated = _set_toml_table_literals(original, "worktree", literals, create=True)
-                expected_toml = tomllib.loads(original, parse_float=str)
-                table = expected_toml.setdefault("worktree", {})
-                if not isinstance(table, dict):
-                    raise TypeError("worktree is not a TOML table")
-                table.update({"shared_dirs": settings.shared_dirs, "copy_files": settings.copy_files})
-                if tomllib.loads(updated, parse_float=str) != expected_toml:
-                    raise ValueError("The edit did not change exactly the [worktree] keys")
-            except (TypeError, ValueError) as exc:
-                raise _BadRequest(f"Cannot edit worktree presets ({exc})") from exc
-            _replace_config_file(config_path, updated.encode("utf-8"))
-            if loader.path != config_path:
-                loader = HotReloadConfig(config_path)
-            config = loader.reload(force=True)
-        except OSError as exc:
-            return 500, {"error": f"Cannot save the worktree presets ({exc})"}
+            loader, config = _edit_repo_toml_locked(
+                server, "worktree", {"shared_dirs": settings.shared_dirs, "copy_files": settings.copy_files},
+                mismatch="The edit did not change exactly the [worktree] keys", edit_error="Cannot edit worktree presets",
+                save_error="Cannot save the worktree presets")
+        except _TomlEditFailure as exc:
+            return exc.args
         if config.worktree != settings:
             return 500, {"error": "Reloaded worktree presets did not match the request"}
         server.loader = loader
@@ -3689,6 +3669,7 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
         self.assistant_agy_quota = agy_quota.AGY_QUOTA_CACHE
         self.assistant_cooldowns: dict[tuple[Path, str], float] = {}
         self.config_lock = threading.Lock()
+        self.upgrade_slots = {}
         self.workspace_generation = 1
         self._launch_lock = threading.Lock()
         self._background_approvals_lock = threading.Lock()
@@ -4748,13 +4729,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_models_upgrades(self) -> None:
         payload = self._read_json_body()
+        expected = _expected_workspace(payload)
         with self.server.config_lock:
+            if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
+                return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
             config = self.server.loader.current
             lineup = self._structured_lineup(payload.get("lineup"), config)
             settings = _workspace_pricing_settings(self.server)
             dismissed = set(studio_settings.load_dismissed_model_upgrades(self.server.credentials_path))
-            original, skipped = _project_model_source(self.server.loader.path)
-            uses = [] if skipped else _project_model_uses(tomllib.loads(original).get("roles", {}), primaries=False)
+            workspace = {"path": str(self.server.repo_path), "generation": self.server.workspace_generation}
+            uses = []
 
         for role, provider in lineup["roles"].items():
             effective = lineup["model_overrides"][role].removeprefix(f"{provider}:")
@@ -4788,8 +4772,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
         cache = _model_catalog_cache_path(self.server.credentials_path)
         snapshot = model_catalog.get_model_catalog(cache_path=cache)
-        upgrades = [u for u in model_catalog.model_upgrades(uses, snapshot["models"])
-                    if u["fingerprint"] not in dismissed]
+        with self.server.config_lock:
+            if (workspace["path"], workspace["generation"]) != (str(self.server.repo_path), self.server.workspace_generation):
+                return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
+            original, _ = _project_model_source(self.server.loader.path)
+            upgrades = model_upgrades.preview(self.server, workspace, original, uses, snapshot["models"], dismissed)
 
         def price(provider: str, model: str) -> model_catalog.UpgradePrice | None:
             owner = config.providers.get(provider)
@@ -4805,7 +4792,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         for upgrade in upgrades:
             upgrade["price_from"] = price(upgrade["provider"], upgrade["from_model"])
             upgrade["price_to"] = price(upgrade["provider"], upgrade["to_model"])
-        self._send_json(200, {"upgrades": upgrades, "refreshing": snapshot["cache"]["refreshing"]})
+        self._send_json(200, {"workspace": workspace, "workspace_generation": workspace["generation"],
+                              "upgrades": upgrades, "refreshing": snapshot["cache"]["refreshing"]})
 
     def _post_models_upgrades_dismiss(self) -> None:
         selected = _upgrade_fingerprints(self._read_json_body())
@@ -4819,7 +4807,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _post_config_role_models(self) -> None:
         payload = self._read_json_body()
-        if "expected_workspace" not in payload:
+        if "expected_workspace" not in payload and "selected_slot_ids" not in payload:
             raise _BadRequest("expected_workspace is required")
         self._send_json(*apply_role_model_upgrades(self.server, payload))
 
@@ -4979,13 +4967,19 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(200, self._scene_mode_payload(snapshot, saved))
 
     def _put_scene_mode(self) -> None:
-        snapshot = self._readiness()
         payload = self._read_json_body()
-        unknown = sorted(set(payload) - {"state", "table"})
+        expected = _expected_workspace(payload)
+        with self.server.config_lock:
+            if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
+                return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
+        snapshot = self._readiness()
+        unknown = sorted(set(payload) - {"state", "table", "expected_workspace"})
         if unknown:
             raise _BadRequest(f"Unknown scene-mode field(s): {', '.join(unknown)}")
         try:
             with self.server.config_lock:
+                if expected is not None and expected != (str(self.server.repo_path), self.server.workspace_generation):
+                    return self._send_json(409, {"code": "WORKSPACE_CHANGED", "error": "Workspace changed"})
                 if "table" in payload:
                     table_to_save = payload["table"]
                 else:

@@ -156,12 +156,23 @@ class RepairReceipt:
     repairs: tuple[RepairItem, ...]
 
 
+def _strip_single_json_fence(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("```") and stripped.endswith("```"):
+        lines = stripped.splitlines()
+        if (len(lines) >= 3
+                and re.fullmatch(r"```(?:json)?", lines[0].strip(), re.IGNORECASE)
+                and lines[-1].strip() == "```"):
+            return "\n".join(lines[1:-1])
+    return text
+
+
 def validate_repair_receipt(raw: str | dict[str, Any], scope: RepairScope) -> RepairReceipt:
     """Bind worker JSON to the dispatch input. Even a valid receipt requires delta check and review."""
     if isinstance(raw, str):
         try:
             raw.encode("utf-8")
-            raw = json.loads(raw, object_pairs_hook=_review_object)
+            raw = json.loads(_strip_single_json_fence(raw), object_pairs_hook=_review_object)
         except (ValueError, RecursionError) as exc:
             raise SchemaValidationError("Invalid repair JSON") from exc
     try:

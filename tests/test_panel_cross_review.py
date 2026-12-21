@@ -100,6 +100,14 @@ class PlanningContractTests(unittest.TestCase):
         self.assertEqual(pair_reviewers(keys).skipped_reason, "insufficient_models")
         self.assertEqual(canonical_model_key("agy_sub", "opus@high", models), "opus")
 
+    def test_catalog_identity_reexports(self) -> None:
+        from vibebaton import model_catalog, panel_cross_review
+
+        for name in ("_split_identity", "_model_and_effort", "canonical_model_key"):
+            self.assertIs(getattr(panel_cross_review, name), getattr(model_catalog, name))
+        self.assertEqual(model_catalog._model_and_effort("agy_sub", "gemini-4-neon-high"), ("gemini-4-neon", "high"))
+        self.assertEqual(model_catalog.canonical_model_key("claude_sub", "opus", ()), "claude-opus-5-5")
+
     def test_canonical_model_identity_and_first_seat_order(self) -> None:
         self.assertEqual(canonical_model_key(*A), "claude-opus-5-5")
         self.assertEqual(canonical_model_key(*A_OTHER_CHANNEL), "claude-opus-5-5")

@@ -118,12 +118,31 @@ async function click(el: TestElement) {
   });
 }
 
-async function changeSelect(select: TestElement, value: string) {
-  select.value = value;
-  const onChange = propsOf(select).onChange as ((event: { target: { value: string } }) => void) | undefined;
-  assert(onChange, 'Missing onChange prop');
+function modelTrigger(cell: TestElement): TestElement {
+  const [trigger] = collectElements(cell, (el) =>
+    el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox');
+  assert(trigger, 'Missing model picker');
+  return trigger;
+}
+
+async function openModelPicker(cell: TestElement): Promise<TestElement> {
+  const trigger = modelTrigger(cell);
+  await act(async () => { (propsOf(trigger).onClick as () => void)(); });
+  return trigger;
+}
+
+function modelRows(container: TestElement, value: string): TestElement[] {
+  return collectElements(container.ownerDocument.body, (el) => value === ''
+    ? el.getAttribute('data-model-picker-row') === 'auto'
+    : el.getAttribute('data-model-picker-option') === value);
+}
+
+async function chooseModel(container: TestElement, cell: TestElement, value: string) {
+  await openModelPicker(cell);
+  const [row] = modelRows(container, value);
+  assert(row, `Missing model option ${value || 'auto'}`);
   await act(async () => {
-    onChange({ target: { value } });
+    (propsOf(row).onClick as () => void)();
     await Promise.resolve();
   });
 }
@@ -156,17 +175,26 @@ describe('SceneModeSettings', () => {
     // Non-option value legacy_sub:legacy-model is still displayed
     const [feExecCell] = collectElements(container, (el) => el.attributes['data-scene-cell'] === 'frontend_core.execute');
     assert(feExecCell);
-    const [feModelSelect] = collectElements(feExecCell, (el) => el.tagName === 'SELECT');
-    assert(feModelSelect);
-    expect(propsOf(feModelSelect).value).toBe('legacy_sub:legacy-model');
-    expect(feModelSelect.options.some((o) => o.attributes.value === 'legacy_sub:legacy-model')).toBe(true);
+    expect(modelTrigger(feExecCell).textContent).toContain('legacy_sub:legacy-model');
 
     // Changing backend_core.execute drops backups/+fast and preserves other cells
     const [beExecCell] = collectElements(container, (el) => el.attributes['data-scene-cell'] === 'backend_core.execute');
     assert(beExecCell);
-    const [beModelSelect] = collectElements(beExecCell, (el) => el.tagName === 'SELECT');
-    assert(beModelSelect);
-    await changeSelect(beModelSelect, 'claude_sub:claude-fable-5-2');
+    await openModelPicker(beExecCell);
+    const autoRow = modelRows(container, '')[0];
+    assert(autoRow);
+    expect(autoRow.textContent).toContain('Lineup default');
+    const [solRow] = collectElements(container.ownerDocument.body, (el) =>
+      el.getAttribute('data-model-picker-option') === 'codex_sub:gpt-6.2-sol');
+    assert(solRow);
+    expect(solRow.querySelectorAll('[data-model-picker-fast]')[0]?.textContent).toBe('+fast');
+    const [nextRow] = collectElements(container.ownerDocument.body, (el) =>
+      el.getAttribute('data-model-picker-option') === 'claude_sub:claude-fable-5-2');
+    assert(nextRow);
+    await act(async () => {
+      (propsOf(nextRow).onClick as () => void)();
+      await Promise.resolve();
+    });
 
     expect(updateSceneMode).toHaveBeenLastCalledWith({
       state: 'on',
@@ -181,10 +209,12 @@ describe('SceneModeSettings', () => {
     expect(onSaved).toHaveBeenCalledTimes(1);
 
     // Choosing Lineup default sends [] and disables the effort select
-    await changeSelect(beModelSelect, '');
+    const currentCell = collectElements(container, (el) => el.attributes['data-scene-cell'] === 'backend_core.execute')[0];
+    assert(currentCell);
+    await chooseModel(container, currentCell, '');
     const sentAfterClear = updateSceneMode.mock.calls.at(-1)?.[0];
     expect(sentAfterClear?.table?.backend_core.execute).toEqual([]);
-    const [, beEffortSelect] = collectElements(
+    const [beEffortSelect] = collectElements(
       collectElements(container, (el) => el.attributes['data-scene-cell'] === 'backend_core.execute')[0],
       (el) => el.tagName === 'SELECT',
     );

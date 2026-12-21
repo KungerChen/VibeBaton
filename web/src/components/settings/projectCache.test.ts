@@ -149,8 +149,18 @@ test('saved budget, limits, role, lineup and pricing are rendered on reopen befo
   let roleForm = provider.parentNode;
   while (roleForm && (roleForm as TestElement).tagName !== 'FORM') roleForm = roleForm.parentNode;
   assert(roleForm);
-  const model = find((element) => element.tagName === 'SELECT' && element.attributes.name === 'model');
-  await trigger(model, 'onChange', { currentTarget: { value: 'saved-role-model' } });
+  const modelTrigger = collectElements(roleForm as TestElement, (element) =>
+    element.tagName === 'BUTTON' && element.getAttribute('aria-haspopup') === 'listbox')[0];
+  assert(modelTrigger);
+  await trigger(modelTrigger, 'onClick');
+  const search = collectElements(container.ownerDocument.body, (element) =>
+    element.getAttribute('role') === 'combobox')[0];
+  assert(search);
+  await trigger(search, 'onChange', { target: { value: 'saved-role-model' } });
+  const customModel = collectElements(container.ownerDocument.body, (element) =>
+    element.getAttribute('data-model-picker-row') === 'custom')[0];
+  assert(customModel);
+  await trigger(customModel, 'onClick');
   await trigger(roleForm as TestElement, 'onSubmit', submission);
   await act(async () => deliverOldConfig(initial));
   expect(budgetOption('eco').attributes['aria-checked']).toBe('true');

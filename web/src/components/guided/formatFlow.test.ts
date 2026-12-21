@@ -200,7 +200,7 @@ test('formats with the ready catalog and project budget, then downloads and rest
 
   await workbench.click(paste.switchToChat);
   expect(workbench.saved().selected_l0_model).toBeNull();
-  expect(propsOf(workbench.find('l0-model-switcher__select')).value).toBe('');
+  expect(workbench.find('l0-model-switcher__select').textContent).toContain('Automatic selection');
   expect(workbench.find('l0-model-switcher__current').textContent).toContain(l0Models.models[0].label);
 });
 

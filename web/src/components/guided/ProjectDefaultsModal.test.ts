@@ -65,6 +65,8 @@ describe('ProjectDefaultsModal', () => {
       document,
       HTMLIFrameElement: class HTMLIFrameElement {},
       localStorage: { getItem: () => locale },
+      addEventListener: () => {}, removeEventListener: () => {},
+      innerWidth: 1024, innerHeight: 768,
     });
 
     const getRolesConfig = vi.fn(async () => structuredClone(config));
@@ -251,10 +253,11 @@ describe('ProjectDefaultsModal', () => {
 
   test.each(['en', 'zh'] as const)('labels every budget, limit and role control with projectDefaults.scope in %s', async (locale) => {
     await mountModal({ locale });
-    const model = collectElements(container, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'model')[0];
-    assert(model, 'Expected a model selector');
-    await changeControl(model, '__custom__');
     const scope = MESSAGES[locale].projectDefaults.scope;
+    const picker = collectElements(container, (el) =>
+      el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox')[0];
+    assert(picker, 'Expected a model picker');
+    expect(picker.getAttribute('aria-label')).toContain(scope);
     const controls = collectElements(
       container,
       (el) => (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA')
@@ -274,6 +277,25 @@ describe('ProjectDefaultsModal', () => {
   const changeControl = (control: TestElement, value: string) => act(async () => {
     (propsOf(control).onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value } });
   });
+  const pickerIn = (scope: TestElement) => collectElements(scope, (el) =>
+    el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox')[0];
+  const openPickerRows = async (scope: TestElement) => {
+    const picker = pickerIn(scope);
+    assert(picker, 'Expected a model picker');
+    await act(async () => { (propsOf(picker).onClick as () => void)(); });
+    const rows = collectElements(container.ownerDocument.body, (el) => el.hasAttribute('data-model-picker-option'));
+    await act(async () => { (propsOf(picker).onClick as () => void)(); });
+    return rows;
+  };
+  const chooseModel = async (scope: TestElement, modelId: string) => {
+    const picker = pickerIn(scope);
+    assert(picker, 'Expected a model picker');
+    await act(async () => { (propsOf(picker).onClick as () => void)(); });
+    const row = collectElements(container.ownerDocument.body, (el) =>
+      el.getAttribute('data-model-picker-option') === modelId)[0];
+    assert(row, `Missing model option ${modelId}`);
+    await act(async () => { (propsOf(row).onClick as () => void)(); });
+  };
 
   test('switches the ranked model choices and keeps the closest effort from each model', async () => {
     const config = buildRolesConfig();
@@ -297,17 +319,18 @@ describe('ProjectDefaultsModal', () => {
     const options = (name: string) => collectElements(select(name), (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value);
 
     expect(getModelCatalog).toHaveBeenCalledOnce();
-    expect(propsOf(select('model')).value).toBe('gpt-6.2-sol');
-    expect(options('model')).toEqual(['gpt-6.2-astra', 'gpt-6.2-sol', '__custom__']);
+    expect(pickerIn(row).textContent).toContain('GPT-6.2 Sol');
+    expect((await openPickerRows(row)).map((el) => el.getAttribute('data-model-picker-option')))
+      .toEqual(['gpt-6.2-astra', 'gpt-6.2-sol']);
     expect(options('effort')).toEqual(['low', 'high', 'max']);
-    await changeControl(select('model'), 'gpt-6.2-astra');
+    await chooseModel(row, 'gpt-6.2-astra');
     expect(propsOf(select('effort')).value).toBe('high');
     expect(row.textContent).toContain(MESSAGES.en.guided.setup.effortUnverified);
     await changeControl(select('effort'), 'low');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
     expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-astra@low' }, workspace);
     await changeControl(select('provider'), 'claude_sub');
-    expect(propsOf(select('model')).value).toBe('claude-fable-5-2');
+    expect(pickerIn(row).textContent).toContain('Claude Fable 5.2');
     expect(select('effort')).toBeUndefined();
     expect(row.textContent).toContain(MESSAGES.en.guided.setup.effortUnsupported);
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
@@ -341,7 +364,7 @@ describe('ProjectDefaultsModal', () => {
     await changeControl(select('effort'), 'high');
     await submit();
     expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-sol@high+fast' }, workspace);
-    await changeControl(select('model'), 'gpt-6.2-astra');
+    await chooseModel(row(), 'gpt-6.2-astra');
     expect(fastSwitch()).toBeUndefined();
     await submit();
     expect(updateRole).toHaveBeenLastCalledWith('critical_executor', { model: 'gpt-6.2-astra@high' }, workspace);
@@ -351,13 +374,25 @@ describe('ProjectDefaultsModal', () => {
     const { updateRole } = await mountModal();
     const row = collectElements(container, (el) => el.tagName === 'FORM')
       .find((form) => form.textContent.includes(translateRole('tactical_planner', 'en')))!;
-    const model = collectElements(row, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'model')[0];
-    const options = collectElements(model, (el) => el.tagName === 'OPTION');
-    expect(options.some((option) => propsOf(option).value === 'claude-opus-5-5')).toBe(true);
-    expect(options.find((option) => propsOf(option).value === 'sonnet')?.textContent).toBe('sonnet (Custom)');
-    await changeControl(model, '__custom__');
-    const input = collectElements(row, (el) => el.tagName === 'INPUT' && propsOf(el).name === 'customModel')[0];
-    await changeControl(input, 'local/custom@provider-specific');
+    const picker = pickerIn(row);
+    expect(picker.textContent).toContain('sonnet (Custom)');
+    await act(async () => { (propsOf(picker).onClick as () => void)(); });
+    const rows = collectElements(container.ownerDocument.body, (el) => el.hasAttribute('data-model-picker-option'));
+    expect(rows.map((el) => el.textContent)).toEqual(expect.arrayContaining([
+      expect.stringContaining('Claude Opus 5.5'),
+      expect.stringContaining('sonnet (Custom)'),
+    ]));
+    const search = collectElements(container.ownerDocument.body, (el) => el.getAttribute('role') === 'combobox')[0];
+    assert(search, 'Expected the model picker search field');
+    await act(async () => {
+      (propsOf(search).onChange as (event: { target: { value: string } }) => void)({
+        target: { value: 'local/custom@provider-specific' },
+      });
+    });
+    const custom = collectElements(container.ownerDocument.body, (el) =>
+      el.getAttribute('data-model-picker-row') === 'custom')[0];
+    assert(custom, 'Expected a custom model row');
+    await act(async () => { (propsOf(custom).onClick as () => void)(); });
     const effort = collectElements(row, (el) => el.tagName === 'SELECT' && propsOf(el).name === 'effort')[0];
     expect(propsOf(effort).value).toBe('provider-specific');
     await act(async () => { (propsOf(row).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });

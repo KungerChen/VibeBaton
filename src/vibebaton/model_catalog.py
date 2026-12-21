@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import math
 from datetime import date, datetime, timezone
@@ -99,6 +100,7 @@ class ModelCatalogEntry(TypedDict):
     # Speed tiers a provider's tool advertises for the model (Codex: ["fast"]); a provider left out is unknown.
     provider_speeds: NotRequired[dict[str, list[str]]]
     context_window: NotRequired[int]
+    provider_context_windows: NotRequired[dict[str, int]]
 
 
 _BUNDLED_CONTEXT_WINDOWS: dict[str, int] = {
@@ -1456,8 +1458,8 @@ def _merge_dsh_local_models(
             if existing is not None:
                 if pid not in existing["providers"]:
                     existing["providers"] = [*existing["providers"], pid]
-                if isinstance(model_cw, int) and model_cw > 0 and "context_window" not in existing:
-                    existing["context_window"] = model_cw
+                if type(model_cw) is int and model_cw > 0:
+                    existing.setdefault("provider_context_windows", {})[pid] = model_cw
                 continue
             efforts = list(model.efforts)
             default_effort = "high" if "high" in efforts else (efforts[-1] if efforts else "")
@@ -1473,8 +1475,8 @@ def _merge_dsh_local_models(
                 "default_effort": default_effort,
                 "provider_efforts": {pid: list(efforts)},
             }
-            if isinstance(model_cw, int) and model_cw > 0:
-                entry["context_window"] = model_cw
+            if type(model_cw) is int and model_cw > 0:
+                entry["provider_context_windows"] = {pid: model_cw}
             models.append(entry)
             by_id[model.id] = entry
     return models, dsh_provider_efforts
@@ -1660,8 +1662,6 @@ def _merge_opencode_catalog_models(
     creds_path = resolved_cache_path.parent / "credentials.json"
     use_go = studio_settings.load_opencode_use_go(creds_path)
     oc_models = opencode_api.load_cached_models(use_go=use_go, credentials_path=creds_path)
-    if not oc_models:
-        return list(base_models)
 
     merged: list[ModelCatalogEntry] = []
     by_id: dict[str, int] = {}
@@ -1674,6 +1674,8 @@ def _merge_opencode_catalog_models(
             "provider_efforts": {k: list(v) for k, v in entry.get("provider_efforts", {}).items()},
             "effort_sources": dict(entry.get("effort_sources", {})),
         }
+        if "provider_context_windows" in entry:
+            copied["provider_context_windows"] = dict(entry["provider_context_windows"])
         by_id[copied["id"]] = len(merged)
         merged.append(copied)  # type: ignore[arg-type]
 
@@ -1687,8 +1689,8 @@ def _merge_opencode_catalog_models(
             existing["effort_sources"]["opencode_http"] = "opencode_api"
             if oc.efforts:
                 existing["efforts"] = list(dict.fromkeys([*existing["efforts"], *oc.efforts]))
-            if isinstance(oc.context_window, int) and oc.context_window > 0:
-                existing["context_window"] = oc.context_window
+            if type(oc.context_window) is int and oc.context_window > 0:
+                existing.setdefault("provider_context_windows", {})["opencode_http"] = oc.context_window
         else:
             efforts = list(oc.efforts)
             default_effort = "high" if "high" in efforts else (efforts[0] if efforts else "high")
@@ -1706,8 +1708,8 @@ def _merge_opencode_catalog_models(
                 "provider_efforts": {"opencode_http": efforts},
                 "effort_sources": {"opencode_http": "opencode_api"},
             }
-            if isinstance(oc.context_window, int) and oc.context_window > 0:
-                entry["context_window"] = oc.context_window
+            if type(oc.context_window) is int and oc.context_window > 0:
+                entry["provider_context_windows"] = {"opencode_http": oc.context_window}
             by_id[oc.id] = len(merged)
             merged.append(entry)
     return merged
@@ -2171,6 +2173,46 @@ def find_catalog_model(provider: str, model: str, models: Sequence[ModelCatalogE
     return next((m for m in models if m["id"] == lookup and provider in m["providers"]), None)
 
 
+_BUNDLED_IDS = frozenset(entry["id"] for entry in BUNDLED_MODELS)
+
+
+def _split_identity(provider: str, model: str) -> tuple[str, str, str]:
+    channel, model_id, effort = split_spec(model, provider)
+    if channel == "claude_sub":
+        # An alias keeps its identity even after the channel retires its target.
+        model_id = CLAUDE_MODEL_ALIASES.get(model_id, model_id)
+    return channel, model_id, effort
+
+
+def _model_and_effort(
+    provider: str, model: str,
+    models: Sequence[ModelCatalogEntry] = BUNDLED_MODELS,
+) -> tuple[str, str]:
+    channel, model_id, effort = _split_identity(provider, model)
+    entry = find_catalog_model(channel, model_id, models)
+    if entry is not None:
+        return entry["id"], effort
+
+    # Older settings also use catalog slugs such as gemini-4-neon-high.
+    base, _, suffix = model_id.rpartition("-")
+    if model_id not in _BUNDLED_IDS and base in _BUNDLED_IDS and suffix in _EFFORT_IDS:
+        return base, effort or suffix
+    return model_id, effort
+
+
+def canonical_model_key(
+    provider: str, model: str,
+    models: Sequence[ModelCatalogEntry] = BUNDLED_MODELS,
+) -> str:
+    """Return the catalog identity across channels, aliases and effort variants.
+
+    A model outside the given catalog (the bundled one by default) keeps its
+    base ID. Callers resolve model readiness against the active catalog before
+    planning a dispatch.
+    """
+    return _model_and_effort(provider, model, models)[0]
+
+
 def allowed_speeds(entry: ModelCatalogEntry, provider: str) -> list[str] | None:
     """Speed tiers the provider's tool advertises for the model; None when the tool never said."""
     speeds = entry.get("provider_speeds", {}).get(provider)
@@ -2251,6 +2293,12 @@ class UpgradeSlot(TypedDict):
     id: str
     from_spec: str
     to_spec: str
+
+
+def upgrade_fingerprint(scope: str, transition: str, slot: UpgradeSlot) -> str:
+    """Keep the legacy dismissal key separate from the exact position and both full specs."""
+    fields = [scope, transition, slot["kind"], slot["id"], slot["from_spec"], slot["to_spec"]]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
 class UpgradePrice(TypedDict):

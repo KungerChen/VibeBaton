@@ -1,0 +1,238 @@
+.provider-tools {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.provider-tools__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+}
+
+.provider-tools__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.provider-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.provider-card {
+  display: grid;
+  gap: 0.625rem;
+  min-width: 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--card);
+}
+
+.provider-card[data-provider-ready='true'] {
+  border-color: var(--border-strong);
+}
+
+.provider-card__driver-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.provider-card__driver-list > .guided-setup__driver {
+  padding: 0;
+  border-bottom: 0;
+}
+
+.provider-card__standalone-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.provider-card__standalone-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.provider-card__name {
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.provider-card__id {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.provider-card__status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--divider);
+}
+
+.provider-card__doctor {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin-inline-start: auto;
+}
+
+.provider-card__keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--divider);
+}
+
+.provider-card__key-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.5rem;
+  min-width: 0;
+}
+
+.provider-card__key-item {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.provider-card__channels {
+  display: grid;
+  gap: 0.375rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--divider);
+}
+
+.provider-card__channel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--muted);
+  min-width: 0;
+}
+
+.provider-card__channel-name {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--text-strong);
+  font-size: var(--fs-meta);
+  font-weight: var(--fw-medium);
+  min-width: 0;
+}
+
+.provider-card__channel-metrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.provider-card__popover {
+  width: min(26rem, calc(100vw - 2rem));
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+}
+
+.provider-card__popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.provider-card__popover-title {
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.provider-card__models-list {
+  display: grid;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.provider-card__model-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.25rem 0;
+  border-top: 1px solid var(--divider);
+  font-size: var(--fs-meta);
+}
+
+.provider-card__model-row:first-child {
+  border-top: 0;
+}
+
+.provider-card__model-meta {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.provider-card__model-label {
+  color: var(--text-strong);
+  font-weight: var(--fw-medium);
+}
+
+.provider-card__model-id {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.provider-card__model-window {
+  flex: none;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.provider-card__empty {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}

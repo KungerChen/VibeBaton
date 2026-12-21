@@ -19,7 +19,7 @@ from tests import test_model_lines as lines
 from tests import test_web_server as web
 from vibebaton import model_catalog as catalog
 from vibebaton.model_catalog import UpgradeUse
-from vibebaton import web_server
+from vibebaton import web_server, studio_settings
 
 SOL = "model-upgrade:codex_sub:gpt-6.2-sol->gpt-6.3-sol"
 OPUS = "model-upgrade:claude_sub:claude-opus-5-5->claude-opus-5-6"
@@ -685,6 +685,66 @@ class UpgradeApiIntegrationTests(UpgradeApiCase):
         self.assertEqual(status, 200, body)
         return body
 
+    def test_slot_fingerprints(self):
+        slot = dict(kind="role", id="a", from_spec="gpt-6.2-sol@high", to_spec="gpt-6.3-sol@medium")
+        self.assertEqual(len({catalog.upgrade_fingerprint("project_role", SOL, {**slot, **change})
+                              for change in ({}, {"id": "b"}, {"from_spec": "gpt-6.2-sol@low"},
+                                             {"from_spec": "gpt-6.2-sol@high+fast"})}), 4)
+
+    def test_selected_upgrade_preflight_and_retry(self):
+        text = self._write_project_toml()
+        table = {"backend_core": {"review": ["codex_sub:gpt-6.2-sol@high"]}}
+        saved = studio_settings.save_scene_mode(self.credentials_path, "off", table)
+        preview = self.query()
+        slots = next(row["slots"] for row in preview["upgrades"] if row["fingerprint"] == SOL)
+        self.assertEqual({s["scope"] for s in slots}, {"run_only", "project_role", "project_fallback", "device_scene"})
+        self.assertEqual(len({s["slot_id"] for s in slots}), len(slots))
+        self.assertTrue(all(s["original_fingerprint"] and s["from_spec"] and s["to_spec"] for s in slots))
+        ids = [s["slot_id"] for s in slots if s["scope"] != "run_only"]
+        request = {"expected_workspace": preview["workspace"], "selected_slot_ids": ids}
+        before = self.config_path.read_bytes()
+        stale = dict(preview["workspace"], generation=99999)
+        self.assertEqual(self.send_json(EDIT, dict(request, expected_workspace=stale))[0], 409)
+        self.assertEqual(self.config_path.read_bytes(), before)
+        self.config_path.write_text(text.replace("sol@max+fast", "sol@max"), encoding="utf8")
+        modified = self.config_path.read_bytes()
+        self.assertEqual(self.send_json(EDIT, request)[0], 409)
+        self.assertEqual(self.config_path.read_bytes(), modified)
+        self.assertEqual(studio_settings.load_scene_mode(self.credentials_path), saved)
+        self.config_path.write_bytes(before)
+        changed_table = {"backend_core": {"review": ["codex_sub:gpt-6.2-sol@low"]}}
+        studio_settings.save_scene_mode(self.credentials_path, "off", changed_table)
+        self.assertEqual(self.send_json(EDIT, request)[0], 409)
+        self.assertEqual(self.config_path.read_bytes(), before)
+        studio_settings.save_scene_mode(self.credentials_path, "off", table)
+        with patch.object(studio_settings, "save_scene_mode", side_effect=OSError("injected")):
+            first = self.send_json(EDIT, request)[2]
+        self.assertEqual([r["status"] for r in first["results"]],
+                         ["failed" if s["scope"] == "device_scene" else "applied"
+                          for s in slots if s["scope"] != "run_only"])
+        import tomllib
+        role = tomllib.loads(self.config_path.read_text(encoding="utf8"))["roles"]["bulk_worker"]
+        self.assertEqual(role["model"], "codex_sub:gpt-6.3-sol@medium")
+        self.assertEqual(role["fallback"][0]["model"], "gpt-6.3-sol@medium")
+        with patch.object(web_server, "_replace_config_file", side_effect=AssertionError("duplicate edit")):
+            retry = self.send_json(EDIT, request)[2]
+        self.assertEqual([r["status"] for r in retry["results"]], ["applied"] * len(ids))
+        updated = studio_settings.load_scene_mode(self.credentials_path)
+        self.assertEqual(updated["table"]["backend_core"]["review"], ["codex_sub:gpt-6.3-sol@medium"])
+        with patch.object(studio_settings, "save_scene_mode", side_effect=AssertionError("duplicate save")):
+            self.assertEqual(self.send_json(EDIT, {"selected_slot_ids": ids})[2]["changed"], [])
+
+    def test_scene_workspace(self):
+        from tests.readiness_fixtures import all_ready_host
+        self.enterContext(all_ready_host())
+        ws = self.selection()["expected_workspace"]
+        def put(**fields):
+            return self.send_json("/api/scene-mode", fields, method="PUT")[0]
+        self.assertEqual(put(state="off"), 200)
+        self.assertEqual(put(state="on", expected_workspace=dict(ws, generation=99999)), 409)
+        self.assertEqual(studio_settings.load_scene_mode(self.credentials_path)["state"], "off")
+        self.assertEqual(put(state="on", expected_workspace=ws), 200)
+
     def test_mixed_selection_submits_only_project_fallback_transitions(self):
         self._write_project_toml()
         selected = self.query(panelists=[{"id": "ux_copy", "provider": "claude_sub",
@@ -741,7 +801,8 @@ class UpgradeApiIntegrationTests(UpgradeApiCase):
             ("scene", "backend_core:review:1", spec, "codex_sub:gpt-6.3-sol@medium"),
             ("scene", "backend_core:review:2", spec, "codex_sub:gpt-6.3-sol@medium"),
         ):
-            self.assertIn({"kind": kind, "id": key, "from_spec": source, "to_spec": target}, slots)
+            expected = {"kind": kind, "id": key, "from_spec": source, "to_spec": target}
+            self.assertIn(expected, [{k: slot[k] for k in expected} for slot in slots])
         self.assertGreater(sum(slot["kind"] == "role" for slot in slots), 1)
         self.assertEqual(self.send_json(QUERY + "/dismiss", {"fingerprints": [SOL]})[2], {"ok": True})
         self.assertNotIn(SOL, [u["fingerprint"] for u in self.query()["upgrades"]])

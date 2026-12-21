@@ -1776,4 +1776,23 @@ describe('GuidedSetupStep readiness for the workbench', () => {
     expect(getModelCatalog.mock.calls.length).toBeGreaterThan(catalogCallsBeforeScan);
     await screen.unmount();
   });
+
+  test('providersOnly still fetches the model catalog and renders real channel counts and windows', async () => {
+    const getModelCatalog = vi.fn(async () => ({
+      ...BUILTIN_MODEL_CATALOG,
+      models: [
+        model('claude-opus-5-5', ['claude_sub'], 'flagship', 1, { context_window: 200_000 }),
+        model('claude-sonnet-5-5', ['claude_sub'], 'standard', 2, { context_window: 400_000 }),
+      ],
+      cache: {},
+    }));
+    const api = { ...setupApi(['ready', 'ready']), getModelCatalog };
+    const screen = await mountSetup(api, vi.fn(), { providersOnly: true });
+    expect(getModelCatalog).toHaveBeenCalled();
+    expect(screen.container.find((node) => node.getAttribute('data-channel-models') === 'claude_sub')?.textContent)
+      .toBe(MESSAGES.en.settings.providerCards.modelsCount(2));
+    expect(screen.container.find((node) => node.getAttribute('data-channel-window') === 'claude_sub')?.textContent)
+      .toBe(MESSAGES.en.settings.providerCards.contextSummary('200K-400K'));
+    await screen.unmount();
+  });
 });

@@ -11,6 +11,7 @@ import { translateRole } from '../../i18n/presets';
 import { formatRoleSpec, parseRoleSpec } from '../guided/GuidedSetupStep';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
+import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Switch } from '../ui/switch';
 import { SettingsRow } from './SettingsLayout';
 
@@ -149,30 +150,33 @@ export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSet
                         const effortDisabled = saving || !modelValue || (matchedOpt ? matchedOpt.efforts.length === 0 : !currentEffort);
                         const sceneName = copy.scenes[scene];
                         const slotName = copy.slots[slot];
+                        const modelOptions: ModelPickerOption[] = sceneMode.options.map((opt) => {
+                          const id = `${opt.provider}:${opt.model}`;
+                          return {
+                            id,
+                            label: opt.label,
+                            provider: opt.provider,
+                            model: opt.model,
+                            effort: (id === modelValue ? parsed?.effort : opt.default_effort) || undefined,
+                            speed: id === modelValue ? parsed?.speed || undefined : undefined,
+                            group: opt.provider,
+                          };
+                        });
 
                         return (
                           <td key={slot} className="py-1 px-2 align-top" data-scene-cell={`${scene}.${slot}`}>
                             <div className="flex flex-wrap gap-2">
-                              <Select
-                                aria-label={copy.settings.cellLabel(sceneName, slotName, copy.settings.model)}
-                                aria-describedby={describedBy}
+                              <ModelPicker
+                                ariaLabel={copy.settings.cellLabel(sceneName, slotName, copy.settings.model)}
                                 value={modelValue}
+                                options={modelOptions}
+                                allowAuto
+                                autoLabel={copy.useLineup}
                                 disabled={saving}
-                                onChange={(e) => handleModelChange(scene, slot, e.target.value)}
-                              >
-                                <option value="">{copy.useLineup}</option>
-                                {modelValue && !matchedOpt && (
-                                  <option value={modelValue}>{modelValue}</option>
-                                )}
-                                {sceneMode.options.map((opt) => {
-                                  const val = `${opt.provider}:${opt.model}`;
-                                  return (
-                                    <option key={val} value={val}>
-                                      {`${opt.label} (${opt.provider})`}
-                                    </option>
-                                  );
-                                })}
-                              </Select>
+                                onChange={(value) => {
+                                  if (value !== modelValue) handleModelChange(scene, slot, value);
+                                }}
+                              />
 
                               <Select
                                 aria-label={copy.settings.cellLabel(sceneName, slotName, copy.settings.effort)}

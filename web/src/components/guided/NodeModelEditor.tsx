@@ -5,6 +5,7 @@ import type {
 } from '../../api/client';
 import { MESSAGES, type Locale, type NodeModelErrorCode } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
+import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { effortDisplayName } from './GuidedSetupStep';
 
 type Slot = 'execute_model' | 'review_model' | 'fix_model';
@@ -44,6 +45,21 @@ function optionId(option: SceneTargetOption): string {
 
 function specFor(option: SceneTargetOption, effort: string): string {
   return effort ? `${optionId(option)}@${effort}` : optionId(option);
+}
+
+function pickerOption(option: SceneTargetOption): ModelPickerOption {
+  const extra = option as SceneTargetOption & {
+    context_window?: number;
+    provider_context_windows?: Record<string, number>;
+  };
+  return {
+    id: optionId(option),
+    label: option.label,
+    provider: option.provider,
+    model: option.model,
+    contextWindow: extra.provider_context_windows?.[option.provider] ?? extra.context_window,
+    provider_context_windows: extra.provider_context_windows,
+  };
 }
 
 function valuesOf(choice: PutNodeModelRequest): Values {
@@ -206,28 +222,47 @@ export function NodeModelEditor({ locale, current, options, editable, onSave }: 
         const match = value === null ? null : matchOption(value, options[list]);
         const showsSaved = savedValue !== null && !matchOption(savedValue, options[list]);
         const efforts = match?.option.efforts ?? [];
+        const modelOptions = options[list].map(pickerOption);
+        if (showsSaved && savedValue !== null) {
+          const colon = savedValue.indexOf(':');
+          modelOptions.push({
+            id: SAVED,
+            label: savedValue,
+            provider: colon > 0 ? savedValue.slice(0, colon) : '',
+            model: colon > 0 ? savedValue.slice(colon + 1) : savedValue,
+          });
+        }
+        const pickerValue = match ? optionId(match.option) : value === null ? '' : SAVED;
         return (
           <fieldset key={slot} className="node-model-editor__slot" data-slot={slot} disabled={saving}>
             <legend>{slotLabel(kind, slot, copy)}</legend>
             <div className="node-model-editor__pickers">
               <label className="context-drawer__field">
                 {copy.model}
-                <select className="context-drawer__select" data-field="model"
-                  value={match ? optionId(match.option) : value === null ? '' : SAVED}
-                  onChange={(event) => {
-                    const picked = event.currentTarget.value;
+                <ModelPicker
+                  className="context-drawer__select"
+                  options={modelOptions}
+                  value={pickerValue}
+                  allowAuto
+                  autoLabel={copy.useDefault}
+                  placeholder={copy.useDefault}
+                  ariaLabel={copy.model}
+                  disabled={saving}
+                  locale={locale}
+                  onChange={(picked) => {
+                    if (picked === pickerValue) return;
+                    if (picked === '') {
+                      change(slot, null);
+                      return;
+                    }
+                    if (picked === SAVED) {
+                      change(slot, savedValue);
+                      return;
+                    }
                     const option = options[list].find((item) => optionId(item) === picked);
-                    change(slot, option ? specFor(option, option.efforts.length ? option.default_effort : '')
-                      : picked === SAVED ? savedValue : null);
-                  }}>
-                  <option value="">{copy.useDefault}</option>
-                  {showsSaved ? <option value={SAVED}>{savedValue}</option> : null}
-                  {options[list].map((option) => (
-                    <option key={optionId(option)} value={optionId(option)}>
-                      {formatProviderDisplay(option.provider)} / {option.label}
-                    </option>
-                  ))}
-                </select>
+                    if (option) change(slot, specFor(option, option.efforts.length ? option.default_effort : ''));
+                  }}
+                />
               </label>
               <label className="context-drawer__field">
                 {copy.effort}

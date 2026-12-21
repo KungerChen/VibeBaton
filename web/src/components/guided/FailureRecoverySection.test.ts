@@ -7,6 +7,7 @@ import type {
   PostRunHandoffRequest, PostRunHandoffResult, RetryModelOption, RetryRunRequest, RunHandoffInfo, RunHandoffResponse,
 } from '../../api/diagnosis';
 import { MESSAGES } from '../../i18n/messages';
+import { ModelPicker, type ModelPickerProps } from '../ui/ModelPicker';
 import { FailedRunDecisionPanel } from './ContextDrawer';
 import { FailureDiagnosisSummary, type FailureDiagnosisClient } from './FailureDiagnosisSummary';
 import {
@@ -93,6 +94,7 @@ async function mountRecovery(client = fakeClient(), initial: Partial<FailureReco
     assert(typeof callback === 'function', `Missing ${handler} handler`);
     await act(async () => { callback({ currentTarget }); });
   };
+  const picker = () => elements(view).find((node) => node.type === ModelPicker) as unknown as ReactElement<ModelPickerProps> | undefined;
   return {
     diagnosis, render, find, get, call,
     html: () => renderToStaticMarkup(view),
@@ -100,6 +102,13 @@ async function mountRecovery(client = fakeClient(), initial: Partial<FailureReco
     click: (action: string) => call(get('data-action', action), 'onClick'),
     field: (value: string) => get('data-field', value),
     change: (field: string, value: string) => call(get('data-field', field), 'onChange', { value }),
+    modelValue: () => picker()?.props.value,
+    modelOptions: () => picker()?.props.options ?? [],
+    async changeModel(value: string) {
+      const node = picker();
+      assert(node, 'Missing retry model picker');
+      await act(async () => { (node.props.onChange as (next: string) => void)(value); });
+    },
     takeover: () => get('data-takeover', 'true'),
     textarea: (label: string) => {
       const node = elements(view).find((item) => item.type === 'label' && Children.toArray(item.props.children as ReactNode).includes(label));
@@ -134,17 +143,18 @@ describe('failed run recovery', () => {
     const view = await mountRecovery(fakeClient(response(null)));
     await view.click('open_retry_with_model');
     expect(view.html()).toContain('data-confirm-open="retry_with_model"');
-    expect(view.html()).toContain(`DeepSeek Harness · OpenCode Go / First${EN.failedSuffix}`);
-    expect(view.html()).toContain('OpenAI Codex / Second');
+    expect(view.modelOptions().find((option) => option.id === 'dsh_opencode:first')?.label)
+      .toBe(`First${EN.failedSuffix}`);
+    expect(view.modelOptions().find((option) => option.id === 'codex_sub:second')?.label).toBe('Second');
     expect(view.html()).not.toContain('data-primary');
-    expect(view.field('retry-model-select').props.value).toBe('codex_sub:second');
+    expect(view.modelValue()).toBe('codex_sub:second');
     expect(view.field('retry-effort-select').props.value).toBe('medium');
 
-    await view.change('retry-model-select', 'dsh_opencode:first');
+    await view.changeModel('dsh_opencode:first');
     const effort = view.field('retry-effort-select');
     expect(effort.props.value).toBe('high');
     expect(elements(effort.props.children as ReactNode).map((option) => option.props.value)).toEqual(['low', 'high']);
-    await view.change('retry-model-select', 'gemini_sub:third');
+    await view.changeModel('gemini_sub:third');
     expect(view.field('retry-effort-select').props.disabled).toBe(true);
     expect(view.html()).toContain('<option value="" selected="">-</option>');
   });
@@ -157,7 +167,7 @@ describe('failed run recovery', () => {
     expect(view.action('open_retry_with_model').props.disabled).toBe(true);
     await view.render({ blocked: false });
     await view.click('open_retry_with_model');
-    expect(view.field('retry-model-select').props.value).toBe('dsh_opencode:first');
+    expect(view.modelValue()).toBe('dsh_opencode:first');
     await view.change('retry-effort-select', 'low');
     await view.call(view.textarea(ZH.modelNoteLabel), 'onChange', { value: '  Review the boundary.  ' });
     await view.click('submit_retry_with_model');
@@ -173,7 +183,7 @@ describe('failed run recovery', () => {
 
     await view.call(view.buttons(ZH.cancel)[0], 'onClick');
     await view.click('open_retry_with_model');
-    await view.change('retry-model-select', 'gemini_sub:third');
+    await view.changeModel('gemini_sub:third');
     await view.click('submit_retry_with_model');
     expect(client.retryRun).toHaveBeenNthCalledWith(3, RUN, { retry_model: 'gemini_sub:third', idempotency_key: expect.any(String) });
     expect(client.retryRun.mock.calls[2][1]?.idempotency_key).not.toBe(first?.idempotency_key);
@@ -485,7 +495,7 @@ describe('targeted retry and hand-back on repair-contract runs', () => {
     await view.call(checkbox(view, 'A'), 'onChange', { checked: false });
     await view.call(checkbox(view, 'B'), 'onChange', { checked: true });
     await view.click('submit_retry_with_model');
-    await view.change('retry-model-select', 'dsh_opencode:first');
+    await view.changeModel('dsh_opencode:first');
     await view.click('submit_retry_with_model');
     const bodies = client.retryRun.mock.calls.map(([, body]) => body!);
     expect(bodies.map((body) => [body.retry_task_ids, body.retry_model])).toEqual([

@@ -11,6 +11,7 @@ import {
 } from '../assistant/types';
 import { Button } from '../ui/button';
 import { Input, Select, Textarea } from '../ui/input';
+import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { defaultOpenCodeApiClient, type OpenCodeApiClient } from './OpenCodeApiSettings';
@@ -171,9 +172,20 @@ function destinationFor(
   return config ? defaultDestination(config, models) : '';
 }
 
-function positiveContextWindow(option: AssistantModelOption | undefined): number | null {
-  const cw = option?.context_window;
+function positiveContextWindow(option: AssistantModelOption | undefined, provider: string): number | null {
+  const entry = option as (AssistantModelOption & { provider_context_windows?: Record<string, number> }) | undefined;
+  const cw = entry?.provider_context_windows?.[provider] ?? option?.context_window;
   return typeof cw === 'number' && Number.isFinite(cw) && cw > 0 ? Math.round(cw) : null;
+}
+
+function toModelPickerOption(model: AssistantModelOption, provider: string): ModelPickerOption {
+  return {
+    id: model.id,
+    label: model.label,
+    provider,
+    model: model.id,
+    contextWindow: positiveContextWindow(model, provider),
+  };
 }
 
 function activeModelContextWindow(
@@ -186,21 +198,21 @@ function activeModelContextWindow(
     const cli = models.clis?.find((item) => item.name === draft.cli.provider);
     if (!cli) return null;
     const model = cli.models.find((item) => item.id === draft.cli.model) ?? cli.models[0];
-    return positiveContextWindow(model);
+    return positiveContextWindow(model, cli.name);
   }
   if (draft.mode === 'api') {
     if (draft.api.source === 'custom') {
-      return positiveContextWindow(models.models.find((item) => item.id === draft.api.model));
+      return positiveContextWindow(models.models.find((item) => item.id === draft.api.model), draft.api.source);
     }
     const provider = models.providers.find((item) => item.name === draft.api.source);
     const model = provider?.models.find((item) => item.id === draft.api.model) ?? provider?.models[0];
-    return positiveContextWindow(model);
+    return positiveContextWindow(model, draft.api.source);
   }
   if (!config) return null;
   const probes = config.probes ?? {};
   if (config.api.source === 'custom' && config.api.base_url.trim() && config.api.model.trim()) {
     if (probes[config.api.base_url]?.[config.api.model]?.plain) {
-      return positiveContextWindow(models.models.find((item) => item.id === config.api.model));
+      return positiveContextWindow(models.models.find((item) => item.id === config.api.model), config.api.source);
     }
   }
   for (const provider of models.providers) {
@@ -208,7 +220,7 @@ function activeModelContextWindow(
     if (!baseUrl.trim()) continue;
     for (const model of provider.models) {
       if (model.id.trim() && probes[baseUrl]?.[model.id]?.plain) {
-        return positiveContextWindow(model);
+        return positiveContextWindow(model, provider.name);
       }
     }
   }
@@ -216,7 +228,7 @@ function activeModelContextWindow(
     || (config.cli.provider === option.name && Boolean(config.cli.model)));
   if (!cli) return null;
   const model = cli.models.find((item) => item.id === config.cli.model) ?? cli.models[0];
-  return positiveContextWindow(model);
+  return positiveContextWindow(model, cli.name);
 }
 
 function messageOf(cause: unknown): string {
@@ -309,11 +321,13 @@ export function AssistantSettings({
       return null;
     }
     const nextApi = { ...current.api, base_url: nextBaseUrl, model: nextModel, effort: nextEffort };
-    const cw = positiveContextWindow(selectedOption);
+    const cw = positiveContextWindow(selectedOption, providerName);
+    // A metadata refresh of the same model keeps a hand-edited window; only a model change replaces it.
+    const keepEdited = contextWindowEdited.current && nextModel === current.api.model;
     return {
       ...current,
       api: nextApi,
-      advanced: cw === null ? current.advanced : { ...current.advanced, contextWindow: String(cw) },
+      advanced: cw === null || keepEdited ? current.advanced : { ...current.advanced, contextWindow: String(cw) },
     };
   }
 
@@ -405,7 +419,7 @@ export function AssistantSettings({
       return;
     }
     const readyProvider = models?.providers.find((item) => item.configured);
-    if (readyProvider) chooseSource(readyProvider.name);
+    if (readyProvider) chooseSource(readyProvider.name, { automatic: true });
   }, [models, draft?.mode, draft?.api.source, draft?.api.base_url, config?.api_key_masked]);
 
   useEffect(() => {
@@ -523,7 +537,7 @@ export function AssistantSettings({
     const effort = current.provider === cli.name && allowed.includes(current.effort ?? '')
       ? current.effort : null;
     const nextCli = { provider: cli.name, model, effort };
-    const cw = positiveContextWindow(modelOption);
+    const cw = positiveContextWindow(modelOption, cli.name);
     update({ cli: nextCli, advanced: withModelContextWindow({ ...draft, cli: nextCli }, cw) });
   }
 
@@ -531,11 +545,11 @@ export function AssistantSettings({
     if (!draft) return;
     const effort = model.efforts.includes(draft.cli.effort ?? '') ? draft.cli.effort : null;
     const nextCli = { ...draft.cli, model: model.id, effort };
-    const cw = positiveContextWindow(model);
+    const cw = positiveContextWindow(model, draft.cli.provider);
     update({ cli: nextCli, advanced: withModelContextWindow({ ...draft, cli: nextCli }, cw) });
   }
 
-  function chooseSource(source: string) {
+  function chooseSource(source: string, pick?: { automatic?: boolean }) {
     if (!draft) return;
     userChoseCustom.current = source === 'custom';
     const provider = models?.providers.find((item) => item.name === source);
@@ -553,7 +567,9 @@ export function AssistantSettings({
       model,
       effort,
     };
-    const cw = source === 'custom' ? null : positiveContextWindow(selectedOption);
+    // An automatic provider pick must not replace a window the user already typed.
+    const keepEdited = pick?.automatic === true && contextWindowEdited.current;
+    const cw = source === 'custom' || keepEdited ? null : positiveContextWindow(selectedOption, source);
     update({
       api: nextApi,
       advanced: withModelContextWindow({ ...draft, api: nextApi }, cw),
@@ -567,7 +583,7 @@ export function AssistantSettings({
     if (!draft) return;
     const effort = model.efforts.includes(draft.api.effort ?? '') ? draft.api.effort : null;
     const nextApi = { ...draft.api, model: model.id, effort };
-    const cw = positiveContextWindow(model);
+    const cw = positiveContextWindow(model, draft.api.source);
     update({ api: nextApi, advanced: withModelContextWindow({ ...draft, api: nextApi }, cw) });
   }
 
@@ -706,6 +722,9 @@ export function AssistantSettings({
     });
   }
   const cliEfforts = selectedCli?.models.find((model) => model.id === draft.cli.model)?.efforts ?? [];
+  const cliModelOptions = selectedCli
+    ? selectedCli.models.map((model) => toModelPickerOption(model, selectedCli.name))
+    : [];
   const providerNames = providers.map((provider) => provider.name);
   if (draft.api.source !== 'custom' && !providerNames.includes(draft.api.source)) {
     providerNames.unshift(draft.api.source);
@@ -715,6 +734,7 @@ export function AssistantSettings({
   const apiModels = draft.api.source === 'custom'
     ? (customModels ? models?.models ?? [] : [])
     : (providers.find((provider) => provider.name === draft.api.source)?.models ?? []);
+  const apiModelOptions = apiModels.map((model) => toModelPickerOption(model, draft.api.source));
   const selectedApiModel = apiModels.find((model) => model.id === draft.api.model);
   const manualApiModel = draft.api.source === 'custom'
     && (!customModels || models?.allow_manual === true);
@@ -791,19 +811,16 @@ export function AssistantSettings({
             ))}
           </Select>)}
           {select(`${id}-cli-model`, copy.model, selectedCli.models.length > 0
-            ? <Select
+            ? <ModelPicker
               id={`${id}-cli-model`}
-              data-assistant-cli-model="true"
+              ariaLabel={copy.model}
               value={draft.cli.model}
-              onChange={(event) => {
-                const model = selectedCli.models.find((option) => option.id === event.currentTarget.value);
-                if (model) chooseCliModel(model);
+              options={cliModelOptions}
+              onChange={(value) => {
+                const model = selectedCli.models.find((option) => option.id === value);
+                if (model && model.id !== draft.cli.model) chooseCliModel(model);
               }}
-            >
-              {selectedCli.models.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-              {draft.cli.model && !selectedCli.models.some((model) => model.id === draft.cli.model)
-                && <option value={draft.cli.model}>{draft.cli.model}</option>}
-            </Select>
+            />
             : <Input
               id={`${id}-cli-model`}
               data-assistant-cli-model="true"
@@ -896,18 +913,16 @@ export function AssistantSettings({
           />, settings.apiKeyHint)}
         </>}
         {select(`${id}-model`, copy.model, apiModels.length > 0 && !manualApiModel
-          ? <Select
+          ? <ModelPicker
             id={`${id}-model`}
-            data-assistant-model="true"
+            ariaLabel={copy.model}
             value={draft.api.model}
-            onChange={(event) => {
-              const model = apiModels.find((option) => option.id === event.currentTarget.value);
-              if (model) chooseApiModel(model);
+            options={apiModelOptions}
+            onChange={(value) => {
+              const model = apiModels.find((option) => option.id === value);
+              if (model && model.id !== draft.api.model) chooseApiModel(model);
             }}
-          >
-            {apiModels.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-            {draft.api.model && !selectedApiModel && <option value={draft.api.model}>{draft.api.model}</option>}
-          </Select>
+          />
           : <Input
             id={`${id}-model`}
             data-assistant-model="true"

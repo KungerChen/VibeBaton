@@ -377,6 +377,13 @@ def effective_cli_providers(project: BatonConfig) -> dict[str, ProviderConfig]:
     return providers
 
 
+def _entry_window(entry: model_catalog.ModelCatalogEntry, provider: str) -> int | None:
+    window = entry.get("provider_context_windows", {}).get(provider)
+    if type(window) is not int or window <= 0:
+        window = entry.get("context_window")
+    return window if type(window) is int and window > 0 else None
+
+
 def assistant_model_window(
     model: str, project: BatonConfig, *, provider: str = "", credentials_path: Path | None = None,
     base_url: str = "",
@@ -394,15 +401,16 @@ def assistant_model_window(
     cache = credentials.default_credentials_path(credentials_path).with_name("model_catalog_cache.json")
     models = model_catalog.get_model_catalog(cache_path=cache)["models"]
     raw_model = model
-    _, model, _ = model_catalog.split_spec(model, default_provider=provider)
+    channel, model, _ = model_catalog.split_spec(model, default_provider=provider)
+    provider = provider or channel
     candidates = {raw_model, model, pricing.normalize_model_name(model)}
     if not provider and len(project.providers) == 1:
         provider = next(iter(project.providers))
     aliases = _HTTP_PROVIDER_CATALOG_FALLBACK.get(provider, ())
     windows: dict[int, set[str]] = {}
     for entry in models:
-        window = entry.get("context_window")
-        if entry["id"] in candidates and type(window) is int and window > 0:
+        window = _entry_window(entry, provider)
+        if entry["id"] in candidates and window is not None:
             windows.setdefault(window, set()).update(entry["providers"])
     for target in (provider, *aliases):
         matching = [window for window, providers in windows.items() if target in providers]
@@ -411,14 +419,16 @@ def assistant_model_window(
     return next(iter(windows)) if len(windows) == 1 else None
 
 
-def _model_option_from_entry(entry: model_catalog.ModelCatalogEntry, efforts: list[str]) -> ModelOption:
+def _model_option_from_entry(
+    entry: model_catalog.ModelCatalogEntry, provider: str, effort_provider: str = "",
+) -> ModelOption:
     option: ModelOption = {
         "id": entry["id"],
         "label": entry["label"],
-        "efforts": efforts,
+        "efforts": model_catalog.allowed_efforts(entry, effort_provider or provider),
     }
-    cw = entry.get("context_window")
-    if isinstance(cw, int) and cw > 0:
+    cw = _entry_window(entry, provider)
+    if cw is not None:
         option["context_window"] = cw
     return option
 
@@ -438,16 +448,14 @@ def http_model_options(
         entry_providers = entry["providers"]
         for name in entry_providers:
             if name in by_provider:
-                by_provider[name][entry["id"]] = _model_option_from_entry(
-                    entry, model_catalog.allowed_efforts(entry, name),
-                )
+                by_provider[name][entry["id"]] = _model_option_from_entry(entry, name)
         for name, aliases in _HTTP_PROVIDER_CATALOG_FALLBACK.items():
             if name not in by_provider or name in entry_providers:
                 continue
             for alias in aliases:
                 if alias in entry_providers:
                     by_provider[name].setdefault(entry["id"], _model_option_from_entry(
-                        entry, model_catalog.allowed_efforts(entry, alias),
+                        entry, name, alias,
                     ))
                     break
     for entry in build_model_catalog(config):
@@ -482,9 +490,7 @@ def cli_model_options(
     for entry in catalog:
         for name in entry["providers"]:
             if name in by_provider:
-                by_provider[name][entry["id"]] = _model_option_from_entry(
-                    entry, model_catalog.allowed_efforts(entry, name),
-                )
+                by_provider[name][entry["id"]] = _model_option_from_entry(entry, name)
     for entry in build_model_catalog(config):
         if entry.provider in by_provider:
             model_id = entry.model.partition("@")[0]

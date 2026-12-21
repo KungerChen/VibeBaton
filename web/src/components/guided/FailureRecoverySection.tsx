@@ -4,6 +4,7 @@ import type { PostRunHandoffRequest, RetryModelOption, RunHandoffInfo, RunHandof
 import { LIVE_EVENT_LIMIT } from '../../state/runStore';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
+import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import type { FailureDiagnosisBinding } from './FailureDiagnosisSummary';
 import { createLaunchRequestId } from './useGuidedSession';
 import './FailureDiagnosis.css';
@@ -363,6 +364,21 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
   const retryModel = selected ? `${modelId(selected)}${effort && efforts.length ? `@${effort}` : ''}` : '';
   const retryModelLabel = selected
     ? `${formatProviderDisplay(selected.provider)} / ${selected.label}${effort && efforts.length ? ` @${effort}` : ''}` : '';
+  const selectedModelId = selected ? modelId(selected) : '';
+  const modelOptions: ModelPickerOption[] = models.map((option) => {
+    const extra = option as RetryModelOption & {
+      context_window?: number;
+      provider_context_windows?: Record<string, number>;
+    };
+    return {
+      id: modelId(option),
+      label: `${option.label}${failed.has(modelId(option)) ? copy.failedSuffix : ''}`,
+      provider: option.provider,
+      model: option.model,
+      contextWindow: extra.provider_context_windows?.[option.provider] ?? extra.context_window,
+      provider_context_windows: extra.provider_context_windows,
+    };
+  });
   const chosen = draft ? failedTasks.filter((task) => draft.tasks.includes(task)) : [];
 
   async function submit(action: RecoveryAction, perform: () => Promise<void>) {
@@ -514,18 +530,20 @@ export function FailureRecoverySection({ runId, locale, blocked, diagnosis, repa
           <p className="failure-diagnosis__confirm-title" id={confirmTitle}>{copy.confirmTitle}</p>
           <label className="context-drawer__field">
             {copy.modelLabel}
-            <select className="context-drawer__select" data-field="retry-model-select" value={selected ? modelId(selected) : ''} disabled={!!submitting}
-              onChange={(event) => {
-                const option = models.find((item) => modelId(item) === event.currentTarget.value);
+            <ModelPicker
+              className="context-drawer__select"
+              options={modelOptions}
+              value={selectedModelId}
+              placeholder={copy.modelLabel}
+              ariaLabel={copy.modelLabel}
+              disabled={!!submitting}
+              locale={locale}
+              onChange={(next) => {
+                if (next === selectedModelId) return;
+                const option = models.find((item) => modelId(item) === next);
                 if (option) setDraft({ ...draft, model: modelId(option), effort: option.default_effort });
-              }}>
-              {!selected && <option value="" disabled>{copy.modelLabel}</option>}
-              {models.map((option) => (
-                <option key={modelId(option)} value={modelId(option)}>
-                  {formatProviderDisplay(option.provider)} / {option.label}{failed.has(modelId(option)) ? copy.failedSuffix : ''}
-                </option>
-              ))}
-            </select>
+              }}
+            />
           </label>
           <label className="context-drawer__field">
             {copy.effortLabel}

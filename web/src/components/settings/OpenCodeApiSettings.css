@@ -1,3 +1,11 @@
+.opencode-settings__pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.375rem;
+}
+
 .opencode-settings__body {
   display: grid;
   gap: 0.625rem;

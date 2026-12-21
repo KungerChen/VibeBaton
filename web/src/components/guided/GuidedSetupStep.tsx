@@ -955,6 +955,8 @@ export interface GuidedSetupStepProps {
   activePrimary?: boolean;
   providersOnly?: boolean;
   onCatalogSynced?: () => void;
+  /** Increment when another settings control updates the remote model catalog so providersOnly cards reload it. */
+  catalogVersion?: number;
   /** Lets the key list edit the keys Studio keeps; without it the list stays read-only. */
   onToast?: (message: string, kind?: 'ok' | 'err') => void;
 }
@@ -988,7 +990,7 @@ function GuidedSetupWithSession(props: GuidedSetupStepProps & { api: GuidedSetup
 function GuidedSetupBody({
   locale, onReady, apiMode, deferInitialScan = false, initialRoles = null, initialModelOverrides = null,
   api, guidedSession, onWorkspaceChanged,
-  onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, onToast,
+  onReadiness, autoContinue = false, continueLabel, activePrimary = true, providersOnly = false, onCatalogSynced, catalogVersion, onToast,
   blueprintCustomized, firstUse, onFirstUseRead, onAcceptRecommendation, onConfigureManually,
 }: Omit<GuidedSetupStepProps, 'api' | 'guidedSession'> & { api: GuidedSetupApi; guidedSession: GuidedSessionState | null }) {
   const copy = MESSAGES[locale].guided.setup;
@@ -1200,7 +1202,7 @@ function GuidedSetupBody({
         api.getWorkspaceInfo(),
         api.getCliRegistry(),
         api.getRoles ? api.getRoles().catch(() => null) : Promise.resolve(null),
-        !providersOnly && api.getModelCatalog ? api.getModelCatalog().catch(() => null) : Promise.resolve(null),
+        api.getModelCatalog ? api.getModelCatalog().catch(() => null) : Promise.resolve(null),
         profiles,
         !providersOnly && typeof api.getWorktreePresets === 'function'
           ? api.getWorktreePresets().catch(() => null)
@@ -1239,6 +1241,18 @@ function GuidedSetupBody({
   }, [api, apiMode, initialModelOverrides, initialRoles, run, scanRegistry, applyRemoteCatalog, providersOnly, onFirstUseRead, readProfiles]);
 
   useEffect(() => () => cancelCatalogRefetch.current?.(), []);
+
+  const initialCatalogVersion = useRef(catalogVersion);
+  useEffect(() => {
+    if (catalogVersion === undefined || catalogVersion === initialCatalogVersion.current) return;
+    initialCatalogVersion.current = catalogVersion;
+    if (typeof api.getModelCatalog !== 'function') return;
+    let active = true;
+    void api.getModelCatalog().then((catalog) => {
+      if (active && catalog) applyRemoteCatalog(catalog);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [api, applyRemoteCatalog, catalogVersion]);
 
   const refreshRolesConfig = useCallback(async () => {
     if (!api.getRoles) return;
@@ -1788,8 +1802,10 @@ function GuidedSetupBody({
         onCollapse={() => { setDetailsOpen(false); setInstallOpen(null); setPrereqOpen(null); }} providersOnly={providersOnly}
         driverFilter={driverFilter} setDriverFilter={setDriverFilter}
         envKeys={drivers.flatMap((driver) => driver.env_keys)} present={scanResult ? httpApiKeysPresent : null}
-        credentials={!providersOnly && onToast && hasCredentialApi(api)
+        credentials={onToast && hasCredentialApi(api)
           ? { client: api, onToast, onSaved: () => void scan(workspacePath.current) } : undefined}
+        catalogModels={modelCatalog.models}
+        configuredProviders={configuredProviders}
         doctorProviders={providersOnly ? configuredProviders?.filter((provider) => !provider.endsWith('_http')) : undefined}
         doctorRole={api.doctorRole?.bind(api)}>
             {visibleDrivers.map((driver) => (

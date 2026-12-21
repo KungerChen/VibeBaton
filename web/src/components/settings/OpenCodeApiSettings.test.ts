@@ -7,6 +7,7 @@ import type { CredentialStatus } from '../../types/graph';
 import {
   OpenCodeApiSettings,
   type OpenCodeApiClient,
+  type OpenCodeModelItem,
   type OpenCodeModelsResponse,
   type OpenCodeApiSettingsProps,
   type OpenCodeStatusResponse,
@@ -48,6 +49,13 @@ const GO_MODELS: OpenCodeModelsResponse = {
     },
   ],
 };
+
+function openCodeModel(
+  model: OpenCodeModelItem,
+  extra: { provider_context_windows?: Record<string, number> } = {},
+): OpenCodeModelItem {
+  return { ...model, ...extra } as OpenCodeModelItem;
+}
 
 const STD_MODELS: OpenCodeModelsResponse = {
   use_go: false,
@@ -173,6 +181,8 @@ describe('OpenCodeApiSettings', () => {
     expect(byAttr(container, 'data-opencode-models').textContent).toContain('go: $15');
     expect(byAttr(container, 'data-opencode-usage').textContent).toContain('$1.25');
     expect(byAttr(container, 'data-opencode-budgets').textContent).toContain('Workspace Monthly: monthly $50.00');
+    expect(byAttr(container, 'data-opencode-window-summary').textContent).toBe('1 models · 1M');
+    expect(collectElements(container, (el) => el.attributes['data-state'] === 'doctorOk')[0]?.textContent).toBe('Check passed');
 
     const toggle = byAttr(container, 'data-opencode-use-go');
     expect(propsOf(toggle)['aria-checked']).toBe(true);
@@ -247,6 +257,79 @@ describe('OpenCodeApiSettings', () => {
     expect(client.getUsage).toHaveBeenCalledTimes(2);
     expect(keySection.textContent).toContain('Not configured');
     expect(keySection.textContent).not.toContain('****new');
+  });
+
+  test('shows the opencode_http channel window for every subscription bucket before context_window', async () => {
+    const models: OpenCodeModelsResponse = {
+      ...structuredClone(GO_MODELS),
+      models: [
+        openCodeModel({
+          id: 'shared-model',
+          name: 'Shared model',
+          provider_bucket: 'opencode-go',
+          recommended_api: 'chat-completions',
+          base_url: 'https://opencode.ai/inference/go/openai/v1',
+          efforts: ['low'],
+          context_window: 128_000,
+        }, { provider_context_windows: { opencode_http: 1_000_000, 'opencode-go': 512_000 } }),
+        openCodeModel({
+          id: 'other-channel-model',
+          name: 'Other channel model',
+          provider_bucket: 'opencode-go',
+          recommended_api: 'chat-completions',
+          base_url: 'https://opencode.ai/inference/go/openai/v1',
+          efforts: [],
+          context_window: 128_000,
+        }, { provider_context_windows: { other_http: 256_000 } }),
+        openCodeModel({
+          id: 'fallback-model',
+          name: 'Fallback model',
+          provider_bucket: 'opencode-go',
+          recommended_api: 'chat-completions',
+          base_url: 'https://opencode.ai/inference/go/openai/v1',
+          efforts: [],
+          context_window: 400_000,
+        }),
+        openCodeModel({
+          id: 'standard-bucket-model',
+          name: 'Standard bucket model',
+          provider_bucket: 'opencode',
+          recommended_api: 'chat-completions',
+          base_url: 'https://opencode.ai/inference/openai/v1',
+          efforts: [],
+          context_window: 128_000,
+        }, { provider_context_windows: { opencode_http: 200_000, opencode: 64_000 } }),
+        openCodeModel({
+          id: 'plain-model',
+          name: 'Plain model',
+          provider_bucket: 'opencode-go',
+          recommended_api: 'chat-completions',
+          base_url: 'https://opencode.ai/inference/go/openai/v1',
+          efforts: [],
+        }),
+      ],
+    };
+    const client: OpenCodeApiClient = {
+      getStatus: vi.fn(async () => structuredClone(STATUS)),
+      updateSettings: vi.fn(async () => structuredClone(STATUS)),
+      getModels: vi.fn(async () => structuredClone(models)),
+      getUsage: vi.fn(async () => structuredClone(USAGE)),
+    };
+
+    const { container } = await mount(client);
+    const contextCell = (id: string) => {
+      const [row] = collectElements(container, (el) => el.getAttribute('data-opencode-model-row') === id);
+      assert(row, `Missing model row ${id}`);
+      const cells = collectElements(row, (el) => el.tagName === 'TD');
+      return cells[3].textContent;
+    };
+
+    expect(contextCell('shared-model')).toBe('1M');
+    expect(contextCell('other-channel-model')).toBe('128K');
+    expect(contextCell('fallback-model')).toBe('400K');
+    expect(contextCell('standard-bucket-model')).toBe('200K');
+    expect(contextCell('plain-model')).toBe('—');
+    expect(byAttr(container, 'data-opencode-window-summary').textContent).toBe('5 models · 128K-1M');
   });
 
   test('CSS avoids gradients, shadows, animations, and status tokens', () => {

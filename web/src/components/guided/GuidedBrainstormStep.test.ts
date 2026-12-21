@@ -579,7 +579,7 @@ test('mounted step preserves, restores, launches once, and replans with failure 
   const document = new TestDocument();
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
-    localStorage: memoryStorage() });
+    addEventListener() {}, removeEventListener() {}, localStorage: memoryStorage() });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('crypto', { randomUUID: () => 'one-launch-id' });
   let session: GuidedSession = {
@@ -648,8 +648,14 @@ test('mounted step preserves, restores, launches once, and replans with failure 
   expect(container.textContent).toContain('Todo app');
   expect(container.textContent).toContain('first-model');
   await act(async () => {
-    const select = byClass('l0-model-switcher__select');
-    (reactProps(select).onChange as (event: unknown) => void)({ currentTarget: { value: 'two:second@high' } });
+    const trigger = byClass('l0-model-switcher__select');
+    (reactProps(trigger).onClick as () => void)();
+  });
+  await act(async () => {
+    const option = findNode(document.body as unknown as TestNode, (_node, props) =>
+      props['data-model-picker-option'] === 'two:second@high');
+    expect(option).toBeDefined();
+    (reactProps(option!).onClick as () => void)();
   });
   await change('Change it');
   await submit();
@@ -669,7 +675,7 @@ test('mounted step preserves, restores, launches once, and replans with failure 
   await act(async () => root.render(element()));
   expect(container.textContent).toContain('Todo app');
   expect(container.textContent).toContain('second-model');
-  expect(reactProps(byClass('l0-model-switcher__select')).value).toBe('two:second@high');
+  expect(byClass('l0-model-switcher__select').textContent).toContain('Second');
   expect(container.textContent).toContain('Recommended plan');
   // The recommendation card sits under the chat, not in the narrow blueprint sidebar.
   let cardParent = byClass('guided-launch-bar').parentNode;
@@ -746,7 +752,7 @@ test('start over asks first and only clears the conversation after confirming', 
   const document = new TestDocument();
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
-    localStorage: memoryStorage() });
+    addEventListener() {}, removeEventListener() {}, localStorage: memoryStorage() });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   let session: GuidedSession = {
     schema_version: 1, active_stage: 'blueprint', workspace_path: '/repo', active_run_id: null,
@@ -838,7 +844,7 @@ describe('paste RFC fast lane', () => {
     const document = new TestDocument();
     vi.stubGlobal('document', document);
     vi.stubGlobal('window', { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
-      localStorage: memoryStorage() });
+      addEventListener() {}, removeEventListener() {}, localStorage: memoryStorage() });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('crypto', { randomUUID: () => 'paste-key' });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -1050,6 +1056,57 @@ describe('paste RFC fast lane', () => {
     // The pasted text is now the blueprint draft, which a later revision or replan starts from.
     expect(lane.state.session.brainstorm.latest_rfc_draft).toBe(RFC);
     await act(async () => lane.root.unmount());
+  });
+
+  test('preview lineup, mode and upgrade edits stay ephemeral until launch is confirmed', async () => {
+    const renderBar = vi.spyOn(launchBarModule, 'GuidedLaunchBar');
+    try {
+      const saved = blankSession();
+      saved.brainstorm.guided_entry = 'paste';
+      saved.brainstorm.guided_pasted_rfc = RFC;
+      const lane = await mount(saved);
+      await lane.settle();
+      await lane.settle();
+      const bar = renderBar.mock.lastCall?.[0];
+      expect(bar).toBeDefined();
+      const saves = lane.services.saveGuidedSession.mock.calls.length;
+      const changedLineup = {
+        ...LINEUP, roles: { ...LINEUP.roles }, customized: true,
+        model_overrides: { planner: 'claude_sub:claude-opus-5-5@high' },
+      };
+      await act(async () => {
+        bar!.onLineupChange(changedLineup);
+        bar!.onModeChange('panel');
+        bar!.onUpgradesApplied?.({
+          lineup: { ...changedLineup, model_overrides: { planner: 'claude_sub:claude-fable-5-2@high' } },
+        });
+      });
+      await lane.settle();
+      expect(lane.services.saveGuidedSession).toHaveBeenCalledTimes(saves);
+      expect(lane.services.saveLastUsedLineup).not.toHaveBeenCalled();
+      expect(lane.state.session.workflow.lineup.model_overrides).toEqual({});
+      await lane.call('guided-launch-bar__launch', 'onClick');
+      const back = findNode(lane.container, (node) => node.nodeName === 'BUTTON' && node.textContent === launchCopy.back);
+      expect(back).toBeDefined();
+      await act(async () => { (reactProps(back!).onClick as () => void)(); });
+      await lane.settle();
+      expect(lane.services.saveGuidedSession).toHaveBeenCalledTimes(saves);
+      expect(lane.services.saveLastUsedLineup).not.toHaveBeenCalled();
+      expect(lane.api.startRun).not.toHaveBeenCalled();
+      await lane.call('guided-launch-bar__launch', 'onClick');
+      await lane.call('guided-launch-bar__confirm-start', 'onClick');
+      await lane.settle();
+      expect(lane.api.startRun).toHaveBeenCalledOnce();
+      expect(lane.api.startRun).toHaveBeenCalledWith(expect.objectContaining({
+        mode: 'panel',
+        lineup: expect.objectContaining({ model_overrides: { planner: 'claude_sub:claude-fable-5-2@high' } }),
+      }));
+      expect(lane.services.saveGuidedSession.mock.calls.length).toBeGreaterThan(saves);
+      expect(lane.services.saveLastUsedLineup).toHaveBeenCalledOnce();
+      await act(async () => lane.root.unmount());
+    } finally {
+      renderBar.mockRestore();
+    }
   });
 
   test.each([

@@ -5,9 +5,9 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { closeAllOverlays, hasActiveOverlay, useOverlay } from '../../lib/overlay';
 import { collectElements, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { resolveAssistantConnection } from './AssistantRoot';
-import { createAssistantStore } from './assistantStore';
-import { AssistantToolbar, assistantChoices } from './AssistantToolbar';
-import type { AssistantConfig, AssistantModelsResponse } from './types';
+import { createAssistantStore, type AssistantStore } from './assistantStore';
+import { AssistantToolbar, assistantChoices, type AssistantControls } from './AssistantToolbar';
+import type { AssistantConfig, AssistantModelOption, AssistantModelsResponse } from './types';
 
 const CONFIG: AssistantConfig = {
   mode: 'cli', cli: { provider: 'codex_sub', model: 'gpt-6', effort: 'low' },
@@ -19,6 +19,17 @@ const MODELS: AssistantModelsResponse = {
   source: 'custom', providers: [], models: [], allow_manual: true, readiness: [],
   clis: [{ name: 'codex_sub', tool: 'Codex', args: [], models: [{ id: 'gpt-6', label: 'GPT-6', efforts: ['low', 'high'] }] }],
 };
+function windowedModel(
+  id: string, label: string,
+  extra: { context_window?: number; provider_context_windows?: Record<string, number> } = {},
+): AssistantModelOption {
+  return { id, label, efforts: ['low'], ...extra } as AssistantModelOption;
+}
+
+const PROBE_OK = {
+  plain: true, sse_text: false, tools: false, stream_tools: false, timestamp: '2026-12-06T00:00:00Z', reason: '',
+};
+
 // 与 ComposerGhostInput 的 POPUP 选择器同义：测试 DOM 不支持 :not()，按属性逐项判断。
 const isOpenPopup = (el: TestElement) => el.hasAttribute('data-assistant-popup')
   && el.getAttribute('aria-hidden') !== 'true' && !el.hasAttribute('hidden');
@@ -28,12 +39,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mount() {
+interface MountOptions {
+  config?: AssistantConfig;
+  models?: AssistantModelsResponse;
+  telemetry?: NonNullable<ReturnType<AssistantStore['getSnapshot']>['telemetry']>;
+}
+
+async function mount(options: MountOptions = {}) {
   const { doc, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal, innerWidth: 1024, innerHeight: 768 });
-  const store = createAssistantStore({ startChat: vi.fn() });
-  const connection = resolveAssistantConnection(CONFIG, MODELS);
-  store.setConnection(connection);
-  const controls = { choices: assistantChoices(CONFIG, MODELS, connection), select: vi.fn(async () => {}) };
+  const config = options.config ?? CONFIG;
+  const models = options.models ?? MODELS;
+  const baseStore = createAssistantStore({ startChat: vi.fn() });
+  const connection = resolveAssistantConnection(config, models);
+  baseStore.setConnection(connection);
+  type Choice = AssistantControls['choices'][number];
+  const select = vi.fn(async (_choice: Choice, _effort: string | null) => {});
+  const controls: AssistantControls = { choices: assistantChoices(config, models, connection), select };
+  const baseSnapshot = baseStore.getSnapshot();
+  const snapshot = options.telemetry ? { ...baseSnapshot, telemetry: options.telemetry } : null;
+  const store = snapshot
+    ? Object.assign(Object.create(baseStore), { getSnapshot: () => snapshot }) as AssistantStore
+    : baseStore;
   const assistantClose = vi.fn(() => true);
   function Assistant() {
     useOverlay('assistant-test', true, assistantClose, 'assistant', null);
@@ -58,8 +84,183 @@ async function mount() {
       target.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
     });
   }
-  return { doc, root, panel, control, surfaces, press, click, assistantClose };
+  return { doc, root, panel, control, surfaces, press, click, assistantClose, store, controls, select, connection };
 }
+
+test('assistantChoices reads provider_context_windows by channel and keeps the fallbacks', () => {
+  const windows = {
+    alpha_http: 400_000,
+    beta_http: 750_000,
+    codex_sub: 300_000,
+    claude_sub: 600_000,
+  };
+  const urls = {
+    alpha_http: 'https://alpha.example/v1',
+    beta_http: 'https://beta.example/v1',
+    fallback_http: 'https://fallback.example/v1',
+    missing_http: 'https://missing.example/v1',
+    plain_http: 'https://plain.example/v1',
+  };
+  const models: AssistantModelsResponse = {
+    ...structuredClone(MODELS),
+    providers: [
+      {
+        name: 'alpha_http', base_url: urls.alpha_http,
+        models: [windowedModel('shared', 'Shared', {
+          context_window: 128_000, provider_context_windows: windows,
+        })],
+      },
+      {
+        name: 'beta_http', base_url: urls.beta_http,
+        models: [windowedModel('shared', 'Shared', {
+          context_window: 128_000, provider_context_windows: windows,
+        })],
+      },
+      {
+        name: 'fallback_http', base_url: urls.fallback_http,
+        models: [windowedModel('shared', 'Shared', { context_window: 256_000 })],
+      },
+      {
+        name: 'missing_http', base_url: urls.missing_http,
+        models: [windowedModel('shared', 'Shared', {
+          context_window: 220_000, provider_context_windows: { other_http: 999_000 },
+        })],
+      },
+      {
+        name: 'plain_http', base_url: urls.plain_http,
+        models: [{ id: 'plain', label: 'Plain', efforts: ['low'] }],
+      },
+    ],
+    clis: [
+      {
+        name: 'codex_sub', tool: 'codex', args: [],
+        models: [windowedModel('shared-cli', 'Shared CLI', {
+          context_window: 128_000, provider_context_windows: windows,
+        })],
+      },
+      {
+        name: 'claude_sub', tool: 'claude', args: [],
+        models: [windowedModel('shared-cli', 'Shared CLI', {
+          context_window: 128_000, provider_context_windows: windows,
+        })],
+      },
+    ],
+  };
+  const config: AssistantConfig = {
+    ...structuredClone(CONFIG),
+    probes: Object.fromEntries(Object.values(urls).map((url) => [url, { shared: PROBE_OK, plain: PROBE_OK }])),
+  };
+
+  const choices = assistantChoices(config, models, null);
+  const windowOf = (channel: 'api' | 'cli', provider: string) => choices
+    .find((choice) => choice.channel === channel && choice.provider === provider)?.window;
+
+  expect(windowOf('api', 'alpha_http')).toBe(400_000);
+  expect(windowOf('api', 'beta_http')).toBe(750_000);
+  expect(windowOf('api', 'fallback_http')).toBe(256_000);
+  expect(windowOf('api', 'missing_http')).toBe(220_000);
+  expect(windowOf('api', 'plain_http')).toBe(128_000);
+  expect(windowOf('cli', 'codex_sub')).toBe(300_000);
+  expect(windowOf('cli', 'claude_sub')).toBe(600_000);
+
+  const capped = assistantChoices({
+    ...config,
+    advanced: { ...config.advanced, context_window_tokens: 300_000 },
+  }, models, null);
+  const cappedWindowOf = (channel: 'api' | 'cli', provider: string) => capped
+    .find((choice) => choice.channel === channel && choice.provider === provider)?.window;
+  expect(cappedWindowOf('api', 'alpha_http')).toBe(300_000);
+  expect(cappedWindowOf('api', 'beta_http')).toBe(300_000);
+  expect(cappedWindowOf('api', 'fallback_http')).toBe(256_000);
+  expect(cappedWindowOf('api', 'plain_http')).toBe(300_000);
+  expect(cappedWindowOf('cli', 'claude_sub')).toBe(300_000);
+});
+
+test('the model picker shows channel windows and keeps the effort only when the new model offers it', async () => {
+  const config: AssistantConfig = { ...structuredClone(CONFIG), cli: { ...CONFIG.cli, effort: 'low' } };
+  const models: AssistantModelsResponse = {
+    ...structuredClone(MODELS),
+    clis: [{
+      name: 'codex_sub', tool: 'Codex', args: [], models: [
+        windowedModel('gpt-6', 'GPT-6', {
+          context_window: 128_000,
+          provider_context_windows: { codex_sub: 300_000, claude_sub: 200_000 },
+        }),
+        { ...windowedModel('gpt-7', 'GPT-7', {
+          context_window: 100_000,
+          provider_context_windows: { codex_sub: 128_000, claude_sub: 200_000 },
+        }), efforts: ['low', 'high'] },
+        { id: 'gpt-8', label: 'GPT-8', efforts: [] },
+      ],
+    }],
+  };
+  models.clis![0].models[0].efforts = ['low', 'high'];
+  const { doc, root, panel, click, select, store, connection } = await mount({ config, models });
+  select.mockImplementation(async (choice, effort) => {
+    store.setConnection({ ...connection!, channel: choice.channel, provider: choice.provider, model: choice.id,
+      effort, window_tokens: choice.window });
+  });
+  try {
+    expect(connection?.effort).toBe('low');
+    const trigger = collectElements(panel, el => el.getAttribute('aria-haspopup') === 'listbox')[0];
+    expect(trigger.textContent).toContain('GPT-6');
+    await click(trigger);
+    const rows = () => collectElements(doc.body, el => el.getAttribute('role') === 'option');
+    const row = (text: string) => rows().find(el => el.textContent.includes(text))!;
+    expect(row('GPT-6').textContent).toContain('300K');
+    expect(row('GPT-7').textContent).toContain('128K');
+
+    await click(row('GPT-7'));
+    await act(async () => { await Promise.resolve(); });
+    expect(select).toHaveBeenCalledOnce();
+    expect(select.mock.calls[0][0]).toMatchObject({ provider: 'codex_sub', id: 'gpt-7' });
+    expect(select.mock.calls[0][1]).toBe('low');
+
+    await click(trigger);
+    await click(row('GPT-8'));
+    await act(async () => { await Promise.resolve(); });
+    expect(select).toHaveBeenCalledTimes(2);
+    expect(select.mock.calls[1][0]).toMatchObject({ provider: 'codex_sub', id: 'gpt-8' });
+    expect(select.mock.calls[1][1]).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('the model picker shows each channel window and the compaction warning', async () => {
+  const config: AssistantConfig = { ...structuredClone(CONFIG), cli: { ...CONFIG.cli, effort: 'low' } };
+  const models: AssistantModelsResponse = {
+    ...structuredClone(MODELS),
+    clis: [{
+      name: 'codex_sub', tool: 'Codex', args: [], models: [
+        windowedModel('gpt-6', 'GPT-6', {
+          context_window: 128_000,
+          provider_context_windows: { codex_sub: 300_000, claude_sub: 200_000 },
+        }),
+        windowedModel('gpt-7', 'GPT-7', {
+          context_window: 100_000,
+          provider_context_windows: { codex_sub: 128_000, claude_sub: 200_000 },
+        }),
+      ],
+    }],
+  };
+  const { doc, root, panel, click } = await mount({
+    config, models, telemetry: { context_prompt_tokens: 110_000, window_tokens: 128_000 },
+  });
+  try {
+    const trigger = collectElements(panel, el => el.getAttribute('aria-haspopup') === 'listbox')[0];
+    await click(trigger);
+    const rows = () => collectElements(doc.body, el => el.getAttribute('role') === 'option');
+    const row = (text: string) => rows().find(el => el.textContent.includes(text))!;
+    expect(row('GPT-6').textContent).toContain('300K');
+    expect(row('GPT-6').textContent).toContain('37%');
+    expect(row('GPT-7').textContent).toContain('128K');
+    expect(row('GPT-7').textContent).toContain('≈86% · Will compact');
+    expect(row('GPT-7').querySelectorAll('[data-model-picker-warning]')[0].textContent).toContain('Will compact');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 
 test('menus portal through ui/Menu, keep the panel marker, clamp to the viewport and close before the assistant', async () => {
   const { doc, root, panel, control, surfaces, press, click, assistantClose } = await mount();

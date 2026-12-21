@@ -8,8 +8,8 @@ import { collectElements, propsOf, TestDocument, type TestElement } from '../../
 import { MESSAGES } from '../../i18n/messages';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import type {
-  AssistantConfig, AssistantConfigUpdate, AssistantModelsResponse, AssistantProfile, AssistantProfileResponse,
-  AssistantUsage, ProbeResponse, ProbeResult,
+  AssistantConfig, AssistantConfigUpdate, AssistantModelOption, AssistantModelsResponse, AssistantProfile,
+  AssistantProfileResponse, AssistantUsage, ProbeResponse, ProbeResult,
 } from '../assistant/types';
 import {
   AssistantSettings, MEMORY_INJECT_ERRORS, type AssistantSettingsClient, type AssistantSettingsProps,
@@ -73,6 +73,13 @@ const MODELS: AssistantModelsResponse = {
   models: [{ id: 'custom-model', label: 'Custom model', efforts: ['low'] }],
   allow_manual: false,
 };
+
+function windowedModel(
+  id: string, label: string,
+  extra: { context_window?: number; provider_context_windows?: Record<string, number> } = {},
+): AssistantModelOption {
+  return { id, label, efforts: [], ...extra } as AssistantModelOption;
+}
 
 const USAGE: AssistantUsage = {
   calls: 3,
@@ -178,6 +185,37 @@ function byAttribute(container: TestElement, attribute: string, label: string): 
   return find(container, (el) => el.hasAttribute(attribute), label);
 }
 
+function modelControl(container: TestElement, suffix: '-cli-model' | '-model'): TestElement {
+  return find(container, (el) => (el.getAttribute('id') ?? '').endsWith(suffix)
+    && (el.tagName === 'INPUT' || (el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox')),
+  `${suffix} control`);
+}
+
+function modelText(container: TestElement, suffix: '-cli-model' | '-model'): string {
+  const control = modelControl(container, suffix);
+  return control.tagName === 'INPUT' ? String(propsOf(control).value) : control.textContent ?? '';
+}
+
+async function chooseModel(container: TestElement, suffix: '-cli-model' | '-model', modelId: string) {
+  const trigger = modelControl(container, suffix);
+  assert(trigger.tagName === 'BUTTON', 'Expected a model picker trigger');
+  await act(async () => { (propsOf(trigger).onClick as () => void)(); });
+  const option = find(container.ownerDocument.body,
+    (el) => el.getAttribute('data-model-picker-option') === modelId, `model option ${modelId}`);
+  await act(async () => { (propsOf(option).onClick as () => void)(); });
+}
+
+async function modelWindowChip(container: TestElement, suffix: '-cli-model' | '-model', modelId: string) {
+  const trigger = modelControl(container, suffix);
+  assert(trigger.tagName === 'BUTTON', 'Expected a model picker trigger');
+  await act(async () => { (propsOf(trigger).onClick as () => void)(); });
+  const option = find(container.ownerDocument.body,
+    (el) => el.getAttribute('data-model-picker-option') === modelId, `model option ${modelId}`);
+  const chip = option.querySelectorAll('[data-model-picker-window]')[0];
+  await act(async () => { (propsOf(trigger).onClick as () => void)(); });
+  return chip?.textContent ?? null;
+}
+
 async function change(target: TestElement, value: string) {
   await act(async () => {
     const handler = propsOf(target).onChange as ((event: { currentTarget: { value: string } }) => void) | undefined;
@@ -225,7 +263,7 @@ describe('AssistantSettings modes', () => {
       .toBe('exec --sandbox read-only');
     expect(byAttribute(container, 'data-assistant-shared-quota', 'quota hint').textContent)
       .toBe(copy.settings.sharedQuota);
-    expect(byAttribute(container, 'data-assistant-cli-model', 'CLI model picker')).toBeDefined();
+    expect(modelControl(container, '-cli-model').getAttribute('aria-haspopup')).toBe('listbox');
     expect(byAttribute(container, 'data-assistant-cli-effort', 'CLI effort picker')).toBeDefined();
     expect(primaries(container)).toHaveLength(1);
 
@@ -249,8 +287,7 @@ describe('AssistantSettings modes', () => {
 
     await click(modeRadio(container, 'cli'));
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-shared-quota'))).toHaveLength(0);
-    expect(propsOf(byAttribute(container, 'data-assistant-cli-model', 'CLI model picker')).value)
-      .toBe('fixture-cli');
+    expect(modelText(container, '-cli-model')).toContain('Fixture CLI');
     let effortOptions = collectElements(
       byAttribute(container, 'data-assistant-cli-effort', 'CLI effort picker'),
       (el) => el.tagName === 'OPTION',
@@ -261,8 +298,7 @@ describe('AssistantSettings modes', () => {
       container, (el) => el.getAttribute('data-assistant-cli-choice') === 'claude_sub', 'claude choice',
     ), 'claude_sub');
 
-    expect(propsOf(byAttribute(container, 'data-assistant-cli-model', 'CLI model picker')).value)
-      .toBe('claude-model');
+    expect(modelText(container, '-cli-model')).toContain('Claude model');
     effortOptions = collectElements(
       byAttribute(container, 'data-assistant-cli-effort', 'CLI effort picker'),
       (el) => el.tagName === 'OPTION',
@@ -280,8 +316,7 @@ describe('AssistantSettings modes', () => {
 
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-base-url'))).toHaveLength(0);
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-api-key'))).toHaveLength(0);
-    expect(propsOf(byAttribute(container, 'data-assistant-model', 'API model picker')).value)
-      .toBe('workspace-model');
+    expect(modelText(container, '-model')).toContain('Workspace model');
     expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent)
       .toBe('workspace.example');
   });
@@ -296,13 +331,12 @@ describe('AssistantSettings modes', () => {
     const { container } = await mount({ client });
 
     await click(modeRadio(container, 'cli'));
-    const picker = byAttribute(container, 'data-assistant-cli-model', 'CLI model picker');
+    const picker = modelControl(container, '-cli-model');
     expect(picker.tagName).toBe('INPUT');
 
     await change(picker, 'typed-model');
 
-    expect(propsOf(byAttribute(container, 'data-assistant-cli-model', 'CLI model picker')).value)
-      .toBe('typed-model');
+    expect(modelText(container, '-cli-model')).toBe('typed-model');
   });
 
   test('renders the Chinese copy from the shared assistant strings', async () => {
@@ -414,10 +448,11 @@ describe('AssistantSettings endpoint edits', () => {
     const { container } = await mount({ client });
 
     await click(modeRadio(container, 'api'));
-    expect(byAttribute(container, 'data-assistant-model', 'API model').tagName).toBe('SELECT');
+    expect(modelControl(container, '-model').tagName).toBe('BUTTON');
+    expect(modelControl(container, '-model').getAttribute('aria-haspopup')).toBe('listbox');
 
     await change(byAttribute(container, 'data-assistant-base-url', 'base url'), 'https://other.example/v1');
-    const manual = byAttribute(container, 'data-assistant-model', 'API model');
+    const manual = modelControl(container, '-model');
     expect(manual.tagName).toBe('INPUT');
     await change(manual, 'only-on-b');
 
@@ -427,9 +462,8 @@ describe('AssistantSettings endpoint edits', () => {
       api: expect.objectContaining({ base_url: 'https://other.example/v1', model: 'only-on-b' }),
     }));
     expect(getModels).toHaveBeenCalledTimes(2);
-    const picker = byAttribute(container, 'data-assistant-model', 'API model');
-    expect(picker.tagName).toBe('SELECT');
-    expect(propsOf(picker).value).toBe('only-on-b');
+    expect(modelControl(container, '-model').tagName).toBe('BUTTON');
+    expect(modelText(container, '-model')).toContain('Only B');
   });
 });
 
@@ -549,16 +583,16 @@ describe('AssistantSettings model discovery failures', () => {
 
     expect(byAttribute(container, 'data-assistant-models-error', 'model discovery error').textContent)
       .toBe('Model listing failed (HTTP 401)');
-    expect(byAttribute(container, 'data-assistant-model', 'API model').tagName).toBe('INPUT');
+    expect(modelControl(container, '-model').tagName).toBe('INPUT');
 
     await click(modeRadio(container, 'cli'));
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(2);
 
     await click(modeRadio(container, 'api'));
     await change(byAttribute(container, 'data-assistant-source', 'API source'), 'workspace_http');
-    const picker = byAttribute(container, 'data-assistant-model', 'API model');
-    expect(picker.tagName).toBe('SELECT');
-    expect(propsOf(picker).value).toBe('workspace-model');
+    const picker = modelControl(container, '-model');
+    expect(picker.tagName).toBe('BUTTON');
+    expect(modelText(container, '-model')).toContain('Workspace model');
   });
 });
 
@@ -782,7 +816,7 @@ describe('AssistantSettings probe and usage', () => {
 
     const sourceSelect = byAttribute(container, 'data-assistant-source', 'API source');
     expect(propsOf(sourceSelect).value).toBe('openai_http');
-    expect(propsOf(byAttribute(container, 'data-assistant-model', 'API model picker')).value).toBe('gpt-5');
+    expect(modelText(container, '-model')).toContain('GPT-5');
 
     const options = collectElements(sourceSelect, (el) => el.tagName === 'OPTION');
     const openaiOption = options.find((el) => propsOf(el).value === 'openai_http');
@@ -863,7 +897,7 @@ describe('AssistantSettings probe and usage', () => {
     }));
 
     // 2. Switching to another model updates context_window_tokens to that model's window.
-    await change(byAttribute(container, 'data-assistant-model', 'API model picker'), 'gpt-6.1-sol');
+    await chooseModel(container, '-model', 'gpt-6.1-sol');
     expect(propsOf(cwField()).value).toBe('400000');
 
     // 3. Manually editing context_window_tokens preserves the custom value on save.
@@ -957,14 +991,14 @@ describe('AssistantSettings probe and usage', () => {
       openCodeClient,
     });
 
-    const modelPicker = () => byAttribute(container, 'data-assistant-model', 'API model picker');
-    expect(propsOf(modelPicker()).value).toBe('deepseek-v4.1-flash-fast');
+    const modelPicker = () => modelText(container, '-model');
+    expect(modelPicker()).toContain('DeepSeek V4.1 Flash Fast');
 
     await click(byAttribute(container, 'data-assistant-opencode-go', 'OpenCode Go switch'));
 
     expect(openCodeClient.updateSettings).toHaveBeenCalledWith({ use_go: true });
     expect(openCodeClient.getModels).toHaveBeenCalledWith({ useGo: true, refresh: true });
-    expect(propsOf(modelPicker()).value).toBe('kimi-k2.5');
+    expect(modelPicker()).toContain('Kimi K2.5');
     expect(propsOf(byAttribute(container, 'data-assistant-api-effort', 'API effort picker')).value).toBe('');
 
     await click(byAttribute(container, 'data-assistant-save', 'save button'));
@@ -977,6 +1011,438 @@ describe('AssistantSettings probe and usage', () => {
       }),
       advanced: expect.objectContaining({ context_window_tokens: 256_000 }),
     }));
+  });
+});
+
+describe('AssistantSettings provider context windows', () => {
+  test('prefers provider_context_windows for the active provider across API and CLI channels', async () => {
+    const sharedWindows = {
+      alpha_http: 200_000,
+      beta_http: 600_000,
+      codex_sub: 300_000,
+      claude_sub: 500_000,
+    };
+    const models: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [
+        {
+          name: 'alpha_http',
+          base_url: 'https://alpha.example/v1',
+          configured: true,
+          models: [windowedModel('shared-model', 'Shared model', {
+            context_window: 128_000, provider_context_windows: sharedWindows,
+          })],
+        },
+        {
+          name: 'beta_http',
+          base_url: 'https://beta.example/v1',
+          configured: true,
+          models: [windowedModel('shared-model', 'Shared model', {
+            context_window: 128_000, provider_context_windows: sharedWindows,
+          })],
+        },
+      ],
+      clis: [
+        {
+          name: 'codex_sub',
+          tool: 'codex',
+          args: [],
+          models: [windowedModel('shared-cli', 'Shared CLI', {
+            context_window: 128_000, provider_context_windows: sharedWindows,
+          })],
+        },
+        {
+          name: 'claude_sub',
+          tool: 'claude',
+          args: ['-p'],
+          models: [windowedModel('shared-cli', 'Shared CLI', {
+            context_window: 128_000, provider_context_windows: sharedWindows,
+          })],
+        },
+      ],
+    };
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: {
+        source: 'alpha_http',
+        base_url: 'https://alpha.example/v1',
+        model: 'shared-model',
+        effort: null,
+        headers: {},
+      },
+      advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
+    };
+    const { container } = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(config)),
+        getModels: vi.fn(async () => structuredClone(models)),
+      }),
+    });
+    const cwField = () => find(
+      container,
+      (el) => el.getAttribute('data-assistant-advanced-field') === 'context_window_tokens',
+      'context window field',
+    );
+
+    expect(propsOf(cwField()).value).toBe('200000');
+    expect(await modelWindowChip(container, '-model', 'shared-model')).toBe('200K');
+
+    await change(byAttribute(container, 'data-assistant-source', 'API source'), 'beta_http');
+    expect(propsOf(cwField()).value).toBe('600000');
+    expect(await modelWindowChip(container, '-model', 'shared-model')).toBe('600K');
+
+    await click(modeRadio(container, 'cli'));
+    expect(propsOf(cwField()).value).toBe('300000');
+    expect(await modelWindowChip(container, '-cli-model', 'shared-cli')).toBe('300K');
+
+    await change(find(
+      container, (el) => el.getAttribute('data-assistant-cli-choice') === 'claude_sub', 'claude choice',
+    ), 'claude_sub');
+    expect(propsOf(cwField()).value).toBe('500000');
+    expect(await modelWindowChip(container, '-cli-model', 'shared-cli')).toBe('500K');
+  });
+
+  test('falls back to context_window when provider_context_windows lacks the active provider', async () => {
+    const models: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [
+        {
+          name: 'fallback_http',
+          base_url: 'https://fallback.example/v1',
+          configured: true,
+          models: [windowedModel('fallback-model', 'Fallback model', { context_window: 256_000 })],
+        },
+        {
+          name: 'narrow_http',
+          base_url: 'https://narrow.example/v1',
+          configured: true,
+          models: [windowedModel('shared-model', 'Shared model', {
+            context_window: 192_000,
+            provider_context_windows: { other_http: 999_000 },
+          })],
+        },
+      ],
+    };
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: {
+        source: 'fallback_http',
+        base_url: 'https://fallback.example/v1',
+        model: 'fallback-model',
+        effort: null,
+        headers: {},
+      },
+      advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
+    };
+    const { container } = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(config)),
+        getModels: vi.fn(async () => structuredClone(models)),
+      }),
+    });
+    const cwField = () => find(
+      container,
+      (el) => el.getAttribute('data-assistant-advanced-field') === 'context_window_tokens',
+      'context window field',
+    );
+
+    expect(propsOf(cwField()).value).toBe('256000');
+    expect(await modelWindowChip(container, '-model', 'fallback-model')).toBe('256K');
+
+    await change(byAttribute(container, 'data-assistant-source', 'API source'), 'narrow_http');
+    expect(propsOf(cwField()).value).toBe('192000');
+    expect(await modelWindowChip(container, '-model', 'shared-model')).toBe('192K');
+  });
+
+  test('keeps the default context window when both fields are absent', async () => {
+    const models: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [{
+        name: 'plain_http',
+        base_url: 'https://plain.example/v1',
+        configured: true,
+        models: [{ id: 'plain-model', label: 'Plain model', efforts: [] }],
+      }],
+    };
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: {
+        source: 'plain_http',
+        base_url: 'https://plain.example/v1',
+        model: 'plain-model',
+        effort: null,
+        headers: {},
+      },
+      advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
+    };
+    const { container } = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(config)),
+        getModels: vi.fn(async () => structuredClone(models)),
+      }),
+    });
+
+    expect(propsOf(find(
+      container,
+      (el) => el.getAttribute('data-assistant-advanced-field') === 'context_window_tokens',
+      'context window field',
+    )).value).toBe('128000');
+  });
+
+  test('does not overwrite a hand-edited window when provider metadata arrives later', async () => {
+    let finishModels!: (value: AssistantModelsResponse) => void;
+    const models: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [{
+        name: 'alpha_http',
+        base_url: 'https://alpha.example/v1',
+        configured: true,
+        models: [windowedModel('shared-model', 'Shared model', {
+          context_window: 128_000,
+          provider_context_windows: { alpha_http: 1_000_000 },
+        })],
+      }],
+    };
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: {
+        source: 'alpha_http',
+        base_url: 'https://alpha.example/v1',
+        model: 'shared-model',
+        effort: null,
+        headers: {},
+      },
+      advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
+    };
+    const { container, client } = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(config)),
+        getModels: vi.fn(() => new Promise<AssistantModelsResponse>((resolve) => { finishModels = resolve; })),
+      }),
+    });
+    const cwField = () => find(
+      container,
+      (el) => el.getAttribute('data-assistant-advanced-field') === 'context_window_tokens',
+      'context window field',
+    );
+
+    expect(propsOf(cwField()).value).toBe('128000');
+    await change(cwField(), '333000');
+    await act(async () => {
+      finishModels(structuredClone(models));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(propsOf(cwField()).value).toBe('333000');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      advanced: expect.objectContaining({ context_window_tokens: 333_000 }),
+    }));
+  });
+
+  const ZEN_URL = 'https://opencode.ai/zen/v1';
+  const GO_URL = 'https://opencode.ai/zen/go/v1';
+
+  function openCodeStub(state: { useGo: boolean }): OpenCodeApiClient {
+    const status = () => ({
+      configured: true,
+      api_key_masked: '****oc',
+      use_go: state.useGo,
+      me: null,
+      me_error: '',
+      models_count: 1,
+      models_cached_at: 1,
+    });
+    return {
+      getStatus: vi.fn(async () => status()),
+      updateSettings: vi.fn(async (patch) => {
+        if (typeof patch.use_go === 'boolean') state.useGo = patch.use_go;
+        return status();
+      }),
+      getModels: vi.fn(async () => ({
+        use_go: state.useGo,
+        provider_bucket: state.useGo ? 'opencode-go' : 'opencode',
+        source: 'live',
+        cached_at: 2,
+        models: [],
+      })),
+      getUsage: vi.fn(async () => ({
+        configured: true, range: '30d' as const, usage: null, usage_error: '', budget_policies: [], budget_error: '',
+      })),
+    };
+  }
+
+  function openCodeModel(id: string, channelWindow: number, efforts: string[] = ['high']): AssistantModelOption {
+    return {
+      ...windowedModel(id, id, {
+        context_window: 128_000, provider_context_windows: { opencode_http: channelWindow },
+      }),
+      efforts,
+    };
+  }
+
+  function openCodeCatalog(baseUrl: string, models: AssistantModelOption[]): AssistantModelsResponse {
+    return {
+      ...structuredClone(MODELS),
+      providers: [{ name: 'opencode_http', base_url: baseUrl, configured: true, models }],
+    };
+  }
+
+  async function mountOpenCode(
+    zen: AssistantModelsResponse, go: AssistantModelsResponse, refreshed?: AssistantModelsResponse,
+  ) {
+    const state = { useGo: false };
+    let useRefreshed = false;
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: { source: 'opencode_http', base_url: ZEN_URL, model: 'shared-model', effort: 'high', headers: {} },
+      advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
+    };
+    const mounted = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(config)),
+        getModels: vi.fn(async () => structuredClone(
+          useRefreshed && refreshed ? refreshed : (state.useGo ? go : zen),
+        )),
+      }),
+      openCodeClient: openCodeStub(state),
+    });
+    const cwField = () => find(
+      mounted.container,
+      (el) => el.getAttribute('data-assistant-advanced-field') === 'context_window_tokens',
+      'context window field',
+    );
+    return { ...mounted, cwField, serveRefreshed: () => { useRefreshed = true; } };
+  }
+
+  test('keeps a hand-edited window when a same-model refresh drops the selected effort', async () => {
+    const { container, client, cwField, serveRefreshed } = await mountOpenCode(
+      openCodeCatalog(ZEN_URL, [openCodeModel('shared-model', 200_000)]),
+      openCodeCatalog(GO_URL, []),
+      openCodeCatalog(ZEN_URL, [openCodeModel('shared-model', 1_000_000, ['low'])]),
+    );
+
+    expect(propsOf(cwField()).value).toBe('200000');
+    await change(cwField(), '333000');
+    serveRefreshed();
+    await click(byAttribute(container, 'data-assistant-opencode-refresh', 'OpenCode refresh'));
+
+    expect(propsOf(byAttribute(container, 'data-assistant-api-effort', 'API effort picker')).value).toBe('');
+    expect(propsOf(cwField()).value).toBe('333000');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      api: expect.objectContaining({ base_url: ZEN_URL, model: 'shared-model', effort: null }),
+      advanced: expect.objectContaining({ context_window_tokens: 333_000 }),
+    }));
+  });
+
+  test('keeps a hand-edited window when a same-model refresh changes base_url', async () => {
+    const { container, client, cwField } = await mountOpenCode(
+      openCodeCatalog(ZEN_URL, [openCodeModel('shared-model', 200_000)]),
+      openCodeCatalog(GO_URL, [openCodeModel('shared-model', 1_000_000)]),
+    );
+
+    expect(propsOf(cwField()).value).toBe('200000');
+    await change(cwField(), '333000');
+    await click(byAttribute(container, 'data-assistant-opencode-go', 'OpenCode Go switch'));
+
+    expect(propsOf(cwField()).value).toBe('333000');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      api: expect.objectContaining({ base_url: GO_URL, model: 'shared-model', effort: 'high' }),
+      advanced: expect.objectContaining({ context_window_tokens: 333_000 }),
+    }));
+  });
+
+  test('a refresh that switches the model still applies the new channel window over a hand edit', async () => {
+    const { container, client, cwField } = await mountOpenCode(
+      openCodeCatalog(ZEN_URL, [openCodeModel('shared-model', 200_000)]),
+      openCodeCatalog(GO_URL, [openCodeModel('go-model', 1_000_000)]),
+    );
+
+    await change(cwField(), '333000');
+    await click(byAttribute(container, 'data-assistant-opencode-go', 'OpenCode Go switch'));
+
+    expect(modelText(container, '-model')).toContain('go-model');
+    expect(propsOf(cwField()).value).toBe('1000000');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      api: expect.objectContaining({ model: 'go-model' }),
+      advanced: expect.objectContaining({ context_window_tokens: 1_000_000 }),
+    }));
+  });
+
+  async function mountEmptyCustom() {
+    let finishModels!: (value: AssistantModelsResponse) => void;
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: { source: 'custom', base_url: '', model: '', effort: null, headers: {} },
+      advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
+      api_key_masked: '',
+    };
+    const models: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [{
+        name: 'alpha_http',
+        base_url: 'https://alpha.example/v1',
+        configured: true,
+        models: [windowedModel('alpha-model', 'Alpha model', {
+          context_window: 128_000, provider_context_windows: { alpha_http: 1_000_000 },
+        })],
+      }],
+    };
+    const mounted = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(config)),
+        getModels: vi.fn(() => new Promise<AssistantModelsResponse>((resolve) => { finishModels = resolve; })),
+      }),
+    });
+    const cwField = () => find(
+      mounted.container,
+      (el) => el.getAttribute('data-assistant-advanced-field') === 'context_window_tokens',
+      'context window field',
+    );
+    const finish = async () => {
+      await act(async () => {
+        finishModels(structuredClone(models));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    };
+    return { ...mounted, cwField, finish };
+  }
+
+  test('an automatic provider pick keeps a window typed before the model list arrived', async () => {
+    const { container, client, cwField, finish } = await mountEmptyCustom();
+
+    expect(propsOf(cwField()).value).toBe('128000');
+    await change(cwField(), '333000');
+    await finish();
+
+    expect(propsOf(byAttribute(container, 'data-assistant-source', 'API source')).value).toBe('alpha_http');
+    expect(propsOf(cwField()).value).toBe('333000');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      api: expect.objectContaining({
+        source: 'alpha_http', base_url: 'https://alpha.example/v1', model: 'alpha-model',
+      }),
+      advanced: expect.objectContaining({ context_window_tokens: 333_000 }),
+    }));
+  });
+
+  test('an automatic provider pick fills the channel window when none was typed', async () => {
+    const { container, cwField, finish } = await mountEmptyCustom();
+
+    await finish();
+
+    expect(propsOf(byAttribute(container, 'data-assistant-source', 'API source')).value).toBe('alpha_http');
+    expect(propsOf(cwField()).value).toBe('1000000');
   });
 });
 

@@ -116,6 +116,7 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), wo
   vi.stubGlobal('document', doc);
   vi.stubGlobal('window', {
     ...doc.defaultView,
+    addEventListener() {}, removeEventListener() {},
     matchMedia: () => ({ matches: true }),
     localStorage: { getItem: (key: string) => key === LOCALE_STORAGE_KEY ? locale : null, setItem: vi.fn() },
   });
@@ -270,8 +271,13 @@ test('editing a specialist after confirmation clears consent, including the star
   const editor = workbench.find((el) => el.className.includes('guided-launch-bar__panel-editor'));
   assert(editor);
   const thirdSeat = collectElements(editor, (el) => el.tagName === 'FIELDSET')[2];
-  const model = collectElements(thirdSeat, (el) => el.tagName === 'SELECT')[1];
-  await change(model, { value: D });
+  const picker = collectElements(thirdSeat, (el) =>
+    el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox')[0];
+  assert(picker, 'model picker');
+  await click(picker);
+  const option = collectElements(workbench.doc.body, (el) => el.getAttribute('data-model-picker-option') === D)[0];
+  assert(option, 'model option');
+  await click(option);
   expect(workbench.trigger().getAttribute('aria-checked')).toBe('false');
   await workbench.launch();
   expect(workbench.startRun).toHaveBeenCalledOnce();

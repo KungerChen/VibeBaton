@@ -7,9 +7,7 @@ dispatcher's ``_BadRequest`` (400) or ``_LineageError`` (409 with a code).
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
-import tomllib
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -17,7 +15,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import diagnosis, model_catalog
-from .config import BatonConfig, DiagnosisSettings, HotReloadConfig
+from .config import BatonConfig, DiagnosisSettings
 from .db import RetriedTasks, StateStore
 from .diagnosis import DiagnosisError, DiagnosisSkipped
 from .schemas import RunStatus
@@ -279,10 +277,7 @@ def get_diagnosis_config(server: Any) -> tuple[int, dict[str, Any]]:
 
 def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
     """Write [diagnosis] the way PUT /api/config/limits writes [limits]."""
-    from .web_server import (
-        _BadRequest, _editable_config_path, _expected_workspace, _LineageError, _replace_config_file,
-        _set_toml_table_literals,
-    )
+    from .web_server import _BadRequest, _edit_repo_toml_locked, _expected_workspace, _LineageError, _TomlEditFailure
 
     expected_ws = _expected_workspace(payload)
     payload = {key: value for key, value in payload.items() if key != "expected_workspace"}
@@ -323,42 +318,13 @@ def put_diagnosis_config(server: Any, payload: dict[str, Any]) -> tuple[int, dic
             auto_apply=payload["auto_apply"],
             model=next_model,
         )
-        literals: dict[str, str | None] = {
-            "auto_on_failure": "true" if settings.auto_on_failure else "false",
-            "auto_apply": "true" if settings.auto_apply else "false",
-            "model": (
-                json.dumps(next_model, ensure_ascii=False).replace("\x7f", r"\u007f")
-                if next_model is not None else None
-            ),
-        }
-
         try:
-            config_path = _editable_config_path(server.repo_path, loader.path)
-            if loader.path != config_path and config_path.exists():
-                return 409, {"error": "A different repo-local baton.toml already exists"}
-            original = loader.path.read_bytes().decode("utf-8")
-            try:
-                updated = _set_toml_table_literals(original, "diagnosis", literals, create=True)
-                expected_toml = tomllib.loads(original, parse_float=str)
-                table = expected_toml.setdefault("diagnosis", {})
-                if not isinstance(table, dict):
-                    raise TypeError("diagnosis is not a TOML table")
-                table["auto_on_failure"] = settings.auto_on_failure
-                table["auto_apply"] = settings.auto_apply
-                if settings.model is not None:
-                    table["model"] = settings.model
-                else:
-                    table.pop("model", None)
-                if tomllib.loads(updated, parse_float=str) != expected_toml:
-                    raise ValueError("The edit did not change exactly the [diagnosis] keys")
-            except (TypeError, ValueError) as exc:
-                raise _BadRequest(f"Cannot edit diagnosis settings ({exc})") from exc
-            _replace_config_file(config_path, updated.encode("utf-8"))
-            if loader.path != config_path:
-                loader = HotReloadConfig(config_path)
-            config = loader.reload(force=True)
-        except OSError as exc:
-            return 500, {"error": f"Cannot save the diagnosis settings ({exc})"}
+            loader, config = _edit_repo_toml_locked(
+                server, "diagnosis", {"auto_on_failure": settings.auto_on_failure, "auto_apply": settings.auto_apply,
+                                      "model": next_model}, mismatch="The edit did not change exactly the [diagnosis] keys",
+                edit_error="Cannot edit diagnosis settings", save_error="Cannot save the diagnosis settings")
+        except _TomlEditFailure as exc:
+            return exc.args
         if config.diagnosis != settings:
             return 500, {"error": "Reloaded diagnosis settings did not match the request"}
         server.loader = loader

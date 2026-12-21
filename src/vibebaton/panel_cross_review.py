@@ -7,6 +7,11 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from typing import Literal, NamedTuple, NotRequired, TypedDict
 
 from . import model_catalog
+from .model_catalog import (
+    _model_and_effort as _model_and_effort,
+    _split_identity as _split_identity,
+    canonical_model_key as canonical_model_key,
+)
 from .config import PanelMemberConfig, PanelSettings
 
 EligibilityReason = Literal["single_model", "too_many_models"]
@@ -82,47 +87,6 @@ class ReviewDiagnostic(TypedDict):
     proposal_id: str | None
     code: DiagnosticCode
     text: str
-
-
-_BUNDLED_IDS = frozenset(entry["id"] for entry in model_catalog.BUNDLED_MODELS)
-_EFFORT_IDS = frozenset(level["id"] for level in model_catalog.EFFORT_LEVELS)
-
-
-def _split_identity(provider: str, model: str) -> tuple[str, str, str]:
-    channel, model_id, effort = model_catalog.split_spec(model, provider)
-    if channel == "claude_sub":
-        # An alias keeps its identity even after the channel retires its target.
-        model_id = model_catalog.CLAUDE_MODEL_ALIASES.get(model_id, model_id)
-    return channel, model_id, effort
-
-
-def _model_and_effort(
-    provider: str, model: str,
-    models: Sequence[model_catalog.ModelCatalogEntry] = model_catalog.BUNDLED_MODELS,
-) -> tuple[str, str]:
-    channel, model_id, effort = _split_identity(provider, model)
-    entry = model_catalog.find_catalog_model(channel, model_id, models)
-    if entry is not None:
-        return entry["id"], effort
-
-    # Older settings also use catalog slugs such as gemini-4-neon-high.
-    base, _, suffix = model_id.rpartition("-")
-    if model_id not in _BUNDLED_IDS and base in _BUNDLED_IDS and suffix in _EFFORT_IDS:
-        return base, effort or suffix
-    return model_id, effort
-
-
-def canonical_model_key(
-    provider: str, model: str,
-    models: Sequence[model_catalog.ModelCatalogEntry] = model_catalog.BUNDLED_MODELS,
-) -> str:
-    """Return the catalog identity across channels, aliases and effort variants.
-
-    A model outside the given catalog (the bundled one by default) keeps its
-    base ID. Callers resolve model readiness against the active catalog before
-    planning a dispatch.
-    """
-    return _model_and_effort(provider, model, models)[0]
 
 
 def reviewer_model_key(

@@ -4,7 +4,7 @@ import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, u
 import type {
   ApprovalPolicySummary, CriterionBindingInput, CrossReviewSnapshot, GuidedLaunchRunRequest, LaunchNotReadyEntry, PanelSpecialist,
   ModelCatalogResponse, ProjectSize, RecommendedLineup, RoleFallbackWarning, SavedLineupProfile, WorkflowLineup, WorkflowMode,
-  BatonApiClient, ModelUpgrade, SceneModeResponse, SceneTable, UpgradePrice, WorkflowRecommendation,
+  BatonApiClient, ModelUpgrade, SceneModeResponse, SceneTable, UpgradePrice, UpgradeScope, UpgradeSlot, UpgradeSlotStatus, WorkflowRecommendation,
 } from '../../api/client';
 import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { useI18n } from '../../i18n';
@@ -16,6 +16,7 @@ import { APPROVAL_GATES, APPROVAL_PRESETS, derivePreset, type ApprovalGate } fro
 import { CrossReviewLaunchContext, needsCrossReviewConfirmation } from '../inspector/launchWizard';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import { hasBlockMarkdown, MarkdownInline, MarkdownView } from '../ui/MarkdownView';
+import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Switch } from '../ui/switch';
 import { buildSnapshot, eligibility, plannedCalls } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
@@ -461,6 +462,21 @@ export interface GuidedLaunchBarProps {
 }
 
 type UpgradeCopy = GuidedM3Messages['launch']['upgrades'];
+type UpgradeErrorKey = 'queryFailed' | 'dismissFailed' | 'projectFailed' | 'projectSkipped' | 'sceneFailed' | 'conflict';
+type SlotScope = UpgradeScope;
+type UpgradeSlotState = { status: UpgradeSlotStatus; error?: string; stage?: 'apply' | 'scene' };
+type UpgradeSlotStateMap = Record<string, UpgradeSlotState>;
+interface UpgradeReplaceSelection { slots: UpgradeSlot[]; persistent: UpgradeSlot[]; legacy: boolean }
+interface UpgradeRunOutcome { ok: boolean; results?: UpgradeSlotStateMap; changed?: string[]; error?: UpgradeErrorKey; conflict?: boolean }
+const SCOPE_LABEL: Record<SlotScope, keyof UpgradeCopy> = { run_only: 'scopeRunOnly', project_role: 'scopeProjectRole', project_fallback: 'scopeProjectFallback', device_scene: 'scopeDeviceScene' };
+const STATUS_LABEL: Record<UpgradeSlotStatus, keyof UpgradeCopy> = { applied: 'statusApplied', pending: 'statusPending', failed: 'statusFailed' };
+const slotScope = (slot: UpgradeSlot): SlotScope => slot.scope
+  ?? (slot.kind === 'fallback' ? 'project_fallback' : slot.kind === 'scene' ? 'device_scene' : 'run_only');
+const isPersistentScope = (scope: SlotScope | undefined): scope is Exclude<SlotScope, 'run_only'> =>
+  scope !== undefined && scope !== 'run_only';
+const isConflictError = (error: unknown): boolean =>
+  typeof error === 'object' && error !== null && (error as { status?: unknown }).status === 409;
+const errorText = (error: unknown): string => error instanceof Error && error.message ? error.message : String(error);
 
 function priceText({ price_from: before, price_to: after }: ModelUpgrade, copy: UpgradeCopy, separator: string, arrow: string) {
   if (!before || !after) return copy.noPrice;
@@ -471,14 +487,13 @@ function priceText({ price_from: before, price_to: after }: ModelUpgrade, copy: 
 
 function upgradedSelection(
   current: UpgradeSelectionBase,
-  selected: ModelUpgrade[],
+  slots: readonly UpgradeSlot[],
   baseline: UpgradeSelectionBase = current,
   savedSceneTable?: SceneTable,
   allowScenes = true,
 ): UpgradedSelection {
-  const slots = selected.flatMap(item => item.slots);
   const next: UpgradedSelection = {};
-  const roleSlots = slots.filter(slot => slot.kind === 'role');
+  const roleSlots = slots.filter(slot => slot.kind === 'role' && (slot.scope ?? 'run_only') === 'run_only');
   if (roleSlots.length) {
     const nextOverrides = { ...current.lineup.model_overrides };
     let lineupChanged = false;
@@ -516,6 +531,7 @@ function upgradedSelection(
         const [scene, lane, index] = slot.id.split(':');
         const row = cloned[scene as keyof SceneTable];
         if (!row || (lane !== 'review' && lane !== 'execute') || row[lane][Number(index)] !== slot.from_spec) {
+          if (slot.scope === 'device_scene') continue;
           throw new Error('Scene slot changed');
         }
         row[lane][Number(index)] = slot.to_spec;
@@ -524,6 +540,34 @@ function upgradedSelection(
     }
   }
   return next;
+}
+
+/** Apply only selected device-scene slots onto the saved scene table previewed by the server. */
+function upgradedSceneSlotTable(current: Pick<SceneModeResponse, 'table' | 'saved_table' | 'adjustments'>,
+  slots: readonly UpgradeSlot[]): SceneTable {
+  const { table, saved_table: raw, adjustments } = current;
+  if (!raw && adjustments.length) throw new Error('Original scene table unavailable');
+  const original = structuredClone(raw ?? table);
+  const touched = new Set<string>();
+  for (const slot of slots) {
+    if (slot.kind !== 'scene') continue;
+    const [name, lane, index] = slot.id.split(':');
+    const scene = name as keyof SceneTable;
+    const position = Number(index);
+    const list = lane === 'review' || lane === 'execute' ? original[scene]?.[lane] : undefined;
+    if (!list || !Number.isInteger(position) || position < 0) throw new Error('Scene slot changed');
+    const source = raw ? list[position] : table[scene]?.[lane as 'review' | 'execute'][position];
+    if (source !== slot.to_spec) {
+      if (source !== slot.from_spec) throw new Error('Scene slot changed');
+      list[position] = slot.to_spec;
+    }
+    touched.add(`${name}:${lane}`);
+  }
+  for (const key of touched) {
+    const [name, lane] = key.split(':') as [keyof SceneTable, 'review' | 'execute'];
+    original[name][lane] = Array.from(new Set(original[name][lane]));
+  }
+  return original;
 }
 
 // Match against each normalized slot, then replace all matching source entries while preserving unselected positions.
@@ -562,16 +606,11 @@ function upgradeQuery({ lineup: { roles, model_overrides }, panelists, scenes }:
   return { lineup: { roles, model_overrides }, ...(panelists && { panelists }), ...(scenes && { scenes }) };
 }
 
-function UpgradeNotice({ context, session, pending, applying, upgradeError, onClearUpgradeError, onReplace, refreshRequested, onCatalogUpdated, onTargets }: {
-  onTargets(targets: ModelUpgrade[]): void;
-  refreshRequested: React.RefObject<boolean>;
-  context: LaunchUpgradeContext;
-  session: NonNullable<GuidedLaunchBarProps['upgradeSession']>;
-  pending: boolean;
-  applying: boolean;
-  upgradeError: keyof UpgradeCopy | null;
-  onClearUpgradeError(): void;
-  onReplace(targets: ModelUpgrade[], onProjectSaved: (ids: string[]) => void): Promise<boolean>;
+function UpgradeNotice({ context, session, pending, applying, onReplace, refreshRequested, onCatalogUpdated, onTargets }: {
+  onTargets(targets: ModelUpgrade[]): void; refreshRequested: React.RefObject<boolean>;
+  context: LaunchUpgradeContext; session: NonNullable<GuidedLaunchBarProps['upgradeSession']>;
+  pending: boolean; applying: boolean;
+  onReplace(targets: ModelUpgrade[], selection: UpgradeReplaceSelection, previous: UpgradeSlotStateMap): Promise<UpgradeRunOutcome>;
   onCatalogUpdated?(catalog: ModelCatalogResponse): void;
 }) {
   const { client, request } = context;
@@ -587,9 +626,12 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
   const [savedFallbacks, setSavedFallbacks] = useState<string[]>([]);
   const [hidden, setHidden] = useState<string[]>([]);
   const [chosen, setChosen] = useState<string[] | null>(null);
+  const [checkedSlots, setCheckedSlots] = useState<string[]>([]);
+  const [results, setResults] = useState<UpgradeSlotStateMap>({});
   const [queryFailed, setQueryFailed] = useState(false);
-  const [error, setError] = useState<keyof UpgradeCopy | null>(null);
+  const [error, setError] = useState<UpgradeErrorKey | null>(null);
   const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
   const writing = useRef(false);
   const active = useRef(false);
 
@@ -648,7 +690,7 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
       active.current = false;
       clearTimeout(timer);
     };
-  }, [client]); // The key tracks only the upgrade query, workspace and scene state.
+  }, [client, reload]); // The key tracks only the upgrade query, workspace and scene state.
 
   // A late catalog poll can still return slots written before a scene save failed.
   const visible = items
@@ -661,75 +703,127 @@ function UpgradeNotice({ context, session, pending, applying, upgradeError, onCl
   const dismissalFailed = visible.some(item => session.failedDismissals?.has(item.fingerprint));
   const selected = visible.filter(item => chosen?.includes(item.fingerprint));
   const disabled = busy || applying || pending;
-  const shownError = error ?? upgradeError;
+  const hasPersistent = visible.some(item => item.slots.some(slot => isPersistentScope(slot.scope) && slot.slot_id));
+
+  function selectionFor(targets: ModelUpgrade[]): UpgradeReplaceSelection {
+    const slots = targets.flatMap(item => item.slots);
+    if (slots.length > 0 && slots.every(slot => slot.scope === undefined)) return { slots, persistent: [], legacy: true };
+    const picked = (slot: UpgradeSlot) => slot.slot_id !== undefined && checkedSlots.includes(slot.slot_id);
+    return {
+      slots: slots.filter(slot => !isPersistentScope(slot.scope) || picked(slot)),
+      persistent: slots.filter(slot => isPersistentScope(slot.scope) && slot.slot_id && picked(slot)),
+      legacy: false,
+    };
+  }
 
   async function perform(action: 'dismiss' | 'replace', targets: ModelUpgrade[]) {
     if (!active.current || writing.current || disabled || !targets.length) return;
     writing.current = true;
     setBusy(true);
     setError(null);
-    onClearUpgradeError();
     const ids = targets.map(item => item.fingerprint);
-    let succeeded = false;
     try {
       if (action === 'dismiss') {
         await client.dismissModelUpgrades({ fingerprints: ids });
         session.onSkip(ids);
-        succeeded = true;
+        if (active.current) { setHidden(previous => [...previous, ...ids]); setChosen(null); }
       } else {
-        succeeded = await onReplace(targets, changed => {
-          setSavedFallbacks(previous => [...previous, ...changed]);
-        });
-      }
-      if (active.current && succeeded) {
-        setHidden(previous => [...previous, ...ids]);
-        setChosen(null);
+        const selection = selectionFor(targets);
+        if (!selection.legacy && !selection.slots.length) return;
+        const outcome = await onReplace(targets, selection, results);
+        if (!active.current) return;
+        if (outcome.results) setResults(previous => ({ ...previous, ...outcome.results }));
+        if (outcome.changed?.length) setSavedFallbacks(previous => [...new Set([...previous, ...outcome.changed!])]);
+        if (outcome.ok) { setHidden(previous => [...new Set([...previous, ...ids])]); setChosen(null); setError(null); }
+        else if (outcome.error) setError(outcome.error);
       }
     } catch {
       if (action === 'dismiss') session.onDismissFailed?.(ids);
       if (active.current) setError('dismissFailed');
     } finally {
-      if (active.current) {
-        writing.current = false;
-        setBusy(false);
-      }
+      if (active.current) { writing.current = false; setBusy(false); }
     }
   }
 
-  if (!visible.length && !shownError && !queryFailed) return null;
+  function refreshPreview() {
+    setReload(value => value + 1); setError(null); setQueryFailed(false); setItems([]);
+    setChosen(null); setCheckedSlots([]); setResults({}); setHidden([]); setSavedFallbacks([]);
+  }
+
+  if (!visible.length && !error && !queryFailed) return null;
+  const toggleSlot = (slotId: string, checked: boolean) => {
+    setCheckedSlots(previous => checked ? [...new Set([...previous, slotId])] : previous.filter(key => key !== slotId));
+    setResults(({ [slotId]: _, ...rest }) => rest);
+  };
   return (
     <section className="guided-launch-bar__bindings" aria-label={copy.title}>
       {queryFailed && <p role="status">{copy.queryFailed}</p>}
-      {shownError ? <p role="alert">{copy[shownError]}</p> : dismissalFailed && !busy && <p role="alert">{copy.dismissFailed}</p>}
+      {error ? (
+        <p role="alert">
+          {copy[error]}
+          {error === 'conflict' && !disabled ? (
+            <button type="button" className="guided-launch-bar__link" onClick={refreshPreview}>{copy.refresh}</button>
+          ) : null}
+        </p>
+      ) : dismissalFailed && !busy && <p role="alert">{copy.dismissFailed}</p>}
       {visible.length > 0 && <>
         <h4>{copy.title}</h4>
+        {hasPersistent && <p className="guided-launch-bar__panel-help">{copy.saveHint}</p>}
         {visible.map(item => {
           const id = item.fingerprint;
           const effort = (spec: string) => spec.split('@')[1] || messages.projectDefaults.effortDefault;
           const changes = new Set(item.slots.filter(s => effort(s.from_spec) !== effort(s.to_spec))
             .map(s => effort(s.from_spec) + arrow + effort(s.to_spec)));
           const label = <span>{[
-            item.from_label + arrow + item.to_label,
-            formatProviderDisplay(item.provider),
+            item.from_label + arrow + item.to_label, formatProviderDisplay(item.provider),
             changes.size > 0 && `${copy.effort} ${[...changes].join(', ')}`,
-            item.availability === 'feed' && copy.unverified,
-            priceText(item, copy, separator, arrow),
+            item.availability === 'feed' && copy.unverified, priceText(item, copy, separator, arrow),
           ].filter(Boolean).join(separator)}</span>;
-          return chosen ? <label key={id}>
-            <input type="checkbox" value={id} checked={chosen.includes(id)} disabled={disabled}
-              onChange={event => setChosen(event.currentTarget.checked ? [...chosen, id] : chosen.filter(key => key !== id))} />
-            {label}
-          </label> : <p key={id}>{label}</p>;
+          return <div key={id} className="guided-launch-bar__upgrade-row">
+            {chosen ? <label>
+              <input type="checkbox" value={id} checked={chosen.includes(id)} disabled={disabled}
+                onChange={event => setChosen(event.currentTarget.checked ? [...chosen, id] : chosen.filter(key => key !== id))} />
+              {label}
+            </label> : <p>{label}</p>}
+            <ul className="guided-launch-bar__upgrade-slots">
+              {item.slots.map((slot, index) => {
+                const scope = slot.scope ?? slotScope(slot);
+                const slotId = slot.slot_id;
+                const persistent = isPersistentScope(slot.scope) && Boolean(slotId);
+                const state = slotId ? results[slotId] : undefined;
+                const body = <>
+                  <span className="guided-launch-bar__upgrade-scope">{copy[SCOPE_LABEL[scope]]}</span>
+                  <code className="guided-launch-bar__upgrade-target">{slot.id}</code>
+                  <span className="sr-only">{slot.scope ?? scope}</span>
+                  <code>{slot.from_spec}</code><span>{arrow}</span><code>{slot.to_spec}</code>
+                  {state ? <span className="guided-launch-bar__upgrade-status" data-upgrade-status={state.status}>
+                    {copy[STATUS_LABEL[state.status]]}</span> : null}
+                  {state?.status === 'failed' && state.error ? <span>{state.error}</span> : null}
+                </>;
+                const attrs = { 'data-upgrade-scope': scope, 'data-upgrade-status': state?.status };
+                return persistent && slotId ? <li key={`${slot.kind}:${slot.id}:${slotId}`} data-upgrade-slot={slotId} {...attrs}>
+                  <label>
+                    <input type="checkbox" value={slotId} checked={checkedSlots.includes(slotId)} disabled={disabled}
+                      onChange={event => toggleSlot(slotId, event.currentTarget.checked)} />
+                    {body}
+                  </label>
+                </li> : <li key={`${slot.kind}:${slot.id}:${slot.from_spec}:${index}`} {...attrs}>{body}</li>;
+              })}
+            </ul>
+          </div>;
         })}
         <div className="guided-launch-bar__confirm-actions">
-          <button type="button" className="guided-setup__button" disabled={disabled}
+          <button type="button" className="guided-setup__button"
+            disabled={disabled || (!selectionFor(visible).legacy && !selectionFor(visible).slots.length)}
             onClick={() => void perform('replace', visible)}>{copy.all}</button>
-          {chosen ? <button type="button" className="guided-setup__button" disabled={disabled || !selected.length}
-            onClick={() => void perform('replace', selected)}>{copy.apply}</button>
-            : <button type="button" className="guided-setup__button" disabled={disabled}
-              onClick={() => setChosen([])}>{copy.choose}</button>}
+          <button type="button" className="guided-setup__button"
+            disabled={disabled || !(chosen ? selected.length : visible.length)
+              || (!selectionFor(chosen ? selected : visible).legacy && !selectionFor(chosen ? selected : visible).slots.length)}
+            onClick={() => void perform('replace', chosen ? selected : visible)}>{copy.apply}</button>
+          {chosen === null ? <button type="button" className="guided-setup__button" disabled={disabled}
+            onClick={() => setChosen([])}>{copy.choose}</button> : null}
           <button type="button" className="guided-setup__button" disabled={disabled}
-            onClick={() => { session.onSkip(fingerprints); setHidden(previous => [...previous, ...fingerprints]); setError(null); onClearUpgradeError(); }}>
+            onClick={() => { session.onSkip(fingerprints); setHidden(previous => [...previous, ...fingerprints]); setError(null); }}>
             {copy.skip}
           </button>
           <button type="button" className="guided-setup__button" disabled={disabled}
@@ -809,6 +903,7 @@ export function GuidedLaunchBar({
   const panelHint = useId();
   const panelHelp = useId();
   const pauseHelp = useId();
+  const modelFieldId = useId();
   const crossReviewLabel = useId();
   const crossReviewHelp = useId();
   const crossReviewSwitch = useRef<HTMLButtonElement>(null);
@@ -828,7 +923,6 @@ export function GuidedLaunchBar({
   const [applying, setApplying] = useState(false);
   const replacing = useRef(false);
   const replaceEpoch = useRef(0);
-  const [upgradeError, setUpgradeError] = useState<keyof UpgradeCopy | null>(null);
   useEffect(() => {
     barMounted.current = true;
     return () => {
@@ -899,77 +993,141 @@ export function GuidedLaunchBar({
       replaceEpoch.current += 1;
       replacing.current = false;
       setApplying(false);
-      setUpgradeError(null);
-    } else if (!replacing.current) {
-      setUpgradeError(null);
     }
   }, [confirmationOpen, upgradeQueryKey]);
 
-  async function runReplace(targets: ModelUpgrade[], onProjectSaved: (ids: string[]) => void): Promise<boolean> {
+  function applySelection(targets: ModelUpgrade[], next: UpgradedSelection, latestRequest: UpgradeSelectionBase) {
+    if (next.lineup !== undefined && next.panelists === undefined && latestCallbacks.current.hasUpdatedPlan && latestRequest.panelists?.length) {
+      next.panelists = latestRequest.panelists;
+    }
+    // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists,
+    // and explicit dispatch handles upgrades returning to the prior custom/recommended lineup after plan_changed.
+    if (next.lineup !== undefined || next.panelists !== undefined || next.scenes !== undefined) {
+      for (const target of targets) upgradedModels.current.add(`${target.provider}:${target.to_model}`);
+      latestCallbacks.current.onUpgradesApplied?.(next);
+      if (next.panelists !== undefined || next.lineup !== undefined) {
+        latestCallbacks.current.dispatchCrossReview?.({ type: 'lineupChanged' });
+      }
+    }
+  }
+
+  async function runReplace(targets: ModelUpgrade[], selection: UpgradeReplaceSelection,
+    previous: UpgradeSlotStateMap): Promise<UpgradeRunOutcome> {
     if (!confirmationOpen || !upgradeContext || !onUpgradesApplied || replacing.current || pending || !targets.length) {
-      return false;
+      return { ok: false };
     }
     const epoch = replaceEpoch.current;
     const { client, request, workspace } = upgradeContext;
+    const active = () => barMounted.current && epoch === replaceEpoch.current;
     replacing.current = true;
     setApplying(true);
-    setUpgradeError(null);
-    let failure: keyof UpgradeCopy = 'sceneFailed';
     try {
-      const project = targets.filter(item => item.slots.some(slot => slot.kind === 'fallback'));
-      if (project.length) {
-        failure = 'projectFailed';
-        const result = await client.applyRoleModelUpgrades({
-          expected_workspace: workspace, fingerprints: project.map(item => item.fingerprint),
+      const results: UpgradeSlotStateMap = {};
+      let changed: string[] = [];
+      if (selection.legacy) {
+        const project = targets.filter(item => item.slots.some(slot => slot.kind === 'fallback'));
+        if (project.length) {
+          try {
+            const result = await client.applyRoleModelUpgrades({
+              expected_workspace: workspace, fingerprints: project.map(item => item.fingerprint),
+            });
+            if (!active()) return { ok: false };
+            if (result.skipped) return { ok: false, error: 'projectSkipped' };
+            changed = result.changed ?? [];
+          } catch (error) {
+            return isConflictError(error)
+              ? { ok: false, conflict: true, error: 'conflict', changed }
+              : { ok: false, error: 'projectFailed', changed };
+          }
+        }
+      } else {
+        const toApply = selection.persistent.filter(slot => {
+          const prior = previous[slot.slot_id!];
+          return prior?.stage !== 'scene' && !(prior?.status === 'applied' && prior.stage === 'apply');
         });
-        if (!barMounted.current || epoch !== replaceEpoch.current) return false;
-        if (result.skipped) { setUpgradeError('projectSkipped'); return false; }
-        onProjectSaved(result.changed);
+        if (toApply.length > 0) {
+          const ids = toApply.map(slot => slot.slot_id!);
+          let appliedResult;
+          try {
+            appliedResult = await client.applyRoleModelUpgrades({ expected_workspace: workspace, selected_slot_ids: ids });
+          } catch (error) {
+            if (isConflictError(error)) return { ok: false, conflict: true, error: 'conflict' };
+            const message = errorText(error);
+            for (const slot of toApply) results[slot.slot_id!] = { status: 'failed', error: message, stage: 'apply' };
+            return { ok: false, error: toApply.every(slot => slot.scope === 'device_scene') ? 'sceneFailed' : 'projectFailed', results };
+          }
+          if (!active()) return { ok: false };
+          if (appliedResult.skipped) return { ok: false, error: 'projectSkipped' };
+          changed = appliedResult.changed ?? [];
+          const returned = appliedResult.results ?? [];
+          for (const slot of toApply) {
+            const slotId = slot.slot_id!;
+            const found = returned.find(item => item.slot_id === slotId);
+            results[slotId] = { status: found?.status ?? 'applied', ...(found?.error ? { error: found.error } : {}), stage: 'apply' };
+          }
+          const unfinished = toApply.filter(slot => results[slot.slot_id!].status !== 'applied');
+          if (unfinished.length) {
+            return { ok: false, error: unfinished.every(slot => slot.scope === 'device_scene') ? 'sceneFailed' : 'projectFailed', results };
+          }
+        }
       }
-      failure = 'sceneFailed';
+
+      const sceneSlots = selection.legacy ? [] : selection.persistent.filter(slot => slot.scope === 'device_scene');
+      const sceneNeedsSync = selection.legacy
+        ? targets.some(item => item.slots.some(slot => slot.kind === 'scene')) && latestUpgradeContext.current?.request.scenes !== undefined
+        : sceneSlots.some(slot => previous[slot.slot_id!]?.stage !== 'scene' || previous[slot.slot_id!]?.status !== 'applied');
       let savedSceneTable: SceneTable | undefined;
       let allowScenes = true;
-      const hasSceneSlots = targets.some(item => item.slots.some(slot => slot.kind === 'scene'));
-      if (hasSceneSlots && latestUpgradeContext.current?.request.scenes !== undefined) {
+      if (sceneNeedsSync) {
         const liveContext = latestUpgradeContext.current;
-        if (!liveContext) return false;
-        const sceneModeSource = liveContext.sceneMode;
-        const fetched = typeof sceneModeSource === 'function' ? await sceneModeSource() : null;
-        const current = fetched ?? (typeof sceneModeSource === 'function' ? await sceneModeSource() : sceneModeSource);
-        if (!barMounted.current || epoch !== replaceEpoch.current) return false;
-        if ((fetched && fetched.state !== 'on') || latestUpgradeContext.current?.request.scenes === undefined) {
+        if (!liveContext) return { ok: false, results, changed };
+        const source = liveContext.sceneMode;
+        const fetched = typeof source === 'function' ? await source() : null;
+        const current = fetched ?? (typeof source === 'function' ? await source() : source);
+        if (!active()) return { ok: false };
+        if ((fetched && fetched.state !== 'on') || liveContext.request.scenes === undefined) {
           allowScenes = false;
-          if (fetched && fetched.state !== 'on') {
+          if (fetched && fetched.state !== 'on') latestCallbacks.current.onSceneModeUpdated?.(fetched);
+        }
+        const failScene = (error?: string) => {
+          if (!selection.legacy) for (const slot of sceneSlots) results[slot.slot_id!] = { status: 'failed', ...(error ? { error } : {}), stage: 'scene' };
+          return { ok: false as const, error: 'sceneFailed' as const, results, changed };
+        };
+        if (!selection.legacy) {
+          if (fetched) {
             latestCallbacks.current.onSceneModeUpdated?.(fetched);
+            savedSceneTable = fetched.table;
+          } else if (current.customized) {
+            savedSceneTable = upgradedSceneSlotTable(current, sceneSlots);
           }
-        } else if (current.customized) {
-          if (current.state === 'unset') { setUpgradeError('sceneFailed'); return false; }
-          const saved = await client.updateSceneMode({ state: current.state, table: upgradedSavedTable(current, targets) });
-          // App retains the saved table even if switching to mobile unmounted this blueprint.
-          latestCallbacks.current.onSceneModeUpdated?.(saved);
-          if (!barMounted.current || epoch !== replaceEpoch.current) return false;
-          savedSceneTable = saved.table;
+          for (const slot of sceneSlots) results[slot.slot_id!] = { status: 'applied', stage: 'scene' };
+        } else if (current.customized && allowScenes) {
+          if (current.state === 'unset') return failScene();
+          let table: SceneTable;
+          try {
+            table = upgradedSavedTable(current, targets);
+          } catch (error) {
+            return failScene(errorText(error));
+          }
+          try {
+            const saved = await client.updateSceneMode({ state: current.state, table, expected_workspace: workspace });
+            latestCallbacks.current.onSceneModeUpdated?.(saved);
+            if (!active()) return { ok: false };
+            savedSceneTable = saved.table;
+          } catch (error) {
+            if (isConflictError(error)) return { ok: false, conflict: true, error: 'conflict', results, changed };
+            return failScene(errorText(error));
+          }
         }
       }
+
       const latestRequest = latestUpgradeContext.current?.request;
-      if (!latestRequest) return false;
-      const next = upgradedSelection(latestRequest, targets, request, savedSceneTable, allowScenes);
-      if (next.lineup !== undefined && next.panelists === undefined && latestCallbacks.current.hasUpdatedPlan && latestRequest.panelists?.length) {
-        next.panelists = latestRequest.panelists;
-      }
-      // The bar's selection effect dispatches lineupChanged when the owner installs the new specialists,
-      // and explicit dispatch handles upgrades returning to the prior custom/recommended lineup after plan_changed.
-      if (next.lineup !== undefined || next.panelists !== undefined || next.scenes !== undefined) {
-        for (const target of targets) upgradedModels.current.add(`${target.provider}:${target.to_model}`);
-        latestCallbacks.current.onUpgradesApplied?.(next);
-        if (next.panelists !== undefined || next.lineup !== undefined) {
-          latestCallbacks.current.dispatchCrossReview?.({ type: 'lineupChanged' });
-        }
-      }
-      return true;
-    } catch {
-      if (barMounted.current && epoch === replaceEpoch.current) setUpgradeError(failure);
-      return false;
+      if (!latestRequest) return { ok: false, results, changed };
+      const slots = selection.legacy ? targets.flatMap(item => item.slots) : selection.slots;
+      applySelection(targets, upgradedSelection(latestRequest, slots, request, savedSceneTable, allowScenes), latestRequest);
+      return { ok: true, results, changed };
+    } catch (error) {
+      return isConflictError(error) ? { ok: false, conflict: true, error: 'conflict' } : { ok: false, error: 'sceneFailed' };
     } finally {
       if (barMounted.current) {
         replacing.current = false;
@@ -1046,6 +1204,24 @@ export function GuidedLaunchBar({
   function changeApprovalPolicy(gates: ApprovalGate[]) {
     const matchesBaseline = baselineGates?.length === gates.length && gates.every((gate) => baselineGates.includes(gate));
     setDraftApprovalGates(matchesBaseline ? undefined : gates);
+  }
+
+  const pickerDisabledReason = (option: ModelPickerOption) =>
+    providers.length === 0 || providers.includes(option.provider) ? null : messages.guided.m3.l0Model.toolNotReady;
+
+  function modelOptionsFor(provider: string, models: ReturnType<typeof modelsForProvider>,
+    parsed: ReturnType<typeof parseRoleSpec>): ModelPickerOption[] {
+    const options: ModelPickerOption[] = models.map(entry => ({
+      id: entry.id, label: entry.label, provider, model: entry.id,
+      effort: entry.id === parsed.model && parsed.effort ? parsed.effort : undefined,
+      speed: entry.id === parsed.model && parsed.speed === FAST_SPEED ? FAST_SPEED : undefined,
+      contextWindow: entry.provider_context_windows?.[provider] ?? entry.context_window,
+      provider_context_windows: entry.provider_context_windows,
+    }));
+    return parsed.model && !models.some(entry => entry.id === parsed.model) ? [...options, {
+      id: parsed.model, label: parsed.model, provider, model: parsed.model,
+      effort: parsed.effort || undefined, speed: parsed.speed === FAST_SPEED ? FAST_SPEED : undefined,
+    }] : options;
   }
 
   // The card appears once the blueprint is first ready; bring it into view.
@@ -1226,20 +1402,31 @@ export function GuidedLaunchBar({
                   </select>
                 </label>
               ) : null}
-              <label>{copy.lineup.model}
-                <select className="guided-setup__input" value={parsed.model} onChange={(event) => {
-                  const next = models.find((model) => model.id === event.currentTarget.value);
-                  const available = effortOptionsFor(next, provider, catalog.efforts);
-                  const effort = coerceEffort(parsed.effort, available,
-                    next?.provider_defaults?.[provider] ?? next?.default_effort ?? '');
-                  const speed = offersFastSpeed(next, provider) ? parsed.speed : '';
-                  onLineupChange(assignRoleModelSpec(lineup, role, provider, event.currentTarget.value, effort, speed));
-                }}>
-                  <option value="">{setup.modelGroupLatest}</option>
-                  {parsed.model && !selectedModel ? <option value={parsed.model}>{parsed.model}</option> : null}
-                  {models.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
-                </select>
-              </label>
+              <div className="guided-launch-bar__field">
+                <label htmlFor={`${modelFieldId}-role-${role}`}>{copy.lineup.model}</label>
+                <ModelPicker
+                  id={`${modelFieldId}-role-${role}`}
+                  className="guided-setup__input"
+                  options={modelOptionsFor(provider, models, parsed)}
+                  value={parsed.model}
+                  allowAuto
+                  autoLabel={setup.modelGroupLatest}
+                  allowCustom
+                  ariaLabel={`${copy.lineup.model} ${translateRole(role, locale)}`}
+                  disabled={controlsDisabled}
+                  locale={locale}
+                  getOptionDisabledReason={pickerDisabledReason}
+                  onChange={(value) => {
+                    if (value === parsed.model) return;
+                    const next = models.find((model) => model.id === value);
+                    const available = effortOptionsFor(next, provider, catalog.efforts);
+                    const effort = coerceEffort(parsed.effort, available,
+                      next?.provider_defaults?.[provider] ?? next?.default_effort ?? '');
+                    const speed = offersFastSpeed(next, provider) ? parsed.speed : '';
+                    onLineupChange(assignRoleModelSpec(lineup, role, provider, value, effort, speed));
+                  }}
+                />
+              </div>
               {noEffort ? (
                 <p className="guided-launch-bar__effort-none">{setup.effortUnsupported}</p>
               ) : (
@@ -1378,13 +1565,21 @@ export function GuidedLaunchBar({
                         </select>
                       </label>
                     ) : null}
-                    <label>{copy.lineup.model}
-                      <select className="guided-setup__input" value={parsed.model}
-                        onChange={(event) => change({ model: event.currentTarget.value })}>
-                        {models.some((entry) => entry.id === parsed.model) ? null : <option value={parsed.model}>{parsed.model}</option>}
-                        {models.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
-                      </select>
-                    </label>
+                    <div className="guided-launch-bar__field">
+                      <label htmlFor={`${modelFieldId}-panelist-${member.id}`}>{copy.lineup.model}</label>
+                      <ModelPicker
+                        id={`${modelFieldId}-panelist-${member.id}`}
+                        className="guided-setup__input"
+                        options={modelOptionsFor(member.provider, models, parsed)}
+                        value={parsed.model}
+                        allowCustom
+                        ariaLabel={`${copy.lineup.model} ${label}`}
+                        disabled={controlsDisabled}
+                        locale={locale}
+                        getOptionDisabledReason={pickerDisabledReason}
+                        onChange={(value) => { if (value !== parsed.model) change({ model: value }); }}
+                      />
+                    </div>
                     {efforts.length || awaitingCatalog ? (
                       <label>{copy.lineup.effort}
                         <select className="guided-setup__input" value={parsed.effort} disabled={awaitingCatalog}
@@ -1533,8 +1728,7 @@ export function GuidedLaunchBar({
           {!locked && !savedLaunch && upgradeContext && upgradeSession && onUpgradesApplied ? (
             <UpgradeNotice key={upgradeQueryKey}
               context={upgradeContext} session={upgradeSession}
-              pending={pending} applying={applying} upgradeError={upgradeError}
-              onClearUpgradeError={() => setUpgradeError(null)} onReplace={runReplace} refreshRequested={refreshRequested}
+              pending={pending} applying={applying} onReplace={runReplace} refreshRequested={refreshRequested}
               onCatalogUpdated={onCatalogUpdated} onTargets={syncMissingTargets} />
           ) : null}
           {repairPreview ? <RepairPreviewSection view={repairPreview} locale={locale} disabled={pending || applying}

@@ -8,6 +8,7 @@ import { Switch } from '../ui/switch';
 import {
   CredentialRows, OPENCODE_CREDENTIAL_KEY, useCredentialStatuses, type CredentialStatusSource,
 } from './CredentialSettings';
+import { formatContextWindowRange, resolveProviderContextWindow } from './ProviderTools';
 
 export interface OpenCodeMe {
   workspace?: { id?: string; name?: string } | null;
@@ -35,6 +36,7 @@ export interface OpenCodeModelItem {
   base_url: string;
   efforts: string[];
   context_window?: number | null;
+  provider_context_windows?: Record<string, number>;
   max_output?: number | null;
   cost_input?: number | null;
   cost_output?: number | null;
@@ -255,7 +257,7 @@ function formatBudgetSummary(policy: Record<string, unknown>): string {
  * secondary sub-menus for key entry, workspace scopes, live model catalog, and usage/budgets.
  */
 export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, credentials, onToast, onModelsChanged }: OpenCodeApiSettingsProps) {
-  const { locale } = useI18n();
+  const { locale, messages } = useI18n();
   const copy = COPY[locale];
   const sharedCredentials = credentials && 'statuses' in credentials ? credentials : null;
   const credentialClient = credentials?.client;
@@ -383,12 +385,24 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, credent
   const scopes = Array.isArray(me?.scopes) ? me.scopes : [];
   const totals = usageData?.usage?.totals;
   const modelCount = modelsData?.models.length ?? status?.models_count ?? 0;
-
-  const summaryBadge = [
-    configured ? copy.configured : copy.notConfigured,
-    useGo ? copy.goLabel : copy.paygLabel,
-    copy.modelsShort.replace('{count}', String(modelCount)),
-  ].join(' · ');
+  const channelWindowRange = useMemo(() => {
+    const windows = (modelsData?.models ?? [])
+      .map((model) => resolveProviderContextWindow({
+        context_window: model.context_window ?? undefined,
+        provider_context_windows: model.provider_context_windows,
+      }, 'opencode_http'))
+      .filter((value): value is number => value !== null);
+    return windows.length > 0
+      ? formatContextWindowRange(Math.min(...windows), Math.max(...windows))
+      : null;
+  }, [modelsData]);
+  const healthState = configured && status
+    ? status.me_error
+      ? 'doctorFailed'
+      : status.me
+        ? 'doctorOk'
+        : null
+    : null;
 
   return (
     <details
@@ -400,7 +414,23 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, credent
           <span className="settings-item__label">{copy.title}</span>
           <span className="settings-item__description">{copy.note}</span>
         </span>
-        <span className="settings-details__value">{summaryBadge}</span>
+        <span className="settings-details__value opencode-settings__pills">
+          <span className="settings-pill" data-state={configured ? 'set' : 'unset'}>
+            {configured ? copy.configured : copy.notConfigured}
+          </span>
+          {healthState && (
+            <span className="settings-pill" data-state={healthState}>
+              {messages.settings[healthState]}
+            </span>
+          )}
+          <span className="settings-pill" data-state="unknown">
+            {useGo ? copy.goLabel : copy.paygLabel}
+          </span>
+          <span className="settings-pill" data-state={modelCount > 0 ? 'set' : 'unset'} data-opencode-window-summary="true">
+            {copy.modelsShort.replace('{count}', String(modelCount))}
+            {channelWindowRange ? ` · ${channelWindowRange}` : ''}
+          </span>
+        </span>
       </summary>
 
       <div className="opencode-settings__body">
@@ -477,7 +507,8 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, credent
           <summary>
             <span className="opencode-settings__sub-title">{copy.modelsTitle}</span>
             <span className="settings-details__value">
-              {copy.modelsShort.replace('{count}', String(modelCount))} · {useGo ? copy.goLabel : copy.paygLabel}
+              {copy.modelsShort.replace('{count}', String(modelCount))}
+              {channelWindowRange ? ` · ${channelWindowRange}` : ''} · {useGo ? copy.goLabel : copy.paygLabel}
             </span>
           </summary>
           <div className="opencode-settings__sub-body" data-opencode-models="true">
@@ -522,7 +553,10 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, credent
                         </td>
                         <td><code>{model.recommended_api}</code></td>
                         <td>{model.efforts.length ? model.efforts.join(', ') : '—'}</td>
-                        <td>{formatContext(model.context_window)}</td>
+                        <td>{formatContext(resolveProviderContextWindow({
+                          context_window: model.context_window ?? undefined,
+                          provider_context_windows: model.provider_context_windows,
+                        }, 'opencode_http'))}</td>
                         <td>{formatGoQuota(model)}</td>
                       </tr>
                     ))}

@@ -244,21 +244,12 @@ def _cli_options(
             continue
         models = list(by_provider[name])
         if name == "opencode_cli" and opencode_models:
-            oc_by_id = {m["id"]: m for m in opencode_models}
-            seen: set[str] = set()
-            merged: list[ModelOption] = []
-            for item in models:
-                seen.add(item["id"])
-                cached = oc_by_id.get(item["id"])
-                if cached is not None and "context_window" not in item and "context_window" in cached:
-                    merged.append({**item, "context_window": cached["context_window"]})
-                else:
-                    merged.append(item)
+            # HTTP discovery supplies model IDs, but its window belongs only to HTTP.
+            seen = {item["id"] for item in models}
             for cached in opencode_models:
                 if cached["id"] not in seen:
                     seen.add(cached["id"])
-                    merged.append(cached)
-            models = merged
+                    models.append({"id": cached["id"], "label": cached["label"], "efforts": list(cached["efforts"])})
         options.append({
             "name": name,
             "tool": tool,
@@ -295,11 +286,14 @@ def get_models(server: _CanvasHTTPServer) -> tuple[int, dict[str, object]]:
             oc_cached = [opencode_api.OpenCodeModel.from_dict(m) for m in fetched.get("models", []) if isinstance(m, dict)]
         except opencode_api.OpenCodeApiError:
             pass
+    catalog_options = {item["id"]: item for item in providers.get(opencode_api.OPENCODE_PROVIDER_ID, [])}
     oc_options: list[ModelOption] = []
     for m in oc_cached:
         opt: ModelOption = {"id": m.id, "label": m.name or m.id, "efforts": list(m.efforts)}
         if isinstance(m.context_window, int) and m.context_window > 0:
             opt["context_window"] = m.context_window
+        elif fallback := catalog_options.get(m.id, {}).get("context_window"):
+            opt["context_window"] = fallback
         oc_options.append(opt)
     if oc_options:
         providers[opencode_api.OPENCODE_PROVIDER_ID] = oc_options

@@ -2,6 +2,7 @@ import './AssistantToolbar.css';
 import { useReducedMotion } from '../../lib/motion';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { Menu } from '../ui/Menu';
+import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Popover } from '../ui/Popover';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
@@ -30,6 +31,10 @@ function isSelected(option: Choice, current: AssistantConnection | null) {
   return option.channel === current?.channel && option.provider === current.provider && option.id === current.model;
 }
 
+function choiceKey(option: Choice) {
+  return JSON.stringify([option.channel, option.provider, option.id]);
+}
+
 /** Keep the same data destinations and probe prerequisites as the settings picker. */
 export function assistantChoices(config: AssistantConfig, options: AssistantModelsResponse, current: AssistantConnection | null) {
   const choices: Choice[] = [];
@@ -41,7 +46,9 @@ export function assistantChoices(config: AssistantConfig, options: AssistantMode
     for (const row of rows) {
       if (channel === 'api' && !config.probes[destination]?.[row.id]?.plain) continue;
       const limit = config.advanced.context_window_tokens;
-      const window = row.context_window ? (limit === 128_000 ? row.context_window : Math.min(row.context_window, limit)) : limit;
+      const modelWindow = (row as AssistantModelOption & { provider_context_windows?: Record<string, number> })
+        .provider_context_windows?.[provider] ?? row.context_window;
+      const window = modelWindow ? (limit === 128_000 ? modelWindow : Math.min(modelWindow, limit)) : limit;
       choices.push({ ...row, window, channel, provider, destination: channel === 'api' && URL.canParse(destination)
         ? new URL(destination).hostname : destination });
     }
@@ -59,8 +66,8 @@ export function withModelLimits(current: AssistantConnection | null, config: Ass
     compact_ratio: config.advanced.compact_ratio };
 }
 
-type Popup = 'model' | 'effort' | 'context' | 'quota';
-const widths = { model: 320, effort: 260, context: 356, quota: 320 };
+type Popup = 'effort' | 'context' | 'quota';
+const widths = { effort: 260, context: 356, quota: 320 } satisfies Record<Popup, number>;
 
 function Chevron() {
   return <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -96,6 +103,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
   const { connection, telemetry } = state;
   const zh = locale === 'zh';
   const [popup, setPopup] = useState<Popup | null>(null);
+  const [pickerKey, setPickerKey] = useState(0);
   const reduced = useReducedMotion();
   const [error, setError] = useState(false);
   const [pending, setPending] = useState(false);
@@ -139,6 +147,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
   const trigger = (name: Popup) => root.current?.querySelector?.<HTMLButtonElement>('[data-assistant-control="' + name + '"]');
 
   function open(name: Popup | null, anchor = name && trigger(name)) {
+    if (name) setPickerKey((value) => value + 1);
     anchorRef.current = anchor || null;
     setPopup(name);
   }
@@ -179,7 +188,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
     return {
       type: 'button' as const, title, 'aria-label': title, 'data-assistant-control': name,
       'aria-expanded': popup === name, 'aria-controls': popup === name ? id : undefined,
-      'aria-haspopup': name === 'model' || name === 'effort' ? 'menu' as const : 'dialog' as const,
+      'aria-haspopup': name === 'effort' ? 'menu' as const : 'dialog' as const,
       onClick: (event: MouseEvent<HTMLButtonElement>) => {
         setError(false);
         open(popup === name ? null : name, event.currentTarget);
@@ -187,9 +196,42 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
     };
   }
   const locked = disabled || pending;
-  const menu = popup === 'model' || popup === 'effort';
+  const menu = popup === 'effort';
   const Surface = menu ? Menu : Popover;
   const panelWidth = () => root.current?.closest?.('.assistant-panel')?.getBoundingClientRect?.().width ?? Infinity;
+  useLayoutEffect(() => {
+    if (!modelTriggerRef) return;
+    const button = root.current?.querySelector?.<HTMLButtonElement>('.assistant-tools__model') ?? null;
+    modelTriggerRef.current = button;
+    return () => { if (modelTriggerRef.current === button) modelTriggerRef.current = null; };
+  });
+  function openModelPicker() {
+    setPopup(null);
+    setError(false);
+    const target = modelTriggerRef?.current ?? root.current?.querySelector?.<HTMLButtonElement>('.assistant-tools__model');
+    if (typeof target?.click === 'function') target.click();
+    else target?.dispatchEvent?.(new Event('click', { bubbles: true, cancelable: true }));
+  }
+  function pickModel(value: string) {
+    const option = controls?.choices.find((choice) => choiceKey(choice) === value);
+    if (!option || isSelected(option, connection)) return;
+    void choose(option, option.efforts.includes(currentEffort) ? currentEffort : null);
+  }
+  const modelOptions: ModelPickerOption[] = (controls?.choices ?? []).map((option) => {
+    const forecast = contextPercent(used, option.window);
+    const warn = used != null && used >= option.window * autoCompactRatio(state) && !state.activeAnswer && state.compactPhase === 'idle';
+    const pct = forecast == null ? '—' : forecast + '%';
+    return {
+      id: choiceKey(option),
+      label: option.label || option.id,
+      provider: option.provider,
+      model: option.id,
+      group: [formatProviderDisplay(option.provider), option.destination].filter(Boolean).join(' · '),
+      contextWindow: option.window,
+      warning: warn ? '≈' + pct + (zh ? ' · 将触发压缩' : ' · Will compact') : null,
+      badge: !warn && forecast != null ? pct : undefined,
+    };
+  });
   useEffect(() => {
     const doc = root.current?.ownerDocument;
     function cycle(event: KeyboardEvent) {
@@ -204,12 +246,25 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
   });
   const contextTitle = copy.context + ' · ' + usageLabel + ' · ' + formatTokenCount(used, locale, true)
     + ' / ' + formatTokenCount(windowTokens, locale);
-  return <div ref={root} className="assistant-tools">
+  return <div ref={root} className="assistant-tools"
+    onClickCapture={(event) => {
+      if (!popup || (event.target as Element | null)?.closest?.('[data-assistant-popup]')) return;
+      setPopup(null);
+      setError(false);
+    }}>
     <div className="assistant-tools__choices">
-      <button {...button('model', [copy.model, connection?.model, connection?.dataDestination].filter(Boolean).join(' · '))}
-        className="assistant-tools__model" ref={modelTriggerRef} disabled={disabled || !connection}>
-        <span>{connection?.model ?? copy.model}</span><Chevron />
-      </button>
+      <ModelPicker
+        key={pickerKey}
+        className="assistant-tools__model"
+        options={modelOptions}
+        value={selected ? choiceKey(selected) : ''}
+        placeholder={copy.model}
+        ariaLabel={[copy.model, connection?.model, connection?.dataDestination].filter(Boolean).join(' · ')}
+        disabled={disabled || pending || !connection}
+        compact
+        locale={locale}
+        onChange={pickModel}
+      />
       <button {...button('effort', copy.effort + ' · ' + effortLabel(currentEffort))}
         className="assistant-tools__effort" disabled={disabled || !hasEffortChoice}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -249,27 +304,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
       className="assistant-tools__popup" id={id} data-assistant-popup={popup} data-reduced-motion={reduced || undefined}
       aria-label={copy[popup]} aria-busy={pending} style={{ width: Math.min(widths[popup], panelWidth() - 16) }}>
       {menu ? <div className="assistant-tools__list" ref={revealChecked}>
-        {popup === 'model' ? <>
-          <div className="assistant-tools__privacy">{zh ? '数据发送至 ' : 'Data sent to '}{connection?.dataDestination || providerLabel}</div>
-          <div className="assistant-tools__rows">
-            {controls?.choices.map((option) => {
-              const active = isSelected(option, connection);
-              const forecast = contextPercent(used, option.window);
-              const warn = used != null && used >= option.window * autoCompactRatio(state) && !state.activeAnswer && state.compactPhase === 'idle';
-              const label = formatProviderDisplay(option.provider) + ' · ' + option.destination;
-              const pct = forecast == null ? '—' : forecast + '%';
-              return <button type="button" role="menuitemradio" aria-checked={active} disabled={locked}
-                title={label} aria-label={option.id + ' · ' + label}
-                key={JSON.stringify([option.channel, option.provider, option.id])} tabIndex={active ? 0 : -1}
-                onClick={() => active ? setPopup(null) : void choose(option, option.efforts.includes(currentEffort) ? currentEffort : null)}>
-                <span><MenuMark active={active} /><span>{option.id}</span></span>
-                <span data-warning={warn || undefined}>{warn ? '≈' + pct + (zh ? ' · 将触发压缩' : ' · Will compact')
-                  : formatTokenCount(option.window, locale) + ' · ' + pct}</span>
-              </button>;
-            })}
-          </div>
-          <div className="assistant-tools__hint">{zh ? '切换模型会使当前缓存失效' : 'Switching models invalidates the current cache'}</div>
-        </> : selected && <>
+        {selected && <>
           <div className="assistant-tools__rows">
             {effortRows.map((effort) => <button key={effort} type="button" role="menuitemradio"
               aria-checked={effort === currentEffort} tabIndex={effort === currentEffort ? 0 : -1} disabled={locked}
@@ -286,7 +321,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
       </div> : <div className="assistant-tools__dialog" ref={focusSurface}>
         {popup === 'context' ? <ContextPopover store={store} locale={locale} windowTokens={windowTokens ?? undefined} />
           : <QuotaPopover store={store} locale={locale} provider={provider}
-            providerLabel={providerLabel} onSwitchModel={() => open('model')} />}
+            providerLabel={providerLabel} onSwitchModel={() => openModelPicker()} />}
       </div>}
     </Surface>}
   </div>;

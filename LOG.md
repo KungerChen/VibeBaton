@@ -7259,3 +7259,41 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
   - `python -B -X utf8 scripts/size_budget.py --base acbb6d14 --max-net-production 350 --max-net-total 2000 --max-bundle-gzip 597319`（2026-12-21 用户拍板方案一）：**通过**——生产 `162,110 → 162,447`（**`+337`**）、测试 `204,472 → 206,064`（**`+1,592`**）、合计 **`+1,929`**，首屏主包 gzip **`570,764`** 字节（≤ `597,319`）。
   - 独立全量 Python 回归：`scripts/run_wsl_regression.py --standalone --ref feat/ui-p0-p1a-closeout`（提交 `96e5349e`）通过，310 模块（WSL2 306 + Windows 16），4,566 例（4,559 通过，7 跳过，0 失败），149.079s；报告 `.git/vibebaton-regression/wsl-runs/96e5349e7975-ff623db2ffdb/report.json`，SHA256 `3397a30b59a06d4fb45fcf9d40e433f05789a558febd81f2dcd5cd1ddcdef998`。
   - Claude Fable 5.2（Medium）只读终审（`4e486901..96e5349e`）：**`PASS_WITH_NOTES`**（无阻断项）；非阻断备注：1) 右侧停靠面板下 `context`/`quota` 锚点改为视口夹取而非面板内右对齐，建议目视确认；2) `DecisionInbox` 打开时用快捷键开非模态 exclusive 层的低风险回焦边角；3) `DecisionInbox` 外点白名单未含 portal 到 body 的助手弹层；4) 退出动画 `assistant-tools-out` 与 `lastPopup` 双态已简化为瞬时关闭。
+
+<a id="20261221-172600-phase35a-closeout"></a>
+## Phase 35a 收官交付：渠道窗口隔离、身份归一下沉、TOML 锁内收敛与终态供应商卡片页
+
+- **日期**：2026-12-21
+- **分支 / 提交**：`feat/phase35a`（基线 `7102d5f0` → `08ce57c2`；因主工作区有另一会话 32 个未提交文件且重叠 `model_catalog.py` 与 `test_opencode_api.py`，暂推送至远端 `origin/feat/phase35a`，未覆盖主工作区）
+- **交付内容**：
+  - **引擎顺手修复**：`7102d5f0`（`rfc_checker.py` 支持中文/全角序号标题）、`589295b7`（`repair_scope.py` 剥离单个完整包裹的 markdown JSON 代码块）。
+  - **AC01 渠道上下文窗口隔离**（`T1.1` + `T1.3` + Opus 5.5 B001–B003 修复）：`model_catalog.py` 按渠道写 `provider_context_windows` 并独立拷贝，`dsh_profiles.py:468,484` 剔除内置假值 `1_000_000`，`assistant.py` / `web_assistant.py` 与前端 `client.ts` / `AssistantSettings` / `AssistantToolbar` / `OpenCodeApiSettings` 优先按当前渠道读取（`opencode_http`），保留用户手改窗口与标记；更新 `test_opencode_api.py:515` 断言。
+  - **AC02 预留①下沉**（`T1.1`）：`_split_identity`、`_model_and_effort`、`canonical_model_key` 下沉至 `model_catalog.py`（复用 `_EFFORT_IDS`），`panel_cross_review.py` 完整 re-export。
+  - **AC03 TOML 锁内收敛**（`T1.2` + Opus 5.5 B001–B003 修复）：`_edit_repo_toml_locked` 收敛 3+1=4 处 TOML 写点（caller-holds-lock，升级路径补重载并区分写后重载失败，保留 400/409/500 原响应语义，`web_server.py` 净增 `-4` 行）。
+  - **AC05 终态供应商卡片页**（`T2.1` Gemini 4 Neon High + `T2.2` DeepSeek V4.1 Flash Fast Max）：`ProviderTools.tsx` / `ProviderTools.css` 基于 `UI-P0` 基元升级（`settings-pill`、干净态 `0` 主按钮、`SAFE-001` 只写掩码、不建 `providerQuota.ts`），修复 `SettingsCentre` / `GuidedSetupStep` 的 `providersOnly` 跳过目录拉取缺陷；补齐 4 个测试文件（`+175` 净行）。
+- **门禁与预算（`08ce57c2`）**：
+  - `python scripts/gen_studio_locations.py --check`：PASS
+  - `npm.cmd --prefix web run typecheck`：PASS（0 错误）
+  - `npm.cmd --prefix web test`：PASS（全部测试文件通过）
+  - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `573,780` 字节 ≤ `599,302`）
+  - `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --ref feat/phase35a-m1`：313 模块（WSL2 309 + Windows 16），**4,569 passed / 7 skipped / 0 failed**，`153.843s`，SHA256 `292dff9c911beb3a737b7adb268137d0080ffc8e317dc0ba701866b40d38176a`
+  - `size_budget.py --base 7102d5f0 --max-net-production 950 --max-net-total 2200 --max-bundle-gzip 599302 --file-growth src/vibebaton/web_server.py=0 --file-growth src/vibebaton/engine.py=50`：PASS（生产 `+911`，测试 `+969`，合计 `+1,880`；按用户授权的推荐预算执行）
+- **终审（Claude Opus 5.5 高只读，`7102d5f0..08ce57c2`）**：**`PASS_WITH_NOTES`**，零阻断问题。5 条非阻断备注（留待 `Phase 35b` 酌情跟进）：(1) DSH 卡片内渠道名显示 `DeepSeek Harness · OpenCode Go`（`presets.ts` 正式渠道名）；(2) `ProviderTools` 改用 `Segmented`/`Button` 同步影响引导向导，旧样式 `.guided-setup__filters` / `.guided-setup__chip` 可在后续清理；(3) `repair_scope.py` 代码块 JSON 剥离为顺手引擎修复，`_set_toml_role_keys` 仅剩测试引用；(4) `deepseek_http` 仅读自身渠道/顶层窗口符合隔离；(5) `web_server.py:2505` 等处单行压缩风格可后续整理。
+
+<a id="20261221-182800-phase35b-closeout"></a>
+## Phase 35b 收官交付：统一 `<ModelPicker />`、9 处桌面选择器替换与 `#06` 完整换型影响预览
+
+- **日期**：2026-12-21
+- **分支 / 提交**：`feat/phase35b`（基线 `feat/phase35a@5a5d7838` → `cca2b525`；因主工作区有另一会话 32 个未提交文件且重叠 `model_catalog.py`，推送至远端 `origin/feat/phase35b`，未覆盖主工作区）
+- **交付内容**：
+  - **AC04 `#06` 服务端**（`8a7190ae`，GPT-6.3 Astra Medium）：新建 `src/vibebaton/model_upgrades.py`（`web_server.py` 净增 `-2` 行），升级指纹含槽位/effort/speed；`POST /api/models/upgrades` 覆盖 `run_only`/`project_role`/`project_fallback`/`device_scene` 四域预览并带 `slot_id`/`original_fingerprint`/`workspace_generation`；带 `expected_workspace` 失配返回 409 零写入（旧接口保留 400），支持幂等重试与单槽 `applied`/`pending`/`failed`；`updateSceneMode` 增可选 `expected_workspace`（409）。
+  - **AC06 统一 `<ModelPicker />`**（`d3ba6999` + Neon 修复，Claude Opus 5.5 Medium）：基于 `UI-P0` `Popover`，含搜索/渠道分组/渠道隔离窗口/`+fast`/预警/键盘导航/`Escape` 回焦/外部点击关闭与多实例互斥，以及三方预留② `getOptionDisabledReason`。
+  - **AC07 9 处桌面选择器迁移**（`6bfb2cb`、`8e3e2ad`、`ebb6c21d`、`9c1ece8`，DeepSeek V4.1 Flash Fast Max）：迁移 `ProjectDefaults`、`AssistantSettings`、`SceneModeSettings`、`DiagnosisDefaults`、`L0ModelSwitcher`、`NodeModelEditor`、`FailureRecoverySection`、`AssistantToolbar`、`GuidedLaunchBar`（角色+专家）；清理 `GuidedSetupStep.css` 孤儿 `.guided-setup__filters`/`.guided-setup__chip`。
+  - **AC08 `#06` 前端与防静默落盘**（`ebb6c21d` + Astra/Neon 终审修复）：逐槽展示作用域/`slot.id`/新旧规格，持久化槽位默认不勾选，空选禁用替换按钮，`project_role` 不覆盖 `run_only` 阵容，非 legacy 路径消除 `device_scene` 双写，修复 `GuidedBrainstormStep.tsx` 静默落盘。
+- **门禁与预算**：
+  - `gen_studio_locations.py --check` / `typecheck`：PASS（0 错误）
+  - `npm.cmd --prefix web test`：213/213 文件、**3,471/3,471 用例通过**（212 文件在 `task-3300` + `ModelPicker.test.ts` 6/6 在 `task-3312`）
+  - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `578,018` 字节 ≤ `602,469`）
+  - `size_budget.py --base 5a5d7838 --max-net-production 900 --max-net-total 2000 --max-bundle-gzip 602469 --file-growth src/vibebaton/web_server.py=0 --file-growth src/vibebaton/engine.py=50`：PASS（生产 `+874` / 测试 `+1,040` / 合计 `+1,914` / `web_server.py` `-2`）
+  - `run_wsl_regression.py --standalone --ref feat/phase35b`（`ebb6c21d`，后续仅改前端文件）：313 模块，**4,572 passed / 7 skipped / 0 failed**，`164.633s`，SHA256 `d4ec0ef79f5581cd743e95164f9e694b4188784914227ca10f03e87136ea51bb`
+- **双异族终审**：GPT-6.3 Astra XHigh（3 项真实 AC08 缺陷 + 1 项旧测试）与 Gemini 4 Neon High（2 项真实 AC06/AC08 缺陷）**全部修复并复验通过**；Claude Fable 5.2 遇 5h 限流（11:00 PT 恢复）。非阻断备注（后续酌情跟进）：`SceneModeSettings`/`DiagnosisDefaults` 分组头使用显示名、预览请求带 `expected_workspace`、`GuidedSetupStep.tsx:1849` `.guided-setup__role-grid` 样式与 `guided-launch-bar__upgrade-*` 样式补齐。

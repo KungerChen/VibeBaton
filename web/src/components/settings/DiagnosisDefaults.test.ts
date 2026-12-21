@@ -91,7 +91,21 @@ async function mount({
   const settingSwitch = (key: 'auto_on_failure' | 'auto_apply') =>
     find((el) => el.getAttribute('data-diagnosis-setting') === key, `${key} switch`);
   const modelSelect = () =>
-    find((el) => el.getAttribute('data-diagnosis-setting') === 'model', 'model select');
+    find((el) => el.tagName === 'BUTTON' && el.getAttribute('aria-haspopup') === 'listbox'
+      && (el.getAttribute('id') ?? '').endsWith('-model'), 'model picker');
+  const toggleModelPicker = async () => {
+    const trigger = modelSelect();
+    await act(async () => { (propsOf(trigger).onClick as () => void)(); });
+  };
+  const modelRows = () => collectElements(container, (el) => el.getAttribute('role') === 'option');
+  const chooseModel = async (value: string) => {
+    await toggleModelPicker();
+    const row = modelRows().find((el) => value === ''
+      ? el.getAttribute('data-model-picker-row') === 'auto'
+      : el.getAttribute('data-model-picker-option') === value);
+    assert(row, `Missing model option ${value || 'auto'}`);
+    await act(async () => { (propsOf(row).onClick as () => void)(); });
+  };
   const confirmDialogs = () => collectElements(container, (el) => el.tagName === 'DIALOG'
     && collectElements(el, (child) => child.getAttribute('data-diagnosis-auto-apply-confirm') === 'true').length > 0
     && !el.getAttribute('data-settings-centre'));
@@ -103,16 +117,9 @@ async function mount({
   const settingsPanel = find((el) => el.getAttribute('data-diagnosis-defaults') === 'true', 'diagnosis settings');
   const puts = () => fetchImpl.mock.calls.filter(([, init]) => init?.method === 'PUT');
   return {
-    doc, container, props, onToast, writes, puts, settingSwitch, modelSelect, confirmDialogs, button, settingsPanel, render, find,
+    doc, container, props, onToast, writes, puts, settingSwitch, modelSelect, toggleModelPicker, modelRows, chooseModel,
+    confirmDialogs, button, settingsPanel, render, find,
   };
-}
-
-async function selectValue(target: TestElement, value: string) {
-  await act(async () => {
-    const onChange = propsOf(target).onChange as ((event: { currentTarget: { value: string } }) => void) | undefined;
-    assert(onChange, 'Missing select onChange handler');
-    onChange({ currentTarget: { value } });
-  });
 }
 
 async function click(target: TestElement) {
@@ -387,36 +394,41 @@ describe('DiagnosisDefaults in the project settings', () => {
       { provider: 'claude_sub', model: 'opus', effort: 'high', spec: 'claude_sub:opus@high', label: 'Claude Opus' },
       { provider: 'codex_sub', model: 'gpt-6.2-sol', effort: 'max', spec: 'codex_sub:gpt-6.2-sol@max', label: 'GPT 6.2 Sol' },
     ];
-    const { modelSelect, settingSwitch, writes } = await mount({
+    const { modelSelect, toggleModelPicker, modelRows, chooseModel, settingSwitch, writes } = await mount({
       initial: { auto_on_failure: true, auto_apply: false, model: null },
       availableModels,
     });
-    const select = modelSelect();
-    expect(propsOf(select).value).toBe('');
-    const optionValues = collectElements(select, (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value);
-    expect(optionValues).toEqual(['', 'claude_sub:opus@high', 'codex_sub:gpt-6.2-sol@max']);
+    const copy = MESSAGES.en.settings.diagnosis;
+    expect(modelSelect().textContent).toContain(copy.modelAuto);
+    await toggleModelPicker();
+    const rows = modelRows();
+    expect(rows[0].getAttribute('data-model-picker-row')).toBe('auto');
+    expect(rows[0].textContent).toBe(copy.modelAuto);
+    expect(rows.slice(1).map((el) => el.getAttribute('data-model-picker-option')))
+      .toEqual(['claude_sub:opus@high', 'codex_sub:gpt-6.2-sol@max']);
+    await toggleModelPicker();
 
-    await selectValue(select, 'claude_sub:opus@high');
+    await chooseModel('claude_sub:opus@high');
     expect(writes).toEqual([{ auto_on_failure: true, auto_apply: false, model: 'claude_sub:opus@high' }]);
-    expect(propsOf(modelSelect()).value).toBe('claude_sub:opus@high');
+    expect(modelSelect().textContent).toContain('Claude Opus');
 
     await click(settingSwitch('auto_on_failure'));
     expect(writes[1]).toEqual({ auto_on_failure: false, auto_apply: false, model: 'claude_sub:opus@high' });
 
-    await selectValue(modelSelect(), '');
+    await chooseModel('');
     expect(writes[2]).toEqual({ auto_on_failure: false, auto_apply: false, model: null });
-    expect(propsOf(modelSelect()).value).toBe('');
+    expect(modelSelect().textContent).toContain(copy.modelAuto);
   });
 
   test('shows a custom configured model even if not in available_models', async () => {
-    const { modelSelect } = await mount({
+    const { modelSelect, toggleModelPicker, modelRows } = await mount({
       initial: { auto_on_failure: true, auto_apply: false, model: 'custom_http:my-model' },
       availableModels: [],
     });
-    const select = modelSelect();
-    expect(propsOf(select).value).toBe('custom_http:my-model');
-    const optionValues = collectElements(select, (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value);
-    expect(optionValues).toEqual(['', 'custom_http:my-model']);
+    expect(modelSelect().textContent).toContain('custom_http:my-model');
+    await toggleModelPicker();
+    expect(modelRows().filter((el) => el.getAttribute('data-model-picker-option'))
+      .map((el) => el.getAttribute('data-model-picker-option'))).toEqual(['custom_http:my-model']);
   });
 
   test('groups available models by provider with non-dsh providers before dsh providers', async () => {
@@ -426,18 +438,21 @@ describe('DiagnosisDefaults in the project settings', () => {
       { provider: 'dsh_qianwen', model: 'qwen-plus', effort: '', spec: 'dsh_qianwen:qwen-plus', label: 'Qwen Plus' },
       { provider: 'agy_sub', model: 'gemini-4-neon', effort: 'medium', spec: 'agy_sub:gemini-4-neon@medium', label: 'Gemini 4 Neon' },
     ];
-    const { modelSelect, writes } = await mount({
+    const { container, toggleModelPicker, modelRows, writes } = await mount({
       initial: { auto_on_failure: true, auto_apply: false, model: null },
       availableModels,
     });
-    const select = modelSelect();
-    const groups = collectElements(select, (el) => el.tagName === 'OPTGROUP');
-    expect(groups.map((el) => propsOf(el).label)).toEqual(['claude_sub', 'agy_sub', 'dsh_qianwen']);
-    expect(collectElements(groups[2], (el) => el.tagName === 'OPTION').map((el) => propsOf(el).value)).toEqual([
-      'dsh_qianwen:qwen-max',
-      'dsh_qianwen:qwen-plus',
+    await toggleModelPicker();
+    const groups = collectElements(container, (el) =>
+      (el.getAttribute('class') ?? '').split(/\s+/).includes('model-picker__group'));
+    expect(groups.map((el) => el.textContent)).toEqual(['claude_sub', 'agy_sub', 'dsh_qianwen']);
+    const rows = modelRows().filter((el) => el.getAttribute('data-model-picker-option'));
+    expect(rows.map((el) => el.getAttribute('data-model-picker-option'))).toEqual([
+      'claude_sub:opus@high', 'agy_sub:gemini-4-neon@medium', 'dsh_qianwen:qwen-max', 'dsh_qianwen:qwen-plus',
     ]);
-    await selectValue(select, 'dsh_qianwen:qwen-max');
+    const dshRow = rows.find((el) => el.getAttribute('data-model-picker-option') === 'dsh_qianwen:qwen-max');
+    assert(dshRow);
+    await act(async () => { (propsOf(dshRow).onClick as () => void)(); });
     expect(writes).toEqual([{ auto_on_failure: true, auto_apply: false, model: 'dsh_qianwen:qwen-max' }]);
   });
 });
