@@ -8,6 +8,7 @@ import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
 import { Popover } from './Popover';
+import { classifyOption, sortModelPickerOptions, type ModelPickerSortContext } from './modelPickerSort';
 import './ModelPicker.css';
 
 export interface ModelPickerOption {
@@ -27,6 +28,7 @@ export interface ModelPickerOption {
 
 export interface ModelPickerProps {
   options: readonly ModelPickerOption[];
+  sortContext?: ModelPickerSortContext;
   value: string;
   onChange: (value: string, option?: ModelPickerOption) => void;
   getOptionDisabledReason?: (option: ModelPickerOption) => string | null;
@@ -46,7 +48,7 @@ export interface ModelPickerProps {
 
 type Row =
   | { kind: 'auto'; key: string; label: string }
-  | { kind: 'option'; key: string; option: ModelPickerOption; reason: string | null }
+  | { kind: 'option'; key: string; option: ModelPickerOption; reason: string | null; hint: string | null }
   | { kind: 'custom'; key: string; label: string; value: string };
 
 /** 渠道隔离的上下文窗口：同一模型 ID 在不同渠道可以不同。 */
@@ -68,7 +70,7 @@ function focusOnMount(node: HTMLInputElement | null) {
 }
 
 export function ModelPicker({
-  options, value, onChange, getOptionDisabledReason, placeholder, ariaLabel, disabled, allowAuto,
+  options, sortContext, value, onChange, getOptionDisabledReason, placeholder, ariaLabel, disabled, allowAuto,
   autoLabel, allowCustom, customPlaceholder, locale, id, className = '', compact,
   'data-assistant-popup': assistantPopup,
 }: ModelPickerProps) {
@@ -90,19 +92,22 @@ export function ModelPicker({
     const needle = query.trim().toLowerCase();
     const result: Row[] = [];
     if (allowAuto && !needle) result.push({ kind: 'auto', key: 'auto', label: autoLabel ?? copy.auto });
-    for (const option of options) {
+    const matches = !needle ? options : options.filter(option => {
       const haystack = [option.label, option.model, option.provider, formatProviderDisplay(option.provider), option.effort, option.group]
         .filter(Boolean).join(' ').toLowerCase();
-      if (needle && !haystack.includes(needle)) continue;
+      return haystack.includes(needle);
+    });
+    for (const option of sortModelPickerOptions(matches, sortContext)) {
       const reason = getOptionDisabledReason?.(option) || option.disabledReason || null;
-      result.push({ kind: 'option', key: `option-${option.id}`, option, reason });
+      const hint = sortContext && !reason ? classifyOption(option, sortContext).hint : null;
+      result.push({ kind: 'option', key: `option-${option.id}`, option, reason, hint: hint && copy[hint] });
     }
     const custom = query.trim();
     if (allowCustom && custom && !options.some(option => option.model === custom || option.id === custom)) {
       result.push({ kind: 'custom', key: 'custom', label: copy.custom(custom), value: custom });
     }
     return result;
-  }, [query, options, allowAuto, allowCustom, autoLabel, copy, getOptionDisabledReason]);
+  }, [query, options, sortContext, allowAuto, allowCustom, autoLabel, copy, getOptionDisabledReason]);
 
   const activeIndex = Math.min(active, rows.length - 1);
   const activeId = activeIndex >= 0 ? `${baseId}-${rows[activeIndex].key}` : undefined;
@@ -242,6 +247,7 @@ export function ModelPicker({
                     {option.effort && <span className="model-picker__chip">{option.effort}</span>}
                     {option.speed === 'fast' && <span className="model-picker__chip" data-model-picker-fast>+fast</span>}
                     {option.badge && <span className="model-picker__chip">{option.badge}</span>}
+                    {row.hint && <span className="model-picker__chip model-picker__chip--hint">{row.hint}</span>}
                     {option.warning && (
                       <span className="model-picker__chip model-picker__chip--warning" title={option.warning}
                         data-model-picker-warning>{option.warning}</span>

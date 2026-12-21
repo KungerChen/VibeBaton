@@ -2105,6 +2105,9 @@ function messages(locale: Locale) {
       auto: text('Auto', '自动选择'),
       custom: (model: string) => text(`Use custom model: ${model}`, `使用自定义模型：${model}`),
       empty: text('No matching models', '没有匹配的模型'),
+      cooldown: text('Cooling down', '冷却中'),
+      metered_locked: text('Metered billing locked', '已锁定按量计费'),
+      not_ready: text('Readiness unknown', '就绪状态未知'),
     },
     landing: {
       unavailable: text('This place cannot be opened right now: {reason}. Staying at {parent}.', '无法打开目标位置：{reason}，已停留在{parent}'),

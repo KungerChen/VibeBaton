@@ -130,6 +130,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.model-picker__chip--hint {
+  font-size: max(12px, var(--fs-badge));
+}
+
 .model-picker__chip--warning {
   border-color: var(--border-strong);
   color: var(--foreground);
