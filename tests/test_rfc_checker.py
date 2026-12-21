@@ -554,6 +554,45 @@ class TestVerificationCommandExtraction(unittest.TestCase):
         chained = _rfc(acceptance="1. Checks pass.\n\n```bash\ncd web && npm test\nPYTHONPATH=src pytest -q\n```")
         self.assertEqual(extract_verification_commands(chained), ["cd web && npm test", "PYTHONPATH=src pytest -q"])
 
+    def test_chinese_numeral_headings_and_version_labels(self) -> None:
+        from vibebaton.repair_material import _repair_sections
+        from vibebaton.rfc_checker import _clean_label
+
+        text = "\n".join((
+            "# RFC",
+            "",
+            "## 一、目标与范围",
+            "",
+            _LONG_GOAL,
+            "",
+            "## 二、约束与非目标",
+            "",
+            "Use only the Python standard library.",
+            "",
+            "## 三、验收标准（AC01–AC10）",
+            "",
+            "1. All checks pass.",
+            "",
+            "```bash",
+            "pytest -q",
+            "```",
+            "",
+        ))
+        report = check_rfc_readiness(text)
+        self.assertEqual(report["missing_sections"], [])
+        self.assertTrue(report["safe_for_overnight"])
+        sections, _ = _repair_sections(text)
+        self.assertTrue(sections["acceptance"])
+        self.assertTrue(sections["constraints"])
+
+        for heading in ("## 2、验收标准", "## 二．验收标准", "## 三. 验收标准"):
+            with self.subTest(heading=heading):
+                sample = f"# RFC\n\n{heading}\n\n1. Pass.\n"
+                parsed, _ = _repair_sections(sample)
+                self.assertTrue(parsed["acceptance"])
+
+        self.assertEqual(_clean_label("2.0 Release"), "2.0 Release")
+
 
 if __name__ == "__main__":
     unittest.main()
