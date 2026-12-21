@@ -329,6 +329,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_post_run_diagnosis"),
     ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis/chat"), "_post_run_diagnosis_chat"),
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
+    ("POST", re.compile(r"/api/runs"), "_post_run_start"),
     ("POST", re.compile(r"/api/runs/start"), "_post_run_start"),
     ("POST", re.compile(r"/api/runs/repair-preview"), "_post_run_repair_preview"),
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
@@ -1263,13 +1264,17 @@ def _request_flag(payload: dict[str, Any], key: str) -> bool:
     return value
 
 
-def _blocked_subscription_providers(lineup: dict[str, Any], config: BatonConfig) -> list[str]:
+def _blocked_subscription_providers(lineup: dict[str, Any], config: BatonConfig,
+                                    panel: dict[str, Any] | None = None) -> list[str]:
     providers: list[str] = []
     for role, provider in lineup.get("roles", {}).items():
         providers.append(provider)
         role_config = config.roles.get(role)
         if role_config is not None:
             providers.extend(target.provider for target in role_config.fallback)
+    if panel is not None:
+        providers.extend(member["provider"] for member in panel["members"])
+        providers.append(panel["synthesizer_provider"])
     return sorted({
         provider for provider in providers
         if isinstance(provider, str) and not dispatch_policy.is_confirmed_subscription_provider(
@@ -2169,6 +2174,7 @@ def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Pat
             name: {
                 "max_concurrency": provider.max_concurrency,
                 "command": _display_command(provider.command, literals),
+                **({"billing_kind": provider.billing_kind} if provider.billing_kind is not None else {}),
                 **({"display_name": display_names[name]} if name in display_names else {}),
             }
             for name, provider in config.providers.items()
@@ -6745,6 +6751,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             raise _BadRequest(f"Invalid approval_policy ({exc})") from exc
 
+    def _reject_metered_launch(self, lineup: dict[str, Any], panel: dict[str, Any] | None = None) -> bool:
+        with self.server.config_lock:
+            blocked = _blocked_subscription_providers(lineup, self.server.loader.current, panel)
+        if not blocked:
+            return False
+        self._send_json(400, {
+            "error": "subscription_only blocks non-subscription providers: " + ", ".join(blocked),
+            "blocked_providers": blocked,
+        })
+        return True
+
     def _start_run(self, payload: dict[str, Any]) -> None:
         request_id = payload.get("launch_request_id")
         deterministic_id = None
@@ -6772,15 +6789,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         selected_lineup = self._structured_lineup(payload["lineup"]) if "lineup" in payload else None
         if selected_lineup is not None and ("role_providers" in payload or "model_overrides" in payload):
             raise _BadRequest("lineup cannot be combined with role_providers or model_overrides")
-        if subscription_only and selected_lineup is not None:
-            with self.server.config_lock:
-                blocked_providers = _blocked_subscription_providers(selected_lineup, self.server.loader.current)
-            if blocked_providers:
-                self._send_json(400, {
-                    "error": "subscription_only blocks non-subscription providers: " + ", ".join(blocked_providers),
-                    "blocked_providers": blocked_providers,
-                })
-                return
+        if subscription_only and selected_lineup is not None and self._reject_metered_launch(selected_lineup):
+            return
         preset = payload.get("preset")
         if preset is not None and not isinstance(preset, str):
             raise _BadRequest("preset must be a string or null")
@@ -6848,6 +6858,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     for member, seat in zip(panel["members"], confirmed["seats"], strict=True)
                 ],
             }
+        if subscription_only and panel is not None and self._reject_metered_launch({}, panel):
+            return
         effective_lineup = selected_lineup or self._effective_lineup(overrides)
         selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
         selection["subscription_only"] = subscription_only

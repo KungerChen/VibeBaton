@@ -892,7 +892,7 @@ function AppContent() {
             onWorkspaceLoaded={assistantStore.noteLoadedWorkspace}
             liveSnapshot={openingRunLink ? null : liveSnapshot}
             onFollowRun={(id) => { setSubscriptionOnly(undefined); if (!openingRunLink) void runStore.followRun(id); }}
-            onResetSession={dismissCurrentAttention}
+            onResetSession={() => { setSubscriptionOnly(undefined); dismissCurrentAttention(); }}
             recentRuns={recentRuns}
             syncStatus={runSyncStatus}
             reconnecting={liveReconnecting}

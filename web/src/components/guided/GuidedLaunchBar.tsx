@@ -914,6 +914,23 @@ function RepairPreviewSection({ view, locale, disabled, scope }: {
   );
 }
 
+/** The card and its cost check must use the same panel after a plan change or retry. */
+export function useLaunchPanel(panelists?: readonly PanelSpecialist[] | null, recommendation?: WorkflowRecommendation | null) {
+  const crossReview = useContext(CrossReviewLaunchContext);
+  const selectedSpecialists = panelists ?? recommendation?.panelists ?? [];
+  const crossReviewState = crossReview?.confirmation;
+  const pendingSnapshot = crossReviewState?.status === 'off' || crossReviewState?.status === 'confirmed'
+    ? crossReview?.pendingSnapshot : null;
+  const plan = crossReview?.updatedPlan ?? pendingSnapshot ?? (crossReviewState?.enabled ? crossReviewState.snapshot : null);
+  const seatSpecialists = (shown: CrossReviewSnapshot): PanelSpecialist[] => shown.seats.map(({ id, provider, model, effort }) => ({
+    id, provider, model: effort ? `${model}@${effort}` : model,
+    perspective: selectedSpecialists.find((seat) => seat.id === id)?.perspective ?? id,
+  }));
+  return { crossReview, crossReviewState, pendingSnapshot, plan, selectedSpecialists, seatSpecialists,
+    specialists: plan ? seatSpecialists(plan) : selectedSpecialists,
+    synthesizer: plan?.synthesizer ?? recommendation?.panel_synthesizer };
+}
+
 export function GuidedLaunchBar({
   upgradeContext: suppliedUpgradeContext, upgradeSession, onSceneModeUpdated, onCatalogUpdated, onUpgradesApplied, lineupEditorRequested, onLineupEditorOpened,
   recommendation, lineup, mode, previousSize, showSwitch, panelFailure, notReady, authUnverified = [],
@@ -938,7 +955,8 @@ export function GuidedLaunchBar({
   const crossReviewLabel = useId();
   const crossReviewHelp = useId();
   const crossReviewSwitch = useRef<HTMLButtonElement>(null);
-  const crossReview = useContext(CrossReviewLaunchContext);
+  const { crossReview, crossReviewState, pendingSnapshot, plan, selectedSpecialists, specialists, seatSpecialists } =
+    useLaunchPanel(panelists, recommendation);
   const approval = useContext(LaunchApprovalContext);
   const approvalPolicy = suppliedPolicy === undefined ? approval?.policy : suppliedPolicy;
   const approvalPolicyInherited = suppliedInheritance ?? approval?.inherited ?? false;
@@ -961,18 +979,8 @@ export function GuidedLaunchBar({
       replaceEpoch.current += 1;
     };
   }, []);
-  const selectedSpecialists = panelists ?? recommendation.panelists ?? [];
   const matchedProfile = matchSavedProfile(profiles, lineup,
     mode === 'panel' ? { selected: panelists, recommended: recommendation.panelists } : undefined);
-  const crossReviewState = crossReview?.confirmation;
-  const pendingSnapshot = crossReviewState?.status === 'off' || crossReviewState?.status === 'confirmed'
-    ? crossReview?.pendingSnapshot : null;
-  const plan = crossReview?.updatedPlan ?? pendingSnapshot;
-  const seatSpecialists = (shown: CrossReviewSnapshot): PanelSpecialist[] => shown.seats.map(({ id, provider, model, effort }) => ({
-    id, provider, model: effort ? `${model}@${effort}` : model,
-    perspective: selectedSpecialists.find((seat) => seat.id === id)?.perspective ?? id,
-  }));
-  const specialists = plan ? seatSpecialists(plan) : selectedSpecialists;
   // Query and replace against the same seats shown after a server plan change.
   const upgradeContext = suppliedUpgradeContext && mode === 'panel' && specialists.length
     ? { ...suppliedUpgradeContext, request: { ...suppliedUpgradeContext.request, panelists: [...specialists] } }

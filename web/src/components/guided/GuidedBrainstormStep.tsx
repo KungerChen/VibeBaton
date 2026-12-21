@@ -48,7 +48,7 @@ import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
 import { summarizeLaunchPolicy, type LaunchLineupLike } from '../../lib/launchPolicy';
 import type { LaunchPolicySlotProps } from './LaunchPolicySlot';
-import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection } from './GuidedLaunchBar';
+import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection, useLaunchPanel } from './GuidedLaunchBar';
 import { BUILTIN_MODEL_CATALOG, matchSavedProfile } from './GuidedSetupStep';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
 import { repairLaunchFields, repairSlotRows, useRepairPreview, type RepairPreviewFetch, type RepairPreviewView } from './repairPreview';
@@ -371,6 +371,7 @@ export interface GuidedBrainstormStepProps extends Omit<LaunchShellProps, 'polic
   policySlot?: LaunchShellProps['policySlot'] | ((props: Omit<LaunchPolicySlotProps, 'locale' | 'onToggle'>) => React.ReactNode);
   subscriptionOnly?: boolean;
   fallbacks?: LaunchLineupLike['fallbacks'];
+  billingKinds?: LaunchLineupLike['billingKinds'];
   firstUse?: import('./GuidedWorkbench').FirstUseState;
   onLastUsedSaved?(): void;
   lineupEditorRequested?: boolean;
@@ -736,7 +737,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   onBusyChange,
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
-  launchResult, active = true, sceneOffer, policySlot, subscriptionOnly, fallbacks, onOpenSetup, onOpenProviders,
+  launchResult, active = true, sceneOffer, policySlot, subscriptionOnly, fallbacks, billingKinds, onOpenSetup, onOpenProviders,
   onLaunchStateChange,
   launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
@@ -1104,7 +1105,16 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   const refused = confirming ? confirmationState.blockedProviders : undefined;
   const selectedLock = subscriptionOnly ?? (refused ? true : undefined);
   const lock = revisionLaunch ? undefined : pendingLaunch ? pendingLaunch.subscription_only : selectedLock;
-  const localSummary = summarizeLaunchPolicy({ ...request.lineup, fallbacks }, lock === true);
+  const { specialists, synthesizer } = useLaunchPanel(request.panelists, shownRecommendation);
+  const policyRoles: Record<string, string | { provider: string; model: string }> = { ...request.lineup.roles };
+  if (request.mode === 'panel') {
+    specialists.forEach((member, index) => {
+      const label = m3.recommendation.panelPerspectives[member.perspective] ?? member.perspective;
+      policyRoles[`${index + 1} · ${label}`] = member;
+    });
+    if (synthesizer) policyRoles[translateRole('synthesizer', locale)] = synthesizer;
+  }
+  const localSummary = summarizeLaunchPolicy({ ...request.lineup, roles: policyRoles, fallbacks, billingKinds }, lock === true);
   const summary = refused && lock ? { ...localSummary, blocked: true, meteredProviders: refused } : localSummary;
   const confirmationResult: LaunchShellProps['launchResult'] = confirming && summary.blocked ? {
     state: 'blocked', pendingCount: (launchResult?.pendingCount ?? 0) + 1,

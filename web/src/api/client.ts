@@ -2665,7 +2665,9 @@ export class BatonApiClient {
         }, timeoutMs)
       : undefined;
     try {
-      return await this.requestJson('/api/runs/start', { method: 'POST', body: payload }, controller.signal);
+      // Guided policy launches use the collection endpoint. Keep legacy requests on their original route.
+      const path = payload.lineup && payload.subscription_only !== undefined ? '/api/runs' : '/api/runs/start';
+      return await this.requestJson(path, { method: 'POST', body: payload }, controller.signal);
     } catch (error) {
       if (timedOut || (error instanceof Error && error.name === 'AbortError')) {
         throw new ApiError(408, 'Request timed out');

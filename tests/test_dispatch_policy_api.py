@@ -24,6 +24,8 @@ api_key_env = "OPENAI_API_KEY"
 
 
 class DispatchPolicyApiTests(GuidedApiTestCase):
+    start_path = "/api/runs/start"
+
     def setUp(self) -> None:
         super().setUp()
         self.enterContext(all_ready_host())
@@ -63,7 +65,7 @@ class DispatchPolicyApiTests(GuidedApiTestCase):
         return {"roles": roles, "model_overrides": overrides}
 
     def _start(self, **options: Any) -> tuple[int, Any]:
-        return self._post("/api/runs/start", {"rfc_markdown": RFC, **options})
+        return self._post(self.start_path, {"rfc_markdown": RFC, **options})
 
     def _selections(self, run_id: str) -> list[dict[str, Any]]:
         return [
@@ -175,6 +177,22 @@ class DispatchPolicyApiTests(GuidedApiTestCase):
                 self.assertEqual(status, 400, body)
                 self.assertEqual(body.get("error"), "subscription_only must be a boolean")
         self._assert_no_run()
+
+    def test_launch_retry_reuses_the_frozen_selection_across_both_routes(self) -> None:
+        payload = dict(launch_request_id="locked-retry", lineup=self._lineup(), subscription_only=True)
+        status, first = self._start(**payload)
+        self.assertEqual(status, 201, first)
+        for path in ("/api/runs", "/api/runs/start"):
+            status, retry = self._post(path, {"rfc_markdown": RFC, **payload})
+            self.assertEqual(status, 200, retry)
+            self.assertTrue(retry["reused"])
+            self.assertEqual(retry["run_id"], first["run_id"])
+        self.assertEqual(len(self.spawn_calls), 1)
+        self.assertEqual([s["subscription_only"] for s in self._selections(first["run_id"])], [True])
+
+
+class RunsCollectionPolicyTests(DispatchPolicyApiTests):
+    start_path = "/api/runs"
 
 
 if __name__ == "__main__":

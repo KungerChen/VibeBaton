@@ -937,7 +937,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
   }, []);
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [projectLimits, setProjectLimits] = useState<RunLimits | null>(null);
-  const [projectPolicy, setProjectPolicy] = useState<Pick<GuidedBrainstormStepProps, 'subscriptionOnly' | 'fallbacks'>>({});
+  const [projectPolicy, setProjectPolicy] = useState<Pick<GuidedBrainstormStepProps, 'subscriptionOnly' | 'fallbacks' | 'billingKinds'>>({});
   const [projectApprovalPolicy, setProjectApprovalPolicy] = useState<ApprovalPolicySummary | null>(null);
   const [workspacePath, setWorkspacePath] = useState<string | null>(null);
   /** The workspace info read behind `workspacePath`; its `config_is_default` reaches the launch bar. */
@@ -1128,6 +1128,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
         setProjectApprovalPolicy(config.policies?.approval_policy ?? null);
         setProjectPolicy({
           subscriptionOnly: config.policies?.subscription_only,
+          billingKinds: Object.fromEntries(Object.entries(config.providers ?? {}).flatMap(([name, provider]) => {
+            const kind = 'billing_kind' in provider ? provider.billing_kind : undefined;
+            return kind === 'metered' || kind === 'subscription' ? [[name, kind] as const] : [];
+          })),
           fallbacks: Object.fromEntries(Object.entries(config.roles ?? {}).map(([role, entry]) => [role, entry.fallback])),
         });
       },
@@ -2455,7 +2459,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
                   key={restoredDraftVersion}
                   locale={locale}
                   active={launchActive} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
-                  subscriptionOnly={subscriptionOnly ?? projectPolicy.subscriptionOnly} fallbacks={projectPolicy.fallbacks}
+                  {...projectPolicy} subscriptionOnly={subscriptionOnly ?? projectPolicy.subscriptionOnly}
                   onLaunchStateChange={setEffectiveLaunchState}
                   suppressPrimary={!active || primaryTarget !== 'brainstorm'}
                   lineup={lineup}

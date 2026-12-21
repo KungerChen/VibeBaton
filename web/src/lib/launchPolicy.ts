@@ -46,6 +46,7 @@ export interface LaunchLineupLike {
   readonly roles: Readonly<Record<string, string | LaunchLineupRoleLike>>;
   readonly model_overrides?: Readonly<Record<string, string>>;
   readonly fallbacks?: Readonly<Record<string, readonly LaunchLineupTarget[]>>;
+  readonly billingKinds?: Readonly<Record<string, BillingKind>>;
 }
 
 export interface LaunchPolicyRoleSummary {
@@ -132,7 +133,8 @@ export function summarizeLaunchPolicy(
   const seenMetered = new Set<string>();
 
   const recordMetered = (target: ParsedTarget): ParsedTarget => {
-    if (!isConfirmedSubscriptionProvider(target.provider) && !seenMetered.has(target.provider)) {
+    if (!isConfirmedSubscriptionProvider(target.provider, lineup.billingKinds?.[target.provider])
+        && !seenMetered.has(target.provider)) {
       seenMetered.add(target.provider);
       meteredProviders.push(target.provider);
     }
