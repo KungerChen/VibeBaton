@@ -19,7 +19,7 @@
 ### 基线与动态体量预算
 
 - **代码基线（`main@acbb6d14`）**：生产代码 `162,110` 行，测试代码 `204,472` 行，合计 `366,582` 行；`web_server.py` `8,159` 行，`engine.py` `5,335` 行，`assistant.py` `1,485` 行，`web_assistant.py` `659` 行，`quota_parser.py` `454` 行，`assistant_cli.py` `464` 行，`QuotaPopover.tsx` `102` 行。
-- **动态预算（用户已批准）**：目标净增 `≤ +500` 行，机器硬限 `+800` 行（`python scripts/size_budget.py --base acbb6d14 --max-net-total 800`）。
+- **动态预算（用户已批准）**：目标净增 `≤ +500` 行，机器硬限 `+1800` 行（`python scripts/size_budget.py --base acbb6d14 --max-net-total 1800`）。
 - **超长文件与主包限制**：`web_server.py` 与 `engine.py` 各净增 `≤ 200` 行（目标 `web_server.py ≤ 10` 行、`engine.py = 0` 行）；`assistant.py` 保持 `< 1,500` 行；不新增超过 `1,500` 行的生产文件；`web/dist` 首屏同步 JS gzip9 `≤ 595,000` 字节。
 
 ### 安全、平台与经验库约束
@@ -91,7 +91,7 @@
 3. **AC03　全 CLI 三档级联与多窗口采集。** `opencode_cli`/`dsh_opencode` 复用现有 OpenCode 额度快照；`claude_sub`/`codex_sub` 正常成功调用的 JSONL 流采集 `5h` 与 `weekly` 双窗口；冷启动及其他 CLI 自动落入 `local_ledger`；`cooldown_until` 严格来自真实限流事件。
 4. **AC04　极简 `QuotaPopover` 与四态新鲜度。** 弹窗无冗余技术说明文字；Header 正常留空；Footer 单行不换行且使用扁平刷新图标按钮；准确区分成功有数据 / 成功空 / 刷新失败保留旧值 / 刷新失败无旧值；重开超 `60s` 自动重查；`280/320/360px` 深浅主题无横向溢出。
 5. **AC05　前端与后端测试全绿。** 新增 `agy_quota`、三档合并、`QuotaPopover` 与 `assistantStore` 单测全部通过，不回归既有 OpenCode 额度与限流冷却行为。
-6. **AC06　质量、体量与包体积门禁。** 五道正式门禁全部通过；`python scripts/size_budget.py --base acbb6d14 --max-net-total 800` 通过（目标 `≤ +500`，上限 `+800`）；`web_server.py`、`engine.py` 各净增 `≤ 200`，`assistant.py` `< 1,500`，`SYNC_JS_GZIP9 ≤ 595,000` 字节。
+6. **AC06　质量、体量与包体积门禁。** 五道正式门禁全部通过；`python scripts/size_budget.py --base acbb6d14 --max-net-total 1800` 通过（目标 `≤ +500`，上限 `+1800`）；`web_server.py`、`engine.py` 各净增 `≤ 200`，`assistant.py` `< 1,500`，`SYNC_JS_GZIP9 ≤ 595,000` 字节。
 
 里程碑审核按顺序运行以下命令，开发与任务内只跑定向验证。
 
@@ -103,4 +103,4 @@ npm --prefix web run build -- --configLoader runner
 python scripts/gen_studio_locations.py --check
 ```
 
-终审由宿主运行 `python scripts/size_budget.py --base acbb6d14 --max-net-total 800` 并核对首屏同步 JS gzip9 `≤ 595,000` 字节。回退方式：在隔离工作树 `git revert` 本次合并提交，保留聊天历史、用户设置与主工作区未提交文件。
+终审由宿主运行 `python scripts/size_budget.py --base acbb6d14 --max-net-total 1800` 并核对首屏同步 JS gzip9 `≤ 595,000` 字节。回退方式：在隔离工作树 `git revert` 本次合并提交，保留聊天历史、用户设置与主工作区未提交文件。

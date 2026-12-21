@@ -46,6 +46,7 @@ const bars = (container: TestElement) => collectElements(container, (el) => el.a
 const fill = (bar: TestElement) => bar.childNodes[0] as TestElement;
 const header = (container: TestElement) => collectElements(container, (el) => el.className.includes('assistant-quota__badge'))[0];
 const freshness = (container: TestElement) => (container.childNodes[0] as TestElement).attributes['data-freshness'];
+const statusOf = (container: TestElement) => (container.childNodes[0] as TestElement).attributes['data-status'];
 const footer = (container: TestElement) => collectElements(container, (el) => el.className.includes('assistant-quota__footer'))[0];
 
 test('renders each group as 5h then weekly meters with a warning color at or below 25%', async () => {
@@ -177,4 +178,58 @@ test('keeps the footer on one line with a flat icon refresh button', async () =>
   await act(async () => { (propsOf(button).onClick as () => void)(); });
   expect(fetchQuota).toHaveBeenLastCalledWith(base.provider, true);
   expect(bars(container)[0].attributes['aria-valuenow']).toBe('70');
+});
+
+test('keeps local ledger visible alongside billing_exhausted 0%, cooldown, and sync failure priority', async () => {
+  const ledger = { calls: 4, tokens: 12000, estimated_cost_usd: 0.35, period: '7d' };
+  const exhausted = await renderQuota('zh', {
+    ...base,
+    source: 'local_ledger',
+    remaining_percent: 0,
+    unlimited: false,
+    groups: [],
+    local_ledger: ledger,
+  });
+  expect(statusOf(exhausted.container)).toBe('low');
+  expect(header(exhausted.container).textContent).toBe('本地用量');
+  expect(bars(exhausted.container)).toHaveLength(1);
+  expect(bars(exhausted.container)[0].attributes['aria-valuenow']).toBe('0');
+  expect(collectElements(exhausted.container, (el) => el.attributes['data-ledger'] != null)).toHaveLength(1);
+
+  const cooling = await renderQuota('zh', {
+    ...base,
+    source: 'local_ledger',
+    remaining_percent: 0,
+    unlimited: false,
+    groups: [],
+    cooldown_until: NOW + 600,
+    local_ledger: ledger,
+  });
+  expect(statusOf(cooling.container)).toBe('cooldown');
+  expect(header(cooling.container).textContent).toBe('本地用量');
+  expect(collectElements(cooling.container, (el) => el.attributes['data-ledger'] != null)).toHaveLength(1);
+
+  const failed = await renderQuota('zh', {
+    ...base,
+    source: 'local_ledger',
+    remaining_percent: 0,
+    unlimited: false,
+    groups: [],
+    sync_failed: true,
+    local_ledger: ledger,
+  });
+  expect(freshness(failed.container)).toBe('failed_stale');
+  expect(header(failed.container).textContent).toBe('刷新失败');
+  expect(collectElements(failed.container, (el) => el.attributes['data-ledger'] != null)).toHaveLength(1);
+
+  const opencode = await renderQuota('zh', {
+    ...base,
+    source: 'official_api',
+    remaining_percent: 0,
+    unlimited: false,
+    groups: [],
+    local_ledger: ledger,
+  });
+  expect(bars(opencode.container)).toHaveLength(1);
+  expect(collectElements(opencode.container, (el) => el.attributes['data-ledger'] != null)).toHaveLength(0);
 });

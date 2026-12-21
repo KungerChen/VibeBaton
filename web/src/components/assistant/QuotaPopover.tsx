@@ -72,8 +72,10 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
   ].filter(Boolean).join(' · ');
   const legacy = !groups.length && percent != null && !quota?.unlimited;
   const ledger = quota?.local_ledger;
-  const showLedger = !groups.length && !legacy && !notes
-    && !!ledger && (ledger.calls > 0 || ledger.tokens > 0 || ledger.estimated_cost_usd > 0);
+  const hasLedger = !groups.length && !!ledger
+    && (ledger.calls > 0 || ledger.tokens > 0 || ledger.estimated_cost_usd > 0);
+  const billingExhaustedLedger = hasLedger && quota?.source === 'local_ledger' && percent === 0 && !quota?.unlimited;
+  const showLedger = hasLedger && !notes && (!legacy || billingExhaustedLedger);
   const empty = !groups.length && !legacy && !notes && !showLedger && cooldown <= 0;
   const freshness = quotaFreshness(entry);
   const badge = freshness === 'failed_stale' || freshness === 'failed_empty' ? copy.refreshFailed
