@@ -522,7 +522,7 @@ export function OpenCodeApiSettings({ client = defaultOpenCodeApiClient, credent
                         </td>
                         <td><code>{model.recommended_api}</code></td>
                         <td>{model.efforts.length ? model.efforts.join(', ') : '—'}</td>
-                        <td>{formatContext((model as OpenCodeModelItem & { provider_context_windows?: Record<string, number> }).provider_context_windows?.[model.provider_bucket] ?? model.context_window)}</td>
+                        <td>{formatContext((model as OpenCodeModelItem & { provider_context_windows?: Record<string, number> }).provider_context_windows?.opencode_http ?? model.context_window)}</td>
                         <td>{formatGoQuota(model)}</td>
                       </tr>
                     ))}

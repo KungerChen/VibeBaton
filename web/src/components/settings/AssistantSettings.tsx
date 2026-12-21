@@ -311,10 +311,12 @@ export function AssistantSettings({
     }
     const nextApi = { ...current.api, base_url: nextBaseUrl, model: nextModel, effort: nextEffort };
     const cw = positiveContextWindow(selectedOption, providerName);
+    // A metadata refresh of the same model keeps a hand-edited window; only a model change replaces it.
+    const keepEdited = contextWindowEdited.current && nextModel === current.api.model;
     return {
       ...current,
       api: nextApi,
-      advanced: cw === null ? current.advanced : { ...current.advanced, contextWindow: String(cw) },
+      advanced: cw === null || keepEdited ? current.advanced : { ...current.advanced, contextWindow: String(cw) },
     };
   }
 
@@ -406,7 +408,7 @@ export function AssistantSettings({
       return;
     }
     const readyProvider = models?.providers.find((item) => item.configured);
-    if (readyProvider) chooseSource(readyProvider.name);
+    if (readyProvider) chooseSource(readyProvider.name, { automatic: true });
   }, [models, draft?.mode, draft?.api.source, draft?.api.base_url, config?.api_key_masked]);
 
   useEffect(() => {
@@ -536,7 +538,7 @@ export function AssistantSettings({
     update({ cli: nextCli, advanced: withModelContextWindow({ ...draft, cli: nextCli }, cw) });
   }
 
-  function chooseSource(source: string) {
+  function chooseSource(source: string, pick?: { automatic?: boolean }) {
     if (!draft) return;
     userChoseCustom.current = source === 'custom';
     const provider = models?.providers.find((item) => item.name === source);
@@ -554,7 +556,9 @@ export function AssistantSettings({
       model,
       effort,
     };
-    const cw = source === 'custom' ? null : positiveContextWindow(selectedOption, source);
+    // An automatic provider pick must not replace a window the user already typed.
+    const keepEdited = pick?.automatic === true && contextWindowEdited.current;
+    const cw = source === 'custom' || keepEdited ? null : positiveContextWindow(selectedOption, source);
     update({
       api: nextApi,
       advanced: withModelContextWindow({ ...draft, api: nextApi }, cw),

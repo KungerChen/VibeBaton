@@ -1210,6 +1210,207 @@ describe('AssistantSettings provider context windows', () => {
       advanced: expect.objectContaining({ context_window_tokens: 333_000 }),
     }));
   });
+
+  const ZEN_URL = 'https://opencode.ai/zen/v1';
+  const GO_URL = 'https://opencode.ai/zen/go/v1';
+
+  function openCodeStub(state: { useGo: boolean }): OpenCodeApiClient {
+    const status = () => ({
+      configured: true,
+      api_key_masked: '****oc',
+      use_go: state.useGo,
+      me: null,
+      me_error: '',
+      models_count: 1,
+      models_cached_at: 1,
+    });
+    return {
+      getStatus: vi.fn(async () => status()),
+      updateSettings: vi.fn(async (patch) => {
+        if (typeof patch.use_go === 'boolean') state.useGo = patch.use_go;
+        return status();
+      }),
+      getModels: vi.fn(async () => ({
+        use_go: state.useGo,
+        provider_bucket: state.useGo ? 'opencode-go' : 'opencode',
+        source: 'live',
+        cached_at: 2,
+        models: [],
+      })),
+      getUsage: vi.fn(async () => ({
+        configured: true, range: '30d' as const, usage: null, usage_error: '', budget_policies: [], budget_error: '',
+      })),
+    };
+  }
+
+  function openCodeModel(id: string, channelWindow: number, efforts: string[] = ['high']): AssistantModelOption {
+    return {
+      ...windowedModel(id, id, {
+        context_window: 128_000, provider_context_windows: { opencode_http: channelWindow },
+      }),
+      efforts,
+    };
+  }
+
+  function openCodeCatalog(baseUrl: string, models: AssistantModelOption[]): AssistantModelsResponse {
+    return {
+      ...structuredClone(MODELS),
+      providers: [{ name: 'opencode_http', base_url: baseUrl, configured: true, models }],
+    };
+  }
+
+  async function mountOpenCode(
+    zen: AssistantModelsResponse, go: AssistantModelsResponse, refreshed?: AssistantModelsResponse,
+  ) {
+    const state = { useGo: false };
+    let useRefreshed = false;
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: { source: 'opencode_http', base_url: ZEN_URL, model: 'shared-model', effort: 'high', headers: {} },
+      advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
+    };
+    const mounted = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(config)),
+        getModels: vi.fn(async () => structuredClone(
+          useRefreshed && refreshed ? refreshed : (state.useGo ? go : zen),
+        )),
+      }),
+      openCodeClient: openCodeStub(state),
+    });
+    const cwField = () => find(
+      mounted.container,
+      (el) => el.getAttribute('data-assistant-advanced-field') === 'context_window_tokens',
+      'context window field',
+    );
+    return { ...mounted, cwField, serveRefreshed: () => { useRefreshed = true; } };
+  }
+
+  test('keeps a hand-edited window when a same-model refresh drops the selected effort', async () => {
+    const { container, client, cwField, serveRefreshed } = await mountOpenCode(
+      openCodeCatalog(ZEN_URL, [openCodeModel('shared-model', 200_000)]),
+      openCodeCatalog(GO_URL, []),
+      openCodeCatalog(ZEN_URL, [openCodeModel('shared-model', 1_000_000, ['low'])]),
+    );
+
+    expect(propsOf(cwField()).value).toBe('200000');
+    await change(cwField(), '333000');
+    serveRefreshed();
+    await click(byAttribute(container, 'data-assistant-opencode-refresh', 'OpenCode refresh'));
+
+    expect(propsOf(byAttribute(container, 'data-assistant-api-effort', 'API effort picker')).value).toBe('');
+    expect(propsOf(cwField()).value).toBe('333000');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      api: expect.objectContaining({ base_url: ZEN_URL, model: 'shared-model', effort: null }),
+      advanced: expect.objectContaining({ context_window_tokens: 333_000 }),
+    }));
+  });
+
+  test('keeps a hand-edited window when a same-model refresh changes base_url', async () => {
+    const { container, client, cwField } = await mountOpenCode(
+      openCodeCatalog(ZEN_URL, [openCodeModel('shared-model', 200_000)]),
+      openCodeCatalog(GO_URL, [openCodeModel('shared-model', 1_000_000)]),
+    );
+
+    expect(propsOf(cwField()).value).toBe('200000');
+    await change(cwField(), '333000');
+    await click(byAttribute(container, 'data-assistant-opencode-go', 'OpenCode Go switch'));
+
+    expect(propsOf(cwField()).value).toBe('333000');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      api: expect.objectContaining({ base_url: GO_URL, model: 'shared-model', effort: 'high' }),
+      advanced: expect.objectContaining({ context_window_tokens: 333_000 }),
+    }));
+  });
+
+  test('a refresh that switches the model still applies the new channel window over a hand edit', async () => {
+    const { container, client, cwField } = await mountOpenCode(
+      openCodeCatalog(ZEN_URL, [openCodeModel('shared-model', 200_000)]),
+      openCodeCatalog(GO_URL, [openCodeModel('go-model', 1_000_000)]),
+    );
+
+    await change(cwField(), '333000');
+    await click(byAttribute(container, 'data-assistant-opencode-go', 'OpenCode Go switch'));
+
+    expect(propsOf(byAttribute(container, 'data-assistant-model', 'API model picker')).value).toBe('go-model');
+    expect(propsOf(cwField()).value).toBe('1000000');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      api: expect.objectContaining({ model: 'go-model' }),
+      advanced: expect.objectContaining({ context_window_tokens: 1_000_000 }),
+    }));
+  });
+
+  async function mountEmptyCustom() {
+    let finishModels!: (value: AssistantModelsResponse) => void;
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'api',
+      api: { source: 'custom', base_url: '', model: '', effort: null, headers: {} },
+      advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
+      api_key_masked: '',
+    };
+    const models: AssistantModelsResponse = {
+      ...structuredClone(MODELS),
+      providers: [{
+        name: 'alpha_http',
+        base_url: 'https://alpha.example/v1',
+        configured: true,
+        models: [windowedModel('alpha-model', 'Alpha model', {
+          context_window: 128_000, provider_context_windows: { alpha_http: 1_000_000 },
+        })],
+      }],
+    };
+    const mounted = await mount({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(config)),
+        getModels: vi.fn(() => new Promise<AssistantModelsResponse>((resolve) => { finishModels = resolve; })),
+      }),
+    });
+    const cwField = () => find(
+      mounted.container,
+      (el) => el.getAttribute('data-assistant-advanced-field') === 'context_window_tokens',
+      'context window field',
+    );
+    const finish = async () => {
+      await act(async () => {
+        finishModels(structuredClone(models));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    };
+    return { ...mounted, cwField, finish };
+  }
+
+  test('an automatic provider pick keeps a window typed before the model list arrived', async () => {
+    const { container, client, cwField, finish } = await mountEmptyCustom();
+
+    expect(propsOf(cwField()).value).toBe('128000');
+    await change(cwField(), '333000');
+    await finish();
+
+    expect(propsOf(byAttribute(container, 'data-assistant-source', 'API source')).value).toBe('alpha_http');
+    expect(propsOf(cwField()).value).toBe('333000');
+    await click(byAttribute(container, 'data-assistant-save', 'save button'));
+    expect(client.updateConfig).toHaveBeenLastCalledWith(expect.objectContaining({
+      api: expect.objectContaining({
+        source: 'alpha_http', base_url: 'https://alpha.example/v1', model: 'alpha-model',
+      }),
+      advanced: expect.objectContaining({ context_window_tokens: 333_000 }),
+    }));
+  });
+
+  test('an automatic provider pick fills the channel window when none was typed', async () => {
+    const { container, cwField, finish } = await mountEmptyCustom();
+
+    await finish();
+
+    expect(propsOf(byAttribute(container, 'data-assistant-source', 'API source')).value).toBe('alpha_http');
+    expect(propsOf(cwField()).value).toBe('1000000');
+  });
 });
 
 test('the styles stack at 375px and avoid gradients, shadows, animations and status tokens', () => {

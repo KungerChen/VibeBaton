@@ -257,7 +257,7 @@ describe('OpenCodeApiSettings', () => {
     expect(keySection.textContent).not.toContain('****new');
   });
 
-  test('shows provider_context_windows for the model channel before context_window', async () => {
+  test('shows the opencode_http channel window for every subscription bucket before context_window', async () => {
     const models: OpenCodeModelsResponse = {
       ...structuredClone(GO_MODELS),
       models: [
@@ -269,7 +269,7 @@ describe('OpenCodeApiSettings', () => {
           base_url: 'https://opencode.ai/inference/go/openai/v1',
           efforts: ['low'],
           context_window: 128_000,
-        }, { provider_context_windows: { 'opencode-go': 1_000_000, opencode: 256_000 } }),
+        }, { provider_context_windows: { opencode_http: 1_000_000, 'opencode-go': 512_000 } }),
         openCodeModel({
           id: 'other-channel-model',
           name: 'Other channel model',
@@ -278,7 +278,7 @@ describe('OpenCodeApiSettings', () => {
           base_url: 'https://opencode.ai/inference/go/openai/v1',
           efforts: [],
           context_window: 128_000,
-        }, { provider_context_windows: { opencode: 256_000 } }),
+        }, { provider_context_windows: { other_http: 256_000 } }),
         openCodeModel({
           id: 'fallback-model',
           name: 'Fallback model',
@@ -288,6 +288,15 @@ describe('OpenCodeApiSettings', () => {
           efforts: [],
           context_window: 400_000,
         }),
+        openCodeModel({
+          id: 'standard-bucket-model',
+          name: 'Standard bucket model',
+          provider_bucket: 'opencode',
+          recommended_api: 'chat-completions',
+          base_url: 'https://opencode.ai/inference/openai/v1',
+          efforts: [],
+          context_window: 128_000,
+        }, { provider_context_windows: { opencode_http: 200_000, opencode: 64_000 } }),
         openCodeModel({
           id: 'plain-model',
           name: 'Plain model',
@@ -316,6 +325,7 @@ describe('OpenCodeApiSettings', () => {
     expect(contextCell('shared-model')).toBe('1M');
     expect(contextCell('other-channel-model')).toBe('128K');
     expect(contextCell('fallback-model')).toBe('400K');
+    expect(contextCell('standard-bucket-model')).toBe('200K');
     expect(contextCell('plain-model')).toBe('—');
   });
 
