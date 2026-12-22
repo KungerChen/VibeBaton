@@ -5,6 +5,7 @@ import type { DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosi
 import { useI18n } from '../../i18n';
 import { formatProviderDisplay } from '../../i18n/presets';
 import { notifyLandingData } from '../../lib/locationLanding';
+import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
 import { Button } from '../ui/button';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Modal } from '../ui/Modal';
@@ -12,7 +13,8 @@ import { SettingsGroup, SettingsRow, SettingsSwitchRow } from './SettingsLayout'
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
 export interface DiagnosisDefaultsProps {
-  client: Pick<BatonApiClient, 'getDiagnosisConfig' | 'setDiagnosisConfig'>;
+  client: Pick<BatonApiClient, 'getDiagnosisConfig' | 'setDiagnosisConfig'>
+    & Partial<Pick<BatonApiClient, 'cachedQuotas'>>;
   onToast(message: string, kind?: 'ok' | 'err'): void;
 }
 
@@ -117,6 +119,13 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
   const modelGroups = groupModelsByProvider(availableModels);
   const configuredModel = config?.model ?? null;
   const hasCustomConfigured = configuredModel !== null && !availableModels.some((opt) => opt.spec === configuredModel);
+  const nowSec = Date.now() / 1000;
+  const sortContext = {
+    cooldownProviders: activeCooldowns(buildProviderQuotaView({
+      cooldowns: client.cachedQuotas?.() ?? [], nowSec,
+    })).map((entry) => entry.provider),
+    nowSec,
+  };
   const modelOptions: ModelPickerOption[] = modelGroups.flatMap(([provider, options]) =>
     options.map((opt) => ({
       id: opt.spec,
@@ -155,6 +164,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
               id={`${id}-model`}
               value={configuredModel ?? ''}
               options={modelOptions}
+              sortContext={sortContext}
               allowAuto
               autoLabel={copy.modelAuto}
               ariaLabel={copy.model}

@@ -8,6 +8,7 @@ import {
 } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { formatProviderDisplay, translateRole } from '../../i18n/presets';
+import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
 import { formatRoleSpec, parseRoleSpec } from '../guided/GuidedSetupStep';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
@@ -16,7 +17,8 @@ import { Switch } from '../ui/switch';
 import { SettingsRow } from './SettingsLayout';
 
 export interface SceneModeSettingsProps {
-  client: Pick<BatonApiClient, 'getSceneMode' | 'updateSceneMode'>;
+  client: Pick<BatonApiClient, 'getSceneMode' | 'updateSceneMode'>
+    & Partial<Pick<BatonApiClient, 'cachedQuotas'>>;
   onSaved?: () => void;
   describedBy?: string;
 }
@@ -98,6 +100,13 @@ export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSet
   }
 
   const isOn = sceneMode?.state === 'on';
+  const nowSec = Date.now() / 1000;
+  const sortContext = {
+    cooldownProviders: activeCooldowns(buildProviderQuotaView({
+      cooldowns: client.cachedQuotas?.() ?? [], nowSec,
+    })).map((entry) => entry.provider),
+    nowSec,
+  };
   const fallbackText = copy.settings.fallbackNote(
     translateRole('critical_executor', locale),
     translateRole('bulk_worker', locale),
@@ -170,6 +179,7 @@ export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSet
                                 ariaLabel={copy.settings.cellLabel(sceneName, slotName, copy.settings.model)}
                                 value={modelValue}
                                 options={modelOptions}
+                                sortContext={sortContext}
                                 allowAuto
                                 autoLabel={copy.useLineup}
                                 disabled={saving}

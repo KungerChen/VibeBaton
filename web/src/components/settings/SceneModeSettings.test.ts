@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { emptySceneTable, type SceneModeResponse, type SceneTable } from '../../api/client';
 import { I18nProvider } from '../../i18n';
+import type { ProviderQuotaEntry } from '../../types/graph';
 import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { SceneModeSettings } from './SceneModeSettings';
 
@@ -40,7 +41,10 @@ function baseResponse(overrides: Partial<SceneModeResponse> = {}): SceneModeResp
   };
 }
 
-async function mountSettings(initial: SceneModeResponse | Promise<SceneModeResponse> = baseResponse()) {
+async function mountSettings(
+  initial: SceneModeResponse | Promise<SceneModeResponse> = baseResponse(),
+  quotas: ProviderQuotaEntry[] = [],
+) {
   let latest = initial instanceof Promise ? baseResponse() : initial;
   const getSceneMode = vi.fn(() => (initial instanceof Promise ? initial : Promise.resolve(latest)));
   const updateSceneMode = vi.fn(async (body: { state: 'on' | 'off'; table?: SceneTable | null }) => {
@@ -64,7 +68,7 @@ async function mountSettings(initial: SceneModeResponse | Promise<SceneModeRespo
         I18nProvider,
         null,
         createElement(SceneModeSettings, {
-          client: { getSceneMode, updateSceneMode }, onSaved, describedBy: 'scope-device',
+          client: { getSceneMode, updateSceneMode, cachedQuotas: () => quotas }, onSaved, describedBy: 'scope-device',
         }),
       ),
     );
@@ -247,5 +251,23 @@ describe('SceneModeSettings', () => {
     const [alert] = collectElements(container, (el) => el.attributes.role === 'alert');
     assert(alert);
     expect(alert.textContent.length).toBeGreaterThan(0);
+  });
+
+  test('cached channel cooldowns sort that provider after the others', async () => {
+    const quotas: ProviderQuotaEntry[] = [{
+      provider: 'claude_sub', cooldown_until: Date.now() / 1000 + 600, consecutive_429s: 1,
+      reset_at: null, quota_kind: 'window_cooldown', rate_limit_summary: '',
+    }];
+    const { container } = await mountSettings(baseResponse(), quotas);
+    const [beExecCell] = collectElements(container, (el) => el.attributes['data-scene-cell'] === 'backend_core.execute');
+    assert(beExecCell);
+    await openModelPicker(beExecCell);
+    const rows = collectElements(container.ownerDocument.body, (el) =>
+      el.hasAttribute('data-model-picker-option'));
+    expect(rows.map((el) => el.getAttribute('data-model-picker-option'))).toEqual([
+      'codex_sub:gpt-6.2-astra', 'codex_sub:gpt-6.2-sol', 'dsh_opencode:effortless-model', 'claude_sub:claude-fable-5-2',
+    ]);
+    expect(rows.at(-1)?.textContent).toContain('Cooling down');
+    expect(rows[0].textContent).not.toContain('Cooling down');
   });
 });

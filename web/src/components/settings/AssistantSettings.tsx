@@ -2,7 +2,9 @@ import './AssistantSettings.css';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
 import { assistantApi, assistantModelsFromError, type AssistantApiClient } from '../assistant/api';
+import { useAssistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import {
   DEFAULT_MEMORY_INJECT_CHARS, tierFromDecision,
@@ -269,6 +271,7 @@ export function AssistantSettings({
   client, openCodeClient, running = false, onProfileSaved, onToast,
 }: AssistantSettingsProps) {
   const { locale } = useI18n();
+  const assistantState = useAssistantStore();
   const copy = ASSISTANT_STRINGS[locale];
   const settings = copy.settings;
   const effortNames = MESSAGES[locale].settings.effortNames as Record<string, string>;
@@ -742,6 +745,20 @@ export function AssistantSettings({
     && modelsError.baseUrl === draft.api.base_url;
   const destination = destinationFor(draft, config, models);
   const keyValue = keyEditing ? keyDraft : (config?.api_key_masked ?? '');
+  const nowSec = Date.now() / 1000;
+  const sortContext = {
+    cooldownProviders: activeCooldowns(buildProviderQuotaView({
+      cooldowns: Object.values(assistantState.quotas).flatMap((entry) => {
+        const quota = entry?.quota;
+        return quota ? [{
+          provider: quota.provider, cooldown_until: quota.cooldown_until ?? 0, consecutive_429s: 0,
+          reset_at: null, quota_kind: 'window_cooldown', rate_limit_summary: '',
+        }] : [];
+      }),
+      nowSec,
+    })).map((entry) => entry.provider),
+    nowSec,
+  };
 
   // One shared look with the other settings sections: titled cards of rows, wide controls stacked under their text.
   const select = (fieldId: string, label: string, control: ReactNode, description?: ReactNode) =>
@@ -816,6 +833,7 @@ export function AssistantSettings({
               ariaLabel={copy.model}
               value={draft.cli.model}
               options={cliModelOptions}
+              sortContext={sortContext}
               onChange={(value) => {
                 const model = selectedCli.models.find((option) => option.id === value);
                 if (model && model.id !== draft.cli.model) chooseCliModel(model);
@@ -918,6 +936,7 @@ export function AssistantSettings({
             ariaLabel={copy.model}
             value={draft.api.model}
             options={apiModelOptions}
+            sortContext={sortContext}
             onChange={(value) => {
               const model = apiModels.find((option) => option.id === value);
               if (model && model.id !== draft.api.model) chooseApiModel(model);

@@ -10,6 +10,7 @@ import type { BudgetProfile, RoleConfig, RunLimitKey, RunLimits } from '../../ty
 import { derivePreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import { sameWorkspace } from '../../lib/workspaceEvents';
 import { notifyLandingData } from '../../lib/locationLanding';
+import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
@@ -26,7 +27,8 @@ import {
 export interface ProjectDefaultsProps {
   locale?: Locale;
   client: Pick<BatonApiClient, 'getRolesConfig' | 'updateRole' | 'updateRolesConfig' | 'setBudgetProfile' | 'updateRunLimits'>
-    & Partial<Pick<BatonApiClient, 'getModelCatalog' | 'syncModelCatalog' | 'queryModelUpgrades' | 'setUnattendedConfig'>>;
+    & Partial<Pick<BatonApiClient, 'getModelCatalog' | 'syncModelCatalog' | 'queryModelUpgrades' | 'setUnattendedConfig'
+      | 'cachedQuotas'>>;
   defaultsVersion?: number;
   onToast(message: string, kind?: 'ok' | 'err'): void;
   onSaved?: () => void;
@@ -237,6 +239,14 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     ? limitKeys.filter((key) => (config.limits?.[key] ?? 0) > 0)
       .map((key) => `${limitsCopy.fields[key]} ${config.limits?.[key]}`).join(' · ')
     : layout.limitsSummaryNone;
+  const nowSec = Date.now() / 1000;
+  const sortContext = {
+    cooldownProviders: activeCooldowns(buildProviderQuotaView({
+      cooldowns: client.cachedQuotas?.() ?? [], nowSec,
+    })).map((entry) => entry.provider),
+    subscriptionOnly: config?.policies?.subscription_only,
+    nowSec,
+  };
 
   return (
     <>
@@ -571,6 +581,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                         ariaLabel={`${copy.model} (${copy.scope})`}
                         value={parsed.model}
                         options={modelOptions}
+                        sortContext={sortContext}
                         allowCustom
                         disabled={saving !== null}
                         onChange={(value) => {

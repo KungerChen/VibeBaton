@@ -5,7 +5,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { closeAllOverlays, hasActiveOverlay, useOverlay } from '../../lib/overlay';
 import { collectElements, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { resolveAssistantConnection } from './AssistantRoot';
-import { createAssistantStore, type AssistantStore } from './assistantStore';
+import { createAssistantStore, type AssistantState, type AssistantStore } from './assistantStore';
 import { AssistantToolbar, assistantChoices, type AssistantControls } from './AssistantToolbar';
 import type { AssistantConfig, AssistantModelOption, AssistantModelsResponse } from './types';
 
@@ -43,6 +43,7 @@ interface MountOptions {
   config?: AssistantConfig;
   models?: AssistantModelsResponse;
   telemetry?: NonNullable<ReturnType<AssistantStore['getSnapshot']>['telemetry']>;
+  quotas?: AssistantState['quotas'];
 }
 
 async function mount(options: MountOptions = {}) {
@@ -56,7 +57,13 @@ async function mount(options: MountOptions = {}) {
   const select = vi.fn(async (_choice: Choice, _effort: string | null) => {});
   const controls: AssistantControls = { choices: assistantChoices(config, models, connection), select };
   const baseSnapshot = baseStore.getSnapshot();
-  const snapshot = options.telemetry ? { ...baseSnapshot, telemetry: options.telemetry } : null;
+  const snapshot = options.telemetry || options.quotas
+    ? {
+      ...baseSnapshot,
+      ...(options.telemetry ? { telemetry: options.telemetry } : {}),
+      ...(options.quotas ? { quotas: options.quotas } : {}),
+    }
+    : null;
   const store = snapshot
     ? Object.assign(Object.create(baseStore), { getSnapshot: () => snapshot }) as AssistantStore
     : baseStore;
@@ -395,6 +402,49 @@ test('the model picker portal is marked, ignores inside interaction and closes b
     expect(hasActiveOverlay()).toBe(true);
     await escape();
     expect(assistantClose).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('cached channel cooldowns sort that provider last in the model picker', async () => {
+  const models: AssistantModelsResponse = {
+    ...structuredClone(MODELS),
+    clis: [
+      {
+        name: 'codex_sub', tool: 'Codex', args: [], models: [
+          { id: 'gpt-6', label: 'GPT-6', efforts: ['low', 'high'] },
+          { id: 'gpt-7', label: 'GPT-7', efforts: ['low'] },
+        ],
+      },
+      {
+        name: 'claude_sub', tool: 'Claude', args: [], models: [
+          { id: 'claude-1', label: 'Claude 1', efforts: ['high'] },
+        ],
+      },
+    ],
+  };
+  const quotas: AssistantState['quotas'] = {
+    claude_sub: {
+      quota: {
+        provider: 'claude_sub', remaining_percent: null, reset_at: null,
+        cooldown_until: Date.now() / 1000 + 600, requests: null, monthly_cost_usd: null, unlimited: false,
+      },
+      loading: false, error: false,
+    },
+  };
+  const { doc, root, panel, click } = await mount({ models, quotas });
+  try {
+    const trigger = collectElements(panel, el => el.getAttribute('aria-haspopup') === 'listbox')[0];
+    await click(trigger);
+    const rows = () => collectElements(doc.body, el => el.getAttribute('role') === 'option');
+    expect(rows().map(el => el.getAttribute('data-model-picker-option'))).toEqual([
+      JSON.stringify(['cli', 'codex_sub', 'gpt-6']),
+      JSON.stringify(['cli', 'codex_sub', 'gpt-7']),
+      JSON.stringify(['cli', 'claude_sub', 'claude-1']),
+    ]);
+    expect(rows().at(-1)?.textContent).toContain('Cooling down');
+    expect(rows()[0].textContent).not.toContain('Cooling down');
   } finally {
     await act(async () => root.unmount());
   }
