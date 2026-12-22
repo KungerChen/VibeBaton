@@ -7,6 +7,8 @@ import { demoProviderHealth } from '../../data/demoConfig';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import type { WorkflowNode } from '../../types/graph';
+import { RightInspector } from '../RightInspector';
+import { useLabState } from '../lab/useLabState';
 import { EdgeEditor, NodeEditor } from './GraphEditor';
 
 function createDomHarness(locale: 'en' | 'zh' = 'en') {
@@ -248,5 +250,205 @@ describe('GraphEditor DSH hints and DoctorControl stability', () => {
     expect(markup).toContain(fields.sourceHandle);
     expect(markup).toContain(`placeholder="${fields.sourceHandlePlaceholder}"`);
     expect(markup).toContain(`placeholder="${fields.targetHandlePlaceholder}"`);
+  });
+
+  test.each([
+    ['gate_node', undefined],
+    ['merge_node', undefined],
+    ['router_node', undefined],
+    ['reviewer_node', 'milestone_reviewer'],
+  ] as const)('renders upstream writers and separation badge for %s review nodes', (type, role) => {
+    const node: WorkflowNode = {
+      id: 'review_1',
+      type,
+      label: 'Review',
+      ...(role ? { role } : {}),
+      position: { x: 0, y: 0 },
+      config: { provider: 'claude_sub', model: 'opus@high' },
+    };
+    const markup = renderToStaticMarkup(createElement(NodeEditor, {
+      node,
+      mode: 'local',
+      client: new BatonApiClient(),
+      providerListId: 'providers',
+      onUpdateNode: () => {},
+      onToast: () => {},
+      onDoctorResult: () => {},
+      reviewSeparation: {
+        policy: 'strict',
+        evaluated: true,
+        nodes: [{ node_id: 'review_1', upstream_writers: ['worker_a', 'worker_b'], status: 'conflict' }],
+      },
+    }));
+    const copy = MESSAGES.en.lab.reviewSeparation;
+    expect(markup).toContain(copy.title);
+    expect(markup).toContain(copy.upstreamWriters);
+    expect(markup).toContain('worker_a');
+    expect(markup).toContain('worker_b');
+    expect(markup).toContain(copy.conflict);
+  });
+
+  test.each(['en', 'zh'] as const)('shows notEvaluated for review nodes when separation is not evaluated in %s', async (locale) => {
+    const { container } = createDomHarness(locale);
+    const root = createRoot(container as unknown as HTMLElement);
+    try {
+      const node: WorkflowNode = {
+        id: 'gate_1',
+        type: 'gate_node',
+        label: 'Gate',
+        position: { x: 0, y: 0 },
+      };
+      await act(async () => {
+        root.render(createElement(I18nProvider, {
+          children: createElement(NodeEditor, {
+            node,
+            mode: 'demo',
+            client: new BatonApiClient(),
+            providerListId: 'providers',
+            onUpdateNode: () => {},
+            onToast: () => {},
+            onDoctorResult: () => {},
+            reviewSeparation: { evaluated: false },
+          }),
+        }));
+      });
+      expect(container.text).toContain(MESSAGES[locale].lab.reviewSeparation.title);
+      expect(container.text).toContain(MESSAGES[locale].lab.reviewSeparation.notEvaluated);
+      expect(container.text).not.toContain(MESSAGES[locale].lab.reviewSeparation.upstreamWriters);
+    } finally {
+      try {
+        act(() => root.unmount());
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  });
+
+  test('does not show the review separation panel for non-review nodes', () => {
+    const node: WorkflowNode = {
+      id: 'worker_1',
+      type: 'worker_node',
+      label: 'Worker',
+      position: { x: 0, y: 0 },
+    };
+    const markup = renderToStaticMarkup(createElement(NodeEditor, {
+      node,
+      mode: 'local',
+      client: new BatonApiClient(),
+      providerListId: 'providers',
+      onUpdateNode: () => {},
+      onToast: () => {},
+      onDoctorResult: () => {},
+      reviewSeparation: { evaluated: false },
+    }));
+    expect(markup).not.toContain(MESSAGES.en.lab.reviewSeparation.title);
+  });
+
+  test('shows evaluated upstream writers and conflict badge from useLabState graph through RightInspector', async () => {
+    vi.useFakeTimers();
+    const reviewSeparation = {
+      policy: 'strict' as const,
+      evaluated: true,
+      nodes: [{ node_id: 'gate', upstream_writers: ['worker_a', 'worker_b'], status: 'conflict' as const }],
+    };
+    const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url === '/api/health') return Response.json({ status: 'ok', version: 'test' });
+      if (url === '/api/presets') return Response.json({ presets: [] });
+      if (url === '/api/graph/validate') {
+        return Response.json({
+          valid: true, errors: [], warnings: [], entry_nodes: ['plan'], has_cycles: false,
+          review_separation: reviewSeparation,
+        });
+      }
+      if (url === '/api/graph/simulate') {
+        return Response.json({ status: 'completed', visited_nodes: [], trace: [] });
+      }
+      return Response.json({});
+    });
+    const client = new BatonApiClient('', fetchImpl);
+    await client.init();
+    const onToast = vi.fn();
+    let lab!: ReturnType<typeof useLabState>;
+    function Probe() {
+      lab = useLabState({ client, apiMode: 'local', active: true, locale: 'en', onToast });
+      return null;
+    }
+    const { container } = createDomHarness('en');
+    const root = createRoot(container as unknown as HTMLElement);
+    try {
+      await act(async () => { root.render(createElement(Probe)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(301); });
+
+      expect(lab.reviewSeparation).toEqual(reviewSeparation);
+      expect(lab.graph.nodes.find(({ id }) => id === 'gate')).toBeDefined();
+      const markup = renderToStaticMarkup(createElement(RightInspector, {
+        mode: 'local',
+        client,
+        graph: lab.graph,
+        selectedNodeId: 'gate',
+        selectedEdgeId: null,
+        onUpdateNode: () => {},
+        onUpdateEdge: () => {},
+        trace: [],
+        stepIndex: 0,
+        onJumpToStep: () => {},
+        onToast: () => {},
+      }));
+      expect(markup).toContain(MESSAGES.en.lab.reviewSeparation.upstreamWriters);
+      expect(markup).toContain('worker_a');
+      expect(markup).toContain('worker_b');
+      expect(markup).toContain(MESSAGES.en.lab.reviewSeparation.conflict);
+    } finally {
+      try {
+        act(() => root.unmount());
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+      }
+    }
+  });
+
+  test('shows not evaluated review separation from demo useLabState graph without server requests', async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn<typeof fetch>();
+    const client = new BatonApiClient('', fetchImpl);
+    const onToast = vi.fn();
+    let lab!: ReturnType<typeof useLabState>;
+    function Probe() {
+      lab = useLabState({ client, apiMode: 'demo', active: true, locale: 'en', onToast });
+      return null;
+    }
+    const { container } = createDomHarness('en');
+    const root = createRoot(container as unknown as HTMLElement);
+    try {
+      await act(async () => { root.render(createElement(Probe)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(301); });
+
+      expect(lab.reviewSeparation).toEqual({ evaluated: false });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      const markup = renderToStaticMarkup(createElement(RightInspector, {
+        mode: 'demo',
+        client,
+        graph: lab.graph,
+        selectedNodeId: 'gate',
+        selectedEdgeId: null,
+        onUpdateNode: () => {},
+        onUpdateEdge: () => {},
+        trace: [],
+        stepIndex: 0,
+        onJumpToStep: () => {},
+        onToast: () => {},
+      }));
+      expect(markup).toContain(MESSAGES.en.lab.reviewSeparation.notEvaluated);
+      expect(markup).not.toContain(MESSAGES.en.lab.reviewSeparation.upstreamWriters);
+    } finally {
+      try {
+        act(() => root.unmount());
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+      }
+    }
   });
 });
