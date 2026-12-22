@@ -256,6 +256,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
     const shown = editorField.current ? editor : null;
     const same = shown && sameEdit(shown, edit);
     if (shown && !same && editorText.current.trim()) return;
+    anchor.current = null;
     showEditor({ ...target, takeFocus: false, instance: same ? shown.instance : located.get(edit.path) ?? '',
       returnLine: same ? shown.returnLine : edit.end }, text);
     setOpen(edit.path, true);

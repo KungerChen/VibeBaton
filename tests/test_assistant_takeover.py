@@ -26,8 +26,7 @@ class TakeoverBriefTests(unittest.TestCase):
         self.run_id = self.store.create_run(self.repo, self.repo / "README.md")
         task = TaskSpec("T1", "Add the key", verify_cmd="pytest -q", allowed_paths=["src/a.py"])
         self.store.register_plan(self.run_id, PlanDAG("v1", "S", [MilestoneSpec("M1", "API", tasks=[task])]))
-        self.store.set_run_lineage(
-            self.run_id, parent_run_id=None, base_ref="main", start_sha=self.fixture.initial_sha)
+        self.store.set_run_lineage(self.run_id, parent_run_id=None, base_ref="main", start_sha=self.fixture.initial_sha)
         self.fixture.git("checkout", "-b", f"baton/runs/{self.run_id}")
         self.fixture.add_commit(".env", "KEY=1\n", "Private file")
         self.head = self.fixture.add_commit("src/a.py", "KEY = 1\n", "Add the key")
@@ -61,11 +60,13 @@ class TakeoverBriefTests(unittest.TestCase):
 
     def test_failed_run_redacts_secrets_and_skips_repaired_gates(self) -> None:
         self.store.update_task(self.run_id, "T1", status=TaskStatus.FAILED, last_error=f"push failed: {TOKEN}")
-        for command, code, output in (("ruff", 1, ""), ("ruff", 0, ""), (f"deploy {TOKEN}", 2, f"denied {TOKEN}")):
+        for command, code, output in (("ruff", 1, ""), ("ruff", 0, ""), (f"deploy {TOKEN}", 2, f"denied {TOKEN} Basic dXNlcjpwYXNz postgres://u:p@h/db")):
             self.log_gate(command, code, output)
         for locale in ("en", "zh"):
             brief = self.brief(RunStatus.FAILED, locale)
-            self.assertNotIn(TOKEN, json.dumps(brief))
+            dumped = json.dumps(brief)
+            for secret in (TOKEN, "dXNlcjpwYXNz", "u:p@h"):
+                self.assertNotIn(secret, dumped)
             self.assertEqual([gate["command"] for gate in brief["failed_gates"]], ["deploy [REDACTED]"])
             self.assertIn("denied [REDACTED]", brief["failed_gates"][0]["output_tail"])
             self.assertIn("push failed: [REDACTED]", brief["markdown"])

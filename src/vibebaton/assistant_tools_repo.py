@@ -568,17 +568,21 @@ def _get_project_conventions(context: ToolContext, arguments: Mapping[str, objec
             with path.open("rb") as source:
                 raw = source.read(_CONVENTION_BYTES + 1)
         except (OSError, ValueError, RuntimeError, RepoPathError):
-            (skipped if (root / relative).exists() or (root / relative).is_symlink() else missing).append(relative)
+            try:
+                is_present = (root / relative).exists() or (root / relative).is_symlink()
+            except OSError:
+                is_present = True
+            (skipped if is_present else missing).append(relative)
             continue
         if b"\x00" in raw:
             skipped.append(relative)
             continue
         raw, over_bytes = raw[:_CONVENTION_BYTES], len(raw) > _CONVENTION_BYTES
-        text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        text = raw.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
         lines = _text_lines(case_export.redact_secrets(text, None)[0])
         lines, over_lines = lines[:_CONVENTION_LINES], len(lines) > _CONVENTION_LINES
         body = "\n".join(lines)
-        unfenced = re.sub(r"(?ms)^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", "", body)
+        unfenced = re.sub(r"(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", "", body)
         headings = [m.group(1).strip() for m in re.finditer(r"(?m)^[ \t]*#{1,6}\s+(.+)", unfenced)]
         headings, over_headings = headings[:_CONVENTION_HEADINGS], len(headings) > _CONVENTION_HEADINGS
         excerpt, over_excerpt = body[:_CONVENTION_EXCERPT], len(body) > _CONVENTION_EXCERPT

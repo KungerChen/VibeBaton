@@ -409,8 +409,13 @@ register_action(ActionDef(
 
 
 def _signoff_state(params: Mapping[str, object], ctx: ActionContext) -> tuple[str, str]:
-    run = ctx.server.store.get_run(_workspace_run_id(params, ctx))
-    if run is None or run["status"] != RunStatus.READY_FOR_FINAL_GATE.value or not run["result_sha"]:
+    run_id = params.get("run_id")
+    run = ctx.server.store.get_run(run_id, recover_stale=False) if isinstance(run_id, str) and run_id else None
+    if not isinstance(run_id, str) or not run_id:
+        raise ActionError("invalid_params")
+    if run is None:
+        raise ActionError("unknown_run")
+    if run["status"] != RunStatus.READY_FOR_FINAL_GATE.value or not run["result_sha"]:
         raise ActionError("run_not_ready_for_signoff")
     return run["status"], run["result_sha"]
 
@@ -428,7 +433,7 @@ def _validate_signoff_annotation(params: Mapping[str, object], ctx: ActionContex
     _signoff_state(params, ctx)
     try:
         path = validate_relative_filter_path(path)
-        diff = signoff_diff.run_diff(ctx.server.store, ctx.server.store.get_run(params["run_id"]), file=path)
+        diff = signoff_diff.run_diff(ctx.server.store, ctx.server.store.get_run(params["run_id"], recover_stale=False), file=path)
     except (RepoPathError, signoff_diff.UnknownDiffFile) as exc:
         raise ActionError("invalid_path") from exc
     except (signoff_diff.DiffUnavailable, GitError) as exc:

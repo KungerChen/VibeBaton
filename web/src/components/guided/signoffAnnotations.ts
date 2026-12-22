@@ -283,6 +283,7 @@ export function useSignoffAnnotations({ workspace, runId, headSha, enabled }: Si
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
   const heldEdits = useRef<DraftScope & { items: readonly PendingEdit[] } | null>(null);
+  const stagedWhileDisabled = useRef(false);
   /** The current run's edits, read from storage on first use; null when never loaded. */
   const loadEdits = useCallback(() => {
     const scope = live.current;
@@ -298,6 +299,10 @@ export function useSignoffAnnotations({ workspace, runId, headSha, enabled }: Si
     if (!enabled) return;
     const scope = { workspace, runId, headSha };
     loadEdits();
+    if (stagedWhileDisabled.current) {
+      stagedWhileDisabled.current = false;
+      setStagedEdits((count) => count + 1);
+    }
     const current = latestDraft.current;
     // Turned off and on again (the page was busy): keep what is in memory instead of reading again.
     if (current && covers(current, scope) && current.workspace === workspace) return;
@@ -373,7 +378,12 @@ export function useSignoffAnnotations({ workspace, runId, headSha, enabled }: Si
   useEffect(() => {
     const receive = (event: Event) => {
       const { edit, ...scope } = (event as CustomEvent<DraftScope & { edit: PendingEdit }>).detail;
-      if (!live.current.enabled || !covers(scope, live.current)) return;
+      if (!covers(scope, live.current)) return;
+      if (!live.current.enabled) {
+        heldEdits.current = null;
+        stagedWhileDisabled.current = true;
+        return;
+      }
       // Text whose own write failed is only in memory, so the stored draft may lack it.
       const held = readEdit(edit)?.text ?? '';
       replaceEdit(edit, [{ ...edit, text: edit.text.includes(held) ? edit.text : appended(held, edit.text) }]);

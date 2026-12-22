@@ -19,11 +19,7 @@ import type {
 } from './types';
 
 const STREAM_CONNECTION = {
-  channel: 'api',
-  provider: 'custom',
-  model: 'fixture-model',
-  tierDecision: 'query_on_demand_stream',
-  dataDestination: 'model.example',
+  channel: 'api', provider: 'custom', model: 'fixture-model', tierDecision: 'query_on_demand_stream', dataDestination: 'model.example',
 } as const;
 
 const WORKSPACE = { path: 'D:\\Projects\\first', generation: 7 };
@@ -37,10 +33,7 @@ const PREVIEW: CardView = {
   afterRepoRead: false, relaxing: false, status: 'pending',
 };
 const NEXT_PREVIEW = { ...PREVIEW, cardId: 'preview-2', action: 'set_project_limits' } as const;
-const MODE_PAIRS: [ConversationMode, ConversationMode][] = [
-  ['project', 'temporary'],
-  ['temporary', 'project'],
-];
+const MODE_PAIRS: [ConversationMode, ConversationMode][] = [['project', 'temporary'], ['temporary', 'project']];
 
 function scriptedChats() {
   const turns: { emit(event: ChatEvent): void; finish(): void; chat: AssistantChat }[] = [];
@@ -68,22 +61,12 @@ function primaryLabels(container: TestElement): string[] {
 }
 
 function continueControls(container: TestElement): TestElement[] {
-  return collectElements(container, (element) =>
-    (element.tagName === 'BUTTON' || element.tagName === 'A')
-    && /继续|continue|resume/i.test(element.textContent));
+  return collectElements(container, (el) => (el.tagName === 'BUTTON' || el.tagName === 'A') && /继续|continue|resume/i.test(el.textContent));
 }
 
-afterEach(() => {
-  unmountAll();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+afterEach(() => { unmountAll(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-async function mountPanel(
-  store: AssistantStore,
-  options: { typewriter?: boolean; reducedMotion?: boolean; locale?: Locale } = {},
-) {
+async function mountPanel(store: AssistantStore, options: { typewriter?: boolean; reducedMotion?: boolean; locale?: Locale } = {}) {
   return mountAssistant(createElement(AssistantPanel, { store, locale: options.locale ?? 'en' }), options);
 }
 
