@@ -204,7 +204,13 @@ async function mountDiffViewer(overrides: Partial<HarnessProps> = {}, storage?: 
   const open = async (path: string) => {
     if (!isOpen(path)) await click(action(section(path), 'toggle'));
   };
-  return { container, props, rerender, all, sections, section, inside, action, lineButton, click, keyDown, textarea, type,
+  /** Opens the file and writes a note on one line, without saving it. */
+  const write = async (path: string, side: string, line: number, text: string) => {
+    await open(path);
+    await click(lineButton(path, side, line));
+    await type(text);
+  };
+  return { container, props, write, rerender, all, sections, section, inside, action, lineButton, click, keyDown, textarea, type,
     hasField: () => textarea() !== undefined, button, editorTitle, isOpen, open, text: () => container.textContent };
 }
 
@@ -464,7 +470,7 @@ describe('line notes', () => {
     await view.click(button);
     expect(view.text()).toContain(EN.rangeNew(12, 12));
     await view.type('  Why the new call?  ');
-    await view.click(view.all((el) => el.attributes['data-action'] === 'save')[0]);
+    await view.click(view.button('save'));
     expect(controller.annotations).toEqual([expect.objectContaining({
       path: 'src/core.py', side: 'new', start: 12, end: 12, text: 'Why the new call?', quote: '+    new_call()',
     })]);
@@ -484,7 +490,7 @@ describe('line notes', () => {
     await view.click(view.lineButton('src/core.py', 'old', 13), { shiftKey: true });
     expect(view.text()).toContain(EN.rangeOld(11, 13));
     await view.type('Both calls were removed.');
-    await view.click(view.all((el) => el.attributes['data-action'] === 'save')[0]);
+    await view.click(view.button('save'));
     expect(controller.annotations[0]).toMatchObject({
       side: 'old', start: 11, end: 13, quote: '-    old_call()\n     keep()\n-    old_other()',
     });
@@ -492,7 +498,7 @@ describe('line notes', () => {
     await view.click(view.lineButton('src/core.py', 'new', 12));
     await view.click(view.lineButton('src/core.py', 'new', 10), { shiftKey: true });
     await view.type('Whole function.');
-    await view.click(view.all((el) => el.attributes['data-action'] === 'save')[0]);
+    await view.click(view.button('save'));
     expect(controller.annotations[1]).toMatchObject({
       side: 'new', start: 10, end: 12, quote: ' def run():\n     keep()\n+    new_call()',
     });
@@ -519,8 +525,7 @@ describe('line notes', () => {
     const view = await mountDiffViewer({}, seeded([note({ id: 'n9', path: 'src/retry.py', start: 1, end: 1, text: 'Retry note.' })]));
     await view.open('src/core.py');
     await view.open('src/retry.py');
-    await view.click(view.lineButton('src/core.py', 'old', 11));
-    await view.type('First.');
+    await view.write('src/core.py', 'old', 11, 'First.');
     await view.click(view.button('save'));
     await view.click(view.lineButton('src/core.py', 'old', 13), { shiftKey: true });
     expect(view.editorTitle()).toBe(EN.rangeOld(13, 13));
@@ -537,16 +542,13 @@ describe('line notes', () => {
 
   test('cancel closes the field without a note; Esc does the same; both hand focus back to the line', async () => {
     const view = await mountDiffViewer();
-    await view.open('src/core.py');
-    await view.click(view.lineButton('src/core.py', 'old', 11));
-    await view.type('Never mind.');
+    await view.write('src/core.py', 'old', 11, 'Never mind.');
     await view.click(view.button('cancel'));
     expect(view.hasField()).toBe(false);
     expect(controller.annotations).toEqual([]);
     expect(hasFocus(view.lineButton('src/core.py', 'old', 11))).toBe(true);
 
-    await view.click(view.lineButton('src/core.py', 'new', 10));
-    await view.type('Dropped.');
+    await view.write('src/core.py', 'new', 10, 'Dropped.');
     await view.keyDown(view.textarea(), 'Escape', { nativeEvent: { isComposing: true }, keyCode: 229 });
     expect(view.hasField()).toBe(true);
     await view.keyDown(view.textarea(), 'Escape');
@@ -579,8 +581,7 @@ describe('line notes', () => {
     const view = await mountDiffViewer({}, seeded([note({ id: 'n9', path: 'src/retry.py', start: 1, end: 1, text: 'Earlier note.' })]));
     await view.open('src/core.py');
     await view.open('src/retry.py');
-    await view.click(view.lineButton('src/core.py', 'new', 12));
-    await view.type('Half written');
+    await view.write('src/core.py', 'new', 12, 'Half written');
     await view.rerender({ canAnnotate: false });
     expect(view.hasField()).toBe(false);
     expect(view.all((el) => 'data-line-side' in el.attributes).length).toBe(0);
@@ -640,7 +641,7 @@ describe('line notes', () => {
     await view.click(view.inside(view.section('src/core.py'), (el) => el.attributes['data-action'] === 'edit')[0]);
     expect(propsOf(view.textarea()).value).toBe('Why the new call?');
     await view.type('Why not keep the old call?');
-    await view.click(view.all((el) => el.attributes['data-action'] === 'save')[0]);
+    await view.click(view.button('save'));
     expect(controller.annotations[0].text).toBe('Why not keep the old call?');
 
     await view.click(view.action(view.section('src/core.py'), 'toggle'));
@@ -695,7 +696,7 @@ describe('line notes', () => {
     const view = await mountDiffViewer();
     await view.open('src/core.py');
     await view.click(view.lineButton('src/core.py', 'new', 10));
-    const save = () => view.all((el) => el.attributes['data-action'] === 'save')[0];
+    const save = () => view.button('save');
     expect(save().hasAttribute('disabled')).toBe(true);
     await view.type('x'.repeat(MAX_ANNOTATION_CHARS + 1));
     expect(save().hasAttribute('disabled')).toBe(true);
@@ -746,9 +747,8 @@ describe('line notes', () => {
     const view = await mountDiffViewer();
     await view.open('src/core.py');
     expect(view.text()).toContain(EN.storageUnavailable);
-    await view.click(view.lineButton('src/core.py', 'new', 12));
-    await view.type('Kept in memory.');
-    await view.click(view.all((el) => el.attributes['data-action'] === 'save')[0]);
+    await view.write('src/core.py', 'new', 12, 'Kept in memory.');
+    await view.click(view.button('save'));
     expect(controller.annotations).toHaveLength(1);
     const withStorage = await mountDiffViewer({}, memoryStorage());
     expect(withStorage.text()).not.toContain(EN.storageUnavailable);
@@ -759,8 +759,7 @@ describe('line notes', () => {
     const view = await mountDiffViewer({}, storage);
     await view.open('src/core.py');
     expect(view.text()).not.toContain(EN.storageUnavailable);
-    await view.click(view.lineButton('src/core.py', 'new', 12));
-    await view.type('Not saved here.');
+    await view.write('src/core.py', 'new', 12, 'Not saved here.');
     await view.click(view.button('save'));
     expect(storage.setItem).toHaveBeenCalled();
     expect(view.text()).toContain(EN.storageUnavailable);
@@ -828,15 +827,13 @@ describe('unsaved edits', () => {
 
   test('a widened range takes its text along unless that range has its own', async () => {
     const view = await mountDiffViewer({}, withEdits([pending({ start: 10, end: 13, text: 'Its own' }), pending()]));
-    await view.click(view.lineButton('src/core.py', 'new', 11));
-    await view.type('Moves');
+    await view.write('src/core.py', 'new', 11, 'Moves');
     await view.click(view.lineButton('src/core.py', 'new', 10), { shiftKey: true });
     expect([view.editorTitle(), typed(view)]).toEqual([EN.rangeNew(10, 11), 'Moves']);
     expect(controller.readEdit(pending({ start: 11, end: 11 }))).toBeNull();
     expect(controller.readEdit(pending({ start: 10, end: 11 }))).toMatchObject({ text: 'Moves', quote: ' def run():\n     keep()' });
 
-    await view.click(view.lineButton('src/core.py', 'new', 13));
-    await view.type('Stays');
+    await view.write('src/core.py', 'new', 13, 'Stays');
     await view.click(view.lineButton('src/core.py', 'new', 10), { shiftKey: true });
     expect(typed(view)).toBe('Its own');
     expect(controller.readEdit(pending({ start: 13, end: 13 }))?.text).toBe('Stays');
@@ -900,8 +897,7 @@ describe('unsaved edits', () => {
     expect([view.hasField(), view.isOpen('src/core.py')]).toEqual([false, false]);
     await view.rerender({ canAnnotate: true });
     expect(typed(view)).toBe('Half written');
-    await view.click(view.lineButton('src/core.py', 'new', 10));
-    await view.type('Mine');
+    await view.write('src/core.py', 'new', 10, 'Mine');
     const toggle = view.action(view.section('src/core.py'), 'toggle');
     toggle.focus();
     await view.rerender({ canAnnotate: false });
@@ -931,9 +927,7 @@ describe('unsaved edits', () => {
   ] as [string, Partial<PendingEdit>][])('an edit whose %s shows nowhere and breaks nothing', async (_label, overrides) => {
     const view = await mountDiffViewer({}, withEdits([pending(overrides)]));
     expect(view.hasField()).toBe(false);
-    await view.open('src/core.py');
-    await view.click(view.lineButton('src/core.py', 'new', 10));
-    await view.type('Still works');
+    await view.write('src/core.py', 'new', 10, 'Still works');
     await view.click(view.button('save'));
     expect(controller.annotations.map(({ text }) => text)).toEqual(['Still works']);
   });

@@ -1,6 +1,5 @@
 import { ReactFlowProvider, type NodeProps } from '@xyflow/react';
 import { act, createElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { afterEach, describe, expect, test, vi } from 'vitest';
@@ -15,6 +14,7 @@ import type {
   WorkflowRecommendation,
 } from '../api/client';
 import { MESSAGES } from '../i18n/messages';
+import { collectElements, mount, propsOf, TestElement, unmountAll, type TestNode } from '../testSupport/reactDom';
 import type { LiveRunSnapshot, RunListItem } from '../types/graph';
 import {
   GuidedBrainstormStep,
@@ -235,26 +235,13 @@ function extractTokenMaps(css: string) {
   const darkVars: Record<string, string> = {};
   const themeInlineVars: Record<string, string> = {};
 
-  for (const block of blocks) {
-    if (selectorMatchesToken(block.selector, ':root')) {
-      for (const [prop, val] of parseDeclarations(block.body)) {
-        if (prop.startsWith('--')) rootVars[prop] = val;
-      }
-    }
-    if (selectorMatchesToken(block.selector, "[data-theme='light']")) {
-      for (const [prop, val] of parseDeclarations(block.body)) {
-        if (prop.startsWith('--')) lightVars[prop] = val;
-      }
-    }
-    if (selectorMatchesToken(block.selector, "[data-theme='dark']")) {
-      for (const [prop, val] of parseDeclarations(block.body)) {
-        if (prop.startsWith('--')) darkVars[prop] = val;
-      }
-    }
-    if (/^@theme\s+inline$/i.test(block.selector.trim())) {
-      for (const [prop, val] of parseDeclarations(block.body)) {
-        if (prop.startsWith('--')) themeInlineVars[prop] = val;
-      }
+  const targets = [[':root', rootVars], ["[data-theme='light']", lightVars], ["[data-theme='dark']", darkVars]] as const;
+
+  for (const { selector, body } of blocks) {
+    const maps = targets.filter(([target]) => selectorMatchesToken(selector, target)).map(([, vars]) => vars);
+    if (/^@theme\s+inline$/i.test(selector.trim())) maps.push(themeInlineVars);
+    for (const [prop, val] of parseDeclarations(body)) {
+      if (prop.startsWith('--')) for (const vars of maps) vars[prop] = val;
     }
   }
 
@@ -426,53 +413,19 @@ describe('WCAG 2.1 contrast ratios in light and dark themes', () => {
     ['light', lightVars],
     ['dark', darkVars],
   ] as const)('%s theme status, primary, selected and ring tokens satisfy WCAG contrast', (themeName, vars) => {
-    const background = resolveColorHex(vars, '--background');
-    const card = resolveColorHex(vars, '--card');
+    const expectContrast = (foreground: string, background: string, minimum: number) => {
+      const [fg, bg] = [resolveColorHex(vars, foreground), resolveColorHex(vars, background)];
+      expect(contrastRatio(fg, bg), `${themeName} ${foreground} (${fg}) vs ${background} (${bg})`).toBeGreaterThanOrEqual(minimum);
+    };
 
     for (const status of STATUS_NAMES) {
-      const fg = resolveColorHex(vars, `--status-${status}`);
-      const soft = resolveColorHex(vars, `--status-${status}-soft`);
-      expect(
-        contrastRatio(fg, background),
-        `${themeName} --status-${status} (${fg}) vs --background (${background})`,
-      ).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(fg, card),
-        `${themeName} --status-${status} (${fg}) vs --card (${card})`,
-      ).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatio(fg, soft),
-        `${themeName} --status-${status} (${fg}) vs --status-${status}-soft (${soft})`,
-      ).toBeGreaterThanOrEqual(4.5);
+      for (const background of ['--background', '--card', `--status-${status}-soft`]) {
+        expectContrast(`--status-${status}`, background, 4.5);
+      }
     }
-
-    const primary = resolveColorHex(vars, '--primary');
-    const primaryFg = resolveColorHex(vars, '--primary-foreground');
-    expect(
-      contrastRatio(primaryFg, primary),
-      `${themeName} --primary-foreground vs --primary`,
-    ).toBeGreaterThanOrEqual(4.5);
-
-    const selectedBg = resolveColorHex(vars, '--selected-bg');
-    const selectedFg = resolveColorHex(vars, '--selected-fg');
-    expect(
-      contrastRatio(selectedFg, selectedBg),
-      `${themeName} --selected-fg vs --selected-bg`,
-    ).toBeGreaterThanOrEqual(4.5);
-
-    const ring = resolveColorHex(vars, '--ring');
-    expect(
-      contrastRatio(ring, background),
-      `${themeName} --ring vs --background`,
-    ).toBeGreaterThanOrEqual(3.0);
-    expect(
-      contrastRatio(ring, card),
-      `${themeName} --ring vs --card`,
-    ).toBeGreaterThanOrEqual(3.0);
-    expect(
-      contrastRatio(ring, resolveColorHex(vars, '--canvas-bg')),
-      `${themeName} --ring vs --canvas-bg`,
-    ).toBeGreaterThanOrEqual(3.0);
+    expectContrast('--primary-foreground', '--primary', 4.5);
+    expectContrast('--selected-fg', '--selected-bg', 4.5);
+    for (const background of ['--background', '--card', '--canvas-bg']) expectContrast('--ring', background, 3.0);
   });
 });
 
@@ -545,6 +498,11 @@ const STATUS_WAITING_ALLOWED_FILES = new Set([
   'components/guided/ReadinessCapsule.css',
 ]);
 
+const STATUS_ALLOWED_FILES: Record<StatusColorToken, ReadonlySet<string>> = {
+  '--status-passed': STATUS_PASSED_ALLOWED_FILES,
+  '--status-waiting': STATUS_WAITING_ALLOWED_FILES,
+};
+
 const LEGACY_STATUS_ALIAS_DECLARATIONS = [
   {
     path: 'components/ui/MarkdownView.css',
@@ -602,9 +560,8 @@ function statusAliasFileViolations(
   path: string,
   raw: string,
   statusToken: StatusColorToken,
-  allowedFiles: ReadonlySet<string>,
 ): string[] {
-  if (allowedFiles.has(path)) return [];
+  if (STATUS_ALLOWED_FILES[statusToken].has(path)) return [];
 
   if (path.endsWith('.css')) {
     const remaining = new Map<string, number>();
@@ -795,18 +752,11 @@ describe('Source scan across web/src', () => {
     for (const alias of ['--warning', '--error', '--success'] as const) {
       expect(shadowedAliases(`.assistant-root { @media print { ${alias}: red; & .child { color: inherit; } } }`))
         .toEqual([alias]);
-      expect(
-        shadowedAliases(`.assistant-root { ${alias}: var(--primary); & .child { color: inherit; } }`),
-        alias,
-      ).toEqual([alias]);
-      expect(
-        shadowedAliases(`.assistant-root { & .child { color: inherit; } ${alias}: var(--primary); }`),
-        alias,
-      ).toEqual([alias]);
-      expect(
-        shadowedAliases(`.assistant-root { & .child { ${alias}: var(--primary); color: inherit; } }`),
-        alias,
-      ).toEqual([alias]);
+      for (const body of [
+        `${alias}: var(--primary); & .child { color: inherit; }`,
+        `& .child { color: inherit; } ${alias}: var(--primary);`,
+        `& .child { ${alias}: var(--primary); color: inherit; }`,
+      ]) expect(shadowedAliases(`.assistant-root { ${body} }`), alias).toEqual([alias]);
     }
     expect(shadowedAliases(`
       /* .assistant-root { --warning: var(--primary); --error: var(--primary); --success: var(--primary); } */
@@ -825,7 +775,7 @@ describe('Source scan across web/src', () => {
 
     for (const [path, raw] of nonTestSources) {
       disallowedFiles.push(
-        ...statusAliasFileViolations(path, raw, '--status-passed', STATUS_PASSED_ALLOWED_FILES),
+        ...statusAliasFileViolations(path, raw, '--status-passed'),
       );
 
       if (path === 'components/guided/GuidedSignOffPanel.css') {
@@ -850,7 +800,7 @@ describe('Source scan across web/src', () => {
 
     for (const [path, raw] of nonTestSources) {
       disallowedWaitingFiles.push(
-        ...statusAliasFileViolations(path, raw, '--status-waiting', STATUS_WAITING_ALLOWED_FILES),
+        ...statusAliasFileViolations(path, raw, '--status-waiting'),
       );
       const clean = path.endsWith('.css') ? stripCssComments(raw) : stripTsComments(raw);
       if (path.endsWith('.css')) {
@@ -874,14 +824,14 @@ describe('Source scan across web/src', () => {
   });
 
   for (const prefix of ['@keyframes', '@-webkit-keyframes']) {
-    for (const [token, alias, allowed] of [
-      ['--status-passed', '--success', STATUS_PASSED_ALLOWED_FILES],
-      ['--status-waiting', '--warning', STATUS_WAITING_ALLOWED_FILES],
+    for (const [token, alias] of [
+      ['--status-passed', '--success'],
+      ['--status-waiting', '--warning'],
     ] as const) {
       for (const name of [token, alias]) {
         test(`file scan rejects ${name} in ${prefix}`, () => {
           const css = `${prefix} example { to { color: var(${name}); } }`;
-          expect(statusAliasFileViolations('components/assistant/AssistantRoot.css', css, token, allowed))
+          expect(statusAliasFileViolations('components/assistant/AssistantRoot.css', css, token))
             .not.toEqual([]);
         });
       }
@@ -894,47 +844,40 @@ describe('Source scan across web/src', () => {
         'components/ui/MarkdownView.css',
         ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true'] { color: var(--success, var(--foreground)); }",
         '--status-passed',
-        STATUS_PASSED_ALLOWED_FILES,
       ],
       [
         'components/assistant/assistantMetrics.css',
         ".assistant-compact-banner__bar[data-presentation='done'] .assistant-compact-banner__dot { background: var(--success); }",
         '--status-passed',
-        STATUS_PASSED_ALLOWED_FILES,
       ],
       [
         'components/assistant/assistantMetrics.css',
         '.assistant-quota-meter__fill[data-low] { background: var(--warning); }',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
       [
         'components/assistant/assistantMetrics.css',
         '.assistant-compact-banner__dot { background: var(--warning); }',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
       [
         'components/assistant/AssistantToolbar.css',
         '.assistant-tools__meters [data-alert="true"] { color: var(--warning); }',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
       [
         'components/assistant/AssistantToolbar.css',
         '.assistant-tools__rows button > span[data-warning="true"]:last-child { color: var(--warning); opacity: 1; }',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
       [
         'components/assistant/ContextPopover.tsx',
         '<span className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]" />',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
     ] as const;
-    for (const [path, raw, statusToken, allowedFiles] of allowedSamples) {
-      expect(statusAliasFileViolations(path, raw, statusToken, allowedFiles), `${path}: ${raw}`).toEqual([]);
+    for (const [path, raw, statusToken] of allowedSamples) {
+      expect(statusAliasFileViolations(path, raw, statusToken), `${path}: ${raw}`).toEqual([]);
     }
 
     const rejectedSamples = [
@@ -942,78 +885,66 @@ describe('Source scan across web/src', () => {
         'components/ui/MarkdownView.css',
         ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true'] { color: var(--success, var(--foreground)); }\n.example { color: var(--status-passed); }",
         '--status-passed',
-        STATUS_PASSED_ALLOWED_FILES,
       ],
       [
         'components/ui/MarkdownView.css',
         '.example { color: var(--success); }',
         '--status-passed',
-        STATUS_PASSED_ALLOWED_FILES,
       ],
       [
         'components/assistant/assistantMetrics.css',
         '.example { color: var(--status-passed); }',
         '--status-passed',
-        STATUS_PASSED_ALLOWED_FILES,
       ],
       [
         'components/assistant/assistantMetrics.css',
         '.example { color: var(--success); }',
         '--status-passed',
-        STATUS_PASSED_ALLOWED_FILES,
       ],
       [
         'components/assistant/AssistantToolbar.css',
         '.assistant-tools__meters [data-alert="true"] { color: var(--warning); }\n.example { color: var(--status-waiting); }',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
       [
         'components/assistant/AssistantToolbar.css',
         '.example { color: var(--warning); }',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
       [
         'components/assistant/assistantMetrics.css',
         '.example { color: var(--status-waiting); }',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
       [
         'components/assistant/assistantMetrics.css',
         '.example { color: var(--warning); }',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
       [
         'components/assistant/ContextPopover.tsx',
         '<span className="example bg-[var(--status-waiting)]" />',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
       [
         'components/assistant/ContextPopover.tsx',
         '<span className="example bg-[var(--warning)]" />',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
       [
         'components/assistant/ContextPopover.tsx',
         '<span className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]" /><span className="assistant-context-meter__tick absolute inset-y-0 w-0.5 rounded-full bg-[var(--warning)]" />',
         '--status-waiting',
-        STATUS_WAITING_ALLOWED_FILES,
       ],
     ] as const;
-    for (const [path, raw, statusToken, allowedFiles] of rejectedSamples) {
-      expect(statusAliasFileViolations(path, raw, statusToken, allowedFiles), `${path}: ${raw}`).not.toEqual([]);
+    for (const [path, raw, statusToken] of rejectedSamples) {
+      expect(statusAliasFileViolations(path, raw, statusToken), `${path}: ${raw}`).not.toEqual([]);
     }
 
     expect(statusAliasFileViolations(
       'components/ui/MarkdownView.css',
       ".markdown-view__code[data-copy-style='icon'] .markdown-view__copy[data-copied='true'] { color: var(--success, var(--foreground)); color: var(--success, var(--foreground)); }",
       '--status-passed',
-      STATUS_PASSED_ALLOWED_FILES,
     )).not.toEqual([]);
   });
 
@@ -1360,117 +1291,6 @@ describe('Phase 15 assistant surfaces', () => {
 // 6. One primary button per stage & status marks have text or icon
 // ---------------------------------------------------------------------------
 
-class TestNode {
-  childNodes: TestNode[] = [];
-  parentNode: TestNode | null = null;
-  nodeValue: string | null = null;
-  constructor(
-    public nodeType: number,
-    public nodeName: string,
-    public ownerDocument: TestDocument,
-  ) {}
-  appendChild(node: TestNode) {
-    node.parentNode?.removeChild(node);
-    this.childNodes.push(node);
-    node.parentNode = this;
-    return node;
-  }
-  removeChild(node: TestNode) {
-    this.childNodes.splice(this.childNodes.indexOf(node), 1);
-    node.parentNode = null;
-    return node;
-  }
-  insertBefore(node: TestNode, before: TestNode) {
-    node.parentNode?.removeChild(node);
-    this.childNodes.splice(this.childNodes.indexOf(before), 0, node);
-    node.parentNode = this;
-    return node;
-  }
-  get firstChild() {
-    return this.childNodes[0] ?? null;
-  }
-  get textContent(): string {
-    return this.nodeValue ?? this.childNodes.map((child) => child.textContent).join('');
-  }
-  set textContent(value: string) {
-    this.childNodes = [];
-    this.nodeValue = this.nodeType === 3 ? value : null;
-    if (this.nodeType !== 3 && value) this.appendChild(this.ownerDocument.createTextNode(value));
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
-
-class TestElement extends TestNode {
-  tagName: string;
-  namespaceURI = 'http://www.w3.org/1999/xhtml';
-  style: Record<string, string> = {};
-  attributes: Record<string, string> = {};
-  value = '';
-  checked = false;
-  selected = false;
-  disabled = false;
-  multiple = false;
-  constructor(tag: string, document: TestDocument) {
-    super(1, tag.toUpperCase(), document);
-    this.tagName = this.nodeName;
-  }
-  setAttribute(name: string, value: string) {
-    this.attributes[name] = String(value);
-  }
-  removeAttribute(name: string) {
-    delete this.attributes[name];
-  }
-  setAttributeNS(_namespace: string, name: string, value: string) {
-    this.setAttribute(name, value);
-  }
-  get options(): TestElement[] {
-    return this.childNodes.flatMap((child) =>
-      child instanceof TestElement ? (child.tagName === 'OPTION' ? [child] : child.options) : [],
-    );
-  }
-  focus() {
-    this.ownerDocument.activeElement = this;
-  }
-}
-
-class TestDocument {
-  nodeType = 9;
-  documentElement = new TestElement('html', this);
-  body = new TestElement('body', this);
-  activeElement: TestElement | null = this.body;
-  createElement(tag: string) {
-    return new TestElement(tag, this);
-  }
-  createElementNS(_namespace: string, tag: string) {
-    return this.createElement(tag);
-  }
-  createTextNode(value: string) {
-    const node = new TestNode(3, '#text', this);
-    node.nodeValue = value;
-    return node;
-  }
-  addEventListener() {}
-  removeEventListener() {}
-}
-
-function reactProps(node: TestNode): Record<string, unknown> {
-  const key = Object.keys(node).find((name) => name.startsWith('__reactProps$'));
-  return key ? (node as unknown as Record<string, Record<string, unknown>>)[key] : {};
-}
-
-function findTestNode(
-  root: TestNode,
-  predicate: (node: TestNode, props: Record<string, unknown>) => boolean,
-): TestNode | undefined {
-  if (predicate(root, reactProps(root))) return root;
-  for (const child of root.childNodes) {
-    const found = findTestNode(child, predicate);
-    if (found) return found;
-  }
-  return undefined;
-}
-
 function serializeTestNode(node: TestNode): string {
   if (node.nodeType === 3) return node.nodeValue ?? '';
   if (!(node instanceof TestElement)) return node.childNodes.map(serializeTestNode).join('');
@@ -1564,11 +1384,8 @@ function extractSpanByClass(html: string, classToken: string): string | null {
 }
 
 describe('One primary button per stage and accessible status marks', () => {
-  let root: Root | undefined;
-
   afterEach(() => {
-    if (root) act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -1588,21 +1405,6 @@ describe('One primary button per stage and accessible status marks', () => {
       }),
     );
     expect(countPrimaryButtons(initialHtml)).toBe(1);
-
-    const document = new TestDocument();
-    const storageData = new Map<string, string>();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', {
-      document,
-      HTMLIFrameElement: class {},
-      matchMedia: () => ({ matches: true }),
-      localStorage: {
-        getItem: (k: string) => storageData.get(k) ?? null,
-        setItem: (k: string, v: string) => void storageData.set(k, v),
-        removeItem: (k: string) => void storageData.delete(k),
-      },
-    });
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
     const turn = readyTurnResult();
     const session: GuidedSession = {
@@ -1658,38 +1460,30 @@ describe('One primary button per stage and accessible status marks', () => {
       })),
     };
 
-    const container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(
-        createElement(GuidedBrainstormStep, {
-          locale: 'en',
-          lineup: LINEUP,
-          onLaunched: vi.fn(),
-          api: emptyApi,
-          projectPath: '/repo',
-          services: services as never,
-        }),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    const launchBtn = findTestNode(
-      container,
-      (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes('guided-launch-bar__launch'),
+    const { container } = await mount(
+      createElement(GuidedBrainstormStep, {
+        locale: 'en',
+        lineup: LINEUP,
+        onLaunched: vi.fn(),
+        api: emptyApi,
+        projectPath: '/repo',
+        services: services as never,
+      }),
+      { setup: ({ win }) => { Object.assign(win, { matchMedia: () => ({ matches: true }) }); } },
     );
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    const byClass = (name: string) => collectElements(container, (el) => (el.attributes.class ?? '').split(' ').includes(name))[0];
+    const launchBtn = byClass('guided-launch-bar__launch');
     expect(launchBtn).toBeDefined();
     expect(countPrimaryButtons(serializeTestNode(container))).toBe(1);
 
     await act(async () => {
-      (reactProps(launchBtn!).onClick as () => void)();
+      (propsOf(launchBtn).onClick as () => void)();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    const confirmBtn = findTestNode(
-      container,
-      (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes('guided-launch-bar__confirm-start'),
-    );
+    const confirmBtn = byClass('guided-launch-bar__confirm-start');
     expect(confirmBtn).toBeDefined();
     expect(countPrimaryButtons(serializeTestNode(container))).toBe(1);
   });
@@ -1734,9 +1528,6 @@ describe('One primary button per stage and accessible status marks', () => {
     ['signoff', 'PAUSED'],
     ['signoff', 'READY_FOR_FINAL_GATE'],
   ] as const)('GuidedWorkbench in %s (%s) shows exactly one data-primary="true" button', async (stage, runStatus) => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
-
     const stored: GuidedSession = {
       schema_version: 1,
       active_stage: stage,
@@ -1824,30 +1615,25 @@ describe('One primary button per stage and accessible status marks', () => {
     } as unknown as BatonApiClient;
 
     let view: ReactNode = null;
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
-
     function Probe(props: GuidedWorkbenchProps) {
       view = useGuidedWorkbenchView(props);
       return null;
     }
 
-    await act(async () => {
-      root!.render(
-        createElement(Probe, {
-          locale: 'en',
-          client,
-          apiMode: 'local',
-          liveSnapshot: current,
-          onFollowRun: vi.fn(),
-          recentRuns,
-          syncStatus: 'synced',
-          controlsBusy: false,
-          onSelectRun: vi.fn(),
-          onChangeRun: vi.fn(async () => true),
-        }),
-      );
-    });
+    await mount(
+      createElement(Probe, {
+        locale: 'en',
+        client,
+        apiMode: 'local',
+        liveSnapshot: current,
+        onFollowRun: vi.fn(),
+        recentRuns,
+        syncStatus: 'synced',
+        controlsBusy: false,
+        onSelectRun: vi.fn(),
+        onChangeRun: vi.fn(async () => true),
+      }),
+    );
 
     const html = renderToStaticMarkup(view);
     expect(countPrimaryButtons(html), `${stage} (${runStatus}) primary button count`).toBe(1);

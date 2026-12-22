@@ -116,7 +116,6 @@ from .graph_schema import GraphValidationResult, WorkflowGraph, validate_graph
 from .interventions import count_human_interventions
 from .mcp_server import _spawn_detached_daemon
 from .notifier import AttentionEvent, AttentionNotifier, workspace_key
-from . import report as _report_module
 from .report import compute_run_telemetry, derive_briefing, derive_inbox, generate_battle_report, list_scope_deferrals
 from .unattended import PreviewChanged
 from .rfc_checker import check_rfc_readiness, extract_verification_commands, generate_structured_rfc
@@ -130,62 +129,6 @@ from .workflow_recommend import (
     build_readiness_snapshot, describe_unready_provider, estimate_project_size, evaluate_role_readiness,
     normalize_lineup, plan_flow, provider_hints, recommend_workflow, rescan_auth_decision, validate_launch_selection,
 )
-
-_compute_run_telemetry_from_store = compute_run_telemetry
-
-
-def _compute_run_telemetry_compat(
-    store_or_run: Any,
-    run_id_or_milestones: Any,
-    tasks: list[dict[str, Any]] | None = None,
-    events: list[dict[str, Any]] | None = None,
-    *,
-    now_ts: float | None = None,
-) -> dict[str, Any]:
-    """Accept both the store-backed API and the earlier recorded-snapshot API."""
-    if isinstance(store_or_run, dict) and isinstance(run_id_or_milestones, list) and tasks is not None and events is not None:
-        run = store_or_run
-        milestones = run_id_or_milestones
-        run_id = str(run.get("id") or "recorded-run")
-
-        class _RecordedStore:
-            def get_run(self, requested_run_id: str) -> dict[str, Any] | None:
-                return run if requested_run_id == run_id else None
-
-            def get_milestones(self, requested_run_id: str) -> list[dict[str, Any]]:
-                return milestones if requested_run_id == run_id else []
-
-            def get_tasks(self, requested_run_id: str) -> list[dict[str, Any]]:
-                return tasks if requested_run_id == run_id else []
-
-            def get_events(self, requested_run_id: str, *, limit: int = -1) -> list[dict[str, Any]]:
-                del limit
-                return events if requested_run_id == run_id else []
-
-        return _compute_run_telemetry_from_store(_RecordedStore(), run_id, now_ts=now_ts)
-    return _compute_run_telemetry_from_store(store_or_run, run_id_or_milestones, now_ts=now_ts)
-
-
-compute_run_telemetry = _compute_run_telemetry_compat
-_report_module.compute_run_telemetry = _compute_run_telemetry_compat
-
-_export_sanitized_case_current = case_export.export_sanitized_case
-
-
-def _export_sanitized_case_compat(
-    store_or_repo: Any,
-    run_id_or_store: Any,
-    legacy_run_id: str | None = None,
-    **options: Any,
-) -> dict[str, Any]:
-    """Keep the former ``(repo, store, run_id)`` call shape for recorded regression checks."""
-    if legacy_run_id is not None:
-        bundle = _export_sanitized_case_current(run_id_or_store, legacy_run_id, **options)
-        return {**bundle, "schema_version": 1}
-    return _export_sanitized_case_current(store_or_repo, run_id_or_store, **options)
-
-
-case_export.export_sanitized_case = _export_sanitized_case_compat
 
 _DESKTOP_LOGIN_PATH = "/api/remote-auth/desktop-login"
 # Planning, review and final-gate seats never execute tasks; every other configured role may be a task assignee.
@@ -2802,7 +2745,9 @@ def _run_snapshot(store: StateStore, run_id: str | None) -> _RunSnapshot:
     milestones = store.get_milestones(run["id"])
     tasks = store.get_tasks(run["id"])
     approval = _run_approval_state(store, store.get_decision_state(run["id"]))
-    telemetry = compute_run_telemetry(run, milestones, tasks, events)
+    telemetry = compute_run_telemetry(
+        store, run["id"], run=run, milestones=milestones, tasks=tasks, events=events,
+    )
     return {
         "run": run,
         "milestones": milestones,
@@ -5968,7 +5913,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             rid = str(run["id"])
             milestones = store.get_milestones(rid)
             tasks = store.get_tasks(rid)
-            telemetry = compute_run_telemetry(run, milestones, tasks, store.get_events(rid, limit=-1))
+            telemetry = compute_run_telemetry(
+                store, rid, run=run, milestones=milestones, tasks=tasks, events=store.get_events(rid, limit=-1),
+            )
             items.append(
                 {
                     "id": rid,

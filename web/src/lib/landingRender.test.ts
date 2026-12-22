@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, expect, onTestFinished, test, vi } from 'vitest';
 import App from '../App';
 import { BatonApiClient, type GuidedSession } from '../api/client';
+import type { CanvasWorkspaceProps } from '../components/CanvasWorkspace';
 import { BottomDock, LANDING_IDS as DOCK_LANDING_IDS } from '../components/guided/BottomDock';
 import SettingsContent, { SettingsCentre } from '../components/settings/SettingsCentre';
 import { SettingsCentreOverlay } from '../components/settings/SettingsCentre.overlay';
@@ -16,8 +17,18 @@ import * as landings from './locationLanding';
 // The component harness renders the workbench and dock. React Flow's viewport needs a browser.
 vi.mock('../components/CanvasWorkspace', async (load) => ({
   ...await load<typeof import('../components/CanvasWorkspace')>(),
-  CanvasWorkspace: () => null,
+  CanvasWorkspace: ({ nodes, edges, onNodeClick, onEdgeClick }: CanvasWorkspaceProps) => [
+    ...nodes.map(({ id }) => createElement('div', { key: id, className: 'react-flow__node', 'data-id': id, onClick: () => onNodeClick?.(id) })),
+    ...edges.map(({ id }) => createElement('div', { key: id, className: 'react-flow__edge', 'data-id': id, onClick: () => onEdgeClick?.(id) })),
+  ],
 }));
+
+// The canvas chunk loads at once unless a test sets what it waits for.
+const canvasChunk = vi.hoisted((): { arrived?: Promise<void> } => ({}));
+vi.mock('../components/guided/GuidedLiveCanvas', async (load) => {
+  await canvasChunk.arrived;
+  return load<typeof import('../components/guided/GuidedLiveCanvas')>();
+});
 
 // The sign-off chunk arrives only when a test lets it.
 const signOffChunk = vi.hoisted(() => {
@@ -195,6 +206,63 @@ test('a cold settings deep link highlights its group and consumes the address on
   expect(replaceState.mock.calls).toEqual([[state, '', '#/settings/preferences']]);
 });
 
+/** Serves a paused run and gives the shared test DOM the one selector method it lacks. */
+function pausedRun() {
+  const prototype = TestElement.prototype as { querySelector?(selector: string): TestElement | null };
+  prototype.querySelector = function (this: TestElement, selector: string) { return this.querySelectorAll(selector)[0] ?? null; };
+  onTestFinished(() => { delete prototype.querySelector; });
+  const requests = vi.fn();
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    requests(`${init?.method ?? 'GET'} ${path}`);
+    if (path === '/api/health') return Response.json({ status: 'ok' });
+    if (path === '/api/guided/session') return Response.json({ session });
+    if (path === '/api/runs/r1') return Response.json({ ...snapshot, run: { id: 'r1', status: 'PAUSED' } });
+    if (path === '/api/runs/r1/handoffs') return Response.json({ handoffs: [], receipts: [] });
+    return new Response(null, { status: 404 });
+  });
+  return requests;
+}
+
+test('the drawer, dock and main action work while the canvas loads; then the landing reaches its node', async () => {
+  let release!: () => void;
+  canvasChunk.arrived = new Promise<void>((resolve) => { release = resolve; });
+  onTestFinished(() => { canvasChunk.arrived = undefined; });
+  const { container, location, render } = setup('#/run/r1/build?task=T1&dock=gates');
+  const requests = pausedRun();
+  const all = (selector: string) => container.querySelectorAll(selector);
+  const click = (el: TestElement | undefined) => {
+    assert(el);
+    return act(async () => { el.dispatchEvent(new Event('click', { bubbles: true })); });
+  };
+  const panel = () => all('.context-drawer__panel').filter((el) => !el.hasAttribute('hidden')).map((el) => el.getAttribute('data-panel'));
+  await render(createElement(App));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+
+  const [loading] = all('[data-canvas-loading]');
+  expect(loading?.parentNode).toBe(all('.guided-workbench__canvas')[0]);
+  expect(loading.textContent).toBe('Loading run r1...');
+  expect(all('.react-flow__node')).toHaveLength(0);
+  expect(panel()).toEqual(['task']);
+  expect(location.hash).toBe('#/run/r1/build?task=T1&dock=gates');
+  // The dock's own landing in the same address does not wait for the canvas.
+  expect(all('[data-tab="gates"]')[0]?.getAttribute('data-location-highlight')).toBe('true');
+  await click(all('.bottom-dock__toggle')[0]);
+  expect(all('[data-tab="gates"]')).toHaveLength(0);
+  await click(all('[data-primary="true"]')[0]);
+  expect(requests).toHaveBeenCalledWith('POST /api/runs/r1/control');
+
+  release();
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(all('[data-canvas-loading]')).toHaveLength(0);
+  const byId = (id: string) => all('.react-flow__node,.react-flow__edge').find((el) => el.getAttribute('data-id') === id);
+  expect(byId('live-task-T1')?.getAttribute('data-location-highlight')).toBe('true');
+  expect(location.hash).toBe('#/run/r1/build');
+  await click(byId('live-ms-M1'));
+  expect(panel()).toEqual(['node']);
+  await click(byId('live-edge-live-planner-to-live-task-T1'));
+  expect(panel()).toEqual(['handoff']);
+});
+
 test('Build registers task landings and the App dispatches a corrected address once the run is shown', async () => {
   const source = '#/run/r1/signoff?section=evidence&criterion=2&dock=gates';
   const canonical = '#/run/r1/build?dock=gates';
@@ -291,4 +359,22 @@ test('a sign-off address waits for the lazy page, highlights its section and is 
   expect(section()?.getAttribute('data-location-highlight')).toBe('true');
   expect(location.hash).toBe('#/run/r1/signoff');
   expect(replaceState).toHaveBeenCalledOnce();
+});
+
+test('a canvas that cannot load leaves the drawer and the dock in place', async () => {
+  const { container, location, render } = setup('#/run/r1/build?task=T1');
+  pausedRun();
+  // A fresh workbench, because React keeps the outcome of the first load.
+  vi.resetModules();
+  vi.doMock('../components/guided/GuidedLiveCanvas', () => { throw new Error('chunk missing'); });
+  onTestFinished(() => { vi.doUnmock('../components/guided/GuidedLiveCanvas'); });
+  const { default: FreshApp } = await import('../App');
+  await render(createElement(FreshApp));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const [canvas] = container.querySelectorAll('.guided-workbench__canvas');
+  expect(canvas.textContent).toBe('Could not load the canvas. Reload the page to try again.');
+  expect(canvas.getAttribute('data-location-highlight')).toBe('true');
+  expect(container.querySelectorAll('.bottom-dock__toggle')).toHaveLength(1);
+  expect(container.querySelectorAll('.context-drawer__panel')).not.toHaveLength(0);
+  expect(location.hash).toBe('#/run/r1/build');
 });

@@ -88,13 +88,27 @@ function approval(reintegrated = false): FinalizeResult {
     reintegrated, gates: reintegrated ? [{ ...gate, passed: true, exit_code: 0, stderr: '' }] : [] };
 }
 
+/** The answer of `getLineageRun`: run-42 waits for sign-off and revises run-parent. */
+function lineageRun(id: string, more: Partial<LineageRunSnapshot> = {}): LineageRunSnapshot {
+  return {
+    run: id === 'run-42' ? { id, status: 'READY_FOR_FINAL_GATE', ...lineage.lineage }
+      : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
+    events: [], milestones: [], tasks: [], quotas: [], telemetry: null, ...more,
+  };
+}
+
+/** A rollback that reports `restoredTo`, or the target each mode really has. */
+function rollbackTo(restoredTo?: string, baseHead = A) {
+  return vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId, mode, status: 'PAUSED' as const,
+    restored_to: restoredTo ?? (mode === 'abandon_all' ? A : B), base_branch: 'main', base_head: baseHead }));
+}
+
 function defaultProps(overrides: Partial<GuidedSignOffPanelProps> = {}): GuidedSignOffPanelProps {
   return {
     runId: 'run-42', runStatus: 'READY_FOR_FINAL_GATE', summary, locale: 'en', lineage,
     onFinalized: vi.fn(), finalizer: vi.fn(async () => approval()),
     lineageLoader: vi.fn(async () => lineage),
-    rollbacker: vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId, mode, status: 'PAUSED' as const,
-      restored_to: mode === 'abandon_all' ? A : B, base_branch: 'main', base_head: A })),
+    rollbacker: rollbackTo(),
     priorRfc: '# Original RFC\nKeep this scope',
     onRequestRevision: vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const })),
     ...overrides,
@@ -163,6 +177,16 @@ async function click(label: string) {
   const node = button(label);
   expect(node.props.disabled).not.toBe(true);
   await act(async () => { (node.props.onClick as () => void)(); });
+}
+
+function reviseBox() {
+  const node = elements(view).find((item) => item.type === Textarea);
+  assert(node, 'Expected the revise box');
+  return node;
+}
+
+async function typeNote(value: string) {
+  await act(async () => { (reviseBox().props.onChange as (event: unknown) => void)({ currentTarget: { value } }); });
 }
 
 function html() { return renderToStaticMarkup(view); }
@@ -236,11 +260,8 @@ describe('unattended sign-off', () => {
     const client = new BatonApiClient();
     const scoped = client.withRunWorkspace(workspace);
     vi.spyOn(client, 'withRunWorkspace').mockReturnValue(scoped);
-    vi.spyOn(scoped, 'getLineageRun').mockImplementation(async id => ({
-      run: id === 'run-42' ? { id, status: lineage.status, ...lineage.lineage }
-        : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
-      events: [], tasks: [], milestones: [], quotas: [], unattended: id === 'run-42' ? unattended : undefined,
-    }));
+    vi.spyOn(scoped, 'getLineageRun').mockImplementation(async id =>
+      lineageRun(id, { unattended: id === 'run-42' ? unattended : undefined }));
     scoped.markOutlier = vi.fn(async () => ({
       before: limits, after: { ...limits, rework: { warn: 9, stop: null } },
     }));
@@ -319,16 +340,12 @@ describe('sign-off summary', () => {
 
   test('review separation waivers load from events and show node, round, model and actor in the summary', async () => {
     const waived = MESSAGES.en.signoff.reviewSeparation.waived;
-    const getLineageRun = vi.fn(async (id: string): Promise<LineageRunSnapshot> => ({
-      run: id === 'run-42'
-        ? { id, status: 'READY_FOR_FINAL_GATE', ...lineage.lineage }
-        : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
+    const getLineageRun = vi.fn(async (id: string) => lineageRun(id, {
       events: id === 'run-42' ? [
         { kind: 'review_separation_waived', actor: 'human', payload_json: JSON.stringify({
           node_id: 'M1-T1', round: 0, model_key: 'provider/model-a', actor: 'human',
         }) },
       ] : [],
-      milestones: [], tasks: [], quotas: [], telemetry: null,
     }));
     const loaded = await loadSignOffLineage({ getLineageRun }, 'run-42');
     expect(loaded.waivedAnnotations).toEqual([
@@ -852,9 +869,7 @@ describe('revision and lifecycle', () => {
     const finalize = vi.fn(async () => approval());
     await mount({ onRequestRevision: transition, finalizer: finalize });
     await click(en.signOff.revise);
-    const textarea = elements(view).find((node) => node.type === Textarea);
-    assert(textarea);
-    await act(async () => { (textarea.props.onChange as (event: unknown) => void)({ currentTarget: { value: '  Add coverage  ' } }); });
+    await typeNote('  Add coverage  ');
     await click(en.signOff.reviseSubmit);
     expect(transition).toHaveBeenCalledExactlyOnceWith({ runId: 'run-42', prior_rfc: '# Original RFC\nKeep this scope',
       requested_changes: 'Add coverage' });
@@ -930,8 +945,7 @@ describe('rollback', () => {
     ['revert_revision', B],
     ['abandon_all', A],
   ] as const)('%s requires an explicit confirmation naming its full target SHA', async (mode, target) => {
-    const rollbacker = vi.fn(async (runId: string, selected: RollbackMode) => ({ ok: true as const, run_id: runId,
-      mode: selected, status: 'PAUSED' as const, restored_to: target, base_branch: 'main', base_head: A }));
+    const rollbacker = rollbackTo(target);
     const finalized = vi.fn();
     await mount({ rollbacker, onFinalized: finalized });
     await selectMode(mode);
@@ -951,8 +965,7 @@ describe('rollback', () => {
   });
 
   test('merged undo is offered only with reported matching HEAD and confirms the pre-merge SHA', async () => {
-    const rollbacker = vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId,
-      mode, status: 'PAUSED' as const, restored_to: B, base_branch: 'main', base_head: B }));
+    const rollbacker = rollbackTo(B, B);
     await mount({ runStatus: 'COMPLETED', lineage: mergedLineage, rollbacker });
     await selectMode('undo');
     expect(confirmationHtml()).toContain(B);
@@ -964,8 +977,7 @@ describe('rollback', () => {
   });
 
   test('undo after approval clears the merge outcome while retaining the run result SHA', async () => {
-    const rollbacker = vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId,
-      mode, status: 'PAUSED' as const, restored_to: B, base_branch: 'main', base_head: B }));
+    const rollbacker = rollbackTo(B, B);
     await mount({ rollbacker, lineageLoader: vi.fn(async () => mergedLineage) });
     await click(approveMain);
     expect(html()).toContain('data-outcome="merged"');
@@ -1019,8 +1031,7 @@ describe('rollback', () => {
 
   test('a response targeting a different SHA is treated as stale rather than reported as confirmed', async () => {
     const finalized = vi.fn();
-    const rollbacker = vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId,
-      mode, status: 'PAUSED' as const, restored_to: LATER, base_branch: 'main', base_head: A }));
+    const rollbacker = rollbackTo(LATER);
     await mount({ rollbacker, onFinalized: finalized });
     await selectMode('abandon_all');
     await click(en.m3.rollback.confirm);
@@ -1088,12 +1099,7 @@ describe('lineage time machine', () => {
   }
 
   test('reverts to the parent and caches both snapshots by run ID while they load and after they resolve', async () => {
-    const getLineageRun = vi.fn(async (id: string): Promise<LineageRunSnapshot> => ({
-      run: id === 'run-42'
-        ? { id, status: 'READY_FOR_FINAL_GATE', ...lineage.lineage }
-        : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
-      events: [], milestones: [], tasks: [], quotas: [], telemetry: null,
-    }));
+    const getLineageRun = vi.fn(async (id: string) => lineageRun(id));
     const parentRfc = deferred<ArtifactText>();
     const rfcLoader = vi.fn(async (id: string) => id === 'run-parent' ? parentRfc.promise
       : { text: '# Child', truncated: false, bytes: 7 });
@@ -1179,12 +1185,7 @@ describe('lineage time machine', () => {
 describe('lineage loading', () => {
   test('loads ancestors and uses the root start for abandon rather than the parent result', async () => {
     vi.spyOn(BatonApiClient.prototype, 'init').mockResolvedValue('local');
-    const getRun = vi.spyOn(BatonApiClient.prototype, 'getLineageRun').mockImplementation(async (id) => ({
-      run: id === 'run-42'
-        ? { id, status: 'READY_FOR_FINAL_GATE', ...lineage.lineage }
-        : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
-      events: [], milestones: [], tasks: [], quotas: [],
-    } as never));
+    const getRun = vi.spyOn(BatonApiClient.prototype, 'getLineageRun').mockImplementation(async (id) => lineageRun(id));
     await mount({ lineage: undefined, lineageLoader: undefined });
     expect(getRun).toHaveBeenCalledTimes(2);
     expect(html()).toContain(`title="${A}"`);
@@ -1220,25 +1221,17 @@ describe('rework from the evidence matrix', () => {
     await act(async () => {
       (matrix().props.onRequestChanges as (value: EvidenceCriterion[]) => void)(rows);
     });
-    const textarea = elements(view).find((node) => node.type === Textarea);
-    assert(textarea);
-    expect(textarea.props.value).toBe(criteriaChangeNote(rows, en.evidence.changeNoteHeader));
+    expect(reviseBox().props.value).toBe(criteriaChangeNote(rows, en.evidence.changeNoteHeader));
   });
 
   test('an existing note is kept and the ticked rows are appended after a blank line', async () => {
     await mount({ evidenceLoader: evidenceLoader() });
     await click(en.signOff.revise);
-    const opened = elements(view).find((node) => node.type === Textarea);
-    assert(opened);
-    await act(async () => {
-      (opened.props.onChange as (event: unknown) => void)({ currentTarget: { value: 'Keep the tone.' } });
-    });
+    await typeNote('Keep the tone.');
     await act(async () => {
       (matrix().props.onRequestChanges as (value: EvidenceCriterion[]) => void)(rows);
     });
-    const textarea = elements(view).find((node) => node.type === Textarea);
-    assert(textarea);
-    expect(textarea.props.value)
+    expect(reviseBox().props.value)
       .toBe(`Keep the tone.\n\n${criteriaChangeNote(rows, en.evidence.changeNoteHeader)}`);
   });
 
@@ -1491,6 +1484,14 @@ test('when approval returns stashed info, offers one-click restore and confirms 
 describe('route landings', () => {
   const landingReady = { loading: false, approvals: true, evidence: true, evidenceLoading: false };
 
+  function watchLandings() {
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+    return { navigate, note };
+  }
+
   type LandingTarget = {
     attributes: Map<string, string>;
     setAttribute(name: string, value: string): void;
@@ -1549,36 +1550,26 @@ describe('route landings', () => {
   test('waits for the run detail, then scrolls to and highlights the requested section', async () => {
     const pending = deferred<SignOffLineage>();
     await mount({ lineage: undefined, lineageLoader: () => pending.promise });
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
+    const { navigate, note } = watchLandings();
     const section = landingTargetElement();
     vi.stubGlobal('document', landingTestDocument({ 'signoff-lineage': section }));
 
     const route = parseHash('#/run/run-42/signoff?section=lineage');
-    const cancel = dispatchLanding(route, { local: true, onLab: false });
-    try {
-      expect(note).not.toHaveBeenCalled();
-      expect(navigate).not.toHaveBeenCalled();
-      expect(section.attributes.has('data-location-highlight')).toBe(false);
+    dispatchLanding(route, { local: true, onLab: false });
+    expect(note).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(section.attributes.has('data-location-highlight')).toBe(false);
 
-      await act(async () => { pending.resolve(lineage); });
+    await act(async () => { pending.resolve(lineage); });
 
-      expect(section.attributes.get('data-location-highlight')).toBe('true');
-      expect(note).not.toHaveBeenCalled();
-      expect(navigate).toHaveBeenCalledOnce();
-    } finally {
-      cancel?.();
-    }
+    expect(section.attributes.get('data-location-highlight')).toBe('true');
+    expect(note).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledOnce();
   });
 
   test('reports a section the run did not render as section_missing', async () => {
     await mount();
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
+    const { navigate, note } = watchLandings();
 
     const route = parseHash('#/run/run-42/signoff?section=approvals');
     dispatchLanding(route, { local: true, onLab: false });
@@ -1591,33 +1582,26 @@ describe('route landings', () => {
 
   test("a landing for another run stays pending until that run's panel mounts", async () => {
     const rerender = await mount();
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
+    const { navigate, note } = watchLandings();
     const approvals = landingTargetElement();
     vi.stubGlobal('document', landingTestDocument({ 'signoff-approvals': approvals }));
 
     const route = parseHash('#/run/run-other/signoff?section=approvals');
-    const cancel = dispatchLanding(route, { local: true, onLab: false });
-    try {
-      // The mounted panel belongs to run-42, so run-other's request must not be decided by it.
-      expect(note).not.toHaveBeenCalled();
-      expect(navigate).not.toHaveBeenCalled();
-      expect(approvals.attributes.has('data-location-highlight')).toBe(false);
+    dispatchLanding(route, { local: true, onLab: false });
+    // The mounted panel belongs to run-42, so run-other's request must not be decided by it.
+    expect(note).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(approvals.attributes.has('data-location-highlight')).toBe(false);
 
-      await rerender({
-        runId: 'run-other',
-        lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE', approvalActivity: { human_approvals: 1 } },
-      });
+    await rerender({
+      runId: 'run-other',
+      lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE', approvalActivity: { human_approvals: 1 } },
+    });
 
-      expect(approvals.attributes.get('data-location-highlight')).toBe('true');
-      expect(note).not.toHaveBeenCalled();
-      expect(navigate).toHaveBeenCalledOnce();
-      expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-other', stage: 'signoff' });
-    } finally {
-      cancel?.();
-    }
+    expect(approvals.attributes.get('data-location-highlight')).toBe('true');
+    expect(note).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-other', stage: 'signoff' });
   });
 
   test('a criterion row is highlighted; a missing row stays on the matrix with item_missing', () => {
@@ -1648,24 +1632,17 @@ describe('route landings', () => {
     await loadEvidence([{ index: 1, text: 'Only criterion', state: 'not_linked', result: null, receipts: [], files: [] }]);
     const matrix = landingTargetElement();
     vi.stubGlobal('document', landingTestDocument({ 'signoff-evidence': matrix }));
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
+    const { navigate, note } = watchLandings();
 
     const route = parseHash('#/run/run-42/signoff?section=evidence&criterion=9');
-    const cancel = dispatchLanding(route, { local: true, onLab: false });
-    try {
-      // The evidence is ready; a missing row must report item_missing without waiting for lineage.
-      expect(note).toHaveBeenCalledExactlyOnceWith({
-        route, locationId: 'run.signoff.criterion', reason: 'item_missing',
-      });
-      expect(matrix.attributes.get('data-location-highlight')).toBe('true');
-      expect(navigate).toHaveBeenCalledOnce();
-      expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-42', stage: 'signoff' });
-    } finally {
-      cancel?.();
-    }
+    dispatchLanding(route, { local: true, onLab: false });
+    // The evidence is ready; a missing row must report item_missing without waiting for lineage.
+    expect(note).toHaveBeenCalledExactlyOnceWith({
+      route, locationId: 'run.signoff.criterion', reason: 'item_missing',
+    });
+    expect(matrix.attributes.get('data-location-highlight')).toBe('true');
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-42', stage: 'signoff' });
   });
 
   test('only waits for data that is still loading; absent sections and matrices are missing', () => {
@@ -1764,12 +1741,6 @@ describe('code changes and line notes', () => {
     const node = elements(view).find((item) => item.props.className === 'guided-sign-off__actions');
     assert(node, 'Expected the action bar');
     return renderToStaticMarkup(node);
-  }
-
-  async function typeNote(value: string) {
-    const textarea = elements(view).find((node) => node.type === Textarea);
-    assert(textarea, 'Expected the revise box');
-    await act(async () => { (textarea.props.onChange as (event: unknown) => void)({ currentTarget: { value } }); });
   }
 
   const PLAIN_LIST = '<ul class="guided-sign-off__file-list"><li class="guided-sign-off__file"><code data-term-skip="true">'

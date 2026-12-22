@@ -19,7 +19,7 @@ import { LIVE_EVENT_LIMIT } from '../../state/runStore';
 import type { ExecutionState, ModelTelemetry, RunLimits, RunListItem, WorkflowNode } from '../../types/graph';
 import { BattleReportModal, useBattleReport } from '../inspector/BattleReportModal';
 import { formatReportedUsd, formatTokenCount, usageCoverage } from '../inspector/billingFormat';
-import { NODE_HANDLES } from '../nodes/BatonNode';
+import { NODE_HANDLES } from '../nodes/nodeHandles';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import { useTermRegistry } from '../term/TermHost';
 import { InspectorPanel } from '../ui/InspectorPanel';

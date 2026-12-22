@@ -71,7 +71,8 @@ export function waivedAnnotations(events: readonly Record<string, unknown>[]): W
   return annotations;
 }
 
-function lineNumber(line: RunDiffLine, side: AnnotationSide): number | null {
+/** The line's number in the result (`new`) or start (`old`) commit; null where that commit has no such line. */
+export function lineNumber(line: RunDiffLine, side: AnnotationSide): number | null {
   return side === 'new' ? line.new : line.old;
 }
 
@@ -267,7 +268,7 @@ interface DraftState extends DraftScope {
   edits: number;
 }
 
-const NO_ANNOTATIONS: readonly LineAnnotation[] = [];
+export const NO_ANNOTATIONS: readonly LineAnnotation[] = [];
 let lastId = 0;
 
 /** Content held in memory still counts when its workspace was unknown and has become known since. */

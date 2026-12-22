@@ -13,8 +13,10 @@ import {
   MAX_ANNOTATION_CHARS,
   MAX_ANNOTATIONS,
   MAX_COMPILED_CHARS,
+  NO_ANNOTATIONS,
   annotationQuote,
   compiledAnnotationsTooLong,
+  lineNumber,
   sortAnnotations,
   type AnnotationSide,
   type LineAnnotation,
@@ -113,10 +115,6 @@ function rangeLabel(copy: DiffCopy, side: AnnotationSide, start: number, end: nu
   return side === 'new' ? copy.rangeNew(start, end) : copy.rangeOld(start, end);
 }
 
-function sideNumber(line: RunDiffLine, side: AnnotationSide): number | null {
-  return side === 'new' ? line.new : line.old;
-}
-
 function LineCounts({ additions, deletions, copy }: { additions: number; deletions: number; copy: DiffCopy }) {
   return (
     <span className="signoff-diff__count">
@@ -133,8 +131,6 @@ export function SignoffDiffViewer(props: SignoffDiffViewerProps) {
 }
 
 type FileLoad = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; file: RunDiffFile };
-
-const NO_NOTES: readonly LineAnnotation[] = [];
 
 /** The open note field: what it edits (`id` is null for a new note) and where it shows. */
 interface Editor extends Omit<PendingEdit, 'text'> {
@@ -224,7 +220,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
   const toggles = useRef(new Map<string, HTMLButtonElement>());
   const viewButtons = useRef<Partial<Record<ViewMode, HTMLButtonElement | null>>>({});
 
-  const notes = canAnnotate ? annotations.annotations : NO_NOTES;
+  const notes = canAnnotate ? annotations.annotations : NO_ANNOTATIONS;
   const limitReached = canAnnotate && annotations.limitReached;
   const fileOrder = diff.files.map((file) => file.path);
   const compiledTooLong = compiledAnnotationsTooLong(notes, fileOrder);
@@ -390,15 +386,15 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
                 <tr className="signoff-diff__hunk"><td colSpan={3}>{hunk.header}</td></tr>
                 {hunk.lines.map((line, index) => {
                   const side: AnnotationSide = line.type === 'del' ? 'old' : 'new';
-                  const number = sideNumber(line, side);
+                  const number = lineNumber(line, side);
                   const covers = (start: number, end: number, onSide: AnnotationSide) => {
-                    const value = sideNumber(line, onSide);
+                    const value = lineNumber(line, onSide);
                     return value !== null && value >= start && value <= end;
                   };
                   const annotated = fileNotes.some((note) => covers(note.start, note.end, note.side));
                   const selected = editing !== null && editing.id === null && covers(editing.start, editing.end, editing.side);
-                  const anchored = fileNotes.filter((note) => sideNumber(line, note.side) === note.end);
-                  const editorHere = editing !== null && editing.id === null && sideNumber(line, editing.side) === editing.end
+                  const anchored = fileNotes.filter((note) => lineNumber(line, note.side) === note.end);
+                  const editorHere = editing !== null && editing.id === null && lineNumber(line, editing.side) === editing.end
                     // An edit restored from storage may name a line that now holds other code.
                     && annotationQuote(hunk.lines, editing.side, editing.start, editing.end) === editing.quote;
                   const lineCell = number !== null && canAnnotate ? (

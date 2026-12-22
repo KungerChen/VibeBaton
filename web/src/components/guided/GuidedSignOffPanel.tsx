@@ -61,10 +61,10 @@ import { SignoffDiffViewer } from './SignoffDiffViewer';
 import { RepairOpenItems, type RepairFailureSummary } from './FailureRecoverySection';
 import {
   MAX_COMPILED_CHARS,
+  NO_ANNOTATIONS,
   compileLineAnnotations,
   compiledAnnotationsTooLong,
   useSignoffAnnotations,
-  type LineAnnotation,
 } from './signoffAnnotations';
 
 export { loadSignOffLineage, signOffApprovalActivity, type SignOffLineage } from './signOffLineage';
@@ -159,12 +159,14 @@ export type SignOffFinalizer = (
 export type SignOffApprovalLoader = (runId: string) => Promise<RunApprovalResponse>;
 export type SignOffGateLogLoader = (runId: string, logKey: string) => Promise<GateLiveLog>;
 
-/** Default finalizer for the same-origin Studio API. Callers may inject their own client call. */
-async function finalizeRun(runId: string, payload: FinalizeRequest): Promise<FinalizeResult | FinalizeAccepted> {
+/** A client of the same-origin Studio API, behind the panel's defaults. Callers may inject their own calls. */
+async function studioClient(): Promise<BatonApiClient> {
   const client = new BatonApiClient();
   await client.init();
-  return client.finalizeRun(runId, payload);
+  return client;
 }
+
+const finalizeRun: SignOffFinalizer = async (runId, payload) => (await studioClient()).finalizeRun(runId, payload);
 
 export interface SignOffRevisionContext {
   runId: string;
@@ -176,7 +178,6 @@ export interface SignOffRevisionContext {
 
 /** The overall note sent when the user wrote only line notes; a model reads it, so it stays in English. */
 const ONLY_LINE_ANNOTATIONS = 'Apply the line annotations below.';
-const NO_LINE_ANNOTATIONS: readonly LineAnnotation[] = [];
 
 /** Why the run's code changes are not shown, said above the file list; the standalone demo says nothing. */
 function diffFailureNotice(failure: unknown, locale: Locale): string | null {
@@ -195,23 +196,9 @@ export type SignOffLineageLoader = (runId: string) => Promise<SignOffLineage>;
 export type TranslationLoader = (runId: string, locale: Locale, texts: string[], mode?: 'plain') => Promise<RunTranslationsResponse>;
 export type SignOffRollback = (runId: string, mode: RollbackMode) => Promise<RollbackResult>;
 
-async function loadLineage(runId: string): Promise<SignOffLineage> {
-  const client = new BatonApiClient();
-  await client.init();
-  return loadSignOffLineage(client, runId);
-}
-
-async function rollbackRun(runId: string, mode: RollbackMode): Promise<RollbackResult> {
-  const client = new BatonApiClient();
-  await client.init();
-  return client.rollbackRun(runId, mode);
-}
-
-async function restoreWorkspaceStash(stashSha: string): Promise<RestoreStashResult> {
-  const client = new BatonApiClient();
-  await client.init();
-  return client.restoreWorkspaceStash(stashSha);
-}
+const loadLineage: SignOffLineageLoader = async (runId) => loadSignOffLineage(await studioClient(), runId);
+const rollbackRun: SignOffRollback = async (runId, mode) => (await studioClient()).rollbackRun(runId, mode);
+const restoreWorkspaceStash = async (stashSha: string) => (await studioClient()).restoreWorkspaceStash(stashSha);
 
 /** A background approval's number: `a3` is newer than `a2`. */
 function approvalNumber(approvalId: string): number {
@@ -286,14 +273,6 @@ export const LANDING_IDS = [
   'run.signoff.criterion',
 ] as const;
 
-const LANDING_SECTION_IDS: Readonly<Record<string, string>> = {
-  'run.signoff.lineage': 'signoff-lineage',
-  'run.signoff.kpis': 'signoff-kpis',
-  'run.signoff.approvals': 'signoff-approvals',
-  'run.signoff.evidence': 'signoff-evidence',
-  'run.signoff.files': 'signoff-files',
-};
-
 type SignOffLandingState = {
   /** The run's lineage is still being read, so the page's sections are not final yet. */
   loading: boolean;
@@ -316,50 +295,35 @@ export function landSignOffSection(
   state: SignOffLandingState,
   reason: (code: ReasonCode) => void,
 ): LandingResult {
+  const found = (element: Element) => {
+    highlightElement(element);
+    return 'done' as const;
+  };
+  const unavailable = (code: ReasonCode) => {
+    reason(code);
+    return 'unavailable' as const;
+  };
   if (locationId === 'run.signoff.criterion') {
-    if (!state.evidence) {
-      reason('section_missing');
-      return 'unavailable';
-    }
-    const matrix = dom?.getElementById('signoff-evidence') ?? null;
+    if (!state.evidence) return unavailable('section_missing');
     const criterion = Number(params.criterion);
     const row = Number.isSafeInteger(criterion) && criterion > 0
-      ? dom?.querySelector(`[data-criterion="${criterion}"]`) ?? null : null;
-    if (row) {
-      highlightElement(row);
-      return 'done';
-    }
+      ? dom?.querySelector(`[data-criterion="${criterion}"]`) : null;
+    if (row) return found(row);
     if (state.evidenceLoading) return 'pending';
-    if (!matrix) {
-      reason('section_missing');
-      return 'unavailable';
-    }
+    const matrix = dom?.getElementById('signoff-evidence');
+    if (!matrix) return unavailable('section_missing');
     // Stay on the matrix: the criterion may appear when the blueprint is revised.
     highlightElement(matrix);
-    reason('item_missing');
-    return 'unavailable';
+    return unavailable('item_missing');
   }
 
   // Only the other sections need the run detail; a criterion needs the evidence matrix, not history.
   if (state.loading) return 'pending';
-
-  if (locationId === 'run.signoff.approvals' && !state.approvals) {
-    reason('section_missing');
-    return 'unavailable';
-  }
-  if (locationId === 'run.signoff.evidence' && !state.evidence) {
-    reason('section_missing');
-    return 'unavailable';
-  }
-
-  const sectionId = LANDING_SECTION_IDS[locationId];
-  const target = sectionId ? dom?.getElementById(sectionId) ?? null : null;
-  if (!target) {
-    reason('section_missing');
-    return 'unavailable';
-  }
-  highlightElement(target);
-  return 'done';
+  const rendered = (locationId !== 'run.signoff.approvals' || state.approvals)
+    && (locationId !== 'run.signoff.evidence' || state.evidence);
+  // `run.signoff.files` lands on the section with the id `signoff-files`, and so on.
+  const target = rendered ? dom?.getElementById(locationId.replace('run.signoff.', 'signoff-')) : null;
+  return target ? found(target) : unavailable('section_missing');
 }
 
 export interface GuidedSignOffPanelProps {
@@ -413,6 +377,13 @@ export interface GuidedSignOffPanelProps {
   approvalPollMs?: number;
   /** The run's repair state (`useRepairSummary`); open review issues and repair stops show above the files. */
   repair?: RepairFailureSummary | null;
+}
+
+/** One model answer per run and language (`key`): translations, or plain explanations. */
+interface TranslatedTexts {
+  key: string;
+  status: 'loading' | RunTranslationsResponse['status'];
+  map: ReadonlyMap<string, string>;
 }
 
 /** Copies text and names the copied item for two seconds; a new `scope` clears it. */
@@ -618,7 +589,7 @@ export function useGuidedSignOffView({
   // Notes are open only where they have somewhere to go: a revisable run whose diff is on screen.
   const canAnnotate = canRevise && diff !== null;
   const annotations = useSignoffAnnotations({ workspace: summary.workspacePath ?? '', runId, headSha: diff?.head_sha ?? '', enabled: canAnnotate });
-  const lineNotes = canAnnotate ? annotations.annotations : NO_LINE_ANNOTATIONS;
+  const lineNotes = canAnnotate ? annotations.annotations : NO_ANNOTATIONS;
   const diffFileOrder = diff ? diff.files.map((file) => file.path) : [];
   const lineNotesTooLong = compiledAnnotationsTooLong(lineNotes, diffFileOrder);
   const canRollback = !busy && !isStale && !archived && Boolean(context?.lineage.result_sha)
@@ -674,9 +645,7 @@ export function useGuidedSignOffView({
     evidence: Boolean(evidenceLoader),
     evidenceLoading: Boolean(evidenceLoader) && evidenceState?.runId !== runId,
   };
-  const [translationState, setTranslationState] = useState<{
-    key: string; status: 'loading' | RunTranslationsResponse['status']; map: ReadonlyMap<string, string>;
-  } | null>(null);
+  const [translationState, setTranslationState] = useState<TranslatedTexts | null>(null);
   const translationKey = runId + '\u0000' + locale;
   const translations = translationState?.key === translationKey ? translationState.map : undefined;
   const signOffOutcome = buildSignOffOutcome({
@@ -710,9 +679,7 @@ export function useGuidedSignOffView({
     : translationStatus === 'loading' ? m3.signOff.outcome.translating(untranslated.length)
       : translationLoader ? m3.signOff.outcome.translationUnavailable : null;
   // Plain-language explanations of the criteria come from the same model, once per run and language.
-  const [plainState, setPlainState] = useState<{
-    key: string; status: 'loading' | RunTranslationsResponse['status']; map: ReadonlyMap<string, string>;
-  } | null>(null);
+  const [plainState, setPlainState] = useState<TranslatedTexts | null>(null);
   const criterionTexts = [...new Set((evidence?.criteria ?? []).map(criterion => criterion.text.trim()).filter(Boolean))];
   const criterionTextsKey = criterionTexts.join('\u0000');
   const requestedPlain = useRef<{ key: string; texts: string; loader: TranslationLoader } | null>(null);
@@ -1024,58 +991,65 @@ export function useGuidedSignOffView({
     setStashed(approvalStash(operationRunId, approval.stashed));
   }
 
-  async function approve(options?: { stashDirty?: boolean }) {
-    if (inFlight.current.has(runId) || !canApprove) return;
-    const operationRunId = runId;
+  /** Keeps this run busy while `work` runs; a failure is reported only while the run is still on screen. */
+  async function operate(work: () => Promise<void>, onFailure: (failure: unknown) => void | Promise<void> = showFailure) {
     const opId = ++opSeq.current;
     activeOp.current = opId;
-    inFlight.current.add(operationRunId);
+    inFlight.current.add(runId);
     onBusyChangeRef.current?.(true);
-    setRunBusy(operationRunId, true);
+    setRunBusy(runId, true);
     setError(null);
+    try {
+      await work();
+    } catch (failure) {
+      if (currentRun.current === runId) await onFailure(failure);
+    } finally {
+      inFlight.current.delete(runId);
+      if (activeOp.current === opId) {
+        activeOp.current = 0;
+        onBusyChangeRef.current?.(false);
+      }
+      setRunBusy(runId, false);
+    }
+  }
+
+  async function approve(options?: { stashDirty?: boolean }) {
+    if (inFlight.current.has(runId) || !canApprove) return;
     setOutcome(null);
     setStashed(null);
     setStashRestoreState(null);
     setLastApproval(null);
-    try {
-      const result = await finalizer(operationRunId, {
+    await operate(async () => {
+      const result = await finalizer(runId, {
         ...buildFinalizePayload('approve', '', {
           stash_dirty: options?.stashDirty, background: Boolean(approvalLoader),
         }),
         ...(candidate && { reviewed_merge_sha: candidate }),
       });
-      if (currentRun.current !== operationRunId) return;
+      if (currentRun.current !== runId) return;
       if (isFinalizeAccepted(result)) {
-        if (result.run_id !== operationRunId) {
-          setStaleRun({ runId: operationRunId, superseded: false });
+        if (result.run_id !== runId) {
+          setStaleRun({ runId, superseded: false });
           throw new Error('Invalid approval response. Refresh the run before retrying.');
         }
-        setTracked({ runId: operationRunId, approvalId: result.approval.approval_id, phase: 'integrating', gate: null });
+        setTracked({ runId, approvalId: result.approval.approval_id, phase: 'integrating', gate: null });
         return;
       }
-      await applyApprovalSuccess(operationRunId, result);
-    } catch (failure) {
-      if (currentRun.current !== operationRunId) return;
+      await applyApprovalSuccess(runId, result);
+    }, async (failure) => {
       if (approvalLoader && failure instanceof ApiError && failure.code === 'RUN_BUSY') {
         // Another device or Studio process may already be approving this run.
         try {
-          const current = await approvalLoader(operationRunId);
+          const current = await approvalLoader(runId);
           if (current.approval?.state === 'running') {
-            handleApproval(operationRunId, current.approval, false);
+            handleApproval(runId, current.approval, false);
             return;
           }
         } catch { /* Fall through to the busy error. */ }
-        if (currentRun.current !== operationRunId) return;
+        if (currentRun.current !== runId) return;
       }
-      showApprovalFailure(operationRunId, failure);
-    } finally {
-      inFlight.current.delete(operationRunId);
-      if (activeOp.current === opId) {
-        activeOp.current = 0;
-        onBusyChangeRef.current?.(false);
-      }
-      setRunBusy(operationRunId, false);
-    }
+      showApprovalFailure(runId, failure);
+    });
   }
 
   async function requestRevision() {
@@ -1088,17 +1062,10 @@ export function useGuidedSignOffView({
       runId, prior_rfc: priorRfc, requested_changes: requested || ONLY_LINE_ANNOTATIONS,
       ...(compiled ? { line_annotations: compiled } : {}),
     };
-    const operationRunId = runId;
-    const opId = ++opSeq.current;
-    activeOp.current = opId;
-    inFlight.current.add(operationRunId);
-    onBusyChangeRef.current?.(true);
-    setRunBusy(operationRunId, true);
-    setError(null);
-    try {
+    await operate(async () => {
       const result = await onRequestRevision(revision);
-      if (currentRun.current !== operationRunId) return;
-      if (result.run_id !== operationRunId || result.status !== 'SUPERSEDED') {
+      if (currentRun.current !== runId) return;
+      if (result.run_id !== runId || result.status !== 'SUPERSEDED') {
         setStaleRun({ runId, superseded: false });
         throw new Error('The revision response did not confirm this run. Refresh its status.');
       }
@@ -1106,36 +1073,16 @@ export function useGuidedSignOffView({
       // The notes are in the session now; the draft has done its job.
       annotations.clear();
       setReviseOpen(false);
-    } catch (failure) {
-      if (currentRun.current === operationRunId) showFailure(failure);
-    } finally {
-      inFlight.current.delete(operationRunId);
-      if (activeOp.current === opId) {
-        activeOp.current = 0;
-        onBusyChangeRef.current?.(false);
-      }
-      setRunBusy(operationRunId, false);
-    }
+    });
   }
 
   async function rollback() {
-    if (!confirmation || inFlight.current.has(runId)) return;
+    if (!confirmation || !canConfirm || inFlight.current.has(runId)) return;
     const { mode, target } = confirmation;
-    const currentTarget = mode === 'undo' ? context?.preMergeSha
-      : mode === 'revert_revision' ? context?.lineage.start_sha : context?.rootStartSha;
-    if (target !== currentTarget || (mode === 'undo' ? !canUndo : !canRollback)
-      || (mode === 'revert_revision' && !context?.lineage.parent_run_id)) return;
-    const operationRunId = runId;
-    const opId = ++opSeq.current;
-    activeOp.current = opId;
-    inFlight.current.add(operationRunId);
-    onBusyChangeRef.current?.(true);
-    setRunBusy(operationRunId, true);
-    setError(null);
-    try {
+    await operate(async () => {
       if (mode !== 'undo') {
-        const fresh = await lineageLoader(operationRunId);
-        if (currentRun.current !== operationRunId || staleNow.current) return;
+        const fresh = await lineageLoader(runId);
+        if (currentRun.current !== runId || staleNow.current) return;
         const freshTarget = mode === 'revert_revision' ? fresh.lineage.start_sha : fresh.rootStartSha;
         if ((fresh.status !== 'READY_FOR_FINAL_GATE' && fresh.status !== 'PAUSED')
           || fresh.lineage.result_sha !== context?.lineage.result_sha || freshTarget !== target
@@ -1146,10 +1093,10 @@ export function useGuidedSignOffView({
       }
       // Legacy runs use the guarded finalize rollback; explicit modes require lineage.
       const legacy = mode === 'undo' && !context?.lineage.start_sha
-        ? await finalizer(operationRunId, buildFinalizePayload('rollback', '')) as FinalizeResult : null;
-      const result = legacy ? { ...legacy, mode } : await rollbacker(operationRunId, mode);
-      if (currentRun.current !== operationRunId) return;
-      if (result.run_id !== operationRunId || result.mode !== mode || result.status !== 'PAUSED'
+        ? await finalizer(runId, buildFinalizePayload('rollback', '')) as FinalizeResult : null;
+      const result = legacy ? { ...legacy, mode } : await rollbacker(runId, mode);
+      if (currentRun.current !== runId) return;
+      if (result.run_id !== runId || result.mode !== mode || result.status !== 'PAUSED'
         || (legacy && legacy.action !== 'rollback') || result.restored_to !== target) {
         setStaleRun({ runId, superseded: false });
         throw new Error('Rollback response did not match the confirmed target. Refresh the run.');
@@ -1164,8 +1111,7 @@ export function useGuidedSignOffView({
       setOutcome(null);
       setConfirmation(null);
       onFinalized(finalized);
-    } catch (failure) {
-      if (currentRun.current !== operationRunId) return;
+    }, (failure) => {
       if (failure instanceof ApiError && failure.status === 409 && failure.code === 'MERGE_NOT_HEAD') {
         const text = stringField(failure.data?.guidance) ?? localizeGuidedError(failure, locale);
         // Copy only the command actually returned by the server. Its placeholder is intentional.
@@ -1173,45 +1119,42 @@ export function useGuidedSignOffView({
         setGuidance({ runId, text, command });
         setConfirmation(null);
       } else showFailure(failure);
-    } finally {
-      inFlight.current.delete(operationRunId);
-      if (activeOp.current === opId) {
-        activeOp.current = 0;
-        onBusyChangeRef.current?.(false);
-      }
-      setRunBusy(operationRunId, false);
-    }
+    });
   }
 
   async function restoreStash() {
     const stashSha = currentStashed?.sha;
     if (!stashSha || busy || stashBlocked || isStale || inFlight.current.has(runId)) return;
-    const operationRunId = runId;
-    inFlight.current.add(operationRunId);
-    setStashRestoreState({ runId: operationRunId, status: 'restoring' });
+    inFlight.current.add(runId);
+    setStashRestoreState({ runId, status: 'restoring' });
     try {
       await stashRestorer(stashSha);
-      if (currentRun.current !== operationRunId) return;
-      setStashRestoreState({ runId: operationRunId, status: 'restored' });
+      if (currentRun.current === runId) setStashRestoreState({ runId, status: 'restored' });
     } catch (failure) {
-      if (currentRun.current !== operationRunId) return;
+      if (currentRun.current !== runId) return;
       if (failure instanceof ApiError && failure.code === 'STASH_CONFLICT') {
         const conflicts = Array.isArray(failure.data?.conflicts)
           ? failure.data.conflicts.filter((path): path is string => typeof path === 'string')
           : [];
-        setStashRestoreState({ runId: operationRunId, status: 'conflict', conflicts });
+        setStashRestoreState({ runId, status: 'conflict', conflicts });
       } else if (failure instanceof ApiError && failure.code === 'STASH_NOT_FOUND') {
-        setStashRestoreState({ runId: operationRunId, status: 'not_found' });
+        setStashRestoreState({ runId, status: 'not_found' });
       } else if (failure instanceof ApiError && failure.code === 'STASH_CHECKOUT_CHANGED') {
-        setStashRestoreState({ runId: operationRunId, status: 'blocked',
-          errorMessage: stringField(failure.data?.guidance) ?? failure.message });
+        setStashRestoreState({ runId, status: 'blocked', errorMessage: stringField(failure.data?.guidance) ?? failure.message });
       } else {
-        setStashRestoreState({ runId: operationRunId, status: 'error', errorMessage: localizeGuidedError(failure, locale) });
+        setStashRestoreState({ runId, status: 'error', errorMessage: localizeGuidedError(failure, locale) });
       }
     } finally {
-      inFlight.current.delete(operationRunId);
+      inFlight.current.delete(runId);
     }
   }
+
+  const merged = currentOutcome?.kind === 'merged' || currentOutcome?.kind === 'reintegrated';
+  const dirtyEntries = currentOutcome?.kind === 'dirty_worktree' ? currentOutcome.dirty_entries : [];
+  const shownDirtyEntries = showAllDirty ? dirtyEntries : dirtyEntries.slice(0, 6);
+  const hiddenDirtyCount = dirtyEntries.length - shownDirtyEntries.length;
+  const revertGuidance = currentGuidance?.text ?? context?.guidance;
+  const revertCommand = currentGuidance?.command ?? context?.revertCommand;
 
   return (
     <section className="guided-sign-off" aria-label={copy.title} aria-busy={busyRuns.has(runId) || undefined}>
@@ -1292,22 +1235,13 @@ export function useGuidedSignOffView({
               {waivers.map((item, index) => (
                 <li key={`${item.node}\u0000${item.round}\u0000${item.model}\u0000${item.actor}\u0000${index}`}
                   className="guided-sign-off__waiver">
-                  <span className="guided-sign-off__waiver-field">
-                    <span className="guided-sign-off__waiver-label">{waiverLabels.node}</span>
-                    <code data-term-skip="true">{item.node}</code>
-                  </span>
-                  <span className="guided-sign-off__waiver-field">
-                    <span className="guided-sign-off__waiver-label">{waiverLabels.round}</span>
-                    <span>{item.round}</span>
-                  </span>
-                  <span className="guided-sign-off__waiver-field">
-                    <span className="guided-sign-off__waiver-label">{waiverLabels.model}</span>
-                    <code data-term-skip="true">{item.model}</code>
-                  </span>
-                  <span className="guided-sign-off__waiver-field">
-                    <span className="guided-sign-off__waiver-label">{waiverLabels.actor}</span>
-                    <span>{item.actor}</span>
-                  </span>
+                  {(['node', 'round', 'model', 'actor'] as const).map((field) => (
+                    <span key={field} className="guided-sign-off__waiver-field">
+                      <span className="guided-sign-off__waiver-label">{waiverLabels[field]}</span>
+                      {field === 'node' || field === 'model'
+                        ? <code data-term-skip="true">{item[field]}</code> : <span>{item[field]}</span>}
+                    </span>
+                  ))}
                 </li>
               ))}
             </ul>
@@ -1404,15 +1338,14 @@ export function useGuidedSignOffView({
       {trackedRun ? (
         <div className="guided-sign-off__progress" data-approval-phase={trackedRun.phase} aria-busy="true"
           aria-label={m3.signOff.background.progressLabel}>
-          {!(trackedRun.phase === 'gating' && trackedRun.gate) ? (
-            <p className="guided-sign-off__progress-status" role="status">
-              {m3.signOff.background.integrating}
-            </p>
-          ) : null}
           {trackedRun.phase === 'gating' && trackedRun.gate ? (
             <LiveGate runId={runId} gate={gateStart(trackedRun.gate)} locale={locale} nowSec={nowSec}
               loadLog={gateLogLoader} />
-          ) : null}
+          ) : (
+            <p className="guided-sign-off__progress-status" role="status">
+              {m3.signOff.background.integrating}
+            </p>
+          )}
           <p className="guided-sign-off__report-state">{m3.signOff.background.keepWorktree}</p>
           {pollTrouble === runId ? (
             <p className="guided-sign-off__report-state" role="status">{m3.signOff.background.progressUnavailable}</p>
@@ -1427,12 +1360,8 @@ export function useGuidedSignOffView({
             </p>
           ) : null}
           {/* The merge result says only what happened to the branch; checks are the separate verification result. */}
-          <div className={currentOutcome.kind === 'conflict' || currentOutcome.kind === 'gate_failed'
-            || currentOutcome.kind === 'dirty_worktree'
-            ? 'guided-sign-off__error' : 'guided-sign-off__done'}
-          role={currentOutcome.kind === 'conflict' || currentOutcome.kind === 'gate_failed'
-            || currentOutcome.kind === 'dirty_worktree' ? 'alert' : 'status'}
-          data-outcome={currentOutcome.kind}>
+          <div className={merged ? 'guided-sign-off__done' : 'guided-sign-off__error'} role={merged ? 'status' : 'alert'}
+            data-outcome={currentOutcome.kind}>
             {currentOutcome.kind === 'merged' || currentOutcome.kind === 'reintegrated' ? (
               <>
                 <strong>{currentOutcome.kind === 'merged' ? m3.signOff.merged : m3.signOff.reintegrated}</strong>
@@ -1446,42 +1375,29 @@ export function useGuidedSignOffView({
               <>
                 <strong>{m3.signOff.dirtyWorktree.title}</strong>
                 <p>{m3.signOff.dirtyWorktree.explain}</p>
-                {currentOutcome.dirty_entries.length > 0 ? (() => {
-                  const entries = showAllDirty ? currentOutcome.dirty_entries : currentOutcome.dirty_entries.slice(0, 6);
-                  const hiddenCount = currentOutcome.dirty_entries.length - entries.length;
-                  return (
-                    <>
-                      <ul className="guided-sign-off__dirty-list">
-                        {entries.map((entry) => {
-                          const isBatonConfig = entry.path === '.baton' || entry.path.startsWith('.baton/');
-                          return (
-                            <li key={entry.path}>
-                              <code data-term-skip="true">{entry.path}</code>
-                              <span className="guided-sign-off__dirty-tag">
-                                {entry.status === 'untracked'
-                                  ? m3.signOff.dirtyWorktree.untrackedTag
-                                  : m3.signOff.dirtyWorktree.modifiedTag}
-                              </span>
-                              {isBatonConfig ? (
-                                <span className="guided-sign-off__dirty-tag">
-                                  {m3.signOff.dirtyWorktree.batonConfigTag}
-                                </span>
-                              ) : null}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      {hiddenCount > 0 ? (
-                        <p className="guided-sign-off__dirty-hint">
-                          {m3.signOff.dirtyWorktree.moreFiles(hiddenCount)}{' '}
-                          <Button variant="ghost" size="xs" onClick={() => setShowAllDirty(true)}>
-                            {m3.signOff.dirtyWorktree.showAll}
-                          </Button>
-                        </p>
-                      ) : null}
-                    </>
-                  );
-                })() : null}
+                {dirtyEntries.length > 0 ? (
+                  <ul className="guided-sign-off__dirty-list">
+                    {shownDirtyEntries.map(({ path, status }) => (
+                      <li key={path}>
+                        <code data-term-skip="true">{path}</code>
+                        <span className="guided-sign-off__dirty-tag">
+                          {status === 'untracked' ? m3.signOff.dirtyWorktree.untrackedTag : m3.signOff.dirtyWorktree.modifiedTag}
+                        </span>
+                        {path === '.baton' || path.startsWith('.baton/') ? (
+                          <span className="guided-sign-off__dirty-tag">{m3.signOff.dirtyWorktree.batonConfigTag}</span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {hiddenDirtyCount > 0 ? (
+                  <p className="guided-sign-off__dirty-hint">
+                    {m3.signOff.dirtyWorktree.moreFiles(hiddenDirtyCount)}{' '}
+                    <Button variant="ghost" size="xs" onClick={() => setShowAllDirty(true)}>
+                      {m3.signOff.dirtyWorktree.showAll}
+                    </Button>
+                  </p>
+                ) : null}
                 <div className="guided-sign-off__dirty-actions">
                   <Button
                     variant="secondary"
@@ -1665,26 +1581,21 @@ export function useGuidedSignOffView({
         </p>
       ) : null}
 
-      {currentGuidance || context?.guidance ? (
+      {revertGuidance ? (
         <div className="guided-sign-off__confirm" role="alert">
           <strong>{m3.rollback.moved}</strong>
           <p>
-            <MarkdownInline
-              text={locale === 'zh' || /\p{Script=Han}/u.test(currentGuidance?.text ?? context?.guidance ?? '')
-                ? m3.signOff.revertGuidance : currentGuidance?.text ?? context?.guidance ?? ''}
-              locale={locale}
-            />
+            <MarkdownInline locale={locale}
+              text={locale === 'zh' || /\p{Script=Han}/u.test(revertGuidance) ? m3.signOff.revertGuidance : revertGuidance} />
           </p>
-          {(currentGuidance?.command ?? context?.revertCommand) ? (
+          {revertCommand ? (
             <div className="guided-sign-off__command">
-              <code>{currentGuidance?.command ?? context?.revertCommand}</code>
-              <Button variant="secondary" size="xs" onClick={() => {
-                const command = currentGuidance?.command ?? context?.revertCommand;
-                if (command) void copyText('revert', command);
-              }}>{copied === 'revert' ? (locale === 'zh' ? '已复制' : 'Copied')
-                : (currentGuidance?.command ?? context?.revertCommand)?.includes('<')
-                  ? (locale === 'zh' ? '复制命令模板' : 'Copy command template')
-                  : (locale === 'zh' ? '复制命令' : 'Copy command')}</Button>
+              <code>{revertCommand}</code>
+              <Button variant="secondary" size="xs" onClick={() => void copyText('revert', revertCommand)}>
+                {copied === 'revert' ? (locale === 'zh' ? '已复制' : 'Copied')
+                  : revertCommand.includes('<') ? (locale === 'zh' ? '复制命令模板' : 'Copy command template')
+                    : (locale === 'zh' ? '复制命令' : 'Copy command')}
+              </Button>
             </div>
           ) : null}
         </div>

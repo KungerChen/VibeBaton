@@ -662,17 +662,19 @@ class TestPanelTraceApi(_PanelTraceApiTestCase):
 
         events = self.store.get_events(run_id, limit=-1)
         telemetry = report.compute_run_telemetry(
-            self.store.get_run(run_id),
-            self.store.get_milestones(run_id),
-            self.store.get_tasks(run_id),
-            events,
+            self.store,
+            run_id,
+            run=self.store.get_run(run_id),
+            milestones=self.store.get_milestones(run_id),
+            tasks=self.store.get_tasks(run_id),
+            events=events,
         )
         self.assertIn("stages", telemetry)
         battle_report = report.generate_battle_report(self.store, run_id, lang="en")
         self.assertIn(run_id, battle_report)
 
-        exported = case_export.export_sanitized_case(self.repo, self.store, run_id)
-        self.assertEqual(exported["schema_version"], 1)
+        exported = case_export.export_sanitized_case(self.store, run_id)
+        self.assertEqual(exported["schema_version"], "baton-case/v1")
         self.assertTrue((run_dir / "panel" / "trace.json").is_file())
 
 
