@@ -3995,16 +3995,20 @@ class StateStore:
     def waiting_decision_payloads(self, run_id: str) -> dict[str, dict[str, Any]]:
         """Read the immutable opening event for each decision, keyed by decision ID, with its question as `prompt`."""
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT message, payload_json FROM events WHERE run_id = ? AND kind = 'waiting_human_decision' ORDER BY id",
-                (run_id,),
-            )
-            payloads: dict[str, dict[str, Any]] = {}
-            for row in rows:
-                payload = json.loads(row["payload_json"])
-                if decision_id := payload.get("decision_id"):
-                    payloads[decision_id] = {**payload, "prompt": row["message"]}
-            return payloads
+            return self._waiting_payloads_in_conn(conn, run_id)
+
+    @staticmethod
+    def _waiting_payloads_in_conn(conn: sqlite3.Connection, run_id: str) -> dict[str, dict[str, Any]]:
+        rows = conn.execute(
+            "SELECT message, payload_json FROM events WHERE run_id = ? AND kind = 'waiting_human_decision' ORDER BY id",
+            (run_id,),
+        )
+        payloads: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            if decision_id := payload.get("decision_id"):
+                payloads[decision_id] = {**payload, "prompt": row["message"]}
+        return payloads
 
     def _require_decision_run(self, conn: sqlite3.Connection, run_id: str) -> sqlite3.Row:
         run = self._find_run_row(conn, run_id)
@@ -4486,8 +4490,8 @@ class StateStore:
     ) -> ResolveDecisionResult:
         """Resolve through the legacy run or task selector.
 
-        The CLI and MCP settle every matching decision at once. Studio passes `require_single`, because its reader
-        answers one card and must not approve the others unseen, not even others of the same task.
+        Studio, the CLI and MCP pass `require_single`: an answer settles one decision and must not approve the others
+        unseen, not even others of the same task. Sending a finished run back with `revise` settles them all.
         """
         if decision not in ("approve", "reject", "revise"):
             raise ValueError(f"Unknown human decision: {decision!r}")
@@ -4518,8 +4522,11 @@ class StateStore:
                 raise ValueError("Milestone signoff requires a run-level decision")
             selected = [item for item in open_decisions if task_id is None or item["task_id"] == task_id]
             if require_single and len(selected) > 1:
-                listed = "; ".join(f"{item['decision_id']} ({item['task_id'] or item['milestone_id'] or 'run'})"
-                                   for item in selected)
+                asked = self._waiting_payloads_in_conn(conn, run_id)
+                listed = "; ".join(
+                    f"{item['decision_id']} ({item['task_id'] or item['milestone_id'] or 'run'}, {item['decision_kind']}) "
+                    + " ".join((asked.get(item["decision_id"], {}).get("prompt") or "").split())[:160]
+                    for item in selected)
                 raise DecisionConflictError(
                     f"Run {run_id} has {len(selected)} open decisions. Answer one at a time by decision_id: {listed}",
                     self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id), open_decisions))

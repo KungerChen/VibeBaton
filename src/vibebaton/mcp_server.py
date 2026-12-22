@@ -184,7 +184,11 @@ class VibeBatonMCPServer:
                     "run_id": {"type": "string"},
                     "decision": {"type": "string", "enum": ["approve", "reject"]},
                     "note": {"type": "string", "default": ""},
-                    "decision_id": {"type": "string"},
+                    "decision_id": {
+                        "type": "string",
+                        "description": "The one open decision to answer. Required when several are open; "
+                                       "omitting it then returns the list and settles nothing.",
+                    },
                     "expected_policy_version": {"type": "integer"},
                     "idempotency_key": {"type": "string"},
                     "repair_paths_digest": {"type": "string"},
@@ -508,10 +512,11 @@ class VibeBatonMCPServer:
             if decision == "approve" and run:
                 if run["status"] == RunStatus.WAITING_HUMAN.value:
                     _await_executor_exit(store, rid)
-                issues = workflow_recommend.rescan_open_auth_decisions(store, rid, repo, cfg)
-                if issues:
-                    hints = [workflow_recommend.format_provider_readiness_hint(issue) for issue in issues]
-                    raise ValueError("\n".join(hints))
+                named = args.get("decision_id")
+                issue = workflow_recommend.rescan_open_auth_decision(
+                    store, rid, repo, cfg, None if named is None else str(named))
+                if issue is not None:
+                    raise ValueError(workflow_recommend.format_provider_readiness_hint(issue))
             if args.get("decision_id") is not None:
                 # Purpose-bound decisions, including exact path requests, are settled by ID only.
                 key = args.get("idempotency_key")
@@ -529,7 +534,7 @@ class VibeBatonMCPServer:
                 return {"run_id": rid, "decision": decision, "resumed_daemon_pid": pid}
             if args.get("repair_paths_digest") is not None:
                 raise ValueError("repair_paths_digest requires decision_id")
-            result = store.record_human_decision(rid, decision, note)
+            result = store.record_human_decision(rid, decision, note, require_single=True)
             pid = None
             if decision == "approve" and (not store.unattended_snapshot(rid) or result["run_status"] == RunStatus.RUNNING):
                 with store.daemon_launch(rid, RunStatus.PAUSED):

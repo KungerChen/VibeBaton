@@ -595,16 +595,18 @@ class AuthResumeRescanTests(WebServerTestCase):
         status, _, payload = self.send_json(f"/api/runs/{run_id}/resolve", {"decision": "approve", **body})
         return status, payload
 
-    def _cli_resolve(self, run_id: str, decision: str = "approve") -> tuple[int, str]:
+    def _cli_resolve(self, run_id: str, decision: str = "approve", decision_id: str | None = None) -> tuple[int, str]:
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
-            status = cli.main(["resolve", "--repo", str(self.repo), "--run-id", run_id,
-                               "--decision", decision, "--resume"])
+            status = cli.main(["resolve", "--repo", str(self.repo), "--run-id", run_id, "--decision", decision,
+                               "--resume", *(["--decision-id", decision_id] if decision_id else [])])
         return status, stderr.getvalue()
 
-    def _mcp_resolve(self, run_id: str, decision: str = "approve") -> tuple[bool, str]:
+    def _mcp_resolve(self, run_id: str, decision: str = "approve", decision_id: str | None = None) -> tuple[bool, str]:
         reply = mcp_server.VibeBatonMCPServer(self.repo).handle_request({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                "name": "baton_resolve", "arguments": {"run_id": run_id, "decision": decision},
+                "name": "baton_resolve", "arguments": {
+                    "run_id": run_id, "decision": decision, **({"decision_id": decision_id} if decision_id else {}),
+                },
             },
         })
         self.assertIsNotNone(reply)
@@ -787,28 +789,43 @@ class AuthResumeRescanTests(WebServerTestCase):
         self.assertEqual([row["decision_id"] for row in self.store.list_open_decisions(run_id)], [sibling])
         self.assertEqual(len(self.spawn_calls), 1)
 
-    def test_cli_and_mcp_rescan_all_open_providers_before_recording_any_decision(self) -> None:
-        for resolve, rejected in ((self._cli_resolve, 1), (self._mcp_resolve, True)):
+    def test_cli_and_mcp_must_name_one_of_several_open_decisions(self) -> None:
+        for resolve, ok, rejected in ((self._cli_resolve, 0, 1), (self._mcp_resolve, False, True)):
             with self.subTest(entry=resolve.__name__):
                 run_id = self._run()
                 codex = self._open_auth(run_id, _PRIMARY)
                 claude = self._open_auth(run_id, "claude_sub")
-                duplicate = self._open_auth(run_id, _PRIMARY)
-                http = self._open_auth(run_id, "gemini_http")
+                question = self.store.open_decision(run_id, "general", None, None, None, prompt="Drop the old case?")
 
-                status, message = resolve(run_id)
-                self.assertEqual(status, rejected)
-                self.assertIn("codex login", message)
-                self.assertIn("claude auth login", message)
-                self.assertIn("GEMINI_API_KEY", message)
-                self._assert_driver_scopes("codex", "claude")
-                self._assert_waiting(run_id, codex, claude, duplicate, http)
+                for decision in ("approve", "reject"):
+                    status, message = resolve(run_id, decision)
+                    self.assertEqual(status, rejected)
+                    for listed in (codex, claude, question, "Drop the old case?"):
+                        self.assertIn(listed, message)
+                self._assert_driver_scopes()
+                self._assert_waiting(run_id, codex, claude, question)
                 self.assertEqual(_events(self.store, run_id, "human_decision"), [])
 
-                self.authenticated.update(("codex", "claude"))
-                with patch.dict(os.environ, {"GEMINI_API_KEY": "fixture-key"}):
-                    self.assertFalse(resolve(run_id)[0])
-                self._assert_driver_scopes("codex", "claude")
+                # Only the named decision's provider has to be ready.
+                status, message = resolve(run_id, decision_id=codex)
+                self.assertEqual(status, rejected)
+                self.assertIn("codex login", message)
+                self.assertNotIn("claude auth login", message)
+                self._assert_driver_scopes("codex")
+                self.authenticated.add("codex")
+                self.assertEqual(resolve(run_id, decision_id=codex)[0], ok)
+                self._assert_driver_scopes("codex")
+                self._assert_waiting(run_id, claude, question)
+
+                self.assertEqual(resolve(run_id, decision_id=question)[0], ok)
+                self._assert_driver_scopes()
+                self._assert_waiting(run_id, claude)
+
+                # The last one left needs no ID.
+                self.assertEqual(resolve(run_id)[0], rejected)
+                self.authenticated.add("claude")
+                self.assertEqual(resolve(run_id)[0], ok)
+                self._assert_driver_scopes("claude", "claude")
                 self._assert_resumed(run_id)
                 self.authenticated.clear()
                 self.spawn_calls.clear()
