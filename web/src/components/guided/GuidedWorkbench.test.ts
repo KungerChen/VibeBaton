@@ -2832,7 +2832,7 @@ describe('GuidedWorkbench live interactions', () => {
     });
     const notes = viewer()!.props.annotations.annotations;
     expect(notes.map(({ text }) => text)).toEqual(['Use one constant.', '这一行要保留。']);
-    expect(JSON.parse(window.localStorage.getItem(draftKey('r1'))!)).toEqual({ head_sha: head, annotations: notes });
+    expect(JSON.parse(window.localStorage.getItem(draftKey('/repo', 'r1'))!)).toEqual({ head_sha: head, annotations: notes });
 
     // stopAndReplan turns busy first, so Sign-Off leaves the screen while the session is read.
     const read = deferred<GuidedSession>();
@@ -2851,7 +2851,7 @@ describe('GuidedWorkbench live interactions', () => {
     const actions = elements(signOff).find((node) => node.props.className === 'guided-sign-off__actions');
     assert(actions, 'Expected the sign-off action bar');
     expect(renderToStaticMarkup(actions)).toContain(signOffCopy.diff.notesTitle(2));
-    expect(JSON.parse(window.localStorage.getItem(draftKey('r1'))!).annotations).toEqual(notes);
+    expect(JSON.parse(window.localStorage.getItem(draftKey('/repo', 'r1'))!).annotations).toEqual(notes);
   });
 
   describe('live output of the call a task or milestone runs', () => {

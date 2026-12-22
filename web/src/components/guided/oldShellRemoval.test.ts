@@ -41,7 +41,7 @@ describe('workbench shell removal (AC 13)', () => {
     }
     const names = [...reached].map((path) => path.split('/').at(-1));
     expect(names).toEqual(expect.arrayContaining(['GuidedWorkbench.tsx', 'FailureDiagnosisSummary.tsx', 'signOffLineage.ts']));
-    for (const name of ['GuidedSignOffPanel.tsx', 'SignoffDiffViewer.tsx', 'EvidenceMatrix.tsx', 'LineageTimeMachine.tsx',
+    for (const name of ['GuidedSignOffPanel.tsx', 'SignOffEvidence.tsx', 'SignoffDiffViewer.tsx', 'EvidenceMatrix.tsx', 'LineageTimeMachine.tsx',
       'FailureDiagnosisDialog.tsx']) expect(names).not.toContain(name);
   });
 

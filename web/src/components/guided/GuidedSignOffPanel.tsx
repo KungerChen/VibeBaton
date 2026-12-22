@@ -1,8 +1,7 @@
-import { gateResult, receiptHistory, unconfirmed, verdict, type Verdict } from './gateReceipt';
 import { Term } from '../term/Term';
 import './GuidedSignOffPanel.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, FolderOpen } from 'lucide-react';
+import { FolderOpen } from 'lucide-react';
 import {
   ApiError,
   BatonApiClient,
@@ -20,7 +19,6 @@ import {
   type RunApproval,
   type RunApprovalGate,
   type RunApprovalResponse,
-  type GateCommandResult,
   type HumanInterventions,
   type RestoreStashResult,
   type RollbackMode,
@@ -28,11 +26,7 @@ import {
   type RunDiffResponse,
   type RunEvidenceResponse,
   type RunTranslationsResponse,
-  type UnattendedChecklist,
-  type OutlierResult,
-  type PhaseLimits,
 } from '../../api/client';
-import { translateEventKind } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
 import {
@@ -45,20 +39,24 @@ import {
 import type { BillingTelemetry } from '../../types/graph';
 import { formatReportedUsd, usageCoverage } from '../inspector/billingFormat';
 import { Button } from '../ui/button';
+import { InspectorPanel } from '../ui/InspectorPanel';
 import { Textarea } from '../ui/input';
-import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline, MarkdownView } from '../ui/MarkdownView';
 import { ApprovalActivity } from './BriefingRunBlock';
 import { criteriaChangeNote, EvidenceMatrix, type ConfirmBinding, type EvidenceLoader } from './EvidenceMatrix';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import type { LineageSummaryProps } from './LineageSummary';
 import { LineageTimeMachine, type RfcSide } from './LineageTimeMachine';
-import { OutcomeSummary, SignOffOutcomeCard } from './SignOffOutcomeCard';
-import { isCrossLanguage, needsTranslation } from './engineeringText';
+import { SignOffOutcomeCard } from './SignOffOutcomeCard';
+import { needsTranslation } from './engineeringText';
 import { eventPayload, loadSignOffLineage, stringField, type SignOffLineage } from './signOffLineage';
 import { buildSignOffOutcome } from './signOffOutcome';
 import { LiveGate, type GateStart } from './GateActivity';
 import { lineageTargets, rollbackPreview, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
+import {
+  sanitizeReportUrl, SignOffChecklist, SignOffDeliverables, SignOffOriginals, VerificationResult,
+} from './SignOffEvidence';
+import { SignOffFileActions, useOpenPath } from './SignOffFileActions';
 import { SignoffDiffViewer } from './SignoffDiffViewer';
 import { RepairOpenItems, type RepairFailureSummary } from './FailureRecoverySection';
 import {
@@ -70,6 +68,7 @@ import {
 } from './signoffAnnotations';
 
 export { loadSignOffLineage, signOffApprovalActivity, type SignOffLineage } from './signOffLineage';
+export { sanitizeReportUrl, verificationState, type VerificationState } from './SignOffEvidence';
 
 /** One finished deliverable/task summary shown clearly to users at sign-off. */
 export interface SignOffDeliverable {
@@ -105,15 +104,6 @@ export interface SignOffDigest {
   allPassed: boolean;
 }
 
-export type VerificationState = Verdict | 'not_configured' | 'not_returned';
-
-/** What the checks of a merge step showed. An empty list is "not configured" and never counts as passed. */
-export function verificationState(gates: unknown): VerificationState {
-  if (!Array.isArray(gates)) return 'not_returned';
-  if (gates.length === 0) return 'not_configured';
-  return gateResult(gates);
-}
-
 /** Map a sign-off action and note to the exact payload the finalize endpoint expects. */
 export function buildFinalizePayload(
   action: FinalizeAction,
@@ -127,21 +117,6 @@ export function buildFinalizePayload(
     ...(options?.stash_dirty ? { stash_dirty: true } : {}),
     ...(options?.background ? { background: true } : {}),
   };
-}
-
-/** Accept only same-origin root-relative paths (not protocol-relative) or http/https URLs. */
-export function sanitizeReportUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
-    return trimmed;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : '';
-  } catch {
-    return '';
-  }
 }
 
 /** Localize the test result and file count without claiming more than the data supports. */
@@ -440,6 +415,24 @@ export interface GuidedSignOffPanelProps {
   repair?: RepairFailureSummary | null;
 }
 
+/** Copies text and names the copied item for two seconds; a new `scope` clears it. */
+function useCopied(scope: string) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    setCopied(null);
+    return () => clearTimeout(timer.current);
+  }, [scope]);
+  async function copyText(item: string, text: string) {
+    if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try { await navigator.clipboard.writeText(text); } catch { return; /* The browser can deny access. */ }
+    setCopied(item);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(null), 2000);
+  }
+  return { copied, copyText };
+}
+
 /**
  * Guided Mode step 4: show the verification result, changed files and Battle Report, then let the
  * user approve, request revisions or (after an inline confirmation) restore the pre-run snapshot.
@@ -509,7 +502,6 @@ export function useGuidedSignOffView({
   const [outcome, setOutcome] = useState<{ runId: string; result: ApproveAndMergeResult } | null>(null);
   const [stashed, setStashed] = useState<ReturnType<typeof approvalStash>>(null);
   const [showAllDirty, setShowAllDirty] = useState(false);
-  const [copiedStashCmd, setCopiedStashCmd] = useState(false);
   const [stashRestoreState, setStashRestoreState] = useState<{
     runId: string;
     status: 'restoring' | 'restored' | 'conflict' | 'not_found' | 'blocked' | 'error';
@@ -521,20 +513,18 @@ export function useGuidedSignOffView({
   const [lineageError, setLineageError] = useState<string | null>(null);
   const [staleRun, setStaleRun] = useState<{ runId: string; superseded: boolean } | null>(null);
   const [guidance, setGuidance] = useState<{ runId: string; text: string; command: string | null } | null>(null);
-  const [copiedCommand, setCopiedCommand] = useState(false);
   const [failure, setError] = useState<{ cause: unknown } | null>(null);
   const cause = failure?.cause;
   const error = failure && (cause instanceof ApiError && cause.code && cause.code in m3.errors
     ? m3.errors[cause.code as keyof typeof m3.errors] : localizeGuidedError(cause, locale));
-  const [openError, setOpenError] = useState(false);
-  const [openingKey, setOpeningKey] = useState<string | null>(null);
-  const [reportMarkdown, setReportMarkdown] = useState<string | null>(initialReportMarkdown);
+  const opener = useOpenPath(onOpenPath);
+  const { copied, copyText } = useCopied(runId);
+  // Kept with its run, so another run's report never shows while this one loads.
+  const [report, setReport] = useState({ runId, markdown: initialReportMarkdown });
+  const reportMarkdown = report.runId === runId ? report.markdown : null;
   const [reportLoading, setReportLoading] = useState(Boolean(reportFetcher && initialReportMarkdown === null));
   const [reportError, setReportError] = useState(false);
-  const [reportChoice, setReportExpanded] = useState<boolean | null>(null);
-  const reportExpanded = reportChoice ?? !isCrossLanguage(reportMarkdown ?? '', locale);
-  const [originalsOpen, setOriginalsOpen] = useState(false);
-  const [copiedReport, setCopiedReport] = useState(false);
+  const [openDetail, setOpenDetail] = useState<'report' | 'deliverables' | 'originals' | null>(null);
   const [evidenceState, setEvidenceState] = useState<{ runId: string; value: RunEvidenceResponse | null } | null>(null);
   const handleEvidenceLoaded = useCallback((value: RunEvidenceResponse) => {
     if (value.run_id === runId) setEvidenceState({ runId, value });
@@ -557,9 +547,6 @@ export function useGuidedSignOffView({
   const landingState = useRef<SignOffLandingState>({
     loading: true, approvals: false, evidence: false, evidenceLoading: false,
   });
-  const copiedReportTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const copiedCommandTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const copiedStashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const currentRun = useRef(runId);
   currentRun.current = runId;
   const context = loaded?.runId === runId ? loaded.value : suppliedLineage;
@@ -630,7 +617,7 @@ export function useGuidedSignOffView({
   }
   // Notes are open only where they have somewhere to go: a revisable run whose diff is on screen.
   const canAnnotate = canRevise && diff !== null;
-  const annotations = useSignoffAnnotations({ runId, headSha: diff?.head_sha ?? '', enabled: canAnnotate });
+  const annotations = useSignoffAnnotations({ workspace: summary.workspacePath ?? '', runId, headSha: diff?.head_sha ?? '', enabled: canAnnotate });
   const lineNotes = canAnnotate ? annotations.annotations : NO_LINE_ANNOTATIONS;
   const diffFileOrder = diff ? diff.files.map((file) => file.path) : [];
   const lineNotesTooLong = compiledAnnotationsTooLong(lineNotes, diffFileOrder);
@@ -748,34 +735,33 @@ export function useGuidedSignOffView({
   const evidenceStatus = evidence?.rfc_available ? 'ready' : !evidenceLoader || evidenceState?.runId === runId ? 'unavailable' : 'loading';
   const tasks = summary.deliverables ?? [];
   const localizedItems = new Map([...signOffOutcome.completed, ...signOffOutcome.incomplete].map(item => [item.key, item]));
-  const statuses = MESSAGES[locale].inspector.runStatuses;
   const originals = [
     ...tasks.map(task => [task.title, evidence?.task_summaries?.[task.id] || task.summary].filter(Boolean).join('\n')),
     ...(evidence?.criteria ?? []).map(criterion => criterion.text),
   ];
-
-  useEffect(() => { setOriginalsOpen(false); setReportExpanded(null); }, [locale, runId]);
+  // The page lists these; the panel shows one of them in full.
+  const details = [
+    { id: 'report', title: copy.battleReportInline, shown: Boolean(reportFetcher || reportMarkdown !== null || reportError),
+      content: reportMarkdown ? <MarkdownView markdown={reportMarkdown} /> : null },
+    { id: 'deliverables', title: `${copy.deliverablesTitle} (${tasks.length})`, shown: tasks.length > 0,
+      content: <SignOffDeliverables tasks={tasks} items={localizedItems} locale={locale} /> },
+    { id: 'originals', title: `${copy.originalRecords} (${originals.length})`, shown: originals.length > 0,
+      content: <SignOffOriginals records={originals} locale={locale} /> },
+  ] as const;
+  const shownDetail = details.find(({ id, shown }) => shown && id === openDetail);
 
   useEffect(() => {
     setConfirmation(null);
     setReviseOpen(false);
     setNote('');
     setError(null);
-    setCopiedReport(false);
-    setCopiedCommand(false);
+    setOpenDetail(null);
     setStashed(null);
     setShowAllDirty(false);
-    setCopiedStashCmd(false);
     setStashRestoreState(null);
-    clearTimeout(copiedReportTimer.current);
-    clearTimeout(copiedCommandTimer.current);
-    clearTimeout(copiedStashTimer.current);
   }, [runId]);
 
   useEffect(() => () => {
-    clearTimeout(copiedReportTimer.current);
-    clearTimeout(copiedCommandTimer.current);
-    clearTimeout(copiedStashTimer.current);
     if (activeOp.current !== 0) {
       activeOp.current = 0;
       inFlight.current.clear();
@@ -825,7 +811,7 @@ export function useGuidedSignOffView({
     fetchReport(runId, locale)
       .then((markdown) => {
         if (!active) return;
-        setReportMarkdown(markdown);
+        setReport({ runId, markdown });
       })
       .catch(() => {
         if (!active) return;
@@ -938,31 +924,6 @@ export function useGuidedSignOffView({
     if (next.rfcCompareRunId) {
       void loadRfc(runId);
       void loadRfc(next.rfcCompareRunId);
-    }
-  }
-
-  async function triggerOpen(key: string, options: { path?: string; reveal?: boolean }) {
-    if (!onOpenPath || openingKey !== null) return;
-    setOpeningKey(key);
-    setOpenError(false);
-    try {
-      await onOpenPath(options);
-    } catch {
-      setOpenError(true);
-    } finally {
-      setOpeningKey(null);
-    }
-  }
-
-  async function copyBattleReport() {
-    if (!reportMarkdown || typeof navigator === 'undefined' || !navigator.clipboard) return;
-    try {
-      await navigator.clipboard.writeText(reportMarkdown);
-      setCopiedReport(true);
-      clearTimeout(copiedReportTimer.current);
-      copiedReportTimer.current = setTimeout(() => setCopiedReport(false), 2000);
-    } catch {
-      // Ignore clipboard permission denials in non-secure contexts.
     }
   }
 
@@ -1264,8 +1225,8 @@ export function useGuidedSignOffView({
             <Button
               variant="secondary"
               size="sm"
-              disabled={openingKey !== null}
-              onClick={() => void triggerOpen('workspace', {})}
+              disabled={opener.opening}
+              onClick={() => void opener.open({})}
             >
               <FolderOpen size={14} aria-hidden="true" />
               {copy.openFolder}
@@ -1282,23 +1243,24 @@ export function useGuidedSignOffView({
         </div>
       </header>
 
-      <div id="signoff-lineage">
-        <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
-          outcomeCard={<SignOffOutcomeCard key={runId} outcome={signOffOutcome} evidenceStatus={evidenceStatus}
-            translationNote={translationNote}
-            structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />}
-          selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
-          preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
-          onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
-          serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
-      </div>
-      {lineageError === runId ? (
-        <p className="guided-sign-off__error" role="alert">
-          {locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'}
-        </p>
-      ) : null}
+      <section className="guided-sign-off__section" aria-labelledby="signoff-verdict-title">
+        <h3 className="guided-sign-off__section-title" id="signoff-verdict-title">{copy.sectionVerdict}</h3>
+        <div id="signoff-lineage">
+          <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
+            outcomeCard={<SignOffOutcomeCard key={runId} outcome={signOffOutcome} evidenceStatus={evidenceStatus}
+              translationNote={translationNote}
+              structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />}
+            selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
+            preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
+            onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
+            serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
+        </div>
+        {lineageError === runId ? (
+          <p className="guided-sign-off__error" role="alert">
+            {locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'}
+          </p>
+        ) : null}
 
-      <div className="guided-sign-off__summary">
         <div className="guided-sign-off__kpis" id="signoff-kpis">
           <div className="guided-sign-off__kpi" data-passed={digest.allPassed ? 'true' : 'false'}>
             <span className="guided-sign-off__kpi-label">{copy.kpiTests}</span>
@@ -1352,6 +1314,10 @@ export function useGuidedSignOffView({
           </section>
         ) : null}
 
+      </section>
+
+      <section className="guided-sign-off__section" aria-labelledby="signoff-proof-title">
+        <h3 className="guided-sign-off__section-title" id="signoff-proof-title">{copy.sectionEvidence}</h3>
         {changed && !isApproved && <p role="alert" className="guided-sign-off__error">
           {MESSAGES[locale].unattended.UNATTENDED_CHECKLIST_CHANGED}
         </p>}
@@ -1377,43 +1343,21 @@ export function useGuidedSignOffView({
             setReviseOpen(true);
           }} /> : null}
 
-        {tasks.length > 0 && (
-          <details className="guided-sign-off__deliverables">
-            <summary className="guided-sign-off__files-title">{copy.deliverablesTitle} ({tasks.length})</summary>
-            <ul className="guided-sign-off__deliverable-list">
-              {tasks.map(task => {
-                const item = localizedItems.get('task-' + task.id)!;
-                return (
-                  <li key={task.id} className="guided-sign-off__deliverable">
-                    <div className="guided-sign-off__deliverable-head">
-                      <strong className="guided-sign-off__deliverable-title">
-                        <MarkdownInline text={item.title} locale={locale} />
-                      </strong>
-                      <span className="guided-sign-off__deliverable-status" data-status={task.status}>
-                        {statuses[task.status] ?? statuses.UNKNOWN}
-                      </span>
-                    </div>
-                    {item.summary && (
-                      <OutcomeSummary text={item.summary} className="guided-sign-off__deliverable-summary" termLocale={locale} />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </details>
-        )}
-        {originals.length > 0 && <details key={runId + locale} className="guided-sign-off__originals"
-          onToggle={event => setOriginalsOpen(event.currentTarget.open)}>
-          <summary>{m3.signOff.outcome.originals}</summary>
-          {originalsOpen && (
-            <ol>
-              {originals.map((record, index) => (
-                <li key={index}><MarkdownAuto text={record} locale={locale} /></li>
-              ))}
-            </ol>
-          )}
-        </details>}
+        {details.map(({ id, title, shown, content }) => shown && (
+          <div key={id} className="guided-sign-off__detail" data-detail={id}>
+            <h3 className="guided-sign-off__files-title">{title}</h3>
+            {id === 'report' && reportLoading && <p className="guided-sign-off__report-state">{copy.battleReportLoading}</p>}
+            {id === 'report' && reportError && <p className="guided-sign-off__error" role="alert">{copy.battleReportFailed}</p>}
+            <Button variant="secondary" size="xs" aria-label={`${copy.viewDetail} ${title}`} aria-haspopup="dialog"
+              disabled={!content} onClick={() => setOpenDetail(id)}>
+              {copy.viewDetail}
+            </Button>
+          </div>
+        ))}
+      </section>
 
+      <section className="guided-sign-off__section" aria-labelledby="signoff-changes-title">
+        <h3 className="guided-sign-off__section-title" id="signoff-changes-title">{copy.sectionChanges}</h3>
         <div className="guided-sign-off__files" id="signoff-files">
           <h3 className="guided-sign-off__files-title">
             {diff ? `${copy.changedFiles} (${diff.totals.files})` : digest.changedFiles}
@@ -1426,7 +1370,7 @@ export function useGuidedSignOffView({
               </Button></> : null}
             </p>
           ) : null}
-          {openError && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
+          {opener.openFailed && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
           {/* The diff viewer shows open repair items itself; without it they still show above the file list. */}
           {!(diff && diffLoader) && <RepairOpenItems repair={repair} locale={locale} />}
           {diff && diffLoader ? (
@@ -1437,61 +1381,25 @@ export function useGuidedSignOffView({
               {summary.changedFiles.map((file) => (
                 <li key={file} className="guided-sign-off__file">
                   <code data-term-skip="true">{file}</code>
-                  {onOpenPath && (
-                    <div className="guided-sign-off__file-actions">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        disabled={openingKey !== null}
-                        onClick={() => void triggerOpen(`open:${file}`, { path: file, reveal: false })}
-                      >
-                        <ExternalLink size={12} aria-hidden="true" />
-                        {copy.openFile}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        disabled={openingKey !== null}
-                        onClick={() => void triggerOpen(`reveal:${file}`, { path: file, reveal: true })}
-                      >
-                        <FolderOpen size={12} aria-hidden="true" />
-                        {copy.revealFile}
-                      </Button>
-                    </div>
-                  )}
+                  {onOpenPath && <SignOffFileActions className="guided-sign-off__file-actions" path={file}
+                    locale={locale} opener={opener} />}
                 </li>
               ))}
             </ul>
           ) : null}
         </div>
+      </section>
 
-        {(reportFetcher || reportMarkdown !== null || reportError) && (
-          <div className="guided-sign-off__inline-report">
-            <div className="guided-sign-off__inline-report-head">
-              <h3 className="guided-sign-off__files-title">{copy.battleReportInline}</h3>
-              <div className="guided-sign-off__inline-report-actions">
-                {reportMarkdown && typeof navigator !== 'undefined' && navigator.clipboard && (
-                  <Button variant="ghost" size="xs" onClick={() => void copyBattleReport()}>
-                    {copiedReport ? copy.copiedReport : copy.copyReport}
-                  </Button>
-                )}
-                {reportMarkdown && (
-                  <Button variant="ghost" size="xs" onClick={() => setReportExpanded(!reportExpanded)}>
-                    {reportExpanded ? copy.battleReportToggleHide : copy.battleReportToggleShow}
-                  </Button>
-                )}
-              </div>
-            </div>
-            {reportLoading && <p className="guided-sign-off__report-state">{copy.battleReportLoading}</p>}
-            {reportError && <p className="guided-sign-off__error" role="alert">{copy.battleReportFailed}</p>}
-            {reportExpanded && reportMarkdown && (
-              <div className="guided-sign-off__report-body">
-                <MarkdownView markdown={reportMarkdown} />
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      {shownDetail && (
+        <InspectorPanel modal title={shownDetail.title} onClose={() => setOpenDetail(null)}
+          actions={shownDetail.id === 'report' && reportMarkdown && typeof navigator !== 'undefined' && navigator.clipboard ? (
+            <Button variant="ghost" size="xs" onClick={() => void copyText('report', reportMarkdown)}>
+              {copied === 'report' ? copy.copiedReport : copy.copyReport}
+            </Button>
+          ) : null}>
+          {shownDetail.content}
+        </InspectorPanel>
+      )}
 
       {trackedRun ? (
         <div className="guided-sign-off__progress" data-approval-phase={trackedRun.phase} aria-busy="true"
@@ -1590,16 +1498,9 @@ export function useGuidedSignOffView({
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => {
-                        if (typeof navigator === 'undefined' || !navigator.clipboard) return;
-                        void navigator.clipboard.writeText('git stash push -u').then(() => {
-                          setCopiedStashCmd(true);
-                          clearTimeout(copiedStashTimer.current);
-                          copiedStashTimer.current = setTimeout(() => setCopiedStashCmd(false), 2000);
-                        }).catch(() => {});
-                      }}
+                      onClick={() => void copyText('stash', 'git stash push -u')}
                     >
-                      {copiedStashCmd ? m3.signOff.dirtyWorktree.copied : m3.signOff.dirtyWorktree.copyCommand}
+                      {copied === 'stash' ? m3.signOff.dirtyWorktree.copied : m3.signOff.dirtyWorktree.copyCommand}
                     </Button>
                   </div>
                 </div>
@@ -1779,13 +1680,8 @@ export function useGuidedSignOffView({
               <code>{currentGuidance?.command ?? context?.revertCommand}</code>
               <Button variant="secondary" size="xs" onClick={() => {
                 const command = currentGuidance?.command ?? context?.revertCommand;
-                if (!command || typeof navigator === 'undefined' || !navigator.clipboard) return;
-                void navigator.clipboard.writeText(command).then(() => {
-                  setCopiedCommand(true);
-                  clearTimeout(copiedCommandTimer.current);
-                  copiedCommandTimer.current = setTimeout(() => setCopiedCommand(false), 2000);
-                }).catch(() => {});
-              }}>{copiedCommand ? (locale === 'zh' ? '已复制' : 'Copied')
+                if (command) void copyText('revert', command);
+              }}>{copied === 'revert' ? (locale === 'zh' ? '已复制' : 'Copied')
                 : (currentGuidance?.command ?? context?.revertCommand)?.includes('<')
                   ? (locale === 'zh' ? '复制命令模板' : 'Copy command template')
                   : (locale === 'zh' ? '复制命令' : 'Copy command')}</Button>
@@ -1793,87 +1689,6 @@ export function useGuidedSignOffView({
           ) : null}
         </div>
       ) : null}
-    </section>
-  );
-}
-
-function SignOffChecklist({ data, locale, markOutlier, reportFor }: Pick<SignOffLineage, 'markOutlier' | 'reportFor'> & {
-  data: UnattendedChecklist; locale: Locale;
-}) {
-  const { unattended: t, guided, approvalPolicy } = MESSAGES[locale];
-  const { reported, total } = data.coverage;
-  const [result, setResult] = useState<OutlierResult | 'saving' | 'failed'>();
-  const comparison = data.outlier ?? (typeof result === 'object' ? result : undefined);
-  const labels = { ...t, invocations: guided.limits.fields.max_invocations, model_minutes: guided.limits.fields.max_model_minutes };
-  const limits = ({ warn, stop }: PhaseLimits[keyof PhaseLimits]) =>
-    `${t.warn} ${warn} / ${stop === null ? t.warnOnly : `${t.stop} ${stop}`}`;
-  const amount = (usd: number | null) => usd === null ? guided.relay.unknown : formatReportedUsd(usd, locale);
-  const kinds = {
-    retry: translateEventKind('failure_retried', locale),
-    retry_with_scope: translateEventKind('task_scope_extended', locale),
-    retry_with_gate_timeout: translateEventKind('gate_timeout_extended', locale),
-    milestone_amendment: approvalPolicy.eventLabels.auto_approved + ' · ' + approvalPolicy.kindLabels.milestone_amendment,
-  };
-  return <section className="guided-sign-off__verification" aria-label={t.checklist}>
-    <h3 className="guided-sign-off__files-title">{t.checklist}</h3>
-    <code>{data.merge_sha ?? guided.relay.unknown}</code>
-    <p>{t.coverage} {reported}/{total} · {t.reported_cost_usd} {amount(reported ? data.usage.reported_cost_usd : null)}
-      {reported < total && ` · ${total - reported} × ${guided.relay.unknown}`} · {t.costHint}</p>
-    {data.actions.map((action, i) => {
-      const href = sanitizeReportUrl(reportFor?.(action.run_id) ?? '');
-      return <article key={i} className="mt-2">
-        <strong>{kinds[action.kind]}</strong> · {href
-          ? <a href={href} target="_blank" rel="noreferrer" className="underline">{action.run_id}</a>
-          : action.run_id} / {action.node_id} · {amount(action.cost_usd)}
-        <p>{action.reason}</p>
-        {action.model_changes.map(({ from, to }, j) => <p key={j}>{from} → {to}</p>)}
-        {action.added_paths.length > 0 && <ul aria-label={t.addedPaths}>
-          {action.added_paths.map(path => <li key={path}>{t.addedPaths} · <code>{path}</code></li>)}
-        </ul>}
-        {action.flags.map((flag, j) => <p key={j} className="guided-sign-off__error">
-          {t[flag.kind]} · <code>{flag.path} @ {flag.sha}</code>
-          {flag.tags?.map(tag => ` · ${t[tag]}`)}
-        </p>)}
-      </article>;
-    })}
-    {data.unresolved.map((issue, i) => <p key={i}>{t.unresolved} · {issue}</p>)}
-    {comparison ? <ul aria-live="polite">
-      {(Object.keys(comparison.before) as (keyof PhaseLimits)[]).map(key => <li key={key}>
-        {labels[key]} · {t.change(limits(comparison.before[key]), limits(comparison.after[key]))}
-      </li>)}
-    </ul> : markOutlier && <Button className="mt-2 h-auto whitespace-normal" disabled={result === 'saving'}
-      onClick={async () => {
-        setResult('saving');
-        try { setResult(await markOutlier()); }
-        catch { setResult('failed'); }
-      }}>{t.outlier}</Button>}
-    {result === 'failed' && <p role="alert">{guided.m3.errors.unknown}</p>}
-  </section>;
-}
-
-/** The verification result in one of its states; only "passed" is shown in green. */
-function VerificationResult({ gates, locale }: { gates: unknown; locale: Locale }) {
-  const copy = MESSAGES[locale].guided.m3.signOff;
-  const state = verificationState(gates);
-  const labels = {
-    unconfirmed: unconfirmed(locale), passed: copy.verificationPassed, failed: copy.verificationFailed,
-    not_configured: copy.noGates, not_returned: copy.verificationNotReturned,
-  };
-  const label = labels[state];
-  const listed = Array.isArray(gates) ? gates as GateCommandResult[] : [];
-  return (
-    <section className="guided-sign-off__verification" data-verification={state} aria-label={copy.verification}>
-      <strong>{copy.verification}{locale === 'zh' ? '：' : ': '}{label}</strong>
-      {state === 'not_returned' ? <p>{copy.verificationNotReturnedHint}</p> : null}
-      {listed.length ? <ul>{receiptHistory(listed, locale).map(({ receipt: gate, history }, index) => (
-        <li key={`${gate.command}-${index}`}>
-          <code data-term-skip="true">{gate.command}</code> — {history}{labels[verdict(gate)]}
-          {gate.environment_error ? <> ({copy.background.couldNotRun(gate.environment_error)})</> : <> ({gate.exit_code})</>}
-          {(gate.stderr || gate.stdout || gate.output_tail) ? (
-            <details><summary>{copy.outcome.originals}</summary><pre>{gate.stderr || gate.stdout || gate.output_tail}</pre></details>
-          ) : null}
-        </li>
-      ))}</ul> : null}
     </section>
   );
 }

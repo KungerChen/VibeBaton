@@ -1,37 +1,27 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, BatonApiClient } from '../../api/client';
+import { ApiError, BatonApiClient, type RunDiffFile } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { useMobileViewport } from '../../lib/mobileViewport';
 import { MobileWorkbench } from './MobileWorkbench';
 
-let root: Root | undefined;
-
-afterEach(async () => {
-  if (root) await act(async () => root?.unmount());
-  root = undefined;
-  vi.clearAllMocks();
+// Unmount first: effect cleanups still use the stubbed globals. Extra window/document fields go in mount's `setup` option.
+afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
+  vi.clearAllMocks();
   vi.restoreAllMocks();
 });
 
-function setupDom(innerWidth = 390) {
-  const document = new TestDocument();
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth }));
-  return { document, container };
-}
+/** `mount` flushes one `act`; wait one more macrotask for the mocked requests to land. */
+const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
-function makeSnapshot(status = 'WAITING_HUMAN'): LiveRunSnapshot & Record<string, unknown> {
+function makeSnapshot(status = 'WAITING_HUMAN', runId = 'run-mobile-01'): LiveRunSnapshot & Record<string, unknown> {
   const nowSec = 1_800_000_000;
   return {
-    run: { id: 'run-mobile-01', status, human_prompt: 'Approve schema change?' },
+    run: { id: runId, status, human_prompt: 'Approve schema change?' },
     milestones: [{ id: 'M1', title: 'Core API', status: 'IN_PROGRESS' }],
     tasks: [
       { id: 'T1', title: 'Setup DB', status: 'PASSED' },
@@ -69,42 +59,62 @@ function makeSnapshot(status = 'WAITING_HUMAN'): LiveRunSnapshot & Record<string
 }
 
 async function renderSignOff(client: BatonApiClient, locale: 'en' | 'zh' = 'en', allowRemoteFinalize = true) {
-  const { container } = setupDom(390);
   const onToast = vi.fn();
-  root = createRoot(container as unknown as HTMLElement);
-  await act(async () => {
-    root!.render(createElement(MobileWorkbench, {
-      client, locale, snapshot: makeSnapshot('READY_FOR_FINAL_GATE'), recentRuns: [], inboxItems: [], liveNowSec: 1_800_000_000,
-      controlsBusy: false, isRemoteSession: true, allowRemoteFinalize, onChangeLocale: vi.fn(), onSelectRun: vi.fn(),
-      onChangeRun: vi.fn().mockResolvedValue(true), onOpenSettings: vi.fn(), onSignOut: vi.fn(), onToast,
-    }));
-    await new Promise((r) => setTimeout(r, 0));
+  const element = (runId?: string) => createElement(MobileWorkbench, {
+    client, locale, snapshot: makeSnapshot('READY_FOR_FINAL_GATE', runId), recentRuns: [], inboxItems: [], liveNowSec: 1_800_000_000,
+    controlsBusy: false, isRemoteSession: true, allowRemoteFinalize, onChangeLocale: vi.fn(), onSelectRun: vi.fn(),
+    onChangeRun: vi.fn().mockResolvedValue(true), onOpenSettings: vi.fn(), onSignOut: vi.fn(), onToast,
   });
-  return { container, onToast };
+  const { container, render } = await mount(element(), { innerWidth: 390 });
+  await flush();
+  const switchRun = async (runId: string) => { await render(element(runId)); await flush(); };
+  return { container, onToast, switchRun };
+}
+
+/** Every run lists the same deferred files; each on-demand request stays pending until the test settles it. */
+async function renderWithDeferredDiffs() {
+  const client = new BatonApiClient();
+  const requests: { runId: string; path: string; succeed: (text: string) => Promise<void>; fail: () => Promise<void> }[] = [];
+  const file = (path: string, text?: string): RunDiffFile => ({
+    path, status: 'modified', binary: false, additions: 1, deletions: 0, priority: 1, reasons: [], task_ids: [], milestone_ids: [],
+    deferred: text === undefined, truncated: false,
+    hunks: text === undefined ? [] : [{ old_start: 1, old_lines: 0, new_start: 1, new_lines: 1, header: '@@ -1,0 +1 @@', lines: [{ type: 'add', old: null, new: 1, text }] }],
+  });
+  const response = (runId: string, files: RunDiffFile[]) => ({
+    run_id: runId, base_sha: 'aaa', head_sha: 'bbb', totals: { files: files.length, additions: 1, deletions: 0 }, milestones: [], files,
+  });
+  vi.spyOn(client, 'getRunDiff').mockImplementation((runId, path) => {
+    if (!path) return Promise.resolve(response(runId, [file('src/a.py'), file('src/b.py')]));
+    return new Promise((resolve, reject) => requests.push({
+      runId, path,
+      succeed: (text) => act(async () => { resolve(response(runId, [file(path, text)])); }),
+      fail: () => act(async () => { reject(new Error('offline')); }),
+    }));
+  });
+  return { requests, ...await renderSignOff(client) };
+}
+
+async function toggleFile(container: TestElement, path: string) {
+  const row = collectElements(container, (el) => el.getAttribute('data-diff-path') === path)[0];
+  await act(async () => { (propsOf(row.find('button')!).onClick as () => void)(); });
 }
 
 describe('MobileWorkbench', () => {
   test('useMobileViewport checks narrow widths safely', async () => {
-    vi.stubGlobal('window', { innerWidth: 390, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    const container = setupDom(390).container;
     let verdict = false;
     function Probe() {
       verdict = useMobileViewport();
       return null;
     }
-    root = createRoot(container as unknown as HTMLElement);
-    act(() => { root!.render(createElement(Probe)); });
+    const { unmount } = await mount(createElement(Probe), { innerWidth: 390 });
     expect(verdict).toBe(true);
 
-    await act(async () => { root?.unmount(); });
-    vi.stubGlobal('window', { innerWidth: 1280, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    root = createRoot(setupDom(1280).container as unknown as HTMLElement);
-    act(() => { root!.render(createElement(Probe)); });
+    unmount();
+    await mount(createElement(Probe), { innerWidth: 1280 });
     expect(verdict).toBe(false);
   });
 
   test('renders Status + Quotas, Decision Inbox with blocked scope, and Live Output tail in ZH and resolves decision', async () => {
-    const { container } = setupDom(390);
     const client = new BatonApiClient();
     client.mode = 'local';
     vi.spyOn(client, 'getRunLiveOutput').mockResolvedValue({
@@ -112,27 +122,24 @@ describe('MobileWorkbench', () => {
     });
     const resolveSpy = vi.spyOn(client, 'resolveRunTask').mockResolvedValue({ ok: true } as never);
 
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(MobileWorkbench, {
-        client,
-        locale: 'zh',
-        snapshot: makeSnapshot('WAITING_HUMAN'),
-        recentRuns: [{ id: 'run-mobile-01', status: 'WAITING_HUMAN', created_at: 100, updated_at: 200 } as never],
-        inboxItems: [],
-        liveNowSec: 1_800_000_000,
-        controlsBusy: false,
-        isRemoteSession: true,
-        allowRemoteFinalize: false,
-        onChangeLocale: vi.fn(),
-        onSelectRun: vi.fn(),
-        onChangeRun: vi.fn().mockResolvedValue(true),
-        onOpenSettings: vi.fn(),
-        onSignOut: vi.fn(),
-        onToast: vi.fn(),
-      }));
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    const { container } = await mount(createElement(MobileWorkbench, {
+      client,
+      locale: 'zh',
+      snapshot: makeSnapshot('WAITING_HUMAN'),
+      recentRuns: [{ id: 'run-mobile-01', status: 'WAITING_HUMAN', created_at: 100, updated_at: 200 } as never],
+      inboxItems: [],
+      liveNowSec: 1_800_000_000,
+      controlsBusy: false,
+      isRemoteSession: true,
+      allowRemoteFinalize: false,
+      onChangeLocale: vi.fn(),
+      onSelectRun: vi.fn(),
+      onChangeRun: vi.fn().mockResolvedValue(true),
+      onOpenSettings: vi.fn(),
+      onSignOut: vi.fn(),
+      onToast: vi.fn(),
+    }), { innerWidth: 390 });
+    await flush();
 
     expect(container.textContent).toContain('Claude Code');
     expect(container.textContent).toContain('阻塞本里程碑 2 个任务');
@@ -144,7 +151,6 @@ describe('MobileWorkbench', () => {
   });
 
   test('renders FAILED model-switch retry and READY_FOR_FINAL_GATE diff + remote finalize guard in EN', async () => {
-    const { container } = setupDom(390);
     const client = new BatonApiClient();
     client.mode = 'local';
     vi.spyOn(client, 'getRunLiveOutput').mockResolvedValue({
@@ -186,27 +192,24 @@ describe('MobileWorkbench', () => {
     });
     const finalizeSpy = vi.spyOn(client, 'finalizeRun').mockResolvedValue({ accepted: true } as never);
 
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(MobileWorkbench, {
-        client,
-        locale: 'en',
-        snapshot: makeSnapshot('READY_FOR_FINAL_GATE'),
-        recentRuns: [],
-        inboxItems: [],
-        liveNowSec: 1_800_000_000,
-        controlsBusy: false,
-        isRemoteSession: true,
-        allowRemoteFinalize: false,
-        onChangeLocale: vi.fn(),
-        onSelectRun: vi.fn(),
-        onChangeRun: vi.fn().mockResolvedValue(true),
-        onOpenSettings: vi.fn(),
-        onSignOut: vi.fn(),
-        onToast: vi.fn(),
-      }));
-      await new Promise((r) => setTimeout(r, 0));
-    });
+    const { container, render } = await mount(createElement(MobileWorkbench, {
+      client,
+      locale: 'en',
+      snapshot: makeSnapshot('READY_FOR_FINAL_GATE'),
+      recentRuns: [],
+      inboxItems: [],
+      liveNowSec: 1_800_000_000,
+      controlsBusy: false,
+      isRemoteSession: true,
+      allowRemoteFinalize: false,
+      onChangeLocale: vi.fn(),
+      onSelectRun: vi.fn(),
+      onChangeRun: vi.fn().mockResolvedValue(true),
+      onOpenSettings: vi.fn(),
+      onSignOut: vi.fn(),
+      onToast: vi.fn(),
+    }), { innerWidth: 390 });
+    await flush();
 
     expect(container.textContent).toContain('pytest -q');
     expect(container.textContent).toContain('src/app.py');
@@ -229,25 +232,23 @@ describe('MobileWorkbench', () => {
     expect(container.textContent).toContain('new_line()');
 
     // Enabling allowRemoteFinalize lets mobile approve background merge.
-    await act(async () => {
-      root!.render(createElement(MobileWorkbench, {
-        client,
-        locale: 'en',
-        snapshot: makeSnapshot('READY_FOR_FINAL_GATE'),
-        recentRuns: [],
-        inboxItems: [],
-        liveNowSec: 1_800_000_000,
-        controlsBusy: false,
-        isRemoteSession: true,
-        allowRemoteFinalize: true,
-        onChangeLocale: vi.fn(),
-        onSelectRun: vi.fn(),
-        onChangeRun: vi.fn().mockResolvedValue(true),
-        onOpenSettings: vi.fn(),
-        onSignOut: vi.fn(),
-        onToast: vi.fn(),
-      }));
-    });
+    await render(createElement(MobileWorkbench, {
+      client,
+      locale: 'en',
+      snapshot: makeSnapshot('READY_FOR_FINAL_GATE'),
+      recentRuns: [],
+      inboxItems: [],
+      liveNowSec: 1_800_000_000,
+      controlsBusy: false,
+      isRemoteSession: true,
+      allowRemoteFinalize: true,
+      onChangeLocale: vi.fn(),
+      onSelectRun: vi.fn(),
+      onChangeRun: vi.fn().mockResolvedValue(true),
+      onOpenSettings: vi.fn(),
+      onSignOut: vi.fn(),
+      onToast: vi.fn(),
+    }));
     const enabledMergeBtn = collectElements(container, (el) => el.hasAttribute('data-mobile-approve-merge'))[0];
     expect(propsOf(enabledMergeBtn).disabled).toBe(false);
     expect(enabledMergeBtn.textContent).toBe(MESSAGES.en.guided.remoteAccess.mobileApproveMergeInto('main'));
@@ -302,5 +303,44 @@ describe('MobileWorkbench', () => {
     expect(container.textContent).not.toContain(copy.mobileApproveMergeInto('main'));
     expect(approveBtn().textContent).toBe(copy.mobileApproveMerge);
     expect(propsOf(approveBtn()).disabled).toBe(true);
+  });
+
+  test.each([
+    { name: 'A → B', runs: ['run-b'] },
+    { name: 'A → B → A', runs: ['run-b', 'run-mobile-01'] },
+  ])('drops a late file diff from the first run after $name', async ({ runs }) => {
+    const { requests, container, switchRun } = await renderWithDeferredDiffs();
+    await toggleFile(container, 'src/a.py');
+    for (const runId of runs) await switchRun(runId);
+    await toggleFile(container, 'src/a.py');
+    expect(requests.map((req) => req.runId)).toEqual(['run-mobile-01', runs.at(-1)]);
+
+    await requests[0].succeed('stale_line()');
+    expect(container.textContent).not.toContain('stale_line()');
+    await requests[1].succeed('fresh_line()');
+    expect(container.textContent).toContain('fresh_line()');
+  });
+
+  test('keeps both file diffs loaded concurrently in one run', async () => {
+    const { requests, container } = await renderWithDeferredDiffs();
+    await toggleFile(container, 'src/a.py');
+    await toggleFile(container, 'src/b.py');
+    await requests[1].succeed('line_b()');
+    await requests[0].succeed('line_a()');
+    expect(container.textContent).toContain('line_b()');
+    await toggleFile(container, 'src/a.py');
+    expect(container.textContent).toContain('line_a()');
+    expect(requests.map((req) => req.path)).toEqual(['src/a.py', 'src/b.py']);
+  });
+
+  test('keeps file metadata after a failed diff load and retries on the next expand', async () => {
+    const { requests, container } = await renderWithDeferredDiffs();
+    await toggleFile(container, 'src/a.py');
+    await requests[0].fail();
+    expect(container.textContent).toContain('src/a.py');
+    await toggleFile(container, 'src/a.py');
+    await toggleFile(container, 'src/a.py');
+    await requests[1].succeed('retried_line()');
+    expect(container.textContent).toContain('retried_line()');
   });
 });

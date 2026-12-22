@@ -1,10 +1,9 @@
 import { act, createElement, StrictMode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, test, vi } from 'vitest';
+import { afterAll, afterEach, expect, test, vi } from 'vitest';
 import { BatonApiClient, type ApiMode, type GuidedSession, type RfcCheckHintsResult } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument, TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount as mountDom, propsOf, TestElement, unmountAll } from '../../testSupport/reactDom';
 import { RFC_TEMPLATE } from '../inspector/wizard/rfcDraftTools';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { GuidedWorkbench } from './GuidedWorkbench';
@@ -28,20 +27,13 @@ const hints: RfcCheckHintsResult = {
   commands: [{ command: 'npm run test', source: 'package.json: vitest run' }],
 };
 
-class SearchableElement extends TestElement {
-  querySelector(selector: string) {
-    return collectElements(this, (element) => element !== this && element.closest(selector) === element)[0] ?? null;
-  }
-}
+// The shared test DOM only has querySelectorAll; the draft hints read single elements.
+const elementPrototype = TestElement.prototype as { querySelector?(selector: string): TestElement | null };
+elementPrototype.querySelector = function (this: TestElement, selector: string) { return this.querySelectorAll(selector)[0] ?? null; };
+afterAll(() => { delete elementPrototype.querySelector; });
 
-class WorkbenchDocument extends TestDocument {
-  override createElement(tag: string) { return new SearchableElement(tag, this); }
-}
-
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -57,7 +49,6 @@ async function mount({
   markdown?: string;
   getHints?: BatonApiClient['getRfcCheckHints'];
 } = {}) {
-  const document = new WorkbenchDocument();
   const mutations = new Set<() => void>();
   // The shared DOM harness renders React's tree. Deliver observer callbacks after each commit.
   vi.stubGlobal('MutationObserver', class {
@@ -65,9 +56,6 @@ async function mount({
     observe() { mutations.add(this.notify); }
     disconnect() { mutations.delete(this.notify); }
   });
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', { ...document.defaultView, matchMedia: () => ({ matches: true }) });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
   vi.stubGlobal('navigator', { clipboard: { writeText } });
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -117,18 +105,16 @@ async function mount({
   const startRun = vi.spyOn(client, 'startRun');
   const proposeBindings = vi.spyOn(client, 'proposeBindings');
 
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
   const update = async (change: () => void | Promise<void>) => {
     await act(async () => { await change(); });
     await act(async () => { for (const notify of mutations) notify(); });
   };
-  await update(() => root!.render(createElement(StrictMode, null, createElement(GuidedWorkbench, {
+  const { container } = await mountDom(createElement(StrictMode, null, createElement(GuidedWorkbench, {
     client, apiMode, locale: 'en', liveSnapshot: null, onFollowRun: vi.fn(),
-  }))));
+  })), { setup: ({ win }) => Object.assign(win, { matchMedia: () => ({ matches: true }) }) });
+  await act(async () => { for (const notify of mutations) notify(); });
 
-  const find = (className: string) => container.querySelector(`.${className}`);
+  const find = (className: string) => collectElements(container, (el) => el.className.split(/\s+/).includes(className))[0] ?? null;
   const value = (className: string) => propsOf(find(className)!).value;
   const button = (label: string) => collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
   const click = async (label: string) => {

@@ -1248,7 +1248,7 @@ describe('Phase 10 approval and deferral surfaces', () => {
   });
 
   test('policy counts use tabular numerals and approval components contain no emoji or pulse classes', () => {
-    const approvalFiles = /(?:ApprovalPolicyPicker|ProjectDefaults|GuidedWorkbench|GuidedLaunchBar|ContextDrawer|DecisionInbox|GuidedDecisionModal|BriefingRunBlock|GuidedSignOffPanel)\.(?:tsx|css)$/;
+    const approvalFiles = /(?:ApprovalPolicyPicker|ProjectDefaults|GuidedWorkbench|GuidedLaunchBar|ContextDrawer|DecisionInbox|GuidedDecisionModal|BriefingRunBlock|GuidedSignOffPanel|SignOffEvidence)\.(?:tsx|css)$/;
     for (const [path, source] of nonTestSources.filter(([name]) => approvalFiles.test(name))) {
       expect(source, path).not.toMatch(EMOJI);
       expect(source, path).not.toMatch(/\b(?:animate-pulse|animate-ping|animation(?:-iteration-count)?\s*:[^;]*\binfinite)\b/);
