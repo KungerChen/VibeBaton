@@ -384,3 +384,9 @@
 - **动态 `import()` 遇到同入口静态共享链不会拆包，且必须有失败回退**：Step 10 中 `signOffLineage.ts` 静态导入 `signoffAnnotations.ts` 导致 `assistantStore.ts` 的动态导入失效（Vite 报 `dynamic import will not move module into another chunk`），将 `waivedAnnotations` 解耦后主包立降约 1 KB；Step 9.5 中 `MemoryDrawer` 懒加载漏了失败回退，一旦旧哈希分包 404 会导致整个应用卸载，须在 `lazy()` 的 `import().catch(...)` 提供可关闭回退组件。
 <!-- lesson: DATA-004 | 只读预览禁触发生效写副作用并覆盖全类凭据脱敏 | 只读 预览 get_run recover_stale 脱敏 Basic 数据库连接串 | src/vibebaton/db.py, src/vibebaton/case_export.py, src/vibebaton/assistant_actions_run.py -->
 - **只读预览不得顺手触发执行锁回收，脱敏须覆盖 HTTP Basic 与 URL 凭据**：`StateStore.get_run()` 默认调用 `_reap_stale_locks_safely()`，导致助手预览动作会修改同工作区其他失效运行状态，须传 `recover_stale=False`。同时 `case_export._SECRET_RE` 须覆盖 `Basic <base64>` 与 `scheme://user:pass@host` 数据库/HTTP 连接串，避免只读工具泄露凭据。
+
+<!-- lesson: UI-015 | 指针捕获会改变双击事件的目标 | 拖动 双击 setPointerCapture dblclick target 合成事件 | web/src/components/assistant/AssistantRoot.tsx -->
+- **指针捕获会改变 `click` / `dblclick` 的目标**：按下时由外层面板调用 `setPointerCapture`，随后的双击事件目标就是面板，按标题栏判断的复位逻辑因此从不触发。应由被按下的部分（标题栏、拖动条）自己捕获。单元测试直接向标题栏派发事件测不出这个问题，拖动、双击这类交互要用浏览器级的真实鼠标事件（如 CDP `Input.dispatchMouseEvent`）再验证一次。
+
+<!-- lesson: UI-016 | 类型检查不能证明文案无人使用 | 无用文案 删除 messages 动态下标 Record 首屏体积 | web/src/i18n/messages.ts -->
+- **类型检查通过不等于文案没人用**：删键后 `tsc` 不报错，只说明没有静态引用。状态、错误码、原因码按 `copy.errors[code]` 之类的动态下标取用，且常带 `Record<string, string>` 断言，删掉后界面会缺字。删除前还要确认键名在前端和 Python 源码里都没有以任何形式出现，并排除动态取用的分组。
