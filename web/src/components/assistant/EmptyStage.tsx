@@ -4,17 +4,18 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { ASSISTANT_STRINGS } from './strings';
 import { PANEL_COPY } from './panelCopy';
 
-export function SuggestionChips({ label, suggestions, onPick, disabled, animated }: {
+export function SuggestionChips({ label, suggestions, onPick, disabled, animated, limit = 3 }: {
   label: string;
   suggestions: readonly string[];
   onPick(text: string): void;
   disabled: boolean;
   animated?: boolean;
+  limit?: number;
 }) {
   if (!suggestions.length) return null;
   return (
     <div className="assistant-suggestions" role="group" aria-label={label} data-animated={animated || undefined}>
-      {suggestions.slice(0, 3).map((text, index) => (
+      {suggestions.slice(0, limit).map((text, index) => (
         <button key={`${index}-${text}`} type="button" className="assistant-suggestion" title={animated ? text : undefined} disabled={disabled} onClick={() => onPick(text)}>
           <span aria-hidden="true">↳</span> {text}
         </button>
@@ -41,7 +42,8 @@ function runHint(snapshot: LiveRunSnapshot | null | undefined, run: string | nul
   const age = seconds == null ? null : seconds >= 86400 ? relative.format(-Math.floor(seconds / 86400), 'day')
     : seconds >= 3600 ? relative.format(-Math.floor(seconds / 3600), 'hour')
     : seconds >= 60 ? relative.format(-Math.floor(seconds / 60), 'minute') : relative.format(0, 'second');
-  return { summary: [run, status, age].filter(Boolean).join(' · '), rejected };
+  return { summary: [run, status, age].filter(Boolean).join(' · '), rejected,
+    takeover: ['FAILED', 'PAUSED', 'WAITING_HUMAN', 'HALTED'].includes(row.status) };
 }
 
 export function EmptyStage({ locale, temporary, dimmed, workspace, run, snapshot, onPick, disabled }: {
@@ -62,9 +64,11 @@ export function EmptyStage({ locale, temporary, dimmed, workspace, run, snapshot
   const displaySummary = !temporary && run && run.length > 16 && run.startsWith('run-')
     ? 'run-' + run.slice(-6) + summary.slice(run.length)
     : summary;
+  const projectQuestions = [...copy.projectQuestions, copy.conventionsRecipe];
   const questions = temporary ? copy.temporaryQuestions : hint?.rejected
-    ? [locale === 'zh' ? hint.rejected + ' 为何被退回' : 'Why was ' + hint.rejected + ' returned?', ...copy.projectQuestions.slice(1)]
-    : copy.projectQuestions;
+    ? [locale === 'zh' ? hint.rejected + ' 为何被退回' : 'Why was ' + hint.rejected + ' returned?', ...projectQuestions.slice(1)]
+    : projectQuestions;
+  const runRecipes = hint?.takeover ? [copy.takeoverRecipe, ...copy.runRecipes] : copy.runRecipes;
 
   return (
     <li className="assistant-panel__empty">
@@ -107,10 +111,10 @@ export function EmptyStage({ locale, temporary, dimmed, workspace, run, snapshot
           <h3>{temporary ? mode.labels.temporary : copy.projectHeading}</h3>
           {summary && <p title={summary}>{displaySummary}</p>}
         </div>
-        <SuggestionChips label={copy.quickPrompts} suggestions={questions}
+        <SuggestionChips label={copy.quickPrompts} suggestions={questions} limit={4}
           disabled={disabled} onPick={onPick} />
         {!temporary && run && (
-          <SuggestionChips label={copy.runRecipesLabel} suggestions={copy.runRecipes}
+          <SuggestionChips label={copy.runRecipesLabel} suggestions={runRecipes} limit={4}
             disabled={disabled} onPick={onPick} />
         )}
       </section>

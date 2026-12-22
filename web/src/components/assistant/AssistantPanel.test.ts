@@ -2,6 +2,7 @@ import { act, createElement, type ReactElement } from 'react';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { TYPEWRITER_STORAGE_KEY } from '../guided/typewriterStore';
 import type { Locale } from '../../i18n/messages';
+import { subscribeBlueprintCarryIn } from '../../lib/blueprintCarryIn';
 import { parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
 import { registerOverlayLandings } from '../../lib/overlayLanding';
@@ -18,11 +19,7 @@ import type {
 } from './types';
 
 const STREAM_CONNECTION = {
-  channel: 'api',
-  provider: 'custom',
-  model: 'fixture-model',
-  tierDecision: 'query_on_demand_stream',
-  dataDestination: 'model.example',
+  channel: 'api', provider: 'custom', model: 'fixture-model', tierDecision: 'query_on_demand_stream', dataDestination: 'model.example',
 } as const;
 
 const WORKSPACE = { path: 'D:\\Projects\\first', generation: 7 };
@@ -36,10 +33,7 @@ const PREVIEW: CardView = {
   afterRepoRead: false, relaxing: false, status: 'pending',
 };
 const NEXT_PREVIEW = { ...PREVIEW, cardId: 'preview-2', action: 'set_project_limits' } as const;
-const MODE_PAIRS: [ConversationMode, ConversationMode][] = [
-  ['project', 'temporary'],
-  ['temporary', 'project'],
-];
+const MODE_PAIRS: [ConversationMode, ConversationMode][] = [['project', 'temporary'], ['temporary', 'project']];
 
 function scriptedChats() {
   const turns: { emit(event: ChatEvent): void; finish(): void; chat: AssistantChat }[] = [];
@@ -67,22 +61,12 @@ function primaryLabels(container: TestElement): string[] {
 }
 
 function continueControls(container: TestElement): TestElement[] {
-  return collectElements(container, (element) =>
-    (element.tagName === 'BUTTON' || element.tagName === 'A')
-    && /继续|continue|resume/i.test(element.textContent));
+  return collectElements(container, (el) => (el.tagName === 'BUTTON' || el.tagName === 'A') && /继续|continue|resume/i.test(el.textContent));
 }
 
-afterEach(() => {
-  unmountAll();
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
+afterEach(() => { unmountAll(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-async function mountPanel(
-  store: AssistantStore,
-  options: { typewriter?: boolean; reducedMotion?: boolean; locale?: Locale } = {},
-) {
+async function mountPanel(store: AssistantStore, options: { typewriter?: boolean; reducedMotion?: boolean; locale?: Locale } = {}) {
   return mountAssistant(createElement(AssistantPanel, { store, locale: options.locale ?? 'en' }), options);
 }
 
@@ -395,9 +379,9 @@ describe('AssistantPanel', () => {
       'user', 'assistant', 'card', 'boundary', 'navigate', 'user', 'assistant', 'card',
     ]);
     expect(messages.map((el) => el.textContent)).toEqual([
-      'Show me the options', 'The first answer.', expect.stringContaining('Change budget profile'),
+      'Show me the options', 'The first answer.Carry into blueprint', expect.stringContaining('Change budget profile'),
       expect.stringContaining('Credentials are protected'), 'Open Blueprint',
-      'Show me the options', 'The second answer.', expect.stringContaining('Change project limits'),
+      'Show me the options', 'The second answer.Carry into blueprint', expect.stringContaining('Change project limits'),
     ]);
     expect(collectElements(container, (el) => el.tagName === 'A').map((el) => el.getAttribute('href')))
       .toEqual(['#/settings/providers', '#/blueprint']);
@@ -537,12 +521,34 @@ describe('AssistantPanel', () => {
     await showReply(fixture, 'Answer about the first project.');
     const origins = () => collectElements(container, (el) => el.hasAttribute('data-assistant-from-project'));
     expect(origins()).toHaveLength(0);
+    expect(findButton(container, 'Carry into blueprint')).toBeDefined();
 
     await act(async () => { fixture.store.setCurrentWorkspace({ path: '/projects/second/', generation: 8 }); });
     const answer = collectElements(container, (el) => el.getAttribute('data-role') === 'assistant')[0];
     expect(answer.firstChild === origins()[0]).toBe(true);
     expect(answer.textContent).toBe('From project firstAnswer about the first project.');
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-project'))[0]?.textContent).toBe('second');
+  });
+
+  test('carries the selection inside a reply, else the whole reply, and says when no blueprint took it', async () => {
+    const fixture = scriptedChats();
+    const { container } = await mountPanel(fixture.store, { typewriter: false });
+    await showReply(fixture, 'Keep **this** part.');
+    for (const name of ['addEventListener', 'removeEventListener']) Reflect.deleteProperty(window, name);
+    const button = findButton(container, 'Carry into blueprint')!;
+    const [reply] = button.parentNode!.childNodes;
+    const carry = (anchorNode: unknown, focusNode: unknown) => act(async () => {
+      Object.assign(window, { getSelection: () => ({ anchorNode, focusNode, toString: () => 'this' }) });
+      (propsOf(button).onClick as (event: object) => void)({ currentTarget: { previousElementSibling: reply } });
+    });
+    await carry(null, null);
+    expect(container.textContent).toContain(PANEL_COPY.en.carryIn.failed);
+    const receive = vi.fn();
+    subscribeBlueprintCarryIn(WORKSPACE, receive);
+    await carry(reply.firstChild, reply);
+    await carry(reply.firstChild, container);
+    expect(receive.mock.calls).toEqual([['this'], ['Keep **this** part.']]);
+    expect(container.textContent).toContain(PANEL_COPY.en.carryIn.done);
   });
 
   test('reports a confirmation transport failure and retries with the same card ID', async () => {
@@ -1127,43 +1133,60 @@ describe('AssistantReply', () => {
     expect(again).toContain('Second paragraph');
   });
 
-  test('renders 3 symmetric read-only run recipes that prefill without auto-sending', async () => {
+  test('offers takeover and convention recipes with state, mode and locale rules', async () => {
     const { EmptyStage } = await import('./EmptyStage');
     const { PANEL_COPY } = await import('./panelCopy');
     expect(PANEL_COPY.en.runRecipes).toHaveLength(3);
     expect(PANEL_COPY.zh.runRecipes).toHaveLength(3);
-    for (const recipe of PANEL_COPY.en.runRecipes) {
+    for (const locale of ['en', 'zh'] as const) {
+      expect(PANEL_COPY[locale].conventionsRecipe.startsWith(locale === 'zh' ? '梳理项目约定' : 'Check project conventions')).toBe(true);
+      expect(PANEL_COPY[locale].takeoverRecipe).toBeTruthy();
+    }
+    for (const recipe of [...PANEL_COPY.en.runRecipes, PANEL_COPY.en.takeoverRecipe, PANEL_COPY.en.conventionsRecipe]) {
       expect(/^[\x20-\x7e]+$/.test(recipe)).toBe(true);
     }
 
     const picked: string[] = [];
-    const { container: host, render } = await mount(createElement(EmptyStage, {
-      locale: 'en', temporary: false, dimmed: false, run: 'run-123',
-      disabled: false, onPick: (text) => { picked.push(text); },
-    }), {
+    const snap = (status: string, id = 'run-123') => ({ run: { id, status }, milestones: [], tasks: [], quotas: [], events: [] });
+    const stage = (locale: 'en' | 'zh', run: string | null, extra: Record<string, unknown> = {}) => createElement(EmptyStage, {
+      locale, temporary: false, dimmed: false, run, disabled: false, onPick: (text: string) => { picked.push(text); }, ...extra,
+    } as never);
+    const { container: host, render } = await mount(stage('en', 'run-123'), {
       setup: ({ win }) => { Object.assign(win, { location: { hash: '' } }); },
     });
+    const group = (label: string) => collectElements(host, (el) => el.attributes['aria-label'] === label)[0];
+    const texts = (label: string) => collectElements(group(label), (el) => el.tagName === 'BUTTON').map((el) => el.textContent);
+    const arrows = (items: readonly string[]) => items.map((item) => '↳ ' + item);
+    const project = [...PANEL_COPY.en.projectQuestions, PANEL_COPY.en.conventionsRecipe];
     try {
-      const recipeGroup = collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.en.runRecipesLabel)[0];
-      assert(recipeGroup, 'Expected read-only run recipe group');
-      const chips = collectElements(recipeGroup, (el) => el.tagName === 'BUTTON');
-      expect(chips).toHaveLength(3);
+      expect(texts(PANEL_COPY.en.quickPrompts)).toEqual(arrows(project));
+      expect(texts(PANEL_COPY.en.quickPrompts)).toHaveLength(4);
+      expect(texts(PANEL_COPY.en.runRecipesLabel)).toEqual(arrows(PANEL_COPY.en.runRecipes));
+      expect(texts(PANEL_COPY.en.runRecipesLabel)).toHaveLength(3);
+      const chips = collectElements(group(PANEL_COPY.en.runRecipesLabel), (el) => el.tagName === 'BUTTON');
       await act(async () => { (propsOf(chips[0]).onClick as () => void)(); });
       expect(picked).toEqual([PANEL_COPY.en.runRecipes[0]]);
-      // zh rendering includes zh recipes; temporary or missing run hides them.
-      await render(createElement(EmptyStage, {
-        locale: 'zh', temporary: false, dimmed: false, run: 'run-123', disabled: false, onPick: () => {},
-      }));
-      const zhGroup = collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.zh.runRecipesLabel);
-      expect(zhGroup).toHaveLength(1);
-      await render(createElement(EmptyStage, {
-        locale: 'en', temporary: true, dimmed: false, run: 'run-123', disabled: false, onPick: () => {},
-      }));
-      expect(collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.en.runRecipesLabel)).toHaveLength(0);
-      await render(createElement(EmptyStage, {
-        locale: 'en', temporary: false, dimmed: false, run: null, disabled: false, onPick: () => {},
-      }));
-      expect(collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.en.runRecipesLabel)).toHaveLength(0);
+      for (const status of ['FAILED', 'PAUSED', 'WAITING_HUMAN', 'HALTED', 'RUNNING', 'COMPLETED']) {
+        await render(stage('en', 'run-123', { snapshot: snap(status) }));
+        const handoff = ['FAILED', 'PAUSED', 'WAITING_HUMAN', 'HALTED'].includes(status);
+        expect(texts(PANEL_COPY.en.runRecipesLabel)).toEqual(arrows(handoff ? [PANEL_COPY.en.takeoverRecipe, ...PANEL_COPY.en.runRecipes] : PANEL_COPY.en.runRecipes));
+      }
+      await render(stage('en', 'run-123', { snapshot: snap('FAILED') }));
+      const takeoverChips = collectElements(group(PANEL_COPY.en.runRecipesLabel), (el) => el.tagName === 'BUTTON');
+      expect(takeoverChips).toHaveLength(4);
+      await act(async () => { (propsOf(takeoverChips[0]).onClick as () => void)(); });
+      expect(picked.at(-1)).toBe(PANEL_COPY.en.takeoverRecipe);
+      await render(stage('en', 'other-run', { snapshot: snap('FAILED') }));
+      expect(texts(PANEL_COPY.en.runRecipesLabel)).toEqual(arrows(PANEL_COPY.en.runRecipes));
+      await render(stage('zh', 'run-123'));
+      expect(texts(PANEL_COPY.zh.runRecipesLabel)).toEqual(arrows(PANEL_COPY.zh.runRecipes));
+      expect(texts(PANEL_COPY.zh.quickPrompts)).toEqual(arrows([...PANEL_COPY.zh.projectQuestions, PANEL_COPY.zh.conventionsRecipe]));
+      await render(stage('en', 'run-123', { temporary: true }));
+      expect(group(PANEL_COPY.en.runRecipesLabel)).toBeUndefined();
+      expect(texts(PANEL_COPY.en.quickPrompts)).toEqual(arrows(PANEL_COPY.en.temporaryQuestions));
+      await render(stage('en', null));
+      expect(group(PANEL_COPY.en.runRecipesLabel)).toBeUndefined();
+      expect(texts(PANEL_COPY.en.quickPrompts)).toEqual(arrows(project));
     } finally {
       unmountAll();
       vi.unstubAllGlobals();

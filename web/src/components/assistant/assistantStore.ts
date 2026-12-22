@@ -4,12 +4,13 @@ import type { Locale } from '../../i18n/messages';
 import {
   dispatchProjectDefaultsChanged, dispatchWorkspaceChanged, dispatchWorkspaceReadinessChanged, isWorkspaceIdentity, sameWorkspace,
 } from '../../lib/workspaceEvents';
+import type { PendingEdit } from '../guided/signoffAnnotations';
 import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
 import { assistantApi, detectSecret, type AssistantApiClient, type AssistantChat } from './api';
 import { tierFromDecision } from './types';
 import type {
   AssistantCompaction, AssistantCompactResult, AssistantProfile, AssistantProfileResponse, AssistantQuota, AssistantTelemetry,
-  BoundaryView, CardAction, CardError, CardResult, CardView,
+  BoundaryView, CardAction, CardError, CardReceipt, CardResult, CardView,
   ChatChannel, ChatEvent, ChatReference, ChatRequest, ConfirmCardResult, ContextDivider, ConversationMode,
   DismissCardResult, NavigateView, QuestionAnswer, QuestionStatus, QuestionView, RefreshCardResult, Tier, TierDecision,
   ViewContext, WorkspaceIdentity,
@@ -257,6 +258,14 @@ export function latestPendingCard(state: AssistantState): CardView | null {
 
 function cardMatchesWorkspace(card: CardView, workspace: WorkspaceIdentity): boolean {
   return card.workspacePath === workspace.path && card.workspaceGeneration === workspace.generation;
+}
+
+/** Loaded on demand to keep the sign-off code out of the main bundle. False when the draft was not stored. */
+async function saveSignoffDraft(workspace: string, { run_id: runId, head_sha: headSha, draft }: CardReceipt): Promise<boolean> {
+  // The sign-off page keys drafts by the full path, so it would never find one stored under a shortened `~` path.
+  if (workspace.startsWith('~') || typeof runId !== 'string' || typeof headSha !== 'string' || typeof draft !== 'object') return false;
+  return import('../guided/signoffAnnotations')
+    .then((signoff) => signoff.stageAssistantSignoffEdit({ workspace, runId, headSha }, draft as PendingEdit)).catch(() => false);
 }
 
 function staleOutsideWorkspace(card: TranscriptCard, workspace: WorkspaceIdentity | null): TranscriptCard {
@@ -1028,7 +1037,9 @@ export function createAssistantStore(client: StoreClient = assistantApi) {
     const preview = { ...card, awaitingReceipt: undefined };
     if (result.ok) {
       const { workspace, ...outcome } = result.data;
-      replaceCard(message, { ...preview, ...outcome });
+      const saved = outcome.status !== 'executed' || card.action !== 'suggest_signoff_annotation'
+        || await saveSignoffDraft(card.workspacePath, outcome.receipt);
+      replaceCard(message, { ...preview, ...outcome, ...(saved ? {} : { status: 'failed', reason: 'DRAFT_NOT_SAVED' }) });
       if (card.action === 'switch_workspace') {
         if (outcome.replayed) {
           // A replay's receipt names its original destination. Synchronize to the current selection.

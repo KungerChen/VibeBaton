@@ -7438,3 +7438,12 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - 删除自研 `web/src/components/ui/markdown/blocks.ts`（694 行）与 `inline.ts`（651 行），引入 `marked`（`18.4.4`）并在 `web/src/components/ui/markdown/parser.ts` 实现零 `dangerouslySetInnerHTML` 词法适配层，完整保留 `render.tsx` React 渲染、KaTeX 公式与货币区分、5 种 GFM 提示块、安全链接白名单（`http:`/`https:`/`mailto:`）、表格对齐元数据与流式尾部修复。
   - `AssistantPanel.tsx` 懒加载 `MemoryDrawer` 并补齐 chunk 失败回退组件与焦点归还，保持首屏主包 `< 500 KB`（`498,480 B`）。
 - **双模型 L0 终审收口**：全部修复 Claude Opus 5.6 High（B1 列表/引用内 `[标签]:` 禁被 `def` 吞掉、B2 `alignListChildren` 同级异型标记及时终止消除平方级耗时、B3 `MemoryDrawer` 加载失败防白屏）与 Codex GPT-6.3 Astra XHigh（B1–B5 + N1 流式表格正则防回溯 + N3 `>  [!NOTE]` 前导空格兼容），补齐回归测试；全量 233 文件 / 3,865 前端测试、4,780 Python 独立回归与硬体量预算（生产 `-819`、合计 `-628`、主包 `498,480 B < 500 KB`）全部通过。
+
+## 20261222-040900-step10-assistant2
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step10-assistant2`（自举运行 `run-20261222-024748-b5e5cbf8479e4adcb17e602bba7bf677`，基线 `main@28673365`）
+- **交付范围（Step 10：Studio 助手第二批）**：
+  - **M1**：新增纯只读模块 `src/vibebaton/assistant_takeover.py` 与 `get_takeover_brief` 工具（脱敏结构化 JSON + 中英文交接单 Markdown）；`assistant_tools_repo.py` 新增 `get_project_conventions` 只读约定扫描（有界、防符号链接越界、BOM 兼容、支持 ≥3 反引号围栏）；`assistant_actions_run.py` 新增 `suggest_signoff_annotation` 确认卡动作（严格校验 `READY_FOR_FINAL_GATE` 并按真实 diff 重建规范 `quote`，纯只读预览不触发执行锁回收）。
+  - **M2**：`signoffAnnotations.ts` 导出 `stageAssistantSignoffEdit`（v2 工作区隔离 + `vibebaton:signoff-draft-updated` 同步），解耦 `signOffLineage.ts` 使 `signoffAnnotations` 独立分包（首屏主包降至 `497,509 B`）；`EmptyStage` / `panelCopy` 接入交接单与项目约定双语配方；新增 `blueprintCarryIn.ts` 非破坏性追加带入蓝图草稿。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1（`case_export.py` 补齐 HTTP Basic 与 DB 连接串凭据脱敏）、B2（`db.py:get_run(..., recover_stale=False)` 保证预览纯只读）、B3（禁用期间收到建议缓存失效并在恢复后重放）、B4（自动打开建议前重置旧 `anchor.current`）及 N2–N4 全部修复；全量 234 文件 / 3,877 前端测试、4,792 Python 独立回归与体量预算（生产 `+393 <= 400`、合计 `+798 <= 800`、主包 `497,509 B < 500 KB`）全部通过。

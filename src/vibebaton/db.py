@@ -2525,9 +2525,10 @@ class StateStore:
         except sqlite3.OperationalError:
             conn.rollback()
 
-    def get_run(self, run_id: str) -> dict[str, Any] | None:
+    def get_run(self, run_id: str, *, recover_stale: bool = True) -> dict[str, Any] | None:
         with self._connect() as conn:
-            self._reap_stale_locks_safely(conn)
+            if recover_stale:
+                self._reap_stale_locks_safely(conn)
             row = self._find_run_row(conn, run_id)
             return dict(row) if row else None
 

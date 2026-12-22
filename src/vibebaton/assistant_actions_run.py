@@ -3,15 +3,18 @@
 Previews only read the run store. A run without a recorded policy uses the
 project default for its before values and never initializes a baseline.
 Confirmed execution delegates to the same locked helpers as the run routes.
+The sign-off suggestion writes nothing and only returns a draft.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
+from . import signoff_diff
 from .approval_policy import APPROVAL_PRESETS, normalize_gates, resolve_preset_name
 from .assistant_actions import ActionContext, ActionDef, ActionError, Card, Preview, register_action
 from .config import approval_policy_of
+from .git_ops import GitError
 from .schemas import RunStatus
 
 PAUSE_ACTION = "pause_run"
@@ -19,6 +22,15 @@ RESUME_ACTION = "resume_run"
 APPROVAL_POLICY_ACTION = "set_run_approval_policy"
 RESOLVE_DECISION_ACTION = "resolve_decision"
 EXECUTE_RECOVERY_ACTION = "execute_recovery"
+SUGGEST_ANNOTATION_ACTION = "suggest_signoff_annotation"
+_ANNOTATION_SCHEMA = {
+    "path": {"type": "string", "description": "Repository-relative path of a file changed by this run."},
+    "side": {"type": "string", "enum": ["new", "old"], "description": "Line numbers after (new) or before (old) the change."},
+    "start": {"type": "integer", "minimum": 1, "description": "First line, counted from 1."},
+    "end": {"type": "integer", "minimum": 1, "description": "Last line, inclusive; not below start."},
+    "text": {"type": "string", "description": "The suggested note, 1 to 2,000 characters."},
+    "quote": {"type": "string", "description": "The covered diff lines; replaced by the exact lines of the run's diff."},
+}
 
 
 def _workspace_run_id(params: Mapping[str, object], ctx: ActionContext) -> str:
@@ -393,4 +405,74 @@ register_action(ActionDef(
         "Propose executing a fresh, verified unified recovery plan (bound to plan_id) via confirmation card. "
         "Distinct from propose_resume_run, which only resumes a simply paused run."
     ),
+))
+
+
+def _signoff_state(params: Mapping[str, object], ctx: ActionContext) -> tuple[str, str]:
+    run_id = params.get("run_id")
+    run = ctx.server.store.get_run(run_id, recover_stale=False) if isinstance(run_id, str) and run_id else None
+    if not isinstance(run_id, str) or not run_id:
+        raise ActionError("invalid_params")
+    if run is None:
+        raise ActionError("unknown_run")
+    if run["status"] != RunStatus.READY_FOR_FINAL_GATE.value or not run["result_sha"]:
+        raise ActionError("run_not_ready_for_signoff")
+    return run["status"], run["result_sha"]
+
+
+def _validate_signoff_annotation(params: Mapping[str, object], ctx: ActionContext) -> dict[str, object]:
+    from .assistant_tools_repo import RepoPathError, validate_relative_filter_path
+
+    if params.keys() != {"run_id", *_ANNOTATION_SCHEMA}:
+        raise ActionError("invalid_params")
+    path, side, start, end, text, quote = (params[field] for field in _ANNOTATION_SCHEMA)
+    if (not all(isinstance(value, str) for value in (path, text, quote)) or side not in ("new", "old")
+            or type(start) is not int or type(end) is not int or not 1 <= start <= end
+            or not 0 < len(text.strip()) <= 2_000):
+        raise ActionError("invalid_params")
+    _signoff_state(params, ctx)
+    try:
+        path = validate_relative_filter_path(path)
+        diff = signoff_diff.run_diff(ctx.server.store, ctx.server.store.get_run(params["run_id"], recover_stale=False), file=path)
+    except (RepoPathError, signoff_diff.UnknownDiffFile) as exc:
+        raise ActionError("invalid_path") from exc
+    except (signoff_diff.DiffUnavailable, GitError) as exc:
+        raise ActionError("diff_unavailable") from exc
+    # The page shows a draft only where its quote equals `annotationQuote` in signoffAnnotations.ts.
+    for hunk in diff["files"][0]["hunks"] or ():
+        lines = {line[side]: {"add": "+", "del": "-"}.get(line["type"], " ") + line["text"] for line in hunk["lines"]}
+        if start in lines and end in lines:
+            quoted = [lines[number] for number in range(start, end + 1)]
+            more = [f"... ({len(quoted) - 6} more lines)"] if len(quoted) > 6 else []
+            return {**params, "path": path, "text": text.strip(), "quote": "\n".join(quoted[:6] + more)}
+    raise ActionError("lines_not_in_diff")
+
+
+def _preview_signoff_annotation(params: dict[str, object], ctx: ActionContext) -> Preview:
+    zh, old = ctx.language == "zh", params["side"] == "old"
+    side = ("修改前" if old else "修改后") if zh else ("before the change" if old else "after the change")
+    values = (params["path"], f"{params['start']}-{params['end']} ({side})", params["text"])
+    labels = ("目标文件", "行范围", "建议批注") if zh else ("Target file", "Lines", "Suggested note")
+    return Preview([{"label": label, "before": "", "after": value} for label, value in zip(labels, values)],
+                   [_target_run_note(params, ctx)], _signoff_state(params, ctx), relaxing=False)
+
+
+def _execute_signoff_annotation(
+    params: dict[str, object], ctx: ActionContext, card: Card | None = None,
+) -> tuple[int, dict[str, object]]:
+    state = _signoff_state(params, ctx)
+    # The engine runs in another process, so the result can change after the card was checked.
+    if card is not None and state != card.fingerprint:
+        raise ActionError("state_changed")
+    draft = {"id": None, **{field: params[field] for field in _ANNOTATION_SCHEMA}}
+    return 200, {"ok": True, "run_id": params["run_id"], "head_sha": state[1], "draft": draft}
+
+
+register_action(ActionDef(
+    SUGGEST_ANNOTATION_ACTION,
+    {"type": "object", "additionalProperties": False, "required": ["run_id", *_ANNOTATION_SCHEMA], "properties": {
+        "run_id": {"type": "string", "description": "A run waiting for final sign-off."}, **_ANNOTATION_SCHEMA}},
+    "run", _validate_signoff_annotation, _preview_signoff_annotation, _signoff_state, _execute_signoff_annotation,
+    lock_mode="launch_only", description="Propose a line note for the sign-off page. Confirming only creates a "
+    "draft there; the user decides whether to submit it.",
 ))

@@ -1,6 +1,7 @@
 import { Term } from '../term/Term';
 import { deviceForcesFullMotion, deviceReducesMotion } from '../../lib/motion';
 import './GuidedBrainstormStep.css';
+import { flushSync } from 'react-dom';
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import {
   ApiError,
@@ -46,6 +47,7 @@ import scenarioList from './brainstormScenarios.json';
 import { MarkdownView, MarkdownInline } from '../ui/MarkdownView';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
+import { subscribeBlueprintCarryIn } from '../../lib/blueprintCarryIn';
 import { summarizeLaunchPolicy, type LaunchLineupLike } from '../../lib/launchPolicy';
 import type { LaunchPolicySlotProps } from './LaunchPolicySlot';
 import { applySavedPanelists, flowLine, GuidedLaunchBar, launchConfirmation, type LaunchBindings, type LaunchShellProps, type LaunchUpgradeContext, panelistsShareOneModel, requestFlow, type UpgradedSelection, useLaunchPanel } from './GuidedLaunchBar';
@@ -975,6 +977,15 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
     setInput(composer);
     guidedSession.save({ brainstorm: { guided_input: composer, guided_carried_draft_token: carriedDraft.token } });
   }, [carriedDraft, guidedSession.save, input, sessionReady, sessionRestored]);
+
+  const receiveCarryIn = useEffectEvent((draft: string) => {
+    const { composer } = mergeDraftIntoComposer({ composer: input, draft, carriedDraft: null });
+    // Render at once: the next carry must build on this text.
+    flushSync(() => setInput(composer));
+    guidedSession.save({ brainstorm: { guided_input: composer } });
+  });
+  const carryInWorkspace = active && sessionReady && sessionRestored ? guidedSession.workspace : undefined;
+  useEffect(() => carryInWorkspace && subscribeBlueprintCarryIn(carryInWorkspace, receiveCarryIn), [carryInWorkspace]);
 
   // Recover the stopped parent run's RFC snapshot if an older session entered replan without a saved draft.
   useEffect(() => {

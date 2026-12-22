@@ -21,7 +21,7 @@ from pathlib import Path, PureWindowsPath
 from threading import Lock
 from typing import Any, BinaryIO, TypedDict
 
-from . import brainstorm, diagnosis, evidence, guided_session, live_output, report, run_queries, signoff_diff
+from . import assistant_takeover, brainstorm, diagnosis, evidence, guided_session, live_output, report, run_queries, signoff_diff
 from .assistant_tools import (
     REGISTRY,
     RepoPathError,
@@ -1415,6 +1415,20 @@ def _get_run_facts(context: ToolContext, arguments: Mapping[str, object]) -> Too
     return ToolResult(ok=True, data=facts)
 
 
+def _get_takeover_brief(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
+    """Read the redacted manual-takeover brief for one run."""
+    name = "get_takeover_brief"
+    problem = _reject_unknown(arguments, {"run_id"})
+    if problem is not None:
+        return reject(name, problem)
+    run_id = _run_id_of(arguments)
+    if run_id is None:
+        return reject(name, "run_id must be a non-empty string.")
+    locale_key = str(context.view.get("locale", "en"))
+    brief = assistant_takeover.build_takeover_brief(context.store, context.repo_root, run_id, locale_key)
+    return reject(name, brief["error"]) if "error" in brief else ToolResult(ok=True, data=brief)
+
+
 def _get_guided_blueprint(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
     """Read the saved Blueprint guided-launch session draft and detected repo check commands."""
     name = "get_guided_blueprint"
@@ -1724,6 +1738,13 @@ REGISTRY.update({
             "additionalProperties": False,
         },
         handler=_get_run_facts,
+    ),
+    "get_takeover_brief": ToolDef(
+        name="get_takeover_brief",
+        description="Read a run's takeover brief: failures, open decisions, changed files, safe next steps and markdown.",
+        parameters={"type": "object", "properties": {"run_id": _RUN_ID_SCHEMA}, "required": ["run_id"],
+                    "additionalProperties": False},
+        handler=_get_takeover_brief,
     ),
     "get_inbox_and_briefing": ToolDef(
         name="get_inbox_and_briefing",

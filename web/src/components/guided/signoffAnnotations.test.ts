@@ -13,16 +13,16 @@ import {
   draftKey,
   readDraft,
   sortAnnotations,
+  stageAssistantSignoffEdit,
   useSignoffAnnotations,
-  waivedAnnotations,
   writeDraft,
   type DraftStorage,
   type LineAnnotation,
   type PendingEdit,
   type SignoffAnnotationsController,
   type SignoffAnnotationsOptions,
-  type WaivedAnnotation,
 } from './signoffAnnotations';
+import { waivedAnnotations, type WaivedAnnotation } from './signOffLineage';
 
 const HEAD = 'f'.repeat(40);
 const WS = 'D:\\Projects\\demo';
@@ -602,6 +602,48 @@ describe('useSignoffAnnotations', () => {
         expect([...storage.data.keys()].sort()).toEqual([draftKey(WS, 'run-1'), editsKey].sort());
         expect(readDraft(storage, on)).toEqual(controller.annotations);
       });
+
+    test('staged by the assistant reach only the matching page and keep all other text', async () => {
+      const storage = memoryStorage();
+      const render = await mountAnnotations(on, storage);
+      controller.writeEdit(edit({ text: 'Mine' }));
+      controller.writeEdit(edit({ start: 9, end: 9, text: 'Other' }));
+      const stage = (scope: object, text = 'Suggested') => act(async () => {
+        expect(stageAssistantSignoffEdit({ ...on, ...scope }, edit({ text }))).toBe(true);
+      });
+      await stage({});
+      await stage({});
+      expect(controller.stagedEdits).toBe(2);
+      expect(controller.latestEdit()?.text).toBe('Mine\n\nSuggested');
+      expect(controller.readEdit(edit({ start: 9, end: 9 }))?.text).toBe('Other');
+      expect(JSON.parse(storage.data.get(editsKey)!).annotations).toHaveLength(2);
+      const saved = storage.data.get(editsKey);
+      await stage({ workspace: '/other' });
+      expect(storage.data.get(editsKey)).toBe(saved);
+      await stage({ headSha: OTHER_HEAD });
+      await render({ enabled: false });
+      await stage({});
+      expect(controller.stagedEdits).toBe(2);
+      const remove = vi.spyOn(window, 'removeEventListener');
+      unmountAll();
+      expect(remove).toHaveBeenCalledWith('vibebaton:signoff-draft-updated', expect.any(Function));
+    });
+
+    test('are not staged without a full scope, a valid edit and a working storage', async () => {
+      const storage = memoryStorage();
+      await mountAnnotations(on, storage);
+      const dispatch = vi.spyOn(window, 'dispatchEvent');
+      for (const scope of [{ workspace: '' }, { runId: '' }, { headSha: '' }]) {
+        expect(stageAssistantSignoffEdit({ ...on, ...scope }, edit())).toBe(false);
+      }
+      expect(stageAssistantSignoffEdit(on, edit({ start: 0 }))).toBe(false);
+      expect(storage.data.size).toBe(0);
+      storage.setItem.mockImplementation(() => { throw new Error('quota'); });
+      expect(stageAssistantSignoffEdit(on, edit())).toBe(false);
+      Object.assign(window, { localStorage: undefined });
+      expect(stageAssistantSignoffEdit(on, edit())).toBe(false);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
 
     test('never leak via shared v1 key when workspace is unknown', async () => {
       const storage = memoryStorage();
