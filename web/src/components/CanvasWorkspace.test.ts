@@ -1,6 +1,6 @@
 import { act, createElement, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import type { ReactFlowProps } from '@xyflow/react';
+import type { Edge, ReactFlowProps } from '@xyflow/react';
 import { afterEach, assert, beforeEach, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient } from '../api/client';
 import { collectElements, stubTestDom, type TestElement } from '../testSupport/reactDom';
@@ -10,6 +10,7 @@ import { useLabState } from './lab/useLabState';
 import type { BatonFlowNode } from './nodes/BatonNode';
 
 const renderedNodes = new Map<boolean, BatonFlowNode[]>();
+let renderedEdges: Edge[] = [];
 const screenToFlowPosition = vi.fn(({ x, y }: { x: number; y: number }) => ({ x: (x - 40) / 2, y: (y - 20) / 2 }));
 let initializeViewport = true;
 
@@ -17,9 +18,10 @@ vi.mock('@xyflow/react', async (load) => {
   const flow = await load<typeof import('@xyflow/react')>();
   return {
     ...flow,
-    ReactFlow: ({ nodes, nodesDraggable, onInit }: ReactFlowProps<BatonFlowNode>) => {
+    ReactFlow: ({ nodes, edges, nodesDraggable, onInit }: ReactFlowProps<BatonFlowNode>) => {
       const instance = flow.useReactFlow<BatonFlowNode>();
       renderedNodes.set(nodesDraggable === false, nodes ?? []);
+      renderedEdges = edges ?? [];
       useEffect(() => {
         if (initializeViewport) onInit?.({ ...instance, screenToFlowPosition });
       }, [instance, onInit]);
@@ -73,6 +75,36 @@ test('keeps Lab provider checks on the editable canvas and out of the read-only 
   act(() => updateWorkspaceReadiness((current) => ({ ...current, providerHealth })));
   expect(renderedNodes.get(false)?.[0].data.providerHealth).toBe(providerHealth);
   expect(renderedNodes.get(true)).toBe(liveNodes);
+});
+
+describe('edge visual states', () => {
+  function edgeStates(count: number, extra: Partial<CanvasWorkspaceProps> = {}) {
+    const ids = Array.from({ length: count }, (_, index) => `e${index}`);
+    act(() => root.render(createElement(CanvasWorkspace, {
+      nodes: [], edges: [...ids, 'idle'].map((id) => ({ id, source: 'a', target: 'b' })),
+      onNodesChange: vi.fn(), onEdgesChange: vi.fn(), onConnect: vi.fn(), onSelectionChange: vi.fn(),
+      activeEdgeIds: new Set([...ids].reverse()), traversedEdgeIds: new Set(['idle']), ...extra,
+    })));
+    expect(renderedEdges.at(-1)?.data).toMatchObject({ traversed: true, visualState: 'static' });
+    return renderedEdges.slice(0, -1).map((edge) => edge.data?.visualState);
+  }
+  const six = Array(6).fill('flowing');
+
+  test('flows at most the first six active edges and runs by default', () => {
+    expect(edgeStates(6)).toEqual(six);
+    expect(edgeStates(7)).toEqual([...six, 'active']);
+  });
+
+  test.each([['paused', 'paused'], ['failed', 'static'], ['complete', 'static']] as const)(
+    'has no flowing edges when %s', (runState, expected) => {
+      expect(edgeStates(2, { runState })).toEqual([expected, expected]);
+    });
+
+  test('marks failed edges without spending the flowing limit on them', () => {
+    const failedEdgeIds = new Set(['e0']);
+    expect(edgeStates(7, { failedEdgeIds })).toEqual(['failed', ...six]);
+    expect(edgeStates(2, { runState: 'failed', failedEdgeIds })).toEqual(['failed', 'static']);
+  });
 });
 
 function findElement(predicate: (element: TestElement) => boolean) {

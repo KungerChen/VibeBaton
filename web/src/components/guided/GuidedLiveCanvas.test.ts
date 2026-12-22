@@ -1,7 +1,7 @@
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { assert, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { Edge } from '@xyflow/react';
+import type { Edge, ReactFlowProps } from '@xyflow/react';
 import type { RunHandoff } from '../../api/client';
 import { buildLiveRunGraph } from '../../engine/liveRunGraph';
 import { MESSAGES } from '../../i18n/messages';
@@ -10,11 +10,19 @@ import type { CanvasWorkspaceProps } from '../CanvasWorkspace';
 import type { BatonFlowNode } from '../nodes/BatonNode';
 
 let canvas: CanvasWorkspaceProps | undefined;
-vi.mock('@xyflow/react', async (load) => ({
-  ...await load<typeof import('@xyflow/react')>(),
-  // Let React Flow seed its store from the canvas props during SSR.
-  ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
-}));
+let flowEdges: Edge[] = [];
+vi.mock('@xyflow/react', async (load) => {
+  const flow = await load<typeof import('@xyflow/react')>();
+  return {
+    ...flow,
+    ReactFlow: (props: ReactFlowProps<BatonFlowNode>) => {
+      flowEdges = props.edges ?? [];
+      return createElement(flow.ReactFlow<BatonFlowNode>, props);
+    },
+    // Let React Flow seed its store from the canvas props during SSR.
+    ReactFlowProvider: ({ children }: { children: ReactNode }) => children,
+  };
+});
 vi.mock('../CanvasWorkspace', async (load) => ({
   ...await load<typeof import('../CanvasWorkspace')>(),
   CanvasWorkspace: (props: CanvasWorkspaceProps) => { canvas = props; return null; },
@@ -43,7 +51,7 @@ function draw(selection: Parameters<typeof GuidedLiveCanvas>[0]['selection'], lo
 const edge = (edges: Edge[], id: string) => edges.find((item) => item.id === id);
 const node = (nodes: BatonFlowNode[], id: string) => nodes.find((item) => item.id === id);
 
-beforeEach(() => { canvas = undefined; });
+beforeEach(() => { canvas = undefined; flowEdges = []; });
 
 describe('the read-only relay graph', () => {
   test.each(['RUNNING', 'PASSED'])('renders a %s DSH task without a provider preflight badge', async (status) => {
@@ -118,6 +126,72 @@ describe('the read-only relay graph', () => {
     expect(markup).toContain(`>${MESSAGES.en.nodeCard.manual}</span>`);
     expect(draw(null).props.nodes.some((item) => 'manual_models' in item.data)).toBe(false);
   });
+});
+
+describe('the four run states on the relay graph', () => {
+  const intoT2 = 'live-edge-live-planner-to-live-task-T2';
+  const t2Out = 'live-edge-live-task-T2-to-live-ms-M1';
+  const runHandoffs = [
+    { id: 'planner>task:T1', recorded: true }, { id: 'planner>task:T2', recorded: true },
+    { id: 'task:T2>milestone:M1', recorded: false },
+  ] as RunHandoff[];
+  const visual = (id: string) => edge(flowEdges, id)?.data?.visualState;
+  const flowing = () => flowEdges.filter((item) => item.data?.visualState === 'flowing').map((item) => item.id);
+
+  /** Renders the real shared canvas with the props GuidedLiveCanvas gives it. */
+  async function show(status: string, task = 'RUNNING', milestone = 'RUNNING') {
+    const { CanvasWorkspace } = await vi.importActual<typeof import('../CanvasWorkspace')>('../CanvasWorkspace');
+    const graphView = buildLiveRunGraph({
+      ...snapshot,
+      run: { id: 'r1', status },
+      milestones: [{ id: 'M1', status: milestone }],
+      tasks: [snapshot.tasks[0], { id: 'T2', milestone_id: 'M1', status: task }],
+    }, 'en');
+    renderToStaticMarkup(createElement(GuidedLiveCanvas, {
+      view: graphView, handoffs: runHandoffs, selection: null, locale: 'en', onSelect: vi.fn(),
+    }));
+    assert(canvas);
+    renderToStaticMarkup(createElement(CanvasWorkspace, canvas));
+    return canvas;
+  }
+
+  test.each([
+    { status: 'RUNNING', runState: 'running', line: 'flowing', gate: 'idle' },
+    { status: 'PAUSED', runState: 'paused', line: 'paused', gate: 'retrying' },
+    { status: 'WAITING_HUMAN', runState: 'paused', line: 'paused', gate: 'active' },
+    { status: 'FAILED', task: 'FAILED', runState: 'failed', line: 'failed', gate: 'failed' },
+    { status: 'COMPLETED', task: 'PASSED', milestone: 'PASSED', runState: 'complete', line: 'static', gate: 'passed' },
+    { status: '', runState: 'complete', line: 'static', gate: 'idle' },
+    { status: 'SOMETHING_NEW', runState: 'complete', line: 'static', gate: 'idle' },
+  ])('run "$status" is $runState: its line is $line and the final gate $gate', async ({ status, task, milestone, runState, line, gate }) => {
+    const props = await show(status, task, milestone);
+    expect(props.runState).toBe(runState);
+    expect(visual(intoT2)).toBe(line);
+    expect(flowing()).toEqual(runState === 'running' ? [intoT2] : []);
+    expect(node(props.nodes, 'live-final-gate')?.data.state).toBe(gate);
+  });
+
+  test.each([
+    ['RUNNING', 'RUNNING', 'RUNNING'], ['PAUSED', 'RUNNING', 'RUNNING'],
+    ['FAILED', 'PASSED', 'FAILED'], ['COMPLETED', 'PASSED', 'PASSED'],
+  ])('a handoff that was not recorded stays dashed and faded when the run is %s', async (status, task, milestone) => {
+    await show(status, task, milestone);
+    expect(edge(flowEdges, t2Out)).toMatchObject({
+      data: { recorded: false, active: false, traversed: false, visualState: 'static' },
+      style: { strokeDasharray: '6 5', opacity: 0.55 },
+    });
+  });
+
+  test.each([['PAUSED', 'paused'], ['FAILED', 'static']])(
+    'the same graph stops flowing as soon as the run turns %s', async (status, line) => {
+      await show('RUNNING');
+      expect(flowing()).toEqual([intoT2]);
+      // Only the run status changes; the task still reads RUNNING, so its edge is still an active one.
+      const props = await show(status);
+      expect(props.activeEdgeIds.has(intoT2)).toBe(true);
+      expect(visual(intoT2)).toBe(line);
+      expect(flowing()).toEqual([]);
+    });
 });
 
 describe('fitting the graph again when it grows', () => {

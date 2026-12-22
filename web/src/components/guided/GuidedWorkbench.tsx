@@ -758,7 +758,7 @@ export function GuidedLiveCanvas({
     const { nodes, edges } = graphToFlow(projectLiveRunCanvas(view.graph).graph, view.nodeStates);
     const marked = manualModels ? nodes.map((node) => manualModels[node.id]
       ? { ...node, data: { ...node.data, manual_models: manualModels[node.id] } } : node) : nodes;
-    return { nodes: marked, ...relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds) };
+    return { nodes: marked, ...relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds, view.failedEdgeIds) };
   }, [view, handoffs, manualModels]);
   const [nodes, setNodes, onNodesChange] = useNodesState<BatonFlowNode>(flow.nodes);
 
@@ -785,6 +785,8 @@ export function GuidedLiveCanvas({
         onSelectionChange={noop}
         activeEdgeIds={flow.activeEdgeIds}
         traversedEdgeIds={flow.traversedEdgeIds}
+        runState={view.runState}
+        failedEdgeIds={flow.failedEdgeIds}
         readOnly
         onNodeClick={(id) => onSelect({ kind: 'node', id })}
         onEdgeClick={(id) => onSelect({ kind: 'edge', id })}
