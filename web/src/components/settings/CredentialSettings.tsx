@@ -5,7 +5,7 @@ import { notifyLandingData } from '../../lib/locationLanding';
 import type { CredentialStatus, CredentialVerifyResult } from '../../types/graph';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { ConfirmButton, SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 
 export interface CredentialSettingsProps {
   client: Pick<BatonApiClient, 'listCredentials' | 'saveCredentials'>
@@ -24,13 +24,19 @@ export const OPENCODE_CREDENTIAL_KEY = 'OPENCODE_API_KEY';
 /** The keys Studio keeps, as the server reports them; null until loaded or when there is no client. */
 export function useCredentialStatuses(client: CredentialSettingsProps['client'] | undefined) {
   const [statuses, setStatuses] = useState<CredentialStatus[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let current = true;
+    setFailed(false);
     if (typeof client?.listCredentials !== 'function') return () => { current = false; };
-    void client.listCredentials().then((rows) => { if (current) setStatuses(rows); }, () => {});
+    void client.listCredentials().then(
+      (rows) => { if (current) setStatuses(rows); },
+      () => { if (current) setFailed(true); },
+    );
     return () => { current = false; };
-  }, [client]);
-  return [statuses, setStatuses] as const;
+  }, [client, attempt]);
+  return [statuses, setStatuses, { failed, retry: () => setAttempt((count) => count + 1) }] as const;
 }
 
 /** Enter, replace or clear the keys Studio keeps in the local credentials file. Values are write-only here. */
@@ -39,12 +45,18 @@ export function CredentialSettings({ client, onToast, renderOpenCode }: Credenti
 }) {
   const { messages } = useI18n();
   const copy = messages.credentials;
-  const [statuses, setStatuses] = useCredentialStatuses(client);
+  const [statuses, setStatuses, load] = useCredentialStatuses(client);
 
-  // The settings-credentials anchor appears only after the list loads; let a pending landing retry.
-  useEffect(() => { if (statuses) notifyLandingData(); }, [statuses]);
+  // The group reports loading until the list arrives or fails; let a pending landing retry then.
+  useEffect(() => { if (statuses || load.failed) notifyLandingData(); }, [statuses, load.failed]);
 
-  if (!statuses) return null;
+  if (!statuses) {
+    return (
+      <SettingsGroup id="settings-credentials" loading={!load.failed} title={copy.title} scope="device" note={copy.help}>
+        <SettingsLoadState failed={load.failed} onRetry={load.retry} />
+      </SettingsGroup>
+    );
+  }
   const rows = renderOpenCode ? statuses.filter(({ provider_key }) => provider_key !== OPENCODE_CREDENTIAL_KEY) : statuses;
   return (
     <SettingsGroup id="settings-credentials" title={copy.title} scope="device" note={copy.help}>
@@ -156,8 +168,9 @@ export function CredentialRows({ client, onToast, statuses, onStatuses, onSaved,
             <Button size="sm" variant="outline" disabled={blocked} data-credential-edit={key}
               onClick={() => { setEditing(key); setValue(''); }}>{status.configured ? copy.replace : copy.set}</Button>
             {status.source === 'local_file' && (
-              <Button size="sm" variant="ghost" disabled={blocked} data-credential-clear={key}
-                onClick={() => void write(key, '')}>{copy.clear}</Button>
+              <ConfirmButton variant="ghost" disabled={blocked} data-credential-clear={key} label={copy.clear}
+                consequence={copy.clearConfirm(labels[key] ?? key)} confirmLabel={copy.clearConfirmAction}
+                cancelLabel={copy.cancel} onConfirm={() => void write(key, '')} />
             )}
             </>}
           </>}
@@ -178,15 +191,18 @@ function AnthropicWorkspaceRow({ client, onToast }: CredentialSettingsProps) {
   const [saved, setSaved] = useState<string | null>(null);
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let current = true;
+    setFailed(false);
     if (typeof client.getAnthropicWorkspace !== 'function') return () => { current = false; };
     void client.getAnthropicWorkspace().then(({ workspace_id }) => {
       if (current) { setSaved(workspace_id); setValue(workspace_id); }
-    }, () => {});
+    }, () => { if (current) setFailed(true); });
     return () => { current = false; };
-  }, [client]);
+  }, [client, attempt]);
 
   async function write(next: string) {
     if (!client.updateAnthropicWorkspace) return;
@@ -203,7 +219,10 @@ function AnthropicWorkspaceRow({ client, onToast }: CredentialSettingsProps) {
     }
   }
 
-  if (saved === null) return null;
+  if (saved === null) {
+    return failed ? <SettingsLoadState failed message={<>{copy.workspace.label}: {messages.settings.layout.loadFailed}</>}
+      onRetry={() => setAttempt((count) => count + 1)} /> : null;
+  }
   return <SettingsRow label={copy.workspace.label} description={copy.workspace.help} htmlFor={fieldId} stacked>
     <form className="settings-credential-form" data-anthropic-workspace onSubmit={(event) => {
       event.preventDefault();

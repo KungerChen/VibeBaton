@@ -78,12 +78,14 @@ test('submits only the displayed plan once and reads progress on reopening witho
 });
 
 test('conflict refreshes without approving a new request', async () => {
-  const { send, host, find, click } = await mount();
+  const { send, host, click } = await mount();
   send.mockResolvedValueOnce(Response.json({}, { status: 409 }))
     .mockResolvedValueOnce(Response.json({ ...plan, plan_id: 'p2', state: 'blocked', action: 'manual', next_step: 'Review scope' }));
   await act(async () => click('修复并继续'));
   expect(host.textContent).toContain('Review scope');
-  expect(find('修复并继续').hasAttribute('disabled')).toBe(true);
+  // 不能自动修时不留灰按钮，直接展开处理办法。
+  expect(host.querySelectorAll('.context-drawer__actions')[0].textContent).not.toContain('修复并继续');
+  expect(host.textContent).toContain('选一种处理办法');
   expect(send).toHaveBeenCalledTimes(3);
 });
 

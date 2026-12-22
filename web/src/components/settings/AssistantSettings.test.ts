@@ -13,7 +13,7 @@ import type {
   AssistantProfileResponse, AssistantUsage, ProbeResponse, ProbeResult,
 } from '../assistant/types';
 import {
-  AssistantSettings, MEMORY_INJECT_ERRORS, type AssistantSettingsClient, type AssistantSettingsProps,
+  AssistantSettings, type AssistantSettingsClient, type AssistantSettingsProps,
 } from './AssistantSettings';
 import type { OpenCodeApiClient } from './OpenCodeApiSettings';
 
@@ -743,19 +743,55 @@ describe('AssistantSettings probe and usage', () => {
     await change(field(), '20001');
     expect(propsOf(field())['aria-invalid']).toBe(true);
     await click(byAttribute(container, 'data-assistant-save', 'save button'));
-    expect(byAttribute(container, 'data-assistant-error', 'memory limit error').textContent)
-      .toBe(MEMORY_INJECT_ERRORS.en);
+    expect(byAttribute(container, 'data-assistant-field-error', 'memory limit error').textContent)
+      .toContain(ASSISTANT_STRINGS.en.settings.fieldOutOfRange);
     expect(propsOf(field()).value).toBe('20001');
     expect(client.updateConfig).not.toHaveBeenCalled();
     expect(onToast).not.toHaveBeenCalled();
 
     await change(field(), '0');
-    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-error'))).toHaveLength(0);
+    expect(collectElements(container, (el) => el.hasAttribute('data-assistant-field-error'))).toHaveLength(0);
     await click(byAttribute(container, 'data-assistant-save', 'save button'));
     expect(client.updateConfig).toHaveBeenCalledWith(expect.objectContaining({
       advanced: expect.objectContaining({ memoryInjectChars: 0 }),
     }));
     expect(onToast).toHaveBeenCalledWith(ASSISTANT_STRINGS.en.settings.saved, 'ok');
+  });
+
+  test.each([
+    ['context_window_tokens', '10000001', 'fieldOutOfRange'],
+    ['compact_ratio', '100', 'fieldOutOfRange'],
+    ['tool_call_cap', '0', 'fieldOutOfRange'],
+    ['max_message_chars', '', 'fieldEmpty'],
+    ['session_idle_hours', '1.5', 'fieldNotWhole'],
+  ] as const)('%s = "%s" is explained beside the field and cannot be saved', async (name, value, reason) => {
+    const onToast = vi.fn();
+    const { container, client } = await mount({ onToast });
+    const copy = ASSISTANT_STRINGS.en.settings;
+    const field = () => find(container, (el) => el.getAttribute('data-assistant-advanced-field') === name, name);
+    const help = () => find(container, (el) => el.getAttribute('id') === field().getAttribute('aria-describedby'), 'field help');
+    expect(help().textContent).toContain(name === 'compact_ratio' ? copy.rangePercent : copy.rangeWhole.replace('{min}', '1').replace('{max}', Number(propsOf(field()).max).toLocaleString('en')));
+
+    await change(field(), value);
+    expect(field().getAttribute('aria-invalid')).toBe('true');
+    expect(help().textContent).toContain(copy[reason]);
+    const save = byAttribute(container, 'data-assistant-save', 'save button');
+    expect(save.hasAttribute('disabled')).toBe(true);
+    expect(container.textContent).toContain(copy.advancedInvalid.replace('{count}', '1'));
+    await click(save);
+    expect(client.updateConfig).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  test('the thinking switch saves by itself and leaves unsaved edits alone', async () => {
+    const onToast = vi.fn();
+    const { container, client } = await mount({ onToast });
+    const cap = () => find(container, (el) => el.getAttribute('data-assistant-advanced-field') === 'tool_call_cap', 'cap');
+    await change(cap(), '7');
+    await click(byAttribute(container, 'data-assistant-show-thinking', 'thinking switch'));
+    expect(client.updateConfig).toHaveBeenCalledExactlyOnceWith({ show_thinking: true });
+    expect(propsOf(cap()).value).toBe('7');
+    expect(onToast).toHaveBeenCalledExactlyOnceWith(MESSAGES.en.settings.layout.saved, 'ok');
   });
 
   test('mounts the local persona form without adding a second primary action', async () => {

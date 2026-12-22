@@ -156,6 +156,10 @@ function workspaceMessages(locale: Locale) {
       partial: text('Partly ready', '部分可用'),
       cooldown: text('Provider cooling down', '渠道冷却中'),
       pendingCount: text('Pending: {count}', '待处理 {count} 项'),
+      /** On the readiness pill, which sits beside the decision inbox and its own count. */
+      issueCount: text('Setup issues: {count}', '环境问题 {count} 项'),
+      setupNeededTitle: text('A few things to set up before you write the blueprint', '写蓝图前，先把这些准备好'),
+      teamNotAccepted: text('No team has been confirmed yet. Accept the suggested one or pick the models yourself.', '还没确认团队。可以接受推荐阵容，也可以自己选模型。'),
       blocked: text('Cannot build yet', '暂不可施工'),
       checking: text('Checking...', '正在检查…'),
       checkingHint: text('Checking your project folder and coding tools...', '正在检查项目文件夹和编程工具…'),
@@ -163,7 +167,7 @@ function workspaceMessages(locale: Locale) {
       panelTitle: text('Workspace & tools', '工作区与工具'),
       hide: text('Hide', '收起'),
       done: text('Done', '完成'),
-      noGit: text('Version history is off for this folder', '当前目录未初始化 Git 仓库'),
+      noGit: text('Version history is off for this folder', '当前文件夹还没开启版本记录'),
       noCommits: text('This project has no first save point yet', '当前仓库尚无初始提交'),
       noTeam: text('No coding tool is ready', '暂无就绪的编程工具'),
       toolsUnavailable: text('Not ready: {tools}', '未就绪：{tools}'),
@@ -1153,14 +1157,17 @@ function notificationSettingsMessages(locale: Locale) {
     quietHoursSave: text('Save settings', '保存设置'),
     quietHoursSaving: text('Saving...', '保存中…'),
     quietHoursSaved: text('Notification settings saved.', '通知设置已保存。'),
-    quietHoursLoading: text('Loading notification settings...', '正在加载通知设置…'),
     quietHoursLoadFailed: text('Could not load notification settings.', '无法加载通知设置。'),
-    quietHoursRetry: text('Retry', '重试'),
     quietHoursConflict: text('Workspace changed elsewhere. Local edits were kept; please review and save again.', '工作区已在别处切换，已保留本地修改，请核对后再保存。'),
     quietHoursSaveFailed: text('Could not save notification settings.', '保存通知设置失败。'),
     quietHoursLocalOnly: text('Settings can only be changed on the local desktop.', '通知设置仅支持在本机桌面端修改。'),
-    prefsTitle: text('Project alert preferences', '项目提醒偏好'),
+    prefsTitle: text('How to alert you', '提醒方式'),
+    prefsEvents: text('What to alert you about', '提醒哪些事'),
     prefsEnabled: text('Enable engine notifications', '启用引擎通知'),
+    prefsEnabledHelp: text('The engine sends these itself, so they arrive even when this page is closed.', '由引擎直接提醒，关掉这个页面也能收到。'),
+    prefsMasterOff: text('The options below cannot be changed until you turn this on.', '打开后才能修改下面的选项。'),
+    prefsDisabled: text('Turn on "Enable engine notifications" first.', '先打开「启用引擎通知」才能修改。'),
+    quietHoursStillApply: text('These also cover browser notifications and sounds, so you can set them while engine notifications are off.', '浏览器通知和提示音也按安静时段暂缓，所以没开引擎通知时也能设置。'),
     prefsDesktopToast: text('Windows desktop notification', 'Windows 桌面通知'),
     prefsTerminalBell: text('Terminal bell', '终端提示音'),
     prefsWaitingHuman: text('Waiting for decision', '等待人工决策'),
@@ -1313,8 +1320,13 @@ function settingsMessages(locale: Locale) {
       resetHelp: text('Discards the saved blueprint draft for this project; the blueprint starts fresh next time. Runs that already started keep going.', '清空当前项目的蓝图草稿，下次进入将重新开始，不影响已启动的运行。'),
       about: text('About', '关于'),
       loading: text('Loading...', '加载中…'),
+      loadFailed: text('Could not load these settings.', '读取失败。'),
+      retry: text('Retry', '重试'),
+      saved: text('Saved', '已保存'),
+      lineupDeleted: (name: string) => locale === 'en' ? `Deleted "${name}"` : `已删除「${name}」`,
+      undo: text('Undo', '撤销'),
     },
-    appliesImmediately: text('This page writes to .baton/baton.toml in this repository as the default for later runs (a single launch can override it). Choices and switches save at once; a form saves when you click Save.', '本页配置写入 .baton/baton.toml 作为后续运行默认值（单次启动可覆盖）。开关即时生效，表单项需点击保存。'),
+    appliesImmediately: text('This page writes to .baton/baton.toml in this repository as the default for later runs (a single launch can override it). Switches and choices save at once; text, numbers and role models save when you click Save.', '本页配置写入 .baton/baton.toml 作为后续运行默认值（单次启动可覆盖）。开关和单选即时生效，文字、数字和角色模型需点击保存。'),
     ...notificationChannelMessages(locale),
     effortNames: {
       minimal: text('Minimal', '极低'),
@@ -1342,7 +1354,6 @@ function settingsMessages(locale: Locale) {
       loadFailed: text('Could not load the acceleration setting.', '无法读取加速设置。'),
       saveFailed: text('Could not save the acceleration setting.', '无法保存加速设置。'),
       saved: text('Acceleration setting saved', '加速设置已保存'),
-      retry: text('Retry', '重试'),
     },
     ptyQuota: {
       label: text('Probe CLI terminal quota', '启动 CLI 终端额度探测'),
@@ -1351,6 +1362,8 @@ function settingsMessages(locale: Locale) {
       autoHelp: text('Probes again when the quota panel opens after the interval.', '超过间隔后打开额度面板时自动探测。'),
       interval: text('Probe interval', '探测间隔'),
       intervalHelp: text('1 to 1440', '1 到 1440'),
+      save: text('Save', '保存'),
+      invalid: text('Enter a whole number from 1 to 1440.', '请输入 1 到 1440 之间的整数。'),
       minutes: text('min', '分钟'),
       saved: text('Quota probe setting saved', '额度探测设置已保存'),
       saveFailed: text('Could not save the quota probe setting.', '无法保存额度探测设置。'),
@@ -1365,6 +1378,23 @@ function settingsMessages(locale: Locale) {
       loadFailed: text('The CLI scan setting could not be read.', '无法读取扫描设置。'),
     },
     providerCards: {
+      statusUsable: text('Ready to use', '可以使用'),
+      statusViaApi: text('Usable through the API', '可通过 API 使用'),
+      statusUnverified: text('Sign-in not verified', '登录未核实'),
+      statusKeyMissing: text('Key missing', '缺少密钥'),
+      statusNeedsLogin: text('Sign-in needed', '需要登录'),
+      statusMissing: text('Not installed', '未安装'),
+      statusChecking: text('Scanning...', '检测中…'),
+      statusTesting: text('Running the check...', '正在自检…'),
+      statusFailed: text('Check failed', '自检没通过'),
+      statusUntested: text('Not checked yet', '还没自检'),
+      statusUnknown: text('Unknown', '状态未知'),
+      hintUnverified: text('Installed. Run Check to confirm it works.', '已安装，点「自检」确认能不能用。'),
+      hintUnverifiedNoCheck: text('Installed. A sign-in problem would only show on the first call.', '已安装，登录是否有效要到首次调用时才知道。'),
+      hintViaApi: text('The command-line tool is not ready, so models run on the API key.', '命令行工具还不能用，目前走 API 密钥。'),
+      hintKeyMissing: text('Set a key to use it.', '设置密钥后可用。'),
+      hintFailed: text('Make sure the tool starts, is signed in and has network access, then check again.', '确认工具能启动、已登录、网络正常，再试一次。'),
+      details: text('Keys, channels and models', '密钥、渠道和模型'),
       cliReady: text('CLI: Ready', 'CLI：已就绪'),
       cliNeedsSetup: text('CLI: Needs setup', 'CLI：待配置'),
       cliChecking: text('CLI: Checking', 'CLI：检测中'),
@@ -1620,6 +1650,29 @@ function signOffSummaryMessages(locale: Locale) {
     reviseSubmit: text('Send back to blueprint', '退回蓝图修改'),
     rollback: text('Roll back', '回滚'),
     working: text('Processing...', '正在处理…'),
+    /** The bar that stays at the bottom of the page: what is still open, what approving does, and the actions. */
+    bar: {
+      label: text('Sign-off actions', '验收操作'),
+      criteria: (passed: number, failed: number, pending: number) => locale === 'en'
+        ? `Acceptance criteria: ${[`${passed} passed`, `${failed} failed`, ...(pending ? [`${pending} for you to check`] : [])].join(', ')}`
+        : `验收条件：${[`${passed} 条通过`, `${failed} 条未通过`, ...(pending ? [`${pending} 条要你核对`] : [])].join('，')}`,
+      failed: (count: number) => text(`${count} ${count === 1 ? 'criterion' : 'criteria'} failed`, `${count} 条验收条件未通过`),
+      pending: (count: number) => text(
+        `${count} ${count === 1 ? 'criterion' : 'criteria'} still for you to check`, `还有 ${count} 条验收条件要你核对`),
+      allPassed: (count: number) => text(
+        count === 1 ? 'The acceptance criterion passed' : `All ${count} acceptance criteria passed`, `${count} 条验收条件都已通过`),
+      noCriteria: text('No numbered criteria to compare with, so check the changes yourself', '没有编号的验收条件，请自己核对改动'),
+      gateFailed: text('A run-level gate failed', '有运行级门禁未通过'),
+      noGateFailed: text('No gate failed', '没有门禁失败'),
+      impact: (files: number, branch: string | null) => text(
+        `Approving merges ${files} changed ${files === 1 ? 'file' : 'files'} into ${branch ?? 'the base branch'}`,
+        `批准后，${files} 个文件的改动会合并到 ${branch ?? '基准分支'}`),
+      archived: text('Archived runs cannot be approved', '已归档的运行不能批准'),
+      loading: text('Reading the run...', '正在读取运行信息…'),
+      notReady: (status: string) => text(`Status is "${status}", so it cannot be approved now`, `当前状态是「${status}」，暂时不能批准`),
+      technical: text('Technical details and revision history', '技术细节与修订历史'),
+      undo: text('Undo in revision history', '到修订历史中撤销'),
+    },
     rollbackHint: text('Available after approval while no newer commits land on your main branch.', '合并后可用，主分支产生新提交后将锁定。'),
     rollbackConfirm: text(
       'Roll back this merge? Your main branch returns to where it was before approval. Click Roll Back again to confirm, or press Esc to cancel.',
@@ -2370,6 +2423,15 @@ function messages(locale: Locale) {
       /** Marks a node whose models were chosen by hand for this run. */
       manual: text('Custom model', '自选模型'),
     },
+    canvas: {
+      controls: text('Map controls', '画布控制'),
+      zoomIn: text('Zoom in', '放大'),
+      zoomOut: text('Zoom out', '缩小'),
+      fitView: text('Fit the whole map', '适应画面'),
+      interactive: text('Lock or unlock editing', '锁定或解锁编辑'),
+      minimap: text('Minimap', '小地图'),
+      nodeHelp: text('Press Enter to show its details.', '按回车查看详情。'),
+    },
     liveClock: {
       live: text('LIVE', '实时计时'),
       liveBadgeLabel: text('Live timer running', '计时进行中'),
@@ -2571,6 +2633,7 @@ function messages(locale: Locale) {
       modalCloseAria: text('Close dialog', '关闭弹窗'),
     },
     toasts: {
+      dismiss: text('Dismiss', '关闭提示'),
       imported: (name: string) =>
         locale === 'en' ? `Imported ${name}` : `已导入工作流：${name}`,
       loadedShared: (name: string) =>
@@ -2780,6 +2843,10 @@ function messages(locale: Locale) {
       set: text('Set', '设置'),
       replace: text('Replace', '更换'),
       cancel: text('Cancel', '取消'),
+      clearConfirm: (name: string) => locale === 'en'
+        ? `Clear ${name}? Tools and models that rely on it stop working, and Studio keeps no copy. To restore it you must paste it again.`
+        : `清除「${name}」？依赖它的工具和模型会停用。Studio 不留备份，恢复时要重新粘贴。`,
+      clearConfirmAction: text('Clear key', '确认清除'),
       placeholder: text('Paste the key or token', '粘贴密钥或令牌'),
       savedToast: text('Credential saved', '凭据已保存'),
       clearedToast: text('Credential cleared', '凭据已清除'),
@@ -2833,6 +2900,23 @@ function messages(locale: Locale) {
       workbench: {
         stepsAria: text('Guided steps', '引导步骤'),
         waitingForRun: text('Starting the build. The task map appears as soon as the plan is ready...', '正在启动施工，计划就绪后将显示任务地图…'),
+        stageNotReached: text('Not reached yet', '还没到这一步'),
+        stageLookBack: text('Look back at this stage', '回看这个阶段'),
+        stageReturn: text('Return to this stage', '回到这个阶段'),
+        /** Looking back at an earlier stage of the shown run: nothing can be changed there. */
+        lookBack: {
+          building: text('Read-only. The blueprint cannot be changed while the build is running.', '只读，施工中不能修改。'),
+          built: text('Read-only. The build is done.', '只读，施工已经结束。'),
+          backToBuild: text('Back to the build', '返回施工'),
+          backToSignoff: text('Back to sign-off', '返回验收'),
+          rfcLoading: text('Loading the blueprint...', '正在读取蓝图…'),
+          rfcMissing: text('This run kept no blueprint text.', '这次运行没有留下蓝图原文。'),
+          rfcFailed: text('Could not load the blueprint.', '没能读取蓝图。'),
+          rfcTruncated: text('The blueprint is long, so only the first part is shown.', '蓝图较长，只显示前面一部分。'),
+          team: text('Team', '团队'),
+          teamSoFar: text('Only roles that have worked so far are listed.', '只列出已经参与的角色。'),
+          teamNone: text('No role has started yet.', '还没有角色开始工作。'),
+        },
         nodeHint: text('Read-only map: click any step or line to see what happened there.', '点击任意节点或连线查看详情'),
         pausedBanner: text('The run is paused. Resume where it stopped, or stop the run and replan from the blueprint.', '运行已暂停，可随时继续或停止并重新规划。'),
         executorRecoveredBanner: text('The background executor exited unexpectedly. The run was paused with its progress kept; resume when ready.', '后台进程意外中断，已暂停并保留进度，点击「继续运行」可断点续跑。'),
@@ -3089,6 +3173,14 @@ function messages(locale: Locale) {
         legendRecorded: text('Solid: an event records this handoff', '实线：已实际发生'),
         legendPlanned: text('Dashed: drawn from the plan only, no event records a handoff', '虚线：计划路径（尚未触发）'),
         drawerAria: text('Details for what you selected', '所选对象的说明'),
+        locate: text('Go to the current step', '定位到当前节点'),
+        nodeRole: text('step', '节点'),
+        waitingForYou: text('Waiting for you', '等待你决定'),
+        handoffAria: (from: string, to: string) =>
+          locale === 'en' ? `Handoff from ${from} to ${to}` : `从「${from}」交接给「${to}」`,
+        nodeHandoffs: text('Handoffs', '上下游交接'),
+        receivedFrom: text('From', '来自'),
+        passedTo: text('To', '交给'),
         details: text('Technical details', '技术细节'),
         unknown: text('Unknown', '未知'),
         notRecorded: text('Not recorded', '未记录'),
@@ -3129,7 +3221,7 @@ function messages(locale: Locale) {
           locale === 'en' ? `Reply to task ${taskId}` : `回复任务 ${taskId}`,
         /** Names the run a task decision belongs to, next to its short ID. */
         inRun: text('Run', '运行'),
-        viewingRun: text('Viewing run', '正在查看运行'),
+        viewingRun: text('You are viewing another run', '正在查看另一次运行'),
         backToCurrent: text('Back to the current run', '回到当前运行'),
         backToBlueprint: text('Back to the blueprint', '回到蓝图'),
         loadingRun: (shortId: string) =>
@@ -3142,10 +3234,8 @@ function messages(locale: Locale) {
         runDecisionMilestone: (milestoneId: string) =>
           locale === 'en' ? `The review of milestone ${milestoneId} asks for your call.` : `里程碑 ${milestoneId} 评审待人工裁决。`,
         runDecisionHint: text('Approve to let the run go on, or reject to pause it. A note for the team is optional.', '批准后继续运行，驳回将暂停。'),
-        approveRun: (shortId: string) =>
-          locale === 'en' ? `Approve and let run ${shortId} continue` : `批准并继续运行 ${shortId}`,
-        rejectRun: (shortId: string) =>
-          locale === 'en' ? `Reject and pause run ${shortId}` : `驳回并暂停运行 ${shortId}`,
+        approveRun: text('Approve and let the run continue', '批准并继续运行'),
+        rejectRun: text('Reject and pause the run', '驳回并暂停运行'),
         overview: {
           title: text('Run overview', '运行总览'),
           statuses: {
@@ -3165,14 +3255,10 @@ function messages(locale: Locale) {
           holder: (names: string) =>
             locale === 'en' ? `Working now: ${names}` : `正在进行：${names}`,
           noHolder: text('No step is working right now.', '当前无进行中的环节'),
-          runId: text('Run ID', '运行 ID'),
           runStatus: text('Status code', '状态代码'),
-          pauseRun: (shortId: string) =>
-            locale === 'en' ? `Pause run ${shortId}` : `暂停运行 ${shortId}`,
-          resumeRun: (shortId: string) =>
-            locale === 'en' ? `Resume run ${shortId}` : `继续运行 ${shortId}`,
-          stopRun: (shortId: string) =>
-            locale === 'en' ? `Stop run ${shortId} and return to the blueprint` : `停止运行 ${shortId} 并回到蓝图`,
+          pauseRun: text('Pause the run', '暂停运行'),
+          resumeRun: text('Resume the run', '继续运行'),
+          stopRun: text('Stop the run and return to the blueprint', '停止运行并回到蓝图'),
           exportCase: text('Export anonymized case', '导出脱敏案例'),
           planLint: {
             title: text('Plan check', '计划体检'),
@@ -3656,6 +3742,11 @@ function messages(locale: Locale) {
         currentSessionTag: text('Current', '当前'),
         revokeAll: text('Revoke all devices', '全部吊销下线'),
         revokeAllHint: text('Only phones will be signed out. Desktop sessions stay active.', '「全部吊销下线」只会吊销手机会话。'),
+        revokeAllConfirm: (count: number) => locale === 'en'
+          ? `Sign out ${count} ${count === 1 ? 'phone' : 'phones'}? They lose access right away and must scan a new code to pair again. Runs are not affected.`
+          : `吊销 ${count} 台手机？它们会立刻断开，要重新扫码配对才能再用。运行不受影响。`,
+        revokeAllConfirmAction: text('Revoke all', '确认吊销'),
+        revokeAllCancel: text('Cancel', '取消'),
         revokeOne: text('Revoke', '移除'),
         cannotRevokeCurrent: text('This is the session this window is using, so it cannot be removed here.', '这是当前窗口正在使用的会话，不能在这里移除。'),
         desktopOnlyNote: text('Remote access settings can only be changed on desktop localhost.', '远程访问设置仅限在本机桌面端修改。'),
@@ -3693,7 +3784,6 @@ function messages(locale: Locale) {
         mobileApproveMerge: text('Approve & merge in background', '批准并在后台合入'),
         mobileApproveMergeInto: (branch: string) => text(`Merge into ${branch}`, `合入 ${branch}`),
         mobileMergeProject: text('Project', '项目'),
-        mobileMergeRun: text('Run', '运行'),
         mobileMergeBranch: text('Target branch', '目标分支'),
         mobileMergeCommit: text('Candidate commit', '候选提交'),
         mobileMergeUnknown: text('This run has no recorded target branch or candidate commit. Check it on Desktop before merging.', '此运行缺少目标分支或候选提交，请回桌面端核对后再合入。'),
@@ -3704,6 +3794,27 @@ function messages(locale: Locale) {
         mobileRevisePlaceholder: text('Describe what needs to change before merging...', '填写需要调整的问题…'),
         mobileNoActiveRun: text('No run selected yet. Start one on desktop or pick a recent run above.', '当前未选中运行，请在顶部选择历史运行或在桌面端启动。'),
         mobileDesktopSettings: text('Settings', '设置'),
+        mobileReconnecting: text('Connection lost. Reconnecting...', '连接已断开，正在重连…'),
+        mobileRunSelect: text('Choose a run', '选择运行'),
+        mobileTasksLabel: text('Tasks', '任务进度'),
+        mobileElapsedLabel: text('Elapsed', '总耗时'),
+        mobileCostLabel: text('Cost', '费用'),
+        mobileRunIdLabel: text('Run ID', '运行编号'),
+        mobileRequestedFiles: text('Files it asks to change', '申请改动的文件'),
+        mobileMergeConfirmTitle: (branch: string) => text(`Merge into ${branch}?`, `合入 ${branch}？`),
+        mobileMergeConfirmBody: (branch: string) => text(
+          `The commit below goes into ${branch} of this project.`,
+          `下面这个提交会合入本项目的 ${branch} 分支。`,
+        ),
+        mobileMergeConfirm: text('Merge', '确认合入'),
+        mobileMergeCancel: text('Cancel', '取消'),
+        mobileMergeFailed: text('Nothing was merged', '没有合入'),
+        mobileDirtyTitle: text('Nothing was merged: the project has uncommitted changes', '没有合入：项目里有未提交的改动'),
+        mobileDirtyBody: text(
+          'Merging could overwrite these files. Commit or stash them on your computer, then approve again.',
+          '合入可能覆盖这些文件。请先在电脑上提交或暂存，再回来批准。',
+        ),
+        mobileMoreFiles: (count: number) => text(`and ${count} more`, `另有 ${count} 个文件`),
       },
     },
     lab: {

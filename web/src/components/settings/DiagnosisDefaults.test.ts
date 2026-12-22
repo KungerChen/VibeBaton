@@ -216,8 +216,6 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
     });
     const change = propsOf(gate('milestone_amendment')).onChange as (e: { currentTarget: { checked: boolean } }) => void;
     await act(async () => change({ currentTarget: { checked: false } }));
-    expect(group.textContent).toContain(approvalPolicy.presets.custom);
-    await click(button(container, approvalPolicy.save));
     expect(save).toHaveBeenCalledExactlyOnceWith({ policies: { approval_policy: ['final_merge'] } }, workspace);
     expect(group.textContent).toContain(approvalPolicy.presets.custom);
     expect(write).toHaveBeenCalledTimes(5);

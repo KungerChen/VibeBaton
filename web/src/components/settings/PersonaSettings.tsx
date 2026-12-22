@@ -12,6 +12,7 @@ import {
 } from '../assistant/types';
 import { Button } from '../ui/button';
 import { Input, Label, Select, Textarea } from '../ui/input';
+import { SettingsLoadState } from './SettingsLayout';
 
 /** The persona endpoints the settings form reads and writes. */
 export type PersonaSettingsClient = Pick<AssistantApiClient, 'fetchProfile' | 'putProfile'>;
@@ -109,7 +110,7 @@ function messageOf(cause: unknown): string {
 
 /** Edit the local-only persona: name, avatar and personality, saved as one file. */
 export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsProps) {
-  const { locale } = useI18n();
+  const { locale, messages } = useI18n();
   const copy = ASSISTANT_STRINGS[locale];
   const persona = copy.persona;
   const api = client ?? assistantApi;
@@ -120,6 +121,7 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   // Choosing "Custom name" keeps the picker there while the user types, even before the text differs.
   const [customName, setCustomName] = useState(false);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -142,7 +144,7 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
       },
     );
     return () => { current = false; };
-  }, [api, locale]);
+  }, [api, locale, attempt]);
 
   function update(patch: Partial<Draft>) {
     setSaved(false);
@@ -219,7 +221,9 @@ export function PersonaSettings({ client, onSaved, onToast }: PersonaSettingsPro
     {readOnly && <p className="persona-settings__hint" data-persona-readonly="true">
       {copy.errors.PROFILE_PATH_UNAVAILABLE}
     </p>}
-    {error && <p className="persona-settings__error" role="alert" data-persona-error="true">{error}</p>}
+    {!draft && <SettingsLoadState failed={error !== ''} message={<>{messages.settings.layout.loadFailed} <span data-persona-error="true">{error}</span></>}
+      onRetry={() => setAttempt((count) => count + 1)} />}
+    {draft && error && <p className="persona-settings__error" role="alert" data-persona-error="true">{error}</p>}
 
     {draft && <>
       <div className="persona-settings__preview">

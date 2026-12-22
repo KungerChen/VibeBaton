@@ -78,7 +78,7 @@ export function DataSection({ client, mode, resetSession, lineup, onLineupSaved,
   return <>
     {local && <DesktopSettings client={client} onToast={onToast} />}
     {local && <RemoteAccessSettings client={client} onToast={onToast} />}
-    {local && <ProjectLineups client={client} draft={lineup ?? null} onSaved={onLineupSaved} />}
+    {local && <ProjectLineups client={client} draft={lineup ?? null} onSaved={onLineupSaved} onToast={onToast} />}
     {local && <SettingsGroup title={layout.costEstimates} scope="device">
       <SettingsRow label={layout.pricing} description={layout.pricingHelp}>
         <Button size="sm" variant="outline" data-open-pricing onClick={() => setPricingOpen(true)}>{layout.pricingOpen}</Button>

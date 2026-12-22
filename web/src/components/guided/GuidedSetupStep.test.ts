@@ -1310,6 +1310,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(screen.container.textContent).toContain(`${copy.savedAs} sk-...0000`);
 
     await screen.click(attr('data-credential-clear', 'OPENAI_API_KEY')!);
+    await screen.click(attr('data-confirm-action', 'true')!);
     expect(credentialApi.saveCredentials).toHaveBeenLastCalledWith({ OPENAI_API_KEY: '' });
     expect(onToast).toHaveBeenLastCalledWith(copy.clearedToast, 'ok');
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);

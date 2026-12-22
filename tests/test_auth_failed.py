@@ -698,7 +698,7 @@ class AuthResumeRescanTests(WebServerTestCase):
         self.assertEqual(self._web_resolve(run_id, **request)[0], 200)
         self._assert_resumed(run_id)
 
-    def test_inbox_and_briefing_follow_the_current_open_decision(self) -> None:
+    def test_inbox_and_briefing_list_every_open_decision(self) -> None:
         run_id = self._run()
         self.store.register_plan(run_id, PlanDAG("v1", "M", [MilestoneSpec("M1", "Checks", tasks=[
             TaskSpec("M1-T1", "First task"), TaskSpec("M1-T2", "Second task"),
@@ -717,30 +717,34 @@ class AuthResumeRescanTests(WebServerTestCase):
             payload={"category": "waiting_human", **_AUTH_DETAILS},
         )
 
-        def waiting_item() -> dict[str, Any]:
+        def waiting_items() -> dict[str, dict[str, Any]]:
             status, _, inbox = self.get("/api/inbox")
             self.assertEqual(status, 200)
             status, _, briefing = self.get("/api/briefing")
             self.assertEqual(status, 200)
-            item, = inbox["items"]
-            self.assertEqual(briefing["runs"][0]["waiting"], [item])
-            return item
+            self.assertEqual(briefing["runs"][0]["waiting"], inbox["items"])
+            self.assertEqual(len({item["id"] for item in inbox["items"]}), len(inbox["items"]))
+            return {item["decision_id"]: item for item in inbox["items"]}
 
-        item = waiting_item()
-        self.assertEqual(item["target"], {"stage": "build", "milestone_id": "M1", "task_id": "M1-T1"})
-        self.assertEqual({key: item[key] for key in claude_details}, claude_details)
+        items = waiting_items()
+        self.assertEqual(set(items), {first, second})
+        for decision_id, task_id, details in ((first, "M1-T1", claude_details), (second, "M1-T2", _AUTH_DETAILS)):
+            item = items[decision_id]
+            self.assertEqual(item["target"], {"stage": "build", "milestone_id": "M1", "task_id": task_id})
+            self.assertEqual({key: item[key] for key in details}, details)
 
         self.authenticated.add("claude")
         self.assertEqual(self._web_resolve(run_id, decision_id=first)[0], 200)
         self._assert_waiting(run_id, second)
-        item = waiting_item()
-        self.assertEqual(item["target"], {"stage": "build", "milestone_id": "M1", "task_id": "M1-T2"})
-        self.assertEqual({key: item[key] for key in _AUTH_DETAILS}, _AUTH_DETAILS)
+        self.assertEqual(set(waiting_items()), {second})
 
-        self.store.open_decision(run_id, "general", "M1", "M1-T1", None, prompt="Approve the change?")
-        item = waiting_item()
-        self.assertEqual(item["target"]["task_id"], "M1-T1")
-        self.assertTrue(item.keys().isdisjoint(_AUTH_DETAILS))
+        third = self.store.open_decision(run_id, "general", "M1", "M1-T1", None, prompt="Approve the change?")
+        fourth = self.store.open_decision(run_id, "general", "M1", "M1-T1", None, prompt="Drop the old case?")
+        items = waiting_items()
+        self.assertEqual(set(items), {second, third, fourth})
+        self.assertEqual([items[key]["message"] for key in (third, fourth)], ["Approve the change?", "Drop the old case?"])
+        self.assertEqual(items[third]["target"]["task_id"], "M1-T1")
+        self.assertTrue(items[third].keys().isdisjoint(_AUTH_DETAILS))
 
     def test_web_http_approval_checks_key_presence_without_scanning_drivers(self) -> None:
         run_id = self._run()

@@ -147,4 +147,5 @@ export interface ToastItem {
 
 export interface ToastHostProps {
   toasts: readonly ToastItem[];
+  onDismiss?(id: number): void;
 }

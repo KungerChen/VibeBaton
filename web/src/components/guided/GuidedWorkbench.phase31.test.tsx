@@ -426,9 +426,8 @@ describe('Phase 31 workbench', () => {
       const label = shown[state as 'ready' | 'partial' | 'blocked' | 'cooldown' | 'checking'];
       const pending = shown.pendingCount.replace('{count}', String(count));
       const within = (parent: TestElement, name: string) => collectElements(parent, el => el.className.split(/\s+/).includes(name));
-      expect(within(capsule, 'readiness-capsule__label').map(el => el.textContent)).toEqual([label]);
-      expect(within(capsule, 'readiness-capsule__pill')[0].textContent).toContain(pending);
-      expect(within(dock, 'action-dock__summary').map(el => el.textContent)).toEqual([`${label} · ${pending}`]);
+      expect(within(capsule, 'readiness-capsule__label').map(el => el.textContent)).toEqual([count ? shown.issueCount.replace('{count}', String(count)) : label]);
+      expect(within(dock, 'action-dock__summary').map(el => el.textContent)).toEqual([count ? `${label} · ${pending}` : label]);
       return capsule;
     };
     const quotaPills = () => collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__quota-pill'));
@@ -450,8 +449,8 @@ describe('Phase 31 workbench', () => {
     both('checking', 0);
     await act(async () => finishWorkspace({ path: '/other', branch: 'main', is_git_repo: true, has_commits: true, has_rfc: false }));
     both('partial', 1);
-    expect(collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__path'))[0].textContent)
-      .toBe('/other');
+    expect(collectElements(container, el => el.className.split(/\s+/).includes('readiness-capsule__folder'))[0].textContent)
+      .toBe('other');
 
     api.scanCliRegistry.mockRejectedValueOnce(new Error('scan failed'));
     await act(async () => { refresh().dispatchEvent(new Event('click', { bubbles: true })); });

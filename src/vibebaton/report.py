@@ -14,7 +14,7 @@ from typing import Any, NotRequired, TypedDict
 from . import pricing
 from .blocking import blocked_scope
 from .cli_runner import EXECUTABLE_ERRNOS, EXECUTABLE_WINERRORS
-from .db import DECISION_DETAIL_KEYS, StateStore
+from .db import DECISION_DETAIL_KEYS, RunDecision, StateStore
 from .evidence import ReviewEvidence
 from .interventions import count_human_interventions
 from .review_repair import Contract, NodeKey, NodeState
@@ -1126,6 +1126,39 @@ def derive_in_flight_review(events: list[dict[str, Any]]) -> dict[str, Any] | No
     return None
 
 
+def _decision_inbox_items(
+    store: StateStore, base: dict[str, Any], decisions: list[RunDecision],
+) -> list[dict[str, Any]]:
+    """One item per open decision, each with its own target and prompt.
+
+    The run has a single attention message, and the latest decision overwrites it.
+    """
+    openings = {
+        payload.get("decision_id"): (event.get("message"), payload)
+        for event in store.get_events(base["run_id"], limit=-1) if event["kind"] == "waiting_human_decision"
+        for payload in (_parse_json_payload(event.get("payload_json")),)
+    }
+    items = []
+    for decision in decisions:
+        message, opening = openings.get(decision["decision_id"], (None, {}))
+        milestone_id, task_id = decision["milestone_id"], decision["task_id"]
+        item = {
+            **base,
+            "id": f"{base['run_id']}|{base['kind']}|{milestone_id or ''}|{task_id or ''}",
+            "message": message or base["message"],
+            "target": {**base["target"], "milestone_id": milestone_id, "task_id": task_id},
+            "created_at": decision["created_at"],
+            **{key: opening[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in opening},
+            "decision_id": decision["decision_id"],
+        }
+        if any(item["id"] == other["id"] for other in items):
+            item["id"] += f"|{decision['decision_id']}"
+        if decision.get("policy_version") is not None:
+            item["policy_version"] = decision["policy_version"]
+        items.append(item)
+    return items
+
+
 def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None) -> dict[str, Any]:
     """List current attention items from the most recent runs, newest attention first."""
     items: list[dict[str, Any]] = []
@@ -1152,19 +1185,6 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
         created_at = float(
             attention.get("created_at") or attention.get("since") or run.get("updated_at") or run.get("created_at") or 0.0
         )
-        details: dict[str, Any] = {}
-        if kind == "waiting_human" and (decisions := store.list_open_decisions(run_id)):
-            # Keep the displayed target while it is open. An older attention event may outlive it.
-            decision = next((row for row in reversed(decisions) if row["task_id"] == task_id
-                             and (task_id is not None or row["milestone_id"] == milestone_id)), decisions[-1])
-            opening = store.waiting_decision_payloads(run_id).get(decision["decision_id"], {})
-            if opening.get("reason"):
-                milestone_id, task_id = decision["milestone_id"], decision["task_id"]
-                created_at = decision["created_at"]
-                details = {key: opening[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in opening}
-            details.setdefault("decision_id", decision["decision_id"])
-            if decision.get("policy_version") is not None:
-                details.setdefault("policy_version", decision["policy_version"])
         item = {
             "id": f"{run_id}|{kind}|{milestone_id or ''}|{task_id or ''}",
             "run_id": run_id,
@@ -1174,16 +1194,21 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
             "message": attention.get("message", ""),
             "target": {"stage": stage, "milestone_id": milestone_id, "task_id": task_id},
             "created_at": created_at,
-            "blocked": blocked_scope(
-                store.get_tasks(run_id), store.get_milestones(run_id), task_id=task_id, milestone_id=milestone_id,
-            ),
-            **details,
         }
+        if kind == "waiting_human" and (decisions := store.list_open_decisions(run_id)):
+            pending = _decision_inbox_items(store, item, decisions)
+        else:
+            pending = [item]
+        tasks, milestones = store.get_tasks(run_id), store.get_milestones(run_id)
+        for entry in pending:
+            entry["blocked"] = blocked_scope(
+                tasks, milestones, task_id=entry["target"]["task_id"], milestone_id=entry["target"]["milestone_id"],
+            )
         if kind == "paused":
             item["in_flight_review"] = derive_in_flight_review(store.get_events(run_id, limit=-1))
         if isinstance(attention.get("limit"), dict):
             item["limit"] = attention["limit"]
-        items.append(item)
+        items.extend(pending)
 
     items.sort(key=lambda item: item["created_at"], reverse=True)
     return {"window": limit, "items": items}

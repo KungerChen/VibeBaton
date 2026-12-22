@@ -436,7 +436,7 @@ describe('mounted Settings Centre', () => {
     expect(collectElements(container, (el) => el.attributes['data-anthropic-workspace'] !== undefined)).toHaveLength(0);
     await click(find((el) => el.tagName === 'BUTTON' && propsOf(el)['aria-label'] === `${MESSAGES.en.settings.doctor} codex_sub`));
     expect(doctor).toHaveBeenCalledWith({ provider: 'codex_sub' });
-    expect(container.textContent).toContain(MESSAGES.en.settings.doctorOk);
+    expect(container.textContent).toContain(MESSAGES.en.settings.providerCards.statusUsable);
     await click(button(MESSAGES.en.guided.setup.rescan));
     expect(scan).toHaveBeenCalledTimes(2);
   });

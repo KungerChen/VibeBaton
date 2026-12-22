@@ -4476,8 +4476,13 @@ class StateStore:
 
     def record_human_decision(
         self, run_id: str, decision: str, note: str = "", task_id: str | None = None, *, preserve_pause: bool = False,
+        require_single: bool = False,
     ) -> ResolveDecisionResult:
-        """Resolve through the legacy run or task selector."""
+        """Resolve through the legacy run or task selector.
+
+        Without a task, the CLI and MCP settle every open decision at once. Studio passes `require_single`, because
+        its reader answers one card and must not approve the others unseen.
+        """
         if decision not in ("approve", "reject", "revise"):
             raise ValueError(f"Unknown human decision: {decision!r}")
         now = time.time()
@@ -4505,6 +4510,12 @@ class StateStore:
                 signoff is not None or any(item["decision_kind"] == "milestone_signoff" for item in open_decisions)
             ):
                 raise ValueError("Milestone signoff requires a run-level decision")
+            if require_single and task_id is None and len(open_decisions) > 1:
+                listed = "; ".join(f"{item['decision_id']} ({item['task_id'] or item['milestone_id'] or 'run'})"
+                                   for item in open_decisions)
+                raise DecisionConflictError(
+                    f"Run {run_id} has {len(open_decisions)} open decisions. Answer one at a time by decision_id: {listed}",
+                    self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id), open_decisions))
             selected = [item for item in open_decisions if task_id is None or item["task_id"] == task_id]
             for item in selected:
                 self._consume_decision_in_conn(conn, item, decision, note, source="human", now=now)

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh" data-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>UI 优化审核</title>
+<link rel="stylesheet" href="shell.css">
+</head>
+<body>
+<aside>
+  <header><h1>UI 优化审核</h1><p id="progress"></p></header>
+  <nav id="list" aria-label="审核清单"></nav>
+  <footer><button id="copy">复制审核意见</button><span id="copied" role="status"></span></footer>
+</aside>
+<main>
+  <div class="bar">
+    <div class="seg" id="version" role="group" aria-label="版本"></div>
+    <div class="seg" id="width" role="group" aria-label="窗口宽度"></div>
+    <div class="seg" id="theme" role="group" aria-label="主题"></div>
+    <div class="seg" id="locale" role="group" aria-label="语言"></div>
+    <label class="scene">场景 <select id="scene"></select></label>
+    <span class="grow"></span>
+    <button id="reset" title="把当前场景恢复到最初的数据">重置场景</button>
+    <button id="pop" title="在新标签页里单独打开">单独打开</button>
+  </div>
+  <section id="card" aria-live="polite"></section>
+  <div id="stage"></div>
+</main>
+<script src="items.js"></script>
+<script src="shell.js"></script>
+</body>
+</html>

@@ -213,7 +213,7 @@ test('a credentials landing waits for the late credentials list, then scrolls an
   setLandingNavigator(navigate);
   setLandingNotifier(vi.fn());
   await mounted.render('providers');
-  expect(mounted.findId('settings-credentials')).toHaveLength(0);
+  expect(mounted.findId('settings-credentials')[0]?.hasAttribute('data-settings-loading')).toBe(true);
 
   mounted.window.location.hash = '#/settings/providers?group=credentials';
   await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });

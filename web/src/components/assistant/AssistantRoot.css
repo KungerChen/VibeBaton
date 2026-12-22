@@ -22,21 +22,40 @@
   --assistant-surface-top: calc(54px + 3rem + var(--assistant-inset));
 }
 
+/* With a dock on screen the launcher sits at the end of its one-line bar, so it never covers the graph, the drawer
+   beside it or the page above. The dock keeps that end of the bar free. */
 #root:has(.guided-app:not([hidden]) .bottom-dock) .assistant-root {
-  --assistant-launcher-bottom: 3rem;
+  --assistant-launcher-size: 1.75rem;
+  --assistant-launcher-bottom: 2px;
 }
 
 #root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) .assistant-root {
-  --assistant-launcher-bottom: min(
-    calc(2rem + min(var(--bottom-dock-body-height, 280px), 70dvh) + var(--assistant-inset)),
-    calc(100dvh - var(--assistant-launcher-size) - var(--assistant-surface-top, 4.5rem))
-  );
+  --assistant-launcher-bottom: calc(min(var(--bottom-dock-body-height, 280px), 70dvh) + 3px);
+}
+
+.guided-app:has(.bottom-dock) .bottom-dock__bar {
+  padding-inline-end: calc(1rem + 1.75rem + 0.5rem);
+}
+
+/* Without a dock a narrow page fills its whole width, so the closed launcher waits under the stage rail instead. */
+@media (min-width: 761px) and (max-width: 1099px) {
+  #root:has(.guided-app:not([hidden]) .guided-workbench):not(:has(.bottom-dock)) :not(dialog) > .assistant-root > .assistant-root__launcher[aria-expanded='false'] {
+    inset-inline: var(--assistant-inset) auto;
+  }
+}
+
+/* Beside an open side sheet, not over its fields. A sheet as wide as the window leaves only its own corner. */
+@media (min-width: 601px) {
+  .sheet > .assistant-root .assistant-root__launcher {
+    inset-inline-end: calc(var(--sheet-width, 380px) + var(--assistant-inset));
+  }
 }
 
 /* Inside the full-height glossary drawer, keep the launcher at the drawer's own bottom-right corner. */
 #root:has(.guided-app:not([hidden]) .bottom-dock) .glossary-drawer > .assistant-root,
 #root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) .glossary-drawer > .assistant-root,
 .glossary-drawer > .assistant-root {
+  --assistant-launcher-size: 2.75rem;
   --assistant-launcher-bottom: var(--assistant-inset);
 }
 

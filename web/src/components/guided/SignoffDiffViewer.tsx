@@ -75,14 +75,14 @@ export function groupFilesByTask(
 
 interface PlanTitles { milestones: ReadonlyMap<string, string>; tasks: ReadonlyMap<string, string> }
 
-function planTitles(milestones: readonly RunDiffMilestone[]): PlanTitles {
+export function planTitles(milestones: readonly RunDiffMilestone[]): PlanTitles {
   return {
     milestones: new Map(milestones.map(({ id, title }) => [id, title])),
     tasks: new Map(milestones.flatMap(({ tasks }) => tasks.map(({ id, title }) => [id, title] as const))),
   };
 }
 
-function reasonLabel(reason: RunDiffReason, copy: DiffCopy['reasons'], titles: PlanTitles): string {
+export function reasonLabel(reason: RunDiffReason, copy: DiffCopy['reasons'], titles: PlanTitles): string {
   const task = (id: string) => titles.tasks.get(id) ?? '';
   const milestone = (id: string) => titles.milestones.get(id) ?? '';
   switch (reason.kind) {

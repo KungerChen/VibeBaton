@@ -84,7 +84,7 @@ describe('ProviderTools login verification badge', () => {
       { driver: driver('codex', 'Codex'), entry: entry('codex', 'ready', true) },
       { driver: driver('gemini', 'Gemini CLI'), entry: entry('gemini', 'ready', false) },
       { driver: driver('dsh', 'DeepSeek Harness'), entry: entry('dsh', 'installed_unauthenticated', false) },
-    ]);
+    ], { providersOnly: false });
     const label = MESSAGES.en.guided.setup.loginUnverified;
     expect(html.match(new RegExp(label, 'g'))).toHaveLength(2);
     expect(html).toContain(`Claude Code: ${label}`);
@@ -97,7 +97,7 @@ describe('ProviderTools login verification badge', () => {
   test('uses the Chinese badge copy', () => {
     const html = render('zh', [
       { driver: driver('claude', 'Claude Code'), entry: entry('claude', 'ready') },
-    ]);
+    ], { providersOnly: false });
     expect(html).toContain(`Claude Code：${MESSAGES.zh.guided.setup.loginUnverified}`);
     expect(html).not.toContain(MESSAGES.en.guided.setup.loginUnverified);
   });
@@ -106,7 +106,7 @@ describe('ProviderTools login verification badge', () => {
     const html = render('en', [
       { driver: driver('dsh', 'DeepSeek Harness'), entry: { ...entry('dsh', 'ready'), keys_needed: ['DEEPSEEK_API_KEY'] } },
       { driver: driver('claude', 'Claude Code'), entry: { ...entry('claude', 'ready'), keys_needed: [] } },
-    ]);
+    ], { providersOnly: false });
     const label = MESSAGES.en.guided.setup.loginUnverified;
     expect(html).not.toContain(`DeepSeek Harness: ${label}`);
     expect(html).toContain(`Claude Code: ${label}`);
@@ -134,6 +134,66 @@ describe('ProviderTools login verification badge', () => {
     }));
     expect(html).toContain(MESSAGES.en.guided.setup.syncModels);
     expect(html).not.toContain('role="status"');
+  });
+});
+
+describe('ProviderTools card status', () => {
+  const copy = MESSAGES.en.settings.providerCards;
+  const statusOf = (html: string, id: string) => card(html, id).match(/data-provider-status="(\w+)">.*?<\/svg>([^<]*)</)?.slice(1);
+
+  test('each card leads with one status and says what is missing; the rest waits in the details', () => {
+    const html = render('en', [
+      { driver: driver('claude', 'Claude Code', ['claude_sub']), entry: entry('claude', 'ready', true) },
+      { driver: driver('codex', 'Codex', ['codex_sub']), entry: entry('codex', 'ready') },
+      { driver: driver('gemini', 'Gemini CLI', ['gemini_sub']), entry: entry('gemini', 'installed_unauthenticated') },
+      { driver: driver('qwen', 'Qwen'), entry: entry('qwen', 'missing') },
+      { driver: driver('dsh', 'DeepSeek Harness', ['dsh_deepseek'], ['DEEPSEEK_API_KEY']),
+        entry: { ...entry('dsh', 'ready'), keys_needed: ['DEEPSEEK_API_KEY'] } },
+    ], { doctorRole: vi.fn(), doctorProviders: ['codex_sub'] });
+    expect(statusOf(html, 'claude')).toEqual(['ok', copy.statusUsable]);
+    expect(statusOf(html, 'codex')).toEqual(['unknown', copy.statusUnverified]);
+    expect(card(html, 'codex')).toContain(copy.hintUnverified);
+    expect(statusOf(html, 'gemini')).toEqual(['todo', copy.statusNeedsLogin]);
+    expect(statusOf(html, 'qwen')).toEqual(['todo', copy.statusMissing]);
+    expect(statusOf(html, 'dsh')).toEqual(['todo', copy.statusKeyMissing]);
+    expect(html).not.toContain(MESSAGES.en.guided.setup.loginUnverified);
+    for (const id of ['claude', 'codex', 'gemini', 'qwen', 'dsh']) {
+      const html_ = card(html, id);
+      expect(html_.indexOf('data-provider-readiness')).toBeGreaterThan(html_.indexOf('<details'));
+    }
+    // A missing key is the next step, so its row stays outside the details.
+    const dsh = card(html, 'dsh');
+    expect(dsh.indexOf('data-provider-key="DEEPSEEK_API_KEY"')).toBeLessThan(dsh.indexOf('<details'));
+  });
+
+  test('an API key makes a missing tool usable only when its HTTP provider is configured', () => {
+    const rows = [{ driver: driver('codex', 'Codex', ['codex_sub'], ['OPENAI_API_KEY']), entry: entry('codex', 'missing') }];
+    const present = ['OPENAI_API_KEY'];
+    expect(statusOf(render('en', rows, { present }), 'codex')).toEqual(['todo', copy.statusMissing]);
+    expect(statusOf(render('en', rows, { present, configuredProviders: ['openai_http'] }), 'codex'))
+      .toEqual(['ok', copy.statusViaApi]);
+  });
+
+  test('a check updates the same status instead of adding another', async () => {
+    const doctorRole = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce({ ok: true });
+    const { container } = await mount({
+      readyCount: 1, total: 1, doctorProviders: ['codex_sub'], doctorRole,
+      children: createElement(GuidedDriverRow, {
+        locale: 'en', driver: driver('codex', 'Codex', ['codex_sub']), entry: entry('codex', 'ready'),
+        busy: false, login: null, onInstall: () => {}, onLogin: () => {},
+      }),
+    });
+    const statuses = () => collectElements(container, (el) => el.hasAttribute('data-provider-status')).map((el) => el.textContent);
+    const check = () => act(async () => {
+      (propsOf(byAttr(container, 'data-provider-doctor', 'codex_sub')).onClick as () => void)();
+    });
+    expect(statuses()).toEqual([copy.statusUnverified]);
+    await check();
+    expect(statuses()).toEqual([copy.statusFailed]);
+    expect(container.textContent).toContain(copy.hintFailed);
+    await check();
+    expect(statuses()).toEqual([copy.statusUsable]);
+    expect(byAttr(container, 'data-provider-health', 'set').textContent).toBe(copy.healthVerified);
   });
 });
 

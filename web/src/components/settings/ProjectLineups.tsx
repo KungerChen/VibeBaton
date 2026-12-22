@@ -1,16 +1,26 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Switch } from '../ui/switch';
-import type { BatonApiClient, LineupProfilesResponse } from '../../api/client';
+import type { BatonApiClient, LineupProfilesResponse, SavedLineupProfile } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { ScopeBadge } from './ScopeBadge';
 import { SceneModeSettings } from './SceneModeSettings';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
-export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiClient; draft: LineupDraft | null; onSaved?(): void }) {
+/** A deleted lineup the user can still bring back: where its row was, and whether the server cleared a last-used link to it. */
+interface DeletedLineup {
+  profile: SavedLineupProfile;
+  index: number;
+  wasLastUsed: boolean;
+}
+
+export function ProjectLineups({ client, draft, onSaved, onToast }: {
+  client: BatonApiClient; draft: LineupDraft | null; onSaved?(): void;
+  onToast?(message: string, kind?: 'ok' | 'err'): void;
+}) {
   const { messages: { settings, guided: { setup, m3 } } } = useI18n();
   const project = readProjectCache(client);
   const [lineups, setLineups] = useState(() => project.lineupProfiles);
@@ -20,13 +30,29 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [deleted, setDeleted] = useState<DeletedLineup[]>([]);
+  const undoButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     let active = true;
+    setLoadFailed(false);
     void refreshProjectCache(client, 'lineupProfiles', () => client.getLineupProfiles()).then(() => {
       if (active) setLineups(readProjectCache(client).lineupProfiles);
-    }, () => { if (active && !readProjectCache(client).lineupProfiles) setFailed(true); });
+    }, () => { if (active && !readProjectCache(client).lineupProfiles) setLoadFailed(true); });
     return () => { active = false; };
-  }, [client]);
+  }, [client, attempt]);
+
+  // The delete button is gone, so hand focus to the undo that replaced it.
+  const deletedCount = deleted.length;
+  const previousCount = useRef(0);
+  useEffect(() => {
+    if (deletedCount > previousCount.current) undoButton.current?.focus?.();
+    previousCount.current = deletedCount;
+  }, [deletedCount]);
+
+  const rows: { profile: SavedLineupProfile; deleted?: DeletedLineup }[] = (profiles ?? []).map((profile) => ({ profile }));
+  for (const item of [...deleted].sort((a, b) => a.index - b.index)) rows.splice(item.index, 0, { profile: item.profile, deleted: item });
 
   function applyLineups(result: LineupProfilesResponse) {
     if (!writeProjectCache(client, project, 'lineupProfiles', result)) return;
@@ -51,21 +77,42 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
     const seed = await currentLineupSeed();
     return client.saveLineupProfile({ name: name.trim(), ...seed });
   }
-  async function change(id?: string) {
+  async function run(write: () => Promise<void>) {
     setBusy(true);
     setFailed(false);
-    try {
-      const result = id ? await client.deleteLineupProfile(id) : await save();
-      applyLineups(result);
-      if (!id) setName('');
-    } catch { setFailed(true); }
+    try { await write(); }
+    catch { setFailed(true); }
     finally { setBusy(false); }
+  }
+  function saveNew() {
+    return run(async () => {
+      applyLineups(await save());
+      setName('');
+      // A new lineup may reuse a deleted name, and undoing then would overwrite it.
+      setDeleted([]);
+    });
+  }
+  function remove(profile: SavedLineupProfile, index: number) {
+    return run(async () => {
+      applyLineups(await client.deleteLineupProfile(profile.id));
+      setDeleted((current) => [...current, { profile, index, wasLastUsed: lastUsed?.profile_id === profile.id }]);
+    });
+  }
+  function restore(item: DeletedLineup) {
+    return run(async () => {
+      const { name: savedName, roles, model_overrides, panelists } = item.profile;
+      const saved = await client.saveLineupProfile({ name: savedName, roles, model_overrides, ...(panelists?.length ? { panelists } : {}) });
+      setDeleted((current) => current.filter((other) => other !== item));
+      applyLineups(saved);
+      // The restored lineup has a new id, so point "last used" at it again.
+      if (item.wasLastUsed && saved.last_used && !saved.last_used.profile_id) {
+        applyLineups(await client.saveLastUsedLineup({ ...saved.last_used, profile_id: saved.profile.id, profile_name: savedName }));
+      }
+    });
   }
   async function toggleAutoTeam(nextAuto: boolean) {
     if (!lastUsed || Object.keys(lastUsed.roles).length === 0) return;
-    setBusy(true);
-    setFailed(false);
-    try {
+    await run(async () => {
       const base = {
         roles: lastUsed.roles,
         model_overrides: lastUsed.model_overrides ?? {},
@@ -75,28 +122,34 @@ export function ProjectLineups({ client, draft, onSaved }: { client: BatonApiCli
       };
       const result = await client.saveLastUsedLineup({ ...base, panel_auto_team: nextAuto });
       applyLineups(result);
-    } catch { setFailed(true); }
-    finally { setBusy(false); }
+      onToast?.(settings.layout.saved, 'ok');
+    });
   }
 
   const panelAutoTeam = lastUsed?.panel_auto_team !== false;
 
   return <SettingsGroup id="settings-lineups" title={<>{setup.savedProfilesTitle}<ScopeBadge id={scopeId} scope="device" /></>}>
-    {profiles?.length === 0 && <p className="settings-placeholder">{settings.noProfiles}</p>}
-    {profiles?.map((profile) => <SettingsRow key={profile.id} label={profile.name}>
-      <Button size="sm" variant="ghost" aria-describedby={scopeId} disabled={busy} aria-label={setup.deleteProfileAria(profile.name)}
-        onClick={() => void change(profile.id)}>{settings.remove}</Button>
-    </SettingsRow>)}
-    <form className="settings-item settings-lineup-save" onSubmit={(event) => { event.preventDefault(); if (name.trim() && !busy) void change(); }}>
+    {!lineups && <SettingsLoadState failed={loadFailed} onRetry={() => setAttempt((count) => count + 1)} />}
+    {lineups && rows.length === 0 && <p className="settings-placeholder">{settings.noProfiles}</p>}
+    {rows.map(({ profile, deleted: item }, index) => item
+      ? <SettingsRow key={profile.id} label={<span role="status" className="settings-lineup-deleted">{settings.layout.lineupDeleted(profile.name)}</span>}>
+        <Button ref={item === deleted.at(-1) ? undoButton : undefined} size="sm" variant="outline" disabled={busy}
+          data-lineup-undo={profile.id} onClick={() => void restore(item)}>{settings.layout.undo}</Button>
+      </SettingsRow>
+      : <SettingsRow key={profile.id} label={profile.name}>
+        <Button size="sm" variant="ghost" aria-describedby={scopeId} disabled={busy} aria-label={setup.deleteProfileAria(profile.name)}
+          onClick={() => void remove(profile, index)}>{settings.remove}</Button>
+      </SettingsRow>)}
+    <form className="settings-item settings-lineup-save" onSubmit={(event) => { event.preventDefault(); if (name.trim() && !busy) void saveNew(); }}>
       <Input aria-describedby={scopeId} aria-label={setup.saveProfilePlaceholder} placeholder={setup.saveProfilePlaceholder} value={name} onChange={(event) => setName(event.target.value)} />
       <Button type="submit" size="sm" variant="outline" aria-describedby={scopeId} disabled={busy || !name.trim()}>{draft ? settings.saveCurrent : settings.saveDefaults}</Button>
     </form>
-    <SettingsRow label={settings.layout.autoTeam}
+    {lineups && <SettingsRow label={settings.layout.autoTeam}
       description={hasLastUsedLineup ? settings.layout.autoTeamHelp : m3.lineup.firstUse.autoTeamHint}>
       <Switch aria-describedby={scopeId} aria-label={settings.layout.autoTeam}
         checked={panelAutoTeam} disabled={busy || !hasLastUsedLineup} onCheckedChange={(on) => void toggleAutoTeam(on)} />
-    </SettingsRow>
-    <SceneModeSettings client={client} onSaved={onSaved} describedBy={scopeId} />
+    </SettingsRow>}
+    <SceneModeSettings client={client} onSaved={onSaved} onToast={onToast} describedBy={scopeId} />
     {failed && <p className="settings-placeholder" role="alert">{settings.failed}</p>}
   </SettingsGroup>;
 }

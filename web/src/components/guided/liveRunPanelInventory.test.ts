@@ -10,6 +10,7 @@ import type { LiveRunSnapshot, RunListItem } from '../../types/graph';
 import { BattleReportModal } from '../inspector/BattleReportModal';
 import { BottomDock, DOCK_OPEN_KEY, DOCK_TAB_KEY, type BottomDockProps } from './BottomDock';
 import { RunDecisionPanel, RunOverviewPanel, shortRunId } from './ContextDrawer';
+import appSource from '../../App.tsx?raw';
 import contextDrawerSource from './ContextDrawer.tsx?raw';
 import brainstormSource from './GuidedBrainstormStep.tsx?raw';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
@@ -175,7 +176,9 @@ const inventory: InventoryItem[] = [
     check: () => {
       expect(places.overview).toContain(inspector.runHistoryLabel);
       expect(places.overview).toContain('<select');
-      expect(places.overview).toContain(inspector.runHistoryOption('run-older-def456', 'Completed', 2, 2, '30.0s'));
+      expect(places.overview).toContain(inspector.runHistoryOption(
+        new Date(0).toLocaleString('en', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }), 'Completed', 2, 2, '30.0s'));
+      expect(places.overview).toContain('title="run-older-def456"');
     },
   },
   {
@@ -217,9 +220,12 @@ const inventory: InventoryItem[] = [
   },
   {
     field: 'Run ID',
-    to: 'RunOverviewPanel technical details',
+    to: 'HeaderBar, the only place on the page that spells it out',
     keys: [],
-    check: () => expect(places.overview).toContain(`<code>${RUN_ID}</code>`),
+    check: () => {
+      expect(appSource).toContain("graphName={effectiveRoute.view === 'run' ? effectiveRoute.runId");
+      expect(places.overview.replace(/<select[\s\S]*<\/select>/, '')).not.toContain(RUN_ID);
+    },
   },
   {
     field: 'Attention line',
@@ -236,8 +242,8 @@ const inventory: InventoryItem[] = [
     to: 'RunOverviewPanel upper part, actions (RUNNING)',
     keys: ['pauseRun'],
     check: () => {
-      expect(places.overview).toContain(relay.overview.pauseRun(SHORT));
-      expect(places.overview).not.toContain(relay.overview.resumeRun(SHORT));
+      expect(places.overview).toContain(relay.overview.pauseRun);
+      expect(places.overview).not.toContain(relay.overview.resumeRun);
     },
   },
   {
@@ -245,8 +251,8 @@ const inventory: InventoryItem[] = [
     to: 'RunOverviewPanel upper part, actions (PAUSED)',
     keys: ['resumeRun'],
     check: () => {
-      expect(places.overviewPaused).toContain(relay.overview.resumeRun(SHORT));
-      expect(places.overviewPaused).not.toContain(relay.overview.pauseRun(SHORT));
+      expect(places.overviewPaused).toContain(relay.overview.resumeRun);
+      expect(places.overviewPaused).not.toContain(relay.overview.pauseRun);
     },
   },
   {
@@ -254,8 +260,8 @@ const inventory: InventoryItem[] = [
     to: 'RunOverviewPanel upper part, actions, through the workbench stop confirmation',
     keys: [],
     check: () => {
-      expect(places.overview).toContain(relay.overview.stopRun(SHORT));
-      expect(overview(snapshot, { onStop: undefined })).not.toContain(relay.overview.stopRun(SHORT));
+      expect(places.overview).toContain(relay.overview.stopRun);
+      expect(overview(snapshot, { onStop: undefined })).not.toContain(relay.overview.stopRun);
     },
   },
   {
@@ -265,8 +271,8 @@ const inventory: InventoryItem[] = [
     check: () => {
       expect(places.runDecision).toContain(inspector.decisionNote);
       expect(places.runDecision).toContain('<textarea');
-      expect(places.runDecision).toContain(relay.approveRun(SHORT));
-      expect(places.runDecision).toContain(relay.rejectRun(SHORT));
+      expect(places.runDecision).toContain(relay.approveRun);
+      expect(places.runDecision).toContain(relay.rejectRun);
     },
   },
   {

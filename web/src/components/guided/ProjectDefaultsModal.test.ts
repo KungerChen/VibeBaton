@@ -209,7 +209,7 @@ describe('ProjectDefaultsModal', () => {
     expect(planner.attributes['aria-expanded']).toBe('true');
   });
 
-  test('keeps a custom approval policy draft on save failure and reports a successful retry', async () => {
+  test('goes back to the saved approval policy when a save fails and reports a successful retry', async () => {
     const { updateRolesConfig, onSaved, onToast } = await mountModal();
     updateRolesConfig.mockRejectedValueOnce(new Error('Policy save failed'));
     const copy = MESSAGES.en.approvalPolicy;
@@ -218,20 +218,17 @@ describe('ProjectDefaultsModal', () => {
     const gates = collectElements(approval, (el) => el.tagName === 'INPUT' && propsOf(el).type === 'checkbox');
     const signOff = gates.find((el) => propsOf(el).value === 'milestone_signoff');
     assert(signOff, 'Expected the milestone sign-off gate');
-    await act(async () => {
+    const choose = () => act(async () => {
       (propsOf(signOff).onChange as (event: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
     });
-
-    const save = collectElements(approval, (el) => el.tagName === 'BUTTON' && el.textContent === copy.save)[0];
-    assert(save, 'Expected the approval policy save button');
-    const clickSave = () => act(async () => (propsOf(save).onClick as () => void)());
-    await clickSave();
+    await choose();
     expect(onToast).toHaveBeenCalledWith('Policy save failed', 'err');
     expect(onSaved).not.toHaveBeenCalled();
+    expect(propsOf(signOff).checked).toBe(false);
+
+    await choose();
     const status = collectElements(approval, (el) => el.attributes.role === 'status')[0];
     expect(status?.textContent).toContain(copy.presets.custom);
-
-    await clickSave();
     expect(updateRolesConfig).toHaveBeenLastCalledWith({
       policies: { approval_policy: ['milestone_amendment', 'milestone_signoff', 'final_merge'] },
     }, workspace);

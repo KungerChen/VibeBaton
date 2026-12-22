@@ -224,7 +224,7 @@ test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned'
   await click(find('readiness-capsule__refresh'));
   check('checking', 0);
   await act(async () => finish({ ...repo, path: '/other' }));
-  expect(find('readiness-capsule__path').textContent).toBe('/other');
+  expect(find('readiness-capsule__folder').textContent).toBe('other');
   check('partial', 1);
 });
 

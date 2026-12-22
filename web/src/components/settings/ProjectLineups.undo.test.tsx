@@ -1,0 +1,91 @@
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, expect, test, vi } from 'vitest';
+import {
+  BatonApiClient, emptySceneTable, type LineupProfilesResponse, type SavedLineupProfile, type SceneModeResponse,
+} from '../../api/client';
+import { I18nProvider } from '../../i18n';
+import { MESSAGES } from '../../i18n/messages';
+import { collectElements, propsOf, stubTestDom } from '../../testSupport/reactDom';
+import { ProjectLineups } from './ProjectLineups';
+
+let root: Root | undefined;
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = undefined;
+  vi.unstubAllGlobals();
+});
+
+const copy = MESSAGES.en;
+const alpha: SavedLineupProfile = {
+  id: 'p1', name: 'Alpha', roles: { critical_executor: 'codex_sub' }, model_overrides: { critical_executor: 'codex_sub:gpt-6.3-astra' },
+  panelists: [{ id: 'ux', perspective: 'UX', provider: 'codex_sub', model: 'gpt-6.3-astra' }], updated_at: 1,
+};
+const beta: SavedLineupProfile = { id: 'p2', name: 'Beta', roles: { bulk_worker: 'opencode_cli' }, model_overrides: {}, updated_at: 1 };
+
+/** Keeps profiles the way the server does: deleting unlinks last_used, saving a new name gives a new id. */
+async function mount() {
+  let store: LineupProfilesResponse = {
+    profiles: [alpha, beta],
+    last_used: { roles: alpha.roles, model_overrides: alpha.model_overrides, profile_id: 'p1', profile_name: 'Alpha', updated_at: 1 },
+  };
+  const client = new BatonApiClient('', vi.fn());
+  client.mode = 'local';
+  const table = emptySceneTable();
+  Object.assign(client, {
+    getLineupProfiles: async () => store,
+    getSceneMode: async () => ({ state: 'off', table, options: [], adjustments: [] }) as unknown as SceneModeResponse,
+    deleteLineupProfile: vi.fn(async (id: string) => {
+      const last = store.last_used!;
+      store = {
+        profiles: store.profiles.filter((item) => item.id !== id),
+        last_used: last.profile_id === id ? { ...last, profile_id: null, profile_name: null } : last,
+      };
+      return store;
+    }),
+    saveLineupProfile: vi.fn(async (payload: Omit<SavedLineupProfile, 'id' | 'updated_at'>) => {
+      const profile = { ...payload, id: 'p-new', updated_at: 2 };
+      store = { ...store, profiles: [profile, ...store.profiles] };
+      return { profile, ...store };
+    }),
+    saveLastUsedLineup: vi.fn(async (payload: object) => {
+      store = { ...store, last_used: { ...store.last_used!, ...payload } };
+      return store;
+    }),
+  });
+  const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
+  root = mounted as unknown as Root;
+  await act(async () => { root!.render(createElement(I18nProvider, null, createElement(ProjectLineups, { client, draft: null }))); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const button = (text: string) => collectElements(container, (el) => el.tagName === 'BUTTON'
+    && (el.attributes['aria-label'] === text || el.textContent === text))[0];
+  const click = (text: string) => act(async () => { (propsOf(button(text)).onClick as () => void)(); });
+  return { client, container, button, click, store: () => store };
+}
+
+test('deleting a lineup leaves an undo in its place that restores everything, including the last-used link', async () => {
+  const { client, container, click, button, store } = await mount();
+  await click(copy.guided.setup.deleteProfileAria('Alpha'));
+  expect(client.deleteLineupProfile).toHaveBeenCalledExactlyOnceWith('p1');
+  expect(container.textContent).toContain(copy.settings.layout.lineupDeleted('Alpha'));
+  expect(container.textContent.indexOf('Alpha')).toBeLessThan(container.textContent.indexOf('Beta'));
+
+  await click(copy.settings.layout.undo);
+  expect(client.saveLineupProfile).toHaveBeenCalledExactlyOnceWith({
+    name: 'Alpha', roles: alpha.roles, model_overrides: alpha.model_overrides, panelists: alpha.panelists,
+  });
+  expect(store().last_used).toMatchObject({ profile_id: 'p-new', profile_name: 'Alpha' });
+  expect(button(copy.settings.layout.undo)).toBeUndefined();
+  expect(button(copy.guided.setup.deleteProfileAria('Alpha'))).toBeDefined();
+});
+
+test('two deletions can both be undone, and undoing one that was not last used leaves that link alone', async () => {
+  const { client, container, click, store } = await mount();
+  await click(copy.guided.setup.deleteProfileAria('Beta'));
+  await click(copy.settings.layout.undo);
+  expect(client.saveLastUsedLineup).not.toHaveBeenCalled();
+  expect(store().last_used?.profile_id).toBe('p1');
+  await click(copy.guided.setup.deleteProfileAria('Alpha'));
+  await click(copy.guided.setup.deleteProfileAria('Beta'));
+  expect(collectElements(container, (el) => el.hasAttribute('data-lineup-undo'))).toHaveLength(2);
+});

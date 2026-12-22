@@ -205,9 +205,6 @@ test('saving the approval policy posts the gates and retains the saved policy af
     (propsOf(signOff()).onChange as (event: { currentTarget: { checked: boolean } }) => void)({ currentTarget: { checked: true } });
   });
   expect(client.getRegressionSettings).toHaveBeenCalledOnce();
-  expect(fetch).not.toHaveBeenCalled();
-  const save = find((element) => element.tagName === 'BUTTON' && element.textContent === copy.save);
-  await act(async () => (propsOf(save).onClick as () => void)());
   expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/config/roles', expect.objectContaining({
     method: 'POST',
     body: JSON.stringify({ policies: { approval_policy: ['milestone_amendment', 'milestone_signoff', 'final_merge'] } }),
@@ -257,6 +254,9 @@ test('revalidating a cached form in another workspace drops the old project edit
   });
 
   await trigger(limit(), { value: '31' });
+  // Arrowing through the policy leaves the choice waiting; a mouse or space press would have saved it already.
+  const policy = find((element) => element.hasAttribute('data-approval-policy'));
+  (propsOf(policy).onKeyDownCapture as (event: object) => void)({ key: 'ArrowDown' });
   await trigger(gate(), { checked: true });
   await trigger(effort(), { value: 'high' });
   expect(propsOf(limit()).value).toBe('31');

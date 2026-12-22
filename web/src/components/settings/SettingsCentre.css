@@ -217,6 +217,11 @@
 .settings-credential-verdict { display: block; margin-top: 0.125rem; }
 .settings-credential-verdict[data-credential-verdict='invalid'] { color: var(--status-failed); }
 .settings-credential-verdict[data-credential-verdict='valid'] { color: var(--text-strong); }
+.settings-lineup-deleted { color: var(--muted-foreground); font-weight: var(--fw-regular); }
+.settings-confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.5rem; max-width: 26rem; }
+.settings-confirm p { flex: 1 1 100%; margin: 0; color: var(--text-strong); font-size: var(--fs-meta); line-height: 1.5; }
+.settings-field-error { color: var(--status-failed); }
+.settings-centre :is(input, textarea)[aria-invalid='true'] { border-color: var(--status-failed); }
 .settings-placeholder { padding: 0.75rem 1rem; color: var(--muted-foreground); font-size: var(--fs-meta); }
 
 @media (max-width: 40rem) {
@@ -225,7 +230,7 @@
   .settings-content { padding: 0.75rem; }
   .settings-item { grid-template-columns: minmax(0, 1fr); }
   .settings-subnav { display: none; }
-  .settings-item__control { justify-content: flex-start; }
+  .settings-item__control, .settings-confirm { justify-content: flex-start; }
 }
 
 @media (max-width: 30rem) {

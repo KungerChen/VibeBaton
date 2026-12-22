@@ -5,7 +5,7 @@ import { formatDurationSec, useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { ConfirmButton, SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 
 export interface RemoteAccessSettingsProps {
   client: Pick<
@@ -59,6 +59,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
   const copy = MESSAGES[locale].guided.remoteAccess;
   const [config, setConfig] = useState<RemoteAccessConfigResponse | null>(null);
   const [desktopOnly, setDesktopOnly] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pairing, setPairing] = useState<RemotePairingResult | null>(null);
   const [customUrl, setCustomUrl] = useState('');
@@ -73,6 +74,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
 
   const loadConfig = useCallback(async () => {
     if (typeof client.getRemoteAccessConfig !== 'function') return;
+    setLoadFailed(false);
     try {
       const next = await client.getRemoteAccessConfig();
       setConfig(next);
@@ -80,6 +82,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
       setCustomUrl((prev) => prev || next.candidate_urls[0]?.url || `http://127.0.0.1:${next.port}`);
     } catch (err) {
       if (isLocalDesktopError(err)) setDesktopOnly(true);
+      else setLoadFailed(true);
     }
   }, [client]);
 
@@ -283,15 +286,15 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
                     <span className="remote-access__devices-hint" data-field="revoke-all-hint">
                       {copy.revokeAllHint}
                     </span>
-                    <Button
-                      size="sm"
-                      variant="outline"
+                    <ConfirmButton
                       data-remote-revoke-all="true"
                       disabled={busy}
-                      onClick={() => void revoke()}
-                    >
-                      {copy.revokeAll}
-                    </Button>
+                      label={copy.revokeAll}
+                      consequence={copy.revokeAllConfirm(phoneSessionCount)}
+                      confirmLabel={copy.revokeAllConfirmAction}
+                      cancelLabel={copy.revokeAllCancel}
+                      onConfirm={() => void revoke()}
+                    />
                   </div>
                 ) : null}
               </div>
@@ -329,7 +332,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
               )}
             </div>
           </>
-        ) : null}
+        ) : <SettingsLoadState failed={loadFailed} onRetry={() => void loadConfig()} />}
       </div>
     </SettingsGroup>
   );

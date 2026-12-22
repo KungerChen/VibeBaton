@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 
 export interface CliScanCacheSettingProps {
   client: Pick<BatonApiClient, 'getStudioSettings' | 'updateStudioSettings'>;
@@ -23,9 +23,11 @@ export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProp
   const [draft, setDraft] = useState('');
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let current = true;
+    setFailed(false);
     if (typeof client.getStudioSettings !== 'function') return () => { current = false; };
     void client.getStudioSettings().then(
       (settings) => {
@@ -36,13 +38,13 @@ export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProp
       () => { if (current) setFailed(true); },
     );
     return () => { current = false; };
-  }, [client]);
+  }, [client, attempt]);
 
   const value = /^\d+$/.test(draft.trim()) ? Number(draft.trim()) : NaN;
   const valid = Number.isInteger(value) && value >= 0 && value <= MAX_MINUTES;
 
-  // The group only exists once its saved value arrives; retry after that commit.
-  useEffect(() => { notifyLandingData(); }, [saved]);
+  // The group reports loading until its value arrives or fails; retry a landing after that commit.
+  useEffect(() => { notifyLandingData(); }, [saved, failed]);
 
   async function save() {
     if (!valid || saving) return;
@@ -59,13 +61,18 @@ export function CliScanCacheSetting({ client, onToast }: CliScanCacheSettingProp
     }
   }
 
-  if (failed && saved === null) return <p role="alert" data-cli-scan-cache="true">{copy.loadFailed}</p>;
-  if (saved === null) return null;
+  if (saved === null) {
+    return (
+      <SettingsGroup id="settings-scan" loading={!failed} title={messages.settings.layout.scanGroup} scope="device">
+        <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />
+      </SettingsGroup>
+    );
+  }
   return (
     <SettingsGroup id="settings-scan" title={messages.settings.layout.scanGroup} scope="device">
       <form className="cli-scan-cache" data-cli-scan-cache="true" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <SettingsRow label={copy.label} htmlFor={id}
-          description={<>{copy.help}{!valid && <span role="alert" className="cli-scan-cache__error"> {copy.invalid}</span>}</>}>
+          description={<>{copy.help}{!valid && <span role="alert" className="settings-field-error"> {copy.invalid}</span>}</>}>
           <Input id={id} type="number" inputMode="numeric" min={0} max={MAX_MINUTES} step={1} value={draft}
             aria-invalid={!valid} onChange={(event) => setDraft(event.target.value)} />
           {(value !== saved || saving) && (

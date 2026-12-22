@@ -53,6 +53,8 @@ export type BatonNodeData = ModelPinFields & NodeTimingConfig & {
   domain?: SceneDomain;
   /** What the models chosen by hand for this run are; set only on nodes that have such a choice. */
   manual_models?: string;
+  /** 这一步在等用户决定，徽标不能写成「运行中」。 */
+  waiting_for_user?: boolean;
   state: ExecutionState;
   server_now?: number;
   now_epoch_sec?: number;
@@ -103,7 +105,8 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
   const reviewerModel = data.reviewer_model
     && (data.reviewer_provider ? `${formatProviderDisplay(data.reviewer_provider)} / ${data.reviewer_model}` : data.reviewer_model);
   const reviewMark = data.review_state === 'passed' ? ' ✓' : data.review_state === 'rejected' ? ' ✗' : '';
-  const stateText = state !== 'idle' ? messages.nodeStates[state] : undefined;
+  const waiting = data.waiting_for_user === true;
+  const stateText = waiting ? messages.guided.relay.waitingForYou : state !== 'idle' ? messages.nodeStates[state] : undefined;
   const localizedLabel = translatePresetText(label, locale);
   const localizedRole = role ? translateRole(role, locale) : undefined;
   const domainLabel = data.domain ? messages.guided.m3.lineup.sceneMode.domains[data.domain] : undefined;
@@ -157,10 +160,10 @@ export const BatonNode = memo(function BatonNode({ data, isConnectable, selected
             <span className="baton-node__tier">
               {tier} · {nodeTypeLabel}
             </span>
-            {stateText && state !== 'idle' && (
+            {stateText && (
               <NodeStatusBadge
-                variant={STATE_BADGE_VARIANT[state]}
-                className={state === 'active' ? 'baton-node__badge--active' : state === 'passed' ? 'baton-node__badge--passed' : undefined}
+                variant={waiting || state === 'idle' ? 'waiting' : STATE_BADGE_VARIANT[state]}
+                className={waiting ? undefined : state === 'active' ? 'baton-node__badge--active' : state === 'passed' ? 'baton-node__badge--passed' : undefined}
               >
                 <span>{stateText}</span>
               </NodeStatusBadge>

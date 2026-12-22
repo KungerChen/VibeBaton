@@ -10,7 +10,7 @@ import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota
 import { Button } from '../ui/button';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Modal } from '../ui/Modal';
-import { SettingsGroup, SettingsRow, SettingsSwitchRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow, SettingsSwitchRow } from './SettingsLayout';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
 export interface DiagnosisDefaultsProps {
@@ -45,6 +45,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
   const project = readProjectCache(client);
   const [config, setConfig] = useState(() => project.diagnosisConfig);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const inFlight = useRef(false);
@@ -55,12 +56,13 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
 
   useEffect(() => {
     let current = true;
+    setFailed(false);
     void refreshProjectCache(client, 'diagnosisConfig', () => client.getDiagnosisConfig()).then(
       () => { if (current) setConfig(readProjectCache(client).diagnosisConfig); },
       () => { if (current && !readProjectCache(client).diagnosisConfig) setFailed(true); },
     );
     return () => { current = false; };
-  }, [client]);
+  }, [client, attempt]);
 
   // The group reports loading until the config commits, so a landing retries then.
   useEffect(() => { notifyLandingData(); }, [config]);
@@ -155,8 +157,7 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
   return (
     <div className="diagnosis-defaults" data-diagnosis-defaults="true">
     <SettingsGroup id="settings-diagnosis" loading={!config} title={copy.title} scope="project">
-      {failed && !config && <p className="settings-placeholder" role="alert">{copy.loadFailed}</p>}
-      {!failed && !config && <p className="settings-placeholder" role="status">{messages.settings.layout.loading}</p>}
+      {!config && <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />}
       {config && (
         <>
           {renderSwitchRow('auto_on_failure', copy.autoDiagnose, copy.autoDiagnoseHelp)}

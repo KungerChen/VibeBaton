@@ -134,8 +134,8 @@ export const PLAN_AMENDMENT_OPTIONS: readonly GuidedDecisionOption[] = [
     id: 'approve',
     label_en: 'Approve within the current allowed paths',
     label_zh: '按当前白名单放行',
-    hint_en: 'Keep the allowed paths as they are, judge the task on what it can finish inside them, and continue; edits beyond them go to later tasks. Add a note below if needed.',
-    hint_zh: '不改白名单，只按白名单内能完成的部分验收并继续；超出的改动留给后续任务，可在下方备注说明。',
+    hint_en: 'Keep the allowed paths as they are, judge the task on what it can finish inside them, and continue; edits beyond them go to later tasks. Add a note if needed.',
+    hint_zh: '不改白名单，只按白名单内能完成的部分验收并继续；超出的改动留给后续任务，可在备注里说明。',
   },
   {
     id: 'reject',

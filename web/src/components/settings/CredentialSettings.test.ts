@@ -67,10 +67,32 @@ describe('CredentialSettings in Settings', () => {
     expect(byAttr('data-credential-edit', 'GEMINI_API_KEY')).toBeUndefined();
     expect(container.textContent).toContain(copy.fromEnv);
 
+    // Clearing asks first, says what stops working, and Cancel changes nothing.
     await click(byAttr('data-credential-clear', 'OPENAI_API_KEY'));
+    expect(container.textContent).toContain(copy.clearConfirm(copy.keyLabels.OPENAI_API_KEY));
+    await click(collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === copy.cancel)[0]);
+    expect(client.saveCredentials).not.toHaveBeenCalled();
+    await click(byAttr('data-credential-clear', 'OPENAI_API_KEY'));
+    await click(byAttr('data-confirm-action', 'true'));
     expect(client.saveCredentials).toHaveBeenCalledExactlyOnceWith({ OPENAI_API_KEY: '' });
     expect(onToast).toHaveBeenCalledExactlyOnceWith(copy.clearedToast, 'ok');
     expect(byAttr('data-credential-edit', 'OPENAI_API_KEY')?.textContent).toBe(copy.set);
+  });
+
+  test('says it is loading, offers a retry when the list fails, and recovers', async () => {
+    const client = fakeClient();
+    let reject!: (cause: Error) => void;
+    client.listCredentials.mockReturnValueOnce(new Promise((_, no) => { reject = no; }));
+    const { container, byAttr, click } = await mount(createElement(CredentialSettings, { client, onToast: vi.fn() }));
+    expect(byAttr('id', 'settings-credentials')?.hasAttribute('data-settings-loading')).toBe(true);
+    expect(container.textContent).toContain(MESSAGES.en.settings.layout.loading);
+    await act(async () => reject(new Error('offline')));
+    const alert = byAttr('role', 'alert');
+    expect(alert?.textContent).toBe(MESSAGES.en.settings.layout.loadFailed);
+    await click(byAttr('data-settings-retry', 'true'));
+    expect(client.listCredentials).toHaveBeenCalledTimes(2);
+    expect(byAttr('data-credential-edit', 'DEEPSEEK_API_KEY')).toBeDefined();
+    expect(byAttr('role', 'alert')).toBeUndefined();
   });
 
   test('puts the OpenCode credential only in its dedicated settings slot with the original shared status', async () => {
@@ -116,6 +138,7 @@ describe('CredentialRows', () => {
 
     client.saveCredentials.mockRejectedValueOnce(new Error('LOCAL_DESKTOP_ONLY'));
     await click(byAttr('data-credential-clear', 'OPENAI_API_KEY'));
+    await click(byAttr('data-confirm-action', 'true'));
     expect(onToast).toHaveBeenLastCalledWith('LOCAL_DESKTOP_ONLY', 'err');
     expect(onSaved).toHaveBeenCalledOnce();
   });

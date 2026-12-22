@@ -6,7 +6,7 @@ export function recoveryRoute(runId: string, workspacePath?: string): RunRoute {
 
 export const recoveryCopy = {
   zh: {
-    title: '修复并继续', later: '稍后处理', advanced: '进阶操作', details: '证据、路径与费用', cost: '费用', unknown: '未知',
+    title: '修复并继续', later: '稍后处理', advanced: '进阶操作', choose: '选一种处理办法', details: '证据、路径与费用', cost: '费用', unknown: '未知',
     problem: '停在何处', preserved: '保留的成果', next_step: '下一步', authorization: '授权范围',
     ready: '方案已就绪', accepted: '已受理', waiting: '等待中', resumed: '已重新派发', blocked: '受阻', completed: '已完成',
     desktop: '在桌面端处理', loading: '正在核对方案…', sending: '正在提交…', refresh: '刷新方案',
@@ -14,7 +14,7 @@ export const recoveryCopy = {
     legacy: '未找到恢复方案，请核对原始故障后手动处理。',
   },
   en: {
-    title: 'Repair and continue', later: 'Later', advanced: 'Advanced options', details: 'Evidence, paths and cost', cost: 'Cost', unknown: 'Unknown',
+    title: 'Repair and continue', later: 'Later', advanced: 'Advanced options', choose: 'Choose how to proceed', details: 'Evidence, paths and cost', cost: 'Cost', unknown: 'Unknown',
     problem: 'Stopped at', preserved: 'Work preserved', next_step: 'Next step', authorization: 'Authorization',
     ready: 'Ready', accepted: 'Accepted', waiting: 'Waiting', resumed: 'Dispatched again', blocked: 'Blocked', completed: 'Completed',
     desktop: 'Handle on desktop', loading: 'Checking plan…', sending: 'Submitting…', refresh: 'Refresh plan',

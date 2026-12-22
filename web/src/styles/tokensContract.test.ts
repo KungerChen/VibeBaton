@@ -460,6 +460,15 @@ describe('WCAG 2.1 contrast ratios in light and dark themes', () => {
       `${themeName} --selected-fg vs --selected-bg`,
     ).toBeGreaterThanOrEqual(4.5);
 
+    // Help text and placeholders sit on cards and on selected rows; an off switch is only an outline.
+    const muted = resolveColorHex(vars, '--muted');
+    for (const [name, surface] of [['--card', card], ['--muted', muted], ['--selected-bg', selectedBg]] as const) {
+      expect(contrastRatio(resolveColorHex(vars, '--muted-foreground'), surface), `${themeName} --muted-foreground vs ${name}`)
+        .toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(resolveColorHex(vars, '--switch-off'), surface), `${themeName} --switch-off vs ${name}`)
+        .toBeGreaterThanOrEqual(3.0);
+    }
+
     const ring = resolveColorHex(vars, '--ring');
     expect(
       contrastRatio(ring, background),
@@ -534,6 +543,8 @@ const STATUS_PASSED_ALLOWED_FILES = new Set([
 const STATUS_WAITING_ALLOWED_FILES = new Set([
   'index.css',
   'components/ui/badge.tsx',
+  // The live minimap marks the steps that wait for a person's decision.
+  'components/CanvasWorkspace.tsx',
   'components/guided/CliSummaryBar.css',
   'components/guided/ContextDrawer.css',
   'components/guided/DecisionInbox.css',
@@ -1727,13 +1738,14 @@ describe('One primary button per stage and accessible status marks', () => {
     expect(countPrimaryButtons(html)).toBe(1);
   });
 
+  // A run that is working needs nothing from the user, so its page has no main button; every other state has one.
   test.each([
-    ['build', 'RUNNING'],
-    ['build', 'PAUSED'],
-    ['build', 'FAILED'],
-    ['signoff', 'PAUSED'],
-    ['signoff', 'READY_FOR_FINAL_GATE'],
-  ] as const)('GuidedWorkbench in %s (%s) shows exactly one data-primary="true" button', async (stage, runStatus) => {
+    ['build', 'RUNNING', 0],
+    ['build', 'PAUSED', 1],
+    ['build', 'FAILED', 1],
+    ['signoff', 'PAUSED', 1],
+    ['signoff', 'READY_FOR_FINAL_GATE', 1],
+  ] as const)('GuidedWorkbench in %s (%s) shows %i data-primary="true" buttons', async (stage, runStatus, primaries) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
 
@@ -1850,7 +1862,7 @@ describe('One primary button per stage and accessible status marks', () => {
     });
 
     const html = renderToStaticMarkup(view);
-    expect(countPrimaryButtons(html), `${stage} (${runStatus}) primary button count`).toBe(1);
+    expect(countPrimaryButtons(html), `${stage} (${runStatus}) primary button count`).toBe(primaries);
   });
 
   test('BatonNode readiness mark always includes an icon or text, and passed state does not render green passed/success badge', () => {

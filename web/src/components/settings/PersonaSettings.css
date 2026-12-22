@@ -144,3 +144,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* The card already pads its content; the loading and retry rows would pad it twice. */
+.persona-settings__card > :is(.settings-item, .settings-placeholder) {
+  padding: 0;
+}

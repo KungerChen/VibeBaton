@@ -130,6 +130,14 @@ export function evidenceCell(criterion: Pick<EvidenceCriterion, 'state' | 'resul
   return criterion.state === 'files_only' ? 'files_only' : 'not_linked';
 }
 
+/** How the criteria stand. Everything without a clear pass or failure is left for a person to check. */
+export function criteriaTally(criteria: readonly EvidenceCriterion[]) {
+  const cells = criteria.map(evidenceCell);
+  const passed = cells.filter((cell) => cell === 'receipt_passed').length;
+  const failed = cells.filter((cell) => cell === 'receipt_failed').length;
+  return { passed, failed, pending: cells.length - passed - failed };
+}
+
 /** The localized name of a gate target: milestones, tasks and the final gate read as words in Chinese. */
 function formatReceiptTarget(targetId: string, locale: Locale): string {
   if (locale !== 'zh' || !isCrossLanguage(targetId, locale)) return targetId;
@@ -215,8 +223,7 @@ export function EvidenceTable({ evidence, locale, translations, plainTexts, plai
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const rowKey = (row: EvidenceCriterion) => `${row.index}:${row.text}`;
   const selected = evidence.criteria.filter((row, index) => cells[index] !== 'receipt_passed' && ticked.has(rowKey(row)));
-  const passed = cells.filter((cell) => cell === 'receipt_passed').length;
-  const failed = cells.filter((cell) => cell === 'receipt_failed').length;
+  const { passed, failed } = criteriaTally(evidence.criteria);
   const anyReceipt = evidence.run_level_receipts.length > 0 || evidence.criteria.some((row) => row.receipts.length > 0);
   const taskNumbers = new Map([...new Set(Object.values(evidence.file_tasks ?? {}).flat())]
     .map((id, index) => [id, String(index + 1)]));

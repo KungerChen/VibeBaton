@@ -1,5 +1,5 @@
 import './AssistantSettings.css';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -20,7 +20,7 @@ import { Switch } from '../ui/switch';
 import { defaultOpenCodeApiClient, type OpenCodeApiClient } from './OpenCodeApiSettings';
 import { PersonaSettings } from './PersonaSettings';
 import { ScopeBadge } from './ScopeBadge';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow, useKeepFocus } from './SettingsLayout';
 import { formatDshChannelLabel, formatProviderDisplay, isDshProvider } from '../../i18n/presets';
 
 type Mode = AssistantConfig['mode'];
@@ -76,11 +76,15 @@ const PROBE_CHECKS = ['plain', 'sse_text', 'tools', 'stream_tools'] as const;
 const EMPTY = '\u2014';
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
 
-/** The memory injection limit range prompt, shown before an out-of-range value can save. */
-export const MEMORY_INJECT_ERRORS = {
-  en: ASSISTANT_STRINGS.en.settings.memoryInjectError,
-  zh: ASSISTANT_STRINGS.zh.settings.memoryInjectError,
-} as const;
+/** The advanced number fields. The ranges are the ones assistant_config.py accepts; outside them it falls back silently. */
+const ADVANCED_FIELDS = [
+  { key: 'contextWindow', name: 'context_window_tokens', label: 'contextWindow', hint: null, min: 1, max: 10_000_000 },
+  { key: 'compactPercent', name: 'compact_ratio', label: 'compactRatio', hint: 'compactRatioHint', min: 1, max: 99 },
+  { key: 'toolCallCap', name: 'tool_call_cap', label: 'toolCallCap', hint: null, min: 1, max: 1_000 },
+  { key: 'maxMessageChars', name: 'max_message_chars', label: 'maxMessageLength', hint: null, min: 1, max: 1_000_000 },
+  { key: 'idleHours', name: 'session_idle_hours', label: 'sessionIdleHours', hint: 'sessionIdleHint', min: 1, max: 720 },
+  { key: 'memoryInjectChars', name: 'memory_inject_chars', label: 'memoryInjectChars', hint: 'memoryInjectCharsHint', min: 0, max: 20_000 },
+] as const satisfies readonly { key: keyof AdvancedDraft; [field: string]: unknown }[];
 
 function fromConfig(config: AssistantConfig): Draft {
   return {
@@ -238,27 +242,20 @@ function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function integerOr(text: string, fallback: number): number {
-  const value = Number(text);
-  return Number.isFinite(value) && value > 0 ? Math.round(value) : fallback;
-}
-
-function ratioOr(text: string, fallback: number): number {
-  const value = Number(text);
-  return Number.isFinite(value) && value > 0 && value < 100 ? value / 100 : fallback;
-}
-
-/** The memory limit accepts 0, so it cannot share integerOr's strictly positive rule. */
-function boundedIntegerOr(text: string, fallback: number, minimum: number, maximum: number): number {
-  if (!text.trim()) return fallback;
-  const value = Number(text);
-  return Number.isInteger(value) && value >= minimum && value <= maximum ? value : fallback;
-}
-
-function memoryInRange(text: string): boolean {
-  if (!text.trim()) return false;
-  const value = Number(text);
-  return Number.isInteger(value) && value >= 0 && value <= 20_000;
+/** Why each advanced value cannot be saved; fields that are fine are left out. */
+function advancedProblems(
+  advanced: AdvancedDraft, copy: { fieldEmpty: string; fieldNotWhole: string; fieldOutOfRange: string },
+): Partial<Record<keyof AdvancedDraft, string>> {
+  const problems: Partial<Record<keyof AdvancedDraft, string>> = {};
+  for (const { key, min, max } of ADVANCED_FIELDS) {
+    const text = advanced[key].trim();
+    const value = Number(text);
+    const percent = key === 'compactPercent';
+    if (!text || Number.isNaN(value)) problems[key] = copy.fieldEmpty;
+    else if (percent ? value <= 0 || value >= 100 : value < min || value > max) problems[key] = copy.fieldOutOfRange;
+    else if (!percent && !Number.isInteger(value)) problems[key] = copy.fieldNotWhole;
+  }
+  return problems;
 }
 
 function formatCost(value: number): string {
@@ -312,6 +309,7 @@ export function AssistantSettings({
   const [keyDirty, setKeyDirty] = useState(false);
   const [busy, setBusy] = useState<'save' | 'probe' | null>(null);
   const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   const [opencodeGo, setOpencodeGo] = useState<boolean>(true);
   const [opencodeBusy, setOpencodeBusy] = useState(false);
   const modelsRequest = useRef(0);
@@ -399,6 +397,7 @@ export function AssistantSettings({
 
   useEffect(() => {
     let current = true;
+    setError('');
     void api.getConfig().then(
       (saved) => {
         if (!current) return;
@@ -421,7 +420,9 @@ export function AssistantSettings({
       modelsRequest.current += 1;
       probeRequest.current += 1;
     };
-  }, [api]);
+  }, [api, attempt]);
+
+  useKeepFocus(busy !== null);
 
   const isOpenCodeSelected = draft?.mode === 'api' && draft.api.source === 'opencode_http';
   useEffect(() => {
@@ -610,27 +611,19 @@ export function AssistantSettings({
 
   async function persist(): Promise<AssistantConfig | null> {
     if (!draft || !config) return null;
-    // An out-of-range limit must be fixed in the form, not silently replaced by the saved value.
-    if (!memoryInRange(draft.advanced.memoryInjectChars)) {
-      setError(MEMORY_INJECT_ERRORS[locale]);
-      return null;
-    }
+    // The field already says what is wrong; saving would silently keep the old value.
+    if (Object.keys(advancedProblems(draft.advanced, settings)).length > 0) return null;
     const previous = config;
     const payload: AssistantConfigUpdate = {
       mode: draft.mode,
       show_thinking: draft.showThinking,
       advanced: {
-        context_window_tokens: integerOr(draft.advanced.contextWindow, config.advanced.context_window_tokens),
-        compact_ratio: ratioOr(draft.advanced.compactPercent, config.advanced.compact_ratio),
-        tool_call_cap: integerOr(draft.advanced.toolCallCap, config.advanced.tool_call_cap),
-        max_message_chars: integerOr(draft.advanced.maxMessageChars, config.advanced.max_message_chars),
-        session_idle_hours: integerOr(draft.advanced.idleHours, config.advanced.session_idle_hours),
-        memoryInjectChars: boundedIntegerOr(
-          draft.advanced.memoryInjectChars,
-          config.advanced.memoryInjectChars ?? DEFAULT_MEMORY_INJECT_CHARS,
-          0,
-          20_000,
-        ),
+        context_window_tokens: Number(draft.advanced.contextWindow),
+        compact_ratio: Number(draft.advanced.compactPercent) / 100,
+        tool_call_cap: Number(draft.advanced.toolCallCap),
+        max_message_chars: Number(draft.advanced.maxMessageChars),
+        session_idle_hours: Number(draft.advanced.idleHours),
+        memoryInjectChars: Number(draft.advanced.memoryInjectChars),
       },
     };
     if (draft.mode === 'cli') payload.cli = { ...draft.cli };
@@ -658,6 +651,23 @@ export function AssistantSettings({
       loadModels(saved.api.source, saved.api.base_url);
     }
     return saved;
+  }
+
+  /** A switch saves on its own, without sending the unsaved edits around it. */
+  async function toggleThinking(checked: boolean) {
+    if (busy) return;
+    setBusy('save');
+    setError('');
+    try {
+      const saved = await api.updateConfig({ show_thinking: checked });
+      setConfig((current) => current ? { ...current, show_thinking: saved.show_thinking } : current);
+      setDraft((current) => current ? { ...current, showThinking: saved.show_thinking === true } : current);
+      onToast?.(MESSAGES[locale].settings.layout.saved, 'ok');
+    } catch (cause) {
+      fail(cause);
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function handleSave() {
@@ -708,11 +718,18 @@ export function AssistantSettings({
   if (!draft) {
     return <section className="assistant-settings" data-assistant-settings="true" aria-labelledby={titleId}>
       <h3 id={titleId}>{copy.title} {scope}</h3>
-      {error && <p role="alert" data-assistant-error>{error}</p>}
+      <SettingsGroup title={settings.connection}>
+        <SettingsLoadState failed={error !== ''} message={<>{MESSAGES[locale].settings.layout.loadFailed} <span data-assistant-error>{error}</span></>}
+          onRetry={() => setAttempt((count) => count + 1)} />
+      </SettingsGroup>
       {persona}
     </section>;
   }
 
+  const problems = advancedProblems(draft.advanced, settings);
+  const problemCount = Object.keys(problems).length;
+  const blocked = busy !== null || problemCount > 0;
+  const problemId = problemCount > 0 ? `${id}-advanced-invalid` : undefined;
   const clis = models?.clis ?? [];
   const dshClis = clis.filter((cli) => isDshProvider(cli.name));
   const providers = models?.providers ?? [];
@@ -1003,7 +1020,8 @@ export function AssistantSettings({
           aria-label={settings.showThinking}
           data-assistant-show-thinking="true"
           checked={draft.showThinking}
-          onCheckedChange={(checked) => update({ showThinking: checked })}
+          disabled={busy !== null}
+          onCheckedChange={(checked) => void toggleThinking(checked)}
         />
       </SettingsRow>
       <SettingsRow label={copy.dataDestination}>
@@ -1021,97 +1039,49 @@ export function AssistantSettings({
           </span>
         </summary>
         <div className="assistant-settings__advanced-rows">
-          {select(`${id}-context-window`, settings.contextWindow, <Input
-            id={`${id}-context-window`}
-            type="number"
-            min={1}
-            max={10_000_000}
-            data-assistant-advanced-field="context_window_tokens"
-            value={draft.advanced.contextWindow}
-            onChange={(event) => {
-              contextWindowEdited.current = true;
-              update({
-                advanced: { ...draft.advanced, contextWindow: event.currentTarget.value },
-              });
-            }}
-          />)}
-          {select(`${id}-compact-ratio`, settings.compactRatio, <div className="assistant-settings__control">
-            <Input
-              id={`${id}-compact-ratio`}
+          {ADVANCED_FIELDS.map(({ key, name, label, hint, min, max }) => {
+            const fieldId = `${id}-${name}`;
+            const problem = problems[key];
+            const input = <Input
+              id={fieldId}
               type="number"
-              min={1}
-              max={99}
-              data-assistant-advanced-field="compact_ratio"
-              value={draft.advanced.compactPercent}
-              onChange={(event) => update({
-                advanced: { ...draft.advanced, compactPercent: event.currentTarget.value },
-              })}
-            />
-            <span aria-hidden="true">%</span>
-          </div>, settings.compactRatioHint)}
-          {select(`${id}-tool-cap`, settings.toolCallCap, <Input
-            id={`${id}-tool-cap`}
-            type="number"
-            min={1}
-            max={1_000}
-            data-assistant-advanced-field="tool_call_cap"
-            value={draft.advanced.toolCallCap}
-            onChange={(event) => update({
-              advanced: { ...draft.advanced, toolCallCap: event.currentTarget.value },
-            })}
-          />)}
-          {select(`${id}-message-length`, settings.maxMessageLength, <Input
-            id={`${id}-message-length`}
-            type="number"
-            min={1}
-            max={1_000_000}
-            data-assistant-advanced-field="max_message_chars"
-            value={draft.advanced.maxMessageChars}
-            onChange={(event) => update({
-              advanced: { ...draft.advanced, maxMessageChars: event.currentTarget.value },
-            })}
-          />)}
-          {select(`${id}-idle-hours`, settings.sessionIdleHours, <Input
-            id={`${id}-idle-hours`}
-            type="number"
-            min={1}
-            max={720}
-            data-assistant-advanced-field="session_idle_hours"
-            value={draft.advanced.idleHours}
-            onChange={(event) => update({
-              advanced: { ...draft.advanced, idleHours: event.currentTarget.value },
-            })}
-          />, settings.sessionIdleHint)}
-          {select(`${id}-memory-inject`, settings.memoryInjectChars, <Input
-            id={`${id}-memory-inject`}
-            type="number"
-            min={0}
-            max={20_000}
-            step={1}
-            data-assistant-advanced-field="memory_inject_chars"
-            aria-describedby={`${id}-memory-inject-hint`}
-            aria-invalid={!memoryInRange(draft.advanced.memoryInjectChars) || undefined}
-            value={draft.advanced.memoryInjectChars}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
-              if (error === MEMORY_INJECT_ERRORS[locale] && memoryInRange(value)) setError('');
-              update({ advanced: { ...draft.advanced, memoryInjectChars: value } });
-            }}
-          />, <span id={`${id}-memory-inject-hint`}>{settings.memoryInjectCharsHint}</span>)}
+              min={min}
+              max={max}
+              data-assistant-advanced-field={name}
+              aria-describedby={`${fieldId}-help`}
+              aria-invalid={Boolean(problem) || undefined}
+              value={draft.advanced[key]}
+              onChange={(event) => {
+                if (key === 'contextWindow') contextWindowEdited.current = true;
+                update({ advanced: { ...draft.advanced, [key]: event.currentTarget.value } });
+              }}
+            />;
+            return <Fragment key={key}>{select(fieldId, settings[label], key === 'compactPercent'
+              ? <div className="assistant-settings__control">{input}<span aria-hidden="true">%</span></div>
+              : input, <span id={`${fieldId}-help`}>
+              {hint && <>{settings[hint]} </>}
+              {problem && <span role="alert" className="settings-field-error" data-assistant-field-error={name}>{problem} </span>}
+              {key === 'compactPercent' ? settings.rangePercent : settings.rangeWhole
+                .replace('{min}', min.toLocaleString('en')).replace('{max}', max.toLocaleString('en'))}
+            </span>)}</Fragment>;
+          })}
         </div>
       </details>
       </div>
     </section>
 
     <div className="assistant-settings__actions">
-      <Button primary data-assistant-save="true" disabled={busy !== null} onClick={() => void handleSave()}>
+      <Button primary data-assistant-save="true" disabled={blocked} aria-describedby={problemId} onClick={() => void handleSave()}>
         {settings.save}
       </Button>
-      {draft.mode === 'api' && <Button data-assistant-probe="true" disabled={busy !== null}
+      {draft.mode === 'api' && <Button data-assistant-probe="true" disabled={blocked} aria-describedby={problemId}
         onClick={() => void handleProbe()}>
         {settings.probe}
       </Button>}
     </div>
+    {problemCount > 0 && <p id={problemId} className="settings-field-error" data-assistant-advanced-invalid="true">
+      {settings.advancedInvalid.replace('{count}', String(problemCount))}
+    </p>}
     {draft.mode === 'api' && <p className="assistant-settings__hint" data-assistant-probe-hint="true">{settings.probeHint}</p>}
 
     <SettingsGroup title={settings.usage}>

@@ -29,7 +29,8 @@ export function resolveDecisionLocator<T extends { decision_id: string }>(
     return { status: 'stale', reason: 'workspace_changed' };
   const decision = locator.runId === context.runId && context.decisions.find(d => d.decision_id === locator.decisionId);
   if (!decision) return { status: 'stale', reason: 'handled' };
-  if (locator.policyVersion !== undefined && locator.policyVersion !== context.policyVersion)
+  // The server numbers a run without a recorded policy 0.
+  if (locator.policyVersion !== undefined && locator.policyVersion !== (context.policyVersion ?? 0))
     return { status: 'stale', reason: 'policy_changed' };
   return { status: 'ok', decision };
 }

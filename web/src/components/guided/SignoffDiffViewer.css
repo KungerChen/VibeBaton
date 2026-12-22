@@ -129,6 +129,11 @@
   cursor: pointer;
 }
 
+/* A long path must not squeeze the arrow. */
+.signoff-diff__toggle > svg {
+  flex: none;
+}
+
 .signoff-diff__path {
   min-width: 0;
   overflow-wrap: anywhere;

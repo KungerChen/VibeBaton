@@ -6,7 +6,7 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
 export interface WorktreePresetsSettingsProps {
@@ -67,12 +67,14 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
   const [sharedDraft, setSharedDraft] = useState(() => (initialData?.shared_dirs ?? []).join('\n'));
   const [copyDraft, setCopyDraft] = useState(() => (initialData?.copy_files ?? []).join('\n'));
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
   const seeded = useRef(Boolean(initialData));
 
   useEffect(() => {
     let active = true;
+    setFailed(false);
     void refreshProjectCache(client, 'worktreePresets', () => client.getWorktreePresets()).then(
       () => {
         if (!active) return;
@@ -93,7 +95,7 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
       },
     );
     return () => { active = false; };
-  }, [client]);
+  }, [client, attempt]);
 
   useEffect(() => { notifyLandingData(); }, [data, failed]);
 
@@ -145,8 +147,7 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
         scope="project"
         note={copy.note}
       >
-        {failed && !data && <p className="settings-placeholder" role="alert">{copy.loadFailed}</p>}
-        {!failed && !data && <p className="settings-placeholder" role="status">{messages.settings.layout.loading}</p>}
+        {!data && <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />}
         {data && (
           <>
             {!data.explicit && data.effective_shared_dirs.length > 0 && (

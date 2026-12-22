@@ -18,7 +18,7 @@ import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { ApprovalPolicyPicker } from './ApprovalPolicyPicker';
-import { SettingsGroup, SettingsRow, SettingsSwitchRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow, SettingsSwitchRow, useKeepFocus, useSettledChoice } from './SettingsLayout';
 import { invalidateProjectModelCatalog, invalidateProjectRoles, readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 import {
   BUILTIN_MODEL_CATALOG, coerceEffort, effortOptionsFor, effortSourceFor, FAST_SPEED, modelsForProvider,
@@ -105,26 +105,36 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   const [openRoles, setOpenRoles] = useState<Record<string, boolean>>({});
   const [upgrades, setUpgrades] = useState<{ key: string; rows: ModelUpgrade[] } | null>(null);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState<string | null>(null);
   const [editedLimits, setEditedLimits] = useState<Partial<Record<RunLimitKey, string>>>({});
   const limitsDraft = { ...limitDraft(config?.limits), ...editedLimits };
   const layout = messages.settings.layout;
   const hasEditedLimits = Object.keys(editedLimits).length > 0;
   const [limitsError, setLimitsError] = useState<string | null>(null);
-  const [editedPolicy, setEditedPolicy] = useState<ApprovalGate[] | null>(null);
   const savedPolicy = config?.policies?.approval_policy;
-  const policyGates = savedPolicy && (editedPolicy ?? savedPolicy.gates);
+  // The choice being saved stays on screen until the server answers.
+  const [writing, setWriting] = useState<{ budget?: BudgetProfile; policy?: ApprovalGate[] } | null>(null);
+  const budgetChoice = useSettledChoice<BudgetProfile>(saveBudget);
+  const policyChoice = useSettledChoice<ApprovalGate[]>(saveApprovalPolicy);
+  const shownBudget = budgetChoice.pending ?? writing?.budget ?? config?.budget_profile;
+  const policyGates = savedPolicy && (policyChoice.pending ?? writing?.policy ?? savedPolicy.gates);
+  // Leaving a radio group saves it. Locking the page then would swallow the click that caused the leave.
+  const locked = saving !== null && saving !== 'budget' && saving !== 'approval_policy';
+  useKeepFocus(locked);
   const unattended = config?.unattended;
   const unattendedCopy = messages.unattended;
   const setUnattended = client.setUnattendedConfig?.bind(client);
   const customized = unattended && (!unattended.confirm_node_budget || unattended.use_recommended_limits
     || (policyGates && derivePreset(policyGates) !== 'smart_guard'));
-  const inFlight = useRef(false);
+  const queue = useRef(Promise.resolve());
   const seenDefaultsVersion = useRef(defaultsVersion);
 
   const loadConfig = useEffectEvent((updated: RolesConfigResponse) => {
     if (!sameWorkspace(workspace ?? null, updated.workspace ?? null)) {
-      setEditedPolicy(null);
+      budgetChoice.cancel();
+      policyChoice.cancel();
+      setWriting(null);
       setEditedRoles({});
       setOpenRoles({});
       setEditedLimits({});
@@ -156,6 +166,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
 
   useEffect(() => {
     let current = true;
+    setFailed(false);
     void refreshProjectCache(client, 'rolesConfig', () => client.getRolesConfig()).then(
       () => {
         if (!current) return;
@@ -165,7 +176,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
       () => { if (current && !readProjectCache(client).rolesConfig) setFailed(true); },
     );
     return () => { current = false; };
-  }, [client, defaultsVersion]);
+  }, [client, defaultsVersion, attempt]);
 
   useEffect(() => {
     const lineup = config ? upgradeLineup(config.roles) : null;
@@ -186,7 +197,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   }, [client, defaultsVersion, upgradeKey]);
 
   // The project groups only exist once the config arrives; retry after that commit.
-  useEffect(() => { notifyLandingData(); }, [config]);
+  useEffect(() => { notifyLandingData(); }, [config, failed]);
 
   function applyConfig(change: (current: RolesConfigResponse) => RolesConfigResponse) {
     const saved = project.rolesConfig;
@@ -200,29 +211,47 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     if (writeProjectCache(client, project, 'rolesConfig', next)) setConfig(next);
   }
 
-  async function save(key: string, write: () => Promise<void>) {
-    if (inFlight.current) return;
-    inFlight.current = true;
+  /** Runs one save after another, in the order they were made. */
+  function save(key: string, write: () => Promise<void>): Promise<void> {
     setSaving(key);
-    try {
-      await write();
-      onSaved?.();
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : String(error), 'err');
-    } finally {
-      inFlight.current = false;
-      setSaving(null);
-    }
+    const turn = queue.current.then(async () => {
+      setSaving(key);
+      try {
+        await write();
+        onSaved?.();
+      } catch (error) {
+        onToast(error instanceof Error ? error.message : String(error), 'err');
+      } finally {
+        if (queue.current === turn) setSaving(null);
+      }
+    });
+    queue.current = turn;
+    return turn;
   }
 
-  function saveApprovalPolicy(gates: readonly ApprovalGate[]) {
-    void save('approval_policy', async () => {
+  async function saveChoice(choice: { budget?: BudgetProfile; policy?: ApprovalGate[] }, key: string, write: () => Promise<void>) {
+    setWriting(choice);
+    await save(key, write);
+    setWriting((current) => current === choice ? null : current);
+  }
+
+  function saveBudget(profile: BudgetProfile) {
+    if (profile === (writing?.budget ?? config?.budget_profile)) return;
+    void saveChoice({ budget: profile }, 'budget', async () => {
+      const result = await client.setBudgetProfile(profile, workspace);
+      applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
+      onToast(layout.saved, 'ok');
+    });
+  }
+
+  function saveApprovalPolicy(gates: ApprovalGate[]) {
+    if (gates.join() === (writing?.policy ?? savedPolicy?.gates)?.join()) return;
+    void saveChoice({ policy: gates }, 'approval_policy', async () => {
       const result = await client.updateRolesConfig({ policies: { approval_policy: gates } }, workspace);
       applyConfig((current) => ({
         ...current,
         policies: { ...(current.policies ?? {}), approval_policy: result.policies.approval_policy },
       }));
-      setEditedPolicy(null);
       onToast(policyCopy.saved, 'ok');
     });
   }
@@ -258,20 +287,20 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
 
   return (
     <>
-      {failed && <p role="alert">{copy.loadFailed}</p>}
-      {!config && !failed && (
-        <SettingsGroup id="settings-run-policy" loading title={layout.runPolicy} scope="project">
-          <p className="settings-placeholder" role="status">{layout.loading}</p>
+      {!config && (
+        <SettingsGroup id="settings-run-policy" loading={!failed} title={layout.runPolicy} scope="project">
+          <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />
         </SettingsGroup>
       )}
       {config && (
-        <fieldset className="settings-fieldset" disabled={saving !== null}>
+        <fieldset className="settings-fieldset" disabled={locked}>
           <legend className="sr-only">{copy.title}</legend>
           <SettingsGroup id="settings-run-policy" title={layout.runPolicy} scope="project">
             <SettingsRow label={<Term id="budget-profile">{copy.budget}</Term>} description={layout.budgetHelp}>
+              <span {...budgetChoice.groupProps}>
               <Segmented
                 aria-label={copy.budget}
-                value={config.budget_profile}
+                value={shownBudget ?? config.budget_profile}
                 options={profiles.map((profile) => ({
                   value: profile,
                   label: (
@@ -281,14 +310,9 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                     </span>
                   ),
                 }))}
-                onChange={(profile) => {
-                  if (profile === config.budget_profile) return;
-                  void save('budget', async () => {
-                    const result = await client.setBudgetProfile(profile, workspace);
-                    applyConfig((current) => ({ ...current, budget_profile: result.budget_profile, model_catalog: result.model_catalog }));
-                  });
-                }}
+                onChange={budgetChoice.choose}
               />
+              </span>
             </SettingsRow>
             {unattended && workspace && setUnattended && (
               <div role="group" aria-label={unattendedCopy.title} className="border-t border-border">
@@ -303,31 +327,23 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                     )}</>}
                     description={key === 'enabled' && unattendedCopy.description}
                     checked={unattended[key]}
-                    disabled={saving !== null || (key !== 'enabled' && !unattended.enabled)}
+                    disabled={locked || (key !== 'enabled' && !unattended.enabled)}
                     onCheckedChange={(checked) => void save('unattended', async () => {
                       const updated = await setUnattended({ ...unattended, [key]: checked }, workspace);
                       applyConfig((current) => ({ ...current, unattended: updated }));
+                      onToast(layout.saved, 'ok');
                     })}
                   />
                 ))}
               </div>
             )}
             <div className="settings-item" data-stacked>
-            <fieldset className="grid min-w-0 gap-3" data-approval-policy>
+            <fieldset className="grid min-w-0 gap-3" data-approval-policy {...policyChoice.groupProps}>
               {/* The picker's own legend carries the title. */}
               <legend className={policyGates ? 'sr-only' : 'settings-item__label'}>{policyCopy.projectTitle}</legend>
               {policyGates ? (
-                <>
-                  <ApprovalPolicyPicker gates={policyGates} scope="project" description={copy.policyHelp}
-                    disabled={saving !== null} onChange={setEditedPolicy} />
-                  {(editedPolicy !== null || saving === 'approval_policy') && (
-                    <Button variant="outline" size="sm" className="justify-self-start" disabled={saving !== null}
-                      aria-busy={saving === 'approval_policy'}
-                      onClick={() => { if (editedPolicy) saveApprovalPolicy(editedPolicy); }}>
-                      {policyCopy.save}
-                    </Button>
-                  )}
-                </>
+                <ApprovalPolicyPicker gates={policyGates} scope="project" description={copy.policyHelp}
+                  disabled={locked} onChange={policyChoice.choose} />
               ) : <p>{policyCopy.unavailable}</p>}
             </fieldset>
             </div>
@@ -417,7 +433,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={saving !== null}
+                  disabled={locked}
                   onClick={() => {
                     const syncCatalog = client.syncModelCatalog;
                     if (!syncCatalog) return;
@@ -591,7 +607,7 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
                         options={modelOptions}
                         sortContext={sortContext}
                         allowCustom
-                        disabled={saving !== null}
+                        disabled={locked}
                         onChange={(value) => {
                           if (!value || value === parsed.model) return;
                           const entry = providerModels.find((model) => model.id === value);

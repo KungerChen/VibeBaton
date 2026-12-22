@@ -12,7 +12,7 @@ import { HeaderBar } from './components/HeaderBar';
 import type { HeaderBarProps } from './components/types';
 import * as hashRoute from './lib/hashRoute';
 import { LANDING_TIMEOUT_MS } from './lib/locationLanding';
-import { collectElements, TestDocument } from './testSupport/reactDom';
+import { collectElements, propsOf, TestDocument } from './testSupport/reactDom';
 
 vi.mock('./components/guided', () => ({
   DecisionInbox: () => null,
@@ -501,6 +501,49 @@ test('inbox locator uses /api/inbox-briefing workspace_key without refreshWorksp
     expect(typeof lastInbox?.props?.onOpen).toBe('function');
     await act(async () => { lastInbox?.props?.onOpen?.(item); });
     expect(location.hash).toContain('snapkey');
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+test('the mobile page shows the run its address names, not the latest one, and the picker updates the address', async () => {
+  const document = new TestDocument();
+  const location = { hash: '#/run/old/build' };
+  const snapshot = (id: string) => ({ run: { id, status: 'COMPLETED' }, tasks: [], milestones: [], events: [], quotas: [] });
+  let source: { emit(type: string, data: unknown): void } | undefined;
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', Object.assign(new EventTarget(), {
+    location, setInterval, clearInterval, innerWidth: 375, HTMLIFrameElement: class {},
+    history: { state: null, pushState: (_state: unknown, _title: string, hash: string) => { location.hash = hash; } },
+    localStorage: { getItem: () => 'zh' },
+  }));
+  vi.stubGlobal('fetch', async (path: string) => {
+    const run = /^\/api\/runs\/(old|new)$/.exec(path)?.[1];
+    if (run) return Response.json(snapshot(run));
+    if (path === '/api/runs') return Response.json({ runs: ['new', 'old'].map((id) => ({ id, status: 'COMPLETED' })) });
+    return /^\/api\/runs\//.test(path) ? Response.json({ error: 'none' }, { status: 404 }) : fetchLandingApp(path);
+  });
+  vi.stubGlobal('EventSource', class {
+    listeners = new Map<string, (event: { data: string }) => void>();
+    constructor() { source = this; }
+    addEventListener(type: string, listener: (event: { data: string }) => void) { this.listeners.set(type, listener); }
+    emit(type: string, data: unknown) { this.listeners.get(type)?.({ data: JSON.stringify(data) }); }
+    removeEventListener() {}
+    close() {}
+  });
+  const container = document.createElement('div');
+  const root = createRoot(container as unknown as HTMLElement);
+  const shown = () => collectElements(container, (el) => el.hasAttribute('data-mobile-workbench'))[0]?.getAttribute('data-run-id');
+  try {
+    await act(async () => root.render(createElement(App)));
+    await act(async () => { source!.emit('snapshot', snapshot('new')); });
+    expect(shown()).toBe('old');
+    const picker = collectElements(container, (el) => el.tagName === 'SELECT')[0];
+    await act(async () => { (propsOf(picker).onChange as (event: unknown) => void)({ target: { value: 'new' } }); });
+    expect(location.hash).toBe('#/run/new/build');
+    expect(shown()).toBe('new');
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

@@ -950,7 +950,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
           controls: { busy: false, synced: true, changeRun: vi.fn() },
         }),
       );
-      expect(overviewHtml).toContain(MESSAGES[locale].guided.relay.overview.resumeRun('r1'));
+      expect(overviewHtml).toContain(MESSAGES[locale].guided.relay.overview.resumeRun);
       expect(overviewHtml).not.toContain('data-field="limit-pause"');
 
       await act(async () => root?.unmount());

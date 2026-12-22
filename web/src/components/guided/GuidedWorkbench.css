@@ -36,12 +36,36 @@
 }
 
 .guided-workbench__step {
+  border-radius: 0.6rem;
+  color: var(--muted-foreground);
+}
+
+.guided-workbench__step-button {
   display: flex;
   align-items: flex-start;
   gap: 0.5rem;
+  width: 100%;
   padding: 0.5rem;
-  border-radius: 0.6rem;
-  color: var(--muted-foreground);
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.guided-workbench__step-button:disabled {
+  cursor: not-allowed;
+}
+
+.guided-workbench__step:not(.guided-workbench__step--current) > .guided-workbench__step-button:not(:disabled):hover {
+  background: var(--panel-hover);
+}
+
+.guided-workbench__step-button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .guided-workbench__step--current {
@@ -85,7 +109,8 @@
   font-weight: var(--fw-strong);
 }
 
-.guided-workbench__step--done .guided-workbench__step-title {
+/* Every stage that can be opened reads as one; the others stay grey. */
+.guided-workbench__step-button:not(:disabled) .guided-workbench__step-title {
   color: var(--text-strong);
 }
 
@@ -117,6 +142,88 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+}
+
+.guided-workbench__live[hidden] {
+  display: none;
+}
+
+/* The folder, tools or team still need the user: the page says what is missing and offers one way on. */
+.guided-workbench__start {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+  width: fit-content;
+  max-width: 32rem;
+  margin: 18vh auto 0;
+  padding: 1.25rem;
+}
+
+.guided-workbench__start h2 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-stage);
+  font-weight: var(--fw-strong);
+}
+
+.guided-workbench__start ul {
+  display: grid;
+  gap: 0.375rem;
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  font-size: var(--fs-body);
+  line-height: 1.6;
+  list-style: disc;
+}
+
+.blueprint-review {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 18rem;
+  align-items: start;
+  gap: 1.5rem;
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 1.25rem;
+}
+
+.blueprint-review__team {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--card);
+  font-size: var(--fs-body);
+}
+
+.blueprint-review__team :is(h2, p, dl, dd) {
+  margin: 0;
+}
+
+.blueprint-review__team h2 {
+  color: var(--text-strong);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+}
+
+.blueprint-review__team dl {
+  display: grid;
+  gap: 0.625rem;
+}
+
+.blueprint-review__team :is(dt, p) {
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+}
+
+.blueprint-review__team dd {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1099px) {
+  .blueprint-review {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /*
@@ -243,7 +350,7 @@
   padding: 0.375rem 0.5rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
-  background: color-mix(in srgb, var(--card) 92%, transparent);
+  background: var(--card);
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
   pointer-events: none;
@@ -272,6 +379,11 @@
   outline-offset: 4px;
 }
 
+.guided-workbench__canvas .react-flow__node.guided-relay__node--waiting:not(.guided-relay__node--selected) {
+  border-radius: 1rem;
+  outline: 2px solid var(--status-waiting);
+}
+
 /* BatonEdge sets the stroke inline, so the selected mark has to win over it. */
 .guided-workbench__canvas .react-flow__edge.guided-relay__edge--selected:not(:focus-visible) .react-flow__edge-path {
   stroke: var(--selected-fg) !important;
@@ -285,9 +397,16 @@
     min-height: auto;
   }
 
+  /* The page scrolls here; its last line of news and the assistant's button in it stay in view. */
+  .guided-workbench__body .bottom-dock {
+    position: sticky;
+    bottom: 0;
+    z-index: 6;
+  }
+
   /* The drawer sits under the graph here, so Build grows with it and the body scrolls; the dock follows. */
   .guided-workbench__body[data-step='live'] > .guided-workbench__terms > .guided-workbench__live {
-    flex: none;
+    flex: 1 0 auto;
   }
 }
 
@@ -358,6 +477,11 @@
 }
 
 @media (max-width: 760px) {
+  /* The rail is a row here, so the assistant's button floats: the page can scroll its last lines clear of it. */
+  .guided-workbench__body:not(:has(.bottom-dock)) {
+    padding-bottom: 4rem;
+  }
+
   .guided-brainstorm:has(.action-dock) {
     padding-bottom: calc(52px + env(safe-area-inset-bottom));
   }
@@ -386,7 +510,8 @@
 }
 
 .guided-workbench__history {
-  width: min(24rem, 100%);
+  flex: 1 1 14rem;
+  max-width: 24rem;
   font-size: var(--fs-body);
 }
 

@@ -21,7 +21,7 @@ vi.mock('../CanvasWorkspace', async (load) => ({
 }));
 
 const { canvasEditingProps } = await import('../CanvasWorkspace');
-const { GuidedLiveCanvas } = await import('./GuidedWorkbench');
+const { canvasFocusIds, GuidedLiveCanvas } = await import('./GuidedWorkbench');
 
 const snapshot: LiveRunSnapshot = {
   run: { id: 'r1', status: 'RUNNING' },
@@ -74,8 +74,39 @@ describe('the read-only relay graph', () => {
     expect(canvasEditingProps()).toEqual({ deleteKeyCode: ['Backspace', 'Delete'] });
     expect(canvasEditingProps(false)).toEqual({ deleteKeyCode: ['Backspace', 'Delete'] });
     expect(canvasEditingProps(true)).toEqual({
-      nodesDraggable: false, nodesConnectable: false, elementsSelectable: false, deleteKeyCode: null,
+      nodesDraggable: false, nodesConnectable: false, elementsSelectable: false, edgesFocusable: false, deleteKeyCode: null,
     });
+  });
+
+  test('Tab walks the steps column by column with their name and state; lines are named but never a Tab stop', () => {
+    const wide = buildLiveRunGraph({
+      ...snapshot,
+      milestones: [{ id: 'M1', status: 'PASSED' }, { id: 'M2', status: 'RUNNING' }],
+      tasks: [{ id: 'T9', milestone_id: 'M2', title: 'Later', status: 'RUNNING' }, { id: 'T1', milestone_id: 'M1', title: 'First', status: 'PASSED' }],
+    }, 'zh');
+    const { props } = draw(null, 'zh', wide);
+    const xs = props.nodes.map((item) => item.position.x);
+    expect(xs).toEqual([...xs].sort((a, b) => a - b));
+    const zh = MESSAGES.zh.guided.relay;
+    expect(node(props.nodes, 'live-task-T9')).toMatchObject({ ariaRole: 'button', ariaLabel: `T9 · Later · ${zh.node.states.active}` });
+    const names = Object.fromEntries(props.nodes.map((item) => [item.id, item.data.label]));
+    for (const item of props.edges) expect(item.ariaLabel).toBe(zh.handoffAria(names[item.source], names[item.target]));
+    expect(canvasEditingProps(true)).toMatchObject({ edgesFocusable: false });
+  });
+
+  test('the readable steps are the waiting ones, then failed, then running tasks, then the next to start', () => {
+    const build = (tasks: Record<string, unknown>[], milestone = 'RUNNING') => buildLiveRunGraph({
+      ...snapshot, milestones: [{ id: 'M1', status: milestone }], tasks: tasks.map((task) => ({ milestone_id: 'M1', ...task })),
+    }, 'en');
+    const running = build([{ id: 'T1', status: 'PASSED' }, { id: 'T2', status: 'RUNNING' }, { id: 'T3', status: 'PENDING' }]);
+    // The running milestone only mirrors its task.
+    expect(canvasFocusIds(running)).toEqual(['live-task-T2']);
+    expect(canvasFocusIds(running, ['live-task-T1', 'gone'])).toEqual(['live-task-T1']);
+    expect(canvasFocusIds(build([{ id: 'T1', status: 'FAILED' }, { id: 'T2', status: 'RUNNING' }]))).toEqual(['live-task-T1']);
+    expect(canvasFocusIds(build([{ id: 'T1', status: 'PASSED' }]))).toEqual(['live-ms-M1']);
+    const waiting = draw(null).props;
+    expect(waiting.focus?.selectedIds).toEqual([]);
+    expect(draw({ kind: 'edge', id: plannedEdge }).props.focus?.selectedIds).toEqual(['live-task-T1', 'live-ms-M1']);
   });
 
   test('recorded and planned-only edges are drawn differently, with a legend that says which is which', () => {

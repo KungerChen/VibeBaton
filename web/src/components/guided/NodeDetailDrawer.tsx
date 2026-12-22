@@ -27,7 +27,6 @@ export interface NodeDetailDrawerProps {
   costReported?: boolean;
   /** Inside the context drawer: no scrim, no dialog, no Escape handler; the facts go under technical details. */
   inline?: boolean;
-  primary?: boolean;
   /** Inline only: replaces the back button's label when it returns somewhere other than the run overview. */
   backLabel?: string;
   /** Inline only: what the run snapshot recorded for this task, shown with the technical details. */
@@ -212,7 +211,6 @@ export function NodeDetailDrawer({
   costReported,
   inline,
   audit,
-  primary = false,
   backLabel,
 }: NodeDetailDrawerProps) {
   const copy = MESSAGES[locale].guided.nodeDetail;
@@ -322,7 +320,7 @@ export function NodeDetailDrawer({
               </code>
             </div>
           </div>
-          <button type="button" className="node-detail-drawer__close" data-primary={primary ? 'true' : undefined} onClick={onClose}>
+          <button type="button" className="node-detail-drawer__close" onClick={onClose}>
             {inline ? backLabel ?? copy.backToOverview : copy.close}
           </button>
         </header>

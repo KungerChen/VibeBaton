@@ -63,7 +63,10 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
     const request = (section?: 'briefing') => {
       setOpen(true);
       if (section === 'briefing') {
-        queueMicrotask(() => briefingRef.current?.scrollIntoView?.({ block: 'nearest' }));
+        queueMicrotask(() => {
+          briefingRef.current?.scrollIntoView?.({ block: 'nearest' });
+          briefingRef.current?.focus?.({ preventScroll: true });
+        });
       }
     };
     openRequests.add(request);
@@ -75,8 +78,14 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
     if (open) {
       notifyLandingData();
       queueMicrotask(notifyLandingData);
+      // The popover is portalled to the end of the page, so focus has to move into it. It mounts one render later.
+      queueMicrotask(() => {
+        const panel = document.getElementById?.(popoverId);
+        if (!panel || panel.contains(document.activeElement)) return;
+        (panel.querySelector<HTMLElement>('.decision-inbox__item') ?? panel).focus({ preventScroll: true });
+      });
     }
-  }, [open]);
+  }, [open, popoverId]);
 
   useLayoutEffect(() => {
     syncAssistantHost();
@@ -144,7 +153,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
         id={popoverId} aria-label={copy.label} className="decision-inbox__popover" data-decision-inbox-popover="true">
         {items.length > 0 ? (
           <ul className="decision-inbox__list">
-            {items.map((item) => {
+            {items.map((item, index) => {
               const { task_id, milestone_id, stage } = item.target;
               const target = task_id ? copy.targetTask(task_id) : milestone_id ? copy.targetMilestone(milestone_id)
                 : stage === 'signoff' ? copy.targetSignOff : copy.targetRun;
@@ -176,7 +185,8 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
                     )}
                     {holdsUp ? <span className="decision-inbox__blocked" data-field="blocked">{holdsUp}</span> : null}
                   </button>
-                  {onArchive && (
+                  {/* Archiving takes the whole run, so a run with several decisions offers it once. */}
+                  {onArchive && items.findIndex((other) => other.run_id === item.run_id) === index && (
                     <button
                       type="button"
                       className="decision-inbox__archive"
@@ -199,6 +209,7 @@ export function DecisionInbox({ locale, items, window: runWindow, onOpen, onArch
           <section
             ref={briefingRef}
             className="decision-inbox__since"
+            tabIndex={-1}
             data-briefing-section="true"
             data-briefing-state={briefingState}
             aria-label={briefingCopy.title}

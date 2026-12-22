@@ -44,15 +44,18 @@ const READY_INPUT = {
 };
 
 describe('ReadinessCapsule', () => {
-  test.each(STATES)('shows the %s state with its words, icon and unified pending count in EN and ZH',
+  test.each(STATES)('shows the %s state in words with its icon; the pill counts setup issues only when there are some (EN and ZH)',
     (state, launchResult, icon) => {
       for (const locale of ['en', 'zh'] as const) {
         const html = renderToStaticMarkup(createElement(ReadinessCapsule, props({ locale, launchResult })));
         const copy = MESSAGES[locale].guided.m3.readiness;
         expect(html).toContain(`data-state="${state}"`);
         expect(html).toContain(`data-pending-count="${launchResult.pendingCount}"`);
-        expect(visibleText(html)).toContain(copy[state]);
-        expect(visibleText(html)).toContain(copy.pendingCount.replace('{count}', String(launchResult.pendingCount)));
+        const issues = copy.issueCount.replace('{count}', String(launchResult.pendingCount));
+        expect(html).toContain(`<span class="readiness-capsule__label">${launchResult.pendingCount ? issues : copy[state]}</span>`);
+        if (!launchResult.pendingCount) expect(visibleText(html)).not.toContain(issues);
+        // The state's own words stay in the tooltip when the count takes their place.
+        else expect(/title="([^"]*)"/.exec(html)?.[1]).toContain(copy[state]);
         expect(html).toContain(icon);
       }
     });
@@ -184,7 +187,10 @@ describe('ReadinessCapsule', () => {
       expect(html).toContain('data-state="checking"');
       expect(html).toContain('data-pending-count="0"');
       expect(visibleText(html)).toContain(MESSAGES[locale].guided.m3.readiness.checking);
-      expect(html).toContain('D:\\Projects\\demo');
+      // The pill shows the folder name; the full path is in its tooltip.
+      expect(visibleText(html)).toMatch(/ demo$/);
+      expect(visibleText(html)).not.toContain('Projects');
+      expect(/title="([^"]*)"/.exec(html)?.[1]).toContain('D:\\Projects\\demo');
     }
   });
 

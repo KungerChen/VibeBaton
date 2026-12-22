@@ -3678,6 +3678,8 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
     startup_runtime: dict | None = None
     startup_proof: str = ""
     allow_reuse_address = sys.platform != "win32"
+    # The default backlog of 5 refuses connections when several Studio tabs open at once.
+    request_queue_size = 128
 
     repo_path: Path
     loader: HotReloadConfig
@@ -7278,8 +7280,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest(str(exc)) from exc
         else:
             try:
-                result = store.record_human_decision(run_id, decision, note, task_id=task_id, preserve_pause=True)
-            except (ActiveRunError, RunTerminalError):
+                result = store.record_human_decision(run_id, decision, note, task_id=task_id, preserve_pause=True,
+                                                     require_single=True)
+            except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise
             except ValueError as exc:
                 raise _LineageError("RUN_STATE_CONFLICT", str(exc)) from exc

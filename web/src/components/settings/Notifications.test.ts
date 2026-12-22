@@ -3,7 +3,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type BatonApiClient, type NotificationSettingsResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
-import { collectElements, propsOf, stubTestDom } from '../../testSupport/reactDom';
+import { MESSAGES } from '../../i18n/messages';
+import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { assistantStore } from '../assistant/assistantStore';
 import { Notifications } from './Notifications';
 
@@ -27,59 +28,96 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mount(client: BatonApiClient, local = true, onSaved?: () => void) {
+async function mount(client: BatonApiClient, local = true, onSaved?: () => void, onToast?: () => void) {
   const { container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
   mountedRoot = root as unknown as Root;
   await act(async () => {
     mountedRoot!.render(createElement(
       I18nProvider,
-      { children: createElement(Notifications, { client, permission: 'granted', requestPermission: async () => {}, local, onSaved }) },
+      { children: createElement(Notifications, { client, permission: 'granted', requestPermission: async () => {}, local, onSaved, onToast }) },
     ));
   });
   await act(async () => { await Promise.resolve(); });
   return container;
 }
 
-describe('Notifications settings quiet hours', () => {
-  test('clean state has zero primary buttons; editing shows one Save button and saves with expected_workspace', async () => {
-    const putNotificationSettings = vi.fn(async () => sampleSettings({ quiet_hours_enabled: true }));
+const pref = (container: TestElement, key: string) =>
+  collectElements(container, (el) => propsOf(el)['data-notif-pref'] === key)[0];
+const click = (el: TestElement) => act(async () => { el.dispatchEvent(new Event('click', { bubbles: true })); });
+const saveButtons = (container: TestElement) =>
+  collectElements(container, (el) => propsOf(el)['data-quiet-hours-save'] !== undefined);
+const WORKSPACE = { path: '/repo', generation: 3 };
+
+describe('Notifications settings', () => {
+  test('each switch saves by itself, with the workspace it was read from', async () => {
+    const putNotificationSettings = vi.fn(async (patch: object) => sampleSettings(patch));
     const onSaved = vi.fn();
     const client = {
-      getNotificationSettings: vi.fn(async () => sampleSettings()),
-      putNotificationSettings,
-      testNotifications: vi.fn(async () => ({ channels: [] })),
+      getNotificationSettings: vi.fn(async () => sampleSettings()), putNotificationSettings,
     } as unknown as BatonApiClient;
-
-    const container = await mount(client, true, onSaved);
-    expect(collectElements(container, (el) => propsOf(el)['data-primary'] === 'true')).toHaveLength(0);
-    const toggle = collectElements(container, (el) => propsOf(el)['data-quiet-hours-enabled'] !== undefined)[0];
-    await act(async () => { (propsOf(toggle).onClick as (() => void) | undefined)?.(); });
-    if (collectElements(container, (el) => propsOf(el)['data-quiet-hours-save'] !== undefined).length === 0) {
-      await act(async () => { toggle.dispatchEvent(new Event('click', { bubbles: true })); });
-    }
-    const saveBtns = collectElements(container, (el) => propsOf(el)['data-primary'] === 'true');
-    expect(saveBtns).toHaveLength(1);
-    await act(async () => { saveBtns[0].dispatchEvent(new Event('click', { bubbles: true })); });
-    expect(putNotificationSettings).toHaveBeenCalledWith({ quiet_hours_enabled: true }, { path: '/repo', generation: 3 });
+    const onToast = vi.fn();
+    const container = await mount(client, true, onSaved, onToast);
+    await click(pref(container, 'on_paused'));
+    expect(putNotificationSettings).toHaveBeenCalledExactlyOnceWith({ on_paused: false }, WORKSPACE);
+    expect(pref(container, 'on_paused').attributes['aria-checked']).toBe('false');
+    expect(saveButtons(container)).toHaveLength(0);
+    expect(onToast).toHaveBeenCalledWith(MESSAGES.en.settings.quietHoursSaved, 'ok');
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
-  test('409 WORKSPACE_CHANGED preserves local edits and refreshes workspace identity', async () => {
+  test('times and time zone wait for the one Save button, and a switch keeps what is being typed', async () => {
+    const putNotificationSettings = vi.fn(async (patch: object) => sampleSettings(patch));
+    const client = {
+      getNotificationSettings: vi.fn(async () => sampleSettings()), putNotificationSettings,
+    } as unknown as BatonApiClient;
+    const container = await mount(client, true);
+    expect(collectElements(container, (el) => propsOf(el)['data-primary'] === 'true')).toHaveLength(0);
+    const zone = () => collectElements(container, (el) => propsOf(el)['data-quiet-hours-timezone'] !== undefined)[0];
+    await act(async () => { (propsOf(zone()).onChange as (e: object) => void)({ target: { value: 'UTC' } }); });
+    await click(pref(container, 'quiet_hours_enabled'));
+    expect(putNotificationSettings).toHaveBeenLastCalledWith({ quiet_hours_enabled: true }, WORKSPACE);
+    expect(propsOf(zone()).value).toBe('UTC');
+    expect(collectElements(container, (el) => propsOf(el)['data-primary'] === 'true')).toHaveLength(1);
+    await click(saveButtons(container)[0]);
+    expect(putNotificationSettings).toHaveBeenLastCalledWith({ quiet_hours_timezone: 'UTC' }, WORKSPACE);
+    expect(saveButtons(container)).toHaveLength(0);
+  });
+
+  test('with the engine switch off, how and what to alert are locked with the reason; quiet hours stay usable', async () => {
+    const client = {
+      getNotificationSettings: vi.fn(async () => sampleSettings({ enabled: false })),
+      putNotificationSettings: vi.fn(async (patch: object) => sampleSettings(patch)),
+    } as unknown as BatonApiClient;
+    const container = await mount(client, true);
+    const copy = MESSAGES.en.settings;
+    for (const key of ['desktop_toast', 'terminal_bell', 'on_waiting_human', 'on_ready_for_final_gate', 'on_failed', 'on_paused']) {
+      const control = pref(container, key);
+      expect(propsOf(control).disabled, key).toBe(true);
+      const reason = collectElements(container, (el) => el.attributes.id === control.attributes['aria-describedby'])[0];
+      expect([copy.prefsDisabled, copy.prefsMasterOff].some((text) => reason.textContent.includes(text)), key).toBe(true);
+    }
+    // Quiet hours also hold back browser notifications and sounds.
+    expect(propsOf(pref(container, 'quiet_hours_enabled')).disabled).toBe(false);
+    await click(pref(container, 'enabled'));
+    expect(propsOf(pref(container, 'on_failed')).disabled).toBe(false);
+  });
+
+  test('409 WORKSPACE_CHANGED keeps the saved value, local edits and refreshes workspace identity', async () => {
     const refreshSpy = vi.spyOn(assistantStore, 'refreshWorkspaceInfo').mockResolvedValue(undefined as never);
     const client = {
       getNotificationSettings: vi.fn(async () => sampleSettings()),
       putNotificationSettings: vi.fn(async () => { throw new ApiError(409, 'Workspace changed', { code: 'WORKSPACE_CHANGED' }); }),
-      testNotifications: vi.fn(async () => ({ channels: [] })),
     } as unknown as BatonApiClient;
 
     const container = await mount(client, true);
-    const toggle = collectElements(container, (el) => propsOf(el)['data-quiet-hours-enabled'] !== undefined)[0];
-    await act(async () => { toggle.dispatchEvent(new Event('click', { bubbles: true })); });
-    const saveBtn = collectElements(container, (el) => propsOf(el)['data-quiet-hours-save'] !== undefined)[0];
-    await act(async () => { saveBtn.dispatchEvent(new Event('click', { bubbles: true })); });
+    const start = collectElements(container, (el) => propsOf(el)['data-quiet-hours-start'] !== undefined)[0];
+    await act(async () => { (propsOf(start).onChange as (e: object) => void)({ target: { value: '21:00' } }); });
+    await click(saveButtons(container)[0]);
     expect(refreshSpy).toHaveBeenCalledTimes(1);
     expect(collectElements(container, (el) => propsOf(el)['data-quiet-hours-note'] === 'err')).toHaveLength(1);
-    expect(collectElements(container, (el) => propsOf(el)['data-quiet-hours-save'] !== undefined)).toHaveLength(1);
+    expect(saveButtons(container)).toHaveLength(1);
+    await click(pref(container, 'on_failed'));
+    expect(pref(container, 'on_failed').attributes['aria-checked']).toBe('true');
   });
 
   test('load error does not display defaults and remote session stays read-only', async () => {
@@ -89,7 +127,7 @@ describe('Notifications settings quiet hours', () => {
       testNotifications: vi.fn(),
     } as unknown as BatonApiClient;
     const errContainer = await mount(errClient, true);
-    expect(collectElements(errContainer, (el) => propsOf(el)['data-quiet-hours-enabled'] !== undefined)).toHaveLength(0);
+    expect(pref(errContainer, 'quiet_hours_enabled')).toBeUndefined();
     expect(errContainer.textContent).toContain('Could not load notification settings.');
 
     act(() => { mountedRoot?.unmount(); });
@@ -99,7 +137,7 @@ describe('Notifications settings quiet hours', () => {
       testNotifications: vi.fn(),
     } as unknown as BatonApiClient;
     const remoteContainer = await mount(remoteClient, false);
-    const toggle = collectElements(remoteContainer, (el) => propsOf(el)['data-quiet-hours-enabled'] !== undefined)[0];
-    expect(propsOf(toggle).disabled).toBe(true);
+    expect(propsOf(pref(remoteContainer, 'quiet_hours_enabled')).disabled).toBe(true);
+    expect(remoteContainer.textContent).toContain(MESSAGES.en.settings.quietHoursLocalOnly);
   });
 });

@@ -3,10 +3,9 @@ import type { BatonApiClient, RegressionSettings } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Badge } from '../ui/badge';
-import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
 import { PtyQuotaProbeSetting } from './PtyQuotaProbeSetting';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 
 interface Props {
   client: Pick<BatonApiClient, 'getRegressionSettings' | 'setRegressionAcceleration'
@@ -53,9 +52,7 @@ export function RegressionSetting({ client, onToast }: Props) {
     && ['plan', 'dispatch', 'discovery', 'receipt'].every(key => runtime.protections.includes(key));
   return (
     <SettingsGroup id="settings-advanced" title={copy.title} loading={!settings && !failed}>
-      {failed && <SettingsRow label={<span role="alert">{copy.loadFailed}</span>}>
-        <Button size="sm" variant="outline" onClick={() => setAttempt(attempt + 1)}>{copy.retry}</Button>
-      </SettingsRow>}
+      {!settings && <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt(attempt + 1)} />}
       {settings && <SettingsRow label={copy.label} htmlFor={id}
         description={<span id={id + '-help'}>{settings.enabled ? copy[settings.platform] : copy.off} {copy.next}</span>}>
         <Switch id={id} aria-label={copy.label} aria-describedby={id + '-help'} checked={settings.enabled}
