@@ -2108,6 +2108,43 @@ function messages(locale: Locale) {
   const text = textFor(locale);
   return {
     unattended: unattendedMessages(locale),
+    launch: {
+      reviewSeparation: {
+        title: text('Review separation', '审核职责分离'),
+        relaxed: text('Relaxed', '宽松'),
+        default: text('Default', '默认'),
+        strict: text('Strict', '严格'),
+        relaxedHint: text('Writers may review their own changes.', '允许编写模型审核自己的改动。'),
+        defaultHint: text('Use a different milestone reviewer from the last integrated writer.', '里程碑审核模型须与最后写入并合入代码的模型不同。'),
+        strictHint: text('Exclude all writers from task and milestone reviews within their scope.', '任务和里程碑审核均排除相应范围内所有写过代码的模型。'),
+        inactive: text('Too few eligible models to enforce separation.', '可用模型不足，暂不执行分离策略。'),
+        upgrade: text('We recommend default separation for this existing project.', '建议为这个旧项目启用默认分离策略。'),
+        useDefault: text('Use default', '启用默认策略'),
+        dismiss: text('Do not remind me again', '不再提醒'),
+        converge: text('Apply suggested reviewers', '一键调整审核阵容'),
+        unresolved: text('Some conflicts still need a reviewer.', '部分冲突仍需手动选择审核模型。'),
+        saving: text('Saving review policy...', '正在保存审核策略…'),
+        saveFailed: text('Could not save the review policy.', '审核策略保存失败。'),
+      },
+    },
+    nodeModel: {
+      reviewSeparation: {
+        title: text('Review conflicts', '审核冲突'),
+        self_review: text('The writer cannot review its own changes.', '编写模型不能审核自己的改动。'),
+        cross_node: text('The reviewer also wrote code in an upstream node.', '审核模型参与了上游节点的代码编写。'),
+        unsatisfiable: text('No eligible reviewer is available.', '没有符合要求的审核模型。'),
+        alternatives: text('Suggested reviewers', '建议的审核模型'),
+        previewFailed: text('Could not check review conflicts.', '无法检查审核冲突。'),
+      },
+    },
+    signoff: {
+      reviewSeparation: {
+        waived: {
+          title: text('One-time review separation waiver', '单次审核分离豁免'),
+          detail: text('A person allowed the same model to perform a separate review for this round.', '本轮经人工授权，允许同一模型另行执行审核。'),
+        },
+      },
+    },
     approvalPolicy: approvalPolicyMessages(locale),
     settings: locale === 'en' ? SETTINGS_EN : SETTINGS_ZH,
     palette: locale === 'en' ? PALETTE_EN : PALETTE_ZH,
@@ -3670,6 +3707,15 @@ function messages(locale: Locale) {
       },
     },
     lab: {
+      reviewSeparation: {
+        title: text('Review separation', '审核职责分离'),
+        upstreamWriters: text('Upstream writers', '上游编写节点'),
+        notEvaluated: text('Not evaluated', '未评估'),
+        unrestricted: text('Unrestricted', '不限制'),
+        unknown: text('Insufficient model information', '模型信息不足'),
+        conflict: text('Review conflict', '审核冲突'),
+        ok: text('Separated', '已分离'),
+      },
       banner: text('Lab: design and rehearse workflows here. Nothing actually runs or touches your project files.', '实验室：用于设计与推演工作流，不会实际执行或改动项目文件。'),
       launchWithLineup: text('Use this lineup in Blueprint', '使用该阵容创建蓝图'),
     },

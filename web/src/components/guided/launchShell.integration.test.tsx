@@ -7,6 +7,7 @@ import { LAUNCH_NOW_SEC, launchDom } from '../../testSupport/launch';
 import { collectElements, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
+import type { ReviewSettings } from './reviewSeparation';
 import { LaunchPolicySlot } from './LaunchPolicySlot';
 import { SceneModeOffer } from './SceneModeOffer';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
@@ -25,8 +26,9 @@ const roles = { brainstorm_and_final_gate: 'codex_sub', critical_executor: 'code
 
 const LINEUP = { roles, model_overrides: {} };
 
-async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], provider = 'codex_sub', projectLock = false) {
-  const roles = { ...LINEUP.roles, critical_executor: provider };
+async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], provider = 'codex_sub', projectLock = false, reviewPolicy?: 'relaxed' | 'strict') {
+  const reviewEnabled = !!reviewPolicy;
+  const roles = { ...LINEUP.roles, critical_executor: provider, ...reviewEnabled && { milestone_reviewer: provider } };
   const team = { ...LINEUP, roles };
   const { doc, render } = launchDom();
   vi.useFakeTimers({ now: LAUNCH_NOW_SEC * 1000, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -43,7 +45,11 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
     open_human_gate: null, open_drawer: null,
   };
   vi.spyOn(client, 'cachedQuotas').mockReturnValue(quotas);
+  const identity = { path: workspace.path, generation: 7 };
   vi.spyOn(client, 'getGuidedSession').mockResolvedValue(session);
+  vi.spyOn(client, 'previewLaunchReview').mockImplementation(async (_, policy) => ({
+    policy, active: true, conflicts: [], alternatives: {}, disabled_reasons: {},
+  }));
   let saved = session;
   vi.spyOn(client, 'saveGuidedSession').mockImplementation(async patch => {
     saved = { ...saved, workflow: { ...saved.workflow, ...patch.workflow, lineup: saved.workflow.lineup } };
@@ -66,9 +72,13 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
     ...team, profile_id: null, profile_name: null, updated_at: 1,
   } });
   vi.spyOn(client, 'getRolesConfig').mockResolvedValue({
+    ...(reviewEnabled && { workspace: identity }),
     budget_profile: 'balanced', config_path: '', providers: {}, model_catalog: [],
-    policies: { subscription_only: projectLock, approval_policy: { gates: [], preset: 'custom' } },
-    roles: { critical_executor: { provider, model: 'test', fallback: [projectLock ? 'openai_http:model' : 'codex_sub:model'] } },
+    policies: { ...(reviewEnabled && { review_separation: reviewPolicy, review_separation_defaulted: reviewPolicy === 'relaxed' }),
+      subscription_only: projectLock, approval_policy: { gates: [], preset: 'custom' } },
+    roles: { ...reviewEnabled && { milestone_reviewer: { provider, model: 'test', fallback: [] },
+      brainstorm_and_final_gate: { provider, model: 'test', fallback: [] } },
+      critical_executor: { provider, model: 'test', fallback: [projectLock ? 'openai_http:model' : 'codex_sub:model'] } },
     limits: { max_invocations: 20, max_model_minutes: 0, max_reported_cost_usd: 0 },
   });
   const readiness = checkRfcReadiness(RFC);
@@ -89,7 +99,9 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], p
     liveNowSec: LAUNCH_NOW_SEC, onFollowRun: vi.fn() };
   function Shell(changes: Partial<GuidedWorkbenchProps>) {
     const [subscriptionOnly, setSubscriptionOnly] = useState<boolean>();
+    const [reviewSeparation, setReviewSeparation] = useState<ReviewSettings>();
     return <GuidedWorkbench {...props} subscriptionOnly={subscriptionOnly}
+      reviewSeparation={reviewSeparation} setReviewSeparation={setReviewSeparation}
       policySlot={slot => <LaunchPolicySlot {...slot} locale="en" onToggle={setSubscriptionOnly} />} {...changes} />;
   }
   const show = (changes: Partial<GuidedWorkbenchProps> = {}) => render(<Shell {...changes} />);
@@ -262,6 +274,72 @@ async function confirmWithPolicy(provider?: string) {
   expect(control.getAttribute('aria-checked')).toBe('true');
   return { ...shell, start, control };
 }
+
+test('Lab 带入蓝图后使用实际接纳的阵容预检', async () => {
+  const { client, show } = await mountShell(repo, [], 'codex_sub', false, 'strict');
+  const done = vi.fn();
+  await show({ labLineup: { token: 123, mode: 'overnight', roles: { milestone_reviewer: 'codex_sub' },
+    model_overrides: { milestone_reviewer: 'codex_sub:gpt-6.2-sol@high' } }, onLabLineupDone: done });
+  expect(done).toHaveBeenCalledOnce();
+  expect(client.previewLaunchReview).toHaveBeenCalledWith(expect.objectContaining({
+    roles: expect.objectContaining({ critical_executor: 'codex_sub' }),
+    model_overrides: expect.objectContaining({ milestone_reviewer: expect.stringContaining('codex_sub:gpt-6.2-sol') }),
+  }), 'strict', false, { path: repo.path, generation: 7 });
+});
+
+test('审核阵容收敛后重新预检并按新阵容发车', async () => {
+  const { click, primary, client, find } = await mountShell(repo, [], 'codex_sub', false, 'strict');
+  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+  const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
+  const replacement = 'codex_sub:gpt-6.2-sol@high';
+  vi.mocked(client.previewLaunchReview).mockResolvedValueOnce({
+    policy: 'strict', active: true, disabled_reasons: {}, alternatives: { milestone_reviewer: [replacement] },
+    conflicts: [{ node_id: 'milestone_reviewer', kind: 'cross_node', detail: '', suggestions: [replacement] }],
+  });
+  await click(primary()[0]);
+  const [apply] = collectElements(find('launch-policy__conflicts'), el => el.tagName === 'BUTTON');
+  await click(apply);
+  const updated = expect.objectContaining({ model_overrides: expect.objectContaining({
+    milestone_reviewer: expect.stringContaining('codex_sub:gpt-6.2-sol'),
+  }) });
+  expect(client.previewLaunchReview).toHaveBeenCalledWith(updated, expect.anything(), false, expect.anything());
+  await click(primary()[0]);
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ lineup: updated }));
+});
+
+test('旧项目切换到严格策略后，发车和重试沿用已保存的策略', async () => {
+  const { click, primary, client, find } = await mountShell(repo, [], 'codex_sub', false, 'relaxed');
+  const put = vi.spyOn(client, 'putConfigReviewSeparation').mockResolvedValue({ review_separation: 'strict' });
+  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+  const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
+  await click(primary()[0]);
+  expect(find('launch-policy__upgrade')).toBeDefined();
+  const [strict] = collectElements(find('launch-policy__segmented'),
+    el => el.getAttribute('role') === 'radio' && el.textContent === MESSAGES.en.launch.reviewSeparation.strict);
+  await click(strict);
+  expect(put).toHaveBeenCalledWith('strict', { path: repo.path, generation: 7 });
+  expect(client.previewLaunchReview).toHaveBeenLastCalledWith(expect.anything(), 'strict', false, expect.anything());
+  expect(find('launch-policy__upgrade')).toBeUndefined();
+  await click(primary()[0]);
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ review_separation: 'strict' }));
+  await click(primary()[0]);
+  expect(start.mock.calls[1][0]).toEqual(start.mock.calls[0][0]);
+});
+
+test('生产构建包含发车策略控件和审查分离预检', async () => {
+  // 独立工作树需要为随后的 gzip 预算检查生成真实入口包，保留已有输出目录中的其他文件。
+  vi.stubEnv('NODE_ENV', 'production');
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const { build } = await import('vite');
+  const result = await build({
+    configLoader: 'runner', logLevel: 'error', build: { emptyOutDir: false },
+  });
+  const modules = [result].flat().flatMap(bundle => 'output' in bundle
+    ? bundle.output.flatMap(item => item.type === 'chunk' ? item.moduleIds : []) : []);
+  for (const file of ['LaunchPolicySlot.tsx', 'reviewSeparation.ts']) {
+    expect(modules.some(id => id.endsWith('/guided/' + file)), file).toBe(true);
+  }
+}, 60_000);
 
 test('subscription switch freezes the lock for launch and retry', async () => {
   const { click, primary, start, control } = await confirmWithPolicy();

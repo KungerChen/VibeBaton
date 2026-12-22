@@ -67,7 +67,9 @@ import {
   compileLineAnnotations,
   compiledAnnotationsTooLong,
   useSignoffAnnotations,
+  waivedAnnotations,
   type LineAnnotation,
+  type WaivedAnnotation,
 } from './signoffAnnotations';
 
 /** One finished deliverable/task summary shown clearly to users at sign-off. */
@@ -203,6 +205,7 @@ export interface SignOffLineage {
   preMergeSha: string | null;
   chain?: LineageRevision[];
   approvalActivity?: ApprovalActivityCounts;
+  waivedAnnotations?: WaivedAnnotation[];
   human_interventions?: HumanInterventions;
   /** A backend response may provide these when the base has advanced. */
   guidance?: string;
@@ -325,6 +328,7 @@ export async function loadSignOffLineage(
   const payload = approval?.kind === 'final_gate_approved'
     ? eventPayload(approval.payload) ?? eventPayload(approval.payload_json) : null;
   const approvalActivity = signOffApprovalActivity(snapshot.events);
+  const waived = waivedAnnotations(snapshot.events);
   const { unattended } = snapshot;
   if (unattended?.actions.some(action => !seen.has(action.run_id))
     || (!unattended && snapshot.events.some(event => event.kind === 'unattended_snapshot'))) {
@@ -341,6 +345,7 @@ export async function loadSignOffLineage(
     mergedSha: stringField(payload?.merged_commit),
     preMergeSha: stringField(payload?.pre_merge_head),
     ...(approvalActivity ? { approvalActivity } : {}),
+    ...(waived.length > 0 ? { waivedAnnotations: waived } : {}),
     ...(snapshot.human_interventions !== undefined
       ? { human_interventions: snapshot.human_interventions }
       : {}),
@@ -603,6 +608,10 @@ export function useGuidedSignOffView({
 }: GuidedSignOffPanelProps) {
   const copy = MESSAGES[locale].guided.signOff;
   const m3 = MESSAGES[locale].guided.m3;
+  const waivedCopy = MESSAGES[locale].signoff.reviewSeparation.waived;
+  const waiverLabels = locale === 'zh'
+    ? { node: '节点', round: '轮次', model: '模型', actor: '操作者' }
+    : { node: 'Node', round: 'Round', model: 'Model', actor: 'Actor' };
   const digest = summarizeSignOff(summary, locale);
   const expressionStyle = useExpressionStyle();
   const [note, setNote] = useState('');
@@ -795,6 +804,7 @@ export function useGuidedSignOffView({
   const costDisplay = formatReportedUsd(summary.totalCostUsd, locale);
   const costCoverage = usageCoverage(summary.usage, locale);
   const interventions = context?.human_interventions;
+  const waivers = context?.waivedAnnotations ?? [];
   const evidence = evidenceState?.runId === runId ? evidenceState.value ?? undefined : undefined;
   landingState.current = {
     // An error from an earlier run must not count as this run's answer.
@@ -1437,6 +1447,36 @@ export function useGuidedSignOffView({
             </div>
           ) : null}
         </div>
+
+        {waivers.length > 0 ? (
+          <section className="guided-sign-off__waivers" aria-label={waivedCopy.title}>
+            <h3 className="guided-sign-off__files-title">{waivedCopy.title}</h3>
+            <p className="guided-sign-off__report-state">{waivedCopy.detail}</p>
+            <ul className="guided-sign-off__waiver-list">
+              {waivers.map((item, index) => (
+                <li key={`${item.node}\u0000${item.round}\u0000${item.model}\u0000${item.actor}\u0000${index}`}
+                  className="guided-sign-off__waiver">
+                  <span className="guided-sign-off__waiver-field">
+                    <span className="guided-sign-off__waiver-label">{waiverLabels.node}</span>
+                    <code data-term-skip="true">{item.node}</code>
+                  </span>
+                  <span className="guided-sign-off__waiver-field">
+                    <span className="guided-sign-off__waiver-label">{waiverLabels.round}</span>
+                    <span>{item.round}</span>
+                  </span>
+                  <span className="guided-sign-off__waiver-field">
+                    <span className="guided-sign-off__waiver-label">{waiverLabels.model}</span>
+                    <code data-term-skip="true">{item.model}</code>
+                  </span>
+                  <span className="guided-sign-off__waiver-field">
+                    <span className="guided-sign-off__waiver-label">{waiverLabels.actor}</span>
+                    <span>{item.actor}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
         {changed && !isApproved && <p role="alert" className="guided-sign-off__error">
           {MESSAGES[locale].unattended.UNATTENDED_CHECKLIST_CHANGED}

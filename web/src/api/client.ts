@@ -330,7 +330,7 @@ export interface RestartStudioResult {
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
   unattended?: UnattendedSettings;
   /** Absent on pre-policy servers. */
-  policies?: RolesConfigUpdateResult['policies'] & { subscription_only?: boolean };
+  policies?: RolesConfigUpdateResult['policies'] & { subscription_only?: boolean; review_separation?: ReviewSeparationPolicy; review_separation_defaulted?: boolean };
   /** The workspace these values were read from; form saves send it back so a switched server refuses them. */
   workspace?: WorkspaceIdentity;
   /** Server-discovered provider display names (e.g. local DSH channels). */
@@ -1270,6 +1270,7 @@ export type GuidedLaunchRunRequest = Omit<LaunchRunRequest, 'role_providers' | '
   locale?: 'zh' | 'en';
   subscription_only?: boolean;
   approval_policy?: ApprovalPolicyInput;
+  review_separation?: ReviewSeparationPolicy;
   panelists?: readonly Pick<PanelSpecialist, 'id' | 'provider' | 'model'>[];
   cross_review?: boolean;
   cross_review_snapshot?: CrossReviewSnapshot;
@@ -1974,6 +1975,36 @@ export type PutNodeModelRequest =
   | { node_kind: 'task'; target_id: string; execute_model: string | null; review_model: string | null }
   | { node_kind: 'milestone'; target_id: string; review_model: string | null; fix_model: string | null };
 
+export type ReviewSeparationPolicy = 'relaxed' | 'default' | 'strict';
+
+export interface ReviewSeparationConflict {
+  node_id: string;
+  kind: 'self_review' | 'cross_node' | 'unsatisfiable';
+  detail: string;
+  suggestions: string[];
+}
+
+export interface ReviewSeparationPreview {
+  policy: ReviewSeparationPolicy;
+  active: boolean;
+  conflicts: ReviewSeparationConflict[];
+  alternatives: Record<string, string[]>;
+  disabled_reasons: Record<string, Record<string, string>>;
+}
+
+export interface GraphValidateReviewSeparation {
+  policy: ReviewSeparationPolicy;
+  evaluated: boolean;
+  nodes: Array<{
+    node_id: string;
+    upstream_writers: string[];
+    status: 'unrestricted' | 'unknown' | 'conflict' | 'ok';
+  }>;
+}
+
+export type NodeModelChanges = Record<string, Partial<Record<'execute_model' | 'review_model' | 'fix_model', string | null>>>;
+type GraphValidationResponse = GraphValidationResult & { review_separation?: GraphValidateReviewSeparation };
+
 export type RevisionResult = FinalizeResult & LaunchWarnings & {
   unattended?: PhaseBudget;
   action: 'revise'; status: 'SUPERSEDED'; revisions_path: string;
@@ -2300,9 +2331,15 @@ export class BatonApiClient {
     return graph;
   }
 
-  async validate(graph: WorkflowGraph): Promise<GraphValidationResult> {
+  validate(graph: WorkflowGraph, includeReviewSeparation = false): Promise<GraphValidationResponse> {
+    return this.validateGraph(graph, includeReviewSeparation);
+  }
+
+  async validateGraph(graph: WorkflowGraph, includeReviewSeparation = false): Promise<GraphValidationResponse> {
     if (this.mode === 'demo') return validateGraph(graph);
-    return this.requestJson('/api/graph/validate', { method: 'POST', body: { graph } });
+    return this.requestJson('/api/graph/validate', {
+      method: 'POST', body: includeReviewSeparation === true ? { graph, include_review_separation: true } : { graph },
+    });
   }
 
   async simulate(graph: WorkflowGraph, scenario: Scenario): Promise<SimulationResult> {
@@ -3150,6 +3187,26 @@ export class BatonApiClient {
   }
 
   /** The models chosen by hand for the run's tasks and milestones; the standalone demo has none and allows no change. */
+  previewLaunchReview(lineup: WorkflowLineup, policy: ReviewSeparationPolicy, subscriptionOnly: boolean, workspace: WorkspaceIdentity): Promise<ReviewSeparationPreview> {
+    return this.requestJson('/api/runs/review-preview', {
+      method: 'POST', body: { lineup, review_separation: policy, subscription_only: subscriptionOnly, expected_workspace: workspace },
+    });
+  }
+
+  previewNodeModels(
+    runId: string, changes: PutNodeModelRequest | NodeModelChanges, expectedWorkspace: WorkspaceIdentity | string | undefined = this.runWorkspace,
+  ): Promise<ReviewSeparationPreview> {
+    return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/node-models/preview`, {
+      method: 'POST', body: { changes, expected_workspace: expectedWorkspace },
+    });
+  }
+
+  putConfigReviewSeparation(policy: ReviewSeparationPolicy, expectedWorkspace = this.runWorkspace): Promise<{ review_separation: ReviewSeparationPolicy }> {
+    return this.requestJson('/api/config/review-separation', {
+      method: 'PUT', body: { review_separation: policy, expected_workspace: expectedWorkspace },
+    });
+  }
+
   getNodeModels(runId: string): Promise<NodeModelsResponse> {
     if (this.mode === 'demo') {
       return Promise.resolve({ run_id: runId, editable: false, tasks: [], milestones: [], options: { execute: [], review: [] } });

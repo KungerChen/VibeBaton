@@ -1,11 +1,13 @@
 import { LoaderCircle } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
-import type { BatonApiClient } from '../../api/client';
+import type { BatonApiClient, GraphValidateReviewSeparation } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import type { DoctorRoleRequest, DoctorRoleResult, WorkflowEdge, WorkflowNode } from '../../types/graph';
+import { reviewSeparationForNode, type LabReviewSeparation } from '../lab/useLabState';
 import { resolveDoctorTarget, serializeModelPin } from '../nodes/readiness';
 import type { NodeDoctorProps, LabInspectorProps } from '../types';
+import { Badge, type BadgeProps } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
 import { Input, Label } from '../ui/input';
@@ -160,10 +162,57 @@ type NodeEditorProps = Pick<LabInspectorProps, 'mode' | 'onUpdateNode' | 'onToas
   client: Pick<BatonApiClient, 'doctorRole'>;
   node: WorkflowNode;
   providerListId: string;
+  reviewSeparation?: LabReviewSeparation | null;
 };
 
+type ReviewSeparationStatus = GraphValidateReviewSeparation['nodes'][number]['status'];
+const REVIEW_NODE_TYPES = new Set(['gate_node', 'merge_node', 'router_node', 'reviewer_node']);
+const REVIEW_STATUS_VARIANT: Record<ReviewSeparationStatus, BadgeProps['variant']> = {
+  unrestricted: 'outline',
+  unknown: 'waiting',
+  conflict: 'failed',
+  ok: 'passed',
+};
+
+function ReviewSeparationPanel({ nodeId, reviewSeparation }: {
+  nodeId: string;
+  reviewSeparation: LabReviewSeparation;
+}) {
+  const { messages } = useI18n();
+  const copy = messages.lab.reviewSeparation;
+  const entry = reviewSeparation.evaluated
+    ? reviewSeparation.nodes.find(({ node_id }) => node_id === nodeId)
+    : undefined;
+  return (
+    <div className="grid gap-1.5 rounded-xl border border-border bg-muted/30 p-3" data-review-separation>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-text-strong">{copy.title}</span>
+        <Badge variant={!reviewSeparation.evaluated ? 'outline' : entry ? REVIEW_STATUS_VARIANT[entry.status] : 'outline'}>
+          {!reviewSeparation.evaluated ? copy.notEvaluated : entry ? copy[entry.status] : copy.unknown}
+        </Badge>
+      </div>
+      {reviewSeparation.evaluated && (
+        <div className="grid gap-1">
+          <span className="text-xs text-muted-foreground">{copy.upstreamWriters}</span>
+          {entry && entry.upstream_writers.length > 0 ? (
+            <ul className="m-0 flex list-none flex-wrap gap-1 p-0">
+              {entry.upstream_writers.map((writer) => (
+                <li key={writer} className="rounded bg-muted px-1.5 py-0.5 text-xs text-text-strong">
+                  {writer}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <span className="text-xs text-muted-foreground">—</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function NodeEditor({
-  node, mode, client, providerListId, onUpdateNode, doctorTargets, onDoctorResult,
+  node, mode, client, providerListId, onUpdateNode, doctorTargets, onDoctorResult, reviewSeparation,
 }: NodeEditorProps) {
   const { messages } = useI18n();
   const pinId = useId();
@@ -179,6 +228,8 @@ export function NodeEditor({
   const target = resolveDoctorTarget({ ...modelFields, pinned: isPinned, assigned_model: assignedModel }, doctorTargets);
   const { request } = target;
   const hasLoopField = type === 'gate_node' || type === 'reviewer_node' || maxLoops !== undefined;
+  const showsReviewSeparation = REVIEW_NODE_TYPES.has(type) || role === 'milestone_reviewer';
+  const resolvedReviewSeparation = reviewSeparation ?? reviewSeparationForNode(node) ?? { evaluated: false };
 
   function updateModel(patch: Pick<DoctorRoleRequest, 'provider' | 'model'>) {
     const next = resolveDoctorTarget({
@@ -259,6 +310,12 @@ export function NodeEditor({
               type="number"
               value={typeof maxLoops === 'number' ? maxLoops : undefined}
               onCommit={(value) => onUpdateNode(id, { max_loops: value })}
+            />
+          )}
+          {showsReviewSeparation && (
+            <ReviewSeparationPanel
+              nodeId={id}
+              reviewSeparation={resolvedReviewSeparation}
             />
           )}
           <p className="m-0 text-xs leading-snug text-muted-foreground">

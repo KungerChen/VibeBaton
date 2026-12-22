@@ -2,12 +2,13 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ApiError, type NodeModelsResponse, type PutNodeModelRequest, type SceneTargetOption } from '../../api/client';
+import { ApiError, type NodeModelsResponse, type PutNodeModelRequest, type ReviewSeparationConflict, type ReviewSeparationPreview, type SceneTargetOption } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { closeAllOverlays } from '../../lib/overlay';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { manualModelsTitle, NodeModelEditor, nodeModelText, type NodeModelEditorProps } from './NodeModelEditor';
+import { describeConflict } from './reviewSeparation';
 
 const EN = MESSAGES.en.guided.relay.nodeModels;
 const ZH = MESSAGES.zh.guided.relay.nodeModels;
@@ -33,6 +34,7 @@ afterEach(() => {
   if (root) act(() => root!.unmount());
   root = undefined;
   closeAllOverlays();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -114,6 +116,7 @@ async function mount(overrides: Partial<NodeModelEditorProps> = {}) {
         labels, groups, savedLabel: saved ? optionLabel(saved) : undefined,
         ids: rows().map((row) => row.getAttribute('data-model-picker-option') ?? row.getAttribute('data-model-picker-row') ?? ''),
         texts: rows().map((row) => row.textContent ?? ''),
+        disabled: rows().map((row) => row.getAttribute('aria-disabled') === 'true'),
       };
       await closePicker(name);
       return result;
@@ -320,6 +323,93 @@ describe('NodeModelEditor', () => {
     for (const text of [ZH.taskTitle, ZH.executeModel, ZH.taskReviewModel, ZH.taskReviewNote, ZH.useDefault, ZH.apply, ZH.reset]) {
       expect(editor.container.textContent).toContain(text);
     }
+  });
+
+  test('review separation marks disallowed reviewers with their reason and keeps them unpicked', async () => {
+    const preview: ReviewSeparationPreview = {
+      policy: 'strict', active: true, conflicts: [], alternatives: {},
+      disabled_reasons: { 'M1-T2': { [OPUS.model]: 'Same-node self review is blocked' } },
+    };
+    const editor = await mount({
+      current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' },
+      reviewSeparationPreview: preview,
+    });
+    const menu = await editor.modelMenu('review_model');
+    const opus = menu.ids.indexOf('claude_sub:claude-opus-5-5');
+    const sol = menu.ids.indexOf('codex_sub:gpt-6.2-sol');
+    expect(opus).toBeGreaterThanOrEqual(0);
+    expect(menu.texts[opus]).toContain('Same-node self review is blocked');
+    expect(menu.disabled[opus]).toBe(true);
+    expect(menu.disabled[sol]).toBe(false);
+    const execute = await editor.modelMenu('execute_model');
+    expect(execute.disabled.every((disabled) => disabled === false)).toBe(true);
+    await editor.chooseModel('review_model', 'claude_sub:claude-opus-5-5');
+    expect(editor.disabled('apply')).toBe(true);
+  });
+
+  test('a changed choice asks for a debounced preview of the whole node choice', async () => {
+    vi.useFakeTimers();
+    try {
+      const onRequestPreview = vi.fn((_changes: PutNodeModelRequest) => undefined);
+      const editor = await mount({ onRequestPreview });
+      expect(onRequestPreview).not.toHaveBeenCalled();
+      await editor.chooseModel('execute_model', 'claude_sub:claude-opus-5-5');
+      await editor.chooseEffort('execute_model', 'max');
+      expect(onRequestPreview).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+        await Promise.resolve();
+      });
+      expect(onRequestPreview).toHaveBeenCalledExactlyOnceWith({
+        node_kind: 'task', target_id: 'M1-T2', execute_model: 'claude_sub:claude-opus-5-5@max', review_model: null,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('a preview conflict renders its description and suggested reviewer buttons that replace the model', async () => {
+    const conflict: ReviewSeparationConflict = {
+      node_id: 'M1-T2', kind: 'self_review', detail: 'same model writes and reviews', suggestions: [SOL.model],
+    };
+    const preview: ReviewSeparationPreview = {
+      policy: 'strict', active: true,
+      conflicts: [conflict],
+      alternatives: { 'M1-T2': [SOL.model] },
+      disabled_reasons: { 'M1-T2': { [OPUS.model]: 'Same-node self review is blocked' } },
+    };
+    const editor = await mount({
+      current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' },
+      reviewSeparationPreview: preview,
+    });
+    expect(editor.container.textContent).toContain(MESSAGES.en.nodeModel.reviewSeparation.title);
+    expect(editor.container.textContent).toContain(describeConflict('en', conflict));
+    expect(editor.container.textContent).toContain(MESSAGES.en.nodeModel.reviewSeparation.alternatives);
+    const [suggest] = collectElements(editor.container, (el) => el.tagName === 'BUTTON'
+      && el.getAttribute('data-action') === 'suggest-review-model');
+    expect(suggest.textContent).toContain('GPT-6.2 Sol');
+    await act(async () => { (propsOf(suggest).onClick as () => void)(); });
+    expect(await editor.selectedModel('review_model')).toBe('codex_sub:gpt-6.2-sol');
+    await editor.click('apply');
+    expect(editor.onSave).toHaveBeenCalledExactlyOnceWith({
+      node_kind: 'task', target_id: 'M1-T2', execute_model: 'claude_sub:claude-opus-5-5@high',
+      review_model: 'codex_sub:gpt-6.2-sol@medium',
+    });
+  });
+
+  test('a 409 review separation refusal shows the conflict text in the existing error line', async () => {
+    const conflict: ReviewSeparationConflict = {
+      node_id: 'M1-T2', kind: 'self_review', detail: 'same model writes and reviews', suggestions: [SOL.model],
+    };
+    const editor = await mount();
+    editor.onSave.mockRejectedValueOnce(new ApiError(409, 'Review separation conflict', {
+      code: 'REVIEW_SEPARATION_CONFLICT', conflicts: [conflict] as unknown as string[],
+    }));
+    await editor.chooseModel('review_model', 'claude_sub:claude-opus-5-5');
+    await editor.click('apply');
+    const alert = () => collectElements(editor.container, (el) => el.getAttribute('role') === 'alert')[0]?.textContent;
+    expect(alert()).toBe(describeConflict('en', conflict));
+    expect(await editor.selectedModel('review_model')).toBe('claude_sub:claude-opus-5-5');
   });
 });
 
