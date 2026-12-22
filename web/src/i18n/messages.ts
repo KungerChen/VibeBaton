@@ -2934,9 +2934,9 @@ function messages(locale: Locale) {
         rescan: text('Rescan', '重新扫描'),
         scanning: text('Scanning this computer...', '正在扫描本机……'),
         scanSummary: (ready: number, total: number) =>
-          locale === 'en' ? `${ready}/${total} ready` : `已就绪 ${ready}/${total}`,
+          locale === 'en' ? `${ready}/${total} set up` : `已配置 ${ready}/${total}`,
         filterAll: text('All', '全部'),
-        filterReady: text('Ready', '已就绪'),
+        filterReady: text('Set up', '已配置'),
         filterNeedsSetup: text('Needs setup', '待配置'),
         install: text('Install', '安装'),
         installing: text('Installing...', '正在安装……'),

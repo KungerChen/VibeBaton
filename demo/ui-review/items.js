@@ -1,7 +1,7 @@
 // 审核清单。before 是旧版现象，after 是新版做法，steps 是在右边真实页面里怎么看。
 const SCENES = { running: '施工中', failed: '运行失败', waiting: '待决：越界请求 + 里程碑验收', two: '待决：两个任务同时', ready: '等待验收', blueprint: '蓝图（没有运行）', fresh: '全新项目' };
 const run = (scene, stage = 'build', more = '') => (runs) => `#/run/${runs[scene]}/${stage}${more}`;
-const set = (section) => () => `#/settings/${section}`;
+const set = (section, group) => () => `#/settings/${section}${group ? `?group=${group}` : ''}`;
 const ITEMS = [
   { id: 'U5', no: 'U5', batch: '施工页', title: '画布一打开就看得清', scene: 'running', at: run('running'), tools: ['advance'],
     before: '8 个任务时整图缩到约 0.2 倍，节点文字读不出来。', after: '先对准正在进行、出错或等你决定的节点，字能直接看清。要看全貌用小地图或「适应画面」。（要你拍板：默认看当前节点，还是看全貌）',
@@ -59,16 +59,16 @@ const ITEMS = [
     steps: ['点「断开连接」，这会真的停掉后端。等几秒看顶部。', '点「恢复连接」，提示应当消失。'] },
   { id: 'U10', no: 'U10', batch: '设置', title: '填错了存不进去', scene: 'blueprint', at: set('assistant'),
     before: '助手高级设置填了不允许的值，提示已保存，实际还是旧值。', after: '字段旁写明范围。填错时标红说明原因，不能保存。',
-    steps: ['展开高级设置，把一个数字改得很大。', '试着保存，看提示。'] },
-  { id: 'U11', no: 'U11', batch: '设置', title: '加载失败看得见，也能重试', scene: 'blueprint', at: set('providers'), fail: ['/api/credentials', '/api/remote-auth/config'],
+    steps: ['往下滚，展开「高级」，把一个数字改得很大。', '试着保存，看提示。'] },
+  { id: 'U11', no: 'U11', batch: '设置', title: '加载失败看得见，也能重试', scene: 'blueprint', at: set('providers', 'credentials'), fail: ['/api/credentials', '/api/remote-auth/config'],
     before: 'API 密钥和远程访问加载失败时，整组消失或只剩空卡。', after: '写明没加载出来，并给「重试」。',
     steps: ['这一条已经让接口失败，找 API 密钥那一组。', '点「让接口恢复正常」，再点页面里的「重试」。'] },
   { id: 'U12', no: 'U12', batch: '设置', title: '错误提示不会自己溜走', scene: 'blueprint', at: set('notifications'), fail: ['/api/notifications/settings'],
     before: '错误提示 3 秒后消失，不能关也找不回。', after: '错误一直留着，直到你关掉。成功提示照旧自动消失。',
     steps: ['先点「让接口恢复正常」，等页面加载出来。', '再点「让接口加载失败」，然后拨一个开关触发错误。', '等 5 秒，提示应当还在，点关闭才消失。'] },
-  { id: 'U13', no: 'U13', batch: '设置', title: '危险操作先确认', scene: 'blueprint', at: set('providers'),
+  { id: 'U13', no: 'U13', batch: '设置', title: '危险操作先确认', scene: 'blueprint', at: set('providers', 'credentials'),
     before: '清除密钥、删除阵容、吊销全部手机，点一下就生效。', after: '清除和吊销先确认，写清后果。删除阵容后可以撤销。',
-    steps: ['随便填一个假密钥保存，再点清除。', '到「项目」或「数据」里保存一个阵容，删除后点撤销。'] },
+    steps: ['随便填一个假密钥保存，再点清除。', '到「本机数据」找到已保存的阵容，删除后点撤销。没有的话先在蓝图里保存一个。'] },
   { id: 'U16', no: 'U16', batch: '设置', title: '通知设置重新分组', scene: 'blueprint', at: set('notifications'),
     before: '总开关夹在「安静时段」里，关着时下面 7 个开关还亮着。', after: '分成提醒方式、提醒哪些事、安静时段。总开关在最上面，关掉后下面跟着停用。',
     steps: ['看三组是否一眼能懂。', '拨动总开关，看下面的变化。'] },
@@ -77,7 +77,7 @@ const ITEMS = [
     steps: ['从上往下扫一遍工具状态。', '展开一个工具看详情。'] },
   { id: 'U22', no: 'U22', batch: '设置', title: '开关拨了就生效', scene: 'blueprint', at: set('notifications'),
     before: '多数开关即时生效，通知页的 8 个却要点保存。用方向键切预算会逐格保存。', after: '开关和单选一律即时生效，只有文字和数字要点保存。（要你拍板：是否统一成这样）',
-    steps: ['拨一个通知开关，看轻提示。刷新后应保持。', '到「项目」里用方向键切预算档位。'] },
+    steps: ['拨一个通知开关，看轻提示。刷新后应保持。', '到「项目配置」里用方向键切预算档位，停下后才保存一次。'] },
   { id: 'U25', no: 'U25', batch: '文字与配色', title: '浅色主题的浅灰字能看清', scene: 'blueprint', at: set('preferences'),
     before: '占位文字和选中项的说明偏淡，关着的开关几乎看不出轮廓。', after: '文字对比度都到 4.5 以上，关着的开关到 3 以上。',
     steps: ['把主题切成「浅色」。', '看输入框占位文字、选中项说明和关闭的开关。'] },
