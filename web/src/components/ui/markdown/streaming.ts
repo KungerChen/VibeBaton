@@ -1,7 +1,7 @@
-import { parseMarkdownDocument } from './blocks';
+import { parseMarkdownDocument } from './parser';
 import type { LinkDefinition, MarkdownBlock } from './types';
 
-const HALF_SEPARATOR_RE = /^\s*\|?(?:\s*:?-+:?\s*\|?)+\s*$/;
+const HALF_SEPARATOR_RE = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
 const HALF_LINK_RE = /\[([^\]\n]+)\]\(([^)\n]*)$/;
 
 function stripTrailingMarker(text: string): string {

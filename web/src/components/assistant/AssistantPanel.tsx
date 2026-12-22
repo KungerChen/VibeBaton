@@ -1,5 +1,5 @@
 import './AssistantPanel.css';
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { Locale } from '../../i18n/messages';
@@ -22,7 +22,6 @@ import { ComposerGhostInput } from './ComposerGhostInput';
 import { ConfirmCard } from './ConfirmCard';
 import { ContextDivider } from './ContextDivider';
 import { EmptyStage, SuggestionChips } from './EmptyStage';
-import { MemoryDrawer } from './MemoryDrawer';
 import { ModeToggle } from './ModeToggle';
 import { NavigateLink } from './NavigateLink';
 import { PANEL_COPY } from './panelCopy';
@@ -32,6 +31,23 @@ import { revealedText, useSteadyReveal } from './steadyReveal';
 import { ASSISTANT_STRINGS } from './strings';
 import { isStreamingTier, workspaceName, type ConversationMode } from './types';
 import { useAssistantScroll } from './useAssistantScroll';
+
+import type { MemoryDrawerProps } from './MemoryDrawer';
+
+function FailedMemoryDrawer({ onClose, locale }: MemoryDrawerProps) {
+  return (
+    <div className="assistant-panel__notice" role="alert">
+      <span>{locale === 'zh' ? '记忆抽屉加载失败，请刷新重试。' : 'Failed to load memory drawer. Refresh and try again.'}</span>
+      <button type="button" onClick={onClose}>{locale === 'zh' ? '关闭' : 'Close'}</button>
+    </div>
+  );
+}
+
+const MemoryDrawer = lazy<React.ComponentType<MemoryDrawerProps>>(() =>
+  import('./MemoryDrawer')
+    .then(({ MemoryDrawer: Drawer }) => ({ default: Drawer }))
+    .catch(() => ({ default: FailedMemoryDrawer })),
+);
 
 type OpenMemoryPanel = () => 'pending' | 'unavailable';
 let openMemoryPanel: OpenMemoryPanel | undefined;
@@ -689,10 +705,12 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         </div>
       )}
       {memoryOpen ? (
-        <MemoryDrawer open onClose={() => {
-          setMemoryOpen(false);
-          memoryRef.current?.focus();
-        }} locale={language} workspace={workspace} />
+        <Suspense fallback={null}>
+          <MemoryDrawer open onClose={() => {
+            setMemoryOpen(false);
+            memoryRef.current?.focus();
+          }} locale={language} workspace={workspace} />
+        </Suspense>
       ) : null}
     </aside>
   );

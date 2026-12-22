@@ -950,7 +950,10 @@ describe('AssistantPanel', () => {
     const dialogs = () => collectElements(document.body, (element) => element.tagName === 'DIALOG');
     expect(dialogs()).toHaveLength(0);
 
+    const memoryButton = findButton(container, copy.memoryDrawer.title);
+    memoryButton?.focus(); // A real click focuses the button; the test DOM does not.
     await clickButton(container, copy.memoryDrawer.title);
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(dialogs()).toHaveLength(1);
     const [drawer] = dialogs();
     expect(drawer.open).toBe(true);
@@ -971,6 +974,7 @@ describe('AssistantPanel', () => {
     assert(close);
     await act(async () => { (propsOf(close).onClick as () => void)(); });
     expect(dialogs()).toHaveLength(0);
+    expect(document.activeElement === memoryButton).toBe(true);
   });
 
   test('opens the memory drawer for repeated external requests without sending a message', async () => {
@@ -983,6 +987,7 @@ describe('AssistantPanel', () => {
     expect(memoryDrawers(document)).toHaveLength(0);
 
     await act(async () => { openAssistantMemory(); });
+    await act(async () => { await vi.dynamicImportSettled(); });
 
     expect(store.getSnapshot().open).toBe(true);
     const [drawer] = memoryDrawers(document);
@@ -1009,6 +1014,7 @@ describe('AssistantPanel', () => {
     expect(store.getSnapshot().open).toBe(false);
 
     await act(async () => { openAssistantMemory(); });
+    await act(async () => { await vi.dynamicImportSettled(); });
 
     expect(store.getSnapshot().open).toBe(true);
     expect(memoryDrawers(document)).toHaveLength(1);
