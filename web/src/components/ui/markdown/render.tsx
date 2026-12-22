@@ -10,8 +10,7 @@ import { Fragment, lazy, memo, Suspense, type ReactNode } from 'react';
 import type { Locale } from '../../../i18n/messages';
 import { ASSISTANT_STRINGS } from '../../assistant/strings';
 import { TermScope } from '../../term/TermScope';
-import { getTableExplicitAlignments } from './blocks';
-import { tokenizeInlineMarkdown } from './inline';
+import { getTableMetadata, tokenizeInlineMarkdown } from './parser';
 import type { AlertKind, LinkDefinition, MarkdownBlock } from './types';
 
 const TypesetMath = lazy(() => import('./math'));
@@ -309,7 +308,7 @@ const RenderBlock = memo(function RenderBlock({
       );
     }
     case 'table': {
-      const explicit = getTableExplicitAlignments(block)?.explicitAlignments;
+      const explicit = getTableMetadata(block)?.explicitAlignments;
       // Report tables mix counts, rates and durations with missing-value placeholders.
       // Explicit author colons (:---, :---:, ---:) take precedence over numeric heuristics.
       const alignments = block.alignments.map((alignment, column) => {

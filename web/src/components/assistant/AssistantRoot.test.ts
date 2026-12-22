@@ -1065,6 +1065,7 @@ describe('AssistantRoot integration', () => {
     await click(launcher());
     const entry = find('button[aria-haspopup="dialog"]');
     await click(entry);
+    await act(async () => { await vi.dynamicImportSettled(); });
     const [drawer] = document.querySelectorAll('dialog[open]');
     assert(drawer);
     await mutate(drawer, () => {});

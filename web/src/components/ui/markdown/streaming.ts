@@ -1,4 +1,4 @@
-import { parseMarkdownDocument } from './blocks';
+import { parseMarkdownDocument } from './parser';
 import type { LinkDefinition, MarkdownBlock } from './types';
 
 const HALF_SEPARATOR_RE = /^\s*\|?(?:\s*:?-+:?\s*\|?)+\s*$/;

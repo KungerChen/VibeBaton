@@ -1,5 +1,5 @@
 import './AssistantPanel.css';
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { Locale } from '../../i18n/messages';
@@ -22,7 +22,6 @@ import { ComposerGhostInput } from './ComposerGhostInput';
 import { ConfirmCard } from './ConfirmCard';
 import { ContextDivider } from './ContextDivider';
 import { EmptyStage, SuggestionChips } from './EmptyStage';
-import { MemoryDrawer } from './MemoryDrawer';
 import { ModeToggle } from './ModeToggle';
 import { NavigateLink } from './NavigateLink';
 import { PANEL_COPY } from './panelCopy';
@@ -32,6 +31,8 @@ import { revealedText, useSteadyReveal } from './steadyReveal';
 import { ASSISTANT_STRINGS } from './strings';
 import { isStreamingTier, workspaceName, type ConversationMode } from './types';
 import { useAssistantScroll } from './useAssistantScroll';
+
+const MemoryDrawer = lazy(() => import('./MemoryDrawer').then(({ MemoryDrawer }) => ({ default: MemoryDrawer })));
 
 type OpenMemoryPanel = () => 'pending' | 'unavailable';
 let openMemoryPanel: OpenMemoryPanel | undefined;
@@ -689,10 +690,12 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         </div>
       )}
       {memoryOpen ? (
-        <MemoryDrawer open onClose={() => {
-          setMemoryOpen(false);
-          memoryRef.current?.focus();
-        }} locale={language} workspace={workspace} />
+        <Suspense fallback={null}>
+          <MemoryDrawer open onClose={() => {
+            setMemoryOpen(false);
+            memoryRef.current?.focus();
+          }} locale={language} workspace={workspace} />
+        </Suspense>
       ) : null}
     </aside>
   );

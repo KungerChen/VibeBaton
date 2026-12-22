@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { MarkdownView, hasBlockMarkdown, parseMarkdownBlocks } from '../MarkdownView';
 import { toArtifactMarkdown } from './artifact';
-import { stripInlineMarkdown, tokenizeInlineMarkdown } from './inline';
+import { stripInlineMarkdown, tokenizeInlineMarkdown } from './parser';
 import { parseMarkdownForDisplay, repairStreamingTail, type StreamingParseCache } from './streaming';
 
 describe('Enhanced Markdown parser and renderer', () => {
