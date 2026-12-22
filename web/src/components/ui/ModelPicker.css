@@ -70,17 +70,43 @@
   outline-offset: 0;
 }
 
+/* 块级排布：网格项的吸顶范围只有自己那一行。滚动留白让键盘选中的行不被吸顶标题盖住。 */
 .model-picker__list {
-  display: grid;
   max-height: 20rem;
   overflow-y: auto;
+  scroll-padding-top: 2rem;
 }
 
 .model-picker__group {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
   padding: 0.5rem 0.5rem 0.25rem;
-  color: var(--muted-foreground);
+  background: var(--card);
+  color: var(--foreground);
   font-size: var(--fs-meta);
-  font-weight: var(--fw-medium);
+  font-weight: var(--fw-strong);
+}
+
+.model-picker__option + .model-picker__group {
+  margin-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.model-picker__group > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 放不下时先截断次要说明，再截断分组名。 */
+.model-picker__group > .model-picker__group-detail {
+  flex-shrink: 999;
+  color: var(--muted-foreground);
+  font-weight: var(--fw-regular);
 }
 
 .model-picker__option {

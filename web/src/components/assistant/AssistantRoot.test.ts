@@ -1489,7 +1489,9 @@ describe('docked panel width', () => {
     };
     const menu = listbox();
     expect(menu.textContent).not.toContain('unverified');
-    expect(menu.textContent).toContain('OpenAI Codex · Codex');
+    const groups = collectElements(menu, (el) => (el.getAttribute('class') ?? '').split(/\s+/).includes('model-picker__group'));
+    expect(groups.map((group) => [...group.childNodes].map((part) => part.textContent)))
+      .toContainEqual(['OpenAI Codex', 'Codex']);
     expect(menu.textContent).toContain('api.example.test');
     const unchecked = () => collectElements(listbox(), (el) => el.getAttribute('role') === 'option'
       && el.getAttribute('aria-selected') === 'false')[0];

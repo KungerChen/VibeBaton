@@ -21,6 +21,8 @@ export interface ModelPickerOption {
   contextWindow?: number | null;
   provider_context_windows?: Readonly<Record<string, number>>;
   group?: string;
+  /** 分组标题右侧的次要说明，例如数据发送到哪里。 */
+  groupDetail?: string;
   badge?: string;
   disabledReason?: string | null;
   warning?: string | null;
@@ -93,7 +95,7 @@ export function ModelPicker({
     const result: Row[] = [];
     if (allowAuto && !needle) result.push({ kind: 'auto', key: 'auto', label: autoLabel ?? copy.auto });
     const matches = !needle ? options : options.filter(option => {
-      const haystack = [option.label, option.model, option.provider, formatProviderDisplay(option.provider), option.effort, option.group]
+      const haystack = [option.label, option.model, option.provider, formatProviderDisplay(option.provider), option.effort, option.group, option.groupDetail]
         .filter(Boolean).join(' ').toLowerCase();
       return haystack.includes(needle);
     });
@@ -232,12 +234,18 @@ export function ModelPicker({
             }
             const { option, reason } = row;
             const group = option.group ?? formatProviderDisplay(option.provider);
-            const header = group !== lastGroup;
-            lastGroup = group;
+            const groupKey = `${group}\n${option.groupDetail ?? ''}`;
+            const header = groupKey !== lastGroup;
+            lastGroup = groupKey;
             const windowText = formatWindow(optionContextWindow(option));
             return (
               <Fragment key={row.key}>
-                {header && <div className="model-picker__group" role="presentation">{group}</div>}
+                {header && (
+                  <div className="model-picker__group" role="presentation">
+                    <span>{group}</span>
+                    {option.groupDetail && <span className="model-picker__group-detail" title={option.groupDetail}>{option.groupDetail}</span>}
+                  </div>
+                )}
                 <div {...common} aria-selected={option.id === value} aria-disabled={reason ? true : undefined}
                   aria-describedby={reason ? `${rowId}-reason` : undefined} data-model-picker-option={option.id}>
                   <span className="model-picker__label">{option.label}</span>
