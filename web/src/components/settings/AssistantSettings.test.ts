@@ -1109,9 +1109,12 @@ describe('AssistantSettings provider context windows', () => {
 
     expect(propsOf(cwField()).value).toBe('200000');
     expect(await modelWindowChip(container, '-model', 'shared-model')).toBe('200K');
+    // C-B1: automatic context window backfill from default 128_000 must not light up primary Save.
+    expect(collectElements(container, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(0);
 
     await change(byAttribute(container, 'data-assistant-source', 'API source'), 'beta_http');
     expect(propsOf(cwField()).value).toBe('600000');
+    expect(collectElements(container, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(1);
     expect(await modelWindowChip(container, '-model', 'shared-model')).toBe('600K');
 
     await click(modeRadio(container, 'cli'));
@@ -1123,6 +1126,20 @@ describe('AssistantSettings provider context windows', () => {
     ), 'claude_sub');
     expect(propsOf(cwField()).value).toBe('500000');
     expect(await modelWindowChip(container, '-cli-model', 'shared-cli')).toBe('500K');
+
+    // X-B3: switching default -> cli -> default with no effective change returns to 0 primary buttons.
+    const autoCfg: AssistantConfig = { ...structuredClone(CONFIG), mode: 'default', cli: { provider: '', model: '', effort: null } };
+    const { container: autoBox } = await mountAssistant({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(autoCfg)),
+        getModels: vi.fn(async () => structuredClone(models)),
+      }),
+    });
+    expect(collectElements(autoBox, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(0);
+    await click(modeRadio(autoBox, 'cli'));
+    expect(collectElements(autoBox, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(1);
+    await click(modeRadio(autoBox, 'default'));
+    expect(collectElements(autoBox, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(0);
   });
 
   test('falls back to context_window when provider_context_windows lacks the active provider', async () => {

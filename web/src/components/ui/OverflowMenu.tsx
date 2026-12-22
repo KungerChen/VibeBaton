@@ -24,20 +24,35 @@ export function OverflowMenu({ label, items, className }: OverflowMenuProps) {
   const [open, setOpen] = useState(false);
   // 视口变宽清空 items 后，再变窄时不应自动弹开。
   if (open && !items.length) setOpen(false);
-  // Popover 不处理外部点击。
+  // Popover 不处理外部点击；视口变宽使触发器隐藏时也应关闭菜单。
   useEffect(() => {
     if (!open) return;
     const outside = (event: Event) => {
       const target = event.target as Element | null;
       if (!anchorRef.current?.contains(target) && !target?.closest?.('.overflow-menu')) setOpen(false);
     };
+    const checkVisible = () => {
+      const rect = anchorRef.current?.getBoundingClientRect?.();
+      if (rect && rect.width === 0 && rect.height === 0) {
+        setOpen(false);
+        const fallback = anchorRef.current?.closest?.('.header-bar__right')?.querySelector?.('button:not([data-overflow-trigger])') as HTMLElement | null;
+        fallback?.focus?.({ preventScroll: true });
+      }
+    };
     document.addEventListener('pointerdown', outside, true);
-    return () => document.removeEventListener('pointerdown', outside, true);
+    window.addEventListener('resize', checkVisible);
+    const observer = typeof ResizeObserver !== 'undefined' && anchorRef.current ? new ResizeObserver(checkVisible) : null;
+    if (observer && anchorRef.current) observer.observe(anchorRef.current);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('resize', checkVisible);
+      observer?.disconnect();
+    };
   }, [open]);
 
   if (!items.length) return null;
   return <>
-    <Tooltip content={label}>
+    <Tooltip content={label} disabled={open}>
       <IconButton ref={anchorRef} variant="ghost" size="icon-sm" className={className} aria-label={label}
         aria-haspopup="menu" aria-expanded={open} data-overflow-trigger="true" onClick={() => setOpen(value => !value)}>
         <Ellipsis size={16} aria-hidden="true" />

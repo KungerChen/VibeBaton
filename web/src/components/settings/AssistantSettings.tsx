@@ -320,6 +320,7 @@ export function AssistantSettings({
   const editEpoch = useRef(0);
   // Prevents automatic provider selection from overriding an explicit choice of custom endpoint.
   const userChoseCustom = useRef(false);
+  const autoSourceSelected = useRef(false);
   // Preserves a user-typed context window limit until another model is selected.
   const contextWindowEdited = useRef(false);
 
@@ -440,7 +441,10 @@ export function AssistantSettings({
       return;
     }
     const readyProvider = models?.providers.find((item) => item.configured);
-    if (readyProvider) chooseSource(readyProvider.name, { automatic: true });
+    if (readyProvider) {
+      autoSourceSelected.current = true;
+      chooseSource(readyProvider.name, { automatic: true });
+    }
   }, [models, draft?.mode, draft?.api.source, draft?.api.base_url, config?.api_key_masked]);
 
   useEffect(() => {
@@ -572,6 +576,7 @@ export function AssistantSettings({
 
   function chooseSource(source: string, pick?: { automatic?: boolean }) {
     if (!draft) return;
+    if (!pick?.automatic) autoSourceSelected.current = false;
     userChoseCustom.current = source === 'custom';
     const provider = models?.providers.find((item) => item.name === source);
     const options = provider?.models ?? [];
@@ -602,6 +607,7 @@ export function AssistantSettings({
 
   function chooseApiModel(model: AssistantModelOption) {
     if (!draft) return;
+    autoSourceSelected.current = false;
     const effort = model.efforts.includes(draft.api.effort ?? '') ? draft.api.effort : null;
     const nextApi = { ...draft.api, model: model.id, effort };
     const cw = positiveContextWindow(model, draft.api.source);
@@ -647,6 +653,7 @@ export function AssistantSettings({
     setConfig(saved);
     setDraft(fromConfig(saved));
     contextWindowEdited.current = false;
+    autoSourceSelected.current = false;
     setKeyDraft('');
     setKeyEditing(false);
     setKeyDirty(false);
@@ -762,8 +769,22 @@ export function AssistantSettings({
   const modelsErrorVisible = modelsError !== null && modelsError.source === draft.api.source
     && modelsError.baseUrl === draft.api.base_url;
   const destination = destinationFor(draft, config, models);
-  // Every draft edit spreads the previous value, so key order stays stable for this comparison.
-  const dirty = keyDirty || (config !== null && JSON.stringify(draft) !== JSON.stringify(fromConfig(config)));
+  const effectiveSnapshot = (source: Draft, saved: AssistantConfig, ignoreAutoCw: boolean, ignoreAutoSource: boolean) => ({
+    mode: source.mode,
+    showThinking: source.showThinking,
+    advanced: ignoreAutoCw
+      ? { ...source.advanced, contextWindow: String(saved.advanced.context_window_tokens) }
+      : source.advanced,
+    ...(source.mode === 'cli' ? { cli: source.cli } : {}),
+    ...(source.mode === 'api'
+      ? { api: ignoreAutoSource ? fromConfig(saved).api : source.api, headers: source.headers }
+      : {}),
+  });
+  const ignoreAutoCw = !contextWindowEdited.current
+    && config?.advanced.context_window_tokens === DEFAULT_CONTEXT_WINDOW_TOKENS;
+  const dirty = keyDirty || (config !== null && JSON.stringify(
+    effectiveSnapshot(draft, config, ignoreAutoCw, autoSourceSelected.current),
+  ) !== JSON.stringify(effectiveSnapshot(fromConfig(config), config, false, false)));
   const keyValue = keyEditing ? keyDraft : (config?.api_key_masked ?? '');
 
   // One shared look with the other settings sections: titled cards of rows, wide controls stacked under their text.

@@ -7,15 +7,17 @@ export interface TooltipProps {
   content: string;
   showDelay?: number;
   hideDelay?: number;
+  disabled?: boolean;
 }
 
-export function Tooltip({ children, content, showDelay = 400, hideDelay = 100 }: TooltipProps) {
+export function Tooltip({ children, content, showDelay = 400, hideDelay = 100, disabled = false }: TooltipProps) {
   const id = useId();
   const anchor = useRef<HTMLSpanElement>(null);
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
   const [visible, setVisible] = useState(false);
-  const active = hover || focus;
+  if (disabled && visible) setVisible(false);
+  const active = !disabled && (hover || focus);
   useLayoutEffect(() => {
     if (!active && !visible) return;
     const timer = setTimeout(() => setVisible(active), active ? showDelay : hideDelay);

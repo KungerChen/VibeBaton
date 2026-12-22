@@ -120,3 +120,25 @@ test('renders nothing without items and stays closed when items return', async (
     await act(async () => root.unmount());
   }
 });
+
+test('single Escape closes menu after trigger hover and resize-hide closes menu', async () => {
+  const { doc, root, trigger, rows, fire } = await mount([{ id: 'a', label: 'Alpha', onSelect: vi.fn() }]);
+  try {
+    // X-B1: hover trigger, open menu, single Escape closes menu & restores focus (Tooltip disabled while open).
+    await fire(trigger.parentNode as TestElement, 'mouseenter');
+    await fire(trigger, 'click');
+    expect(rows()).toHaveLength(1);
+    await fire(doc.body, 'keydown', 'Escape');
+    expect(rows()).toHaveLength(0);
+    expect(doc.activeElement).toBe(trigger);
+
+    // X-B2: widening viewport hides trigger (zero rect) and closes open menu.
+    await fire(trigger, 'click');
+    expect(rows()).toHaveLength(1);
+    trigger.rect = { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    await act(async () => { window.dispatchEvent(new Event('resize')); });
+    expect(rows()).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
