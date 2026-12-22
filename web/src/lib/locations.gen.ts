@@ -661,6 +661,46 @@ const LOCATION_ROWS: readonly LocationRow[] = [
     "assistant": "never"
   },
   {
+    "id": "blueprint.launch-confirm.review-separation",
+    "parent": "blueprint.launch-confirm",
+    "kind": "group",
+    "label_zh": "审核分离策略",
+    "label_en": "Review separation policy",
+    "route": null,
+    "requires": [],
+    "assistant": "never"
+  },
+  {
+    "id": "run.build.review-separation",
+    "parent": "run.build",
+    "kind": "group",
+    "label_zh": "节点模型冲突",
+    "label_en": "Node model conflicts",
+    "route": null,
+    "requires": [],
+    "assistant": "never"
+  },
+  {
+    "id": "lab.review-separation",
+    "parent": "page.lab",
+    "kind": "group",
+    "label_zh": "审核分离状态",
+    "label_en": "Review separation status",
+    "route": null,
+    "requires": [],
+    "assistant": "never"
+  },
+  {
+    "id": "run.signoff.review-separation",
+    "parent": "run.signoff",
+    "kind": "group",
+    "label_zh": "单次审核分离豁免",
+    "label_en": "One-time review separation waivers",
+    "route": null,
+    "requires": [],
+    "assistant": "never"
+  },
+  {
     "id": "run.signoff.revise",
     "parent": "run.signoff",
     "kind": "dialog",
