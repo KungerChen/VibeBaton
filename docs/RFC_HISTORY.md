@@ -4,6 +4,7 @@
 
 | 期 | 文档 | 简介 | 浏览器走查 |
 |---|---|---|---|
+| Step 5 (Phase 35) | [RFC_STEP5_PHASE35.md](RFC_STEP5_PHASE35.md) | 多渠道备用、费用锁（`dispatch_policy.py` + `subscription_only` + 预留钩子④ `candidate_predicate`）、三域隔离 `lib/providerQuota.ts`、`ProjectPricing` `Sheet` 与 `<ModelPicker />` 排序建议；双异族终审 B1–B5 闭环，2026-12-21 合入 `main`（`692453e3`） | — |
 | Step 4 (UI-P2) | [RFC_STEP4_UI_P2.md](RFC_STEP4_UI_P2.md) | 蓝图发车面外壳定型：`Sheet` / `ActionDock` / `launchReadiness` 单一真相源、确认弹窗与策略预留位③、非模态内联 `SceneModeOffer` 及 Phase 35b 4 项收口；双异族终审 B1–B5 闭环，2026-12-21 合入 `main`（`b6c30572`） | — |
 | P35a (CLI 配额) | [RFC_PHASE35A_CLI_QUOTA.md](RFC_PHASE35A_CLI_QUOTA.md) | 全 CLI 三档通用额度面板（`agy_quota.py` 官方直查 + 多窗口采集 + `UsageLedger` 本地台账兜底）与极简 `QuotaPopover` 新鲜度状态机；2026-12-21 合入 `main`（`4040c125`） | — |
 | P34c | [RFC_STUDIO_WORKBENCH_P34C.md](RFC_STUDIO_WORKBENCH_P34C.md) | 无 handler 锁内助手、移除 6 处 `local_desktop=True` 默认值、受控 `resolve_decision` 卡（排除 `/finalize`）与受控 `execute_recovery` 卡（复用 `plan_id`）；2026-12-20 合入 `main`（`cc76f495`，净增 `+612`） | — |
