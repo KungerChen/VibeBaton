@@ -1,7 +1,6 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
-import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { QuestionCard, type QuestionCardProps } from './QuestionCard';
 import { ASSISTANT_STRINGS } from './strings';
 import type { QuestionView } from './types';
@@ -25,27 +24,22 @@ const group: QuestionView = {
   ],
 };
 
-let root: Root | undefined;
-
 afterEach(() => {
-  if (root) act(() => root!.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
-function mount(props: Partial<QuestionCardProps> & { question: QuestionView }) {
-  const { doc } = stubTestDom(() => ({ render() {}, unmount() {} }), { stubGlobal: vi.stubGlobal });
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
+async function mountCard(props: Partial<QuestionCardProps> & { question: QuestionView }) {
   const onSubmit = vi.fn();
-  root = createRoot(container as unknown as HTMLElement);
-  const render = (next: Partial<QuestionCardProps> = {}) => act(() => root!.render(createElement(QuestionCard, {
+  const { doc, container, render } = await mount(createElement(QuestionCard, {
+    locale: 'en', currentWorkspace: workspace, onSubmit, ...props,
+  }));
+  const rerender = (next: Partial<QuestionCardProps> = {}) => render(createElement(QuestionCard, {
     locale: 'en', currentWorkspace: workspace, onSubmit, ...props, ...next,
-  })));
-  render();
+  }));
   const find = (attribute: string, value?: string) => collectElements(container, (element) =>
     attribute in element.attributes && (value === undefined || element.attributes[attribute] === value));
-  return { doc, container, onSubmit, render, find };
+  return { doc, container, onSubmit, render: rerender, find };
 }
 
 function click(element: TestElement) {
@@ -67,8 +61,8 @@ function card(container: TestElement) {
   return collectElements(container, (element) => element.attributes['data-question-card'] === 'true')[0];
 }
 
-test('a single question hides the stepper and sends the clicked option at once', () => {
-  const { container, onSubmit, find } = mount({ question: single });
+test('a single question hides the stepper and sends the clicked option at once', async () => {
+  const { container, onSubmit, find } = await mountCard({ question: single });
 
   expect(find('data-question-step')).toHaveLength(0);
   expect(find('data-question-dot')).toHaveLength(0);
@@ -82,8 +76,8 @@ test('a single question hides the stepper and sends the clicked option at once',
   expect(find('data-question-option', 'opt_2')[0].attributes['aria-pressed']).toBe('true');
 });
 
-test('a single question sends custom text on Enter, but not while an IME is composing', () => {
-  const { onSubmit, find } = mount({ question: single });
+test('a single question sends custom text on Enter, but not while an IME is composing', async () => {
+  const { onSubmit, find } = await mountCard({ question: single });
   const [input] = find('data-question-custom');
   const [send] = find('data-question-send');
   expect(send.attributes['aria-label']).toBe(ASSISTANT_STRINGS.en.send);
@@ -100,15 +94,15 @@ test('a single question sends custom text on Enter, but not while an IME is comp
   expect(onSubmit).toHaveBeenCalledWith([{ questionId: 'q_1', custom: '  DuckDB ' }]);
 });
 
-test('a single question sends custom text from the send button', () => {
-  const { onSubmit, find } = mount({ question: single });
+test('a single question sends custom text from the send button', async () => {
+  const { onSubmit, find } = await mountCard({ question: single });
   type(find('data-question-custom')[0], 'DuckDB');
   click(find('data-question-send')[0]);
   expect(onSubmit).toHaveBeenCalledWith([{ questionId: 'q_1', custom: 'DuckDB' }]);
 });
 
-test('several questions step forward to the next unanswered one and send all answers together', () => {
-  const { container, onSubmit, find } = mount({ question: group });
+test('several questions step forward to the next unanswered one and send all answers together', async () => {
+  const { container, onSubmit, find } = await mountCard({ question: group });
   const count = () => find('data-question-count')[0].textContent;
   const submit = () => find('data-question-submit')[0];
 
@@ -152,8 +146,8 @@ test('several questions step forward to the next unanswered one and send all ans
   ]);
 });
 
-test('custom text answers a grouped question, keeps its draft and advances on Enter', () => {
-  const { onSubmit, find } = mount({ question: group });
+test('custom text answers a grouped question, keeps its draft and advances on Enter', async () => {
+  const { onSubmit, find } = await mountCard({ question: group });
   const [input] = find('data-question-custom');
   const count = () => find('data-question-count')[0].textContent;
 
@@ -184,8 +178,8 @@ test('custom text answers a grouped question, keeps its draft and advances on En
   ]);
 });
 
-test('arrow keys switch questions and move between options, but leave the text field alone', () => {
-  const { container, doc, find } = mount({ question: group });
+test('arrow keys switch questions and move between options, but leave the text field alone', async () => {
+  const { container, doc, find } = await mountCard({ question: group });
   const section = card(container);
   const count = () => find('data-question-count')[0].textContent;
 
@@ -209,19 +203,19 @@ test('arrow keys switch questions and move between options, but leave the text f
   expect(doc.activeElement).toBe(first);
 });
 
-test('restores answers after a failed send and locks while sending, answered or elsewhere', () => {
+test('restores answers after a failed send and locks while sending, answered or elsewhere', async () => {
   const answers = [{ questionId: 'q_1', custom: 'DuckDB' }, { questionId: 'q_2', optionId: 'opt_2' },
     { questionId: 'q_3', optionId: 'opt_1' }] as const;
-  const { container, onSubmit, find, render } = mount({ question: { ...group, answers } });
+  const { container, onSubmit, find, render } = await mountCard({ question: { ...group, answers } });
   expect(find('data-question-dot').every((dot) => dot.attributes['data-answered'] === 'true')).toBe(true);
   expect(propsOf(find('data-question-custom')[0]).value).toBe('DuckDB');
   expect(propsOf(find('data-question-submit')[0]).disabled).toBe(false);
 
-  render({ disabled: true });
+  await render({ disabled: true });
   expect(propsOf(find('data-question-submit')[0]).disabled).toBe(true);
   expect(find('data-question-option').every((option) => propsOf(option).disabled)).toBe(true);
 
-  render({ disabled: false, question: { ...group, answers, status: 'submitting' } });
+  await render({ disabled: false, question: { ...group, answers, status: 'submitting' } });
   expect(container.textContent).toContain(copy.submitting);
   expect(find('data-question-submit')).toHaveLength(0);
   click(find('data-question-option', 'opt_1')[0]);
@@ -230,10 +224,10 @@ test('restores answers after a failed send and locks while sending, answered or 
   click(find('data-question-step', 'next')[0]);
   expect(find('data-question-count')[0].textContent).toBe('2 / 3');
 
-  render({ question: { ...group, answers, status: 'answered' } });
+  await render({ question: { ...group, answers, status: 'answered' } });
   expect(container.textContent).toContain(copy.answered);
 
-  render({ question: { ...group, answers }, currentWorkspace: { path: '/other', generation: 1 } });
+  await render({ question: { ...group, answers }, currentWorkspace: { path: '/other', generation: 1 } });
   expect(container.textContent).toContain(copy.fromProject.replace('{project}', 'project'));
   expect(propsOf(find('data-question-submit')[0]).disabled).toBe(true);
 });

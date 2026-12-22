@@ -1,7 +1,6 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { TestDocument, collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { LogsTab, type LogsTabClient } from './LogsTab';
 import { ASSISTANT_STRINGS } from './strings';
 import type { LogRecord, LogSession, WorkspaceIdentity } from './types';
@@ -120,11 +119,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-let root: Root | undefined;
-
 afterEach(() => {
-  if (root) act(() => root!.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -135,43 +131,32 @@ async function settle() {
   });
 }
 
-async function renderLogsTab(
-  container: TestElement,
-  fixture: LogsFixture,
-  workspace: WorkspaceIdentity,
-  options: { locale?: 'en' | 'zh'; onSelectionChange?(sessionIds: readonly string[]): void },
-) {
-  await act(async () => {
-    root!.render(createElement(LogsTab, {
-      locale: options.locale ?? 'en',
-      client: fixture.client,
-      expectedWorkspace: workspace,
-      onSelectionChange: options.onSelectionChange,
-    }));
-  });
-  await settle();
-}
-
 async function mountLogsTab(
   fixture: LogsFixture,
   options: { locale?: 'en' | 'zh'; onSelectionChange?(sessionIds: readonly string[]): void } = {},
 ) {
-  const document = new TestDocument();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', {
-    document,
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    matchMedia: () => ({ matches: false }),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
+  const props = (workspace: WorkspaceIdentity) => ({
+    locale: options.locale ?? 'en',
+    client: fixture.client,
+    expectedWorkspace: workspace,
+    onSelectionChange: options.onSelectionChange,
   });
-  const container = document.createElement('div');
-  root = createRoot(container as unknown as HTMLElement);
-  await renderLogsTab(container, fixture, WORKSPACE, options);
+  const { container, render } = await mount(createElement(LogsTab, props(WORKSPACE)), {
+    setup: ({ win }) => {
+      Object.assign(win, {
+        matchMedia: () => ({ matches: false }),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      });
+    },
+  });
+  await settle();
   return {
     container,
-    rerender: (workspace: WorkspaceIdentity) => renderLogsTab(container, fixture, workspace, options),
+    rerender: async (workspace: WorkspaceIdentity) => {
+      await render(createElement(LogsTab, props(workspace)));
+      await settle();
+    },
   };
 }
 
