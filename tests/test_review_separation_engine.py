@@ -1,0 +1,182 @@
+"""使用离线 CLI、真实候选和 SQLite 验证职责分离。"""
+import unittest
+from unittest.mock import patch
+
+from tests import test_node_models_engine as nodes, test_repair_engine as repair
+from tests.test_repair_routing import BACKUP, EXPERT
+from vibebaton import review_separation as rs
+from vibebaton.cli_runner import CLIResult
+from vibebaton.config import FallbackTarget
+from vibebaton.engine import _ReviewerUnavailable
+from vibebaton.schemas import RunStatus
+
+
+def freeze(store, rid, policy="strict", active=True):
+    models = frozenset({"author", "independent"})
+    store.save_review_separation_snapshot(rid, policy, rs.ActivationSnapshot(active, models, models, {}))
+
+
+class DispatchTests(nodes.NodeModelEngineCase):
+    async def dispatch(self, policy, *, active=True, limited=False):
+        freeze(self.store, self.run_id, policy, active)
+        for key in ("author", "second"):
+            self.engine._record_candidate_writer(self.run_id, "milestone", "M1", key, "execute", True)
+        role = self.engine.cfg.roles["milestone_reviewer"]
+        role.fallback[:] = [FallbackTarget("manual", "second"), FallbackTarget("selected", "independent")]
+        if limited:
+            self.replies[role.name, "M1"] = [CLIResult("rate_limited", 429, "", "429", 0, [])]
+            role.fallback.pop()
+        with patch.object(self.engine, "_wait_provider_cooldown",
+                          side_effect=lambda *a, **kw: self.store.reset_provider_backoff("local")) as wait:
+            result, actor = await self.engine._invoke_role(
+                self.run_id, role.name, "review", self.repo, "check", {role.name: "local:author"},
+                milestone_id="M1", candidate_predicate=self.engine._separation_guard(self.run_id, None, "M1"))
+        self.assertEqual(result.status, "ok")
+        if limited:
+            wait.assert_awaited()
+            self.assertEqual([c.target for c in self.calls], ["local:author"] * 2)
+        return actor
+
+    async def test_strict_excludes_all_writers(self):
+        self.assertEqual(await self.dispatch("strict"), "selected:independent")
+
+    async def test_default_only_excludes_last_integration(self):
+        self.assertEqual(await self.dispatch("default"), "local:author")
+
+    async def test_relaxed(self):
+        self.assertEqual(await self.dispatch("relaxed"), "local:author")
+
+    async def test_inactive(self):
+        self.assertEqual(await self.dispatch("strict", active=False), "local:author")
+
+    async def test_429_waits_without_using_writer_fallback(self):
+        self.assertEqual(await self.dispatch("default", limited=True), "local:author")
+
+    async def test_cooldown_wake_reads_intervening_writer(self):
+        freeze(self.store, self.run_id)
+        role = "milestone_reviewer"
+        self.replies[role, "M1"] = [CLIResult("rate_limited", 429, "", "429", 0, [])]
+
+        async def wake(*args, **kwargs):
+            self.store.reset_provider_backoff("local")
+            self.engine._record_candidate_writer(self.run_id, "milestone", "M1", "author", "repair", True)
+
+        with patch.object(self.engine, "_wait_provider_cooldown", side_effect=wake):
+            with self.assertRaises(_ReviewerUnavailable) as caught:
+                await self.engine._invoke_role(
+                    self.run_id, role, "review", self.repo, "wake", {role: "local:author"}, milestone_id="M1",
+                    candidate_predicate=self.engine._separation_guard(self.run_id, None, "M1"))
+        self.assertEqual(caught.exception.category, rs.ERROR_UNSATISFIABLE)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_plan_blocks_before_first_worker(self):
+        freeze(self.store, self.run_id)
+        task = self.plan.milestones[0].tasks[0]
+        task.reviewer_role = "micro_orchestrator"
+        self.use_plan()
+        self.set_models("task", task.id, execute_model="local:author", review_model="manual:author")
+        await self.execute(RunStatus.WAITING_HUMAN)
+        self.assertFalse(self.calls)
+        self.assertTrue(self.of_kind(rs.ERROR_UNSATISFIABLE))
+
+    async def test_signoff_rechecks_node_choices(self):
+        freeze(self.store, self.run_id)
+        self.store.log_event(self.run_id, "guided_launch_selection", payload={"pause_after_plan": True})
+        task = self.plan.milestones[0].tasks[0]
+        task.reviewer_role = "micro_orchestrator"
+        self.use_plan()
+        await self.execute(RunStatus.WAITING_HUMAN)
+        self.assertEqual(self.store.list_open_decisions(self.run_id)[0]["decision_kind"], "plan_signoff")
+        self.set_models("task", task.id, execute_model="local:author", review_model="manual:author")
+        self.store.resolve_decision(self.run_id, "approve")
+        await self.execute(RunStatus.WAITING_HUMAN)
+        self.assertFalse(self.calls)
+        self.assertTrue(self.of_kind(rs.ERROR_UNSATISFIABLE))
+        self.store.resolve_decision(self.run_id, "abort")
+        self.assertEqual(self.store.get_run(self.run_id)["status"], RunStatus.FAILED)
+        self.assertFalse(self.store.list_open_decisions(self.run_id))
+
+    async def test_reviewer_cannot_take_over_same_task_or_repair_milestone(self):
+        freeze(self.store, self.run_id)
+        for tid, mid, source in (("M1-T1", "M1", "expert"), (None, "M1", "repair")):
+            self.store.log_event(self.run_id, rs.REVIEWER_EVENT, task_id=tid, milestone_id=mid, payload=dict(
+                scope="task" if tid else "milestone", target_id=tid or mid, model_key="author", candidate_sha="abc"))
+            guard = self.engine._separation_guard(self.run_id, tid, mid, source)
+            self.assertFalse(guard("manual", "author"))
+            self.assertTrue(guard("manual", "independent"))
+        self.assertTrue(self.engine._separation_guard(self.run_id, "M1-T2", "M1", "repair")("local", "author"))
+
+    async def test_round_zero_is_an_integrated_writer(self):
+        self.use_plan()
+        self.store.complete_task(
+            self.run_id, "M1", "M1-T1", actor="local:reviewer", message="挂账",
+            duration_sec=0, self_heals=0, rejects=0, escalated=False, summary="",
+            scope_deferral=dict(deferral_id="D1", task_id="M1-T1", criterion_ref="1",
+                                missing_behavior="保留 RFC", suggested_paths=["RFC.md"], verification_hint="检查 RFC"))
+        self.set_models("milestone", "M1", fix_model="selected:fixer")
+        self.replies["milestone_reviewer", "M1"] = [nodes.verdict("PASS", resolved_deferral_ids=["D1"])]
+        await self.execute(RunStatus.READY_FOR_FINAL_GATE)
+        self.assertIn(rs.WriterRecord("milestone", "M1", "fixer", "round0_repair", True),
+                      self.store.writer_ledger(self.run_id).records)
+
+    async def test_execution_and_repair_are_integrated(self):
+        self.configure_engine(max_review_rejects=1)
+        self.use_plan()
+        self.set_models("milestone", "M1", fix_model="selected:fixer")
+        self.replies["milestone_reviewer", "M1"] = [nodes.verdict("MINOR_FIX")]
+        await self.execute(RunStatus.READY_FOR_FINAL_GATE)
+        ledger = self.store.writer_ledger(self.run_id)
+        self.assertTrue(any(r.source == "execute" and r.integrated for r in ledger.records))
+        self.assertEqual(ledger.last_integrated_writer("M1"), "fixer")
+
+
+class CandidateTests(unittest.IsolatedAsyncioTestCase):
+    async def blocked_candidate(self):
+        fixture = repair.TaskLoopTests()
+        fixture.enterContext = self.enterContext
+        fixture.prepare(reviewer=None, command=False)
+        store = fixture.case.store
+        freeze(store, "run")
+        store.escalate_task("run", "T1")
+        store.log_event("run", "node_model_updated", task_id="T1", payload=dict(
+            node_kind="task", target_id="T1", review_model=EXPERT.provider + ":" + EXPERT.spec))
+        state = await fixture.execute([fixture.right], False)
+        self.assertEqual(state.repairs_used, 0)
+        self.assertEqual(store.get_run("run")["status"], RunStatus.WAITING_HUMAN)
+        self.assertEqual(fixture.calls, ["task_execute"])
+        card = fixture.case.events(rs.ERROR_UNSATISFIABLE)[-1]
+        self.assertEqual(card["candidate_sha"], state.candidate.candidate_sha)
+        self.assertEqual(card["options"], ["reassign_reviewer", "waive_once", "redo", "abort"])
+        with self.assertRaises(ValueError):
+            store.resolve_decision("run", "approve")
+        return fixture, store, state
+
+    async def test_blocked_review_retains_candidate_and_budget(self):
+        fixture, store, state = await self.blocked_candidate()
+        store.log_event("run", "node_model_updated", task_id="T1", payload=dict(
+            node_kind="task", target_id="T1", review_model=BACKUP.provider + ":" + BACKUP.spec))
+        store.resolve_decision("run", "reassign_reviewer")
+        resumed = store.get_repair_state(fixture.node)
+        self.assertEqual(resumed.candidate, state.candidate)
+        self.assertEqual(resumed.pending.kind, "review")
+        await fixture.execute(["PASS"], True)
+        self.assertEqual(fixture.calls, ["task_execute", "task_review"])
+
+    async def test_redo_reopens_only_this_node(self):
+        fixture, store, state = await self.blocked_candidate()
+        store.resolve_decision("run", "redo")
+        view = store.read_recovery(fixture.node)
+        self.assertTrue(view.cycle_pending)
+        self.assertIsNone(view.state.pending)
+        self.assertEqual(view.state.candidate, state.candidate)
+        self.assertEqual(fixture.case.events("failure_retried")[-1]["task_ids"], ["T1"])
+        store.log_event("run", "node_model_updated", task_id="T1", payload=dict(
+            node_kind="task", target_id="T1", review_model=BACKUP.provider + ":" + BACKUP.spec))
+        await fixture.execute([fixture.right, "PASS"], True)
+        self.assertEqual(fixture.calls, ["task_execute", "task_execute", "task_review"])
+
+    async def test_abort_does_not_reopen_review(self):
+        _, store, _ = await self.blocked_candidate()
+        store.resolve_decision("run", "abort")
+        self.assertEqual(store.get_run("run")["status"], RunStatus.FAILED)
+        self.assertFalse(store.list_open_decisions("run"))

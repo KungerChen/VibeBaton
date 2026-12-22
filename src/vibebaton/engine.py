@@ -25,7 +25,7 @@ from typing import Any, Iterator, TypedDict, TypeVar
 
 from vibebaton import RESOURCE_ROOT
 from . import credentials, diagnosis, evidence, handoff, model_catalog, plan_lint, pricing, scene_mode, studio_settings
-from . import allocation, dispatch_policy, git_ops, review_repair as rr
+from . import allocation, dispatch_policy, git_ops, review_repair as rr, review_separation as rs
 from .dispatch_policy import Candidate, CandidatePredicate
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
@@ -731,6 +731,7 @@ class _RunAttention:
 @dataclass(frozen=True, kw_only=True)
 class _FilteredRepairCall(_RepairCall):
     filter_candidates: Callable[[list[Candidate]], list[Candidate]]
+    guard: rs.DispatchGuard | None
 
 
 class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
@@ -1271,6 +1272,40 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             remaining = self.store.get_provider_cooldown(provider)
         return False
 
+    def _record_candidate_writer(self, run_id: str, scope: rs.Scope, target_id: str, model_key: str,
+                                 source: rs.Source, integrated: bool, *, candidate_sha: str | None = None) -> None:
+        task_id = target_id if scope == "task" else None
+        mid = self.store.get_task(run_id, task_id)["milestone_id"] if task_id else target_id
+        self.store.log_event(run_id, rs.WRITER_EVENT, task_id=task_id, milestone_id=mid,
+                             payload=dict(scope=scope, target_id=target_id, model_key=model_key,
+                                          source=source, integrated=integrated, candidate_sha=candidate_sha))
+
+    def _separation_guard(self, run_id: str, task_id: str | None, milestone_id: str,
+                          source: rs.Source | None = None) -> rs.DispatchGuard:
+        policy, snapshot = self.store.load_review_separation_snapshot(run_id)
+        ledger = self.store.writer_ledger(run_id) if snapshot.active and policy != "relaxed" else rs.WriterLedger()
+        return rs.dispatch_guard(policy, snapshot, ledger, task_id, milestone_id, source)
+
+    @staticmethod
+    def _no_candidate(actor: str) -> _ReviewerUnavailable:
+        return _ReviewerUnavailable(actor, CLIResult("error", 1, "", rs.ERROR_UNSATISFIABLE, 0, []),
+                                    category=rs.ERROR_UNSATISFIABLE)
+
+    async def _check_plan_separation(self, run_id: str, plan: PlanDAG, cfg: BatonConfig,
+                                     overrides: dict[str, str]) -> None:
+        policy, snapshot = self.store.load_review_separation_snapshot(run_id)
+        if not snapshot.active or policy == "relaxed":
+            return
+        ledger = self.store.writer_ledger(run_id)
+        if ledger.records:
+            return  # 续跑已有实际候选，每次派发单独核验。
+        events = self.store.get_events(run_id, limit=-1)
+        projected = rs.projected_reviews(plan, cfg, overrides, events, ledger, policy, snapshot,
+                                         self._run_scene_table(run_id))
+        for role, seats, guard in projected:
+            await self._invoke_role(run_id, role, "", self.repo_path, "plan_check", overrides, cfg=cfg,
+                                    candidate_predicate=guard, preflight=seats)
+
     async def _dispatch_provider(
         self, run_id: str, cfg: BatonConfig, role_name: str, active_provider: ProviderConfig,
         active_model: str, full_prompt: str, workdir: Path, artifact_key: str, *,
@@ -1280,6 +1315,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         review_call: _ReviewCall | None = None,
         reserve_repair: Callable[[str], dict[str, Any] | None] | None = None,
         scene_writer: bool = False,
+        guard: rs.DispatchGuard | None = None,
+        fallback_writer: bool = False,
         milestone_wake: Callable[[str, str], None] | None = None,
     ) -> CLIResult | None:
         """Check limits, dispatch under the provider's slot and record the actual attempt."""
@@ -1460,6 +1497,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         task_id=task_id,
                         milestone_id=milestone_id,
                     )
+            if reserve_repair and not guard:
+                guard = self._separation_guard(run_id, task_id, milestone_id, "repair")
+            if guard:
+                # 冷却、等槽及人工改派后，在预约付费轮次之前重读。
+                fresh = self._separation_guard(run_id, task_id, milestone_id, guard.source)
+                if not fresh(active_provider.name, active_model):
+                    raise self._no_candidate(role_name)
             if review_call:
                 req = review_call.request
                 call_id = uuid.uuid4().hex
@@ -1587,6 +1631,17 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 )
                 if pending_allocation:
                     self._phase_allocations.pop((run_id, task_id))
+            if guard and guard.source and guard.source != "conflict_resolver":
+                key = rs.identity_key(active_provider.name, active_model, models=model_catalog.BUNDLED_MODELS)
+                source = "fallback" if fallback_writer else guard.source
+                if reserve_repair and source == "repair":
+                    source = self.store.repair_writer_source(run_id, metadata["call_id"])
+                sha = resolve_ref_sha(workdir, "HEAD")
+                self._record_candidate_writer(run_id, guard.scope, guard.target_id, key, source, False,
+                                              candidate_sha=sha)
+                if task_id and milestone_id:
+                    self._record_candidate_writer(run_id, "milestone", milestone_id, key, source, False,
+                                                  candidate_sha=sha)
             if marked:
                 self._phase_calls[released] = run_id
                 started = time.monotonic()
@@ -1692,6 +1747,12 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                          milestone_id=milestone_id, payload={"call_id": call_id})
                     raise
             if res.status == "ok":
+                if guard and not guard.source:
+                    key = rs.identity_key(active_provider.name, active_model, models=model_catalog.BUNDLED_MODELS)
+                    self.store.log_event(run_id, rs.REVIEWER_EVENT, task_id=task_id, milestone_id=milestone_id,
+                                         payload=dict(scope=guard.scope, target_id=guard.target_id, model_key=key,
+                                                      candidate_sha=review_call.request.candidate.candidate_sha
+                                                      if review_call else resolve_ref_sha(workdir, "HEAD")))
                 # The reply is in the artifacts now. A failed call keeps its live output for diagnosis.
                 try:
                     live_file.unlink(missing_ok=True)
@@ -1762,10 +1823,16 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         if not isinstance(call, _FilteredRepairCall):
             return route
         allowed = set(call.filter_candidates([(t.provider, t.spec) for t in route.availability]))
-        return replace(route, availability={
+        filtered = replace(route, availability={
             t: status if (t.provider, t.spec) in allowed else "unavailable"
             for t, status in route.availability.items()
         })
+        if call.guard and call.guard.blocked:
+            healing = bool(call.active and not call.quota_resume)
+            if (rr.choose_repair(call.state, filtered, self_heal=healing).reason == "unavailable"
+                    and rr.choose_repair(call.state, route, self_heal=healing).action != "stop"):
+                raise self._no_candidate(call.state.node.target_id)
+        return filtered
 
     async def _invoke_role(
         self,
@@ -1788,18 +1855,28 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         milestone_targets: Callable[[], tuple[rr.RepairTarget, ...]] | None = None,
         milestone_wake: Callable[[str, str], None] | None = None,
         candidate_predicate: CandidatePredicate | None = None,
-    ) -> tuple[CLIResult, str]:
+        preflight: list[Candidate] | None = None,
+    ) -> tuple[CLIResult, str] | None:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
-        Authentication failures and exhausted quota waits always advance to the next fallback.
+        A preflight only checks the seats and never reserves a provider call.
+        Active review separation waits on a rate-limited reviewer within the configured budget.
         ``fallback_on_error`` enables fallback for other errors on the normal dispatch path.
         """
         cfg = self.cfg if cfg is None else cfg
+        if candidate_predicate is None and (review_call or repair_call):
+            candidate_predicate = self._separation_guard(run_id, task_id, milestone_id, "repair" if repair_call else None)
+        guard = candidate_predicate if isinstance(candidate_predicate, rs.DispatchGuard) else None
         select = self._candidate_filter(run_id, cfg, role_name, task_id, milestone_id, candidate_predicate)
+        if preflight is not None:
+            if not select(preflight) and guard and guard.blocked:
+                raise self._no_candidate(guard.target_id)
+            return None
+        wait_for_review = bool(guard and not guard.source and guard.enforced)
         if repair_call:
             # Consume preferred, primary and fallback seats exclusively through the frozen plan.
             return await self._invoke_repair_targets(
-                _FilteredRepairCall(**vars(repair_call), filter_candidates=select),
+                _FilteredRepairCall(**vars(repair_call), filter_candidates=select, guard=guard),
                 prompt, workdir, artifact_key, milestone_id, max_rate_limit_waits,
             )
         if role_name not in cfg.roles:
@@ -1854,6 +1931,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 targets.append(FallbackTarget(name, model))
             targets = [FallbackTarget(*c) for c in select([(t.provider, t.model) for t in targets])]
             if not targets:
+                if guard and guard.blocked:
+                    raise self._no_candidate(role_name)
                 if last_auth and not prior_failure and last_auth in cfg.providers:
                     self._raise_review_auth(cfg, last_auth, review_call)
                 raise _ReviewerUnavailable(role_name, CLIResult("error", 1, "", "No remaining reviewers", 0, []))
@@ -1943,18 +2022,20 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 preferred_result = await self._dispatch_provider(
                     run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
                     record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
-                    preserve_artifacts=True, recover_cli_startup_errors=True, review_call=review_call,
+                    preserve_artifacts=True, recover_cli_startup_errors=True, review_call=review_call, guard=guard,
                     scene_writer=True,
                 )
             except _NodeModelReassigned as reassigned:
                 target_provider = reassigned.provider
                 if not select([(target_provider.name, reassigned.model)]):
+                    if guard and guard.blocked:
+                        raise self._no_candidate(role_name)
                     return CLIResult("error", 1, "", "No available fallback", 0, []), role_name
                 target_role = replace(target_role, provider=reassigned.provider.name, model=reassigned.model)
                 preferred_result = await self._dispatch_provider(
                     run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
                     record_role=True, task_id=task_id, milestone_id=milestone_id, skip_on_cooldown=True,
-                    preserve_artifacts=True, recover_cli_startup_errors=True, review_call=review_call,
+                    preserve_artifacts=True, recover_cli_startup_errors=True, review_call=review_call, guard=guard,
                 )
             if preferred_result is None:
                 scene_fallback(target, "cooldown")
@@ -2039,6 +2120,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         if not primary_allowed:
             substitute = _pop_next_fallback()
             if substitute is None:
+                if guard and guard.blocked:
+                    raise self._no_candidate(role_name)
                 return CLIResult("error", 1, "", "No available fallback", 0, []), f"{provider.name}:{role.model}"
             active_provider = provider = cfg.providers[substitute.provider]
             active_model = substitute.model
@@ -2054,6 +2137,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 recheck_after_slot = review_call is not None and cooldown <= 0
                 over_limit = review_call and (exhausted or cooldown > cfg.policies.max_quota_sleep_sec)
                 switch = over_limit or ((cooldown > 0 or exhausted) and _ready_fallback_available())
+                if wait_for_review and not exhausted:
+                    switch = False
             if switch:
                 next_fb = _pop_next_fallback(skip_unavailable=True)
                 if next_fb is not None:
@@ -2082,14 +2167,22 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     run_id, cfg, role_name, active_provider, active_model, full_prompt, workdir, artifact_key,
                     record_role=True, task_id=task_id, milestone_id=milestone_id, preserve_artifacts=bool(preferred or reserve_milestone),
                     recover_cli_startup_errors=recover_lineup_cli_errors, review_call=review_call,
-                    skip_on_cooldown=recheck_after_slot,
+                    skip_on_cooldown=recheck_after_slot, guard=guard,
+                    fallback_writer=(active_provider.name, active_model) != (role.provider, role.model),
                     reserve_repair=(lambda key: reserve_milestone(key, active_provider.name, active_model))
                     if reserve_milestone else None,
                     scene_writer=direct_scene == (active_provider.name, active_model),
                     **({"milestone_wake": milestone_wake} if milestone_wake else {}),
                 )
+            except _ReviewerUnavailable:
+                alternative = _pop_next_fallback()
+                if alternative is None:
+                    raise
+                active_provider = cfg.providers[alternative.provider]
+                active_model = alternative.model
+                continue
             except _ProviderQuotaExhausted:
-                if not review_call and not self.store.unattended_snapshot(run_id):
+                if wait_for_review or (not review_call and not self.store.unattended_snapshot(run_id)):
                     raise
                 alternative = _pop_next_fallback()
                 if alternative is None:
@@ -2102,6 +2195,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 active_provider = reassigned.provider
                 active_model = reassigned.model
                 if not select([(active_provider.name, active_model)]):
+                    if guard and guard.blocked:
+                        raise self._no_candidate(role_name)
                     return CLIResult("error", 1, "", "No available fallback", 0, []), f"{active_provider.name}:{active_model}"
                 if milestone_targets is not None:
                     # A new lock replaces the whole plan, including its remaining fallbacks.
@@ -2153,6 +2248,12 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if res.status == "rate_limited" and res.failure_kind != "billing_skipped":
                 is_billing = res.quota_kind == "billing_exhausted"
                 wait_sec = record_cooldown(active_provider, active_model, res)
+                if wait_for_review and not is_billing:
+                    if rate_limit_attempts >= max_rate_limit_waits or wait_sec > cfg.policies.max_quota_sleep_sec:
+                        raise _ProviderQuotaExhausted(actor, res)
+                    rate_limit_attempts += 1
+                    retries[active_provider.name, active_model] = rate_limit_attempts
+                    continue
                 if following_auth_failure and not review_call and not self.store.unattended_snapshot(run_id):
                     return res, actor
                 if is_billing or (wait_sec > cfg.policies.max_quota_sleep_sec and self.store.unattended_snapshot(run_id)):
@@ -2333,7 +2434,20 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     f"## Conflict Context\n{context}"
                 )
                 run = self.store.get_run(run_id) or {}
-                res, _ = await self._invoke_role(
+                target_id = scope_id if isolate_at else scope_id.removeprefix("task_")
+                task = self.store.get_task(run_id, target_id)
+                mid = task["milestone_id"] if task else (scope_id if isolate_at else
+                      scope_id.removeprefix("milestone_").rsplit("_fix_r", 1)[0])
+                tid = target_id if task else None
+
+                def changes() -> tuple[str, str]:
+                    return (resolve_ref_sha(merge_wt, "HEAD"),
+                            _run_git(merge_wt, ["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--binary"]).stdout)
+
+                before = changes()
+                res, actor = await self._invoke_role(
+                    task_id=tid, milestone_id=mid,
+                    candidate_predicate=self._separation_guard(run_id, tid, mid, "conflict_resolver"),
                     run_id=run_id,
                     role_name=role_name,
                     prompt=prompt,
@@ -2341,6 +2455,15 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     artifact_key=f"merge_{scope_id}_resolve_{attempts + 1}",
                     model_overrides=json.loads(run.get("model_overrides_json") or "{}"),
                 )
+                if changes() != before:
+                    provider, _, model = actor.partition(":")
+                    key = rs.identity_key(provider, model, models=model_catalog.BUNDLED_MODELS)
+                    sha = resolve_ref_sha(merge_wt, "HEAD")
+                    if tid:
+                        self._record_candidate_writer(run_id, "task", tid, key, "conflict_resolver", False,
+                                                      candidate_sha=sha)
+                    self._record_candidate_writer(run_id, "milestone", mid, key, "conflict_resolver", False,
+                                                  candidate_sha=sha)
                 attempts += 1
                 if on_resolution_attempt is not None:
                     on_resolution_attempt(files.copy())
@@ -2370,6 +2493,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 result = await asyncio.shield(merge)
                 merged_ok = True
             except MergeConflictError as exc:
+                if unavailable := _caused_by(exc, _ReviewerUnavailable):
+                    raise unavailable from None
                 if auth_expired := _caused_by(exc, _ProviderAuthExpired):
                     raise auth_expired from None
                 if gate_error := _caused_by(exc, _GateEnvironmentError):
@@ -2718,6 +2843,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     if outcome != "decided":
                         return RunStatus(self.store.get_run(run_id)["status"])
 
+                await self._check_plan_separation(run_id, plan, cfg, overrides)
                 if self.store.repair_contract(run_id) == Contract.V1:
                     self.store.freeze_merge_branches(run_id, base_branch, dev_branch)
                     self._repair_snapshots(run_id, catalog)
@@ -2810,7 +2936,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             return RunStatus(self.store.get_run(run_id)["status"])
         except _ProviderQuotaExhausted as exc:
             prompt = exc.parking_reason("执行") if marker and type(exc) is _ProviderQuotaExhausted else str(exc)
-            await self._request_human_decision(run_id, None, prompt, candidate_sha=run["start_sha"])
+            await self._request_human_decision(run_id, None, prompt, candidate_sha=run["start_sha"],
+                                               reason=getattr(exc, "category", None))
             return RunStatus(self.store.get_run(run_id)["status"])
         except _ReviewWaiting:
             return RunStatus(self.store.get_run(run_id)["status"])
@@ -3524,6 +3651,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         obligation = handoff_task(events, spec.id) if repair_v1 else None
         incoming = bool(obligation and (not stored or stored.cycle != obligation["retry_event_id"]))
         cycle = rr.node_cycle(events, task_key) if repair_v1 else 0
+        if stored and cycle > stored.cycle and not obligation:
+            retry = next(event for event in events if event["id"] == cycle)
+            incoming = evidence._payload(retry).get("separation_redo") is True
         if obligation:
             branch_name += "-handoff-" + str(obligation["retry_event_id"])
             worktree_dir = worktree_dir.with_name(f"handoff-{spec.id.lower()}-{obligation['retry_event_id']}")
@@ -3845,6 +3975,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         task_id=spec.id,
                         milestone_id=milestone_id,
                         preferred=exec_specs,
+                        candidate_predicate=self._separation_guard(
+                            run_id, spec.id, milestone_id, "escalate" if step_up_target or pending_step else
+                            "expert" if escalated or pending_escalation else "repair" if next_attempt > 1 else "execute"),
                         **({"recover_lineup_cli_errors": True} if snapshot else {}),
                     )
                 except RunLimitPause:
@@ -4315,7 +4448,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                             preferred=() if manual_review else table[scene_id]["review"], max_rate_limit_waits=0,
                             recover_lineup_cli_errors=True, cfg=review_cfg,
                         )
-                    except _ProviderQuotaExhausted:
+                    except _ProviderQuotaExhausted as exc:
+                        if getattr(exc, "category", None) == rs.ERROR_UNSATISFIABLE:
+                            raise
                         verdict = None
                         unresolved_reason = "reviewer_unavailable"
                     else:
@@ -4385,6 +4520,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                         duration_sec=time.monotonic() - start_time, self_heals=self_heal_count,
                         rejects=review_reject_count, escalated=escalated, summary=summarize_output_text(res.text),
                         scope_deferral=scope_deferral,
+                        commit_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{milestone_branch}"),
                     )
                     marked_passed = True
 
@@ -4460,6 +4596,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 )
                 return False
             kind: DecisionKind = "general"
+            if getattr(exc, "category", None) == rs.ERROR_UNSATISFIABLE:
+                active = self.store.get_repair_state(task_key)
+                candidate_sha = active.candidate.candidate_sha if active else resolve_ref_sha(worktree_dir, "HEAD")
             if isinstance(exc, MergeConflictError):
                 kind = "merge_conflict"
                 candidate_sha = scene_candidate_sha or resolve_ref_sha(worktree_dir, "HEAD")
@@ -4470,6 +4609,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 prompt = exc.parking_reason("执行")
             self.store.open_decision(
                 run_id, kind, milestone_id, spec.id, candidate_sha, prompt=prompt,
+                reason=getattr(exc, "category", None),
                 duration_sec=time.monotonic() - start_time,
             )
             return False
@@ -4743,6 +4883,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 milestone_targets=(lambda: writers(active, self.store.get_events(run_id, limit=-1)))
                                   if active else None,
                 milestone_wake=wake if active else None,
+                candidate_predicate=self._separation_guard(
+                    run_id, None, milestone.id, "round0_repair" if round_zero else "repair"),
                 recover_lineup_cli_errors=bool(active),
             )
             if fix_res.status != "ok":
@@ -4779,11 +4921,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             def mark_applied() -> None:
                 nonlocal outcome
                 outcome = "applied"
-                if not round_zero:
+                if round_zero:
+                    self.store.integrate_milestone_writer(run_id, milestone.id, resolve_ref_sha(self.repo_path, milestone_branch))
+                else:
                     self.store.log_event(
                         run_id, "milestone_fix_applied", actor=fix_actor, milestone_id=milestone.id,
                         message=f"Applied remediation round {fix_round} onto {milestone_branch}",
-                        payload={"round": fix_round},
+                        payload={"round": fix_round, "commit_sha": resolve_ref_sha(self.repo_path, milestone_branch)},
                     )
 
             await self._merge_with_conflict_resolution(
@@ -5146,6 +5290,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 await self._request_human_decision(
                     run_id, milestone.id, prompt, kind="merge_conflict" if conflict else "general",
                     candidate_sha=resolve_ref_sha(self.repo_path, f"refs/heads/{branch}"),
+                    reason=getattr(exc, "category", None),
                 )
                 return False
             finally:
@@ -5282,6 +5427,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             task_id=task_id,
             milestone_id=milestone_id,
             fallback_on_error=True,
+            candidate_predicate=self._separation_guard(run_id, task_id, milestone_id),
             preferred=preferred,
             **({"max_rate_limit_waits": max_rate_limit_waits} if max_rate_limit_waits is not None else {}),
             **({"recover_lineup_cli_errors": True} if recover_lineup_cli_errors else {}),
