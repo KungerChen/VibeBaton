@@ -4,7 +4,7 @@
 禁止直接用 `python -m unittest discover`、`pytest` 等跑全量，也禁止把全部模块列成定向测试或分批跑完来绕过入口。定向命令和范围保持原样，Windows 默认同样优先 WSL2。具体分流和验收见[项目测试加速](docs/design/WSL_TARGETED_DEFAULT_20261220.md)。
 
 - 现状、运行方式与结构：[README.md](README.md)。
-- 现行规范见 [.baton/00_RFC.md](.baton/00_RFC.md)。Phase 33 已合入，Phase 34 开工前单独交付[统一修复窗口](docs/design/STUDIO_UNIFIED_RECOVERY_PROPOSAL_20261219.md)。验收按当前独立 RFC 的 AC01–AC10。
+- 当前进度只看 [LOG-INDEX.md](LOG-INDEX.md) 最后几条，本文件不另记。各期排期与预算见[三方会审决议](docs/design/TRI_REVIEW_DECISIONS_20261218.md)第五节。[.baton/00_RFC.md](.baton/00_RFC.md) 是最近一次自举运行的规范，正在施工时按它验收。
 - 整体设计：[Studio 总体方案书](docs/STUDIO_MASTER_PLAN.md)（后续各期的蓝本）、[路线图](docs/ROADMAP.md)、[Guided Lineage 契约](docs/guided2/lineage_contract.md)。
 - 历史各期 RFC 与简介：[docs/RFC_HISTORY.md](docs/RFC_HISTORY.md)。
 - 施工记录：先查 [LOG-INDEX.md](LOG-INDEX.md)，再按 ID 查 [LOG.md](LOG.md)。

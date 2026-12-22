@@ -5,11 +5,11 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/hero-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="./docs/assets/hero-light.svg" />
-  <img src="./docs/assets/hero-light.svg" alt="VibeBaton（baton）本地多模型 AI 编程编排器：RFC 契约、PlanDAG、工作树并发执行、机械门禁与 AI 审校、人工终审合入。" width="1280" />
+  <img src="./docs/assets/hero-light.svg" alt="VibeBaton（baton）本地多模型 AI 编程编排器：RFC 契约、PlanDAG、工作树并发执行、机械门禁与 AI 评审、人工终审合入。" width="1280" />
 </picture>
 
 **VibeBaton（`baton`）是一个在本机运行的多模型 AI 编程编排器。**  
-你写需求契约（RFC），VibeBaton 把它编译为依赖图（`PlanDAG`），让每个任务在各自的 Git 工作树里执行，先过路径白名单和确定性测试门禁，再送 AI 审校，最后由你确认才合入 `main`。
+你写需求契约（RFC），VibeBaton 把它编译为依赖图（`PlanDAG`），让每个任务在各自的 Git 工作树里执行，先过路径白名单和确定性测试门禁，再送 AI 评审，最后由你确认才合入 `main`。
 
 [![版本](https://img.shields.io/github/v/tag/KungerChen/VibeBaton?sort=semver&label=version&style=flat-square&color=2563eb)](https://github.com/KungerChen/VibeBaton/tags)
 [![测试：5,868 项（2,792 UI + 3,076 Py）](https://img.shields.io/badge/tests-5%2C868%20%282%2C792%20UI%20%2B%203%2C076%20Py%29-0e7490?style=flat-square)](#版本演进与开发验证)
@@ -67,7 +67,7 @@
 
 ## 工作原理
 
-每次运行把 `.baton/00_RFC.md` 编译为里程碑与任务组成的 DAG。任务并发执行，各自独占一个 Git 工作树并受路径白名单约束。确定性的构建、Lint 和测试命令先跑，通过后才调用 AI 审校。完成的成果停在 `baton/runs/<id>` 分支，等你批准后才合入 `main`。
+每次运行把 `.baton/00_RFC.md` 编译为里程碑与任务组成的 DAG。任务并发执行，各自独占一个 Git 工作树并受路径白名单约束。确定性的构建、Lint 和测试命令先跑，通过后才调用 AI 评审。完成的成果停在 `baton/runs/<id>` 分支，等你批准后才合入 `main`。
 
 ```mermaid
 flowchart TB
@@ -76,10 +76,10 @@ flowchart TB
     Plan --> WT["每个任务一个 Git 工作树<br/>L2 / L3 执行者 · allowed_paths 白名单"]
     WT --> Gate{{"机械门禁<br/>verify_cmd · gate_commands"}}
     Gate -- "失败：自修、升档、重试" --> WT
-    Gate -- 通过 --> Rev{{"AI 审校<br/>任务级 · 里程碑级"}}
+    Gate -- 通过 --> Rev{{"AI 评审<br/>任务级 · 里程碑级"}}
     Rev -- "有阻断项：返修" --> WT
     Rev -- 通过 --> Run["squash 合入 baton/runs/id<br/>冲突时自动消解"]
-    Run --> Sign{{"READY_FOR_FINAL_GATE<br/>人工签收"}}
+    Run --> Sign{{"READY_FOR_FINAL_GATE<br/>人工验收"}}
     Sign -- 批准 --> Main["main"]
     Sign -. "要求修改：发起修订运行" .-> RFC
 ```
@@ -87,8 +87,8 @@ flowchart TB
 | 层级 | 角色 | 职责 |
 | :--- | :--- | :--- |
 | `L0` | 操作者（你）+ 宿主架构师 | 维护 RFC，最终批准合入。 |
-| `L1` | 规划师与里程碑审校 | 编译 `PlanDAG`，审计每个里程碑的结果。 |
-| `L2` | 核心实现与任务审校 | 开发关键模块，对单个任务做微审。 |
+| `L1` | 规划师与里程碑评审 | 编译 `PlanDAG`，审计每个里程碑的结果。 |
+| `L2` | 核心实现与任务评审 | 开发关键模块，对单个任务做微审。 |
 | `L3` | 并发执行者 | 并行实现常规模块与测试。 |
 
 多个 Agent 共用一个仓库时常出的问题，以及 VibeBaton 的对应机制：
@@ -96,7 +96,7 @@ flowchart TB
 | 多 Agent 常见问题 | VibeBaton 的机制 |
 | :--- | :--- |
 | **并发改动互相覆盖** | 每个任务独占一个 `.baton/worktrees/task-*` 工作树。每回合结束后检查 `allowed_paths`，越界的改动自动还原。 |
-| **代码还没通过构建，就消耗 AI 审校** | 开启 `machine_gate_before_ai_review` 后，先跑确定性的测试与 Lint 命令；退出码非零就打回返修，不调用 AI 审校。 |
+| **代码还没通过构建，就消耗 AI 评审** | 开启 `machine_gate_before_ai_review` 后，先跑确定性的测试与 Lint 命令；退出码非零就打回返修，不调用 AI 评审。 |
 | **限流（`429`）卡住运行，或花费失控** | 区分可恢复的窗口限流（`window_cooldown`）与额度耗尽（`billing_exhausted`）。没有可用备用模型时，休眠到解析出的 `reset_at` 再续跑（上限为 `policies.max_quota_sleep_sec`）。另可设置调用次数、工作分钟数与上报美元成本的硬上限。 |
 | **并行分支合入时冲突** | squash 合并在隔离的 `_merge_*` 工作树里进行。出现冲突时调用 Auto-Conflict-Resolver 消解，并在提交前重跑机械门禁。 |
 | **看不清运行在做什么、花了多少** | 实时推送可读的 CLI 调用日志（`live-output`），经 SSE 推送结构化状态，运行可导出为四层脱敏的 `.baton-case.json`，费用按各提供方的 CLI JSON/JSONL 用量和三层 HTTP 美元定价统计。 |
@@ -139,7 +139,7 @@ flowchart TB
 
 ### 故障恢复与配额调度
 
-- **[自动升级与专精修复](.baton/00_RFC.md)** 会保留跨轮未解决的问题，限制修复可改的文件，并对修复后的提交重新审核。发车时可以允许同一模型在本次返修中提高推理强度，默认关闭。已获授权的专家接管和备用模型仍然可用。
+- **[自动升级与专精修复](docs/RFC_STUDIO_WORKBENCH_P32.md)** 会保留跨轮未解决的问题，限制修复可改的文件，并对修复后的提交重新审核。发车时可以允许同一模型在本次返修中提高推理强度，默认关闭。已获授权的专家接管和备用模型仍然可用。
 - **只读失败诊断**：运行失败时，在一次性的隔离检出中完成诊断（优先换用与刚失败者不同的就绪模型），可在宽弹窗里只读追问，并给出一个明确的下一步：普通重试、带说明重试、扩大 `allowed_paths` 或延长门禁超时。重试时还可以单次换用别的模型（`retry_model`）。
 - **人工接手工作树（`takeover-<里程碑>`）**：运行在规划之后失败时，VibeBaton 检出失败里程碑的分支，你在本地修改并 `git commit`，再点击**交还并继续**。有未提交的改动时以 `409 WORKTREE_DIRTY` 拦住，避免丢失。
 - **配额与环境问题处理**：
@@ -150,11 +150,11 @@ flowchart TB
 
 ### 审批策略
 
-审批策略决定运行多久停下来问你一次：`step_by_step`、`smart_guard`、`final_gate_only`，或自定义关卡。项目默认值在**设置 → 项目配置**（`#/settings/project`）里设定，可在**蓝图**为单次运行覆盖，也可在**施工**中途切换。符合条件的决策可以一次授权到本次运行结束，覆盖之后的同类决策。合入 `main` 始终需要人工明确批准；里程碑推迟的范围项，会关联到后续收尾里程碑的门禁回执。
+审批策略决定运行多久停下来问你一次：`step_by_step`、`smart_guard`、`final_gate_only`，或自定义关卡。项目默认值在**设置 → 工作流**（`#/settings/workflow`）里设定，可在**蓝图**为单次运行覆盖，也可在**施工**中途切换。符合条件的决策可以一次授权到本次运行结束，覆盖之后的同类决策。合入 `main` 始终需要人工明确批准；里程碑推迟的范围项，会关联到后续收尾里程碑的门禁回执。
 
 ### 远程扫码配对与手机端工作台
 
-1. 在**设置 → 本机数据 → 远程与手机访问**开启认证。
+1. 在**设置 → 远程控制**（`#/settings/remote`）开启。
 2. 用 `baton ui --host 0.0.0.0` 让 Studio 监听非回环地址，或经 HTTPS 反向代理 / Tailscale 转发到 `127.0.0.1`。
 3. 用手机扫描二维码（纯标准库生成的内联 SVG），输入 12 位一次性配对码。
 
@@ -165,7 +165,7 @@ flowchart TB
 
 ### Studio 助手、双语术语表与实验室
 
-- **Studio 助手（`Ctrl+/`）**：基于工作区记录回答项目与运行的问题，可走已验证的 HTTP 端点或只读命令行。它能提议 13 项白名单操作，每项都要经过服务端生成的确认卡，并受工作区与引擎状态边界约束。项目记忆和脱敏后的聊天导出保存在 `<repo>/.baton/assistant/`（`memory.json`、`logs/*.jsonl`，已加入 `.gitignore`）；助手人设按设备保存在本机。
+- **Studio 助手（`Ctrl+/`）**：从顶栏打开，面板可以拖到任意位置。它基于工作区记录回答项目与运行的问题，可走已验证的 HTTP 端点或只读命令行。它能提议 13 项白名单操作，每项都要经过服务端生成的确认卡，并受工作区与引擎状态边界约束。项目记忆和脱敏后的聊天导出保存在 `<repo>/.baton/assistant/`（`memory.json`、`logs/*.jsonl`，已加入 `.gitignore`）；助手人设按设备保存在本机。
 - **双语术语表、术语透镜与命令面板**：内置 220+ 条中英双语的工程与 VibeBaton **术语**，可在**术语表**抽屉或 **Ctrl+K** 命令面板里检索，并可用 **Alt+T** 开关行内**术语透镜**高亮。Studio 的地址路由统一声明在 `src/vibebaton/studio_locations.py`。
 - **工作流实验室（`#/lab`）**：预览 8 套内置预设，离线校验自定义节点拓扑，导出和导入 `#recipe=` 分享链接，并用**案例回放播放器**播放脱敏的 `.baton-case.json`（由 `baton export-case` 导出）。
 
@@ -187,7 +187,7 @@ flowchart TB
 <details>
 <summary>通用工作树预置（<code>[worktree]</code>）</summary>
 
-把体积大的依赖目录（如 `web/node_modules`）通过目录联接或符号链接共享给每个任务工作树，并把未纳入版本管理的配置模板（如 `.env`）复制进去。在 `.baton/baton.toml` 或**设置 → 项目配置**里维护：
+把体积大的依赖目录（如 `web/node_modules`）通过目录联接或符号链接共享给每个任务工作树，并把未纳入版本管理的配置模板（如 `.env`）复制进去。在 `.baton/baton.toml` 或**设置 → 工作流**里维护：
 ```toml
 [worktree]
 shared_dirs = ["web/node_modules"]
@@ -240,7 +240,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 - **直连账号与计费**：CLI 与 HTTP 端点直接使用你本机的账号与密钥，中间没有第三方代理。Studio 在配置快照与接口响应里掩码凭据值。
 - **路径守卫不是沙箱**：工作树路径守卫在每回合结束后审计改动、还原越界部分，并不在内核层面限制宿主进程。宿主机直接运行只适用于可信仓库；不可信代码请先用 `baton sandbox init` 建容器沙箱。
 - **典型适用场景**：有明确构建、Lint 或测试命令的项目里的跨文件功能开发、重构与测试补齐。
-- **主分支边界**：运行把各里程碑合入 `baton/runs/<id>`（`READY_FOR_FINAL_GATE`），只有在你明确签收后才改动 `main`。未记录 `start_sha` 的历史运行继续使用 `[daemon] dev_branch`。
+- **主分支边界**：运行把各里程碑合入 `baton/runs/<id>`（`READY_FOR_FINAL_GATE`），只有在你明确批准后才改动 `main`。未记录 `start_sha` 的历史运行继续使用 `[daemon] dev_branch`。
 
 ## 版本演进与开发验证
 
@@ -275,10 +275,10 @@ api_key_env = "DEEPSEEK_API_KEY"
 ### 运行测试
 
 ```sh
-python scripts/run_tests_parallel.py
+python -I -B -X utf8 scripts/run_wsl_regression.py --standalone
 npm --prefix web ci && npm --prefix web test
 ```
 
-`scripts/run_tests_parallel.py` 让每个 `tests/test_*.py` 模块在独立进程里运行（默认 14 路并行）。全量在 Linux 上约 4 分钟，在 Windows 上把 `git.exe` 加入 Defender 排除项后约 9 分钟，串行约 28 分钟。并行负载下失败的模块会自动单独重跑，重跑通过则记为 flaky。
+第一条命令对已提交的 `HEAD` 跑 Python 全量。Windows 上优先使用 WSL2（约 3 分钟），不可用时改为本机并行（把 `git.exe` 加入 Defender 排除项后约 9 分钟）；Linux 上约 4 分钟。平时改代码只跑相关模块，例如 `python scripts/run_tests_parallel.py test_gates`。并行负载下失败的模块会自动单独重跑，重跑通过则记为 flaky。
 
 [版本标签](https://github.com/KungerChen/VibeBaton/tags) · [GitHub Releases](https://github.com/KungerChen/VibeBaton/releases) · [更新日志](CHANGELOG.md) · [v1.0 发布说明](docs/RELEASE_NOTES_v1.0.md) · [入门教程](docs/TUTORIAL.md) · [路线图](docs/ROADMAP.md) · [安全模型](docs/SECURITY.md) · [MIT 许可证](LICENSE)
