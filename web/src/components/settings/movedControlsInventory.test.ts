@@ -371,6 +371,62 @@ describe('mounted Settings Centre', () => {
     expect(collectElements(dialog, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
   });
 
+  test.each(['en', 'zh'] as const)('navigation groups the six sections under two headings that are not controls in %s', async (locale) => {
+    setup(locale);
+    props.mode = 'demo';
+    const copy = MESSAGES[locale].settings;
+    const navOf = (el: TestElement) => collectElements(el, (node) => node.hasAttribute('data-settings-nav'));
+    for (const section of SETTINGS_SECTIONS) {
+      await renderSection(section);
+      const nav = find((el) => el.tagName === 'NAV');
+      const groups = collectElements(nav, (el) => el.getAttribute('role') === 'group');
+      expect(groups.map((group) => {
+        const heading = find((el) => el.getAttribute('id') === group.getAttribute('aria-labelledby'));
+        expect(group.contains(heading)).toBe(true);
+        expect([heading.tagName, propsOf(heading).tabIndex]).toEqual(['SPAN', undefined]);
+        return [heading.textContent, navOf(group).map((el) => el.getAttribute('data-settings-nav'))];
+      })).toEqual([
+        [copy.navDevice, ['preferences', 'notifications', 'providers', 'assistant']],
+        [copy.navProject, ['project', 'data']],
+      ]);
+      expect(nav.textContent).not.toMatch(/团队|team/i);
+      expect(collectElements(nav, (el) => el.getAttribute('aria-current') === 'page')
+        .map((el) => el.getAttribute('data-settings-nav'))).toEqual([section]);
+    }
+    if (locale === 'zh') expect([copy.navDevice, copy.navProject]).toEqual(['本机与连接', '当前项目与数据']);
+  });
+
+  test('a running build adds a passive notice to the local project section and blocks nothing', async () => {
+    setup('zh');
+    const text = '修改将在下次发车生效';
+    const notices = () => collectElements(container, (el) => el.getAttribute('role') === 'status' && el.textContent === text);
+    const controls = () => collectElements(find((el) => el.getAttribute('class') === 'settings-content'),
+      (el) => ['BUTTON', 'INPUT', 'SELECT', 'FIELDSET'].includes(el.tagName)).map((el) => !!propsOf(el).disabled);
+    await renderSection('project');
+    expect(notices()).toHaveLength(0);
+    const idle = controls();
+    expect(idle).toContain(false);
+    props.running = true;
+    await renderSection('project');
+    expect(notices()).toHaveLength(1);
+    expect(controls()).toEqual(idle);
+    expect(collectElements(container, (el) => el.tagName === 'DIALOG')).toHaveLength(1);
+    await renderSection('data');
+    expect(notices()).toHaveLength(0);
+    props.mode = 'demo';
+    await renderSection('project');
+    expect(notices()).toHaveLength(0);
+  });
+
+  // The assistant section is not listed: its Save button is always primary (asserted by the assistant test below).
+  test.each(['preferences', 'notifications', 'providers', 'project', 'data'] as const)(
+    'a clean %s section has no primary action', async (section) => {
+      setup();
+      props.running = true;
+      await renderSection(section);
+      expect(collectElements(container, (el) => el.attributes['data-primary'] === 'true')).toHaveLength(0);
+    });
+
   test('permission and channel tests display only the allowed names, statuses and reason codes, including all-skipped channels', async () => {
     setup();
     const testChannels = vi.spyOn(client, 'testNotifications')
