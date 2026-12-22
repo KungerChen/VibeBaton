@@ -31,6 +31,7 @@ from .review_repair import (
     REPAIR_CONTRACT,
 )
 from .schemas import PlanDAG, RunLimitPause, RunStatus, SchemaValidationError, TaskStatus, is_worktree_id
+from . import review_separation as rs
 from .unattended import (
     PhaseLimits, SNAPSHOT_EVENT, UnattendedSnapshot, check_offer, confirmation, inherit_snapshot,
     patch_lines, read_snapshot, root_snapshot,
@@ -146,6 +147,12 @@ CREATE TABLE IF NOT EXISTS milestones (
     updated_at REAL NOT NULL,
     PRIMARY KEY (run_id, id),
     FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS run_review_separation (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    policy TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
@@ -1948,6 +1955,27 @@ class StateStore:
                 conn.execute("UPDATE runs SET status=?, summary=? WHERE id=? AND status='PAUSED'",
                              (previous, pause.get("previous_summary"), run_id))
 
+    def save_review_separation_snapshot(
+        self, run_id: str, policy: str, snapshot: rs.ActivationSnapshot, *, conn: sqlite3.Connection | None = None,
+    ) -> None:
+        """Insert once, normally inside the run creation transaction."""
+        if policy not in rs.POLICY_VALUES:
+            raise ValueError("Invalid review_separation")
+        if conn is None:
+            with self._write_transaction() as db:
+                self.save_review_separation_snapshot(run_id, policy, snapshot, conn=db)
+            return
+        conn.execute("INSERT INTO run_review_separation VALUES (?, ?, ?)",
+                     (run_id, policy, json.dumps(rs.snapshot_to_dict(snapshot))))
+
+    def load_review_separation_snapshot(self, run_id: str) -> tuple[str, rs.ActivationSnapshot]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT policy, snapshot_json FROM run_review_separation WHERE run_id=?",
+                               (run_id,)).fetchone()
+        if row is None:
+            return "relaxed", rs.snapshot_from_dict(None)
+        return row[0], rs.snapshot_from_dict(json.loads(row[1]))
+
     def _log_run_creation(
         self, conn: sqlite3.Connection, run_id: str, mode: str,
         approval_policy: ApprovalPolicy | None, guided_launch_selection: dict[str, Any] | None,
@@ -1964,6 +1992,9 @@ class StateStore:
             self._log_approval_policy_in_conn(conn, run_id, approval_policy)
         if guided_launch_selection is not None:
             selection = dict(guided_launch_selection)
+            frozen = selection.pop("_review_separation_snapshot", None)
+            if frozen is not None:
+                self.save_review_separation_snapshot(run_id, *frozen, conn=conn)
             if approval_policy is not None:
                 selection["approval_policy"] = {"gates": list(approval_policy.gates), "preset": approval_policy.preset}
             self._log_event_in_conn(conn, run_id, "guided_launch_selection", payload=selection)
