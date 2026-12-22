@@ -3,7 +3,6 @@ import './GuidedWorkbench.css';
 import { openDecisionInbox } from './DecisionInbox';
 import { recoveryCopy } from './recoveryCopy';
 import { lazy, Suspense, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { useNodesState } from '@xyflow/react';
 import {
   ApiError, cliEntryReady, CrossReviewPlanChangedError, type RepairPreviewRequest, type ApiMode, type ApprovalPolicySummary, type BatonApiClient, type CrossReviewSnapshot,
   type FinalizeAction, type PhaseMetric, type GateReceipt, type GuidedSession, type GuidedSessionPatch, type GuidedSessionSnapshot,
@@ -12,12 +11,9 @@ import {
   type WorkflowLineup, type WorkspaceInfo,
   type NodeModelsResponse, type PutNodeModelRequest,
 } from '../../api/client';
-import { graphToFlow } from '../../engine/flowAdapter';
 import { useLiveClock } from '../../engine/liveClock';
-import {
-  buildLiveRunGraph, PANEL_SPECIALIST_NODE_PREFIX, projectLiveRunCanvas, type LiveRunGraphView,
-} from '../../engine/liveRunGraph';
-import { handoffForEdge, relayEdges } from '../../engine/relayHandoffs';
+import { buildLiveRunGraph, PANEL_SPECIALIST_NODE_PREFIX } from '../../engine/liveRunGraph';
+import { handoffForEdge } from '../../engine/relayHandoffs';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { isRunLimitKey, limitPauseNotice, resumeAllowanceLabel } from '../../i18n/runLimits';
 import type { RunAction, RunSyncStatus } from '../../state/runStore';
@@ -35,8 +31,6 @@ import {
 } from '../inspector/launchWizard';
 import { dispatchWorkspaceChanged, sameWorkspace, subscribeWorkspaceChanged, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { cn } from '../../lib/utils';
-import { CanvasWorkspace } from '../CanvasWorkspace';
-import type { BatonFlowNode } from '../nodes/BatonNode';
 import { TermHost } from '../term/TermHost';
 import { BottomDock, type DockAction } from './BottomDock';
 import {
@@ -58,6 +52,7 @@ import {
   type GuidedDecisionOption,
 } from './GuidedDecisionModal';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
+import type { GuidedLiveCanvasProps } from './GuidedLiveCanvas';
 import { InspectorPanel } from '../ui/InspectorPanel';
 import { Sheet } from '../ui/Sheet';
 import { launchReadiness } from './launchReadiness';
@@ -716,8 +711,6 @@ function failureDetail(snapshot: LiveRunSnapshot | null): string | null {
   return [typeof summary === 'string' ? summary : '', ...errors].filter(Boolean).join('\n') || null;
 }
 
-const noop = () => {};
-
 /** What the Build relay graph has selected; it lives in the workbench only, never in the Pro view. */
 export type RelaySelection = { kind: 'node' | 'edge'; id: string };
 
@@ -727,11 +720,6 @@ export function drawerOwner(decisionPending: boolean, selection: RelaySelection 
   if (!selection) return 'overview';
   if (selection.kind === 'edge') return 'handoff';
   return taskIdFromNodeId(selection.id) ? 'task' : 'node';
-}
-
-/** Changes only when the steps or lines of the relay graph change, never with their status. */
-export function relayStructureKey(view: LiveRunGraphView): string {
-  return [...view.graph.nodes.map((node) => node.id), ...view.graph.edges.map((edge) => edge.id)].join('|');
 }
 
 /** A milestone in one of these can no longer change its models. */
@@ -750,74 +738,6 @@ function manualModelMarks(data: NodeModelsResponse, locale: Locale) {
     }
   }
   return { marks, assignments };
-}
-
-/** The read-only live relay graph of Build: clicking only selects; nothing here edits the graph. */
-export function GuidedLiveCanvas({
-  view,
-  handoffs,
-  selection,
-  locale,
-  manualModels,
-  onSelect,
-}: {
-  view: LiveRunGraphView;
-  /** The server's handoff list; null until it has been read. */
-  handoffs: readonly RunHandoff[] | null;
-  selection: RelaySelection | null;
-  locale: Locale;
-  /** Node ID to the models chosen by hand for it; those nodes show a "Manual" mark. */
-  manualModels?: Readonly<Record<string, string>>;
-  onSelect(selection: RelaySelection | null): void;
-}) {
-  const flow = useMemo(() => {
-    const { nodes, edges } = graphToFlow(projectLiveRunCanvas(view.graph).graph, view.nodeStates);
-    const marked = manualModels ? nodes.map((node) => manualModels[node.id]
-      ? { ...node, data: { ...node.data, manual_models: manualModels[node.id] } } : node) : nodes;
-    return { nodes: marked, ...relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds, view.failedEdgeIds) };
-  }, [view, handoffs, manualModels]);
-  const [nodes, setNodes, onNodesChange] = useNodesState<BatonFlowNode>(flow.nodes);
-
-  useEffect(() => {
-    setNodes(flow.nodes);
-  }, [setNodes, flow.nodes]);
-
-  const shownNodes = useMemo(() => nodes.map((node) => selection?.kind === 'node' && node.id === selection.id
-    ? { ...node, className: 'guided-relay__node--selected' } : node), [nodes, selection]);
-  const shownEdges = useMemo(() => flow.edges.map((edge) => selection?.kind === 'edge' && edge.id === selection.id
-    ? { ...edge, className: cn(edge.className, 'guided-relay__edge--selected') } : edge), [flow.edges, selection]);
-  const copy = MESSAGES[locale].guided.relay;
-
-  return (
-    <>
-      <CanvasWorkspace
-        // The graph grows when the plan arrives; a new set of steps is fitted into view again.
-        key={relayStructureKey(view)}
-        nodes={shownNodes}
-        edges={shownEdges}
-        onNodesChange={onNodesChange}
-        onEdgesChange={noop}
-        onConnect={noop}
-        onSelectionChange={noop}
-        activeEdgeIds={flow.activeEdgeIds}
-        traversedEdgeIds={flow.traversedEdgeIds}
-        runState={view.runState}
-        failedEdgeIds={flow.failedEdgeIds}
-        readOnly
-        onNodeClick={(id) => onSelect({ kind: 'node', id })}
-        onEdgeClick={(id) => onSelect({ kind: 'edge', id })}
-        onPaneClick={() => onSelect(null)}
-      />
-      <div className="guided-relay__legend" role="note" aria-label={copy.legendAria}>
-        <span className="guided-relay__legend-item">
-          <span className="guided-relay__swatch" aria-hidden="true" />{copy.legendRecorded}
-        </span>
-        <span className="guided-relay__legend-item">
-          <span className="guided-relay__swatch guided-relay__swatch--planned" aria-hidden="true" />{copy.legendPlanned}
-        </span>
-      </div>
-    </>
-  );
 }
 
 /** Owned by the current Studio session. Never serialize these flags into GuidedSession. */
@@ -934,8 +854,15 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 const GuidedSignOffPanel = lazy(() => import('./GuidedSignOffPanel').then(({ GuidedSignOffPanel }) => ({ default: GuidedSignOffPanel })));
+// A canvas that cannot load must not take the drawer, the dock and the pending decision down with it.
+const GuidedLiveCanvas = lazy(() => import('./GuidedLiveCanvas').then(({ GuidedLiveCanvas }) => ({ default: GuidedLiveCanvas }),
+  () => ({ default: CanvasLoadFailed })));
 const RecoveryDialog = lazy(() => import('./RecoveryDialog'));
 const ExportCaseModal = lazy(() => import('../transfer/ExportCaseModal').then(({ ExportCaseModal }) => ({ default: ExportCaseModal })));
+
+function CanvasLoadFailed({ locale }: GuidedLiveCanvasProps) {
+  return <p className="guided-workbench__hint" role="alert">{locale === 'zh' ? '画布加载失败，请刷新页面重试。' : 'Could not load the canvas. Reload the page to try again.'}</p>;
+}
 
 /** Retries a pending landing once the lazy content beside it is on screen. */
 function LandingReady() {
@@ -1695,9 +1622,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         return 'done';
       }
       const nodeId = `${isTask ? LIVE_TASK_NODE_PREFIX : LIVE_MILESTONE_NODE_PREFIX}${id}`;
-      selectRelay({ kind: 'node', id: nodeId });
+      // Selected once: a landing waiting for the canvas comes back here after every render.
+      if (selection?.id !== nodeId) selectRelay({ kind: 'node', id: nodeId });
       const nodes = workbenchRef.current?.querySelectorAll('.react-flow__node');
       const node = Array.from(nodes ?? []).find((element) => element.getAttribute('data-id') === nodeId);
+      if (!node && workbenchRef.current?.querySelector('[data-canvas-loading]')) return 'pending';
       if (node) highlightElement(node);
       else highlightTarget('.guided-workbench__canvas');
       return 'done';
@@ -2776,8 +2705,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             {snapshot && relayView && (
               <div className="guided-workbench__live-main">
                 <div className="guided-workbench__canvas" aria-describedby={liveHintId}>
-                  <GuidedLiveCanvas view={relayView} handoffs={handoffList} selection={relaySelection} locale={locale}
-                    manualModels={manualModels?.marks} onSelect={selectRelay} />
+                  <Suspense fallback={<p className="guided-workbench__hint" role="status" data-canvas-loading="true">{copy.relay.loadingRun(shortRunId(shownRunId))}</p>}>
+                    <GuidedLiveCanvas view={relayView} handoffs={handoffList} selection={relaySelection} locale={locale}
+                      manualModels={manualModels?.marks} onSelect={selectRelay} />
+                    <LandingReady />
+                  </Suspense>
                 </div>
                 <ContextDrawer locale={locale} owner={owner}
                   pendingSelectionNotice={owner === 'decision' && Boolean(selectedNode && (detailTaskId || selectedMilestoneId))}>

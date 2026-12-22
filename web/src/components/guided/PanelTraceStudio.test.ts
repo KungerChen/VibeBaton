@@ -1688,7 +1688,7 @@ describe('Phase 8 M2 color, client, i18n, and guardrails', () => {
       root!.render(createElement(Probe));
     });
 
-    const canvas = elements(view).find((node) => typeof node.type === 'function' && node.type.name === 'GuidedLiveCanvas');
+    const canvas = elements(view).find((node) => 'handoffs' in node.props && 'manualModels' in node.props);
     assert(canvas, 'Expected GuidedLiveCanvas element');
 
     await act(async () => {

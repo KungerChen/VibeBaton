@@ -353,6 +353,51 @@ class TestReportTelemetry(unittest.TestCase):
             "M1-T2": {"duration_sec": 0.0, "started_at": None, "is_active": False},
         })
 
+    def _assert_no_row_queries(self, **preloaded: Any) -> dict[str, Any]:
+        with (
+            patch.object(self.store, "get_run") as get_run,
+            patch.object(self.store, "get_milestones") as get_milestones,
+            patch.object(self.store, "get_tasks") as get_tasks,
+            patch.object(self.store, "get_events") as get_events,
+        ):
+            telemetry = compute_run_telemetry(self.store, self.run_id, now_ts=120, **preloaded)
+        for query in (get_run, get_milestones, get_tasks, get_events):
+            query.assert_not_called()
+        return telemetry
+
+    def test_preloaded_rows_match_store_queries_without_requerying(self) -> None:
+        self._register_sample_plan()
+        self.store.update_run_status(self.run_id, RunStatus.RUNNING)
+        self.store.update_milestone(self.run_id, "M1", TaskStatus.RUNNING)
+        self.store.update_task(self.run_id, "M1-T1", status=TaskStatus.RUNNING, duration_sec=7.5)
+        self._log_timed_event(
+            115.0, "role_invoked", actor="critical_executor:gpt", task_id="M1-T1", milestone_id="M1"
+        )
+        rows: dict[str, Any] = {
+            "run": self.store.get_run(self.run_id),
+            "milestones": self.store.get_milestones(self.run_id),
+            "tasks": self.store.get_tasks(self.run_id),
+            "events": self.store.get_events(self.run_id, limit=-1),
+        }
+        expected = compute_run_telemetry(self.store, self.run_id, now_ts=120)
+
+        self.assertEqual(self._assert_no_row_queries(**rows), expected)
+        for name, value in rows.items():
+            with self.subTest(preloaded=name):
+                self.assertEqual(
+                    compute_run_telemetry(self.store, self.run_id, now_ts=120, **{name: value}), expected
+                )
+
+    def test_empty_preloaded_lists_do_not_fall_back_to_the_store(self) -> None:
+        self._register_sample_plan()
+
+        telemetry = self._assert_no_row_queries(
+            run=self.store.get_run(self.run_id), milestones=[], tasks=[], events=[],
+        )
+
+        self.assertEqual(telemetry["stages"], [])
+        self.assertEqual(telemetry["models"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

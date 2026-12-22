@@ -1,60 +1,54 @@
-# Master RFC — Step 8 (`UI-P3`)：施工监控页、共用画布与 Phase 36 非阻塞 4a/4b 收口
+# Master RFC — Step 9 (`UI-P4`)：终审签收页、延迟 Diff 防串运行与 `web_server.py` 兼容补丁拔除
 
 ## 1. 背景与目标
 
-依据 `docs/design/TRI_REVIEW_DECISIONS_20261218.md` 第二、四、五、六、七节与 `docs/design/studio_redesign_ai_execution_plan.md` 阶段 5，本阶段交付 **Step 8 (`UI-P3`)** 并合入 **Phase 36 非阻塞 4a/4b**：
+依据 `docs/design/TRI_REVIEW_DECISIONS_20261218.md` 第四、五、六、七节与 `docs/design/studio_redesign_ai_execution_plan.md` 阶段 6，本阶段交付 **Step 9 (`UI-P4`)**：
 
-1. **`BatonEdge` SMIL 止动与并发上限 + 四态视觉派生态（M1）**：
-   - `web/src/components/edges/BatonEdge.tsx` 接入 `useReducedMotion()` 门控 `<animateMotion>` 粒子与运行态守卫，限制并发流动粒子数，确保无障碍减动效与静止态零 SMIL 消耗。
-   - 施工页共用画布（`GuidedLiveCanvas` / `CanvasWorkspace`）节点与连线呈现清晰的四态视觉派生态，严禁施工页无限呼吸点（守住 `tokensContract.test.ts`；注意 `BatonEdge.css` 不在状态色白名单内，暂停态连线应使用中性色 token 如 `--border-strong`/`--text-muted` 配合虚线区分，不得使用 `--warning` / `--status-waiting`）。
-2. **`ui/InspectorPanel.tsx` 收编 `ContextDrawer` / `NodeDetailDrawer` + 清理死包装与重复逻辑（M2）**：
-   - 首建 `web/src/components/ui/InspectorPanel.tsx`（44px 统一头、默认 `380px`、`320–480px` 可拖拽、双击复位并记忆；按工作台 CSS 容器查询 `< 900px` 退化为底部 `Sheet`〔拍板 9〕）。
-   - 用 `InspectorPanel` 统一收编 `ContextDrawer.tsx` 与 `NodeDetailDrawer.tsx` 的外框壳层（同步迁施工页与签收页 `GuidedWorkbench.tsx` 两处调用），删除重复抽屉外框代码。
-   - 退役 `web/src/components/guided/GuidedDecisionModal.tsx` 末尾死包装（原 `:877-886`），去重 `GuidedFailedBanner` 重复横幅逻辑，并将 4 处重复的 `cooldownProviderSet`（`FailureRecoverySection.tsx`、`GuidedLaunchBar.tsx`、`L0ModelSwitcher.tsx`、`NodeModelEditor.tsx`）收敛到 `web/src/lib/providerQuota.ts` 统一导出。
-3. **并入 Phase 36 非阻塞 4a/4b（M2）**：
-   - **4a**：`web/src/components/guided/NodeModelEditor.tsx`（原 `:249`）在可编辑节点首次打开时即预拉 `/api/runs/{id}/node-models/preview`（复用请求序号防竞态），前端 `web/src/components/guided/reviewSeparation.ts` 按原因码输出中英文双语禁用文案。
-   - **4b**：`src/vibebaton/web_server.py:7311-7315` 删除字符串型 `expected_workspace` 自动补当前 `generation` 的降级分支，统一走 `_expected_workspace(body)` 强制对象型校验 `path + generation`（符合工程经验 `UI-003`）；同步收紧 `web/src/api/client.ts` 对应类型与后端/前端测试。
-4. **`BottomDock` 主行动与未读跟随 + 首屏主包压至 `<= 560 KB`（M3）**：
-   - 扩展 `BottomDock.tsx` 底部坞主行动与未读跟随体验（精简冗余状态代码）；
-   - 将首屏非必需的重型子视图（如 `GuidedSignOffPanel` / `FailureDiagnosisDialog` / `LineageTimeMachine` 等）改为 `React.lazy()` 按需加载，将 `vite build` 主 chunk gzip 从 `583 KB` 收口至 **`<= 560 KB`**。
+1. **终审签收页「判词 → 证据 → 变更」骨架与长报告进 `InspectorPanel / Sheet`（M1）**：
+   - 重整 `GuidedSignOffPanel.tsx` 为清晰的「判词（Verdict）→ 证据（Evidence）→ 变更（Changes）」三段骨架，保留并展示 Phase 36 异构审核豁免标注（`review_separation_waived`）；
+   - 将长战报正文 / 详单抽离进 `InspectorPanel` / `Sheet` 展示，保持主签收面紧凑可读；
+   - 合并战报与 `SignoffDiffViewer.tsx` 之间重复的文件操作/路径格式化代码，精简 `GuidedSignOffPanel.tsx`（当前 1,883 行，目标明显瘦身）。
+2. **`signoffAnnotations.ts` 扩展未提交编辑恢复缓冲区 + 修复 `MobileWorkbench.tsx` 延迟 Diff 串运行（M1）**：
+   - 在 `web/src/components/guided/signoffAnnotations.ts` 中扩展未提交编辑恢复缓冲区（草稿按 `(workspace, runId)` 隔离持久与安全恢复）；
+   - 修复 `web/src/components/guided/MobileWorkbench.tsx`（原 `:210-254`）按需拉取 Diff 时的跨运行竞态：用请求序号 + 当前 `runId` 守卫响应，切换运行后迟到的 Diff 响应一律丢弃，补单测。
+3. **后端 `report.py` 预加载行参数 + 安全拔除 `web_server.py:134-188` 兼容补丁（M2）**：
+   - 在 `src/vibebaton/report.py:786-803` 的 `compute_run_telemetry` 增加可选预加载关键字参数（`run`、`milestones`、`tasks`、`events`），传入时跳过重复 SQLite 查询；
+   - 更新 `src/vibebaton/web_server.py` 内部调用点（如 `_get_runs`、快照序列化）改为传预加载关键字参数；
+   - 同步更新 `tests/test_panel_trace_api.py:664-675`（改用现行签名）后，**彻底拔除 `src/vibebaton/web_server.py:134-188`** 的 `_compute_run_telemetry_compat` 与 `_export_sanitized_case_compat` monkey-patch（净减 ~55 行）。
+4. **首屏主包压至 `<= 510 KB`（M2）**：
+   - 将首屏非必需的重型模块（如 `GuidedLiveCanvas` / `@xyflow/react`、`BottomDock`、`ContextDrawer` 等）改为 `React.lazy()` 按需加载，将 `vite build` 主 chunk gzip 从 `554 KB` 收口至 **`<= 510 KB`**。
 
 ## 2. 强制保留边界（严禁破坏）
 
 - **保留**流体换肤与水声（`liquid-theme`）、Lab 导览与 `QuickStart`、6 个 `SETTINGS_SECTIONS` 分区、`ScopeBadge.tsx`、`--status-*` 色板、`tokensContract.test.ts`、`i18n.test.ts`（英文 100% 纯 ASCII、禁出现 `/opencode/i`、新键禁入 `guided.m3`、每屏最多 1 个主按钮且设置干净态为 0）。
-- `web_server.py` 单期净增 **`<= 200` 行**（实际应净减）；`engine.py` 净增 `0` 行；不新增超 1,500 行生产文件；不新增 npm 依赖。
+- 严格执行 `python scripts/size_budget.py --max-net-production 0 --max-net-total 0 --max-bundle-gzip 510000`；`web_server.py` 净减；`engine.py` 净增 `0`；不新增超 1,500 行生产文件；不新增 npm 依赖。
 
 ## 3. 删除清单与预计释放行数（严守 `<= 0` 硬预算）
 
-本阶段严格执行 `python scripts/size_budget.py --max-net-production 0 --max-net-total 0 --max-bundle-gzip 560000`：
-
 | 删除/去重项 | 预计释放生产行 | 预计释放测试行 |
 | :--- | :---: | :---: |
-| 抽离 `InspectorPanel.tsx` 并删净 `ContextDrawer.tsx` / `NodeDetailDrawer.tsx` 重复壳层与 CSS | ~220 | ~80 |
-| 退役 `GuidedDecisionModal.tsx` 末尾死包装 + 去重 `GuidedFailedBanner` 重复横幅 | ~55 | ~30 |
-| 4 处 `cooldownProviderSet` 收敛至 `providerQuota.ts` | ~45 | — |
-| `web_server.py:7311-7315` 删除字符串型 `expected_workspace` 降级分支 | ~5 | — |
-| 剩余前端 `*.test.ts(x)` 本地 `function mount` 收拢至 `testSupport/reactDom.ts`（如有需要抵消新测试） | — | ~200 |
-| **预计释放合计** | **~325 行** | **~310 行** |
+| 拔除 `src/vibebaton/web_server.py:134-188` 两处兼容 monkey-patch | ~55 | ~10 |
+| 合并 `GuidedSignOffPanel.tsx` 与 `SignoffDiffViewer.tsx` 重复文件操作/战报展开代码 | ~180 | ~60 |
+| 精简剩余 `*.test.ts(x)` 本地 `function mount` 模板至 `testSupport/reactDom.ts`（按需抵消新测试） | — | ~180 |
+| **预计释放合计** | **~235 行** | **~250 行** |
 
-## 4. 建议里程碑拆分（3 个里程碑）
+## 4. 建议里程碑拆分（2 个里程碑）
 
-- **M1：`BatonEdge` SMIL 止动与并发上限 + 施工画布四态视觉派生态**
-  - 改造 `BatonEdge.tsx/.css` 接入 `useReducedMotion()` 与并发粒子上限，补测试。
-- **M2：`ui/InspectorPanel.tsx` 收编 + 清理死包装/去重 `cooldownProviderSet` + Phase 36 4a/4b**
-  - 新建 `ui/InspectorPanel.tsx` 收编 `ContextDrawer` & `NodeDetailDrawer`（同步迁 `GuidedWorkbench.tsx` 两处调用）；
-  - 删 `GuidedDecisionModal` 死包装、去重 `GuidedFailedBanner`、4 处 `cooldownProviderSet` 迁入 `providerQuota.ts`；
-  - 落 Phase 36 4a（`NodeModelEditor` 首开预拉 preview + `reviewSeparation.ts` 双语原因码）与 4b（`web_server.py` 强制对象型 `expected_workspace` + 收紧 `client.ts`）。
-- **M3：`BottomDock` 主行动与未读跟随 + 首屏懒加载压包至 `<= 560 KB` + 全量五联验收**
-  - 完善 `BottomDock` 主行动与未读跟随；按需 `React.lazy()` 拆分首屏非必需重型视图压低主包 gzip `<= 560 KB`；
-  - 跑齐 `gen_studio_locations.py --check`、`typecheck`、`vitest`、`vite build --configLoader runner`、`size_budget.py --max-net-production 0 --max-net-total 0 --max-bundle-gzip 560000` 与 `run_wsl_regression.py --milestone`。
+- **M1：终审签收页骨架、战报进 `InspectorPanel/Sheet`、文件操作去重、`signoffAnnotations` 草稿恢复与 `MobileWorkbench` Diff 防串运行**
+  - 重整 `GuidedSignOffPanel.tsx` 为「判词 → 证据 → 变更」，长报告进 `InspectorPanel` / `Sheet`，保留 Phase 36 豁免标注；
+  - 合并战报与 `SignoffDiffViewer` 重复文件操作；
+  - 扩展 `signoffAnnotations.ts` 未提交编辑恢复缓冲区，修 `MobileWorkbench.tsx` 延迟 Diff 串运行并补单测。
+- **M2：后端 `report.py` 预加载参数 + 拔除 `web_server.py:134-188` + 主包压至 `<= 510 KB` + 全量五联验收**
+  - `report.py` 支持预加载行参数，更新 `web_server.py` 调用点与 `tests/test_panel_trace_api.py`，安全拔除 `web_server.py:134-188` 补丁；
+  - 懒加载 `GuidedLiveCanvas`（及按需 `BottomDock` / `ContextDrawer`）将主包 gzip 压至 `<= 510 KB`；
+  - 全量门禁与 `size_budget.py --max-net-production 0 --max-net-total 0 --max-bundle-gzip 510000`、`run_wsl_regression.py --milestone` 通过。
 
-## 5. 验收条件（AC01–AC08）
+## 5. 验收条件（AC01–AC07）
 
-- **AC01**：`BatonEdge` 在 `useReducedMotion()` 为真或非运行态下完全停用 `<animateMotion>`，并发流动粒子数有上限且有单测覆盖。
-- **AC02**：`ui/InspectorPanel.tsx` 具备 44px 统一头、默认 `380px` 可拖拽（`320–480px`）与双击复位记忆、CSS 容器查询 `< 900px` 退化为底部 Sheet；`ContextDrawer` 与 `NodeDetailDrawer` 及 `GuidedWorkbench` 施工/签收两处调用均已收编。
-- **AC03**：`GuidedDecisionModal.tsx` 死包装已退役；4 处 `cooldownProviderSet` 已统一收敛至 `providerQuota.ts`；`GuidedFailedBanner` 重复横幅已去重。
-- **AC04（P36-4a）**：`NodeModelEditor` 可编辑节点首次打开即预拉 `/node-models/preview`（带请求序号防竞态），`reviewSeparation.ts` 按原因码输出中英文双语禁用文案。
-- **AC05（P36-4b）**：`web_server.py` `_preview_node_models` 拒绝字符串型 `expected_workspace` 并统一校验对象型 `path + generation`；`client.ts` 类型收紧且前后端测试通过。
-- **AC06**：`BottomDock` 主行动与未读跟随正常，无回归。
-- **AC07**：`python scripts/size_budget.py --max-net-production 0 --max-net-total 0 --max-bundle-gzip 560000` 通过；`web_server.py` 与 `engine.py` 净增均 `<= 200` 行；不新增超 1,500 行生产文件。
-- **AC08**：前端五联检查与 `python -I -B -X utf8 scripts/run_wsl_regression.py --milestone` 全绿。
+- **AC01**：`GuidedSignOffPanel` 按「判词 → 证据 → 变更」清晰呈现，长报告通过 `InspectorPanel` / `Sheet` 展示，Phase 36 豁免标注保留，战报与 Diff 文件操作重复代码已合并。
+- **AC02**：`signoffAnnotations.ts` 支持未提交编辑恢复缓冲区并按工作区/运行隔离；`MobileWorkbench.tsx` 切换运行后迟到的 Diff 响应被正确丢弃，有回归单测。
+- **AC03**：`report.compute_run_telemetry` 支持预加载行参数；`web_server.py:134-188` 兼容 monkey-patch 已彻底删除；`test_panel_trace_api.py` 与相关后端测试全部通过。
+- **AC04**：`python scripts/size_budget.py --max-net-production 0 --max-net-total 0 --max-bundle-gzip 510000` 通过；`web_server.py` 净减，`engine.py` 零改动，无新增超 1,500 行生产文件。
+- **AC05**：前端四联检查（`gen_studio_locations.py --check`、`typecheck`、`vitest`、`vite build --configLoader runner`）全绿，首屏主包 gzip `<= 510 KB`。
+- **AC06**：Python 全量回归 `python -I -B -X utf8 scripts/run_wsl_regression.py --milestone` 通过。
+- **AC07**：保留边界全部完好（流体换肤与水声、Lab 导览与 `QuickStart`、6 个设置分区、`ScopeBadge`、`--status-*`、零新增 npm 依赖）。

@@ -1,5 +1,4 @@
 import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
@@ -8,6 +7,7 @@ import type {
 } from '../../api/diagnosis';
 import { MESSAGES } from '../../i18n/messages';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
+import { mount, unmountAll, type MountOptions } from '../../testSupport/reactDom';
 import { ModelPicker, type ModelPickerProps } from '../ui/ModelPicker';
 import { FailedRunDecisionPanel } from './ContextDrawer';
 import { FailureDiagnosisSummary, type FailureDiagnosisClient } from './FailureDiagnosisSummary';
@@ -62,27 +62,25 @@ function elements(node: ReactNode): Tree[] {
     ? [child, ...elements(child.props.children as ReactNode)] : []);
 }
 
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
-async function mountRecovery(client = fakeClient(), initial: Partial<FailureRecoverySectionProps> = {}) {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  if (typeof window === 'undefined') vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
+async function mountRecovery(
+  client = fakeClient(),
+  initial: Partial<FailureRecoverySectionProps> = {},
+  setup?: MountOptions['setup'],
+) {
   const diagnosis = { client, refreshKey: 1, onRetried: vi.fn() };
   let props: FailureRecoverySectionProps = { runId: RUN, locale: 'en', blocked: false, diagnosis, ...initial };
   let view: ReactNode = null;
   function Probe() { view = FailureRecoverySection(props); return null; }
-  const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-  root = createRoot(container as unknown as HTMLElement);
+  const { render: rerender } = await mount(createElement(Probe, { key: props.runId }), { setup });
   const render = async (next: Partial<FailureRecoverySectionProps> = {}) => {
     props = { ...props, ...next };
-    await act(async () => { root!.render(createElement(Probe, { key: props.runId })); });
+    await rerender(createElement(Probe, { key: props.runId }));
   };
-  await render();
 
   const find = (attribute: string, value: string) => elements(view).find((node) => node.props[attribute] === value);
   const get = (attribute: string, value: string) => {
@@ -277,7 +275,7 @@ describe('failed run recovery', () => {
 
   test('reads on refresh-key and run changes with a window stub lacking listener methods', async () => {
     const client = fakeClient();
-    const view = await mountRecovery(client);
+    const view = await mountRecovery(client, {}, ({ win }) => Object.assign(win, { addEventListener: undefined, removeEventListener: undefined }));
     await view.render({ diagnosis: { ...view.diagnosis, refreshKey: 2 } });
     await view.render({ runId: 'another-run' });
     expect(client.getRunHandoff.mock.calls).toEqual([[RUN], [RUN], ['another-run']]);
@@ -287,10 +285,9 @@ describe('failed run recovery', () => {
     const target = new EventTarget();
     const addEventListener = vi.fn(target.addEventListener.bind(target));
     const removeEventListener = vi.fn(target.removeEventListener.bind(target));
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, addEventListener, removeEventListener });
     const focus = async () => { await act(async () => { target.dispatchEvent(new Event('focus')); }); };
     const client = fakeClient();
-    const view = await mountRecovery(client);
+    const view = await mountRecovery(client, {}, ({ win }) => Object.assign(win, { addEventListener, removeEventListener }));
     const toggle = (open: boolean) => view.call(view.takeover(), 'onToggle', { open });
     expect(addEventListener).toHaveBeenCalledWith('focus', expect.any(Function));
 
@@ -325,8 +322,7 @@ describe('failed run recovery', () => {
     expect(view.takeover().props.open).toBe(false);
     expect(client.getRunHandoff).toHaveBeenCalledTimes(8);
 
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     expect(removeEventListener).toHaveBeenCalledWith('focus', addEventListener.mock.calls[0][1]);
   });
 

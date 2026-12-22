@@ -1,8 +1,7 @@
-import { gateResult, receiptHistory, unconfirmed, verdict, type Verdict } from './gateReceipt';
 import { Term } from '../term/Term';
 import './GuidedSignOffPanel.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink, FolderOpen } from 'lucide-react';
+import { FolderOpen } from 'lucide-react';
 import {
   ApiError,
   BatonApiClient,
@@ -20,7 +19,6 @@ import {
   type RunApproval,
   type RunApprovalGate,
   type RunApprovalResponse,
-  type GateCommandResult,
   type HumanInterventions,
   type RestoreStashResult,
   type RollbackMode,
@@ -28,11 +26,7 @@ import {
   type RunDiffResponse,
   type RunEvidenceResponse,
   type RunTranslationsResponse,
-  type UnattendedChecklist,
-  type OutlierResult,
-  type PhaseLimits,
 } from '../../api/client';
-import { translateEventKind } from '../../i18n/liveEvents';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { useExpressionStyle } from '../../lib/expressionStyle';
 import {
@@ -45,31 +39,36 @@ import {
 import type { BillingTelemetry } from '../../types/graph';
 import { formatReportedUsd, usageCoverage } from '../inspector/billingFormat';
 import { Button } from '../ui/button';
+import { InspectorPanel } from '../ui/InspectorPanel';
 import { Textarea } from '../ui/input';
-import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline, MarkdownView } from '../ui/MarkdownView';
 import { ApprovalActivity } from './BriefingRunBlock';
 import { criteriaChangeNote, EvidenceMatrix, type ConfirmBinding, type EvidenceLoader } from './EvidenceMatrix';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import type { LineageSummaryProps } from './LineageSummary';
 import { LineageTimeMachine, type RfcSide } from './LineageTimeMachine';
-import { OutcomeSummary, SignOffOutcomeCard } from './SignOffOutcomeCard';
-import { isCrossLanguage, needsTranslation } from './engineeringText';
+import { SignOffOutcomeCard } from './SignOffOutcomeCard';
+import { needsTranslation } from './engineeringText';
 import { eventPayload, loadSignOffLineage, stringField, type SignOffLineage } from './signOffLineage';
 import { buildSignOffOutcome } from './signOffOutcome';
 import { LiveGate, type GateStart } from './GateActivity';
 import { lineageTargets, rollbackPreview, type LineageTargetInput, type TimeMachineTarget } from './lineageTargets';
+import {
+  sanitizeReportUrl, SignOffChecklist, SignOffDeliverables, SignOffOriginals, VerificationResult,
+} from './SignOffEvidence';
+import { SignOffFileActions, useOpenPath } from './SignOffFileActions';
 import { SignoffDiffViewer } from './SignoffDiffViewer';
 import { RepairOpenItems, type RepairFailureSummary } from './FailureRecoverySection';
 import {
   MAX_COMPILED_CHARS,
+  NO_ANNOTATIONS,
   compileLineAnnotations,
   compiledAnnotationsTooLong,
   useSignoffAnnotations,
-  type LineAnnotation,
 } from './signoffAnnotations';
 
 export { loadSignOffLineage, signOffApprovalActivity, type SignOffLineage } from './signOffLineage';
+export { sanitizeReportUrl, verificationState, type VerificationState } from './SignOffEvidence';
 
 /** One finished deliverable/task summary shown clearly to users at sign-off. */
 export interface SignOffDeliverable {
@@ -105,15 +104,6 @@ export interface SignOffDigest {
   allPassed: boolean;
 }
 
-export type VerificationState = Verdict | 'not_configured' | 'not_returned';
-
-/** What the checks of a merge step showed. An empty list is "not configured" and never counts as passed. */
-export function verificationState(gates: unknown): VerificationState {
-  if (!Array.isArray(gates)) return 'not_returned';
-  if (gates.length === 0) return 'not_configured';
-  return gateResult(gates);
-}
-
 /** Map a sign-off action and note to the exact payload the finalize endpoint expects. */
 export function buildFinalizePayload(
   action: FinalizeAction,
@@ -127,21 +117,6 @@ export function buildFinalizePayload(
     ...(options?.stash_dirty ? { stash_dirty: true } : {}),
     ...(options?.background ? { background: true } : {}),
   };
-}
-
-/** Accept only same-origin root-relative paths (not protocol-relative) or http/https URLs. */
-export function sanitizeReportUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) {
-    return trimmed;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? trimmed : '';
-  } catch {
-    return '';
-  }
 }
 
 /** Localize the test result and file count without claiming more than the data supports. */
@@ -184,12 +159,14 @@ export type SignOffFinalizer = (
 export type SignOffApprovalLoader = (runId: string) => Promise<RunApprovalResponse>;
 export type SignOffGateLogLoader = (runId: string, logKey: string) => Promise<GateLiveLog>;
 
-/** Default finalizer for the same-origin Studio API. Callers may inject their own client call. */
-async function finalizeRun(runId: string, payload: FinalizeRequest): Promise<FinalizeResult | FinalizeAccepted> {
+/** A client of the same-origin Studio API, behind the panel's defaults. Callers may inject their own calls. */
+async function studioClient(): Promise<BatonApiClient> {
   const client = new BatonApiClient();
   await client.init();
-  return client.finalizeRun(runId, payload);
+  return client;
 }
+
+const finalizeRun: SignOffFinalizer = async (runId, payload) => (await studioClient()).finalizeRun(runId, payload);
 
 export interface SignOffRevisionContext {
   runId: string;
@@ -201,7 +178,6 @@ export interface SignOffRevisionContext {
 
 /** The overall note sent when the user wrote only line notes; a model reads it, so it stays in English. */
 const ONLY_LINE_ANNOTATIONS = 'Apply the line annotations below.';
-const NO_LINE_ANNOTATIONS: readonly LineAnnotation[] = [];
 
 /** Why the run's code changes are not shown, said above the file list; the standalone demo says nothing. */
 function diffFailureNotice(failure: unknown, locale: Locale): string | null {
@@ -220,23 +196,9 @@ export type SignOffLineageLoader = (runId: string) => Promise<SignOffLineage>;
 export type TranslationLoader = (runId: string, locale: Locale, texts: string[], mode?: 'plain') => Promise<RunTranslationsResponse>;
 export type SignOffRollback = (runId: string, mode: RollbackMode) => Promise<RollbackResult>;
 
-async function loadLineage(runId: string): Promise<SignOffLineage> {
-  const client = new BatonApiClient();
-  await client.init();
-  return loadSignOffLineage(client, runId);
-}
-
-async function rollbackRun(runId: string, mode: RollbackMode): Promise<RollbackResult> {
-  const client = new BatonApiClient();
-  await client.init();
-  return client.rollbackRun(runId, mode);
-}
-
-async function restoreWorkspaceStash(stashSha: string): Promise<RestoreStashResult> {
-  const client = new BatonApiClient();
-  await client.init();
-  return client.restoreWorkspaceStash(stashSha);
-}
+const loadLineage: SignOffLineageLoader = async (runId) => loadSignOffLineage(await studioClient(), runId);
+const rollbackRun: SignOffRollback = async (runId, mode) => (await studioClient()).rollbackRun(runId, mode);
+const restoreWorkspaceStash = async (stashSha: string) => (await studioClient()).restoreWorkspaceStash(stashSha);
 
 /** A background approval's number: `a3` is newer than `a2`. */
 function approvalNumber(approvalId: string): number {
@@ -311,14 +273,6 @@ export const LANDING_IDS = [
   'run.signoff.criterion',
 ] as const;
 
-const LANDING_SECTION_IDS: Readonly<Record<string, string>> = {
-  'run.signoff.lineage': 'signoff-lineage',
-  'run.signoff.kpis': 'signoff-kpis',
-  'run.signoff.approvals': 'signoff-approvals',
-  'run.signoff.evidence': 'signoff-evidence',
-  'run.signoff.files': 'signoff-files',
-};
-
 type SignOffLandingState = {
   /** The run's lineage is still being read, so the page's sections are not final yet. */
   loading: boolean;
@@ -341,50 +295,35 @@ export function landSignOffSection(
   state: SignOffLandingState,
   reason: (code: ReasonCode) => void,
 ): LandingResult {
+  const found = (element: Element) => {
+    highlightElement(element);
+    return 'done' as const;
+  };
+  const unavailable = (code: ReasonCode) => {
+    reason(code);
+    return 'unavailable' as const;
+  };
   if (locationId === 'run.signoff.criterion') {
-    if (!state.evidence) {
-      reason('section_missing');
-      return 'unavailable';
-    }
-    const matrix = dom?.getElementById('signoff-evidence') ?? null;
+    if (!state.evidence) return unavailable('section_missing');
     const criterion = Number(params.criterion);
     const row = Number.isSafeInteger(criterion) && criterion > 0
-      ? dom?.querySelector(`[data-criterion="${criterion}"]`) ?? null : null;
-    if (row) {
-      highlightElement(row);
-      return 'done';
-    }
+      ? dom?.querySelector(`[data-criterion="${criterion}"]`) : null;
+    if (row) return found(row);
     if (state.evidenceLoading) return 'pending';
-    if (!matrix) {
-      reason('section_missing');
-      return 'unavailable';
-    }
+    const matrix = dom?.getElementById('signoff-evidence');
+    if (!matrix) return unavailable('section_missing');
     // Stay on the matrix: the criterion may appear when the blueprint is revised.
     highlightElement(matrix);
-    reason('item_missing');
-    return 'unavailable';
+    return unavailable('item_missing');
   }
 
   // Only the other sections need the run detail; a criterion needs the evidence matrix, not history.
   if (state.loading) return 'pending';
-
-  if (locationId === 'run.signoff.approvals' && !state.approvals) {
-    reason('section_missing');
-    return 'unavailable';
-  }
-  if (locationId === 'run.signoff.evidence' && !state.evidence) {
-    reason('section_missing');
-    return 'unavailable';
-  }
-
-  const sectionId = LANDING_SECTION_IDS[locationId];
-  const target = sectionId ? dom?.getElementById(sectionId) ?? null : null;
-  if (!target) {
-    reason('section_missing');
-    return 'unavailable';
-  }
-  highlightElement(target);
-  return 'done';
+  const rendered = (locationId !== 'run.signoff.approvals' || state.approvals)
+    && (locationId !== 'run.signoff.evidence' || state.evidence);
+  // `run.signoff.files` lands on the section with the id `signoff-files`, and so on.
+  const target = rendered ? dom?.getElementById(locationId.replace('run.signoff.', 'signoff-')) : null;
+  return target ? found(target) : unavailable('section_missing');
 }
 
 export interface GuidedSignOffPanelProps {
@@ -438,6 +377,31 @@ export interface GuidedSignOffPanelProps {
   approvalPollMs?: number;
   /** The run's repair state (`useRepairSummary`); open review issues and repair stops show above the files. */
   repair?: RepairFailureSummary | null;
+}
+
+/** One model answer per run and language (`key`): translations, or plain explanations. */
+interface TranslatedTexts {
+  key: string;
+  status: 'loading' | RunTranslationsResponse['status'];
+  map: ReadonlyMap<string, string>;
+}
+
+/** Copies text and names the copied item for two seconds; a new `scope` clears it. */
+function useCopied(scope: string) {
+  const [copied, setCopied] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    setCopied(null);
+    return () => clearTimeout(timer.current);
+  }, [scope]);
+  async function copyText(item: string, text: string) {
+    if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try { await navigator.clipboard.writeText(text); } catch { return; /* The browser can deny access. */ }
+    setCopied(item);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setCopied(null), 2000);
+  }
+  return { copied, copyText };
 }
 
 /**
@@ -509,7 +473,6 @@ export function useGuidedSignOffView({
   const [outcome, setOutcome] = useState<{ runId: string; result: ApproveAndMergeResult } | null>(null);
   const [stashed, setStashed] = useState<ReturnType<typeof approvalStash>>(null);
   const [showAllDirty, setShowAllDirty] = useState(false);
-  const [copiedStashCmd, setCopiedStashCmd] = useState(false);
   const [stashRestoreState, setStashRestoreState] = useState<{
     runId: string;
     status: 'restoring' | 'restored' | 'conflict' | 'not_found' | 'blocked' | 'error';
@@ -521,20 +484,18 @@ export function useGuidedSignOffView({
   const [lineageError, setLineageError] = useState<string | null>(null);
   const [staleRun, setStaleRun] = useState<{ runId: string; superseded: boolean } | null>(null);
   const [guidance, setGuidance] = useState<{ runId: string; text: string; command: string | null } | null>(null);
-  const [copiedCommand, setCopiedCommand] = useState(false);
   const [failure, setError] = useState<{ cause: unknown } | null>(null);
   const cause = failure?.cause;
   const error = failure && (cause instanceof ApiError && cause.code && cause.code in m3.errors
     ? m3.errors[cause.code as keyof typeof m3.errors] : localizeGuidedError(cause, locale));
-  const [openError, setOpenError] = useState(false);
-  const [openingKey, setOpeningKey] = useState<string | null>(null);
-  const [reportMarkdown, setReportMarkdown] = useState<string | null>(initialReportMarkdown);
+  const opener = useOpenPath(onOpenPath);
+  const { copied, copyText } = useCopied(runId);
+  // Kept with its run, so another run's report never shows while this one loads.
+  const [report, setReport] = useState({ runId, markdown: initialReportMarkdown });
+  const reportMarkdown = report.runId === runId ? report.markdown : null;
   const [reportLoading, setReportLoading] = useState(Boolean(reportFetcher && initialReportMarkdown === null));
   const [reportError, setReportError] = useState(false);
-  const [reportChoice, setReportExpanded] = useState<boolean | null>(null);
-  const reportExpanded = reportChoice ?? !isCrossLanguage(reportMarkdown ?? '', locale);
-  const [originalsOpen, setOriginalsOpen] = useState(false);
-  const [copiedReport, setCopiedReport] = useState(false);
+  const [openDetail, setOpenDetail] = useState<'report' | 'deliverables' | 'originals' | null>(null);
   const [evidenceState, setEvidenceState] = useState<{ runId: string; value: RunEvidenceResponse | null } | null>(null);
   const handleEvidenceLoaded = useCallback((value: RunEvidenceResponse) => {
     if (value.run_id === runId) setEvidenceState({ runId, value });
@@ -557,9 +518,6 @@ export function useGuidedSignOffView({
   const landingState = useRef<SignOffLandingState>({
     loading: true, approvals: false, evidence: false, evidenceLoading: false,
   });
-  const copiedReportTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const copiedCommandTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const copiedStashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const currentRun = useRef(runId);
   currentRun.current = runId;
   const context = loaded?.runId === runId ? loaded.value : suppliedLineage;
@@ -630,8 +588,8 @@ export function useGuidedSignOffView({
   }
   // Notes are open only where they have somewhere to go: a revisable run whose diff is on screen.
   const canAnnotate = canRevise && diff !== null;
-  const annotations = useSignoffAnnotations({ runId, headSha: diff?.head_sha ?? '', enabled: canAnnotate });
-  const lineNotes = canAnnotate ? annotations.annotations : NO_LINE_ANNOTATIONS;
+  const annotations = useSignoffAnnotations({ workspace: summary.workspacePath ?? '', runId, headSha: diff?.head_sha ?? '', enabled: canAnnotate });
+  const lineNotes = canAnnotate ? annotations.annotations : NO_ANNOTATIONS;
   const diffFileOrder = diff ? diff.files.map((file) => file.path) : [];
   const lineNotesTooLong = compiledAnnotationsTooLong(lineNotes, diffFileOrder);
   const canRollback = !busy && !isStale && !archived && Boolean(context?.lineage.result_sha)
@@ -687,9 +645,7 @@ export function useGuidedSignOffView({
     evidence: Boolean(evidenceLoader),
     evidenceLoading: Boolean(evidenceLoader) && evidenceState?.runId !== runId,
   };
-  const [translationState, setTranslationState] = useState<{
-    key: string; status: 'loading' | RunTranslationsResponse['status']; map: ReadonlyMap<string, string>;
-  } | null>(null);
+  const [translationState, setTranslationState] = useState<TranslatedTexts | null>(null);
   const translationKey = runId + '\u0000' + locale;
   const translations = translationState?.key === translationKey ? translationState.map : undefined;
   const signOffOutcome = buildSignOffOutcome({
@@ -723,9 +679,7 @@ export function useGuidedSignOffView({
     : translationStatus === 'loading' ? m3.signOff.outcome.translating(untranslated.length)
       : translationLoader ? m3.signOff.outcome.translationUnavailable : null;
   // Plain-language explanations of the criteria come from the same model, once per run and language.
-  const [plainState, setPlainState] = useState<{
-    key: string; status: 'loading' | RunTranslationsResponse['status']; map: ReadonlyMap<string, string>;
-  } | null>(null);
+  const [plainState, setPlainState] = useState<TranslatedTexts | null>(null);
   const criterionTexts = [...new Set((evidence?.criteria ?? []).map(criterion => criterion.text.trim()).filter(Boolean))];
   const criterionTextsKey = criterionTexts.join('\u0000');
   const requestedPlain = useRef<{ key: string; texts: string; loader: TranslationLoader } | null>(null);
@@ -748,34 +702,33 @@ export function useGuidedSignOffView({
   const evidenceStatus = evidence?.rfc_available ? 'ready' : !evidenceLoader || evidenceState?.runId === runId ? 'unavailable' : 'loading';
   const tasks = summary.deliverables ?? [];
   const localizedItems = new Map([...signOffOutcome.completed, ...signOffOutcome.incomplete].map(item => [item.key, item]));
-  const statuses = MESSAGES[locale].inspector.runStatuses;
   const originals = [
     ...tasks.map(task => [task.title, evidence?.task_summaries?.[task.id] || task.summary].filter(Boolean).join('\n')),
     ...(evidence?.criteria ?? []).map(criterion => criterion.text),
   ];
-
-  useEffect(() => { setOriginalsOpen(false); setReportExpanded(null); }, [locale, runId]);
+  // The page lists these; the panel shows one of them in full.
+  const details = [
+    { id: 'report', title: copy.battleReportInline, shown: Boolean(reportFetcher || reportMarkdown !== null || reportError),
+      content: reportMarkdown ? <MarkdownView markdown={reportMarkdown} /> : null },
+    { id: 'deliverables', title: `${copy.deliverablesTitle} (${tasks.length})`, shown: tasks.length > 0,
+      content: <SignOffDeliverables tasks={tasks} items={localizedItems} locale={locale} /> },
+    { id: 'originals', title: `${copy.originalRecords} (${originals.length})`, shown: originals.length > 0,
+      content: <SignOffOriginals records={originals} locale={locale} /> },
+  ] as const;
+  const shownDetail = details.find(({ id, shown }) => shown && id === openDetail);
 
   useEffect(() => {
     setConfirmation(null);
     setReviseOpen(false);
     setNote('');
     setError(null);
-    setCopiedReport(false);
-    setCopiedCommand(false);
+    setOpenDetail(null);
     setStashed(null);
     setShowAllDirty(false);
-    setCopiedStashCmd(false);
     setStashRestoreState(null);
-    clearTimeout(copiedReportTimer.current);
-    clearTimeout(copiedCommandTimer.current);
-    clearTimeout(copiedStashTimer.current);
   }, [runId]);
 
   useEffect(() => () => {
-    clearTimeout(copiedReportTimer.current);
-    clearTimeout(copiedCommandTimer.current);
-    clearTimeout(copiedStashTimer.current);
     if (activeOp.current !== 0) {
       activeOp.current = 0;
       inFlight.current.clear();
@@ -825,7 +778,7 @@ export function useGuidedSignOffView({
     fetchReport(runId, locale)
       .then((markdown) => {
         if (!active) return;
-        setReportMarkdown(markdown);
+        setReport({ runId, markdown });
       })
       .catch(() => {
         if (!active) return;
@@ -941,31 +894,6 @@ export function useGuidedSignOffView({
     }
   }
 
-  async function triggerOpen(key: string, options: { path?: string; reveal?: boolean }) {
-    if (!onOpenPath || openingKey !== null) return;
-    setOpeningKey(key);
-    setOpenError(false);
-    try {
-      await onOpenPath(options);
-    } catch {
-      setOpenError(true);
-    } finally {
-      setOpeningKey(null);
-    }
-  }
-
-  async function copyBattleReport() {
-    if (!reportMarkdown || typeof navigator === 'undefined' || !navigator.clipboard) return;
-    try {
-      await navigator.clipboard.writeText(reportMarkdown);
-      setCopiedReport(true);
-      clearTimeout(copiedReportTimer.current);
-      copiedReportTimer.current = setTimeout(() => setCopiedReport(false), 2000);
-    } catch {
-      // Ignore clipboard permission denials in non-secure contexts.
-    }
-  }
-
   function showFailure(failure: unknown) {
     if (failure instanceof ApiError && failure.unattendedChange === 'UNATTENDED_CHECKLIST_CHANGED') {
       setRejected({ runId, sha: candidate });
@@ -1063,81 +991,88 @@ export function useGuidedSignOffView({
     setStashed(approvalStash(operationRunId, approval.stashed));
   }
 
-  async function approve(options?: { stashDirty?: boolean }) {
-    if (inFlight.current.has(runId) || !canApprove) return;
-    const operationRunId = runId;
+  /** Keeps this run busy while `work` runs; a failure is reported only while the run is still on screen. */
+  async function operate(work: () => Promise<void>, onFailure: (failure: unknown) => void | Promise<void> = showFailure) {
     const opId = ++opSeq.current;
     activeOp.current = opId;
-    inFlight.current.add(operationRunId);
+    inFlight.current.add(runId);
     onBusyChangeRef.current?.(true);
-    setRunBusy(operationRunId, true);
+    setRunBusy(runId, true);
     setError(null);
+    try {
+      await work();
+    } catch (failure) {
+      if (currentRun.current === runId) await onFailure(failure);
+    } finally {
+      inFlight.current.delete(runId);
+      if (activeOp.current === opId) {
+        activeOp.current = 0;
+        onBusyChangeRef.current?.(false);
+      }
+      setRunBusy(runId, false);
+    }
+  }
+
+  async function approve(options?: { stashDirty?: boolean }) {
+    if (inFlight.current.has(runId) || !canApprove) return;
     setOutcome(null);
     setStashed(null);
     setStashRestoreState(null);
     setLastApproval(null);
-    try {
-      const result = await finalizer(operationRunId, {
+    await operate(async () => {
+      const result = await finalizer(runId, {
         ...buildFinalizePayload('approve', '', {
           stash_dirty: options?.stashDirty, background: Boolean(approvalLoader),
         }),
         ...(candidate && { reviewed_merge_sha: candidate }),
       });
-      if (currentRun.current !== operationRunId) return;
+      if (currentRun.current !== runId) return;
       if (isFinalizeAccepted(result)) {
-        if (result.run_id !== operationRunId) {
-          setStaleRun({ runId: operationRunId, superseded: false });
+        if (result.run_id !== runId) {
+          setStaleRun({ runId, superseded: false });
           throw new Error('Invalid approval response. Refresh the run before retrying.');
         }
-        setTracked({ runId: operationRunId, approvalId: result.approval.approval_id, phase: 'integrating', gate: null });
+        setTracked({ runId, approvalId: result.approval.approval_id, phase: 'integrating', gate: null });
         return;
       }
-      await applyApprovalSuccess(operationRunId, result);
-    } catch (failure) {
-      if (currentRun.current !== operationRunId) return;
+      await applyApprovalSuccess(runId, result);
+    }, async (failure) => {
       if (approvalLoader && failure instanceof ApiError && failure.code === 'RUN_BUSY') {
         // Another device or Studio process may already be approving this run.
         try {
-          const current = await approvalLoader(operationRunId);
+          const current = await approvalLoader(runId);
           if (current.approval?.state === 'running') {
-            handleApproval(operationRunId, current.approval, false);
+            handleApproval(runId, current.approval, false);
             return;
           }
         } catch { /* Fall through to the busy error. */ }
-        if (currentRun.current !== operationRunId) return;
+        if (currentRun.current !== runId) return;
       }
-      showApprovalFailure(operationRunId, failure);
-    } finally {
-      inFlight.current.delete(operationRunId);
-      if (activeOp.current === opId) {
-        activeOp.current = 0;
-        onBusyChangeRef.current?.(false);
-      }
-      setRunBusy(operationRunId, false);
-    }
+      showApprovalFailure(runId, failure);
+    });
   }
+
+  const [unsavedEditsBlock, setUnsavedEditsBlock] = useState(false);
 
   async function requestRevision() {
     const requested = note.trim();
     if (inFlight.current.has(runId) || !canRevise || (!requested && lineNotes.length === 0) || lineNotesTooLong
       || !priorRfc || !onRequestRevision) return;
+    if (annotations.latestEdit()) {
+      setUnsavedEditsBlock(true);
+      return;
+    }
+    setUnsavedEditsBlock(false);
     // Compiled now: turning busy closes the notes until the request settles.
     const compiled = compileLineAnnotations(lineNotes, diffFileOrder);
     const revision: SignOffRevisionContext = {
       runId, prior_rfc: priorRfc, requested_changes: requested || ONLY_LINE_ANNOTATIONS,
       ...(compiled ? { line_annotations: compiled } : {}),
     };
-    const operationRunId = runId;
-    const opId = ++opSeq.current;
-    activeOp.current = opId;
-    inFlight.current.add(operationRunId);
-    onBusyChangeRef.current?.(true);
-    setRunBusy(operationRunId, true);
-    setError(null);
-    try {
+    await operate(async () => {
       const result = await onRequestRevision(revision);
-      if (currentRun.current !== operationRunId) return;
-      if (result.run_id !== operationRunId || result.status !== 'SUPERSEDED') {
+      if (currentRun.current !== runId) return;
+      if (result.run_id !== runId || result.status !== 'SUPERSEDED') {
         setStaleRun({ runId, superseded: false });
         throw new Error('The revision response did not confirm this run. Refresh its status.');
       }
@@ -1145,36 +1080,16 @@ export function useGuidedSignOffView({
       // The notes are in the session now; the draft has done its job.
       annotations.clear();
       setReviseOpen(false);
-    } catch (failure) {
-      if (currentRun.current === operationRunId) showFailure(failure);
-    } finally {
-      inFlight.current.delete(operationRunId);
-      if (activeOp.current === opId) {
-        activeOp.current = 0;
-        onBusyChangeRef.current?.(false);
-      }
-      setRunBusy(operationRunId, false);
-    }
+    });
   }
 
   async function rollback() {
-    if (!confirmation || inFlight.current.has(runId)) return;
+    if (!confirmation || !canConfirm || inFlight.current.has(runId)) return;
     const { mode, target } = confirmation;
-    const currentTarget = mode === 'undo' ? context?.preMergeSha
-      : mode === 'revert_revision' ? context?.lineage.start_sha : context?.rootStartSha;
-    if (target !== currentTarget || (mode === 'undo' ? !canUndo : !canRollback)
-      || (mode === 'revert_revision' && !context?.lineage.parent_run_id)) return;
-    const operationRunId = runId;
-    const opId = ++opSeq.current;
-    activeOp.current = opId;
-    inFlight.current.add(operationRunId);
-    onBusyChangeRef.current?.(true);
-    setRunBusy(operationRunId, true);
-    setError(null);
-    try {
+    await operate(async () => {
       if (mode !== 'undo') {
-        const fresh = await lineageLoader(operationRunId);
-        if (currentRun.current !== operationRunId || staleNow.current) return;
+        const fresh = await lineageLoader(runId);
+        if (currentRun.current !== runId || staleNow.current) return;
         const freshTarget = mode === 'revert_revision' ? fresh.lineage.start_sha : fresh.rootStartSha;
         if ((fresh.status !== 'READY_FOR_FINAL_GATE' && fresh.status !== 'PAUSED')
           || fresh.lineage.result_sha !== context?.lineage.result_sha || freshTarget !== target
@@ -1185,10 +1100,10 @@ export function useGuidedSignOffView({
       }
       // Legacy runs use the guarded finalize rollback; explicit modes require lineage.
       const legacy = mode === 'undo' && !context?.lineage.start_sha
-        ? await finalizer(operationRunId, buildFinalizePayload('rollback', '')) as FinalizeResult : null;
-      const result = legacy ? { ...legacy, mode } : await rollbacker(operationRunId, mode);
-      if (currentRun.current !== operationRunId) return;
-      if (result.run_id !== operationRunId || result.mode !== mode || result.status !== 'PAUSED'
+        ? await finalizer(runId, buildFinalizePayload('rollback', '')) as FinalizeResult : null;
+      const result = legacy ? { ...legacy, mode } : await rollbacker(runId, mode);
+      if (currentRun.current !== runId) return;
+      if (result.run_id !== runId || result.mode !== mode || result.status !== 'PAUSED'
         || (legacy && legacy.action !== 'rollback') || result.restored_to !== target) {
         setStaleRun({ runId, superseded: false });
         throw new Error('Rollback response did not match the confirmed target. Refresh the run.');
@@ -1203,8 +1118,7 @@ export function useGuidedSignOffView({
       setOutcome(null);
       setConfirmation(null);
       onFinalized(finalized);
-    } catch (failure) {
-      if (currentRun.current !== operationRunId) return;
+    }, (failure) => {
       if (failure instanceof ApiError && failure.status === 409 && failure.code === 'MERGE_NOT_HEAD') {
         const text = stringField(failure.data?.guidance) ?? localizeGuidedError(failure, locale);
         // Copy only the command actually returned by the server. Its placeholder is intentional.
@@ -1212,45 +1126,42 @@ export function useGuidedSignOffView({
         setGuidance({ runId, text, command });
         setConfirmation(null);
       } else showFailure(failure);
-    } finally {
-      inFlight.current.delete(operationRunId);
-      if (activeOp.current === opId) {
-        activeOp.current = 0;
-        onBusyChangeRef.current?.(false);
-      }
-      setRunBusy(operationRunId, false);
-    }
+    });
   }
 
   async function restoreStash() {
     const stashSha = currentStashed?.sha;
     if (!stashSha || busy || stashBlocked || isStale || inFlight.current.has(runId)) return;
-    const operationRunId = runId;
-    inFlight.current.add(operationRunId);
-    setStashRestoreState({ runId: operationRunId, status: 'restoring' });
+    inFlight.current.add(runId);
+    setStashRestoreState({ runId, status: 'restoring' });
     try {
       await stashRestorer(stashSha);
-      if (currentRun.current !== operationRunId) return;
-      setStashRestoreState({ runId: operationRunId, status: 'restored' });
+      if (currentRun.current === runId) setStashRestoreState({ runId, status: 'restored' });
     } catch (failure) {
-      if (currentRun.current !== operationRunId) return;
+      if (currentRun.current !== runId) return;
       if (failure instanceof ApiError && failure.code === 'STASH_CONFLICT') {
         const conflicts = Array.isArray(failure.data?.conflicts)
           ? failure.data.conflicts.filter((path): path is string => typeof path === 'string')
           : [];
-        setStashRestoreState({ runId: operationRunId, status: 'conflict', conflicts });
+        setStashRestoreState({ runId, status: 'conflict', conflicts });
       } else if (failure instanceof ApiError && failure.code === 'STASH_NOT_FOUND') {
-        setStashRestoreState({ runId: operationRunId, status: 'not_found' });
+        setStashRestoreState({ runId, status: 'not_found' });
       } else if (failure instanceof ApiError && failure.code === 'STASH_CHECKOUT_CHANGED') {
-        setStashRestoreState({ runId: operationRunId, status: 'blocked',
-          errorMessage: stringField(failure.data?.guidance) ?? failure.message });
+        setStashRestoreState({ runId, status: 'blocked', errorMessage: stringField(failure.data?.guidance) ?? failure.message });
       } else {
-        setStashRestoreState({ runId: operationRunId, status: 'error', errorMessage: localizeGuidedError(failure, locale) });
+        setStashRestoreState({ runId, status: 'error', errorMessage: localizeGuidedError(failure, locale) });
       }
     } finally {
-      inFlight.current.delete(operationRunId);
+      inFlight.current.delete(runId);
     }
   }
+
+  const merged = currentOutcome?.kind === 'merged' || currentOutcome?.kind === 'reintegrated';
+  const dirtyEntries = currentOutcome?.kind === 'dirty_worktree' ? currentOutcome.dirty_entries : [];
+  const shownDirtyEntries = showAllDirty ? dirtyEntries : dirtyEntries.slice(0, 6);
+  const hiddenDirtyCount = dirtyEntries.length - shownDirtyEntries.length;
+  const revertGuidance = currentGuidance?.text ?? context?.guidance;
+  const revertCommand = currentGuidance?.command ?? context?.revertCommand;
 
   return (
     <section className="guided-sign-off" aria-label={copy.title} aria-busy={busyRuns.has(runId) || undefined}>
@@ -1264,8 +1175,8 @@ export function useGuidedSignOffView({
             <Button
               variant="secondary"
               size="sm"
-              disabled={openingKey !== null}
-              onClick={() => void triggerOpen('workspace', {})}
+              disabled={opener.opening}
+              onClick={() => void opener.open({})}
             >
               <FolderOpen size={14} aria-hidden="true" />
               {copy.openFolder}
@@ -1282,23 +1193,24 @@ export function useGuidedSignOffView({
         </div>
       </header>
 
-      <div id="signoff-lineage">
-        <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
-          outcomeCard={<SignOffOutcomeCard key={runId} outcome={signOffOutcome} evidenceStatus={evidenceStatus}
-            translationNote={translationNote}
-            structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />}
-          selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
-          preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
-          onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
-          serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
-      </div>
-      {lineageError === runId ? (
-        <p className="guided-sign-off__error" role="alert">
-          {locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'}
-        </p>
-      ) : null}
+      <section className="guided-sign-off__section" aria-labelledby="signoff-verdict-title">
+        <h3 className="guided-sign-off__section-title" id="signoff-verdict-title">{copy.sectionVerdict}</h3>
+        <div id="signoff-lineage">
+          <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
+            outcomeCard={<SignOffOutcomeCard key={runId} outcome={signOffOutcome} evidenceStatus={evidenceStatus}
+              translationNote={translationNote}
+              structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />}
+            selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
+            preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
+            onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
+            serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
+        </div>
+        {lineageError === runId ? (
+          <p className="guided-sign-off__error" role="alert">
+            {locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'}
+          </p>
+        ) : null}
 
-      <div className="guided-sign-off__summary">
         <div className="guided-sign-off__kpis" id="signoff-kpis">
           <div className="guided-sign-off__kpi" data-passed={digest.allPassed ? 'true' : 'false'}>
             <span className="guided-sign-off__kpi-label">{copy.kpiTests}</span>
@@ -1330,28 +1242,23 @@ export function useGuidedSignOffView({
               {waivers.map((item, index) => (
                 <li key={`${item.node}\u0000${item.round}\u0000${item.model}\u0000${item.actor}\u0000${index}`}
                   className="guided-sign-off__waiver">
-                  <span className="guided-sign-off__waiver-field">
-                    <span className="guided-sign-off__waiver-label">{waiverLabels.node}</span>
-                    <code data-term-skip="true">{item.node}</code>
-                  </span>
-                  <span className="guided-sign-off__waiver-field">
-                    <span className="guided-sign-off__waiver-label">{waiverLabels.round}</span>
-                    <span>{item.round}</span>
-                  </span>
-                  <span className="guided-sign-off__waiver-field">
-                    <span className="guided-sign-off__waiver-label">{waiverLabels.model}</span>
-                    <code data-term-skip="true">{item.model}</code>
-                  </span>
-                  <span className="guided-sign-off__waiver-field">
-                    <span className="guided-sign-off__waiver-label">{waiverLabels.actor}</span>
-                    <span>{item.actor}</span>
-                  </span>
+                  {(['node', 'round', 'model', 'actor'] as const).map((field) => (
+                    <span key={field} className="guided-sign-off__waiver-field">
+                      <span className="guided-sign-off__waiver-label">{waiverLabels[field]}</span>
+                      {field === 'node' || field === 'model'
+                        ? <code data-term-skip="true">{item[field]}</code> : <span>{item[field]}</span>}
+                    </span>
+                  ))}
                 </li>
               ))}
             </ul>
           </section>
         ) : null}
 
+      </section>
+
+      <section className="guided-sign-off__section" aria-labelledby="signoff-proof-title">
+        <h3 className="guided-sign-off__section-title" id="signoff-proof-title">{copy.sectionEvidence}</h3>
         {changed && !isApproved && <p role="alert" className="guided-sign-off__error">
           {MESSAGES[locale].unattended.UNATTENDED_CHECKLIST_CHANGED}
         </p>}
@@ -1377,43 +1284,21 @@ export function useGuidedSignOffView({
             setReviseOpen(true);
           }} /> : null}
 
-        {tasks.length > 0 && (
-          <details className="guided-sign-off__deliverables">
-            <summary className="guided-sign-off__files-title">{copy.deliverablesTitle} ({tasks.length})</summary>
-            <ul className="guided-sign-off__deliverable-list">
-              {tasks.map(task => {
-                const item = localizedItems.get('task-' + task.id)!;
-                return (
-                  <li key={task.id} className="guided-sign-off__deliverable">
-                    <div className="guided-sign-off__deliverable-head">
-                      <strong className="guided-sign-off__deliverable-title">
-                        <MarkdownInline text={item.title} locale={locale} />
-                      </strong>
-                      <span className="guided-sign-off__deliverable-status" data-status={task.status}>
-                        {statuses[task.status] ?? statuses.UNKNOWN}
-                      </span>
-                    </div>
-                    {item.summary && (
-                      <OutcomeSummary text={item.summary} className="guided-sign-off__deliverable-summary" termLocale={locale} />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </details>
-        )}
-        {originals.length > 0 && <details key={runId + locale} className="guided-sign-off__originals"
-          onToggle={event => setOriginalsOpen(event.currentTarget.open)}>
-          <summary>{m3.signOff.outcome.originals}</summary>
-          {originalsOpen && (
-            <ol>
-              {originals.map((record, index) => (
-                <li key={index}><MarkdownAuto text={record} locale={locale} /></li>
-              ))}
-            </ol>
-          )}
-        </details>}
+        {details.map(({ id, title, shown, content }) => shown && (
+          <div key={id} className="guided-sign-off__detail" data-detail={id}>
+            <h3 className="guided-sign-off__files-title">{title}</h3>
+            {id === 'report' && reportLoading && <p className="guided-sign-off__report-state">{copy.battleReportLoading}</p>}
+            {id === 'report' && reportError && <p className="guided-sign-off__error" role="alert">{copy.battleReportFailed}</p>}
+            <Button variant="secondary" size="xs" aria-label={`${copy.viewDetail} ${title}`} aria-haspopup="dialog"
+              disabled={!content} onClick={() => setOpenDetail(id)}>
+              {copy.viewDetail}
+            </Button>
+          </div>
+        ))}
+      </section>
 
+      <section className="guided-sign-off__section" aria-labelledby="signoff-changes-title">
+        <h3 className="guided-sign-off__section-title" id="signoff-changes-title">{copy.sectionChanges}</h3>
         <div className="guided-sign-off__files" id="signoff-files">
           <h3 className="guided-sign-off__files-title">
             {diff ? `${copy.changedFiles} (${diff.totals.files})` : digest.changedFiles}
@@ -1426,7 +1311,7 @@ export function useGuidedSignOffView({
               </Button></> : null}
             </p>
           ) : null}
-          {openError && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
+          {opener.openFailed && <p className="guided-sign-off__error" role="alert">{copy.openFailed}</p>}
           {/* The diff viewer shows open repair items itself; without it they still show above the file list. */}
           {!(diff && diffLoader) && <RepairOpenItems repair={repair} locale={locale} />}
           {diff && diffLoader ? (
@@ -1437,74 +1322,37 @@ export function useGuidedSignOffView({
               {summary.changedFiles.map((file) => (
                 <li key={file} className="guided-sign-off__file">
                   <code data-term-skip="true">{file}</code>
-                  {onOpenPath && (
-                    <div className="guided-sign-off__file-actions">
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        disabled={openingKey !== null}
-                        onClick={() => void triggerOpen(`open:${file}`, { path: file, reveal: false })}
-                      >
-                        <ExternalLink size={12} aria-hidden="true" />
-                        {copy.openFile}
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        disabled={openingKey !== null}
-                        onClick={() => void triggerOpen(`reveal:${file}`, { path: file, reveal: true })}
-                      >
-                        <FolderOpen size={12} aria-hidden="true" />
-                        {copy.revealFile}
-                      </Button>
-                    </div>
-                  )}
+                  {onOpenPath && <SignOffFileActions className="guided-sign-off__file-actions" path={file}
+                    locale={locale} opener={opener} />}
                 </li>
               ))}
             </ul>
           ) : null}
         </div>
+      </section>
 
-        {(reportFetcher || reportMarkdown !== null || reportError) && (
-          <div className="guided-sign-off__inline-report">
-            <div className="guided-sign-off__inline-report-head">
-              <h3 className="guided-sign-off__files-title">{copy.battleReportInline}</h3>
-              <div className="guided-sign-off__inline-report-actions">
-                {reportMarkdown && typeof navigator !== 'undefined' && navigator.clipboard && (
-                  <Button variant="ghost" size="xs" onClick={() => void copyBattleReport()}>
-                    {copiedReport ? copy.copiedReport : copy.copyReport}
-                  </Button>
-                )}
-                {reportMarkdown && (
-                  <Button variant="ghost" size="xs" onClick={() => setReportExpanded(!reportExpanded)}>
-                    {reportExpanded ? copy.battleReportToggleHide : copy.battleReportToggleShow}
-                  </Button>
-                )}
-              </div>
-            </div>
-            {reportLoading && <p className="guided-sign-off__report-state">{copy.battleReportLoading}</p>}
-            {reportError && <p className="guided-sign-off__error" role="alert">{copy.battleReportFailed}</p>}
-            {reportExpanded && reportMarkdown && (
-              <div className="guided-sign-off__report-body">
-                <MarkdownView markdown={reportMarkdown} />
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      {shownDetail && (
+        <InspectorPanel modal title={shownDetail.title} onClose={() => setOpenDetail(null)}
+          actions={shownDetail.id === 'report' && reportMarkdown && typeof navigator !== 'undefined' && navigator.clipboard ? (
+            <Button variant="ghost" size="xs" onClick={() => void copyText('report', reportMarkdown)}>
+              {copied === 'report' ? copy.copiedReport : copy.copyReport}
+            </Button>
+          ) : null}>
+          {shownDetail.content}
+        </InspectorPanel>
+      )}
 
       {trackedRun ? (
         <div className="guided-sign-off__progress" data-approval-phase={trackedRun.phase} aria-busy="true"
           aria-label={m3.signOff.background.progressLabel}>
-          {!(trackedRun.phase === 'gating' && trackedRun.gate) ? (
-            <p className="guided-sign-off__progress-status" role="status">
-              {m3.signOff.background.integrating}
-            </p>
-          ) : null}
           {trackedRun.phase === 'gating' && trackedRun.gate ? (
             <LiveGate runId={runId} gate={gateStart(trackedRun.gate)} locale={locale} nowSec={nowSec}
               loadLog={gateLogLoader} />
-          ) : null}
+          ) : (
+            <p className="guided-sign-off__progress-status" role="status">
+              {m3.signOff.background.integrating}
+            </p>
+          )}
           <p className="guided-sign-off__report-state">{m3.signOff.background.keepWorktree}</p>
           {pollTrouble === runId ? (
             <p className="guided-sign-off__report-state" role="status">{m3.signOff.background.progressUnavailable}</p>
@@ -1519,12 +1367,8 @@ export function useGuidedSignOffView({
             </p>
           ) : null}
           {/* The merge result says only what happened to the branch; checks are the separate verification result. */}
-          <div className={currentOutcome.kind === 'conflict' || currentOutcome.kind === 'gate_failed'
-            || currentOutcome.kind === 'dirty_worktree'
-            ? 'guided-sign-off__error' : 'guided-sign-off__done'}
-          role={currentOutcome.kind === 'conflict' || currentOutcome.kind === 'gate_failed'
-            || currentOutcome.kind === 'dirty_worktree' ? 'alert' : 'status'}
-          data-outcome={currentOutcome.kind}>
+          <div className={merged ? 'guided-sign-off__done' : 'guided-sign-off__error'} role={merged ? 'status' : 'alert'}
+            data-outcome={currentOutcome.kind}>
             {currentOutcome.kind === 'merged' || currentOutcome.kind === 'reintegrated' ? (
               <>
                 <strong>{currentOutcome.kind === 'merged' ? m3.signOff.merged : m3.signOff.reintegrated}</strong>
@@ -1538,42 +1382,29 @@ export function useGuidedSignOffView({
               <>
                 <strong>{m3.signOff.dirtyWorktree.title}</strong>
                 <p>{m3.signOff.dirtyWorktree.explain}</p>
-                {currentOutcome.dirty_entries.length > 0 ? (() => {
-                  const entries = showAllDirty ? currentOutcome.dirty_entries : currentOutcome.dirty_entries.slice(0, 6);
-                  const hiddenCount = currentOutcome.dirty_entries.length - entries.length;
-                  return (
-                    <>
-                      <ul className="guided-sign-off__dirty-list">
-                        {entries.map((entry) => {
-                          const isBatonConfig = entry.path === '.baton' || entry.path.startsWith('.baton/');
-                          return (
-                            <li key={entry.path}>
-                              <code data-term-skip="true">{entry.path}</code>
-                              <span className="guided-sign-off__dirty-tag">
-                                {entry.status === 'untracked'
-                                  ? m3.signOff.dirtyWorktree.untrackedTag
-                                  : m3.signOff.dirtyWorktree.modifiedTag}
-                              </span>
-                              {isBatonConfig ? (
-                                <span className="guided-sign-off__dirty-tag">
-                                  {m3.signOff.dirtyWorktree.batonConfigTag}
-                                </span>
-                              ) : null}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      {hiddenCount > 0 ? (
-                        <p className="guided-sign-off__dirty-hint">
-                          {m3.signOff.dirtyWorktree.moreFiles(hiddenCount)}{' '}
-                          <Button variant="ghost" size="xs" onClick={() => setShowAllDirty(true)}>
-                            {m3.signOff.dirtyWorktree.showAll}
-                          </Button>
-                        </p>
-                      ) : null}
-                    </>
-                  );
-                })() : null}
+                {dirtyEntries.length > 0 ? (
+                  <ul className="guided-sign-off__dirty-list">
+                    {shownDirtyEntries.map(({ path, status }) => (
+                      <li key={path}>
+                        <code data-term-skip="true">{path}</code>
+                        <span className="guided-sign-off__dirty-tag">
+                          {status === 'untracked' ? m3.signOff.dirtyWorktree.untrackedTag : m3.signOff.dirtyWorktree.modifiedTag}
+                        </span>
+                        {path === '.baton' || path.startsWith('.baton/') ? (
+                          <span className="guided-sign-off__dirty-tag">{m3.signOff.dirtyWorktree.batonConfigTag}</span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {hiddenDirtyCount > 0 ? (
+                  <p className="guided-sign-off__dirty-hint">
+                    {m3.signOff.dirtyWorktree.moreFiles(hiddenDirtyCount)}{' '}
+                    <Button variant="ghost" size="xs" onClick={() => setShowAllDirty(true)}>
+                      {m3.signOff.dirtyWorktree.showAll}
+                    </Button>
+                  </p>
+                ) : null}
                 <div className="guided-sign-off__dirty-actions">
                   <Button
                     variant="secondary"
@@ -1590,16 +1421,9 @@ export function useGuidedSignOffView({
                     <Button
                       variant="ghost"
                       size="xs"
-                      onClick={() => {
-                        if (typeof navigator === 'undefined' || !navigator.clipboard) return;
-                        void navigator.clipboard.writeText('git stash push -u').then(() => {
-                          setCopiedStashCmd(true);
-                          clearTimeout(copiedStashTimer.current);
-                          copiedStashTimer.current = setTimeout(() => setCopiedStashCmd(false), 2000);
-                        }).catch(() => {});
-                      }}
+                      onClick={() => void copyText('stash', 'git stash push -u')}
                     >
-                      {copiedStashCmd ? m3.signOff.dirtyWorktree.copied : m3.signOff.dirtyWorktree.copyCommand}
+                      {copied === 'stash' ? m3.signOff.dirtyWorktree.copied : m3.signOff.dirtyWorktree.copyCommand}
                     </Button>
                   </div>
                 </div>
@@ -1730,6 +1554,21 @@ export function useGuidedSignOffView({
             {lineNotesTooLong ? (
               <p className="guided-sign-off__error">{copy.diff.limitCompiled(MAX_COMPILED_CHARS)}</p>
             ) : null}
+            {unsavedEditsBlock ? (
+              <div className="guided-sign-off__error" role="alert">
+                <span>
+                  {locale === 'zh'
+                    ? '存在未保存的行批注草稿，请先保存或放弃草稿后再退回修改。'
+                    : 'Unsaved line-note edits exist. Save or discard them before requesting changes.'}
+                </span>
+                <Button variant="ghost" size="xs" data-action="discard-unsaved-edits" onClick={() => {
+                  annotations.clearEdits();
+                  setUnsavedEditsBlock(false);
+                }}>
+                  {locale === 'zh' ? '放弃未保存草稿' : 'Discard unsaved edits'}
+                </Button>
+              </div>
+            ) : null}
             <Button
               variant="secondary"
               size="sm"
@@ -1749,6 +1588,7 @@ export function useGuidedSignOffView({
             disabled={!canRevise}
             onClick={() => {
               setError(null);
+              setUnsavedEditsBlock(false);
               setConfirmation(null);
               setReviseOpen(true);
             }}
@@ -1764,116 +1604,25 @@ export function useGuidedSignOffView({
         </p>
       ) : null}
 
-      {currentGuidance || context?.guidance ? (
+      {revertGuidance ? (
         <div className="guided-sign-off__confirm" role="alert">
           <strong>{m3.rollback.moved}</strong>
           <p>
-            <MarkdownInline
-              text={locale === 'zh' || /\p{Script=Han}/u.test(currentGuidance?.text ?? context?.guidance ?? '')
-                ? m3.signOff.revertGuidance : currentGuidance?.text ?? context?.guidance ?? ''}
-              locale={locale}
-            />
+            <MarkdownInline locale={locale}
+              text={locale === 'zh' || /\p{Script=Han}/u.test(revertGuidance) ? m3.signOff.revertGuidance : revertGuidance} />
           </p>
-          {(currentGuidance?.command ?? context?.revertCommand) ? (
+          {revertCommand ? (
             <div className="guided-sign-off__command">
-              <code>{currentGuidance?.command ?? context?.revertCommand}</code>
-              <Button variant="secondary" size="xs" onClick={() => {
-                const command = currentGuidance?.command ?? context?.revertCommand;
-                if (!command || typeof navigator === 'undefined' || !navigator.clipboard) return;
-                void navigator.clipboard.writeText(command).then(() => {
-                  setCopiedCommand(true);
-                  clearTimeout(copiedCommandTimer.current);
-                  copiedCommandTimer.current = setTimeout(() => setCopiedCommand(false), 2000);
-                }).catch(() => {});
-              }}>{copiedCommand ? (locale === 'zh' ? '已复制' : 'Copied')
-                : (currentGuidance?.command ?? context?.revertCommand)?.includes('<')
-                  ? (locale === 'zh' ? '复制命令模板' : 'Copy command template')
-                  : (locale === 'zh' ? '复制命令' : 'Copy command')}</Button>
+              <code>{revertCommand}</code>
+              <Button variant="secondary" size="xs" onClick={() => void copyText('revert', revertCommand)}>
+                {copied === 'revert' ? (locale === 'zh' ? '已复制' : 'Copied')
+                  : revertCommand.includes('<') ? (locale === 'zh' ? '复制命令模板' : 'Copy command template')
+                    : (locale === 'zh' ? '复制命令' : 'Copy command')}
+              </Button>
             </div>
           ) : null}
         </div>
       ) : null}
-    </section>
-  );
-}
-
-function SignOffChecklist({ data, locale, markOutlier, reportFor }: Pick<SignOffLineage, 'markOutlier' | 'reportFor'> & {
-  data: UnattendedChecklist; locale: Locale;
-}) {
-  const { unattended: t, guided, approvalPolicy } = MESSAGES[locale];
-  const { reported, total } = data.coverage;
-  const [result, setResult] = useState<OutlierResult | 'saving' | 'failed'>();
-  const comparison = data.outlier ?? (typeof result === 'object' ? result : undefined);
-  const labels = { ...t, invocations: guided.limits.fields.max_invocations, model_minutes: guided.limits.fields.max_model_minutes };
-  const limits = ({ warn, stop }: PhaseLimits[keyof PhaseLimits]) =>
-    `${t.warn} ${warn} / ${stop === null ? t.warnOnly : `${t.stop} ${stop}`}`;
-  const amount = (usd: number | null) => usd === null ? guided.relay.unknown : formatReportedUsd(usd, locale);
-  const kinds = {
-    retry: translateEventKind('failure_retried', locale),
-    retry_with_scope: translateEventKind('task_scope_extended', locale),
-    retry_with_gate_timeout: translateEventKind('gate_timeout_extended', locale),
-    milestone_amendment: approvalPolicy.eventLabels.auto_approved + ' · ' + approvalPolicy.kindLabels.milestone_amendment,
-  };
-  return <section className="guided-sign-off__verification" aria-label={t.checklist}>
-    <h3 className="guided-sign-off__files-title">{t.checklist}</h3>
-    <code>{data.merge_sha ?? guided.relay.unknown}</code>
-    <p>{t.coverage} {reported}/{total} · {t.reported_cost_usd} {amount(reported ? data.usage.reported_cost_usd : null)}
-      {reported < total && ` · ${total - reported} × ${guided.relay.unknown}`} · {t.costHint}</p>
-    {data.actions.map((action, i) => {
-      const href = sanitizeReportUrl(reportFor?.(action.run_id) ?? '');
-      return <article key={i} className="mt-2">
-        <strong>{kinds[action.kind]}</strong> · {href
-          ? <a href={href} target="_blank" rel="noreferrer" className="underline">{action.run_id}</a>
-          : action.run_id} / {action.node_id} · {amount(action.cost_usd)}
-        <p>{action.reason}</p>
-        {action.model_changes.map(({ from, to }, j) => <p key={j}>{from} → {to}</p>)}
-        {action.added_paths.length > 0 && <ul aria-label={t.addedPaths}>
-          {action.added_paths.map(path => <li key={path}>{t.addedPaths} · <code>{path}</code></li>)}
-        </ul>}
-        {action.flags.map((flag, j) => <p key={j} className="guided-sign-off__error">
-          {t[flag.kind]} · <code>{flag.path} @ {flag.sha}</code>
-          {flag.tags?.map(tag => ` · ${t[tag]}`)}
-        </p>)}
-      </article>;
-    })}
-    {data.unresolved.map((issue, i) => <p key={i}>{t.unresolved} · {issue}</p>)}
-    {comparison ? <ul aria-live="polite">
-      {(Object.keys(comparison.before) as (keyof PhaseLimits)[]).map(key => <li key={key}>
-        {labels[key]} · {t.change(limits(comparison.before[key]), limits(comparison.after[key]))}
-      </li>)}
-    </ul> : markOutlier && <Button className="mt-2 h-auto whitespace-normal" disabled={result === 'saving'}
-      onClick={async () => {
-        setResult('saving');
-        try { setResult(await markOutlier()); }
-        catch { setResult('failed'); }
-      }}>{t.outlier}</Button>}
-    {result === 'failed' && <p role="alert">{guided.m3.errors.unknown}</p>}
-  </section>;
-}
-
-/** The verification result in one of its states; only "passed" is shown in green. */
-function VerificationResult({ gates, locale }: { gates: unknown; locale: Locale }) {
-  const copy = MESSAGES[locale].guided.m3.signOff;
-  const state = verificationState(gates);
-  const labels = {
-    unconfirmed: unconfirmed(locale), passed: copy.verificationPassed, failed: copy.verificationFailed,
-    not_configured: copy.noGates, not_returned: copy.verificationNotReturned,
-  };
-  const label = labels[state];
-  const listed = Array.isArray(gates) ? gates as GateCommandResult[] : [];
-  return (
-    <section className="guided-sign-off__verification" data-verification={state} aria-label={copy.verification}>
-      <strong>{copy.verification}{locale === 'zh' ? '：' : ': '}{label}</strong>
-      {state === 'not_returned' ? <p>{copy.verificationNotReturnedHint}</p> : null}
-      {listed.length ? <ul>{receiptHistory(listed, locale).map(({ receipt: gate, history }, index) => (
-        <li key={`${gate.command}-${index}`}>
-          <code data-term-skip="true">{gate.command}</code> — {history}{labels[verdict(gate)]}
-          {gate.environment_error ? <> ({copy.background.couldNotRun(gate.environment_error)})</> : <> ({gate.exit_code})</>}
-          {(gate.stderr || gate.stdout || gate.output_tail) ? (
-            <details><summary>{copy.outcome.originals}</summary><pre>{gate.stderr || gate.stdout || gate.output_tail}</pre></details>
-          ) : null}
-        </li>
-      ))}</ul> : null}
     </section>
   );
 }

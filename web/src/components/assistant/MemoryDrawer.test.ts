@@ -1,7 +1,6 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
-import { TestDocument, collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { AssistantApiClient } from './api';
 import { MemoryDrawer } from './MemoryDrawer';
 import { ASSISTANT_STRINGS } from './strings';
@@ -29,22 +28,13 @@ function logSession(project: string): LogSession {
   };
 }
 
-let root: Root | undefined;
-
-class DrawerDocument extends TestDocument {
-  getElementById(id: string) {
-    return collectElements(this.body, (element) => element.getAttribute('id') === id)[0] ?? null;
-  }
-}
-
-function mount() {
-  const document = new DrawerDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', document.defaultView);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const app = root = createRoot(container as unknown as HTMLElement);
+async function mountDrawer() {
+  const { doc, render: rerender } = await mount(null, {
+    setup: ({ doc: testDoc }) => {
+      Object.assign(testDoc, { getElementById: (id: string) => collectElements(testDoc.body, (el) => el.getAttribute('id') === id)[0] ?? null });
+    },
+  });
+  const document = doc as typeof doc & { getElementById(id: string): TestElement | null };
   const onClose = vi.fn();
   const client = new AssistantApiClient(async (path) => { throw new Error(`Unexpected request to ${path}`); });
   const fetchMemory = vi.spyOn(client, 'fetchMemory').mockImplementation(async (workspace) => {
@@ -57,9 +47,8 @@ function mount() {
   const exportData = vi.spyOn(client, 'exportAssistantData').mockResolvedValue({
     filename: 'project-memory.json', content: '{}',
   });
-  const render = (workspace: WorkspaceIdentity | null = ALPHA, open = true) => act(async () => {
-    app.render(createElement(MemoryDrawer, { open, onClose, locale: 'en', workspace, client }));
-  });
+  const render = (workspace: WorkspaceIdentity | null = ALPHA, open = true) =>
+    rerender(createElement(MemoryDrawer, { open, onClose, locale: 'en', workspace, client }));
 
   const dialog = () => collectElements(document.body, (element) => element.tagName === 'DIALOG')[0];
   function find(predicate: (element: TestElement) => boolean) {
@@ -87,16 +76,15 @@ async function change(node: TestElement, currentTarget: { value: string } | { ch
   });
 }
 
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
+afterEach(() => {
+  unmountAll();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe('Memory and logs drawer', () => {
   test('binds both tabs and a redacted selection export to the displayed project', async () => {
-    const fixture = mount();
+    const fixture = await mountDrawer();
     await fixture.render(ALPHA, false);
     expect(fixture.dialog()).toBeUndefined();
     expect(fixture.fetchMemory).not.toHaveBeenCalled();
@@ -147,7 +135,7 @@ describe('Memory and logs drawer', () => {
   });
 
   test('switching projects drops old lists, draft and selection before the new data arrives', async () => {
-    const { render, dialog, button, tab, checkbox, find, selects, fetchMemory, fetchLogs } = mount();
+    const { render, dialog, button, tab, checkbox, find, selects, fetchMemory, fetchLogs } = await mountDrawer();
     await render();
     await change(checkbox(COPY.memory.select), { checked: true });
     await change(find((element) => element.tagName === 'TEXTAREA'), { value: 'Unsaved alpha draft' });
@@ -180,7 +168,7 @@ describe('Memory and logs drawer', () => {
   });
 
   test('keeps project controls idle until there is a current project', async () => {
-    const { render, dialog, fetchMemory, fetchLogs, selects } = mount();
+    const { render, dialog, fetchMemory, fetchLogs, selects } = await mountDrawer();
     await render(null);
     expect(dialog().textContent).toContain(COPY.memoryDrawer.noProject);
     expect(fetchMemory).not.toHaveBeenCalled();

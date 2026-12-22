@@ -1,6 +1,5 @@
 import { receiptCases } from './gateReceipt.testSupport';
 import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, type GateLiveLog, type GateReceipt, type RelayTimelineResponse, type RunArtifactResponse } from '../../api/client';
@@ -8,7 +7,7 @@ import type { LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
-import { collectElements, findAncestor, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, findAncestor, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import {
   BottomDock,
@@ -75,6 +74,7 @@ function render(extra: Partial<BottomDockProps> = {}) {
 }
 
 afterEach(() => {
+  unmountAll();
   dispatchLanding({ view: 'none' }, { local: true, onLab: false });
   setLandingNavigator();
   setLandingNotifier();
@@ -244,17 +244,14 @@ describe('expanded dock', () => {
 });
 
 describe('dock interactions', () => {
-  let root: Root | undefined;
-  afterEach(() => { act(() => root?.unmount()); root = undefined; });
-
-  async function mount(extra: Partial<BottomDockProps> = {}) {
+  async function mountDock(extra: Partial<BottomDockProps> = {}) {
+    const localStorage = (globalThis.window as unknown as { localStorage?: unknown } | undefined)?.localStorage;
     let view: ReactNode;
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
     let dockProps = props(extra);
     function Probe() { view = BottomDock(dockProps); return null; }
-    await act(async () => { root!.render(createElement(Probe)); });
+    const { render } = await mount(createElement(Probe), {
+      setup: ({ win }) => { if (localStorage) Object.assign(win, { localStorage }); },
+    });
     const find = (predicate: (node: ReactElement<Record<string, unknown>>) => boolean) => {
       const node = elements(view).find(predicate);
       assert(node, 'Expected a matching dock element');
@@ -266,7 +263,7 @@ describe('dock interactions', () => {
     const text = () => renderToStaticMarkup(createElement('div', null, view));
     const rerender = async (next: Partial<BottomDockProps>) => {
       dockProps = { ...dockProps, ...next };
-      await act(async () => { root!.render(createElement(Probe)); });
+      await render(createElement(Probe));
     };
     return { find, click, text, rerender };
   }
@@ -281,7 +278,7 @@ describe('dock interactions', () => {
     const artifact: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
       output: { text: output, truncated: false, bytes: output.length },
       prompt: { text: prompt, truncated: false, bytes: prompt.length } };
-    const dock = await mount({ loadArtifact: vi.fn().mockResolvedValue(artifact) });
+    const dock = await mountDock({ loadArtifact: vi.fn().mockResolvedValue(artifact) });
     await dock.click(dock.find((node) => node.props['data-call'] === 2));
 
     const formatted = dock.text();
@@ -304,7 +301,7 @@ describe('dock interactions', () => {
 
   test('only the user\'s own expand and tab choice are stored; collapsed and Timeline by default', async () => {
     const storage = useStorage();
-    const dock = await mount();
+    const dock = await mountDock();
     expect(dock.find((node) => node.props.className === 'bottom-dock__toggle').props['aria-expanded']).toBe(false);
     expect(storage.setItem).not.toHaveBeenCalled();
     await dock.click(dock.find((node) => node.props.className === 'bottom-dock__toggle'));
@@ -327,7 +324,7 @@ describe('dock interactions', () => {
       .mockReturnValueOnce(first)
       .mockRejectedValueOnce(new Error('Read failed'))
       .mockResolvedValue(emptyTimeline);
-    const dock = await mount({ loadRelayTimeline });
+    const dock = await mountDock({ loadRelayTimeline });
     const toggle = () => dock.find((node) => node.props.className === 'bottom-dock__toggle');
     const tab = (name: string) => dock.find((node) => node.props.role === 'tab' && node.props['data-tab'] === name);
 
@@ -363,7 +360,7 @@ describe('dock interactions', () => {
     const artifact: RunArtifactResponse = { run_id: 'run-abc123', artifact_key: 'plan_attempt_1',
       prompt: null, output: { text: 'The plan output', truncated: true, bytes: 900000 } };
     const missing = vi.fn<(key: string) => Promise<RunArtifactResponse>>().mockRejectedValue(new ApiError(404, 'not found'));
-    let dock = await mount({ loadArtifact: missing });
+    let dock = await mountDock({ loadArtifact: missing });
     const call = (id: number) => dock.find((node) => node.props['data-call'] === id);
 
     await dock.click(call(3));
@@ -374,10 +371,9 @@ describe('dock interactions', () => {
     expect(missing).toHaveBeenCalledWith('plan_attempt_1');
     expect(dock.text()).toContain(relay.notRecorded);
     expect(dock.text()).not.toContain('not found');
-    act(() => root!.unmount());
-
+    unmountAll();
     const found = vi.fn<(key: string) => Promise<RunArtifactResponse>>().mockResolvedValue(artifact);
-    dock = await mount({ loadArtifact: found });
+    dock = await mountDock({ loadArtifact: found });
     await dock.click(call(2));
     expect(found).toHaveBeenCalledWith('plan_attempt_1');
     const html = dock.text();
@@ -396,7 +392,7 @@ describe('dock interactions', () => {
       .mockResolvedValueOnce({ run_id: 'run-abc123', artifact_key: 'plan_attempt_1', prompt, output: null })
       .mockResolvedValue({ run_id: 'run-abc123', artifact_key: 'plan_attempt_1', prompt,
         output: { text: 'Saved reply', truncated: false, bytes: 11 } });
-    const dock = await mount({ loadArtifact });
+    const dock = await mountDock({ loadArtifact });
     const call = () => dock.find((node) => node.props['data-call'] === 2);
 
     await dock.click(call());
@@ -409,15 +405,15 @@ describe('dock interactions', () => {
   });
 
   async function renderDock(stored: Record<string, string>, extra: Partial<BottomDockProps> = {}) {
-    const { container, win, root: mounted } = stubTestDom(createRoot, { innerHeight: 0, stubGlobal: vi.stubGlobal });
     const storage = memoryStorage(stored);
-    Object.assign(win, { localStorage: storage });
-    root = mounted as unknown as Root;
     let dockProps = props(extra);
-    await act(async () => { root!.render(createElement(BottomDock, dockProps)); });
+    const { container, render } = await mount(createElement(BottomDock, dockProps), {
+      innerHeight: 0,
+      setup: ({ win }) => { Object.assign(win, { localStorage: storage }); },
+    });
     const rerender = async (next: Partial<BottomDockProps>) => {
       dockProps = { ...dockProps, ...next };
-      await act(async () => { root!.render(createElement(BottomDock, dockProps)); });
+      await render(createElement(BottomDock, dockProps));
     };
     const one = (predicate: (el: TestElement) => boolean) => {
       const node = collectElements(container, predicate)[0];
@@ -568,7 +564,7 @@ describe('dock interactions', () => {
           payload: { artifact_key: protoKey }, created_at: 200 },
       ],
     };
-    const dock = await mount({ snapshot: protoSnapshot, loadArtifact });
+    const dock = await mountDock({ snapshot: protoSnapshot, loadArtifact });
     await dock.click(dock.find((node) => node.props['data-call'] === 10));
     expect(loadArtifact).toHaveBeenCalledWith(protoKey);
     expect(dock.text()).toContain(relay.handoff.loading);
@@ -648,8 +644,7 @@ describe('dock interactions', () => {
     expect(note).not.toHaveBeenCalled();
 
     // The requested run's dock mounts and completes the still-pending landing.
-    act(() => { root!.unmount(); });
-    root = undefined;
+    unmountAll();
     const next = await renderDock({}, {
       runId: 'run-other',
       snapshot: { ...snapshot, run: { id: 'run-other', status: 'RUNNING' } },
@@ -685,8 +680,7 @@ describe('dock interactions', () => {
 
   test('an unmounted dock leaves a landing pending without writing preferences', async () => {
     const dock = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
-    act(() => { root!.unmount(); });
-    root = undefined;
+    unmountAll();
     const navigate = vi.fn();
     const note = vi.fn();
     setLandingNavigator(navigate);
@@ -990,8 +984,7 @@ describe('dock interactions', () => {
     test('renders no separator when collapsed and shows the separator with default height when expanded', async () => {
       const collapsed = await renderDock({});
       expect(collectElements(collapsed.container, (el) => el.getAttribute('role') === 'separator')).toEqual([]);
-      act(() => { root!.unmount(); });
-      root = undefined;
+      unmountAll();
 
       const expanded = await renderDock({ [DOCK_OPEN_KEY]: 'open' });
       const separator = expanded.one((el) => el.getAttribute('role') === 'separator');
@@ -1090,8 +1083,7 @@ describe('dock interactions', () => {
     test('restores stored height on mount and ignores invalid stored values', async () => {
       const restored = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_HEIGHT_KEY]: '410' });
       expect(restored.one((el) => el.getAttribute('role') === 'separator').getAttribute('aria-valuenow')).toBe('410');
-      act(() => { root!.unmount(); });
-      root = undefined;
+      unmountAll();
 
       const invalid = await renderDock({ [DOCK_OPEN_KEY]: 'open', [DOCK_HEIGHT_KEY]: 'not-a-number' });
       expect(invalid.one((el) => el.getAttribute('role') === 'separator').getAttribute('aria-valuenow'))
@@ -1109,8 +1101,7 @@ describe('dock interactions', () => {
       });
       expect(style['--bottom-dock-body-height']).toBe('304px');
 
-      act(() => { root!.unmount(); });
-      root = undefined;
+      unmountAll();
       expect(style['--bottom-dock-body-height']).toBeUndefined();
     });
   });
