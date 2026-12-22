@@ -415,6 +415,10 @@ class ActionDefinitionFenceTests(unittest.TestCase):
             slow = {call for call in called if self.SLOW_HELPER.match(call) and call in definitions}
             helpers = locked | slow
             with self.subTest(action=name):
+                if name == "suggest_signoff_annotation":  # returns a draft and writes nothing
+                    self.assertEqual(called & definitions, set())
+                    self.assertNotIn("web_server", inspect.getsource(execute))
+                    continue
                 self.assertTrue(locked, f"{name} does not call a shared locked helper")
                 if definition.lock_mode == "none_after_check":
                     self.assertTrue(slow, f"{name} does not run its slow step after the locked prepare")
@@ -486,6 +490,10 @@ class ActionDefinitionFenceTests(unittest.TestCase):
                     validate = inspect.getsource(inspect.unwrap(definition.validate))
                     self.assertIn("_validate_workspace_path", validate)
                     self.assertIn("_switch_rejection", validate)
+                elif name == "suggest_signoff_annotation":
+                    self.assertNotIn("repo_path", properties)
+                    validate = inspect.getsource(inspect.unwrap(definition.validate))
+                    self.assertIn("path = validate_relative_filter_path(path)", validate)
                 else:
                     self.assertNotIn("path", properties)
                     self.assertNotIn("repo_path", properties)

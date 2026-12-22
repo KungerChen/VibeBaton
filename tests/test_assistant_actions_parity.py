@@ -163,6 +163,7 @@ class NavigationToolParityTests(AssistantChatCase):
                     "get_run_artifact": ["run_id", "kind"], "get_run_diff": ["run_id"],
                     "get_run_facts": ["run_id"],
                     "get_inbox_and_briefing": [], "get_guided_blueprint": [],
+                    "get_takeover_brief": ["run_id"], "get_project_conventions": [],
                 }
                 self.assertCountEqual([tool.name for tool in tools], [
                     *query_requirements,
@@ -174,7 +175,7 @@ class NavigationToolParityTests(AssistantChatCase):
                     "propose_set_role_model", "propose_save_memory", "propose_pause_run", "propose_resume_run",
                     "propose_set_run_approval_policy", "propose_resolve_decision", "propose_execute_recovery",
                     "propose_run_role_doctor", "propose_scan_cli_registry",
-                    "propose_init_git", "propose_switch_workspace",
+                    "propose_init_git", "propose_switch_workspace", "propose_suggest_signoff_annotation",
                 ])
                 schemas = {tool.name: tool.parameters for tool in tools}
                 for name, required in query_requirements.items():

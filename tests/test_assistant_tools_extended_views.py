@@ -142,6 +142,8 @@ class ExtendedAssistantViewsTests(unittest.TestCase):
             "get_inbox_and_briefing",
             "get_guided_blueprint",
             "get_git_diff",
+            "get_takeover_brief",
+            "get_project_conventions",
         }
         for name in (*expected_repo_guarded, "get_studio_config"):
             with self.subTest(name=name):
@@ -151,6 +153,11 @@ class ExtendedAssistantViewsTests(unittest.TestCase):
                 self.assertIs(tool.parameters["additionalProperties"], False)
         self.assertTrue(expected_repo_guarded <= REPO_READ_TOOLS)
         self.assertNotIn("get_studio_config", REPO_READ_TOOLS)
+        for name, arguments in (("get_takeover_brief", {"run_id": self.run_id}), ("get_project_conventions", {})):
+            with self.subTest(called=name):
+                self.turn.after_repo_read = False
+                self.assertTrue(call_tool(name, self.context, arguments).ok)
+                self.assertTrue(self.turn.after_repo_read)
 
     def test_get_run_events_pages_and_filters_beyond_twenty_events(self) -> None:
         for i in range(25):

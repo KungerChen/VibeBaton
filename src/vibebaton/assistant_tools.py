@@ -377,6 +377,8 @@ REPO_READ_TOOLS = frozenset({
     "get_run_facts",
     "get_inbox_and_briefing",
     "get_guided_blueprint",
+    "get_takeover_brief",
+    "get_project_conventions",
 })
 # These run tools carry raw gate output tails, which count as repository content when present.
 GATE_OUTPUT_TOOLS = frozenset({"get_task_detail", "get_failure_diagnosis"})

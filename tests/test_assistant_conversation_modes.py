@@ -343,7 +343,7 @@ class AssistantConversationModesTests(AssistantChatCase):
             index = indexes[0]
             self.assertTrue(lines[index].endswith("."))
             items = lines[index][len(prefix):].removesuffix(".").split(", ")
-            for added in ("execute_recovery", "resolve_decision", "save_memory"):
+            for added in ("execute_recovery", "resolve_decision", "save_memory", "suggest_signoff_annotation"):
                 self.assertEqual(items.count(added), 1)
                 items.remove(added)
             lines[index] = f"{prefix}{', '.join(items)}."
@@ -358,7 +358,7 @@ class AssistantConversationModesTests(AssistantChatCase):
             entries = (
                 "execute_recovery(run_id, plan_id)",
                 "resolve_decision(run_id, decision_id, decision, note?)",
-                "save_memory(content, tags?)",
+                "save_memory(content, tags?)", "suggest_signoff_annotation(run_id, path, side, start, end, text, quote)",
             )
             for entry in entries:
                 self.assertEqual(signatures.count(entry), 1)

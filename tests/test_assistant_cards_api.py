@@ -97,7 +97,7 @@ class AssistantCardApiTests(unittest.TestCase):
         self.assertEqual(set(ACTIONS), {
             "set_budget_profile", "set_project_approval_policy", "set_project_limits", "set_role_model",
             "save_memory", "pause_run", "resume_run", "set_run_approval_policy", "resolve_decision",
-            "execute_recovery", "run_role_doctor",
+            "execute_recovery", "suggest_signoff_annotation", "run_role_doctor",
             "scan_cli_registry", "init_git", "switch_workspace",
         })
 
