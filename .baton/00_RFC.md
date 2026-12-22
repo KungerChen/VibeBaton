@@ -6,7 +6,7 @@
 
 1. **`BatonEdge` SMIL 止动与并发上限 + 四态视觉派生态（M1）**：
    - `web/src/components/edges/BatonEdge.tsx` 接入 `useReducedMotion()` 门控 `<animateMotion>` 粒子与运行态守卫，限制并发流动粒子数，确保无障碍减动效与静止态零 SMIL 消耗。
-   - 施工页共用画布（`GuidedLiveCanvas` / `CanvasWorkspace`）节点与连线呈现清晰的四态视觉派生态，严禁施工页无限呼吸点（守住 `tokensContract.test.ts`）。
+   - 施工页共用画布（`GuidedLiveCanvas` / `CanvasWorkspace`）节点与连线呈现清晰的四态视觉派生态，严禁施工页无限呼吸点（守住 `tokensContract.test.ts`；注意 `BatonEdge.css` 不在状态色白名单内，暂停态连线应使用中性色 token 如 `--border-strong`/`--text-muted` 配合虚线区分，不得使用 `--warning` / `--status-waiting`）。
 2. **`ui/InspectorPanel.tsx` 收编 `ContextDrawer` / `NodeDetailDrawer` + 清理死包装与重复逻辑（M2）**：
    - 首建 `web/src/components/ui/InspectorPanel.tsx`（44px 统一头、默认 `380px`、`320–480px` 可拖拽、双击复位并记忆；按工作台 CSS 容器查询 `< 900px` 退化为底部 `Sheet`〔拍板 9〕）。
    - 用 `InspectorPanel` 统一收编 `ContextDrawer.tsx` 与 `NodeDetailDrawer.tsx` 的外框壳层（同步迁施工页与签收页 `GuidedWorkbench.tsx` 两处调用），删除重复抽屉外框代码。
