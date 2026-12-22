@@ -12,6 +12,7 @@ import { HeaderBar } from './components/HeaderBar';
 import type { HeaderBarProps } from './components/types';
 import * as hashRoute from './lib/hashRoute';
 import { LANDING_TIMEOUT_MS } from './lib/locationLanding';
+import { MESSAGES } from './i18n/messages';
 import { collectElements, propsOf, TestDocument } from './testSupport/reactDom';
 
 vi.mock('./components/guided', () => ({
@@ -513,7 +514,7 @@ test('the mobile page shows the run its address names, not the latest one, and t
   const document = new TestDocument();
   const location = { hash: '#/run/old/build' };
   const snapshot = (id: string) => ({ run: { id, status: 'COMPLETED' }, tasks: [], milestones: [], events: [], quotas: [] });
-  let source: { emit(type: string, data: unknown): void } | undefined;
+  let source: { emit(type: string, data: unknown): void; onerror?: () => void } | undefined;
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', Object.assign(new EventTarget(), {
@@ -547,6 +548,8 @@ test('the mobile page shows the run its address names, not the latest one, and t
     await act(async () => { (propsOf(picker).onChange as (event: unknown) => void)({ target: { value: 'new' } }); });
     expect(location.hash).toBe('#/run/new/build');
     expect(shown()).toBe('new');
+    await act(async () => { source!.onerror!(); });
+    expect(container.textContent).toContain(MESSAGES.zh.guided.remoteAccess.mobileReconnecting);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

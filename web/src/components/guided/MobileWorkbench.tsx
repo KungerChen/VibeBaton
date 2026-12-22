@@ -1,7 +1,7 @@
 import { formatRoute } from '../../lib/hashRoute';
 import { recoveryCopy, recoveryRoute } from './recoveryCopy';
 import './MobileWorkbench.css';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ApiError,
   type BatonApiClient, type GateReceipt, type InboxItem, type LiveOutputChunk, type MergeTargetInfo,
@@ -238,6 +238,9 @@ export function MobileWorkbench({
   const inspector = messages.inspector;
 
   const runId = typeof snapshot?.run?.id === 'string' ? snapshot.run.id : '';
+  // The picker can switch runs while a merge request is on its way; its result belongs to the run that asked.
+  const shownRunId = useRef(runId);
+  shownRunId.current = runId;
   const status = typeof snapshot?.run?.status === 'string' ? snapshot.run.status : '';
   const isActive = isRunStatusActive(status);
   const telemetry = snapshot?.telemetry ?? null;
@@ -440,10 +443,10 @@ export function MobileWorkbench({
       if (action === 'revise') setReviseNote('');
       if (action === 'approve' && typeof client.getRunApproval === 'function') {
         const latest = await client.getRunApproval(runId).catch(() => null);
-        if (latest) applyApproval(latest.approval);
+        if (latest && shownRunId.current === runId) applyApproval(latest.approval);
       }
     } catch (err) {
-      if (action === 'approve' && err instanceof ApiError && err.status === 409) {
+      if (action === 'approve' && err instanceof ApiError && err.status === 409 && shownRunId.current === runId) {
         reportMergeFailure(err);
         return;
       }

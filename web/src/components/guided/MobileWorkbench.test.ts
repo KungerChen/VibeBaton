@@ -237,6 +237,20 @@ describe('MobileWorkbench merge', () => {
     expect(client.getMergeTarget).toHaveBeenCalledOnce();
   });
 
+  test('a refusal that arrives after another run was picked is not shown on that run', async () => {
+    const client = mergeClient();
+    vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id: 'run-mobile-01', approval: null });
+    let refuse!: (cause: Error) => void;
+    vi.spyOn(client, 'finalizeRun').mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
+    const { container, query, press, render } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
+    await press(query('data-mobile-approve-merge')[0]);
+    await confirmMerge(container);
+    const other = makeSnapshot('READY_FOR_FINAL_GATE');
+    await render({ snapshot: { ...other, run: { ...other.run, id: 'run-mobile-02' } } as LiveRunSnapshot });
+    await act(async () => { refuse(new ApiError(409, 'server detail', { code: 'INTEGRATION_CONFLICT' })); });
+    expect(container.textContent).not.toContain(copy.mobileMergeFailed);
+  });
+
   test('cancelling the confirmation merges nothing', async () => {
     const client = mergeClient();
     vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id: 'run-mobile-01', approval: null });

@@ -83,6 +83,11 @@ def call(store, ws, rid, role, prov, model, tid, mid, done=True, key=None, sec=3
     if done:
         store.log_event(rid, "role_completed", actor=f"{role}:{model}", task_id=tid, milestone_id=mid, payload={**meta, "status": "ok", "exit_code": 0, "duration_sec": sec, "usage": {"prompt_tokens": 182345, "completion_tokens": 9120}, "cost_usd": 0.42})
 
+def pass_milestone(ws, rid, mid):
+    """演示没有真实的里程碑交付，正式接口会拒绝，所以直接写状态。"""
+    import sqlite3
+    c = sqlite3.connect(ws / ".baton/state.sqlite"); c.execute("UPDATE milestones SET status='PASSED' WHERE run_id=? AND id=?", (rid, mid)); c.commit(); c.close()
+
 def passed(store, ws, rid, upto):
     n = 0
     call(store, ws, rid, "tactical_planner", "claude_sub", "claude-opus-5-6@high", None, None, sec=188)
@@ -96,7 +101,7 @@ def passed(store, ws, rid, upto):
             gate(store, ws, rid, t.id, m.id, t.verify_cmd, 0)
             call(store, ws, rid, "micro_orchestrator", "agy_sub", "gemini-4-neon@high", t.id, m.id, sec=64, purpose="review")
             store.update_task(rid, t.id, status=TaskStatus.PASSED, attempts=1, last_provider=prov, last_model=model) if False else store.update_task(rid, t.id, status=TaskStatus.PASSED, attempts=1)
-        if n <= upto: store.update_milestone(rid, m.id, TaskStatus.PASSED)
+        if n <= upto: pass_milestone(ws, rid, m.id)
 
 def force(ws, rid, status, summary):
     import sqlite3
@@ -146,7 +151,7 @@ def advance(ws, r):
         gate(store, ws, r, t.id, m.id, t.verify_cmd, 0, n=9)
         call(store, ws, r, str(t.assignee_role), *model(t), t.id, m.id)
         store.update_task(r, t.id, status=TaskStatus.PASSED, attempts=1); status[t.id] = "PASSED"
-        if all(status[x.id] == "PASSED" for x in m.tasks): store.update_milestone(r, m.id, TaskStatus.PASSED)
+        if all(status[x.id] == "PASSED" for x in m.tasks): pass_milestone(ws, r, m.id)
     if any(v in ("RUNNING", "GATE_CHECKING") for v in status.values()): return
     ready = next(((m, t) for m, t in tasks if status[t.id] == "PENDING" and all(status[d] == "PASSED" for d in t.depends_on)), None)
     if ready:
