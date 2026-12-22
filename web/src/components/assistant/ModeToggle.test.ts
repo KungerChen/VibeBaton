@@ -1,28 +1,20 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Locale } from '../../i18n/messages';
-import { collectElements, propsOf, stubTestDom } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
 import { ModeToggle } from './ModeToggle';
 import { PANEL_COPY } from './panelCopy';
 import type { ConversationMode } from './types';
 
-let root: Root | undefined;
-
 afterEach(() => {
-  if (root) act(() => root!.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
 async function mountToggle(mode: ConversationMode, disabled = false) {
-  const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
   const onChange = vi.fn();
-  root = mounted as unknown as Root;
-  await act(async () => {
-    root!.render(createElement(ModeToggle, { mode, onChange, locale: 'en', disabled }));
-  });
+  const { container } = await mount(createElement(ModeToggle, { mode, onChange, locale: 'en', disabled }));
   const options = collectElements(container, (element) => element.tagName === 'BUTTON');
   return { options, onChange };
 }

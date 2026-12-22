@@ -569,3 +569,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261221-1915-step6-phase36-review-separation | 2026-12-21 | Step 6（Phase 36 `review_separation` 异构审核职责分离）自举交付、双模型 L0 终审与 B1–B9 收口 | [LOG.md](LOG.md#20261221-1915-step6-phase36-review-separation) | 已验收待合入
 20261221-204018-model-picker-groups | 2026-12-21 | 模型选择器分组标题重做：加粗吸顶、组间分隔、数据去向移到右侧 | [LOG.md](LOG.md#20261221-204018-model-picker-groups) | e76383c3
 20261221-205500-step6-5-engine-hardening | 2026-12-21 | Step 6.5：自举引擎并发恢复与交付链校验、ReviewParts read_receipt 异构分片审核（Claude+agy 真机通过）、夹具瘦身（净减 ~2,300 行）与 clean_worktrees.py | [LOG.md](LOG.md#20261221-205500-step6-5-engine-hardening) | 待全量回归与合入
+20261221-223000-step7-ui-p1b | 2026-12-21 | Step 7 (UI-P1b)：44px 单行顶栏与 OverflowMenu、命令面板去重 6 开关、设置两级组头与 ScopeBadge 图标化、44 份测试 mount 收拢、GlossaryDrawer 懒加载 | [LOG.md](LOG.md#20261221-223000-step7-ui-p1b) | 已通过双审与全量门禁

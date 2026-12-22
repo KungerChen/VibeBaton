@@ -1,9 +1,8 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type BatonApiClient, type NotificationSettingsResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
-import { collectElements, propsOf, stubTestDom } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
 import { assistantStore } from '../assistant/assistantStore';
 import { Notifications } from './Notifications';
 
@@ -19,23 +18,15 @@ function sampleSettings(over: Partial<NotificationSettingsResponse> = {}): Notif
   };
 }
 
-let mountedRoot: Root | null = null;
 afterEach(() => {
-  act(() => { mountedRoot?.unmount(); });
-  mountedRoot = null;
+  unmountAll();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-async function mount(client: BatonApiClient, local = true, onSaved?: () => void) {
-  const { container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
-  mountedRoot = root as unknown as Root;
-  await act(async () => {
-    mountedRoot!.render(createElement(
-      I18nProvider,
-      { children: createElement(Notifications, { client, permission: 'granted', requestPermission: async () => {}, local, onSaved }) },
-    ));
-  });
+async function mountNotifications(client: BatonApiClient, local = true, onSaved?: () => void) {
+  const { container } = await mount(createElement(I18nProvider, null,
+    createElement(Notifications, { client, permission: 'granted', requestPermission: async () => {}, local, onSaved })));
   await act(async () => { await Promise.resolve(); });
   return container;
 }
@@ -50,7 +41,7 @@ describe('Notifications settings quiet hours', () => {
       testNotifications: vi.fn(async () => ({ channels: [] })),
     } as unknown as BatonApiClient;
 
-    const container = await mount(client, true, onSaved);
+    const container = await mountNotifications(client, true, onSaved);
     expect(collectElements(container, (el) => propsOf(el)['data-primary'] === 'true')).toHaveLength(0);
     const toggle = collectElements(container, (el) => propsOf(el)['data-quiet-hours-enabled'] !== undefined)[0];
     await act(async () => { (propsOf(toggle).onClick as (() => void) | undefined)?.(); });
@@ -72,7 +63,7 @@ describe('Notifications settings quiet hours', () => {
       testNotifications: vi.fn(async () => ({ channels: [] })),
     } as unknown as BatonApiClient;
 
-    const container = await mount(client, true);
+    const container = await mountNotifications(client, true);
     const toggle = collectElements(container, (el) => propsOf(el)['data-quiet-hours-enabled'] !== undefined)[0];
     await act(async () => { toggle.dispatchEvent(new Event('click', { bubbles: true })); });
     const saveBtn = collectElements(container, (el) => propsOf(el)['data-quiet-hours-save'] !== undefined)[0];
@@ -88,17 +79,17 @@ describe('Notifications settings quiet hours', () => {
       putNotificationSettings: vi.fn(),
       testNotifications: vi.fn(),
     } as unknown as BatonApiClient;
-    const errContainer = await mount(errClient, true);
+    const errContainer = await mountNotifications(errClient, true);
     expect(collectElements(errContainer, (el) => propsOf(el)['data-quiet-hours-enabled'] !== undefined)).toHaveLength(0);
     expect(errContainer.textContent).toContain('Could not load notification settings.');
 
-    act(() => { mountedRoot?.unmount(); });
+    unmountAll();
     const remoteClient = {
       getNotificationSettings: vi.fn(async () => sampleSettings()),
       putNotificationSettings: vi.fn(),
       testNotifications: vi.fn(),
     } as unknown as BatonApiClient;
-    const remoteContainer = await mount(remoteClient, false);
+    const remoteContainer = await mountNotifications(remoteClient, false);
     const toggle = collectElements(remoteContainer, (el) => propsOf(el)['data-quiet-hours-enabled'] !== undefined)[0];
     expect(propsOf(toggle).disabled).toBe(true);
   });

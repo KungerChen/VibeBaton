@@ -431,6 +431,9 @@
   padding: 0.25rem;
 }
 
+/* 悬停触发器时的提示不能盖住已打开的菜单。 */
+.overflow-menu { z-index: 52; }
+
 .ui-segmented {
   padding: 0.125rem;
   border: 1px solid var(--border-strong);

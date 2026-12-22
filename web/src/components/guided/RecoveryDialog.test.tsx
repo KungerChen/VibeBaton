@@ -1,9 +1,8 @@
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { BatonApiClient } from '../../api/client';
 import type { RecoveryPlan } from '../../api/recovery';
-import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import RecoveryDialog from './RecoveryDialog';
 import { recoveryInstruction } from './recoveryCopy';
 
@@ -13,41 +12,41 @@ const plan: RecoveryPlan = {
   problem: 'M1 failed', preserved: '6 tasks', next_step: 'Verify M1', authorization: 'Existing grant',
   paths: ['tests/a.ts'], evidence: ['exit=1'], cost: null,
 };
-let root: Root;
-afterEach(async () => {
-  await act(async () => root.unmount());
+afterEach(() => {
+  unmountAll();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-async function mount(remote = false, response = Response.json(plan), locale: 'en' | 'zh' = remote ? 'en' : 'zh') {
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', document.defaultView);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const host = document.body.appendChild(document.createElement('div'));
-  const trigger = document.createElement('button');
-  document.body.appendChild(trigger);
-  trigger.focus();
-  root = createRoot(host as unknown as HTMLElement);
+async function mountDialog(remote = false, response = Response.json(plan), locale: 'en' | 'zh' = remote ? 'en' : 'zh') {
+  let trigger!: TestElement;
+  let root!: Awaited<ReturnType<typeof mount>>['root'];
   const send = vi.fn<typeof fetch>().mockResolvedValueOnce(response);
   const client = new BatonApiClient('', send, workspace);
   client.mode = 'local';
   if (remote) client.remoteAuthInfo = { enabled: true, is_remote: true, allow_remote_finalize: false };
   const close = () => root.render(null);
-  const open = () => act(async () => root.render(
+  const element = () => (
     <RecoveryDialog runId={plan.run_id} locale={locale} busy={false} client={client}
-      detail="raw" onRetry={vi.fn()} onLater={close} />,
-  ));
-  await open();
+      detail="raw" onRetry={vi.fn()} onLater={close} />
+  );
+  const { doc, container: host, root: mountedRoot, render } = await mount(element(), {
+    setup: ({ doc }) => {
+      trigger = doc.createElement('button');
+      doc.body.appendChild(trigger);
+      trigger.focus();
+    },
+  });
+  root = mountedRoot;
+  const open = () => render(element());
   const find = (text: string) => collectElements(host, el => el.textContent === text && el.tagName === 'BUTTON')[0];
   const click = (text: string) => (propsOf(find(text)).onClick as () => void)();
-  return { host, send, open, document, trigger, find, click };
+  return { host, send, open, document: doc, trigger, find, click };
 }
 
 test('submits only the displayed plan once and reads progress on reopening without replay', async () => {
   vi.useFakeTimers();
-  const { host, send, open, document, trigger, find, click } = await mount();
+  const { host, send, open, document, trigger, find, click } = await mountDialog();
   expect(document.activeElement).toBe(find('稍后处理'));
   for (const field of ['M1 failed', '6 tasks', 'Verify M1', 'Existing grant', 'tests/a.ts', 'exit=1', '未知']) {
     expect(host.textContent).toContain(field);
@@ -78,7 +77,7 @@ test('submits only the displayed plan once and reads progress on reopening witho
 });
 
 test('conflict refreshes without approving a new request', async () => {
-  const { send, host, find, click } = await mount();
+  const { send, host, find, click } = await mountDialog();
   send.mockResolvedValueOnce(Response.json({}, { status: 409 }))
     .mockResolvedValueOnce(Response.json({ ...plan, plan_id: 'p2', state: 'blocked', action: 'manual', next_step: 'Review scope' }));
   await act(async () => click('修复并继续'));
@@ -88,7 +87,7 @@ test('conflict refreshes without approving a new request', async () => {
 });
 
 test('blocked launch reads the new resume plan without posting again', async () => {
-  const { send, host, find, click } = await mount();
+  const { send, host, find, click } = await mountDialog();
   send.mockResolvedValueOnce(Response.json({ ...plan, state: 'blocked', can_execute: false }))
     .mockResolvedValueOnce(Response.json({ ...plan, plan_id: 'resume-1', action: 'resume', next_step: 'Resume accepted work' }));
   await act(async () => click('修复并继续'));
@@ -99,7 +98,7 @@ test('blocked launch reads the new resume plan without posting again', async () 
 });
 
 test('workspace mismatch never exposes a legacy retry', async () => {
-  const { send, host, find, click } = await mount();
+  const { send, host, find, click } = await mountDialog();
   send.mockResolvedValueOnce(Response.json({ code: 'WORKSPACE_CHANGED' }, { status: 409 }));
   await act(async () => click('修复并继续'));
   expect(host.textContent).toContain('原工作区');
@@ -109,7 +108,7 @@ test('workspace mismatch never exposes a legacy retry', async () => {
 });
 
 test('an older service exposes explicit controls only after expanding, with just one primary', async () => {
-  const { host, send, find } = await mount(false, Response.json({}, { status: 404 }));
+  const { host, send, find } = await mountDialog(false, Response.json({}, { status: 404 }));
   const advanced = collectElements(host, el => el.tagName === 'DETAILS')[0];
   expect(host.textContent).not.toContain('raw');
   await act(async () => { advanced.open = true; advanced.dispatchEvent(new Event('toggle')); });
@@ -121,7 +120,7 @@ test('an older service exposes explicit controls only after expanding, with just
 });
 
 test('remote recovery is read-only and links to the desktop failure', async () => {
-  const { host, find } = await mount(true);
+  const { host, find } = await mountDialog(true);
   expect(find('Repair and continue')).toBeUndefined();
   expect(host.textContent).not.toContain('Advanced options');
   expect(collectElements(host, el => el.tagName === 'A')[0].getAttribute('href')).toBe('#/run/r%2F1/build?panel=failure');
@@ -129,7 +128,7 @@ test('remote recovery is read-only and links to the desktop failure', async () =
 
 test('shows recovery permissions and the next action in English without translating raw evidence', async () => {
   const raw = '沿用原运行授权、额度和签收要求。';
-  const { host } = await mount(true, Response.json({
+  const { host } = await mountDialog(true, Response.json({
     ...plan, action: 'diagnose', authorization: raw, preserved: '保留 6 个已通过任务和原提交。',
     next_step: '只读诊断，按已有授权重试失败任务并验证。', cost: '已报告累计 USD 0.125', evidence: [raw],
   }));
@@ -142,7 +141,7 @@ test('shows recovery permissions and the next action in English without translat
 });
 
 test('shows a milestone failure and requests its diagnosis in the selected language', async () => {
-  const { host, send, click } = await mount(false, Response.json({
+  const { host, send, click } = await mountDialog(false, Response.json({
     ...plan, problem: 'M1 验收未通过', preserved: '保留 6 项已通过任务及原提交',
     next_step: '在隔离副本复现、修复并定向验证，再回到 M1 验收。', authorization: '仅限已授权的问题、文件和操作',
   }), 'en');

@@ -1,12 +1,11 @@
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   emptySceneTable, type BlueprintCard, type BrainstormTurnResult, type ChecklistItem, type GuidedSession,
   type GuidedSessionPatch, type PanelSpecialist, type RecommendedLineup, type WorkflowRecommendation,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import * as launchBarModule from './GuidedLaunchBar';
 import {
@@ -101,22 +100,14 @@ function fakeServices(initial: GuidedSession) {
 }
 
 describe('GuidedBrainstormStep first-use launch gate', () => {
-  let root: Root | undefined;
-  afterEach(async () => { await act(async () => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
+  afterEach(() => { unmountAll(); vi.unstubAllGlobals(); });
 
-  async function mount(options: {
+  async function mountBrainstorm(options: {
     locale?: 'en' | 'zh';
     firstUse?: FirstUseState;
     initial?: GuidedSession;
     extra?: Partial<GuidedBrainstormStepProps>;
   } = {}) {
-    const document = new TestDocument();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', {
-      ...document.defaultView, matchMedia: () => ({ matches: true }), addEventListener() {}, removeEventListener() {},
-      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    });
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('crypto', { randomUUID: () => 'first-use-key' });
     const { state, services } = fakeServices(options.initial ?? savedSession());
     const onLaunched = vi.fn();
@@ -128,11 +119,16 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
       locale: options.locale ?? 'en', lineup: LINEUP, onLaunched, api, projectPath: '/repo',
       services: services as never, ...(options.firstUse ? { firstUse: options.firstUse } : {}), ...options.extra,
     };
-    const container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
-    const render = async () => act(async () => { root!.render(<GuidedBrainstormStep {...current} />); });
+    const { container, doc: document, render: renderRoot } = await mount(<GuidedBrainstormStep {...current} />, {
+      setup: ({ win }) => {
+        Object.assign(win, {
+          matchMedia: () => ({ matches: true }), addEventListener() {}, removeEventListener() {},
+          localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+        });
+      },
+    });
+    const render = async () => renderRoot(<GuidedBrainstormStep {...current} />);
     const settle = async () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    await render();
     await settle();
     await settle();
     const byClass = (name: string) => {
@@ -169,7 +165,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
   }
 
   test.each(['en', 'zh'] as const)('a first-time user without a customized lineup cannot launch and sees both ways out (%s)', async (locale) => {
-    const lane = await mount({ locale, firstUse: 'first' });
+    const lane = await mountBrainstorm({ locale, firstUse: 'first' });
     expect(lane.launchButton().disabled).toBe(true);
     expect(lane.container.textContent).toContain(MESSAGES[locale].guided.m3.lineup.firstUse.blocked);
     await lane.click('action-dock__primary');
@@ -178,7 +174,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
   });
 
   test('accepting the recommendation unlocks the first launch and starts the run', async () => {
-    const lane = await mount({ firstUse: 'first' });
+    const lane = await mountBrainstorm({ firstUse: 'first' });
     expect(lane.launchButton().disabled).toBe(true);
     expect(lane.container.textContent).toContain(MESSAGES.en.guided.m3.lineup.firstUse.blocked);
 
@@ -202,7 +198,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
   });
 
   test('changing a role lineup marks it customized and unlocks the first launch', async () => {
-    const lane = await mount({ firstUse: 'first' });
+    const lane = await mountBrainstorm({ firstUse: 'first' });
     expect(lane.launchButton().disabled).toBe(true);
     expect(lane.state.session.workflow.lineup.customized).toBeUndefined();
     const role = collectElements(lane.container, (el) =>
@@ -234,7 +230,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
   });
 
   test.each(['configured', 'failed', 'accepted'] as const)('the first-use gate does not restrict the %s state', async (firstUse) => {
-    const lane = await mount({ firstUse });
+    const lane = await mountBrainstorm({ firstUse });
     expect(lane.launchButton().disabled).toBe(false);
     expect(lane.container.textContent).not.toContain(MESSAGES.en.guided.m3.lineup.firstUse.blocked);
     await lane.click('action-dock__primary');
@@ -259,7 +255,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
       panelists: PANELISTS,
     };
     const checkReadiness = vi.fn(async () => false);
-    const lane = await mount({
+    const lane = await mountBrainstorm({
       firstUse: 'first', initial: savedSession({
         rec: panelRec, customized: false, workflow: {
           mode: 'panel', panel_enabled: true, launch_request_id: replay.launch_request_id,
@@ -279,7 +275,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
 
   test('the gate lifts for a customized lineup while other launch checks stay effective', async () => {
     const reason = MESSAGES.en.guided.m3.readiness.noGit;
-    const blocked = await mount({
+    const blocked = await mountBrainstorm({
       firstUse: 'first', initial: savedSession({ customized: true }),
       extra: { launchBlock: reason, onOpenSetup: vi.fn() },
     });
@@ -291,7 +287,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
   });
 
   test('a customized lineup with no other blocker can launch', async () => {
-    const allowed = await mount({ firstUse: 'first', initial: savedSession({ customized: true }) });
+    const allowed = await mountBrainstorm({ firstUse: 'first', initial: savedSession({ customized: true }) });
     expect(allowed.launchButton().disabled).toBe(false);
     await allowed.click('action-dock__primary');
     expect(allowed.hasConfirm()).toBe(true);
@@ -309,7 +305,7 @@ describe('GuidedBrainstormStep first-use launch gate', () => {
         lineup: { roles: LINEUP.roles, model_overrides: LINEUP.model_overrides ?? {}, size: 'large' },
         panelists: PANELISTS,
       });
-      const lane = await mount({
+      const lane = await mountBrainstorm({
         firstUse: 'accepted', initial: savedSession({ rec: panelRec }),
         extra: { lineupEditorRequested: true, onLineupEditorOpened, upgradeSession },
       });

@@ -11,11 +11,13 @@ import { ProjectDefaults } from './ProjectDefaults';
 import { warmProjectCache } from './projectCache';
 import type { SettingsCentreProps } from './SettingsCentre';
 
+const NAV_GROUPS = [['navDevice', SETTINGS_SECTIONS.slice(0, 4)], ['navProject', SETTINGS_SECTIONS.slice(4)]] as const;
+
 // The modal owns focus, the assistant host and unsaved project edits while sections load.
 export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCentreProps & {
   content: ComponentType<SettingsCentreProps>;
 }) {
-  const { section, onNavigate, onClose, client, mode, onToast, defaultsVersion, onDefaultsSaved } = props;
+  const { section, onNavigate, onClose, client, mode, onToast, defaultsVersion, onDefaultsSaved, running } = props;
   const { locale, messages } = useI18n();
   const copy = { ...messages.settings, assistant: ASSISTANT_STRINGS[locale].title };
   const title = useId();
@@ -73,14 +75,17 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
       <header className="settings-header"><h2 id={title}>{copy.title}</h2>
         <button type="button" data-settings-close aria-label={messages.glossary.close} onClick={onClose}><X size={16} /></button>
       </header>
-      <nav aria-label={copy.title}>{SETTINGS_SECTIONS.map((item) => <Fragment key={item}>
+      <nav aria-label={copy.title}>{NAV_GROUPS.map(([group, sections]) => <div key={group} role="group" className="settings-nav-group" aria-labelledby={title + group}>
+        <span id={title + group} className="settings-nav-group__title">{copy[group]}</span>
+        {sections.map((item) => <Fragment key={item}>
         <button ref={section === item ? activeNavRef : undefined} type="button" data-settings-nav={item} aria-current={section === item ? 'page' : undefined}
           onClick={() => onNavigate(item)}>{copy[item]}</button>
         {item === 'project' && section === 'project' && local && <div className="settings-subnav">{([
           ['settings-run-policy', copy.layout.runPolicy], ['settings-roles', copy.layout.rolesAndModels], ['settings-diagnosis', copy.layout.diagnosis],
         ] as const).map(([target, label]) => <button key={target} type="button" className="settings-subnav__item"
           onClick={() => navigateToGroup(target)}>{label}</button>)}</div>}
-      </Fragment>)}
+        </Fragment>)}
+      </div>)}
       </nav>
       <section className="settings-content" key={section} aria-label={copy[section]}>
         {(section !== 'assistant' || !local) && (
@@ -88,6 +93,7 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
             <div className="settings-section-head">
               <h2>{copy[section]}</h2>
               <p className="settings-hint">{messages.settings.appliesImmediately}</p>
+              {running && <p role="status" className="settings-hint">{copy.runningNotice}</p>}
             </div>
           ) : <h2>{copy[section]}</h2>
         )}

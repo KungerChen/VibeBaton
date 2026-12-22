@@ -1,19 +1,16 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import { CredentialRows, CredentialSettings } from './CredentialSettings';
 
 const copy = MESSAGES.en.credentials;
-let root: Root | undefined;
 
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
+afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -39,11 +36,8 @@ function fakeClient() {
   };
 }
 
-async function mount(element: ReturnType<typeof createElement>) {
-  const { container, root: mounted } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
-  const testRoot = mounted as unknown as Root;
-  root = testRoot;
-  await act(async () => testRoot.render(createElement(I18nProvider, null, element)));
+async function mountCredentials(element: ReturnType<typeof createElement>) {
+  const { container } = await mount(createElement(I18nProvider, null, element), { locale: 'en' });
   const byAttr = (name: string, key: string) => collectElements(container, (el) => el.getAttribute(name) === key)[0] as TestElement | undefined;
   const click = async (el: TestElement | undefined) => {
     assert(el, 'Missing control');
@@ -56,7 +50,7 @@ describe('CredentialSettings in Settings', () => {
   test('keeps its anchor, one row per stored key, and the same set, replace and clear controls', async () => {
     const client = fakeClient();
     const onToast = vi.fn();
-    const { container, byAttr, click } = await mount(createElement(CredentialSettings, { client, onToast }));
+    const { container, byAttr, click } = await mountCredentials(createElement(CredentialSettings, { client, onToast }));
     const group = collectElements(container, (el) => el.getAttribute('id') === 'settings-credentials');
     expect(group).toHaveLength(1);
     expect(group[0].textContent).toContain(copy.title);
@@ -78,7 +72,7 @@ describe('CredentialSettings in Settings', () => {
     const openCode: CredentialStatus = { provider_key: 'OPENCODE_API_KEY', configured: true, source: 'env', masked: '****go' };
     client.listCredentials.mockResolvedValueOnce([...initialStatuses(), openCode]);
     const onToast = vi.fn();
-    const { container } = await mount(createElement(CredentialSettings, {
+    const { container } = await mountCredentials(createElement(CredentialSettings, {
       client,
       onToast,
       renderOpenCode: (credentials) => createElement('div', { 'data-open-code-slot': 'true' },
@@ -98,7 +92,7 @@ describe('CredentialRows', () => {
     const onToast = vi.fn();
     const onSaved = vi.fn();
     let statuses = initialStatuses();
-    const { container, byAttr, click } = await mount(createElement(CredentialRows, {
+    const { container, byAttr, click } = await mountCredentials(createElement(CredentialRows, {
       client, onToast, onSaved, statuses, onStatuses: (next: CredentialStatus[]) => { statuses = next; },
     }));
     expect(collectElements(container, (el) => el.getAttribute('id') === 'settings-credentials')).toHaveLength(0);

@@ -1,12 +1,11 @@
 import { act, createElement, type ReactElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { TYPEWRITER_STORAGE_KEY } from '../guided/typewriterStore';
 import type { Locale } from '../../i18n/messages';
 import { parseHash } from '../../lib/hashRoute';
 import { dispatchLanding, setLandingNavigator, setLandingNotifier } from '../../lib/locationLanding';
 import { registerOverlayLandings } from '../../lib/overlayLanding';
-import { TestDocument, collectElements, propsOf, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { assistantApi, type AssistantApiClient, type AssistantChat } from './api';
 import { AssistantPanel, openAssistantMemory } from './AssistantPanel';
 import { AssistantRoot } from './AssistantRoot';
@@ -73,11 +72,8 @@ function continueControls(container: TestElement): TestElement[] {
     && /继续|continue|resume/i.test(element.textContent));
 }
 
-let root: Root | undefined;
-
 afterEach(() => {
-  if (root) act(() => root!.unmount());
-  root = undefined;
+  unmountAll();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -94,31 +90,18 @@ async function mountAssistant(
   element: ReactElement,
   options: { typewriter?: boolean; reducedMotion?: boolean } = {},
 ) {
-  const document = new TestDocument();
-  const values = new Map<string, string>();
-  if (options.typewriter === false) values.set(TYPEWRITER_STORAGE_KEY, 'off');
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', {
-    document,
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    localStorage: {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => { values.set(key, value); },
-      removeItem: (key: string) => { values.delete(key); },
+  const { container, doc } = await mount(element, {
+    setup: ({ doc: document, win }) => {
+      if (options.typewriter === false) win.localStorage.setItem(TYPEWRITER_STORAGE_KEY, 'off');
+      Object.assign(win, {
+        matchMedia: () => ({ matches: false }),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      });
+      if (options.reducedMotion) document.documentElement.dataset.motion = 'reduced';
     },
-    matchMedia: () => ({ matches: false }),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
   });
-  if (options.reducedMotion) document.documentElement.dataset.motion = 'reduced';
-
-  const container = document.createElement('div');
-  root = createRoot(container as unknown as HTMLElement);
-  await act(async () => {
-    root!.render(element);
-  });
-  return { container, document };
+  return { container, document: doc };
 }
 
 function memoryDrawers(document: TestDocument): TestElement[] {
@@ -1148,19 +1131,13 @@ describe('AssistantReply', () => {
     }
 
     const picked: string[] = [];
-    const doc = new TestDocument();
-    const host = doc.createElement('DIV');
-    const root2 = createRoot(host as unknown as HTMLElement);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('document', doc);
-    vi.stubGlobal('window', { location: { hash: '' } });
+    const { container: host, render } = await mount(createElement(EmptyStage, {
+      locale: 'en', temporary: false, dimmed: false, run: 'run-123',
+      disabled: false, onPick: (text) => { picked.push(text); },
+    }), {
+      setup: ({ win }) => { Object.assign(win, { location: { hash: '' } }); },
+    });
     try {
-      await act(async () => {
-        root2.render(createElement(EmptyStage, {
-          locale: 'en', temporary: false, dimmed: false, run: 'run-123',
-          disabled: false, onPick: (text) => { picked.push(text); },
-        }));
-      });
       const recipeGroup = collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.en.runRecipesLabel)[0];
       assert(recipeGroup, 'Expected read-only run recipe group');
       const chips = collectElements(recipeGroup, (el) => el.tagName === 'BUTTON');
@@ -1168,27 +1145,21 @@ describe('AssistantReply', () => {
       await act(async () => { (propsOf(chips[0]).onClick as () => void)(); });
       expect(picked).toEqual([PANEL_COPY.en.runRecipes[0]]);
       // zh rendering includes zh recipes; temporary or missing run hides them.
-      await act(async () => {
-        root2.render(createElement(EmptyStage, {
-          locale: 'zh', temporary: false, dimmed: false, run: 'run-123', disabled: false, onPick: () => {},
-        }));
-      });
+      await render(createElement(EmptyStage, {
+        locale: 'zh', temporary: false, dimmed: false, run: 'run-123', disabled: false, onPick: () => {},
+      }));
       const zhGroup = collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.zh.runRecipesLabel);
       expect(zhGroup).toHaveLength(1);
-      await act(async () => {
-        root2.render(createElement(EmptyStage, {
-          locale: 'en', temporary: true, dimmed: false, run: 'run-123', disabled: false, onPick: () => {},
-        }));
-      });
+      await render(createElement(EmptyStage, {
+        locale: 'en', temporary: true, dimmed: false, run: 'run-123', disabled: false, onPick: () => {},
+      }));
       expect(collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.en.runRecipesLabel)).toHaveLength(0);
-      await act(async () => {
-        root2.render(createElement(EmptyStage, {
-          locale: 'en', temporary: false, dimmed: false, run: null, disabled: false, onPick: () => {},
-        }));
-      });
+      await render(createElement(EmptyStage, {
+        locale: 'en', temporary: false, dimmed: false, run: null, disabled: false, onPick: () => {},
+      }));
       expect(collectElements(host, (el) => el.attributes['aria-label'] === PANEL_COPY.en.runRecipesLabel)).toHaveLength(0);
     } finally {
-      await act(async () => root2.unmount());
+      unmountAll();
       vi.unstubAllGlobals();
     }
   });

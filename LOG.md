@@ -7401,3 +7401,12 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - **M2-2（测试夹具瘦身）**：合并 `tests/fixtures/unattended/{disabled,missing,fallback}.json` 为公共基线 + 补丁（逐字节一致还原）；清理 `web/src/data/presets/__tests__/before-migration.json`（1,225 行）并在 `web/src/data/presets.test.ts` 补独立规范化 SHA-256 冻结摘要；去重 `test_repair_review.py` / `test_repair_verdicts.py` 重复夹具。
   - **M2-3（`scripts/clean_worktrees.py`）**：只读优先盘点，校验真实 `review_repair_state` 表、多工作树所属状态库、`HEAD`/`index`/`logs/HEAD` 及工作树文件修改时间、`--min-age-hours` 参数合法性；`--apply` 执行前重审，以仅新建方式写 `refs/vibebaton-archive/<YYYYMMDD>/<slug>-<hash>-<head>` 并校验 SHA 后调用 `git_ops.remove_worktree(..., branch_name=None, force=False)`；未登记空壳拒绝重解析点根并仅拆 `web/node_modules` junction 后逐级 `rmdir`；脏工作树永不自动删除。
 - **双模型 L0 终审收口**：Claude Opus 5.6 High（B1–B7）与 Codex GPT-6.3 Astra XHigh（B1–B9）全部阻塞项已一次性修复并补齐回归测试。
+
+## 20261221-223000-step7-ui-p1b
+
+- **日期**：2026-12-21
+- **分支 / 基线**：`feat/step7-uip1b`（自举运行 `run-20261221-210539-4e7baca094294633b52411f6d6507198`，基线 `main@8fefbdee`）
+- **交付范围（Step 7 `UI-P1b`：44px 顶栏、命令面板去重与设置轻量收口）**：
+  - **M1**：新建 `web/src/components/ui/OverflowMenu.tsx`（基于 `ui/Menu`，展开时禁用触发器 `Tooltip` 避免吞掉首次 Escape，视口变宽隐藏触发器时自动关闭并转移焦点，选中前同步卸载并回焦解决始终挂载 Modal 焦点丢失）；`HeaderBar` 收敛为 44px 单行与 28px 无框图标按钮；`CommandPalette` 移除与设置重复的 6 个偏好开关；`GlossaryDrawer` 改为 `React.lazy()` 按需加载。
+  - **M2**：设置中心维持全部 6 个 `SETTINGS_SECTIONS` 分区并加「本机与连接 / 当前项目与数据」两级视觉组头与 `aria-current="page"`，全 6 分区干净态 0 主按钮（含 `AssistantSettings.tsx` 按当前模式有效字段与自动回填判定 `dirty`），运行中显示非阻塞提示；`ScopeBadge.tsx` 升级为 `16px` 图标 + `Tooltip` + `.sr-only` + `data-scope`；44 份前端测试本地 `mount` 模板收拢至 `web/src/testSupport/reactDom.ts`。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High（B1）与 Codex GPT-6.3 Astra XHigh（B1–B4）全部阻塞项已修复并重跑全量五联门禁与体量预算（生产 `<= 0`、合计 `<= 0`、主包 gzip `<= 590 KB`）。

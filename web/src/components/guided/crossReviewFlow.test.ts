@@ -1,12 +1,11 @@
 import { act, createElement, useEffect, type ComponentProps } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, expect, test, vi } from 'vitest';
 import { BatonApiClient, type CrossReviewSnapshot, type GuidedLaunchRunRequest, type GuidedSession,
   type GuidedSessionPatch, type GuidedSessionSnapshot, type WorkflowRecommendation } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { I18nProvider, LOCALE_STORAGE_KEY } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, propsOf, resolveControlLabelText, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, resolveControlLabelText, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { phasePreview } from '../../testSupport/phasePreview';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { GuidedWorkbench } from './GuidedWorkbench';
@@ -78,13 +77,7 @@ function mergeSelection(base: Record<string, string>, patch?: Record<string, str
   return Object.fromEntries(Object.entries({ ...base, ...patch }).filter((entry): entry is [string, string] => entry[1] !== null));
 }
 
-let root: Root | undefined;
-async function unmount() {
-  await act(async () => { root?.unmount(); });
-  root = undefined;
-}
-
-afterEach(async () => { await unmount(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { unmountAll(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 async function dispatch(target: TestElement, event: Event) { await act(async () => { target.dispatchEvent(event); }); }
 
@@ -106,16 +99,9 @@ async function change(target: TestElement, selection: { value: string } | { chec
   await act(async () => { onChange({ currentTarget: selection }); });
 }
 
-async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), workspace?: GuidedSessionSnapshot['workspace'],
+async function mountWorkbench(snapshot: CrossReviewSnapshot, saved = initialSession(), workspace?: GuidedSessionSnapshot['workspace'],
   locale: Locale = 'en') {
   const { crossReview: dialogCopy, m3: actionCopy } = MESSAGES[locale].guided;
-  const doc = new TestDocument();
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', {
-    ...doc.defaultView, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: true }),
-    localStorage: { getItem: (key: string) => key === LOCALE_STORAGE_KEY ? locale : null, setItem: vi.fn() },
-  });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
   let session = structuredClone(saved);
@@ -178,13 +164,18 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), wo
     status: 'no_criteria', commands: [], criteria: [], bindings: [], model: null, error: null,
   });
 
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
   const props: ComponentProps<typeof GuidedWorkbench> = {
     client, apiMode: 'local', locale, liveSnapshot: null, onFollowRun: vi.fn(),
   };
-  await act(async () => { root!.render(createElement(I18nProvider, null, createElement(GuidedWorkbench, props))); });
+  const { container, doc } = await mount(createElement(I18nProvider, null, createElement(GuidedWorkbench, props)), {
+    locale,
+    setup: ({ win }) => {
+      Object.assign(win, {
+        addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: true }),
+        localStorage: { getItem: (key: string) => key === LOCALE_STORAGE_KEY ? locale : null, setItem: vi.fn() },
+      });
+    },
+  });
   const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(500); });
   await settle();
 
@@ -206,7 +197,7 @@ async function mount(snapshot: CrossReviewSnapshot, saved = initialSession(), wo
 }
 
 test('one canonical model disables the switch and describes why', async () => {
-  const workbench = await mount(plan([A, A, A], 5));
+  const workbench = await mountWorkbench(plan([A, A, A], 5));
   const trigger = workbench.trigger();
   expect(propsOf(trigger).disabled).toBe(true);
   expect(trigger.getAttribute('aria-checked')).toBe('false');
@@ -218,7 +209,7 @@ test('one canonical model disables the switch and describes why', async () => {
 });
 
 test.each([TWO, THREE])('shows 4 -> $planned_calls and starts with the snapshot the user confirmed', async (snapshot) => {
-  const workbench = await mount(snapshot);
+  const workbench = await mountWorkbench(snapshot);
   await click(workbench.trigger());
   expect(workbench.trigger().getAttribute('aria-checked')).toBe('false');
   expectDisplayedPlan(workbench.dialog(), snapshot);
@@ -236,7 +227,7 @@ test.each([TWO, THREE])('shows 4 -> $planned_calls and starts with the snapshot 
 });
 
 test.each(['Cancel', 'Escape', 'overlay'] as const)('%s keeps the switch off and returns focus', async (route) => {
-  const workbench = await mount(TWO);
+  const workbench = await mountWorkbench(TWO);
   const trigger = workbench.trigger();
   trigger.focus();
   await click(trigger);
@@ -255,7 +246,7 @@ test.each(['Cancel', 'Escape', 'overlay'] as const)('%s keeps the switch off and
 });
 
 test('editing a specialist after confirmation clears consent, including the start payload', async () => {
-  const workbench = await mount(THREE);
+  const workbench = await mountWorkbench(THREE);
   await click(workbench.trigger());
   await workbench.confirm();
   const editor = workbench.find((el) => el.className.includes('guided-launch-bar__panel-editor'));
@@ -278,7 +269,7 @@ test('editing a specialist after confirmation clears consent, including the star
 });
 
 test('editing the run lineup resets consent even when the expert seats stay the same', async () => {
-  const workbench = await mount(THREE);
+  const workbench = await mountWorkbench(THREE);
   await click(workbench.trigger());
   await workbench.confirm();
   const editor = workbench.find((el) => el.tagName === 'DETAILS' && el.className === 'guided-launch-bar__drawer');
@@ -290,7 +281,7 @@ test('editing the run lineup resets consent even when the expert seats stay the 
 });
 
 test('changing modes hides the switch outside panel mode and clears earlier consent', async () => {
-  const workbench = await mount(THREE);
+  const workbench = await mountWorkbench(THREE);
   await click(workbench.trigger());
   await workbench.confirm();
   const panelMode = workbench.control(m3.recommendation.panel);
@@ -306,7 +297,7 @@ test.each([
   { scenario: 'A/A/B to A/B/C', prior: TWO, updated: THREE },
   { scenario: 'A/B/C to A/B/D', prior: THREE, updated: CHANGED },
 ])('$scenario requires consent to the server plan before any further start', async ({ prior, updated }) => {
-  const workbench = await mount(prior);
+  const workbench = await mountWorkbench(prior);
   workbench.start.mockReturnValueOnce(Response.json({ code: 'plan_changed', snapshot: updated }, { status: 409 }));
   await click(workbench.trigger());
   await workbench.confirm();
@@ -338,7 +329,7 @@ test.each([
 });
 
 test('upgrades use the reconfirmed server seats and preserve untouched experts when consent resets', async () => {
-  const workbench = await mount(THREE, initialSession(), { path: '/repo', generation: 1 });
+  const workbench = await mountWorkbench(THREE, initialSession(), { path: '/repo', generation: 1 });
   workbench.start.mockReturnValueOnce(Response.json({ code: 'plan_changed', snapshot: CHANGED }, { status: 409 }));
   await click(workbench.trigger());
   await workbench.confirm();
@@ -362,7 +353,7 @@ test('upgrades use the reconfirmed server seats and preserve untouched experts w
 });
 
 test('upgrading a plan_changed seat back to the initial recommendation clears consent and updates launch', async () => {
-  const workbench = await mount(THREE, initialSession(), { path: '/repo', generation: 1 });
+  const workbench = await mountWorkbench(THREE, initialSession(), { path: '/repo', generation: 1 });
   workbench.start.mockReturnValueOnce(Response.json({ code: 'plan_changed', snapshot: CHANGED }, { status: 409 }));
   await click(workbench.trigger());
   await workbench.confirm();
@@ -392,7 +383,7 @@ test('upgrading a plan_changed seat back to the initial recommendation clears co
 });
 
 test('role-only upgrade preserves confirmed plan_changed seats when resetting cross-review', async () => {
-  const workbench = await mount(THREE, initialSession(), { path: '/repo', generation: 1 });
+  const workbench = await mountWorkbench(THREE, initialSession(), { path: '/repo', generation: 1 });
   workbench.start.mockReturnValueOnce(Response.json({ code: 'plan_changed', snapshot: CHANGED }, { status: 409 }));
   await click(workbench.trigger());
   await workbench.confirm();
@@ -425,7 +416,7 @@ test('role-only upgrade preserves confirmed plan_changed seats when resetting cr
 });
 
 test('cancelling the launch confirmation keeps cross-review consent and reopening starts the same request', async () => {
-  const workbench = await mount(TWO);
+  const workbench = await mountWorkbench(TWO);
   await click(workbench.trigger());
   await workbench.confirm();
   expect(workbench.trigger().getAttribute('aria-checked')).toBe('true');
@@ -448,7 +439,7 @@ test('cancelling the launch confirmation keeps cross-review consent and reopenin
 });
 
 test('server ineligibility disables cross-review and explains the refusal', async () => {
-  const workbench = await mount(TWO);
+  const workbench = await mountWorkbench(TWO);
   workbench.start.mockReturnValueOnce(Response.json({ code: 'ineligible', snapshot: null }, { status: 409 }));
   await click(workbench.trigger());
   await workbench.confirm();
@@ -462,7 +453,7 @@ test('server ineligibility disables cross-review and explains the refusal', asyn
 });
 
 test('an uncertain start replays the exact confirmed payload after changing the UI language', async () => {
-  const workbench = await mount(TWO);
+  const workbench = await mountWorkbench(TWO);
   workbench.start.mockReturnValueOnce(Response.json({ error: 'Request timed out' }, { status: 408 }));
   await click(workbench.trigger());
   await workbench.confirm();
@@ -470,10 +461,10 @@ test('an uncertain start replays the exact confirmed payload after changing the 
   const saved = workbench.saved();
   const [first] = workbench.start.mock.calls[0];
   expect(JSON.parse(String(saved.workflow.guided_pending_launch))).toEqual(first);
-  await unmount();
+  unmountAll();
 
   expect(first.locale).toBe('en');
-  const reloaded = await mount(THREE, saved, undefined, 'zh');
+  const reloaded = await mountWorkbench(THREE, saved, undefined, 'zh');
   expect(reloaded.doc.documentElement).toMatchObject({ lang: 'zh' });
   expect(reloaded.trigger().getAttribute('aria-checked')).toBe('true');
   expect(propsOf(reloaded.trigger()).disabled).toBe(true);

@@ -1,10 +1,9 @@
 import { act, createElement, useRef, useState } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { CrossReviewSnapshot, PanelSpecialist } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
-import { collectElements, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { buildSnapshot } from './crossReview';
 import { CrossReviewConfirmModal } from './CrossReviewConfirmModal';
 import type { TeamRow } from './GuidedLaunchBar';
@@ -42,11 +41,8 @@ const SYNTHESIZER_LABEL = 'Claude Code · Sonnet';
 const TWO_MODELS = snapshotFor(OPUS_OTHER_CHANNEL);
 const THREE_MODELS = snapshotFor(SOL);
 
-let root: Root | undefined;
-
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -108,12 +104,10 @@ async function mountModal({
     );
   }
 
-  const { doc, container, root: mounted } = stubTestDom(createRoot, { locale, stubGlobal: vi.stubGlobal });
-  const testRoot = mounted as unknown as Root;
-  root = testRoot;
-  await act(async () => {
-    testRoot.render(createElement(I18nProvider, null, createElement(LaunchCard)));
-  });
+  const { doc, container } = await mount(
+    createElement(I18nProvider, null, createElement(LaunchCard)),
+    { locale },
+  );
 
   const [trigger] = collectElements(container, (el) => el.getAttribute('role') === 'switch');
   const dialogs = () => collectElements(container, (el) => el.tagName === 'DIALOG');

@@ -20,7 +20,6 @@ import { dispatchLanding, registerLanding, setLandingNavigator, setLandingNotifi
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 import type { RunListItem } from '../../types/graph';
-import { ExportCaseModal } from '../transfer/ExportCaseModal';
 import workbenchSource from './GuidedWorkbench.tsx?raw';
 import { BottomDock, type BottomDockProps } from './BottomDock';
 import {
@@ -585,7 +584,7 @@ describe('GuidedWorkbench live interactions', () => {
     expect(find((node) => node.type === Sheet).props.open).toBe(true);
     expect(find((node) => node.type === GuidedSetupStep)).toBeTruthy();
     await land('#/run/r1/build?dialog=export-case', rerender);
-    expect(find((node) => node.type === ExportCaseModal).props).toMatchObject({ open: true, runId: 'r1' });
+    expect(find((node) => 'anonymizeRunIdByDefault' in node.props).props).toMatchObject({ open: true, runId: 'r1' });
 
     current = relaySnapshot({ tasks }, { ...run, status: 'READY_FOR_FINAL_GATE' });
     await land('#/run/r1/signoff?task=T1', rerender);

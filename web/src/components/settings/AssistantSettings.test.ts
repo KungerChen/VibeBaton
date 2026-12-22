@@ -1,10 +1,9 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { MESSAGES } from '../../i18n/messages';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import { assistantStore, type AssistantState } from '../assistant/assistantStore';
@@ -110,11 +109,8 @@ function probeRecord(plain: boolean): ProbeResult {
   };
 }
 
-let roots: Root[] = [];
-
-afterEach(async () => {
-  for (const root of roots) await act(async () => root.unmount());
-  roots = [];
+afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -144,29 +140,17 @@ function makeClient(overrides: Partial<AssistantSettingsClient> = {}): Assistant
   };
 }
 
-async function mount(options: MountOptions = {}) {
-  const doc = new TestDocument();
-  const win = Object.assign(new EventTarget(), {
-    document: doc,
-    HTMLIFrameElement: class {},
-    localStorage: { getItem: () => options.locale ?? 'en' },
-  });
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', win);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  const root = createRoot(container as unknown as HTMLElement);
-  roots.push(root);
+async function mountAssistant(options: MountOptions = {}) {
   const client = options.client ?? makeClient();
-  await act(async () => {
-    root.render(createElement(I18nProvider, null, createElement(AssistantSettings, {
+  const { container } = await mount(
+    createElement(I18nProvider, null, createElement(AssistantSettings, {
       client,
       openCodeClient: options.openCodeClient,
       running: options.running ?? false,
       onToast: options.onToast,
-    })));
-  });
+    })),
+    { locale: options.locale },
+  );
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   return { container, client };
 }
@@ -245,7 +229,7 @@ function primaries(container: TestElement): TestElement[] {
 
 describe('AssistantSettings modes', () => {
   test('renders three modes with the local-only badge and the ready CLI launchers', async () => {
-    const { container, client } = await mount({ running: true });
+    const { container, client } = await mountAssistant({ running: true });
     const copy = ASSISTANT_STRINGS.en;
 
     expect(collectElements(container, (el) => el.getAttribute('role') === 'radiogroup'
@@ -255,7 +239,7 @@ describe('AssistantSettings modes', () => {
     expect(byAttribute(container, 'data-scope', 'device scope badge').textContent)
       .toBe(MESSAGES.en.settings.device);
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-cli'))).toHaveLength(0);
-    expect(primaries(container)).toHaveLength(1);
+    expect(primaries(container)).toHaveLength(0);
 
     await click(modeRadio(container, 'cli'));
 
@@ -281,10 +265,44 @@ describe('AssistantSettings modes', () => {
       mode: 'api',
       api: expect.objectContaining({ source: 'custom', base_url: 'https://model.example/v1' }),
     }));
+    expect(primaries(container)).toHaveLength(0);
+  });
+
+  test('Save is primary only while the form differs from the saved configuration', async () => {
+    const { container } = await mountAssistant({
+      client: makeClient({
+        getConfig: vi.fn(async () => ({
+          ...structuredClone(CONFIG), mode: 'cli' as const,
+          cli: { effort: null, model: 'fixture-cli', provider: 'codex_sub' },
+        })),
+      }),
+    });
+    const choose = (name: string) => change(find(
+      container, (el) => el.getAttribute('data-assistant-cli-choice') === name, name,
+    ), name);
+    const save = byAttribute(container, 'data-assistant-save', 'save button');
+    expect(primaries(container)).toHaveLength(0);
+    expect(propsOf(save).disabled).toBe(false);
+
+    await choose('claude_sub');
+    expect(primaries(container)).toEqual([save]);
+    await choose('codex_sub');
+    expect(primaries(container)).toHaveLength(0);
+
+    await click(modeRadio(container, 'api'));
+    await click(save);
+    expect(primaries(container)).toHaveLength(0);
+    const key = byAttribute(container, 'data-assistant-api-key', 'key field');
+    await focus(key);
+    expect(primaries(container)).toHaveLength(0);
+    await change(key, RAW_KEY);
+    expect(primaries(container)).toEqual([save]);
+    await click(save);
+    expect(primaries(container)).toHaveLength(0);
   });
 
   test('selecting a ready CLI fills the model and effort pickers', async () => {
-    const { container } = await mount({ running: false });
+    const { container } = await mountAssistant({ running: false });
 
     await click(modeRadio(container, 'cli'));
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-shared-quota'))).toHaveLength(0);
@@ -311,7 +329,7 @@ describe('AssistantSettings modes', () => {
   });
 
   test('API mode can switch from the custom endpoint to a baton.toml provider', async () => {
-    const { container } = await mount();
+    const { container } = await mountAssistant();
     await click(modeRadio(container, 'api'));
     await change(byAttribute(container, 'data-assistant-source', 'API source'), 'workspace_http');
 
@@ -329,7 +347,7 @@ describe('AssistantSettings modes', () => {
       structuredClone(MODELS.clis![1]),
     ];
     const client = makeClient({ getModels: vi.fn(async () => models) });
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
 
     await click(modeRadio(container, 'cli'));
     const picker = modelControl(container, '-cli-model');
@@ -341,7 +359,7 @@ describe('AssistantSettings modes', () => {
   });
 
   test('renders the Chinese copy from the shared assistant strings', async () => {
-    const { container } = await mount({ locale: 'zh' });
+    const { container } = await mountAssistant({ locale: 'zh' });
     expect(container.textContent).toContain(ASSISTANT_STRINGS.zh.settings.localOnly);
     expect(container.textContent).toContain(ASSISTANT_STRINGS.zh.settings.modes.default);
   });
@@ -366,7 +384,7 @@ describe('AssistantSettings default destination', () => {
     };
     const client = makeClient({ getConfig: vi.fn(async () => structuredClone(config)) });
 
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
 
     expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent)
       .toBe('workspace.example');
@@ -387,7 +405,7 @@ describe('AssistantSettings default destination', () => {
     };
     const client = makeClient({ getConfig: vi.fn(async () => structuredClone(config)) });
 
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
 
     expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent).toBe('codex');
   });
@@ -409,7 +427,7 @@ describe('AssistantSettings default destination', () => {
       getModels: vi.fn(async () => models),
     });
 
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
 
     expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent).toBe('claude');
   });
@@ -431,7 +449,7 @@ describe('AssistantSettings default destination', () => {
       getModels: vi.fn(async () => models),
     });
 
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
 
     expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent).toBe('codex');
   });
@@ -446,7 +464,7 @@ describe('AssistantSettings endpoint edits', () => {
         models: [{ id: 'only-on-b', label: 'Only B', efforts: [] }],
       });
     const client = makeClient({ getModels });
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
 
     await click(modeRadio(container, 'api'));
     expect(modelControl(container, '-model').tagName).toBe('BUTTON');
@@ -470,7 +488,7 @@ describe('AssistantSettings endpoint edits', () => {
 
 describe('AssistantSettings probe freshness', () => {
   test('changing the endpoint clears a completed probe result', async () => {
-    const { container } = await mount();
+    const { container } = await mountAssistant();
     await click(modeRadio(container, 'api'));
     await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
     expect(collectElements(container, (el) => el.hasAttribute('data-assistant-probe-result'))).toHaveLength(1);
@@ -485,7 +503,7 @@ describe('AssistantSettings probe freshness', () => {
     const client = makeClient({
       probe: vi.fn(() => new Promise<ProbeResponse>((resolve) => { finish = resolve; })),
     });
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
     await click(modeRadio(container, 'api'));
     await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
 
@@ -520,7 +538,7 @@ describe('AssistantSettings probe freshness', () => {
         tier: 'page_only' as const,
       })),
     });
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
 
     await click(modeRadio(container, 'api'));
     await click(byAttribute(container, 'data-assistant-probe', 'probe button'));
@@ -547,7 +565,7 @@ describe('AssistantSettings probe freshness', () => {
     const client = makeClient({
       updateConfig: vi.fn(() => new Promise<AssistantConfig>((resolve) => { finishSave = resolve; })),
     });
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
     await click(modeRadio(container, 'api'));
     await click(byAttribute(container, 'data-assistant-save', 'save button'));
 
@@ -579,7 +597,7 @@ describe('AssistantSettings model discovery failures', () => {
     });
     const client = makeClient({ getModels: vi.fn(async () => { throw failure; }) });
 
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
     await click(modeRadio(container, 'api'));
 
     expect(byAttribute(container, 'data-assistant-models-error', 'model discovery error').textContent)
@@ -606,7 +624,7 @@ describe('AssistantSettings masked key', () => {
         return { ...structuredClone(CONFIG), mode: 'api', api_key_masked: SAVED_MASK, ...update } as AssistantConfig;
       }),
     });
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
 
     await click(modeRadio(container, 'api'));
     const key = byAttribute(container, 'data-assistant-api-key', 'key field');
@@ -636,7 +654,7 @@ describe('AssistantSettings masked key', () => {
 
 describe('AssistantSettings probe and usage', () => {
   test('the probe renders four itemised results, the decided tier and the effort fallback', async () => {
-    const { container } = await mount();
+    const { container } = await mountAssistant();
     const copy = ASSISTANT_STRINGS.en;
 
     await click(modeRadio(container, 'api'));
@@ -658,14 +676,15 @@ describe('AssistantSettings probe and usage', () => {
     expect(byAttribute(container, 'data-assistant-tier', 'tier label').textContent)
       .toBe(copy.tierLabels.query_on_demand);
     expect(container.textContent).toContain(copy.settings.effortFallback);
-    expect(primaries(container)).toHaveLength(1);
+    // Probing saves the form first, so nothing is left to save.
+    expect(primaries(container)).toHaveLength(0);
   });
 
   test('the footer shows the data destination and the usage totals with unreported calls apart', async () => {
     const client = makeClient({
       getConfig: vi.fn(async () => ({ ...structuredClone(CONFIG), mode: 'api' as const })),
     });
-    const { container } = await mount({ client });
+    const { container } = await mountAssistant({ client });
 
     expect(byAttribute(container, 'data-assistant-destination', 'destination').textContent)
       .toBe('model.example');
@@ -691,7 +710,7 @@ describe('AssistantSettings probe and usage', () => {
   });
 
   test('advanced is collapsed and starts at the documented defaults, which saving preserves', async () => {
-    const { container, client } = await mount();
+    const { container, client } = await mountAssistant();
     const details = byAttribute(container, 'data-assistant-advanced', 'advanced block');
     expect(details.hasAttribute('open')).toBe(false);
 
@@ -729,7 +748,7 @@ describe('AssistantSettings probe and usage', () => {
 
   test('saves the memory injection limit including zero and blocks an out-of-range value', async () => {
     const onToast = vi.fn();
-    const { container, client } = await mount({ onToast });
+    const { container, client } = await mountAssistant({ onToast });
     const field = () => find(
       container, (el) => el.getAttribute('data-assistant-advanced-field') === 'memory_inject_chars',
       'memory injection field',
@@ -758,14 +777,16 @@ describe('AssistantSettings probe and usage', () => {
     expect(onToast).toHaveBeenCalledWith(ASSISTANT_STRINGS.en.settings.saved, 'ok');
   });
 
-  test('mounts the local persona form without adding a second primary action', async () => {
-    const { container } = await mount();
+  test('mounts the local persona form without adding a primary action', async () => {
+    const { container } = await mountAssistant();
     expect(byAttribute(container, 'data-persona-settings', 'persona block')).toBeDefined();
+    expect(primaries(container)).toHaveLength(0);
+    await click(byAttribute(container, 'data-assistant-show-thinking', 'show thinking switch'));
     expect(primaries(container)).toHaveLength(1);
   });
 
   test('renders and persists the show_thinking toggle', async () => {
-    const { container, client } = await mount({
+    const { container, client } = await mountAssistant({
       client: makeClient({
         getConfig: vi.fn(async () => ({ ...structuredClone(CONFIG), show_thinking: false })),
       }),
@@ -806,7 +827,7 @@ describe('AssistantSettings probe and usage', () => {
       api: { source: 'custom', base_url: '', model: '', effort: null, headers: {} },
       api_key_masked: '',
     };
-    const { container } = await mount({
+    const { container } = await mountAssistant({
       client: makeClient({
         getConfig: vi.fn(async () => structuredClone(emptyCustomConfig)),
         getModels: vi.fn(async () => structuredClone(models)),
@@ -843,7 +864,7 @@ describe('AssistantSettings probe and usage', () => {
         },
       ],
     };
-    const { container } = await mount({
+    const { container } = await mountAssistant({
       client: makeClient({
         getModels: vi.fn(async () => structuredClone(models)),
       }),
@@ -877,7 +898,7 @@ describe('AssistantSettings probe and usage', () => {
       api: { source: 'opencode_http', base_url: 'https://opencode.ai/inference', model: 'deepseek-v4.1-flash', effort: 'high', headers: {} },
       advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
     };
-    const { container, client } = await mount({
+    const { container, client } = await mountAssistant({
       client: makeClient({
         getConfig: vi.fn(async () => structuredClone(defaultConfig)),
         getModels: vi.fn(async () => structuredClone(models)),
@@ -984,7 +1005,7 @@ describe('AssistantSettings probe and usage', () => {
       })),
     };
 
-    const { container, client } = await mount({
+    const { container, client } = await mountAssistant({
       client: makeClient({
         getConfig: vi.fn(async () => structuredClone(initialConfig)),
         getModels: vi.fn(async () => structuredClone(useGo ? goModels : zenModels)),
@@ -1074,7 +1095,7 @@ describe('AssistantSettings provider context windows', () => {
       },
       advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
     };
-    const { container } = await mount({
+    const { container } = await mountAssistant({
       client: makeClient({
         getConfig: vi.fn(async () => structuredClone(config)),
         getModels: vi.fn(async () => structuredClone(models)),
@@ -1088,9 +1109,12 @@ describe('AssistantSettings provider context windows', () => {
 
     expect(propsOf(cwField()).value).toBe('200000');
     expect(await modelWindowChip(container, '-model', 'shared-model')).toBe('200K');
+    // C-B1: automatic context window backfill from default 128_000 must not light up primary Save.
+    expect(collectElements(container, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(0);
 
     await change(byAttribute(container, 'data-assistant-source', 'API source'), 'beta_http');
     expect(propsOf(cwField()).value).toBe('600000');
+    expect(collectElements(container, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(1);
     expect(await modelWindowChip(container, '-model', 'shared-model')).toBe('600K');
 
     await click(modeRadio(container, 'cli'));
@@ -1102,6 +1126,20 @@ describe('AssistantSettings provider context windows', () => {
     ), 'claude_sub');
     expect(propsOf(cwField()).value).toBe('500000');
     expect(await modelWindowChip(container, '-cli-model', 'shared-cli')).toBe('500K');
+
+    // X-B3: switching default -> cli -> default with no effective change returns to 0 primary buttons.
+    const autoCfg: AssistantConfig = { ...structuredClone(CONFIG), mode: 'default', cli: { provider: '', model: '', effort: null } };
+    const { container: autoBox } = await mountAssistant({
+      client: makeClient({
+        getConfig: vi.fn(async () => structuredClone(autoCfg)),
+        getModels: vi.fn(async () => structuredClone(models)),
+      }),
+    });
+    expect(collectElements(autoBox, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(0);
+    await click(modeRadio(autoBox, 'cli'));
+    expect(collectElements(autoBox, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(1);
+    await click(modeRadio(autoBox, 'default'));
+    expect(collectElements(autoBox, (el) => el.getAttribute('data-primary') === 'true')).toHaveLength(0);
   });
 
   test('falls back to context_window when provider_context_windows lacks the active provider', async () => {
@@ -1137,7 +1175,7 @@ describe('AssistantSettings provider context windows', () => {
       },
       advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
     };
-    const { container } = await mount({
+    const { container } = await mountAssistant({
       client: makeClient({
         getConfig: vi.fn(async () => structuredClone(config)),
         getModels: vi.fn(async () => structuredClone(models)),
@@ -1179,7 +1217,7 @@ describe('AssistantSettings provider context windows', () => {
       },
       advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
     };
-    const { container } = await mount({
+    const { container } = await mountAssistant({
       client: makeClient({
         getConfig: vi.fn(async () => structuredClone(config)),
         getModels: vi.fn(async () => structuredClone(models)),
@@ -1219,7 +1257,7 @@ describe('AssistantSettings provider context windows', () => {
       },
       advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
     };
-    const { container, client } = await mount({
+    const { container, client } = await mountAssistant({
       client: makeClient({
         getConfig: vi.fn(async () => structuredClone(config)),
         getModels: vi.fn(() => new Promise<AssistantModelsResponse>((resolve) => { finishModels = resolve; })),
@@ -1304,7 +1342,7 @@ describe('AssistantSettings provider context windows', () => {
       api: { source: 'opencode_http', base_url: ZEN_URL, model: 'shared-model', effort: 'high', headers: {} },
       advanced: { ...structuredClone(CONFIG.advanced), context_window_tokens: 128_000 },
     };
-    const mounted = await mount({
+    const mounted = await mountAssistant({
       client: makeClient({
         getConfig: vi.fn(async () => structuredClone(config)),
         getModels: vi.fn(async () => structuredClone(
@@ -1398,7 +1436,7 @@ describe('AssistantSettings provider context windows', () => {
         })],
       }],
     };
-    const mounted = await mount({
+    const mounted = await mountAssistant({
       client: makeClient({
         getConfig: vi.fn(async () => structuredClone(config)),
         getModels: vi.fn(() => new Promise<AssistantModelsResponse>((resolve) => { finishModels = resolve; })),
@@ -1465,7 +1503,7 @@ describe('AssistantSettings model picker cooldowns', () => {
     };
     const base = assistantStore.getSnapshot();
     vi.spyOn(assistantStore, 'getSnapshot').mockReturnValue({ ...base, quotas });
-    const { container } = await mount({
+    const { container } = await mountAssistant({
       client: makeClient({ getConfig: vi.fn(async () => structuredClone(config)) }),
     });
     const trigger = modelControl(container, '-cli-model');

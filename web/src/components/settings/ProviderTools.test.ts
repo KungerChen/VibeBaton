@@ -1,11 +1,10 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { CliDriver, CliScanEntry, CliScanStatus, ModelCatalogEntry } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, propsOf, stubTestDom, type TestElement, type TestNode } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement, type TestNode } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import { GuidedDriverRow } from '../guided/GuidedSetupStep';
 import { ProviderTools, type ProviderToolsProps } from './ProviderTools';
@@ -55,24 +54,21 @@ function byAttr(root: TestNode, attr: string, value: string): TestElement {
   return found;
 }
 
-let setupRoot: Root | undefined;
-afterEach(async () => {
-  if (setupRoot) await act(async () => setupRoot?.unmount());
-  setupRoot = undefined;
+afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-async function mount(extra: Partial<ProviderToolsProps>) {
-  const { doc, container, root } = stubTestDom(createRoot, { locale: 'en', stubGlobal: vi.stubGlobal });
-  setupRoot = root as unknown as Root;
-  await act(async () => {
-    setupRoot!.render(createElement(I18nProvider, null, createElement(ProviderTools, {
+async function mountProviderTools(extra: Partial<ProviderToolsProps>) {
+  const { doc, container } = await mount(
+    createElement(I18nProvider, null, createElement(ProviderTools, {
       locale: 'en', showDrivers: true, readyCount: 0, total: 0, isBusy: false, scanning: false,
       onScan: () => {}, onCollapse: () => {}, providersOnly: true, driverFilter: 'all', setDriverFilter: () => {},
       envKeys: [], present: null, children: null, ...extra,
-    })));
-  });
+    })),
+    { locale: 'en' },
+  );
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   return { doc, container };
 }
@@ -215,7 +211,7 @@ describe('ProviderTools provider cards', () => {
       onToast: vi.fn(),
       onSaved: vi.fn(),
     };
-    const { doc, container } = await mount({
+    const { doc, container } = await mountProviderTools({
       readyCount: 1, total: 1, present: [], credentials,
       children: createElement(GuidedDriverRow, {
         locale: 'en', driver: driver('claude', 'Claude Code', ['claude_sub'], ['ANTHROPIC_API_KEY']),

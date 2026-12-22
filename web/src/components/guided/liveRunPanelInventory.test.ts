@@ -202,7 +202,7 @@ const inventory: InventoryItem[] = [
       expect(places.overview).not.toContain(relay.overview.exportCase);
       expect(contextDrawerSource).toContain('onClick={() => onExportCase(runId)}');
       expect(workbenchSource).toContain('onExportCase={(id) => setCaseExportRunId(id)}');
-      expect(workbenchSource).toMatch(/<ExportCaseModal\b[^>]*?open=\{route !== null && caseExportRunId !== null\}/);
+      expect(workbenchSource).toMatch(/\{route !== null && caseExportRunId !== null && \(\s*<Suspense[^>]*>\s*<ExportCaseModal open /);
       expect(workbenchSource).toContain('runId={caseExportRunId}');
     },
   },

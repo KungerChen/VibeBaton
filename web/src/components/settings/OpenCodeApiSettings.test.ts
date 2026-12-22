@@ -1,8 +1,7 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import {
   OpenCodeApiSettings,
@@ -111,37 +110,22 @@ const USAGE: OpenCodeUsageResponse = {
   budget_error: '',
 };
 
-let roots: Root[] = [];
-
-afterEach(async () => {
-  for (const r of roots) await act(async () => r.unmount());
-  roots = [];
+afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-async function mount(client: OpenCodeApiClient, options: Pick<OpenCodeApiSettingsProps, 'credentials' | 'onToast'> = {}) {
-  const doc = new TestDocument();
-  const win = Object.assign(new EventTarget(), {
-    document: doc,
-    HTMLIFrameElement: class {},
-    localStorage: { getItem: () => 'en' },
-  });
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', win);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  const root = createRoot(container as unknown as HTMLElement);
-  roots.push(root);
+async function mountOpenCodeApiSettings(client: OpenCodeApiClient, options: Pick<OpenCodeApiSettingsProps, 'credentials' | 'onToast'> = {}) {
   const onModelsChanged = vi.fn();
-  await act(async () => {
-    root.render(createElement(I18nProvider, null, createElement(OpenCodeApiSettings, {
+  const { container } = await mount(
+    createElement(I18nProvider, null, createElement(OpenCodeApiSettings, {
       client,
       onModelsChanged,
       ...options,
-    })));
-  });
+    })),
+    { locale: 'en' },
+  );
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   return { container, onModelsChanged };
 }
@@ -163,7 +147,7 @@ describe('OpenCodeApiSettings', () => {
       getUsage: vi.fn(async () => structuredClone(USAGE)),
     };
 
-    const { container, onModelsChanged } = await mount(client);
+    const { container, onModelsChanged } = await mountOpenCodeApiSettings(client);
 
     const rootDetails = byAttr(container, 'data-opencode-settings');
     expect(rootDetails.tagName).toBe('DETAILS');
@@ -219,7 +203,7 @@ describe('OpenCodeApiSettings', () => {
       getUsage: vi.fn(async () => USAGE),
     };
     const onToast = vi.fn();
-    const { container, onModelsChanged } = await mount(client, { credentials: { client: credentialClient }, onToast });
+    const { container, onModelsChanged } = await mountOpenCodeApiSettings(client, { credentials: { client: credentialClient }, onToast });
     const keySection = collectElements(container, (el) => el.getAttribute('data-opencode-section') === 'key')[0];
     expect(keySection.textContent).toContain('****6789');
     const keyValue = 'oc_sk_synthetic-input';
@@ -316,7 +300,7 @@ describe('OpenCodeApiSettings', () => {
       getUsage: vi.fn(async () => structuredClone(USAGE)),
     };
 
-    const { container } = await mount(client);
+    const { container } = await mountOpenCodeApiSettings(client);
     const contextCell = (id: string) => {
       const [row] = collectElements(container, (el) => el.getAttribute('data-opencode-model-row') === id);
       assert(row, `Missing model row ${id}`);

@@ -1,10 +1,9 @@
 import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { loadGlossary } from '../../data/glossary';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, propsOf, stubTestDom, type TestNode } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestNode } from '../../testSupport/reactDom';
 import { OfflineGuide, providerReadinessLabel, searchGuideGlossary } from './OfflineGuide';
 import type { AssistantProviderReadiness } from './types';
 
@@ -26,19 +25,17 @@ function countByClass(container: TestNode, className: string): number {
   return collectElements(container, (element) => element.className.split(/\s+/).includes(className)).length;
 }
 
-async function mount(locale: Locale, readiness = READINESS) {
-  const { container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
-  await act(async () => {
-    root.render(createElement(OfflineGuide, { locale, readiness }));
-  });
+async function mountGuide(locale: Locale, readiness = READINESS) {
+  const { container } = await mount(createElement(OfflineGuide, { locale, readiness }));
   const input = collectElements(container, (element) => element.tagName === 'INPUT')[0]!;
   const type = (value: string) => act(async () => {
     (propsOf(input).onChange as (event: { currentTarget: { value: string } }) => void)({ currentTarget: { value } });
   });
-  return { container, root, input, type };
+  return { container, input, type };
 }
 
 afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -137,7 +134,7 @@ describe('OfflineGuide', () => {
   });
 
   test('filters results and shows the localized definition', async () => {
-    const { container, root, type } = await mount('zh');
+    const { container, type } = await mountGuide('zh');
     try {
       await type('时光机');
       expect(container.textContent).toContain('Repository');
@@ -145,18 +142,18 @@ describe('OfflineGuide', () => {
       expect(container.textContent).not.toContain('没有匹配的术语');
       expect(countByClass(container, 'offline-guide__result')).toBeGreaterThan(0);
     } finally {
-      act(() => root.unmount());
+      unmountAll();
     }
   });
 
   test('reports when no term matches and renders no result rows', async () => {
-    const { container, root, type } = await mount('en');
+    const { container, type } = await mountGuide('en');
     try {
       await type('no-such-term-anywhere');
       expect(container.textContent).toContain('No matching terms');
       expect(countByClass(container, 'offline-guide__result')).toBe(0);
     } finally {
-      act(() => root.unmount());
+      unmountAll();
     }
   });
 
@@ -185,12 +182,9 @@ describe('OfflineGuide', () => {
       const actual = await vi.importActual<typeof import('../../data/glossary')>('../../data/glossary');
       return { ...actual, loadGlossary: () => (++attempts === 1 ? Promise.reject(new Error('offline')) : Promise.resolve(entries)) };
     });
-    const { container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
+    const { OfflineGuide: FreshGuide } = await import('./OfflineGuide');
+    const { container } = await mount(createElement(FreshGuide, { locale: 'en', readiness: READINESS }));
     try {
-      const { OfflineGuide: FreshGuide } = await import('./OfflineGuide');
-      await act(async () => {
-        root.render(createElement(FreshGuide, { locale: 'en', readiness: READINESS }));
-      });
       await act(async () => {});
       expect(container.textContent).toContain(MESSAGES.en.glossary.loadFailed);
       expect(container.textContent).toContain('Readiness checklist');
@@ -209,7 +203,7 @@ describe('OfflineGuide', () => {
       expect(container.textContent).toContain('RFC');
       expect(countByClass(container, 'offline-guide__result')).toBeGreaterThan(0);
     } finally {
-      act(() => root.unmount());
+      unmountAll();
       vi.doUnmock('../../data/glossary');
       vi.resetModules();
     }

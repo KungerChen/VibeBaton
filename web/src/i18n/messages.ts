@@ -1204,6 +1204,9 @@ function settingsMessages(locale: Locale) {
     providers: text('Tools & services', '工具与服务'),
     project: text('Project', '项目配置'),
     data: text('This device', '本机数据'),
+    navDevice: text('Device & connections', '本机与连接'),
+    navProject: text('Current project & data', '当前项目与数据'),
+    runningNotice: text('Changes take effect at the next launch.', '修改将在下次发车生效'),
     device: text('This device only', '仅此设备'),
     projectDefault: guided.launch.projectDefault,
     theme: text('Theme', '主题'),
@@ -1449,12 +1452,6 @@ function paletteMessages(locale: Locale) {
       'dock.relay': text('Dock: Relay', '底栏：接力泳道'),
       'nav.glossary': text('Glossary', '术语表'),
       'nav.briefing': text('Activity since you left', '离开期间的动态'),
-      'switch.termLens': settings.lens,
-      'switch.theme': settings.theme,
-      'switch.language': settings.language,
-      'switch.sound': text('Sounds', '声音'),
-      'switch.motion': settings.motion,
-      'switch.typewriter': text('Typewriter effect', '打字机效果'),
     },
   };
 }
@@ -2191,6 +2188,7 @@ function messages(locale: Locale) {
       lab: text('Workflow Lab', '工作流实验室'),
       backToWorkbench: text('Back to workbench', '返回工作台'),
       projectDefaults: text('Project defaults', '项目默认配置'),
+      more: text('More', '更多'),
     },
     tabs: {
       ariaLabel: text('Workspace views', '工作区视图'),

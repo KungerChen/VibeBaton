@@ -1,21 +1,17 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient, type WorktreePresetsResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG, GuidedSetupStep, type GuidedSetupApi } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { parsePresetPathList } from './WorktreePresetsSettings';
 
 const CONFIG_PATH = '/project/.baton/baton.toml';
 
-let root: Root | undefined;
-
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
+afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -34,22 +30,6 @@ function makePresetsPayload(overrides: Partial<WorktreePresetsResponse> = {}): W
     editable_venv_warnings: [{ venv_dir: '.venv', source: 'demo.pth', target: '/project' }],
     ...overrides,
   };
-}
-
-function setupDom(locale: Locale = 'en') {
-  const doc = new TestDocument();
-  const win = Object.assign(new EventTarget(), {
-    document: doc,
-    HTMLIFrameElement: class {},
-    localStorage: { getItem: () => locale },
-  });
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', win);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
-  return { container, root };
 }
 
 async function mountSettings({
@@ -95,13 +75,15 @@ async function mountSettings({
     auto_on_failure: true, auto_apply: false, config_path: CONFIG_PATH,
   });
 
-  const { container, root: testRoot } = setupDom(locale);
   const onToast = vi.fn();
   const props: SettingsCentreProps = {
     section: 'project', client, mode: 'local', permission: 'default', lineup: null, pricingWrite: { current: null },
     onToast, onNavigate: vi.fn(), onClose: vi.fn(), requestPermission: vi.fn(),
   };
-  await act(async () => testRoot.render(createElement(I18nProvider, null, createElement(SettingsCentre, props))));
+  const { container } = await mount(
+    createElement(I18nProvider, null, createElement(SettingsCentre, props)),
+    { locale },
+  );
   const find = (predicate: (el: TestElement) => boolean, label: string) => {
     const [element] = collectElements(container, predicate);
     assert(element, `Missing ${label}`);
@@ -167,7 +149,6 @@ describe('WorktreePresetsSettings', () => {
 
 describe('GuidedSetupStep worktree preset readiness card', () => {
   test('shows detected workspace presets and applies them in one click without changing primary button flow', async () => {
-    const { container, root: testRoot } = setupDom('en');
     const updateWorktreePresets = vi.fn(async (input) => makePresetsPayload({
       explicit: true,
       shared_dirs: input.shared_dirs,
@@ -195,10 +176,11 @@ describe('GuidedSetupStep worktree preset readiness card', () => {
       updateWorktreePresets,
     };
 
-    await act(async () => {
-      testRoot.render(createElement(GuidedSetupStep, { locale: 'en', api, onReady: vi.fn() }));
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    const { container } = await mount(
+      createElement(GuidedSetupStep, { locale: 'en', api, onReady: vi.fn() }),
+      { locale: 'en' },
+    );
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
     const [card] = collectElements(container, (el) => el.getAttribute('data-guided-worktree-presets') === 'true');
     assert(card, 'Missing guided worktree presets card');

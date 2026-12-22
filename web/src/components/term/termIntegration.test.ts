@@ -1,32 +1,28 @@
-import { act, createElement as h, Fragment, type ReactNode } from 'react';
+import { act, createElement as h, Fragment } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as glossary from '../../data/glossary';
 import { useGlossary } from '../../data/useGlossary';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { closeActiveOverlay, openExclusiveOverlay } from '../../lib/overlay';
-import { TestElement, collectElements, stubTestDom } from '../../testSupport/reactDom';
+import { mount, TestElement, collectElements, unmountAll } from '../../testSupport/reactDom';
 import { matchScopeText } from './matcher';
 import { Term } from './Term';
 import { TermHost } from './TermHost';
 import { TermLensRoot } from './TermLensRoot';
 import { markTermKnown, setTermLensOn } from './termStore';
 
-let root: Root | undefined;
 afterEach(() => {
-  act(() => { root?.unmount(); });
-  root = undefined;
+  unmountAll();
   closeActiveOverlay();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-function mount() {
-  const { doc, root: mounted } = stubTestDom(createRoot, { innerWidth: 375, innerHeight: 667, stubGlobal: vi.stubGlobal });
-  root = mounted as unknown as Root;
+async function mountTerm() {
+  const { doc, render } = await mount(null, { innerWidth: 375, innerHeight: 667 });
   return {
     doc,
-    render: (children: ReactNode) => act(async () => { root!.render(children); }),
+    render,
     marks: () => collectElements(doc.body, (el) => el.className === 'term-mark'),
     cards: () => collectElements(doc.body, (el) => el.getAttribute('data-term-popover') === 'card'),
   };
@@ -37,7 +33,7 @@ function click(el: TestElement) {
 }
 
 test('a cold card handles a rejected category and reuses the retry result', async () => {
-  const ui = mount();
+  const ui = await mountTerm();
   const load = vi.spyOn(glossary, 'loadGlossaryCategory').mockRejectedValueOnce(new Error('offline'));
   await ui.render(h(Fragment, null, h(Term, { id: 'commit' }, 'Commit'), h(TermLensRoot)));
   expect(load).not.toHaveBeenCalled();
@@ -62,7 +58,7 @@ test('preloading makes glossary available on the first static render', async () 
     const { entries, failed, retry } = useGlossary(enabled);
     return failed ? h('button', { onClick: retry }, 'retry') : entries?.length ?? 'loading';
   }
-  const ui = mount();
+  const ui = await mountTerm();
   const load = vi.spyOn(glossary, 'loadGlossary').mockRejectedValueOnce(new Error('offline'));
   await ui.render(h(Preview, { enabled: false }));
   expect(load).not.toHaveBeenCalled();
@@ -77,7 +73,7 @@ test('preloading makes glossary available on the first static render', async () 
 });
 
 test('fallback and dialog have independent allocations; removing the first occurrence promotes its duplicate', async () => {
-  const ui = mount();
+  const ui = await mountTerm();
   const term = (id: string, name = id) => h(Term, { id, key: name }, name);
   const standalone = ['rfc', 'commit', 'gate', 'branch', 'merge', 'worktree', 'diff', 'plan-dag', 'regression'];
   const view = (first: boolean) => h(Fragment, null, first && term('rfc', 'first'), standalone.map((id) => term(id)),
@@ -91,7 +87,7 @@ test('fallback and dialog have independent allocations; removing the first occur
 });
 
 test('a page card yields to another overlay, outside input, known words and the global switch', async () => {
-  const ui = mount();
+  const ui = await mountTerm();
   const controlClick = vi.fn();
   await ui.render(h(Fragment, null, h(Term, { id: 'rfc' }, 'RFC'), h(Term, { id: 'commit' }, 'Commit'),
     h('button', { onClick: controlClick }, 'Outside'), h(TermLensRoot)));
