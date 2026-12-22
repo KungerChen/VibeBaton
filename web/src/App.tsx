@@ -809,6 +809,7 @@ function AppContent() {
             inboxItems={inboxState.items}
             liveNowSec={liveNowSec}
             controlsBusy={controlsBusy}
+            reconnecting={liveReconnecting}
             isRemoteSession={isRemote}
             allowRemoteFinalize={allowRemoteFinalize}
             onChangeLocale={setLocale}
