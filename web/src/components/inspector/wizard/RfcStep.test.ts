@@ -1,11 +1,10 @@
 import { act, createElement, useEffect, useState, type ComponentProps } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { L0ModelOption, RfcCheckHint, RfcFormatResult } from '../../../api/client';
 import { checkRfcReadiness } from '../../../api/offlineRfc';
 import { MESSAGES } from '../../../i18n/messages';
-import { collectElements, propsOf as reactProps, TestDocument, TestElement, type TestNode } from '../../../testSupport/reactDom';
+import { collectElements, mount, propsOf as reactProps, TestElement, type TestNode, unmountAll } from '../../../testSupport/reactDom';
 import type { RfcReadinessResult } from '../../../types/graph';
 import {
   appendMissingSections,
@@ -191,22 +190,12 @@ function Harness({ initial, readiness: checkedReadiness, deriveReadiness, onChan
   });
 }
 
-let root: Root | undefined;
-
-async function mount(props: HarnessProps) {
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', document.defaultView);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
-  await act(async () => { root!.render(createElement(Harness, props)); });
-  return container;
-}
-
-async function rerender(props: HarnessProps) {
-  await act(async () => { root!.render(createElement(Harness, props)); });
+async function mountStep(props: HarnessProps) {
+  const { container, render } = await mount(createElement(Harness, props));
+  return {
+    container,
+    rerender: (next: HarnessProps) => render(createElement(Harness, next)),
+  };
 }
 
 function queryButton(container: TestNode, label: string): TestNode | undefined {
@@ -241,9 +230,8 @@ async function click(node: TestNode) {
   await act(async () => onClick!());
 }
 
-afterEach(async () => {
-  if (root) await act(async () => { root!.unmount(); });
-  root = undefined;
+afterEach(() => {
+  unmountAll();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -252,7 +240,7 @@ afterEach(async () => {
 describe('draft actions while editing', () => {
   test.each(['en', 'zh'] as const)('fills the empty draft with the complete %s template', async (locale) => {
     const onChange = vi.fn();
-    const container = await mount({ initial: '', locale, onChange });
+    const { container } = await mountStep({ initial: '', locale, onChange });
 
     await click(findButton(container, MESSAGES[locale].guided.pasteRfc.draftActions.fillTemplate));
 
@@ -262,7 +250,7 @@ describe('draft actions while editing', () => {
 
   test('append keeps the original verbatim, remains idempotent, and notes empty headings once', async () => {
     const onChange = vi.fn();
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), onChange });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false), onChange });
     const expected = appendMissingSections(PARTIAL_DRAFT, 'en');
 
     await click(findButton(container, ACTIONS.appendMissingSections));
@@ -283,7 +271,7 @@ describe('draft actions while editing', () => {
   test('view template toggles the inline read-only block and copies it', async () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false) });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false) });
     const viewTemplate = findButton(container, ACTIONS.viewTemplate);
 
     expect(reactProps(viewTemplate)['aria-expanded']).toBe(false);
@@ -309,7 +297,7 @@ describe('draft actions while editing', () => {
     ];
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints });
 
     await click(findButton(container, ACTIONS.copyFormattingPrompt));
 
@@ -324,7 +312,7 @@ describe('draft actions while editing', () => {
   test('copies the formatting prompt without a hints section when hints are null', async () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints: null });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints: null });
 
     await click(findButton(container, ACTIONS.copyFormattingPrompt));
 
@@ -338,7 +326,7 @@ describe('draft actions while editing', () => {
     { name: 'the clipboard write is rejected', clipboard: { writeText: async () => { throw new Error('denied'); } } },
   ])('$name and reveals a selectable read-only textarea', async ({ clipboard }) => {
     vi.stubGlobal('navigator', clipboard ? { clipboard } : {});
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints: null });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false), hints: null });
 
     await click(findButton(container, ACTIONS.copyFormattingPrompt));
 
@@ -357,7 +345,7 @@ describe('draft actions while editing', () => {
 
   test('carry draft into chat hands the current draft to the caller', async () => {
     const onCarryDraft = vi.fn();
-    const container = await mount({ initial: PARTIAL_DRAFT, readiness: readiness(false), onCarryDraft });
+    const { container } = await mountStep({ initial: PARTIAL_DRAFT, readiness: readiness(false), onCarryDraft });
 
     await click(findButton(container, ACTIONS.appendMissingSections));
     await click(findButton(container, ACTIONS.carryDraftIntoChat));
@@ -372,7 +360,7 @@ describe('draft actions while editing', () => {
       .mockReturnValueOnce(first)
       .mockResolvedValueOnce(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const container = await mount({ initial: '', hints: null });
+    const { container } = await mountStep({ initial: '', hints: null });
     const copyPrompt = findButton(container, ACTIONS.copyFormattingPrompt);
 
     await click(copyPrompt);
@@ -388,7 +376,7 @@ describe('draft actions while editing', () => {
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal('fetch', fetch);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const container = await mount({ initial: '', readiness: readiness(false), hints: null, onCarryDraft: vi.fn() });
+    const { container } = await mountStep({ initial: '', readiness: readiness(false), hints: null, onCarryDraft: vi.fn() });
 
     await click(findButton(container, ACTIONS.fillTemplate));
     await click(findButton(container, ACTIONS.appendMissingSections));
@@ -429,7 +417,7 @@ describe('model formatting', () => {
     { profile: 'max_quality', expected: 'first-standard' },
   ] as const)('$profile picks the first ready dropdown option in its preferred tier', async ({ profile, expected }) => {
     const formatRfc = vi.fn();
-    const container = await mount({
+    const { container } = await mountStep({
       initial: ORIGINAL, readiness: readiness(false), models: FORMAT_MODELS, budgetProfile: profile, formatRfc,
     });
 
@@ -453,7 +441,7 @@ describe('model formatting', () => {
     { name: 'unavailable model', models: [formatOption('offline', { cost_tier: 'eco', ready: false })] },
   ])('disables Start formatting with the reason for an $name', async ({ models }) => {
     const formatRfc = vi.fn();
-    const container = await mount({
+    const { container } = await mountStep({
       initial: ORIGINAL, readiness: readiness(false), models, formatRfc,
     });
 
@@ -472,7 +460,7 @@ describe('model formatting', () => {
     vi.useFakeTimers({ toFake: ['performance', 'setInterval', 'clearInterval'] });
     const pending = pendingFormat();
     const formatRfc = vi.fn(() => pending.promise);
-    const container = await mount({
+    const { container } = await mountStep({
       initial: ORIGINAL, deriveReadiness: checkRfcReadiness, models: FORMAT_MODELS, formatRfc,
     });
 
@@ -507,7 +495,7 @@ describe('model formatting', () => {
 
   test('previews before adoption and keeps exact download and restore after the action bar hides', async () => {
     const onChange = vi.fn();
-    const container = await mount({
+    const { container } = await mountStep({
       initial: ORIGINAL,
       deriveReadiness: checkRfcReadiness,
       models: FORMAT_MODELS,
@@ -570,7 +558,7 @@ describe('model formatting', () => {
 
   test('asks before replacing manual edits and preserves them on cancel', async () => {
     const onChange = vi.fn();
-    const container = await mount({
+    const { container } = await mountStep({
       initial: ORIGINAL, deriveReadiness: checkRfcReadiness, models: FORMAT_MODELS,
       formatRfc: async () => FORMAT_RESULT, onChange,
     });
@@ -616,7 +604,7 @@ describe('model formatting', () => {
       formatRfc,
       workspaceId: 'workspace-a',
     };
-    const container = await mount(props);
+    const { container, rerender } = await mountStep(props);
 
     await startFormat(container);
     const firstSignal = formatRfc.mock.calls[0][1];

@@ -1,11 +1,10 @@
-import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { createElement } from 'react';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { BatonApiClient, GuidedSession, GuidedSessionPatch } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { Route } from '../../lib/hashRoute';
 import type { LiveRunSnapshot } from '../../types/graph';
-import { TestDocument, TestElement, TestNode } from '../../testSupport/reactDom';
+import { mount, TestElement, TestNode, unmountAll } from '../../testSupport/reactDom';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({
@@ -108,12 +107,10 @@ function stubClient(session: GuidedSession) {
 }
 
 describe('GuidedWorkbench hash route integration', () => {
-  let root: Root | undefined;
   let container: TestElement;
 
   afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
   });
 
@@ -121,34 +118,6 @@ describe('GuidedWorkbench hash route integration', () => {
     props: Partial<GuidedWorkbenchProps> & { client: BatonApiClient },
     options: { forbidLocation?: boolean } = {},
   ) {
-    const document = new TestDocument();
-    const storage = new Map<string, string>();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('document', document);
-
-    const windowStub: Record<string, unknown> = {
-      document,
-      HTMLIFrameElement: class HTMLIFrameElement {},
-      matchMedia: () => ({ matches: true }),
-      localStorage: {
-        getItem: (k: string) => storage.get(k) ?? null,
-        setItem: (k: string, v: string) => { storage.set(k, v); },
-        removeItem: (k: string) => { storage.delete(k); },
-      },
-    };
-    if (options.forbidLocation) {
-      Object.defineProperty(windowStub, 'location', {
-        configurable: true,
-        get() {
-          throw new Error('GuidedWorkbench must not read window.location directly');
-        },
-      });
-    }
-    vi.stubGlobal('window', windowStub);
-
-    container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
-
     const renderProps: GuidedWorkbenchProps = {
       locale: 'en',
       apiMode: 'local',
@@ -157,14 +126,23 @@ describe('GuidedWorkbench hash route integration', () => {
       ...props,
     };
 
-    await act(async () => {
-      root!.render(createElement(GuidedWorkbench, renderProps));
+    const mounted = await mount(createElement(GuidedWorkbench, renderProps), {
+      setup: ({ win }) => {
+        Object.assign(win, { matchMedia: () => ({ matches: true }) });
+        if (options.forbidLocation) {
+          Object.defineProperty(win, 'location', {
+            configurable: true,
+            get() {
+              throw new Error('GuidedWorkbench must not read window.location directly');
+            },
+          });
+        }
+      },
     });
+    container = mounted.container;
     return {
       rerender: async (next: Partial<GuidedWorkbenchProps> = {}) => {
-        await act(async () => {
-          root!.render(createElement(GuidedWorkbench, { ...renderProps, ...next }));
-        });
+        await mounted.render(createElement(GuidedWorkbench, { ...renderProps, ...next }));
       },
     };
   }
