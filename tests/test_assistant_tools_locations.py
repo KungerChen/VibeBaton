@@ -69,7 +69,7 @@ class LocationToolTests(unittest.TestCase):
     def test_never_and_link_only_locations_are_absent(self) -> None:
         ids = {entry["id"] for entry in self.locations()}
         never = {entry["id"] for entry in LOCATIONS if entry["assistant"] == "never"}
-        self.assertEqual(len(never), 12)
+        self.assertEqual(len(never), 16)
         self.assertFalse(ids & never)
         self.assertNotIn("page.lab.recipe", ids)
 

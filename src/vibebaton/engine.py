@@ -842,6 +842,19 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         # Keep legacy CLI event streams unchanged unless a lock was requested.
         if config.policies.subscription_only:
             selection.setdefault("subscription_only", True)
+        if "_review_separation_snapshot" not in selection:
+            if parent_run_id:
+                parent_sep = self.store.load_review_separation_snapshot(parent_run_id)
+                if parent_sep[0] != "relaxed" or parent_sep[1].active:
+                    selection["_review_separation_snapshot"] = parent_sep
+            elif config.policies.review_separation != "relaxed":
+                specs = {r: (model_overrides or {}).get(r) or f"{rc.provider}:{rc.model}"
+                         for r, rc in config.roles.items()}
+                snap = rs.launch_activation(
+                    config, specs, list(config.providers), model_catalog.BUNDLED_MODELS,
+                    bool(selection.get("subscription_only", config.policies.subscription_only)),
+                )
+                selection["_review_separation_snapshot"] = (config.policies.review_separation, snap)
         try:
             created_run_id = self.store.create_lineage_run(
                 self.repo_path, rid, parent_run_id=parent_run_id, mode=mode, plan_path=plan_path,
@@ -1636,7 +1649,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 )
                 if pending_allocation:
                     self._phase_allocations.pop((run_id, task_id))
-            if guard and guard.enforced and guard.source and guard.source != "conflict_resolver":
+            def _record_writer() -> None:
+                if not (guard and guard.enforced and guard.source and guard.source != "conflict_resolver"):
+                    return
                 key = rs.identity_key(active_provider.name, active_model, models=model_catalog.BUNDLED_MODELS)
                 source = "fallback" if fallback_writer else guard.source
                 if reserve_repair and source == "repair":
@@ -1736,6 +1751,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if writer_base and res.status != "ok":
                 try:
                     if res.status in ("timeout", "stalled") or git_ops.writer_snapshot(workdir) != writer_base:
+                        _record_writer()
                         raise _WriterChanged("failed_worker_may_have_written")
                 except (OSError, GitError) as exc:
                     raise _WriterChanged("unverifiable_worker_output") from exc
@@ -1752,6 +1768,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                          milestone_id=milestone_id, payload={"call_id": call_id})
                     raise
             if res.status == "ok":
+                _record_writer()
                 if guard and guard.enforced and not guard.source:
                     key = rs.identity_key(active_provider.name, active_model, models=model_catalog.BUNDLED_MODELS)
                     self.store.log_event(run_id, rs.REVIEWER_EVENT, task_id=task_id, milestone_id=milestone_id,

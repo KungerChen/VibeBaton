@@ -60,7 +60,10 @@ class WaiverTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_second_dispatch_for_correction_is_blocked(self):
         fixture, store, _ = await self.blocked_candidate()
-        store.resolve_decision("run", "waive_once")
+        with self.assertRaises(ValueError):
+            store.resolve_decision("run", "waive_once")
+        decision_id = store.list_open_decisions("run")[0]["decision_id"]
+        store.resolve_decision("run", "waive_once", decision_id=decision_id)
         await fixture.execute(["invalid"], False)
         self.assertEqual(fixture.calls, ["task_execute", "task_review"])
         self.assertEqual(len(fixture.case.events("review_separation_waived")), 1)
@@ -69,7 +72,8 @@ class WaiverTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_subscription_lock_still_filters_paid_provider(self):
         fixture, store, _ = await self.blocked_candidate()
-        store.resolve_decision("run", "waive_once")
+        decision_id = store.list_open_decisions("run")[0]["decision_id"]
+        store.resolve_decision("run", "waive_once", decision_id=decision_id)
         engine = fixture.case.engine
         guard = engine._separation_guard("run", "T1", "M1")
         guard.allow_same_model_once = True

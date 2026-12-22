@@ -43,7 +43,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_law2_waiver_binding_rejects_each_single_field_change(self):
         fixture, store, _ = await self.blocked_candidate()
-        store.resolve_decision("run", "waive_once")
+        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"])
         state = store.get_repair_state(fixture.node)
         request = state.pending.request
         binding = store._waiver_binding(state, "task_review")
@@ -93,7 +93,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
                   if e["kind"] == "role_invoked"
                   and json.loads(e["payload_json"]).get("purpose") == "task_review"]
         self.assertEqual(before, [])
-        store.resolve_decision("run", "waive_once")
+        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"])
         resumed = store.get_repair_state(fixture.node)
         request = resumed.pending.request
         self.assertNotEqual(request.review_id, previous_review_id)
@@ -122,7 +122,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_law3_waiver_verdict_comes_from_fresh_review(self):
         fixture, store, _ = await self.blocked_candidate()
-        store.resolve_decision("run", "waive_once")
+        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"])
         request = store.get_repair_state(fixture.node).pending.request
 
         def reply(_file, state):
@@ -169,7 +169,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_law4_subscription_lock_and_unauthorized_providers_block_waiver(self):
         fixture, store, _ = await self.blocked_candidate()
-        store.resolve_decision("run", "waive_once")
+        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"])
         engine = fixture.case.engine
         guard = engine._separation_guard("run", "T1", "M1")
         guard.allow_same_model_once = True
@@ -217,7 +217,7 @@ class WaiverRuleNegativeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_law5_waiver_audit_requires_single_matching_event(self):
         fixture, store, _ = await self.blocked_candidate()
-        store.resolve_decision("run", "waive_once")
+        store.resolve_decision("run", "waive_once", decision_id=store.list_open_decisions("run")[0]["decision_id"])
         request = store.get_repair_state(fixture.node).pending.request
         await fixture.execute(["PASS"], True)
         events = store.get_events("run", limit=-1)

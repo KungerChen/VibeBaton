@@ -159,8 +159,36 @@ export function cleanHumanPrompt(raw: string, taskId?: string): string {
   return cleaned || raw.trim();
 }
 
+const SEPARATION_OPTION_COPY: Record<'reassign_reviewer' | 'waive_once' | 'redo' | 'abort', Omit<GuidedDecisionOption, 'id'>> = {
+  reassign_reviewer: {
+    label_en: 'Reassign reviewer',
+    label_zh: '改派其他审核模型',
+    hint_en: 'Keep the current candidate and review budget, and switch the reviewer to a different model.',
+    hint_zh: '保留当前候选和修复次数，改用其他模型继续审核。',
+  },
+  waive_once: {
+    label_en: 'Waive once for this review',
+    label_zh: '仅本次豁免',
+    hint_en: 'Allow same-model review for this exact candidate and round only; recorded in audit and signoff.',
+    hint_zh: '仅对当前候选和轮次单次放行同模审核，写入审计并标注在签收页与战报。',
+  },
+  redo: {
+    label_en: 'Redo this node',
+    label_zh: '重做当前节点',
+    hint_en: 'Re-run only this node to produce a fresh candidate without affecting other nodes.',
+    hint_zh: '仅重做当前节点生成新候选，不影响其他任务。',
+  },
+  abort: {
+    label_en: 'Abort run',
+    label_zh: '中止运行',
+    hint_en: 'Stop the run here without waiving review separation.',
+    hint_zh: '在此中止运行，不放行同模审核。',
+  },
+};
+
 function isRunDecision(value: string): value is RunDecision {
-  return value === 'approve' || value === 'reject';
+  return value === 'approve' || value === 'reject'
+    || value === 'reassign_reviewer' || value === 'waive_once' || value === 'redo' || value === 'abort';
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -182,7 +210,24 @@ function readText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function normalizeOption(value: unknown): GuidedDecisionOption | null {
+function normalizeOption(value: unknown, optionLabels?: Record<string, unknown> | null): GuidedDecisionOption | null {
+  if (typeof value === 'string') {
+    const id = value.trim();
+    if (!isRunDecision(id)) return null;
+    const rawLabel = optionLabels && isRecord(optionLabels[id]) ? optionLabels[id] : null;
+    const fallback = id in SEPARATION_OPTION_COPY
+      ? SEPARATION_OPTION_COPY[id as keyof typeof SEPARATION_OPTION_COPY]
+      : null;
+    const labelEn = readText(rawLabel?.en) || fallback?.label_en || id;
+    const labelZh = readText(rawLabel?.zh) || fallback?.label_zh || labelEn;
+    return {
+      id,
+      label_en: labelEn,
+      label_zh: labelZh,
+      hint_en: fallback?.hint_en ?? '',
+      hint_zh: fallback?.hint_zh ?? '',
+    };
+  }
   if (!isRecord(value)) return null;
   const id = readText(value.id);
   // Drop choices POST /api/runs/<id>/resolve would refuse with HTTP 400.
@@ -198,10 +243,10 @@ function normalizeOption(value: unknown): GuidedDecisionOption | null {
   };
 }
 
-function readOptions(value: unknown): GuidedDecisionOption[] {
+function readOptions(value: unknown, optionLabels?: Record<string, unknown> | null): GuidedDecisionOption[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => {
-    const option = normalizeOption(entry);
+    const option = normalizeOption(entry, optionLabels);
     return option ? [option] : [];
   });
 }
@@ -277,10 +322,10 @@ export function decisionReasonNotice(detail: OpenDecisionDetail | undefined, loc
 export function hasExplicitOptions(event: unknown): boolean {
   const row = parseRecord(event);
   if (!row) return false;
-  if (readOptions(row.options).length > 0) return true;
+  if (readOptions(row.options, parseRecord(row.option_labels)).length > 0) return true;
   for (const key of ['payload', 'payload_json'] as const) {
     const payload = parseRecord(row[key]);
-    if (readOptions(payload?.options).length > 0) return true;
+    if (readOptions(payload?.options, parseRecord(payload?.option_labels)).length > 0) return true;
   }
   return false;
 }
@@ -289,12 +334,12 @@ export function optionsFromEvent(event: unknown): GuidedDecisionOption[] {
   const row = parseRecord(event);
   if (!row) return defaultOptions();
 
-  const direct = readOptions(row.options);
+  const direct = readOptions(row.options, parseRecord(row.option_labels));
   if (direct.length > 0) return direct;
 
   for (const key of ['payload', 'payload_json'] as const) {
     const payload = parseRecord(row[key]);
-    const options = readOptions(payload?.options);
+    const options = readOptions(payload?.options, parseRecord(payload?.option_labels));
     if (options.length > 0) return options;
   }
 

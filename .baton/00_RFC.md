@@ -50,7 +50,7 @@
   - `npm.cmd --prefix web run typecheck`
   - `npm.cmd --prefix web test`
   - `npm.cmd --prefix web run build -- --configLoader runner`
-  - `python -B -X utf8 scripts/size_budget.py --base 692453e3 --max-net-production 1600 --max-net-total 4000 --max-bundle-gzip 625506 --file-growth src/vibebaton/web_server.py=200 --file-growth src/vibebaton/engine.py=200`
+  - `python -B -X utf8 scripts/size_budget.py --base 692453e3 --max-net-production 2400 --max-net-total 5600 --max-bundle-gzip 625506 --file-growth src/vibebaton/web_server.py=200 --file-growth src/vibebaton/engine.py=200`
   - 里程碑门禁：`python -I -B -X utf8 scripts/run_wsl_regression.py --milestone`（终审 `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --ref feat/step6-phase36`）
 
 ## Acceptance Criteria

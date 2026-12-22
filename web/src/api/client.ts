@@ -135,7 +135,7 @@ type WirePricingSyncResponse = Omit<PricingSyncResponse, 'catalog'> & {
   catalog: WirePricingStatusResponse;
 };
 
-export type RunDecision = 'approve' | 'reject';
+export type RunDecision = 'approve' | 'reject' | 'reassign_reviewer' | 'waive_once' | 'redo' | 'abort';
 
 /** `plan_signoff` comes from the launch option to pause after planning; it is not an approval gate. */
 export type DecisionKind = Exclude<ApprovalGate, 'final_merge'> | 'merge_conflict' | 'general' | 'plan_signoff';

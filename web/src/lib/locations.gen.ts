@@ -662,7 +662,7 @@ const LOCATION_ROWS: readonly LocationRow[] = [
   },
   {
     "id": "blueprint.launch-confirm.review-separation",
-    "parent": "blueprint.launch-confirm",
+    "parent": "page.blueprint",
     "kind": "group",
     "label_zh": "审核分离策略",
     "label_en": "Review separation policy",

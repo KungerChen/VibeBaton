@@ -568,14 +568,17 @@ def _preflight_review_separation(
     if _unresolved_separation_roles(lineup, readiness):
         return lineup, _REVIEW_SEPARATION_INCOMPLETE_NOTE
     activation, models = _recommendation_activation(lineup, readiness)
-    if not activation.active:
-        return lineup, None
     reviewer = _lineup_model_parts(lineup, "milestone_reviewer", readiness)
     if reviewer is None:
         return lineup, _REVIEW_SEPARATION_INCOMPLETE_NOTE
     provider, model = reviewer
     reviewer_key = review_separation.identity_key(provider, model, models=models)
-    if not _reviewer_conflicts(reviewer_key, activation):
+    has_conflict = (
+        bool(_reviewer_conflicts(reviewer_key, activation))
+        if activation.active
+        else (reviewer_key in activation.exec_models and _reviewer_replacement(readiness, models, activation.exec_models) is not None)
+    )
+    if not has_conflict:
         return lineup, None
     if preserve_custom:
         return lineup, _REVIEW_SEPARATION_NOTE

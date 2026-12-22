@@ -184,7 +184,7 @@ class ApprovalPolicyConfigTests(_ApprovalPolicyWebCase):
     def test_roles_reads_and_writes_the_normalized_policy(self) -> None:
         status, _, initial = self.get(_CONFIG_ROLES)
         self.assertEqual(status, 200, initial)
-        self.assertEqual(initial["policies"], {"approval_policy": {"gates": list(_SMART_GUARD), "preset": "smart_guard"}})
+        self.assertEqual(initial["policies"]["approval_policy"], {"gates": list(_SMART_GUARD), "preset": "smart_guard"})
 
         # A formatted legacy array on disk must be replaced as a whole.
         original = self.config_path.read_text(encoding="utf-8").replace(
@@ -202,12 +202,12 @@ class ApprovalPolicyConfigTests(_ApprovalPolicyWebCase):
                 expected_policy = {"approval_policy": {"gates": list(gates), "preset": preset}}
                 status, _, body = self.send_json(_CONFIG_ROLES, {"policies": {"approval_policy": raw}})
                 self.assertEqual(status, 200, body)
-                self.assertEqual(body["policies"], expected_policy)
+                self.assertEqual(body["policies"]["approval_policy"], expected_policy["approval_policy"])
                 contents = self.config_path.read_bytes()
                 self.assertEqual(tomllib.loads(contents.decode("utf-8")), expected)
                 expected_line = f'"require_human_approval_at" = {json.dumps(gates)} # keep this comment\r\n'
                 self.assertIn(expected_line.encode("utf-8"), contents)
-                self.assertEqual(self.get(_CONFIG_ROLES)[2]["policies"], expected_policy)
+                self.assertEqual(self.get(_CONFIG_ROLES)[2]["policies"]["approval_policy"], expected_policy["approval_policy"])
 
     def test_roles_rejects_invalid_policy_without_writing_config(self) -> None:
         original = self.config_path.read_bytes()

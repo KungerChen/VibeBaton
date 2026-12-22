@@ -2064,9 +2064,10 @@ class StateStore:
             frozen = selection.pop("_review_separation_snapshot", None)
             if frozen is not None:
                 self.save_review_separation_snapshot(run_id, *frozen, conn=conn)
-            if approval_policy is not None:
-                selection["approval_policy"] = {"gates": list(approval_policy.gates), "preset": approval_policy.preset}
-            self._log_event_in_conn(conn, run_id, "guided_launch_selection", payload=selection)
+            if selection or "_review_separation_snapshot" not in guided_launch_selection:
+                if approval_policy is not None:
+                    selection["approval_policy"] = {"gates": list(approval_policy.gates), "preset": approval_policy.preset}
+                self._log_event_in_conn(conn, run_id, "guided_launch_selection", payload=selection)
 
     def claim_run_execution(self, run_id: str) -> str:
         """Claim an executor across processes; reap dead-process locks safely."""
@@ -4114,11 +4115,11 @@ class StateStore:
         An exact path request is approved only by a human who names the decision, the policy
         version, an idempotency key and the digest of the stored request.
         """
-        if decision == "waive_once" and (source != "human" or auto_approve_same_kind):
+        if decision == "waive_once" and (source != "human" or auto_approve_same_kind or decision_id is None):
             self.log_event(run_id, "review_separation_waive_rejected", actor="engine",
                            payload=dict(decision_id=decision_id, source=source,
                                         auto_approve_same_kind=auto_approve_same_kind))
-            raise ValueError("Only an explicit human decision can waive review separation")
+            raise ValueError("Only an explicit human decision with decision_id can waive review separation")
         _validate_policy_version(expected_policy_version)
         named = decision_id is not None
         if idempotency_key is not None:
@@ -4872,7 +4873,7 @@ class StateStore:
 
     def record_node_models(
         self, run_id: str, node_kind: Literal["task", "milestone"], target_id: str,
-        models: dict[str, str | None], *, message: str,
+        models: dict[str, str | None], *, message: str, review_only: bool = False,
     ) -> Literal["recorded", "not_found", "not_editable"]:
         """Append a node's complete model choice in the transaction that checks the node can still use it.
 
@@ -4896,10 +4897,16 @@ class StateStore:
                 ).fetchone()
             if row is None:
                 return "not_found"
-            if (
-                row["status"] not in (TaskStatus.PENDING, TaskStatus.COOLDOWN) if node_kind == "task"
-                else row["status"] in (TaskStatus.PASSED, TaskStatus.FAILED, TaskStatus.SKIPPED)
-            ):
+            if node_kind == "task":
+                editable = row["status"] in (TaskStatus.PENDING, TaskStatus.COOLDOWN)
+                if not editable and row["status"] == TaskStatus.WAITING_HUMAN and review_only:
+                    editable = any(
+                        d["task_id"] == target_id and self._opening_reason(conn, d) == rs.ERROR_UNSATISFIABLE
+                        for d in self._list_open_decisions_in_conn(conn, run_id)
+                    )
+                if not editable:
+                    return "not_editable"
+            elif row["status"] in (TaskStatus.PASSED, TaskStatus.FAILED, TaskStatus.SKIPPED):
                 return "not_editable"
             self._log_event_in_conn(
                 conn, run_id, "node_model_updated", actor="human", message=message,

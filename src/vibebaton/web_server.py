@@ -7369,7 +7369,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except diagnosis.DiagnosisError as exc:
             self._send_json(400, {"error": str(exc), "code": exc.code})
             return
-        if "review_model" in changed:
+        if changed:
             changes = {"node_kind": node_kind, "target_id": target_id, **models}
             try:
                 preview = self._node_preview(run, changes, for_write=True)
@@ -7383,7 +7383,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 return
         chosen = [f"{key.replace('_model', ' model')} set to {value}" for key, value in models.items() if value is not None]
         message = f"{target_id} {', '.join(chosen)}" if chosen else f"{target_id} models reset to defaults"
-        outcome = store.record_node_models(run_id, node_kind, target_id, models, message=message)
+        outcome = store.record_node_models(
+            run_id, node_kind, target_id, models, message=message, review_only=(changed == ["review_model"]),
+        )
         if outcome == "not_found":
             self._send_json(404, {"error": f"Unknown {node_kind} {target_id!r} in run {run_id!r}"})
             return
@@ -7545,6 +7547,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             panel, warnings = self._preflight(run["mode"], lineup if managed else None,
                                               model_overrides=unmanaged_overrides)
         selection: dict[str, Any] = {"lineup": lineup, "preset": preset} if managed else {}
+        parent_sep = store.load_review_separation_snapshot(run_id)
+        if parent_sep[0] != "relaxed" or parent_sep[1].active:
+            selection["_review_separation_snapshot"] = parent_sep
+        if "review_separation" in choices:
+            selection["review_separation"] = choices["review_separation"]
         if store.unattended_snapshot(run_id):
             if unattended is not None and (not isinstance(unattended, dict) or unattended.keys() - {"confirmation"}):
                 raise _BadRequest("Only the inherited budget can be confirmed on a revision")

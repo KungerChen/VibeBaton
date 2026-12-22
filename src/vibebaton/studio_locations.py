@@ -207,7 +207,7 @@ LOCATIONS: tuple[StudioLocation, ...] = (
     _entry("run.signoff.rollback-preview", "run.signoff", "dialog", "回退预览", "Rollback preview", assistant="never"),
     _entry("blueprint.launch-confirm", "page.blueprint", "dialog", "发车确认", "Confirm launch", assistant="never"),
     _entry("blueprint.cross-review-confirm", "page.blueprint", "dialog", "交叉审阅确认", "Confirm cross-review", assistant="never"),
-    _entry("blueprint.launch-confirm.review-separation", "blueprint.launch-confirm", "group",
+    _entry("blueprint.launch-confirm.review-separation", "page.blueprint", "group",
            "审核分离策略", "Review separation policy", assistant="never"),
     _entry("run.build.review-separation", "run.build", "group",
            "节点模型冲突", "Node model conflicts", assistant="never"),

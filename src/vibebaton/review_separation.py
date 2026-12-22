@@ -466,7 +466,7 @@ def projected_reviews(plan: "PlanDAG", cfg: "BatonConfig", overrides: dict[str, 
                     if provider:
                         key = identity_key(provider.name, writer.model, models=model_catalog.BUNDLED_MODELS)
                         projected.records.extend((WriterRecord("task", node.id, key, "execute", False),
-                                                  WriterRecord("milestone", milestone.id, key, "execute", False)))
+                                                  WriterRecord("milestone", milestone.id, key, "execute", True)))
             role = node.reviewer_role
             if role not in cfg.roles or is_human_gate_role(role):
                 continue
