@@ -450,6 +450,39 @@ class WebServerRemoteAuthTests(GuidedApiTestCase):
         self.server.remote_auth.update_config(allow_plaintext_lan=True)
         self.assertTrue(fake._transport_allowed())
 
+    def test_turning_remote_access_off_refuses_other_computers_at_once(self) -> None:
+        # The socket keeps its 0.0.0.0 bind until a restart and pairing is off too, so a LAN peer that
+        # claims Host: 127.0.0.1 must be refused by its address.
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("VIBEBATON_ALLOW_REMOTE", None)
+        self.server.remote_auth.update_config(enabled=True, allow_plaintext_lan=True)
+        with patch.object(web_server._CanvasRequestHandler, "_client_ip", return_value="192.168.1.77"):
+            self.assertEqual(self._raw_http("GET", "/api/runs")[0], 401)
+            self.server.remote_auth.update_config(enabled=False)
+            for method, path in (("GET", "/api/runs"), ("GET", "/api/health"), ("GET", "/"), ("OPTIONS", "/api/runs"),
+                                 ("POST", "/api/runs/run-1/resolve")):
+                with self.subTest(method=method, path=path):
+                    status, _, body = self._raw_http(method, path, body={} if method == "POST" else None)
+                    self.assertEqual((status, body), (403, {"error": "Remote access is off"}))
+            # The documented opt-in for an open network keeps working.
+            os.environ["VIBEBATON_ALLOW_REMOTE"] = "1"
+            self.assertEqual(self._raw_http("GET", "/api/runs")[0], 200)
+            del os.environ["VIBEBATON_ALLOW_REMOTE"]
+        self.assertEqual(self._raw_http("GET", "/api/runs")[0], 200)
+
+    def test_turning_remote_access_off_ends_a_stream_already_open(self) -> None:
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("VIBEBATON_ALLOW_REMOTE", None)
+        self.server.remote_auth.update_config(enabled=True, allow_plaintext_lan=True)
+        code = self.server.remote_auth.create_pairing_code("http://192.168.1.10:7860")["pairing_code"]
+        token, _ = self.server.remote_auth.exchange_pairing_code(code, client_ip="192.168.1.77")
+        with patch.object(web_server._CanvasRequestHandler, "_client_ip", return_value="192.168.1.77"):
+            request = Request(self.base + "/api/runs/stream", headers={"Cookie": f"{web_auth.COOKIE_NAME}={token}"})
+            with urlopen(request, timeout=6) as stream:
+                self.assertEqual(stream.readline(), b"event: snapshot\n")
+                self.server.remote_auth.update_config(enabled=False)
+                stream.read()  # Times out if the server keeps the stream open.
+
 
 if __name__ == "__main__":
     unittest.main()

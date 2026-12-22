@@ -3844,7 +3844,21 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         } - {"", "0.0.0.0", "::"}
         return normalized_host in allowed_bounds
 
+    def _from_network_while_off(self) -> bool:
+        """Whether another computer is asking although remote access is off.
+
+        Turning it off ends pairing too, but the socket keeps its 0.0.0.0 bind until a restart, and any LAN
+        peer can claim a loopback Host. A proxy the user runs on this computer still connects from loopback.
+        """
+        return (
+            not web_auth.is_loopback_ip(self._client_ip())
+            and not self.server.remote_auth.is_enabled()
+            and os.environ.get("VIBEBATON_ALLOW_REMOTE") != "1"
+        )
+
     def _forbidden_reason(self) -> str | None:
+        if self._from_network_while_off():
+            return "Remote access is off"
         if not self._host_allowed():
             return "Host header is not a loopback address"
         origin = self.headers.get("Origin")
@@ -6490,7 +6504,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             grace = self.server.exit_on_disconnect_sec
             wait_step = min(1.0, max(0.05, grace / 3.0)) if grace is not None else 1.0
             while not self.server.shutdown_event.wait(wait_step):
-                if grace is not None and _is_socket_closed(self.connection):
+                if self._from_network_while_off() or (grace is not None and _is_socket_closed(self.connection)):
                     break
                 if expected is not None:
                     with self.server.config_lock:
