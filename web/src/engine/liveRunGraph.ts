@@ -1043,7 +1043,7 @@ export function buildLiveRunGraph(
   nodes.push({
     id: gateId,
     type: 'human_gate_node',
-    label: locale === 'en' ? 'L0 Final Gate' : 'L0 终审合入',
+    label: locale === 'en' ? 'L0 Final Gate' : 'L0 验收并合并',
     role: 'brainstorm_and_final_gate',
     position: { x: milestoneX, y: 120 },
     config: { provider: gateAssign.provider, model: gateAssign.model },

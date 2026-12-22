@@ -25,7 +25,7 @@ function createDock() {
   const render = (props: Partial<ActionDockProps> = {}) => renderUI(createElement(ActionDock, {
     summary: createElement('span', null, '摘要内容'),
     secondaryActions: createElement(Button, { variant: 'secondary', size: 'sm', onClick: secondaryClick }, '次级动作'),
-    primary: { label: '发车', onClick: launch }, ...props,
+    primary: { label: '开始施工', onClick: launch }, ...props,
   }));
   const root = () => collectElements(doc.body, el => el.className.split(/\s+/).includes('action-dock'))[0];
   const summary = () => collectElements(doc.body, el => el.className.split(/\s+/).includes('action-dock__summary'))[0];
@@ -48,7 +48,7 @@ test('摘要、次级动作与唯一主操作分层渲染，让位后移除 data
   const primaries = () => collectElements(ui.root(), el => el.getAttribute('data-primary') === 'true');
   expect(primaries()).toHaveLength(1);
   expect(primaries()[0] === ui.primary()).toBe(true);
-  expect(ui.primary().textContent).toBe('发车');
+  expect(ui.primary().textContent).toBe('开始施工');
   expect(ui.primary().getAttribute('aria-disabled')).toBeNull();
   expect(ui.primary().getAttribute('aria-haspopup')).toBeNull();
   expect(ui.primary().getAttribute('aria-expanded')).toBeNull();
@@ -67,12 +67,12 @@ test('摘要、次级动作与唯一主操作分层渲染，让位后移除 data
 
 const REASONS: Array<[string, NonNullable<ReactNode>, string]> = [
   ['阻塞', '缺少 Git 仓库', '缺少 Git 仓库'],
-  ['冷却', createElement('span', null, '渠道冷却中：还需 60 秒'), '渠道冷却中：还需 60 秒'],
+  ['冷却', createElement('span', null, '服务商冷却中：还需 60 秒'), '服务商冷却中：还需 60 秒'],
 ];
 
 test.each(REASONS)('%s原因弹层支持点击、键盘与重复收起，并保持 aria 关联', async (_kind, reason, text) => {
   const ui = createDock();
-  await ui.render({ primary: { label: '发车', reason } });
+  await ui.render({ primary: { label: '开始施工', reason } });
 
   expect(ui.primary().getAttribute('aria-disabled')).toBe('true');
   expect(ui.primary().getAttribute('aria-haspopup')).toBe('dialog');
@@ -87,7 +87,7 @@ test.each(REASONS)('%s原因弹层支持点击、键盘与重复收起，并保�
   expect(panel.parentNode).toBe(ui.doc.body);
   expect(panel.className).toContain('action-dock__reason');
   expect(panel.getAttribute('id')).toBeTruthy();
-  expect(panel.getAttribute('aria-label')).toBe('发车');
+  expect(panel.getAttribute('aria-label')).toBe('开始施工');
   expect(panel.textContent).toBe(text);
   const panelId = panel.getAttribute('id');
   expect(ui.primary().getAttribute('aria-expanded')).toBe('true');
@@ -137,12 +137,12 @@ test.each(REASONS)('%s原因弹层支持点击、键盘与重复收起，并保�
   expect(ui.panels()).toHaveLength(0);
 });
 
-test('阻塞、冷却、忙碌下真实发车回调零调用，就绪时一次操作只触发一次', async () => {
+test('阻塞、冷却、忙碌下真实开始施工回调零调用，就绪时一次操作只触发一次', async () => {
   const ui = createDock();
   const launch = vi.fn();
-  const withReason = (reason: ReactNode) => ({ label: '发车', reason, onClick: launch }) as unknown as Primary;
+  const withReason = (reason: ReactNode) => ({ label: '开始施工', reason, onClick: launch }) as unknown as Primary;
 
-  await ui.render({ primary: { label: '发车', onClick: launch, disabled: true } });
+  await ui.render({ primary: { label: '开始施工', onClick: launch, disabled: true } });
   expect(ui.primary().hasAttribute('disabled')).toBe(true);
   expect(ui.primary().getAttribute('aria-busy')).toBe('true');
   await click(ui.primary());
@@ -161,15 +161,15 @@ test('阻塞、冷却、忙碌下真实发车回调零调用，就绪时一次�
   expect(ui.panels()).toHaveLength(0);
   expect(launch).not.toHaveBeenCalled();
 
-  await ui.render({ primary: withReason('渠道冷却中，还需 60 秒') });
+  await ui.render({ primary: withReason('服务商冷却中，还需 60 秒') });
   await click(ui.primary());
-  expect(ui.panels()[0].textContent).toContain('渠道冷却中');
+  expect(ui.panels()[0].textContent).toContain('服务商冷却中');
   expect(launch).not.toHaveBeenCalled();
   await click(ui.primary());
   expect(ui.panels()).toHaveLength(0);
   expect(launch).not.toHaveBeenCalled();
 
-  await ui.render({ primary: { label: '发车', onClick: launch } });
+  await ui.render({ primary: { label: '开始施工', onClick: launch } });
   expect(ui.primary().getAttribute('aria-disabled')).toBeNull();
   await click(ui.primary());
   expect(launch).toHaveBeenCalledOnce();
@@ -179,12 +179,12 @@ test('主操作让位时收起原因弹层且不再争取主操作', async () =>
   const ui = createDock();
   const launch = vi.fn();
   const reason = '等待确认层确认';
-  await ui.render({ primary: { label: '发车', reason, onClick: launch } as unknown as Primary });
+  await ui.render({ primary: { label: '开始施工', reason, onClick: launch } as unknown as Primary });
   await click(ui.primary());
   expect(ui.panels()).toHaveLength(1);
   expect(ui.primary().getAttribute('aria-expanded')).toBe('true');
 
-  await ui.render({ primary: { label: '发车', reason, onClick: launch } as unknown as Primary, yieldPrimary: true, });
+  await ui.render({ primary: { label: '开始施工', reason, onClick: launch } as unknown as Primary, yieldPrimary: true, });
   expect(ui.panels()).toHaveLength(0);
   expect(ui.primary().getAttribute('data-primary')).toBeNull();
   expect(collectElements(ui.root(), el => el.getAttribute('data-primary') === 'true')).toHaveLength(0);
@@ -197,7 +197,7 @@ test('主操作让位时收起原因弹层且不再争取主操作', async () =>
   expect(launch).not.toHaveBeenCalled();
 
   const readyLaunch = vi.fn();
-  await ui.render({ primary: { label: '发车', onClick: readyLaunch }, yieldPrimary: true });
+  await ui.render({ primary: { label: '开始施工', onClick: readyLaunch }, yieldPrimary: true });
   expect(ui.primary().getAttribute('data-primary')).toBeNull();
   expect(ui.primary().getAttribute('aria-disabled')).toBeNull();
   expect(ui.primary().getAttribute('aria-expanded')).toBeNull();
@@ -207,7 +207,7 @@ test('主操作让位时收起原因弹层且不再争取主操作', async () =>
 
 test('点击外部区域时关闭原因弹层以保持浮层互斥', async () => {
   const ui = createDock();
-  await ui.render({ primary: { label: '发车', reason: '渠道冷却中' } });
+  await ui.render({ primary: { label: '开始施工', reason: '服务商冷却中' } });
   await click(ui.primary());
   expect(ui.panels()).toHaveLength(1);
   await act(async () => {

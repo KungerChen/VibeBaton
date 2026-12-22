@@ -190,7 +190,7 @@ def _preview_role_model(params: dict[str, object], ctx: ActionContext) -> Previe
     rows: list[PreviewRow] = []
     if "provider" in params and params["provider"] != before_provider:
         rows.append({
-            "label": "提供方" if ctx.language == "zh" else "Provider",
+            "label": "服务商" if ctx.language == "zh" else "Provider",
             "before": before_provider,
             "after": params["provider"],
         })

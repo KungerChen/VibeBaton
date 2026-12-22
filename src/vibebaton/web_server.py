@@ -41,6 +41,7 @@ from . import (
     handoff, live_output, model_catalog, model_upgrades, panel_ranking, presets, pricing, pty_quota_probe,
     rfc_format, run_queries, scene_mode, signoff_diff,
     studio_settings,
+    studio_storage,
     studio_startup,
     translation, web_assistant, web_assistant_memory, web_assistant_profile, web_auth, web_diagnosis, web_opencode,
     web_notifications, web_unattended, web_workspace_create,
@@ -188,6 +189,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/assistant/export"), "_post_assistant_export"),
     ("GET", re.compile(r"/api/assistant/profile"), "_get_assistant_profile"),
     ("PUT", re.compile(r"/api/assistant/profile"), "_put_assistant_profile"),
+    ("POST", re.compile(r"/api/assistant/profile/preview"), "_post_assistant_profile_preview"),
     ("GET", re.compile(r"/api/pricing"), "_get_pricing"),
     ("POST", re.compile(r"/api/pricing/sync"), "_post_pricing_sync"),
     ("PUT", re.compile(r"/api/pricing/custom"), "_put_pricing_custom"),
@@ -221,6 +223,9 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/cli-registry/scan"), "_post_cli_registry_scan"),
     ("GET", re.compile(r"/api/studio-settings"), "_get_studio_settings"),
     ("PUT", re.compile(r"/api/studio-settings"), "_put_studio_settings"),
+    ("GET", re.compile(r"/api/studio-settings/storage"), "_get_studio_storage"),
+    ("PUT", re.compile(r"/api/studio-settings/storage"), "_put_studio_storage"),
+    ("POST", re.compile(r"/api/studio-settings/storage/(pick|open)"), "_post_studio_storage"),
     ("GET", re.compile(r"/api/studio-settings/regression"), "_get_regression_settings"),
     ("PUT", re.compile(r"/api/studio-settings/regression"), "_put_regression_settings"),
     ("GET", re.compile(r"/api/studio-settings/pty-quota"), "_get_pty_quota_settings"),
@@ -592,7 +597,7 @@ def _save_lineup_profile(
     roles: dict[str, str],
     model_overrides: dict[str, str],
     profile_id: str | None = None,
-    panelists: list[dict[str, str]] | None = None,
+    panelists: list[dict[str, str]] | None = None, *, create_only: bool = False,
 ) -> dict[str, Any]:
     clean_name = name.strip()
     if not clean_name:
@@ -606,6 +611,8 @@ def _save_lineup_profile(
         profiles: list[dict[str, Any]] = store["profiles"]
         named = next((p for p in profiles if p["name"].casefold() == clean_name.casefold()), None)
         existing = named
+        if create_only and named is not None:
+            raise _LineageError("LINEUP_NAME_TAKEN", "Another lineup profile already uses this name")
         if profile_id:
             existing = next((p for p in profiles if p["id"] == profile_id), None)
             if existing is None:
@@ -888,7 +895,11 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     # The assistant configuration stores the API key and names the endpoint the server will call.
     "_put_assistant_config",
     "_post_assistant_probe",
+    "_post_assistant_profile_preview",
     "_post_studio_restart",
+    "_get_studio_storage",
+    "_put_studio_storage",
+    "_post_studio_storage",
     "_get_regression_settings",
     "_put_regression_settings",
     "_get_pty_quota_settings",
@@ -1145,6 +1156,7 @@ class _OpenDecision(TypedDict):
     candidate_id: NotRequired[str]
     repair_paths: NotRequired[dict[str, Any]]
     repair_paths_digest: NotRequired[str]
+    prompt: NotRequired[str]
 
 
 class _RunApprovalState(TypedDict):
@@ -1974,7 +1986,7 @@ def _open_local_path(target: Path, *, reveal: bool = False) -> None:
         subprocess.Popen(["xdg-open", str(open_target)], shell=False)
 
 
-def _pick_workspace_directory(initial_dir: Path) -> str | None:
+def _pick_workspace_directory(initial_dir: Path, title: str = "Choose Project Folder — VibeBaton Studio") -> str | None:
     """Open the OS native folder picker dialog in front of active windows and return the path or None."""
     start = str(initial_dir)
     if sys.platform == "win32":
@@ -1991,7 +2003,7 @@ def _pick_workspace_directory(initial_dir: Path) -> str | None:
                 chosen = filedialog.askdirectory(
                     parent=root,
                     initialdir=start,
-                    title="Choose Project Folder — VibeBaton Studio",
+                    title=title,
                     mustexist=True,
                 )
             finally:
@@ -2001,7 +2013,7 @@ def _pick_workspace_directory(initial_dir: Path) -> str | None:
             ps_script = (
                 "Add-Type -AssemblyName System.Windows.Forms; "
                 "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
-                "$dlg.Description = 'Choose Project Folder — VibeBaton Studio'; "
+                "$dlg.Description = $env:VIBEBATON_DIALOG_TITLE; "
                 "$dlg.UseDescriptionForTitle = $true; "
                 "$dlg.SelectedPath = $env:VIBEBATON_INITIAL_DIR; "
                 "$owner = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; "
@@ -2010,7 +2022,7 @@ def _pick_workspace_directory(initial_dir: Path) -> str | None:
             )
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
-                env={**os.environ, "VIBEBATON_INITIAL_DIR": start},
+                env={**os.environ, "VIBEBATON_INITIAL_DIR": start, "VIBEBATON_DIALOG_TITLE": title},
                 capture_output=True,
                 text=True,
                 timeout=180,
@@ -2671,13 +2683,13 @@ def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> 
         payload = {
             "decision_id": row["decision_id"], "decision_kind": row["decision_kind"],
             "milestone_id": row["milestone_id"], "task_id": row["task_id"], "candidate_sha": row["candidate_sha"],
-            **{key: event[key] for key in ("reason", *DECISION_DETAIL_KEYS, *_DECISION_BINDING_KEYS) if key in event},
+            **{key: event[key] for key in ("reason", "prompt", *DECISION_DETAIL_KEYS, *_DECISION_BINDING_KEYS) if key in event},
         }
         if event.get("reason") == "review_separation_unsatisfiable":
             payload["options"] = event.get("options", [])
             if "waive_once" in payload["options"]:
                 payload["option_labels"] = {"waive_once": {
-                    "zh": "仅本次允许同模型独立审核", "en": "Allow a separate review by the same model once",
+                    "zh": "仅本次允许同模型独立评审", "en": "Allow a separate review by the same model once",
                 }}
         payloads.append(cast(_OpenDecision, payload))
     return payloads
@@ -2790,7 +2802,7 @@ _TASK_STATUS_PHRASES_ZH = {
     "RUNNING": "正在开发中",
     "GATE_CHECKING": "正在运行自动检查",
     "REVIEWING": "正在接受评审",
-    "COOLDOWN": "正在等待模型供应方冷却",
+    "COOLDOWN": "正在等待模型服务商冷却",
     "WAITING_HUMAN": "需要你的决定",
     "PASSED": "已完成并通过了所有检查",
     "FAILED": "执行失败",
@@ -3623,6 +3635,8 @@ class _CanvasHTTPServer(ThreadingHTTPServer):
     startup_runtime: dict | None = None
     startup_proof: str = ""
     allow_reuse_address = sys.platform != "win32"
+    # The default backlog of 5 refuses connections when several Studio tabs open at once.
+    request_queue_size = 128
 
     repo_path: Path
     loader: HotReloadConfig
@@ -4624,7 +4638,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(*web_assistant.get_models(self.server))
 
     def _get_assistant_usage(self) -> None:
-        self._send_json(*web_assistant.get_usage(self.server))
+        self._send_json(*web_assistant.get_usage(self.server, parse_qs(urlsplit(self.path).query)))
 
     def _get_assistant_quota(self) -> None:
         local_desktop = self._is_trusted_local_request()
@@ -4713,6 +4727,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _put_assistant_profile(self) -> None:
         self._send_json(*web_assistant_profile.put_profile(self.server, self._read_json_body(optional=True)))
+
+    def _post_assistant_profile_preview(self) -> None:
+        self._send_json(*web_assistant.post_profile_preview(self.server, self._read_json_body()))
 
     def _get_pricing(self) -> None:
         with self.server.config_lock:
@@ -4878,6 +4895,44 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _get_studio_settings(self) -> None:
         self._send_json(200, studio_settings.load(self.server.credentials_path))
+
+    def _get_studio_storage(self) -> None:
+        self._send_json(200, studio_storage.describe(self.server.credentials_path))
+
+    def _put_studio_storage(self) -> None:
+        payload = self._read_json_body()
+        if len(payload) != 1 or not set(payload) <= {"default_workspace", "data_dir"}:
+            raise _BadRequest("Send either default_workspace or data_dir")
+        credentials_path = self.server.credentials_path
+        try:
+            with self.server.config_lock:
+                if "default_workspace" in payload:
+                    studio_storage.save_default_workspace(credentials_path, payload["default_workspace"])
+                else:
+                    studio_storage.move_data_dir(credentials_path, payload["data_dir"], self.server.repo_path)
+        except ValueError as exc:
+            raise _BadRequest(str(exc)) from exc
+        except OSError as exc:
+            self._send_json(500, {"error": f"The folder could not be used: {exc}"})
+            return
+        self._send_json(200, studio_storage.describe(credentials_path))
+
+    def _post_studio_storage(self, action: str) -> None:
+        self._read_json_body(optional=True)
+        folder = self.server.credentials_path.parent
+        try:
+            if action == "open":
+                (getattr(self.server, "path_opener", None) or _open_local_path)(folder, reveal=False)
+                self._send_json(200, {"path": str(folder)})
+                return
+            picker = getattr(self.server, "folder_picker", None)
+            start = self.server.repo_path
+            # Used for the default project and for the data folder, so the title names neither.
+            picked = picker(start) if picker else _pick_workspace_directory(start, "Choose Folder — VibeBaton Studio")
+        except Exception as exc:
+            self._send_json(500, {"error": f"Folder dialog failed: {exc}"})
+            return
+        self._send_json(200, {"path": picked.strip() if picked and picked.strip() else None})
 
     def _get_regression_settings(self) -> None:
         self._send_regression_settings(studio_settings.regression_settings(self.server.credentials_path))
@@ -5237,7 +5292,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 {"roles": roles, "model_overrides": model_overrides}, catalog)[0]["model_overrides"]
             if panelists is not None:
                 panelists, _ = _normalize_panelists(panelists, catalog)
-            result = _save_lineup_profile(path, name, roles, model_overrides, profile_id, panelists=panelists)
+            result = _save_lineup_profile(path, name, roles, model_overrides, profile_id, panelists=panelists,
+                                          create_only=_request_flag(payload, "create_only"))
         except OSError:
             self._send_json(500, {"error": "Lineup profiles could not be saved"})
             return
@@ -7225,8 +7281,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 raise _BadRequest(str(exc)) from exc
         else:
             try:
-                result = store.record_human_decision(run_id, decision, note, task_id=task_id, preserve_pause=True)
-            except (ActiveRunError, RunTerminalError):
+                result = store.record_human_decision(run_id, decision, note, task_id=task_id, preserve_pause=True,
+                                                     require_single=True)
+            except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise
             except ValueError as exc:
                 raise _LineageError("RUN_STATE_CONFLICT", str(exc)) from exc
@@ -7660,6 +7717,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             chain, result_sha = self._lineage_chain(run)
             if result_sha is None:
                 raise _LineageError("RUN_STALE", "Run has no recorded result")
+            if reviewed_merge_sha not in (None, result_sha) and not store.unattended_snapshot(run_id):
+                raise _LineageError("BASE_MOVED", "The reviewed commit is no longer this run's result; review it again")
             base, root = run["base_ref"], chain[0]["start_sha"]
             base_head = resolve_ref_sha(repo, f"refs/heads/{base}")
             ancestor = _git(repo, "merge-base", "--is-ancestor", root, result_sha)
@@ -7876,6 +7935,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     merged_commit = web_unattended.confirm_target(
                         store, run_id, payload.get("reviewed_merge_sha"), pre_merge_head, source_head, squash)
                     backup_tag = create_backup_tag(repo, run_id, base_branch)
+                elif payload.get("reviewed_merge_sha") not in (None, source_head):
+                    raise _LineageError("BASE_MOVED", "The reviewed commit is no longer this run's result; review it again")
                 else:
                     merged_commit = squash()
                 approved = dict(backup_tag=backup_tag, base_branch=base_branch, dev_branch=dev_branch,

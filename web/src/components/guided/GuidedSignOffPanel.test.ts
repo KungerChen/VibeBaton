@@ -32,7 +32,7 @@ import { EvidenceMatrix, criteriaChangeNote } from './EvidenceMatrix';
 import { signOffDeliverablesFromSnapshot } from './GuidedWorkbench';
 import { SignOffOutcomeCard } from './SignOffOutcomeCard';
 import { LineageTimeMachine, type LineageTimeMachineProps } from './LineageTimeMachine';
-import type { RunDiffFile, RunDiffResponse } from '../../api/client';
+import type { GateReceipt, RunDiffFile, RunDiffResponse } from '../../api/client';
 import { SignoffDiffViewer, type SignoffDiffViewerProps } from './SignoffDiffViewer';
 import { summarizeRepairFailures } from './FailureRecoverySection';
 import { V1_REPAIR_EVENTS } from '../../engine/repairEvents.fixture';
@@ -127,7 +127,7 @@ async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}, probeCard
   props = defaultProps(overrides);
   function Probe() { view = useGuidedSignOffView(props);
     if (probeCard) {
-      const card = machine().outcomeCard;
+      const card = elements(view).find((item) => item.type === SignOffOutcomeCard);
       assert(isValidElement<Parameters<typeof SignOffOutcomeCard>[0]>(card));
       view = SignOffOutcomeCard(card.props);
     }
@@ -190,6 +190,12 @@ async function typeNote(value: string) {
 }
 
 function html() { return renderToStaticMarkup(view); }
+
+function barHtml() {
+  const node = elements(view).find((item) => item.props.className === 'guided-sign-off__bar');
+  assert(node, 'Expected the action bar');
+  return renderToStaticMarkup(node);
+}
 
 function confirmationHtml() {
   const group = machineElements().find((node) => node.props.role === 'group' && node.props['aria-label'] === en.m3.rollback.confirm);
@@ -553,17 +559,18 @@ test('shows completed and pending work first and responds to all three device st
   function card() {
     const markup = html();
     const start = markup.indexOf('data-signoff-outcome-card="true"');
-    const end = markup.indexOf('lineage-time-machine__rail', start);
+    const end = markup.indexOf('id="signoff-kpis"', start);
     expect(start).toBeGreaterThan(markup.indexOf('guided-sign-off__header'));
-    expect(start).toBeGreaterThan(markup.indexOf('class="guided-lineage-summary"'));
     expect(start).toBeLessThan(end);
+    expect(end).toBeLessThan(markup.indexOf('class="guided-lineage-summary"'));
     return markup.slice(start, end);
   }
   const original = card();
   expect(original).toContain('What was completed and what remains');
-  expect(original).toContain('href="#/settings/preferences"');
+  expect(original).toContain('href="#/settings/personalization"');
   expect(original).toContain('Add search');
   expect(original).toContain('Keyboard navigation');
+  expect(original).toContain(en.signOff.bar.criteria(0, 0, 1));
   expect(original).toContain('An automated check still needs to run');
   expect(original).not.toContain('M1-T1');
   expect(original).toContain('<ul');
@@ -671,7 +678,7 @@ describe('human interventions', () => {
     expect(markup).toContain(copy.kpiHumanInterventions);
     expect(markup).toContain('guided-sign-off__kpi-value">5</strong>');
     expect(interventionNote(markup))
-      .toBe('决策 3 · 运行控制 2；另有终审签收 1 次。' + copy.interventionExcludesNote);
+      .toBe('决策 3 · 运行控制 2；另有验收 1 次。' + copy.interventionExcludesNote);
     expect(copy.interventionExcludesNote).toBe('不含在 Studio 外手动改文件或操作 Git');
   });
 
@@ -682,7 +689,7 @@ describe('human interventions', () => {
         by_category: { decision: 0, failure_action: 0, run_control: 0, outcome: 0, policy: 0, scope_extension: 0 },
       } },
     })));
-    expect(interventionNote(markup)).toBe('全程无人值守；另有终审签收 1 次。不含在 Studio 外手动改文件或操作 Git');
+    expect(interventionNote(markup)).toBe('全程无人值守；另有验收 1 次。不含在 Studio 外手动改文件或操作 Git');
   });
 });
 
@@ -859,6 +866,117 @@ describe('merge outcomes', () => {
     expect(finalizer).toHaveBeenCalledTimes(2);
     await act(async () => { pendingOld.resolve(approval()); await pendingOld.promise; });
     await act(async () => { pendingNew.resolve({ ...approval(), run_id: 'run-new' }); await pendingNew.promise; });
+  });
+});
+
+describe('the bar at the bottom of the page', () => {
+  const bar = en.signOff.bar;
+  const receipt = (passed: boolean): GateReceipt => ({
+    event_id: 1, created_at: 1, scope: 'milestone', target_id: 'M1', command: 'npm test', exit_code: passed ? 0 : 1,
+    passed, output_tail: '', duration_sec: 1,
+  } as GateReceipt);
+  const passing: EvidenceCriterion = { index: 1, text: 'Tests pass.', state: 'receipt', result: 'passed', receipts: [receipt(true)], files: [] };
+  const failing: EvidenceCriterion = { index: 2, text: 'Types pass.', state: 'receipt', result: 'failed', receipts: [receipt(false)], files: [] };
+  const manual: EvidenceCriterion = { index: 3, text: 'A person reads it.', state: 'not_linked', result: null, receipts: [], files: [] };
+
+  async function mountWithEvidence(criteria: EvidenceCriterion[], runReceipts: GateReceipt[] = [],
+    overrides: Partial<GuidedSignOffPanelProps> = {}) {
+    const rerender = await mount({ evidenceLoader: vi.fn(), ...overrides });
+    const matrix = elements(view).find((item) => item.type === EvidenceMatrix);
+    assert(matrix);
+    await act(async () => {
+      (matrix.props.onEvidenceLoaded as (evidence: unknown) => void)({
+        run_id: 'run-42', rfc_available: true, run_level_receipts: runReceipts, criteria,
+        summary: { criteria: criteria.length, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 0 },
+      });
+    });
+    return rerender;
+  }
+  const jump = (label: string) => {
+    const node = elements(view).find((item) => item.type === 'button' && item.props.children === label);
+    assert(node, `Expected the jump ${label}`);
+    return node;
+  };
+
+  test('is the last thing on the page and names what is open and what approving does', async () => {
+    await mountWithEvidence([passing, manual]);
+    expect(html().endsWith(`${barHtml()}</section>`)).toBe(true);
+    expect(barHtml()).toContain(bar.pending(1));
+    expect(barHtml()).toContain(bar.noGateFailed);
+    expect(barHtml()).toContain(bar.impact(1, 'main'));
+  });
+
+  test('says everything passed only when every criterion has a passing receipt', async () => {
+    await mountWithEvidence([passing]);
+    expect(barHtml()).toContain(bar.allPassed(1));
+    await mountWithEvidence([passing, manual]);
+    expect(barHtml()).not.toContain(bar.allPassed(2));
+  });
+
+  test('a failed criterion or a failed run-level gate is named and never reads as no failure', async () => {
+    await mountWithEvidence([passing, failing]);
+    expect(barHtml()).toContain(bar.failed(1));
+    expect(barHtml()).not.toContain(bar.noGateFailed);
+    await mountWithEvidence([passing], [receipt(false)]);
+    expect(barHtml()).toContain(bar.gateFailed);
+    expect(barHtml()).not.toContain(bar.noGateFailed);
+  });
+
+  test('without any receipt it does not claim that no gate failed', async () => {
+    await mountWithEvidence([manual]);
+    expect(barHtml()).not.toContain(bar.noGateFailed);
+  });
+
+  test('the open-criteria link highlights every open row and focuses the first', async () => {
+    await mountWithEvidence([passing, manual, { ...manual, index: 4 }]);
+    const rows = [3, 4].map(() => ({
+      setAttribute: vi.fn(), removeAttribute: vi.fn(), scrollIntoView: vi.fn(), focus: vi.fn(), tabIndex: 0,
+    }));
+    const querySelectorAll = vi.fn(() => rows);
+    vi.stubGlobal('document', { querySelectorAll });
+    await act(async () => { (jump(bar.pending(2)).props.onClick as () => void)(); });
+    expect(querySelectorAll).toHaveBeenCalledWith(expect.stringContaining('#signoff-evidence'));
+    for (const row of rows) expect(row.setAttribute).toHaveBeenCalledWith('data-location-highlight', 'true');
+    expect(rows[0].scrollIntoView).toHaveBeenLastCalledWith({ block: 'center' });
+    expect(rows[0].focus).toHaveBeenCalledOnce();
+    expect(rows[1].focus).not.toHaveBeenCalled();
+  });
+
+  test('a blocked approval replaces the readiness text and makes stash and merge the only primary action', async () => {
+    const finalizer = vi.fn(async () => { throw new ApiError(409, 'dirty', { code: 'DIRTY_WORKTREE', dirty_files: ['notes.md'] }); });
+    await mountWithEvidence([passing], [], { finalizer });
+    await click(approveMain);
+    expect(barHtml()).toContain('data-outcome="dirty_worktree"');
+    expect(barHtml()).not.toContain(bar.impact(1, 'main'));
+    expect(html().match(/data-primary="true"/g)).toHaveLength(1);
+    expect(button(en.m3.signOff.dirtyWorktree.stashAndMerge).props.primary).toBe(true);
+    expect(button(approveMain).props.disabled).toBe(false);
+  });
+
+  test('after the merge the actions give way to the way back', async () => {
+    await mount({ lineage: undefined, runStatus: 'COMPLETED', lineageLoader: vi.fn(async () => mergedLineage) });
+    expect(barHtml()).toContain(en.m3.signOff.merged);
+    expect(findButton(approveMain)).toBeUndefined();
+    expect(findButton(en.signOff.revise)).toBeUndefined();
+    const details = { tagName: 'DETAILS', open: false, setAttribute: vi.fn(), removeAttribute: vi.fn(), scrollIntoView: vi.fn() };
+    vi.stubGlobal('document', { getElementById: (id: string) => id === 'signoff-lineage' ? details : null });
+    await click(bar.undo);
+    expect(details.open).toBe(true);
+    expect(details.scrollIntoView).toHaveBeenCalled();
+  });
+
+  test('says why approval is not available for an archived run and for a run in another state', async () => {
+    const rerender = await mount({ archived: true });
+    expect(barHtml()).toContain(bar.archived);
+    await rerender({ archived: false, runStatus: 'PAUSED' });
+    expect(barHtml()).toContain(bar.notReady(MESSAGES.en.inspector.runStatuses.PAUSED).replaceAll('"', '&quot;'));
+  });
+
+  test('the run id shows once, inside the technical details', () => {
+    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps()));
+    expect(markup.match(/>run-42</g)).toHaveLength(1);
+    expect(markup.indexOf('>run-42<')).toBeGreaterThan(markup.indexOf('<details class="guided-sign-off__technical"'));
+    expect(markup.split(`>${A.slice(0, 7)}<`)).toHaveLength(2);
   });
 });
 
@@ -1268,7 +1386,9 @@ describe('page structure and detail panel', () => {
     const landings = ['signoff-lineage', 'signoff-kpis', 'signoff-approvals', 'signoff-evidence', 'signoff-files'];
     const placed = sections.map((section) => section.findAll('*').map((el) => el.getAttribute('id') ?? '')
       .filter((id) => landings.includes(id)));
-    expect(placed).toEqual([landings.slice(0, 2), landings.slice(2, 4), landings.slice(4)]);
+    // The run's lineage is reference material: it follows the three sections, folded with the technical details.
+    expect(placed).toEqual([landings.slice(1, 2), landings.slice(2, 4), landings.slice(4)]);
+    expect(container.querySelectorAll('details.guided-sign-off__technical').map((el) => el.getAttribute('id'))).toEqual(['signoff-lineage']);
     expect(container.querySelectorAll('[data-primary="true"]')).toHaveLength(1);
   });
 
@@ -1524,11 +1644,11 @@ describe('route landings', () => {
 
   test('exports one landing id per Sign-Off section and criterion', () => {
     expect([...LANDING_IDS]).toEqual([
-      'run.signoff.lineage',
       'run.signoff.kpis',
       'run.signoff.approvals',
       'run.signoff.evidence',
       'run.signoff.files',
+      'run.signoff.lineage',
       'run.signoff.criterion',
     ]);
   });
@@ -1737,11 +1857,7 @@ describe('code changes and line notes', () => {
     return renderToStaticMarkup(node);
   }
 
-  function actionsHtml() {
-    const node = elements(view).find((item) => item.props.className === 'guided-sign-off__actions');
-    assert(node, 'Expected the action bar');
-    return renderToStaticMarkup(node);
-  }
+  const actionsHtml = barHtml;
 
   const PLAIN_LIST = '<ul class="guided-sign-off__file-list"><li class="guided-sign-off__file"><code data-term-skip="true">'
     + 'src/example.ts</code></li></ul>';

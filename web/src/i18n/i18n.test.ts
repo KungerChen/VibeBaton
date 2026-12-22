@@ -188,7 +188,7 @@ describe('i18n guarantees', () => {
     const keys = [
       'cancel', 'challenge', 'codeContentUnverified', 'confirmEnable', 'costNote', 'endorse',
       'ineligibleReasons', 'limitsInEffect', 'notReviewed', 'planChanged', 'plannedCallsChange',
-      'seats', 'switchLabel', 'synthesizer', 'synthesizerVerdict', 'title',
+      'seats', 'switchLabel', 'synthesizer', 'title',
     ];
     for (const locale of ['en', 'zh'] as const) {
       const copy = MESSAGES[locale].guided.crossReview;
@@ -347,8 +347,8 @@ describe('i18n guarantees', () => {
     expect(formatProviderDisplay('openai_http')).toBe('OpenAI API');
     expect(formatProviderDisplay('gemini_http')).toBe('Gemini API');
     expect(formatProviderDisplay('my_custom_cli')).toBe('my_custom_cli');
-    expect(formatProviderIdsInText('所有角色均已分配到可用的提供方：agy_sub, claude_sub, dsh_opencode, dsh_qianwen。'))
-      .toBe('所有角色均已分配到可用的提供方：Antigravity CLI, Claude Code, DeepSeek Harness · OpenCode Go, DeepSeek Harness · 千问AI平台。');
+    expect(formatProviderIdsInText('所有角色均已分配到可用的服务商：agy_sub, claude_sub, dsh_opencode, dsh_qianwen。'))
+      .toBe('所有角色均已分配到可用的服务商：Antigravity CLI, Claude Code, DeepSeek Harness · OpenCode Go, DeepSeek Harness · 千问AI平台。');
     expect(formatProviderIdsInText('path/claude_sub_x and claude_subtle stay')).toBe('path/claude_sub_x and claude_subtle stay');
 
     expect(formatDshChannelLabel('dsh_account', 'zh')).toBe('DeepSeek 官方账号');

@@ -1,7 +1,8 @@
 import './App.css';
-import { Component, lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type NotificationSettings, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
+import { AssistantHeaderButton } from './components/assistant/AssistantHeaderButton';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
 import { ASSISTANT_STRINGS } from './components/assistant/strings';
 import { DecisionInbox, GuidedWorkbench } from './components/guided';
@@ -14,6 +15,8 @@ import type { ModelUpgradeSession } from './components/guided/GuidedWorkbench';
 import { RemoteLoginView } from './components/guided/RemoteLoginView';
 import { SceneModeOffer } from './components/guided/SceneModeOffer';
 import { SettingsCentreOverlay } from './components/settings/SettingsCentre.overlay';
+import type { SettingsEntry } from './components/settings/settingsEntry';
+import type { SettingsCentreProps } from './components/settings/SettingsCentre';
 import { clearProjectCache, invalidateProjectRoles } from './components/settings/projectCache';
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
 import type { GuidedSessionSwitchLock } from './components/guided/useGuidedSession';
@@ -25,6 +28,7 @@ import { TermLensRoot, closeTermLensPopover } from './components/term/TermLensRo
 import { toggleTermLens } from './components/term/termStore';
 import { HeaderBar } from './components/HeaderBar';
 import type { LabLineupHandoff } from './components/lab/labLineup';
+import { PageErrorBoundary } from './components/ui/PageErrorBoundary';
 import { ToastHost, useToasts } from './components/ui/Toast';
 import {
   buildAlertFingerprint,
@@ -56,6 +60,11 @@ import type { LiveRunSnapshot } from './types/graph';
 const SettingsCentre = lazy(() => import('./components/settings/SettingsCentre'));
 const GlossaryDrawer = lazy(() => import('./components/guided/GlossaryDrawer').then(({ GlossaryDrawer }) => ({ default: GlossaryDrawer })));
 const MobileWorkbench = lazy(() => import('./components/guided/MobileWorkbench').then(({ MobileWorkbench }) => ({ default: MobileWorkbench })));
+// Inside the settings window, so its close button and navigation keep working when a section cannot load.
+function SettingsContent(props: SettingsCentreProps) {
+  const { locale } = useI18n();
+  return <PageErrorBoundary locale={locale}><SettingsCentre {...props} /></PageErrorBoundary>;
+}
 const LabHost = lazy(() => import('./components/lab/LabHost').then(({ LabHost }) => ({ default: LabHost })));
 
 const BLUEPRINT_ROUTE = { view: 'blueprint' } as const;
@@ -69,49 +78,6 @@ interface OpenedRunLink {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
-}
-
-interface LabErrorBoundaryProps {
-  active: boolean;
-  locale: Locale;
-  onBackToWorkbench(): void;
-  children: ReactNode;
-}
-
-interface LabErrorBoundaryState {
-  hasError: boolean;
-}
-
-class LabErrorBoundary extends Component<LabErrorBoundaryProps, LabErrorBoundaryState> {
-  override state: LabErrorBoundaryState = { hasError: false };
-
-  static getDerivedStateFromError(): LabErrorBoundaryState {
-    return { hasError: true };
-  }
-
-  override render() {
-    if (!this.state.hasError) return this.props.children;
-    const zh = this.props.locale === 'zh';
-    return (
-      <div className="app lab-host" hidden={!this.props.active} role="alert"
-        style={{ padding: '2rem', gap: '1rem', display: this.props.active ? 'grid' : undefined, placeContent: 'center' }}>
-        <p style={{ margin: 0, color: 'var(--text-strong)' }}>
-          {zh ? '工作流实验室加载失败（页面可能刚刚更新，请刷新后重试）。'
-            : 'Failed to load Workflow Lab (the app may have been rebuilt; reload and try again).'}
-        </p>
-        <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
-          <button type="button" className="guided-workbench__button" data-primary="true"
-            onClick={() => window.location.reload()}>
-            {zh ? '刷新页面' : 'Reload page'}
-          </button>
-          <button type="button" className="guided-workbench__button"
-            onClick={() => { this.setState({ hasError: false }); this.props.onBackToWorkbench(); }}>
-            {zh ? '返回工作台' : 'Back to Workbench'}
-          </button>
-        </div>
-      </div>
-    );
-  }
 }
 
 function wasPausedByRejection(snapshot: LiveRunSnapshot | null): boolean {
@@ -167,13 +133,16 @@ function AppContent() {
   const [glossaryState, setGlossaryState] = useState<{ open: boolean; termId?: string } | null>(null);
   const openGlossary = useCallback((termId?: string) => setGlossaryState({ open: true, termId }), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsIndex, setSettingsIndex] = useState<readonly SettingsEntry[]>([]);
+  useEffect(() => {
+    if (paletteOpen) void import('./components/settings/searchIndex').then(({ SETTINGS_ENTRIES }) => setSettingsIndex(SETTINGS_ENTRIES), () => {});
+  }, [paletteOpen]);
   const paletteOpenRef = useRef(paletteOpen);
   paletteOpenRef.current = paletteOpen;
   const followedRunRef = useRef<{ runId: string; stage: 'build' | 'signoff' } | null>(null);
   const [, refreshPaletteTargets] = useReducer((version: number) => version + 1, 0);
   const [providersVersion, setProvidersVersion] = useState(0);
   const wasInSettings = useRef(route.view === 'settings');
-  const resetActionRef = useRef<(() => Promise<boolean>) | null>(null);
   const lockGuidedSessionRef = useRef<(() => GuidedSessionSwitchLock) | null>(null);
   const lineupDraftRef = useRef<LineupDraft | null>(null);
   const pricingWrite = useRef<Promise<void> | null>(null);
@@ -209,7 +178,7 @@ function AppContent() {
     failedDismissals: upgradeFailedDismissals,
     onDismissFailed: (ids) => setUpgradeFailedDismissals(new Set(ids)),
   }), [upgradeSkipped, upgradeFailedDismissals]);
-  const { toasts, push } = useToasts();
+  const { toasts, push, dismiss } = useToasts();
   const landingRequested = hasLandingParams(route);
   const [readyRunLanding, setReadyRunLanding] = useState<RunRoute | null>(null);
   const runLandingDeadline = useRef<{ hash: string; expiresAt: number } | null>(null);
@@ -302,7 +271,7 @@ function AppContent() {
     wasInSettings.current = route.view === 'settings';
   }, [route, effectiveRoute, inLab]);
 
-  function openSettings(section: SettingsSection, query?: { group: 'lineups' | 'tools' | 'run-policy' | 'expression' } | { dialog: 'pricing' }) {
+  function openSettings(section: SettingsSection, query?: Readonly<Record<string, string>>) {
     const switching = route.view === 'settings';
     const base = switching ? baseRouteRef.current : route;
     baseRouteRef.current = base;
@@ -775,6 +744,15 @@ function AppContent() {
     return () => runStore.disconnect();
   }, [mode, authRequired, runStore, hasOpenedGuided, workspaceChangeCount, openingRunLink]);
 
+  // The desktop workbench loads the run its address names. The mobile page replaces it, so the same has to happen here.
+  // The run stays pinned: a newer one starting elsewhere must not take the page over under the same address.
+  const mobileRunId = isMobileViewport && !openingRunLink ? routedRunIdRef.current : null;
+  useEffect(() => {
+    if (mode !== 'local' || authRequired || !mobileRunId) return;
+    const { selectedRunId, followLatest } = runStore.getState();
+    if (selectedRunId !== mobileRunId || followLatest) void runStore.selectRun(mobileRunId, true);
+  }, [mode, authRequired, runStore, mobileRunId]);
+
   async function onEnableNotifications() {
     if (typeof window.Notification === 'undefined') return;
     try {
@@ -793,6 +771,7 @@ function AppContent() {
   const commands = paletteOpen ? buildPaletteCommands({
     serverConnected: mode === 'local', inLab, followedRun: followedRunRef.current, dockMounted: isDockMounted(),
     shownRun: effectiveRoute.view === 'run' ? { runId: effectiveRoute.runId, stage: effectiveRoute.stage } : null,
+    settings: settingsIndex,
     recentRuns,
     inboxItems: inboxState.items.map((item) => ({
       ...item,
@@ -819,12 +798,14 @@ function AppContent() {
           onChangeLocale={setLocale}
           onAuthenticated={reloadSession}
         />
-        <ToastHost toasts={toasts} />
+        <ToastHost toasts={toasts} onDismiss={dismiss} />
       </>
     );
   }
   if (mode === 'local' && !authRequired && isMobileViewport && !inLab && route.view !== 'settings') {
-    const mobileSnapshot = openingRunLink ? null : liveSnapshot;
+    // Never show one run under another's address: its buttons would act on the wrong run.
+    const mobileSnapshot = openingRunLink || (mobileRunId && liveSnapshot?.run?.id !== mobileRunId) ? null : liveSnapshot;
+    const mobileLoad = !mobileRunId || mobileSnapshot ? undefined : runSyncStatus === 'error' ? 'failed' : 'loading';
     const isRemote = client.remoteAuthInfo?.is_remote === true;
     const allowRemoteFinalize = client.remoteAuthInfo?.allow_remote_finalize === true;
     return (
@@ -834,21 +815,24 @@ function AppContent() {
             client={activeRunLink?.client ?? client}
             locale={locale}
             snapshot={mobileSnapshot}
+            load={openingRunLink ? 'loading' : mobileLoad}
+            onRetryLoad={() => { if (mobileRunId) void runStore.selectRun(mobileRunId, true); }}
             recentRuns={recentRuns}
             inboxItems={inboxState.items}
             liveNowSec={liveNowSec}
             controlsBusy={controlsBusy}
+            reconnecting={liveReconnecting}
             isRemoteSession={isRemote}
             allowRemoteFinalize={allowRemoteFinalize}
             onChangeLocale={setLocale}
-            onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
+            onSelectRun={(id) => { if (!openingRunLink) navigate({ view: 'run', runId: id, stage: 'build', workspaceKey: linkedRun?.workspaceKey }); }}
             onChangeRun={runStore.changeRun}
             onOpenSettings={() => openSettings('preferences')}
             onSignOut={signOutRemote}
             onToast={push}
           />
         </Suspense>
-        <ToastHost toasts={toasts} />
+        <ToastHost toasts={toasts} onDismiss={dismiss} />
       </>
     );
   }
@@ -858,6 +842,7 @@ function AppContent() {
         <div ref={guidedView} className="guided-app" hidden={inLab}>
           {!inLab && (
             <HeaderBar mode={mode ?? 'demo'}
+              assistant={<AssistantHeaderButton />}
               graphName={effectiveRoute.view === 'run' ? effectiveRoute.runId : messages.guided.steps[0].title}
               inbox={mode === 'local' ? (
                 <DecisionInbox locale={locale} items={inboxState.items} window={inboxState.window}
@@ -920,8 +905,8 @@ function AppContent() {
             }}
             labLineup={labLineup}
             onLabLineupDone={() => setLabLineup(null)}
-            onOpenBudget={() => openSettings('project', { group: 'run-policy' })}
-            onOpenPricing={() => openSettings('data', { dialog: 'pricing' })}
+            onOpenBudget={() => openSettings('workflow', { group: 'roles' })}
+            onOpenPricing={() => openSettings('workflow', { dialog: 'pricing' })}
             sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}
             onSceneModeUpdated={applyScene}
             sceneOffer={mode === 'local' && !authRequired && !inLab && !openingRunLink && !landingRequested
@@ -935,10 +920,9 @@ function AppContent() {
                     if (write === requests.write) applyScene(updated);
                   }} />
               ) : null}
-            onOpenSceneSettings={() => openSettings('data', { group: 'lineups' })}
-            onOpenExpressionStyle={() => openSettings('preferences', { group: 'expression' })}
+            onOpenSceneSettings={() => openSettings('workflow', { group: 'lineups' })}
+            onOpenExpressionStyle={() => openSettings('personalization', { group: 'expression' })}
             onOpenProviders={() => openSettings('providers', { group: 'tools' })}
-            resetActionRef={resetActionRef}
             lockGuidedSessionRef={lockGuidedSessionRef}
             lineupDraftRef={lineupDraftRef}
             followedRunRef={followedRunRef}
@@ -950,7 +934,7 @@ function AppContent() {
         </div>
       )}
       {hasOpenedLab && (
-        <LabErrorBoundary active={inLab} locale={locale} onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}>
+        <PageErrorBoundary active={inLab} locale={locale} onBack={() => navigate(lastWorkbenchRouteRef.current)}>
           <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载实验室…' : 'Loading Lab…'}</div>}>
             <LabHost
               client={client}
@@ -964,6 +948,7 @@ function AppContent() {
               onToast={push}
               renderHeader={(lab) => (
                 <HeaderBar mode={mode ?? 'demo'}
+                  assistant={<AssistantHeaderButton />}
                   graphName={lab.graphName} replayActive={lab.replayActive} inLab
                   onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
                   onOpenPalette={openPalette}
@@ -971,16 +956,15 @@ function AppContent() {
               )}
             />
           </Suspense>
-        </LabErrorBoundary>
+        </PageErrorBoundary>
       )}
-      {route.view === 'settings' && <SettingsCentreOverlay content={SettingsCentre} key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
+      {route.view === 'settings' && <SettingsCentreOverlay content={SettingsContent} key={workspaceChangeCount} section={route.section} onNavigate={openSettings}
         onClose={() => { setPaletteOpen(false); closeSettings(); }}
         client={client} mode={mode} permission={notificationPermission} requestPermission={onEnableNotifications}
         landingPending={landingRequested}
         running={run?.status === 'RUNNING' || recentRuns.some(({ status }) => status === 'RUNNING')}
         defaultsVersion={defaultsVersion} onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)}
-        onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}
-        resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
+        onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current} />}
       {glossaryState && (
         <Suspense fallback={null}>
           <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
@@ -992,8 +976,18 @@ function AppContent() {
       <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion}
         liveSnapshot={openingRunLink ? null : liveSnapshot}
         lockGuidedSession={() => lockGuidedSessionRef.current?.()} />
-      <ToastHost toasts={toasts} />
+      <ToastHost toasts={toasts} onDismiss={dismiss} />
     </>
+  );
+}
+
+function GuardedApp() {
+  const { locale } = useI18n();
+  return (
+    <PageErrorBoundary locale={locale}>
+      <AppContent />
+      <TermLensRoot />
+    </PageErrorBoundary>
   );
 }
 
@@ -1001,8 +995,7 @@ export default function App() {
   return (
     <ThemeProvider>
       <I18nProvider>
-        <AppContent />
-        <TermLensRoot />
+        <GuardedApp />
       </I18nProvider>
     </ThemeProvider>
   );

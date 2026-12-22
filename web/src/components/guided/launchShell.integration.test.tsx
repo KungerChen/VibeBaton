@@ -122,7 +122,7 @@ test.each([
   [repo, 'other', 'ready', 0],
   [repo, 'codex_sub', 'cooldown', 1],
   [{ ...repo, has_commits: false }, 'codex_sub', 'blocked', 2],
-] as const)('工作区和渠道变化时胶囊与发车栏同步显示 %s / %s / %s', async (workspace, provider, state, count) => {
+] as const)('工作区和渠道变化时胶囊与开始施工栏同步显示 %s / %s / %s', async (workspace, provider, state, count) => {
   const { find } = await mountShell(workspace, [{
     provider, cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1, reset_at: null,
     quota_kind: 'unknown', rate_limit_summary: '',
@@ -134,7 +134,7 @@ test.each([
   if (state === 'ready') expect(find('readiness-capsule__quota-pill')).toBeUndefined();
 });
 
-test('真实蓝图只在确认区挂载策略，切页返回后恢复唯一发车操作', async () => {
+test('真实蓝图只在确认区挂载策略，切页返回后恢复唯一开始施工操作', async () => {
   const { primary, find, click, show, doc } = await mountShell();
   const table = emptySceneTable();
   const slots = { policySlot: <span className="policy" />, sceneOffer: (
@@ -224,7 +224,7 @@ test('Cooldown keyboard reasons close on leave and refresh keeps counts aligned'
   await click(find('readiness-capsule__refresh'));
   check('checking', 0);
   await act(async () => finish({ ...repo, path: '/other' }));
-  expect(find('readiness-capsule__path').textContent).toBe('/other');
+  expect(find('readiness-capsule__folder').textContent).toBe('other');
   check('partial', 1);
 });
 
@@ -287,7 +287,7 @@ test('Lab 带入蓝图后使用实际接纳的阵容预检', async () => {
   }), 'strict', false, { path: repo.path, generation: 7 });
 });
 
-test('审核阵容收敛后重新预检并按新阵容发车', async () => {
+test('评审阵容收敛后重新预检并按新阵容开始施工', async () => {
   const { click, primary, client, find } = await mountShell(repo, [], 'codex_sub', false, 'strict');
   vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
   const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
@@ -307,7 +307,7 @@ test('审核阵容收敛后重新预检并按新阵容发车', async () => {
   expect(start).toHaveBeenCalledWith(expect.objectContaining({ lineup: updated }));
 });
 
-test('旧项目切换到严格策略后，发车和重试沿用已保存的策略', async () => {
+test('旧项目切换到严格策略后，开始施工和重试沿用已保存的策略', async () => {
   const { click, primary, client, find } = await mountShell(repo, [], 'codex_sub', false, 'relaxed');
   const put = vi.spyOn(client, 'putConfigReviewSeparation').mockResolvedValue({ review_separation: 'strict' });
   vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
@@ -326,7 +326,7 @@ test('旧项目切换到严格策略后，发车和重试沿用已保存的策�
   expect(start.mock.calls[1][0]).toEqual(start.mock.calls[0][0]);
 });
 
-test('生产构建包含发车策略控件和审查分离预检', async () => {
+test('生产构建包含开始施工策略控件和审查分离预检', async () => {
   // 独立工作树需要为随后的 gzip 预算检查生成真实入口包，保留已有输出目录中的其他文件。
   vi.stubEnv('NODE_ENV', 'production');
   onTestFinished(() => { vi.unstubAllEnvs(); });

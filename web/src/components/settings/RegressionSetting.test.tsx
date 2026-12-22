@@ -4,7 +4,7 @@ import { BatonApiClient, type PtyQuotaProbeSettings, type RegressionSettings } f
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
-import { clampPtyQuotaInterval } from './PtyQuotaProbeSetting';
+import { PtyQuotaProbeSetting } from './PtyQuotaProbeSetting';
 import { RegressionSetting } from './RegressionSetting';
 
 afterEach(() => {
@@ -37,7 +37,7 @@ async function mountRegressionSetting(settings: RegressionSettings, failSave = f
   const save = vi.spyOn(client, 'setRegressionAcceleration');
   const onToast = vi.fn();
   const { container } = await mount(
-    <I18nProvider><RegressionSetting client={client} onToast={onToast} /></I18nProvider>,
+    <I18nProvider><RegressionSetting client={client} onToast={onToast} /><PtyQuotaProbeSetting client={client} onToast={onToast} /></I18nProvider>,
     { locale },
   );
   const toggle = collectElements(container, (el) => el.getAttribute('role') === 'switch')[0];
@@ -173,20 +173,30 @@ test('turning the PTY probe on reveals auto probe (off) and a 15 minute interval
   expect(ptySwitch(container, 'auto').getAttribute('aria-checked')).toBe('true');
 });
 
-test('the interval is clamped to whole minutes from 1 to 1440', () => {
-  expect(clampPtyQuotaInterval('0', 15)).toBe(1);
-  expect(clampPtyQuotaInterval('-3', 15)).toBe(1);
-  expect(clampPtyQuotaInterval('99999', 15)).toBe(1440);
-  expect(clampPtyQuotaInterval(' 120 ', 15)).toBe(120);
-  expect(clampPtyQuotaInterval('', 15)).toBe(15);
-  expect(clampPtyQuotaInterval('2.5', 30)).toBe(30);
-});
-
-test('blurring an out-of-range interval saves the clamped value', async () => {
+test('the interval waits for Save and an out-of-range value cannot be saved', async () => {
+  const copy = MESSAGES.en.settings.ptyQuota;
   const { container, ptyPuts } = await mountRegressionSetting(windows, false, 'en', { enabled: true, auto_probe: false, interval_minutes: 15 });
-  const input = intervalInput(container);
-  await act(async () => { (propsOf(input).onChange as (event: unknown) => void)({ target: { value: '5000' } }); });
-  await act(async () => { (propsOf(intervalInput(container)).onBlur as () => void)(); });
-  expect(ptyPuts).toEqual([{ interval_minutes: 1440 }]);
-  expect(propsOf(intervalInput(container)).value).toBe('1440');
+  const type = (value: string) => act(async () => {
+    (propsOf(intervalInput(container)).onChange as (event: unknown) => void)({ target: { value } });
+  });
+  const submit = () => act(async () => {
+    (propsOf(ptySwitch(container, 'interval')).onSubmit as (event: object) => void)({ preventDefault() {} });
+  });
+  expect(ptySwitch(container, 'save')).toBeUndefined();
+  for (const bad of ['0', '5000', '', '2.5']) {
+    await type(bad);
+    expect(intervalInput(container).getAttribute('aria-invalid')).toBe('true');
+    expect(container.textContent).toContain(copy.invalid);
+    expect(ptySwitch(container, 'save').hasAttribute('disabled')).toBe(true);
+    await submit();
+  }
+  expect(ptyPuts).toEqual([]);
+  await type('120');
+  // A switch saves alone and keeps what is being typed.
+  await press(ptySwitch(container, 'auto'));
+  expect(ptyPuts).toEqual([{ auto_probe: true }]);
+  expect(propsOf(intervalInput(container)).value).toBe('120');
+  await submit();
+  expect(ptyPuts.at(-1)).toEqual({ interval_minutes: 120 });
+  expect(ptySwitch(container, 'save')).toBeUndefined();
 });

@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import assistant_config
+from . import assistant_config, studio_storage
 from .assistant_actions import (
     ActionContext, ActionDef, ActionError, Preview, display_workspace_path, register_action,
 )
@@ -198,6 +198,7 @@ def _switch_rejection(target: Path, server: _CanvasHTTPServer) -> str | None:
         server.assistant_config_path,
         server.assistant_config_path.parent,
         assistant_config._config_path(None).parent,
+        studio_storage.home_dir(),
     )
     if any(_comparable_path(path.resolve()).is_relative_to(target) for path in sensitive):
         return "sensitive_directory"

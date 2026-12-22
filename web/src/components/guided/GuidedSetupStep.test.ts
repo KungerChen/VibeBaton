@@ -348,7 +348,7 @@ describe('GuidedDriverRow', () => {
       needsApiKey: 'GEMINI_API_KEY',
     });
     expect(html).toContain('GEMINI_API_KEY');
-    expect(html).toContain('Settings &gt; Tools &amp; services');
+    expect(html).toContain('Settings &gt; Providers');
     expect(html).not.toContain('type="password"');
   });
 });
@@ -1220,6 +1220,7 @@ describe('GuidedSetupStep installs, prerequisites and keys', () => {
     expect(screen.container.textContent).toContain(`${copy.savedAs} sk-...0000`);
 
     await screen.click(attr('data-credential-clear', 'OPENAI_API_KEY')!);
+    await screen.click(attr('data-confirm-action', 'true')!);
     expect(credentialApi.saveCredentials).toHaveBeenLastCalledWith({ OPENAI_API_KEY: '' });
     expect(onToast).toHaveBeenLastCalledWith(copy.clearedToast, 'ok');
     expect(api.scanCliRegistry).toHaveBeenCalledTimes(3);

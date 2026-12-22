@@ -166,7 +166,7 @@ def evaluate_reviewer(
         blocked = ledger.writers(scope, target_id)
     if candidate_key not in blocked:
         return Verdict(True)
-    return Verdict(False, EVENT_PREFIX + "self_review", "请改由其他模型审核该写入。",
+    return Verdict(False, EVENT_PREFIX + "self_review", "请改由其他模型评审该写入。",
                    "Choose another model to review this change.", sorted(snapshot.review_models - blocked))
 
 
@@ -183,7 +183,7 @@ def evaluate_writer(
     preferred = sorted(eligible & ledger.writers(scope, target_id)) if seat else []
     if candidate_key not in blocked:
         return Verdict(True, preferred=preferred)
-    return Verdict(False, EVENT_PREFIX + "prior_reviewer", "该模型已参与审核，请换用其他执行模型。",
+    return Verdict(False, EVENT_PREFIX + "prior_reviewer", "该模型已参与评审，请换用其他执行模型。",
                    "Choose a model that did not review this change.", sorted(eligible), preferred)
 
 

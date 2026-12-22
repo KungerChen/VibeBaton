@@ -18,7 +18,7 @@ test.each<[Locale, BoundaryView, string]>([
     code: 'BOUNDARY_CREDENTIALS',
     title: '凭据受保护',
     reason: '本机凭据和环境变量中的密钥属于私密数据。',
-    alternative: '在设置的模型提供方页面管理凭据。',
+    alternative: '在设置的模型服务商页面管理凭据。',
     entryRoute: { view: 'settings', section: 'providers' },
   }, '#/settings/providers'],
 ])('renders the fixed %s boundary copy and a native link in the tab order', (locale, boundary, href) => {

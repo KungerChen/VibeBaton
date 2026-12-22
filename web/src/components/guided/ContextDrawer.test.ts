@@ -12,7 +12,7 @@ import { mount, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import {
-  ContextDrawer, DrawerDetails, DrawerPanel, drawerDetailsKey, readDrawerDetails, RelayNodePanel, RunDecisionPanel,
+  ContextDrawer, DrawerDetails, DrawerPanel, drawerDetailsKey, NodeHandoffs, readDrawerDetails, RelayNodePanel, RunDecisionPanel,
   RunOverviewPanel, shortRunId, ShortRunId, writeDrawerDetails,
   type DrawerOwner, type RunDecisionPanelProps,
 } from './ContextDrawer';
@@ -180,6 +180,17 @@ describe('remembered technical details', () => {
   });
 });
 
+test('a node lists its handoffs as buttons, so a line can be opened without the pointer', () => {
+  const onSelect = vi.fn();
+  const edges = [{ id: 'e1', source: 'p', target: 't' }, { id: 'e2', source: 't', target: 'm' }, { id: 'e3', source: 'p', target: 'm' }];
+  const props = { edges, labelOf: (id: string) => `Step ${id}`, locale: 'en' as const, onSelect };
+  const rows = elements(NodeHandoffs({ ...props, nodeId: 't' })).filter((node) => node.type === 'button');
+  expect(rows.map((row) => renderToStaticMarkup(row).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())).toEqual(['From Step p', 'To Step m']);
+  (rows[1].props.onClick as () => void)();
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith('e2');
+  expect(NodeHandoffs({ ...props, nodeId: 'alone' })).toBeNull();
+});
+
 describe('node and overview panels', () => {
   const snapshot: LiveRunSnapshot = {
     run: { id: 'r1', status: 'RUNNING' },
@@ -261,7 +272,8 @@ describe('node and overview panels', () => {
     expect(html).toContain(copy.statuses.RUNNING);
     expect(html).toContain(copy.tasksDone(1, 2));
     expect(html).toContain(copy.holder(node('live-task-T2').label));
-    expect(html).toContain('r1');
+    // The header names the run; the overview does not repeat its ID.
+    expect(html).not.toContain('r1');
 
     const idle = { ...snapshot, run: { id: 'r1', status: 'PAUSED' }, tasks: [{ id: 'T1', milestone_id: 'M1', status: 'PASSED' }],
       milestones: [{ id: 'M1', status: 'PASSED' }] };
@@ -353,9 +365,9 @@ describe('run controls and run decisions name their run', () => {
   });
 
   test.each([
-    ['RUNNING', 'pause', copy.overview.pauseRun('ff00aa')],
-    ['PAUSED', 'resume', copy.overview.resumeRun('ff00aa')],
-  ] as const)('a %s run offers %s, names the run and sends the run it names', async (status, action, label) => {
+    ['RUNNING', 'pause', copy.overview.pauseRun],
+    ['PAUSED', 'resume', copy.overview.resumeRun],
+  ] as const)('a %s run offers %s and sends the shown run', async (status, action, label) => {
     const changeRun = vi.fn();
     const shown = { ...base, run: { id: RUN, status } };
     const panel = await probe(RunOverviewPanel, { snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
@@ -365,7 +377,6 @@ describe('run controls and run decisions name their run', () => {
     expect(control.props.disabled).toBe(false);
     (control.props.onClick as () => void)();
     expect(changeRun).toHaveBeenCalledWith(RUN, action);
-    expect(label).toContain(shortRunId(RUN));
     unmountAll();
 
     for (const controls of [{ busy: true, synced: true }, { busy: false, synced: false }]) {
@@ -381,11 +392,11 @@ describe('run controls and run decisions name their run', () => {
       const shown = { ...base, run: { id: RUN, status } };
       const html = renderToStaticMarkup(createElement(RunOverviewPanel, { snapshot: shown, view: buildLiveRunGraph(shown, 'en'),
         locale: 'en', controls: { busy: false, synced: true, changeRun: vi.fn() } }));
-      expect(html, status).not.toContain(copy.overview.pauseRun('ff00aa'));
-      expect(html, status).not.toContain(copy.overview.resumeRun('ff00aa'));
+      expect(html, status).not.toContain(copy.overview.pauseRun);
+      expect(html, status).not.toContain(copy.overview.resumeRun);
     }
     const bare = renderToStaticMarkup(createElement(RunOverviewPanel, { snapshot: base, view: buildLiveRunGraph(base, 'en'), locale: 'en' }));
-    expect(bare).not.toContain(copy.overview.pauseRun('ff00aa'));
+    expect(bare).not.toContain(copy.overview.pauseRun);
   });
 
   test('approve and reject send the run named on them with the note; the note clears only after a success', async () => {
@@ -395,12 +406,12 @@ describe('run controls and run decisions name their run', () => {
       busy: false, onDecide });
     const field = () => { const node = panel.field(); assert(node); return node; };
     await act(async () => { (field().props.onChange as (event: unknown) => void)({ currentTarget: { value: 'Keep tests' } }); });
-    const reject = panel.button(copy.rejectRun('ff00aa'));
+    const reject = panel.button(copy.rejectRun);
     assert(reject);
     await act(async () => { await (reject.props.onClick as () => Promise<void>)(); });
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'reject', 'Keep tests');
     expect(field().props.value).toBe('Keep tests');
-    const approve = panel.button(copy.approveRun('ff00aa'));
+    const approve = panel.button(copy.approveRun);
     assert(approve);
     await act(async () => { await (approve.props.onClick as () => Promise<void>)(); });
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'approve', 'Keep tests');
@@ -511,7 +522,7 @@ describe('run controls and run decisions name their run', () => {
       onExportCase: vi.fn(), client: { updateRunApprovalPolicy, resolveRun },
     };
     const panel = await probe(RunOverviewPanel, props);
-    expect(panel.button(copy.overview.exportCase)?.props['data-primary']).toBe('true');
+    expect(panel.html()).not.toContain('data-primary="true"');
 
     await panel.click(approvalCopy.changeForRun);
     expect(panel.button(approvalCopy.save)?.props['data-primary']).toBeUndefined();
@@ -527,7 +538,7 @@ describe('run controls and run decisions name their run', () => {
     expect((panel.html().match(/data-primary="true"/g) ?? []).length).toBe(1);
     await panel.render({ ...props, snapshot: { ...shown, run: { id: RUN, status: 'PAUSED' } } });
     expect(panel.button(applyLabel)).toBeUndefined();
-    expect(panel.button(copy.overview.exportCase)?.props['data-primary']).toBe('true');
+    expect(panel.html()).not.toContain('data-primary="true"');
     await panel.render({ ...props, primaryAction: false });
     expect(panel.html()).not.toContain('data-primary="true"');
     await panel.render(props);
@@ -542,7 +553,7 @@ describe('run controls and run decisions name their run', () => {
       idempotency_key: expect.any(String), source: 'policy_apply',
     });
     expect(panel.button(applyLabel)).toBeUndefined();
-    expect(panel.button(copy.overview.exportCase)?.props['data-primary']).toBe('true');
+    expect(panel.html()).not.toContain('data-primary="true"');
   });
 
   test('open scope deferrals count until resolved and render with neutral tabular numerals', async () => {
@@ -626,7 +637,7 @@ describe('run controls and run decisions name their run', () => {
         snapshot, view: buildLiveRunGraph(snapshot, locale), locale, primaryAction: true, onExportCase: vi.fn(),
       }));
       expect(html.match(/<button\b/g)).toHaveLength(2);
-      expect(html.match(/data-primary="true"/g)).toHaveLength(1);
+      expect(html).not.toContain('data-primary="true"');
       return html;
     }
 
@@ -727,9 +738,9 @@ describe('run controls and run decisions name their run', () => {
       });
     });
     const options = { decision_id: 'd1', expected_policy_version: 1, idempotency_key: expect.any(String) };
-    await panel.click(copy.rejectRun('ff00aa'));
+    await panel.click(copy.rejectRun);
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'reject', '', options);
-    await panel.click(copy.approveRun('ff00aa'));
+    await panel.click(copy.approveRun);
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'approve', '', { ...options, auto_approve_same_kind: true });
   });
 
@@ -752,14 +763,14 @@ describe('run controls and run decisions name their run', () => {
     // The sentence sits between the question and the note field, and the card still offers its two answers.
     expect(html.indexOf('Change the plan?')).toBeLessThan(html.indexOf('data-field="blocked"'));
     expect(html.indexOf('data-field="blocked"')).toBeLessThan(html.indexOf('<textarea'));
-    expect(html).toContain(MESSAGES[locale].guided.relay.approveRun('ff00aa'));
+    expect(html).toContain(MESSAGES[locale].guided.relay.approveRun);
 
     // Nothing for all zeros, for a decision the snapshot does not count, and for a snapshot without the field.
     for (const extra of [{ decisionBlocking, decisionId: 'idle' }, { decisionBlocking, decisionId: 'other' },
       { decisionBlocking, decisionId: 'constructor' }, { decisionBlocking, decisionId: null }, {}]) {
       const none = card(extra);
       expect(none).not.toContain('data-field="blocked"');
-      expect(none).toContain(MESSAGES[locale].guided.relay.approveRun('ff00aa'));
+      expect(none).toContain(MESSAGES[locale].guided.relay.approveRun);
     }
   });
 
@@ -800,7 +811,7 @@ describe('run controls and run decisions name their run', () => {
     await panel.click(approvalCopy.save);
 
     expect(fetchImpl).toHaveBeenCalledOnce();
-    expect(panel.button(copy.approveRun('ff00aa'))).toBeUndefined();
+    expect(panel.button(copy.approveRun)).toBeUndefined();
     const applyLabel = approvalCopy.applyPolicyAndContinue(1);
     expect(panel.button(applyLabel)?.props['data-primary']).toBe('true');
     expect(panel.html().match(/data-primary="true"/g)).toHaveLength(1);
@@ -829,11 +840,11 @@ describe('run controls and run decisions name their run', () => {
       client: { resolveRun }, onDecide, onApprovalRefresh,
     };
     const panel = await probe(RunDecisionPanel, props);
-    expect(panel.button(copy.approveRun('ff00aa'))?.props['data-primary']).toBe('true');
+    expect(panel.button(copy.approveRun)?.props['data-primary']).toBe('true');
     await panel.render({ ...props, newlyExemptDecisionIds: ['d1', 'd2'], openDecisions: [open('d1', 'milestone_signoff'), open('d2')] });
 
     const applyLabel = approvalCopy.applyPolicyAndContinue(2);
-    expect(panel.button(copy.approveRun('ff00aa'))).toBeUndefined();
+    expect(panel.button(copy.approveRun)).toBeUndefined();
     expect(panel.button(applyLabel)?.props['data-primary']).toBe('true');
     expect((panel.html().match(/data-primary="true"/g) ?? []).length).toBe(1);
     expect(panel.html()).toContain(approvalCopy.effects.milestone_signoff);
@@ -873,8 +884,8 @@ describe('run controls and run decisions name their run', () => {
       const html = panel.html();
       expect(html).toContain('data-decision-kind="plan_signoff"');
       for (const text of [plan.title, plan.hint, plan.approve, plan.reject]) expect(html).toContain(text.replaceAll('"', '&quot;'));
-      for (const text of [relayCopy.runDecisionTitle('ff00aa'), relayCopy.runDecisionHint, relayCopy.approveRun('ff00aa'),
-        relayCopy.rejectRun('ff00aa'), policyCopy.autoApproveSameKind, policyCopy.changeForRun, policyCopy.runTitle]) {
+      for (const text of [relayCopy.runDecisionTitle('ff00aa'), relayCopy.runDecisionHint, relayCopy.approveRun,
+        relayCopy.rejectRun, policyCopy.autoApproveSameKind, policyCopy.changeForRun, policyCopy.runTitle]) {
         expect(html).not.toContain(text);
       }
       expect(panel.inputs()).toEqual([]);

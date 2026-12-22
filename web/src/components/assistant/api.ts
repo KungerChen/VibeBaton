@@ -333,8 +333,9 @@ export class AssistantApiClient {
     return this.json(`${ROOT}/models`);
   }
 
-  getUsage(): Promise<AssistantUsage> {
-    return this.json(`${ROOT}/usage`);
+  /** Of the last `days`, or of the whole kept history. */
+  getUsage(days?: number): Promise<AssistantUsage> {
+    return this.json(`${ROOT}/usage${days ? `?days=${days}` : ''}`);
   }
 
   /** Which workspace Studio has open. The identity-only read skips the git facts and returns at once. */
@@ -390,6 +391,11 @@ export class AssistantApiClient {
   fetchProfile(locale?: Locale): Promise<AssistantProfileResponse> {
     const query = locale ? `?${new URLSearchParams({ lang: locale })}` : '';
     return this.json(`${ROOT}/profile${query}`);
+  }
+
+  /** One short, billed reply in an unsaved persona. */
+  previewProfile(profile: AssistantProfile, locale: Locale): Promise<{ text: string; provider: string; model: string }> {
+    return this.json(`${ROOT}/profile/preview`, 'POST', { profile, locale });
   }
 
   putProfile(profile: AssistantProfile): Promise<AssistantProfileResponse> {

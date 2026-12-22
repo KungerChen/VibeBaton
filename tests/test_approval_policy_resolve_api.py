@@ -172,7 +172,7 @@ class ApprovalPolicyResolveApiTests(WebServerTestCase):
         self.assertEqual(state.approval.decision_id, conflict["decision_id"])
         self.assertEqual(state.approval.purpose, ApprovalPurpose.CONFLICT)
         self.assertEqual(after["open_decisions"], [{
-            **_decision_body(conflict), "purpose": ApprovalPurpose.CONFLICT,
+            **_decision_body(conflict), "purpose": ApprovalPurpose.CONFLICT, "prompt": waiting["open_decisions"][0]["prompt"],
             "cycle": 0, "candidate_id": state.candidate.candidate_id,
         }])
         self.assertEqual(after["approval_policy"], {
@@ -335,6 +335,26 @@ class ApprovalPolicyResolveApiTests(WebServerTestCase):
         self.assertEqual(snapshot["run"]["status"], RunStatus.PAUSED)
         self.assertEqual(snapshot["open_decisions"], [])
         self.assertEqual(self.spawn_calls, [])
+
+    def test_answer_without_a_target_is_refused_while_several_decisions_wait(self) -> None:
+        run_id = self._seed_run()
+        scope = self._open(run_id, _A)
+        signoff = self.store.open_decision(run_id, "milestone_signoff", "M1", None, "a" * 40)
+        for decision in ("approve", "reject"):
+            with self.subTest(decision=decision):
+                status, body = self._resolve(run_id, decision=decision)
+                self.assertEqual((status, body["code"]), (409, "RUN_STATE_CONFLICT"), body)
+                self.assertIn(scope, body["error"])
+                self.assertIn(signoff, body["error"])
+                self.assertEqual({row["decision_id"] for row in body["open_decisions"]}, {scope, signoff})
+        self.assertEqual(len(self.store.list_open_decisions(run_id)), 2)
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.WAITING_HUMAN)
+
+        self.assertEqual(self._resolve(run_id, decision_id=signoff)[0], 200)
+        # The last one left can still be answered by an older client.
+        self.assertEqual([row["decision_id"] for row in self.store.list_open_decisions(run_id)], [scope])
+        self.assertEqual(self._resolve(run_id)[0], 200)
+        self.assertEqual(self.store.list_open_decisions(run_id), [])
 
     def test_legacy_approval_preserves_pause(self) -> None:
         run_id = self._seed_run()

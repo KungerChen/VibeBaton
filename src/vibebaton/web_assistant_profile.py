@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -46,7 +45,7 @@ def _path_available(server: _CanvasHTTPServer) -> bool:
 def _profile_response(
     profile: assistant_profile.AssistantProfile, path_available: bool,
 ) -> dict[str, object]:
-    return {"profile": asdict(profile), "path_available": path_available, "scope": "local"}
+    return {"profile": profile.to_dict(), "path_available": path_available, "scope": "local"}
 
 
 def get_profile(server: _CanvasHTTPServer, locale: str = "en") -> tuple[int, dict[str, object]]:
@@ -68,8 +67,11 @@ def put_profile(server: _CanvasHTTPServer, body: dict[str, object]) -> tuple[int
                 "code": "PROFILE_PATH_UNAVAILABLE",
                 "error": "The assistant profile requires a separate file outside the workspace",
             }
+        # The persona and personalization pages each send their own fields; keep the ones left out.
+        stored = assistant_profile.load_profile(server.assistant_profile_path).to_dict()
+        kept = {key: stored[key] for key in ("traits", "call_me", "about_me", "instructions") if key in stored}
         try:
-            profile = assistant_profile.validate_profile(document)
+            profile = assistant_profile.validate_profile({**kept, **document})
         except ValueError as exc:
             return 400, {"code": "VALIDATION", "error": str(exc)}
         try:

@@ -17,7 +17,7 @@ import { handoffForEdge } from '../../engine/relayHandoffs';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { isRunLimitKey, limitPauseNotice, resumeAllowanceLabel } from '../../i18n/runLimits';
 import type { RunAction, RunSyncStatus } from '../../state/runStore';
-import type { LiveRunSnapshot, ProviderQuotaEntry, RunLimits, RunListItem } from '../../types/graph';
+import type { ExecutionState, LiveRunSnapshot, ProviderQuotaEntry, RunLimits, RunListItem } from '../../types/graph';
 import { formatRoute, locationOf, type Route, type RunRoute } from '../../lib/hashRoute';
 import {
   hasLandingParams, highlightElement, landingParentLabel, notifyLandingData, registerLanding, resolveDecisionLanding, stripLocationParams,
@@ -34,10 +34,11 @@ import { cn } from '../../lib/utils';
 import { TermHost } from '../term/TermHost';
 import { BottomDock, type DockAction } from './BottomDock';
 import {
-  ContextDrawer, DrawerPanel, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
+  ContextDrawer, DrawerPanel, FailedRunDecisionPanel, NodeHandoffs, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
   TaskDecisionPolicyEditor, type DrawerOwner,
 } from './ContextDrawer';
 import { clearBrainstorm, GuidedBrainstormStep, type GuidedBrainstormApi, type GuidedBrainstormStepProps, type LaunchPayload, type LineupDraft } from './GuidedBrainstormStep';
+import { BlueprintReview } from './BlueprintReview';
 import { GuidedDecisionDrawer } from './GuidedDecisionDrawer';
 import {
   cleanHumanPrompt,
@@ -359,8 +360,10 @@ function preferredDecision(snapshot: RunSnapshot, exemptIds?: readonly string[])
 }
 
 function typedWaitingEvent(snapshot: RunSnapshot, decision: OpenDecision): Record<string, unknown> | undefined {
+  // A snapshot keeps only recent events, so an older decision brings its question itself.
   return [...snapshot.events].reverse().find((event) => event.kind === 'waiting_human_decision'
-    && eventPayload(event)?.decision_id === decision.decision_id);
+    && eventPayload(event)?.decision_id === decision.decision_id)
+    ?? (decision.prompt ? { ...decision, message: decision.prompt } : undefined);
 }
 
 /**
@@ -807,7 +810,6 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
   upgradeSession?: ModelUpgradeSession;
   onOpenProviders?: () => void;
   onOpenExpressionStyle?: () => void;
-  resetActionRef?: React.RefObject<(() => Promise<boolean>) | null>;
   lockGuidedSessionRef?: React.RefObject<(() => GuidedSessionSwitchLock) | null>;
   lineupDraftRef?: React.RefObject<LineupDraft | null>;
   followedRunRef?: React.RefObject<{ runId: string; stage: 'build' | 'signoff' } | null>;
@@ -874,7 +876,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
-  onOpenProviders, onOpenExpressionStyle, resetActionRef, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
+  onOpenProviders, onOpenExpressionStyle, lockGuidedSessionRef, lineupDraftRef, followedRunRef,
   onPaletteTargetsChange, onWorkspaceLoaded, onSelectedTaskChange }: GuidedWorkbenchProps, draftRecovery?: Map<string, BlueprintDraft>,
   upgradeSession?: ModelUpgradeSession) {
   const copy = MESSAGES[locale].guided;
@@ -895,6 +897,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   // Undefined until the first hydrated route. A later launch from Blueprint (null) pushes a history entry.
   const prevShownRunIdRef = useRef<string | null | undefined>(undefined);
   const [caseExportRunId, setCaseExportRunId] = useState<string | null>(null);
+  // An earlier stage of the shown run opened from the rail (or by the Blueprint address): looking only.
+  const [lookBack, setLookBack] = useState<{ runId: string; step: 'brainstorm' | 'live'; fromSignOff?: boolean } | null>(null);
   const viewingOther = viewedRunId !== null;
   const shownRunId = viewedRunId ?? runId;
   const [signOffTask, setSignOffTask] = useState<{ runId: string; taskId: string } | null>(null);
@@ -1106,14 +1110,19 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const shownRunRoute = route?.view === 'run' && route.runId === shownRunId ? route : null;
   const runLandingRequested = Boolean(shownRunRoute && !shownRunRoute.invalidParams && hasLandingParams(shownRunRoute));
   // A paused final gate still has its resume page on a plain Sign-Off address.
-  const pausedAtSignOff = shownStatus === 'PAUSED' && (shownRunRoute
+  const pausedAtSignOff = shownStatus === 'PAUSED' && ((lookBack?.runId === shownRunId && lookBack?.fromSignOff) || (shownRunRoute
     ? shownRunRoute.stage === 'signoff' && !runLandingRequested
-    : !viewingOther && session?.active_stage === 'signoff');
+    : !viewingOther && session?.active_stage === 'signoff'));
   const statusStep = pausedAtSignOff ? 'signoff' : stepFromRun(shownStatus);
-  const shownStep: GuidedStep = viewingOther
+  const runStep: GuidedStep = viewingOther
     ? statusStep ?? 'live'
     : runId ? (stopBusy || stopPending || stale ? 'live'
       : statusStep ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live')) : step;
+  const lookBackStep = lookBack && lookBack.runId === shownRunId
+    && GUIDED_STEPS.indexOf(lookBack.step) < GUIDED_STEPS.indexOf(runStep) ? lookBack.step : null;
+  // The blueprint covers the run's own stage, which stays mounted under it with whatever was typed there.
+  const blueprintReview = lookBackStep === 'brainstorm';
+  const shownStep = lookBackStep === 'live' ? 'live' : runStep;
   const launchNotice = launchWarnings?.runId === shownRunId
     ? <LaunchWarningsNotice warnings={launchWarnings.entries} locale={locale} /> : null;
   const hasSnapshot = snapshot !== null;
@@ -1151,7 +1160,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     ? (followedStatus === 'PAUSED' && session?.active_stage === 'signoff'
       ? 'signoff'
       : stepFromRun(followedStatus) ?? (session?.active_stage === 'signoff' ? 'signoff' : 'live'))
-    : shownStep;
+    : runStep;
   const followedStage = followedStep === 'signoff' ? 'signoff' : 'build';
   useLayoutEffect(() => {
     if (followedRunRef) followedRunRef.current = runId === null ? null : { runId, stage: followedStage };
@@ -1345,6 +1354,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const relayView = useMemo(() => shownStep === 'live' && snapshot
     ? buildLiveRunGraph(snapshot, locale, undefined, { providerConcurrency, manual: manualModels?.assignments }) : null,
     [shownStep, snapshot, locale, providerConcurrency, manualModels]);
+  const waitingKey = [...new Set([
+    decisionOpen && decision ? `${LIVE_TASK_NODE_PREFIX}${decision.taskId}` : '',
+    runDecisionOpen && runDecision?.milestoneId ? `${LIVE_MILESTONE_NODE_PREFIX}${runDecision.milestoneId}` : '',
+    ...(openDecisions ?? []).map(({ task_id, milestone_id }) => task_id ? `${LIVE_TASK_NODE_PREFIX}${task_id}`
+      : milestone_id ? `${LIVE_MILESTONE_NODE_PREFIX}${milestone_id}` : ''),
+  ])].filter(Boolean).join('|');
+  const waitingNodeIds = useMemo(() => waitingKey ? waitingKey.split('|') : [], [waitingKey]);
   const selectedEdge = selection?.kind === 'edge' ? relayView?.graph.edges.find((edge) => edge.id === selection.id) : undefined;
   const selectedNode = selection?.kind === 'node' ? relayView?.graph.nodes.find((node) => node.id === selection.id) : undefined;
   const selectedMilestoneId = selectedNode?.id.startsWith(LIVE_MILESTONE_NODE_PREFIX)
@@ -1356,9 +1372,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     ? (id: string, query: { target?: string; call?: number; offset: number; raw: boolean }) => runClient.getRunLiveOutput(id, query)
     : undefined;
   const relaySelection = selectedEdge || selectedNode ? selection : null;
-  // The stop after planning exists to change node models: a selected node opens in front of its card,
+  // The stop after planning exists to change node models: a selected node or handoff opens in front of its card,
   // and clearing the selection shows the card again. Every other decision keeps the drawer.
-  const planSignoffAside = runDecision?.record?.decision_kind === 'plan_signoff' && Boolean(selectedNode);
+  const planSignoffAside = runDecision?.record?.decision_kind === 'plan_signoff' && relaySelection !== null;
   const owner = drawerOwner(decisionOpen || (runDecisionOpen && !planSignoffAside) || failedDecisionOpen, relaySelection);
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
   const handoffList = handoffs?.runId === shownRunId ? handoffs.list : null;
@@ -1493,6 +1509,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     if (handledRouteKey.current !== routeKey) {
       handledRouteKey.current = routeKey;
       pendingRouteRunRef.current = null;
+      // A run address opens the run's own stage, unless it is the one looking back at Build has just set.
+      const leaveLookBack = route.view === 'run' && lookBackStep !== null
+        && !(lookBackStep === 'live' && route.runId === shownRunId && route.stage === 'build');
+      if (leaveLookBack) setLookBack(null);
+      // With a run under way the Blueprint address shows what that run was built from.
+      const toBlueprint = route.view === 'blueprint' && runId !== null;
+      if (toBlueprint) setLookBack({ runId, step: 'brainstorm' });
       if (route.view === 'run' && route.runId !== runId && route.runId !== viewedRunId) {
         pendingRouteRunRef.current = route.runId;
         setViewedRunId(route.runId);
@@ -1506,6 +1529,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         backToCurrent();
         return;
       }
+      // The render after this one compares the address with the stage it then shows.
+      if (toBlueprint || leaveLookBack) return;
       if (route.view === 'run' && route.runId === runId && prevShownRunIdRef.current === undefined) {
         onSelectRun?.(route.runId);
       }
@@ -1533,7 +1558,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     }
     if (!onRouteChange) return;
 
-    const desired: Exclude<Route, { view: 'lab' | 'none' | 'settings' }> = shownRunId && (shownStep === 'live' || shownStep === 'signoff')
+    // Another run has no Blueprint address of its own, so looking back at it keeps the run's address.
+    const desired: Exclude<Route, { view: 'lab' | 'none' | 'settings' }> = shownRunId && !(blueprintReview && !viewingOther) && (shownStep === 'live' || shownStep === 'signoff')
       ? { view: 'run', runId: shownRunId, stage: shownStep === 'signoff' ? 'signoff' : 'build',
         ...(route.view === 'run' && route.runId === shownRunId ? { workspaceKey: route.workspaceKey } : {}) }
       : { view: 'blueprint' };
@@ -1541,14 +1567,18 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     const sameRun = route.view === 'run' && desired.view === 'run' && route.runId === desired.runId;
     // A loading or missing run has no stage to normalize yet.
     if (sameRun && !snapshot && !recentRuns?.some((item) => item.id === shownRunId)) return;
-    const replace = route.view === 'none'
+    // Going to the read-only blueprint and back are steps the browser's Back button should undo.
+    const lookBackMove = shownRunId !== null && prevShownRunId === shownRunId && route.view !== 'none' && route.view !== desired.view;
+    const replace = !lookBackMove && (route.view === 'none'
       || sameRun
       || prevShownRunId === shownRunId
-      || (initial && route.view === 'blueprint' && desired.view === 'run');
+      || (initial && route.view === 'blueprint' && desired.view === 'run'));
     onRouteChange(desired, { replace });
   }, [route, routeKey, actualStage, stageMismatch, runLandingRequested, shownRunRoute, locale, onToast, onRouteChange,
     onRunLandingReady, apiMode, hydratingSession, session, runId, viewedRunId, shownRunId, shownStep, snapshot,
-    recentRuns, onSelectRun, onFollowRun]);
+    recentRuns, onSelectRun, onFollowRun, lookBackStep]);
+  // A link into the run (a task, a decision) needs the run's own stage in front.
+  useEffect(() => { if (runLandingRequested) setLookBack(null); }, [runLandingRequested]);
 
   const shownRun = useRef({ id: shownRunId, viewingOther, onSelectRun, onFollowRun });
   useLayoutEffect(() => {
@@ -1701,8 +1731,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const manualRevision = replanContext && asRecord(session?.brainstorm.guided_revision)?.run_id === replanContext.run_id;
   const replanText = replanContext ? formatReplanContext(replanContext) : '';
   const signOffWorkspace = recoveryWorkspace;
-  const signOffClient = useMemo(() => shownStep === 'signoff' && signOffWorkspace
-    ? runClient.withRunWorkspace(signOffWorkspace) : runClient, [runClient, shownStep, signOffWorkspace]);
+  const signOffClient = useMemo(() => runStep === 'signoff' && signOffWorkspace
+    ? runClient.withRunWorkspace(signOffWorkspace) : runClient, [runClient, runStep, signOffWorkspace]);
   const lineageLoader = useCallback((id: string) => loadSignOffLineage(runClient, id, signOffWorkspace),
     [runClient, signOffWorkspace, snapshot?.unattended?.merge_sha]);
   const evidenceLoader = useMemo(() => typeof runClient.getRunEvidence === 'function'
@@ -1950,7 +1980,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     void check();
     return () => { active = false; clearTimeout(timer); };
   }, [settling, runId, client, saveSession, flushSession, locale]);
-  const railIndex = (RAIL_STEPS as readonly GuidedStep[]).indexOf(shownStep);
+  // Getting the folder and tools ready is part of the Blueprint page.
+  const reachedIndex = Math.max(0, (RAIL_STEPS as readonly GuidedStep[]).indexOf(runStep));
+  const railIndex = lookBackStep ? (RAIL_STEPS as readonly GuidedStep[]).indexOf(lookBackStep) : reachedIndex;
   const executorRecovered = snapshot?.run?.status === 'PAUSED'
     && (snapshot.run.summary === 'Recovered after unexpected executor exit'
       || [...snapshot.events].reverse().find((event) =>
@@ -1971,14 +2003,15 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const recoveryOffer = { label: recoveryCopy[locale].title, onAct: openRecovery };
   const dockBusy = pausedBusy || controlsBusy || !runSynced ? copy.dock.actionBusy : undefined;
   // Sign-Off has its own main action, and only the current run can be moved on from here.
-  const dockOffer = shownStep === 'live' && hasDock && !viewingOther && !isArchived && !stale && !stopBusy && !stopPending
+  const dockOffer = shownStep === 'live' && !blueprintReview && hasDock && !viewingOther && !isArchived && !stale && !stopBusy && !stopPending
     ? dockActionFor(shownStatus, locale, {
       // A stop limit that was reached is raised in the banner's form first.
       resume: reached.length ? undefined : repairExit ? recoveryOffer
         : { label: resumeLabel, disabledReason: dockBusy, onAct: () => void handlePauseAction() },
       retry: !onChangeRun ? undefined : supportsRecovery ? recoveryOffer
         : { label: copy.m3.failed.retry, disabledReason: dockBusy, onAct: () => void onChangeRun(shownRunId, 'retry') },
-      enterSignOff: () => saveSession({ active_stage: 'signoff' }),
+      // Looking back from Sign-Off, the run is already there: only the view has to return.
+      enterSignOff: () => lookBackStep ? leaveLookBack() : saveSession({ active_stage: 'signoff' }),
     }) : null;
   const dockKey = JSON.stringify([shownRunId, shownStatus, limitPause?.event_id, failedDecisionKey, dockOffer]);
   const currentDockKey = useRef<string | null>(null);
@@ -1988,32 +2021,31 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   }, [dockKey]);
 
   // Setup and drawer panels can stay mounted when hidden, so only the active action gets the marker.
-  let primaryTarget: 'export_case' | 'setup' | 'brainstorm' | 'back_to_current' | 'go_current' | 'confirm_stop'
+  // It goes to what the run needs next: a decision, then a repair, then the sign-off. Going back, pausing and
+  // opening details never get it, and a page with nothing to do has none.
+  let primaryTarget: 'export_case' | 'setup' | 'open_setup' | 'brainstorm' | 'confirm_stop'
     | 'retry_stop' | 'task_decision' | 'run_decision' | 'failed_decision' | 'resume_banner' | 'failed_banner'
-    | 'dock' | 'overview' | 'task' | 'drawer_details' | 'signoff' | 'signoff_resume' | null = null;
+    | 'dock' | 'overview' | 'signoff' | 'signoff_resume' | null = null;
   if (!active || recoveryOpen) primaryTarget = null;
   else if (route !== null && caseExportRunId !== null) primaryTarget = 'export_case';
   else if (setupShown) primaryTarget = 'setup';
+  else if (needsSetup) primaryTarget = 'open_setup';
+  else if (blueprintReview) primaryTarget = null;
   else if (shownStep === 'brainstorm') primaryTarget = 'brainstorm';
   else if (shownStep === 'live') {
-    if (viewedRunId) primaryTarget = 'back_to_current';
-    else if (stale) primaryTarget = 'go_current';
-    else if (confirmingStop && !stopBusy) primaryTarget = 'confirm_stop';
-    else if (stopPending && !stopBusy) primaryTarget = 'retry_stop';
+    if (stale) primaryTarget = null;
+    else if (confirmingStop && !stopBusy && !viewingOther) primaryTarget = 'confirm_stop';
+    else if (stopPending && !stopBusy && !viewingOther) primaryTarget = 'retry_stop';
     else if (owner === 'decision' && decision && decisionOpen) primaryTarget = 'task_decision';
     else if (owner === 'decision' && runDecision && runDecisionOpen) primaryTarget = 'run_decision';
     else if (owner === 'decision' && failedDecisionOpen) primaryTarget = 'failed_decision';
-    else if (pausedBannerText && !stopBusy && !stopPending) primaryTarget = 'resume_banner';
-    else if (snapshot?.run?.status === 'FAILED' && session && (!stopPending || stopBusy)) primaryTarget = 'failed_banner';
+    else if (pausedBannerText && !viewingOther && !stopBusy && !stopPending) primaryTarget = 'resume_banner';
+    else if (snapshot?.run?.status === 'FAILED' && session && failedDecidable && (!stopPending || stopBusy)) primaryTarget = 'failed_banner';
     else if (dockOffer && !dockOffer.disabledReason) primaryTarget = 'dock';
-    else if (snapshot && relayView) {
-      if (owner === 'overview' || owner === 'task') primaryTarget = owner;
-      else if (owner === 'node' || owner === 'handoff') primaryTarget = 'drawer_details';
-    }
+    else if (snapshot && relayView && owner === 'overview') primaryTarget = 'overview';
   } else if (shownStep === 'signoff') {
     if (!viewingOther && snapshot?.run?.status === 'PAUSED' && !stale && !stopBusy && !stopPending) primaryTarget = 'signoff_resume';
     else if (snapshot) primaryTarget = 'signoff';
-    else if (viewedRunId) primaryTarget = 'back_to_current';
   }
 
   const dockAction: DockAction | null = dockOffer && {
@@ -2022,6 +2054,14 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     // A click on what was offered before the run, its state or the workspace changed does nothing.
     onAct: () => { if (currentDockKey.current === dockKey && !switchingWorkspace.current) dockOffer.onAct(); },
   };
+
+  /** Back from an earlier stage. The status of a paused run does not say it stood at Sign-Off, so its address has to. */
+  function leaveLookBack() {
+    setLookBack(null);
+    if (lookBack?.fromSignOff && shownRunId && shownStatus === 'PAUSED') {
+      onRouteChange?.({ view: 'run', runId: shownRunId, stage: 'signoff', ...(shownRunRoute ? { workspaceKey: shownRunRoute.workspaceKey } : {}) }, { replace: false });
+    }
+  }
 
   async function archiveShownRun() {
     if (!shownRunId || archiveInFlight.current || typeof runClient.archiveRun !== 'function') return;
@@ -2147,8 +2187,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       if (revision) throw failure;
     }
   }
-
-  useImperativeHandle(resetActionRef, () => resetSession);
 
   async function resetSession() {
     if (!session || switchingWorkspace.current || resetBusy || resetInFlight.current || childBusy || stopBusy || stopPending) return false;
@@ -2280,6 +2318,15 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     </div>
   ) : null;
 
+  const nodeHandoffs = (nodeId: string) => (
+    <NodeHandoffs nodeId={nodeId} edges={relayView?.graph.edges ?? []} labelOf={nodeLabel} locale={locale}
+      onSelect={(id) => selectRelay({ kind: 'edge', id })} />
+  );
+  const backToOverview = (
+    <button type="button" className="context-drawer__button context-drawer__back" onClick={() => selectRelay(null)}>
+      {copy.nodeDetail.backToOverview}
+    </button>
+  );
   const decisionClient = recoveryOpen && recoveryClient ? recoveryClient : runClient;
   const humanDecision = snapshot && shownRunId && (decisionOpen || runDecisionOpen) ? (
     <>
@@ -2386,23 +2433,34 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             className={cn(
               'guided-workbench__step',
               index === railIndex && 'guided-workbench__step--current',
-              index < railIndex && 'guided-workbench__step--done',
+              index < reachedIndex && index !== railIndex && 'guided-workbench__step--done',
             )}
             aria-current={index === railIndex ? 'step' : undefined}
           >
-            <span className="guided-workbench__step-index" aria-hidden="true">{index + 1}</span>
-            <span className="guided-workbench__step-text">
-              <span className="guided-workbench__step-title">{title}</span>
-              <span className="guided-workbench__step-hint">{hint}</span>
-            </span>
+            <button type="button" className="guided-workbench__step-button" disabled={index > reachedIndex}
+              title={index > reachedIndex ? copy.workbench.stageNotReached : index === railIndex ? undefined
+                : index === reachedIndex ? copy.workbench.stageReturn : copy.workbench.stageLookBack}
+              onClick={() => {
+                const target = RAIL_STEPS[index];
+                if (shownRunId && index < reachedIndex && target !== 'signoff') {
+                  setLookBack({ runId: shownRunId, step: target, fromSignOff: runStep === 'signoff' });
+                } else leaveLookBack();
+              }}>
+              <span className="guided-workbench__step-index" aria-hidden="true">{index + 1}</span>
+              <span className="guided-workbench__step-text">
+                <span className="guided-workbench__step-title">{title}</span>
+                <span className="guided-workbench__step-hint">{hint}</span>
+                {index > reachedIndex ? <span className="sr-only">{copy.workbench.stageNotReached}</span> : null}
+              </span>
+            </button>
           </li>
         ))}
       </ol>
 
       <section className="guided-workbench__body" data-step={shownStep}>
-        <TermHost className="guided-workbench__terms" stageTerms={STAGE_TERMS[shownStep === 'setup' || shownStep === 'brainstorm' ? 'blueprint' : shownStep]}>
+        <TermHost className="guided-workbench__terms" stageTerms={STAGE_TERMS[blueprintReview || shownStep === 'setup' || shownStep === 'brainstorm' ? 'blueprint' : shownStep]}>
         {setupMounted || labLineup || (canArchive && (shownStep === 'live' || shownStep === 'signoff')) || (shownStep === 'live' && (snapshot || !viewingOther)) ? <div className="guided-workbench__notice guided-workbench__session-bar">
-          {shownStep === 'live' && (snapshot || !viewingOther) ? (
+          {shownStep === 'live' && !blueprintReview && (snapshot || !viewingOther) ? (
             <p id={liveHintId} className="guided-workbench__bar-hint" role={snapshot ? undefined : 'status'}>
               {snapshot ? copy.workbench.nodeHint : copy.workbench.waitingForRun}
             </p>
@@ -2414,9 +2472,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           )}
           {viewedRunId ? (
             <div className="guided-workbench__viewing" data-viewing-run={viewedRunId}>
-              <span>{copy.relay.viewingRun}</span> <ShortRunId runId={viewedRunId} />
-              <button type="button" className="guided-workbench__button" onClick={backToCurrent}
-                data-primary={primaryTarget === 'back_to_current' ? 'true' : undefined}>
+              <span>{copy.relay.viewingRun}</span>
+              <button type="button" className="guided-workbench__button" onClick={backToCurrent}>
                 {runId ? copy.relay.backToCurrent : copy.relay.backToBlueprint}
               </button>
             </div>
@@ -2494,9 +2551,17 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           <p className="guided-workbench__hint" role="status">{locale === 'zh' ? '正在加载会话…' : 'Loading session…'}</p>
         ) : null}
         {shownStep === 'setup' && setupMounted && !setupShown ? (
-          needsSetup ? <button type="button" className="guided-workbench__button" onClick={() => setSetupOpen(true)}>
-            {copy.m3.readiness.openSetup}
-          </button> : <p className="guided-workbench__hint" role="status">{copy.m3.readiness.checkingHint}</p>
+          needsSetup ? (
+            <section className="guided-workbench__start" aria-label={copy.workbench.setupNeededTitle}>
+              <h2>{copy.workbench.setupNeededTitle}</h2>
+              <ul>
+                {[...readinessReasonTexts(readiness, checkFailed, locale),
+                  ...(firstUse === 'first' ? [copy.workbench.teamNotAccepted] : [])].map((reason) => <li key={reason}>{reason}</li>)}
+              </ul>
+              <button type="button" className="guided-workbench__button" data-primary={primaryTarget === 'open_setup' ? 'true' : undefined}
+                onClick={() => setSetupOpen(true)}>{copy.m3.readiness.openSetup}</button>
+            </section>
+          ) : <p className="guided-workbench__hint" role="status">{copy.m3.readiness.checkingHint}</p>
         ) : null}
         {/* The wizard stays mounted: it owns what readiness is read from, and only shows when needed or asked for. */}
         {setupMounted ? (
@@ -2635,14 +2700,29 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           </div>
         )}
 
+        {lookBackStep && shownRunId ? (
+          <div className="guided-workbench__notice" role="status" data-look-back={lookBackStep}>
+            <span>{runStep === 'live' ? copy.workbench.lookBack.building : copy.workbench.lookBack.built}</span>
+            <button type="button" className="guided-workbench__button" onClick={leaveLookBack}>
+              {runStep === 'live' ? copy.workbench.lookBack.backToBuild : copy.workbench.lookBack.backToSignoff}
+            </button>
+          </div>
+        ) : null}
+        {blueprintReview && shownRunId ? (
+          <div className="guided-workbench__stage">
+            <BlueprintReview runId={shownRunId} client={runClient} snapshot={snapshot} locale={locale}
+              lineup={session?.active_run_id === shownRunId ? session.workflow.lineup : null} />
+          </div>
+        ) : null}
+
         {shownStep === 'live' && shownRunId && (
-          <div className="guided-workbench__live">
+          <div className="guided-workbench__live" hidden={blueprintReview}>
             {launchNotice}
             {/* The banners below belong to the current run; an older run only offers the way back above. */}
             {stale ? (
               <div className="guided-workbench__notice" role="status">
                 <span>{locale === 'zh' ? '此运行已被替代或已过期，只能查看。' : 'This run has been superseded or is stale and is read-only.'}</span>
-                <button type="button" className="guided-workbench__button" data-primary={primaryTarget === 'go_current' ? 'true' : undefined}
+                <button type="button" className="guided-workbench__button"
                   disabled={findingCurrent} onClick={() => void followCurrentRun()}>
                   {locale === 'zh' ? '返回当前运行' : 'Go to current run'}
                 </button>
@@ -2669,7 +2749,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
               : failedDecidable && snapshot?.run?.status === 'FAILED' && (!stopPending || stopBusy)) ? (
               <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy || Boolean(controlsBusy)}
                 primary={primaryTarget === 'failed_banner'}
-                recovery={supportsRecovery ? { runId: shownRunId, onOpen: openRecovery } : undefined}
+                recovery={supportsRecovery ? { status: copy.relay.overview.statuses[String(shownStatus)], onOpen: openRecovery } : undefined}
                 onRetry={onChangeRun ? () => void onChangeRun(shownRunId, 'retry') : undefined}
                 onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined} />
             ) : null}
@@ -2707,7 +2787,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 <div className="guided-workbench__canvas" aria-describedby={liveHintId}>
                   <Suspense fallback={<p className="guided-workbench__hint" role="status" data-canvas-loading="true">{copy.relay.loadingRun(shortRunId(shownRunId))}</p>}>
                     <GuidedLiveCanvas view={relayView} handoffs={handoffList} selection={relaySelection} locale={locale}
-                      manualModels={manualModels?.marks} onSelect={selectRelay} />
+                      manualModels={manualModels?.marks} waitingNodeIds={waitingNodeIds} onSelect={selectRelay} />
                     <LandingReady />
                   </Suspense>
                 </div>
@@ -2729,7 +2809,6 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   </DrawerPanel>
                   <DrawerPanel panel="task" owner={owner}>
                     <NodeDetailDrawer
-                      primary={primaryTarget === 'task'}
                       runId={shownRunId}
                       taskId={detailTaskId}
                       locale={locale}
@@ -2742,6 +2821,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                         events: snapshot.events.filter((event) => event.task_id === detailTaskId),
                       } : undefined}
                     />
+                    {selectedNode && detailTaskId ? nodeHandoffs(selectedNode.id) : null}
                     {detailTaskId ? nodeModelEditor('task', detailTaskId) : null}
                     {detailTaskId && String(snapshot.tasks.find((task) => task.id === detailTaskId)?.status) === 'COOLDOWN' ? (
                       <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={quotaNowSec} />
@@ -2759,9 +2839,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   </DrawerPanel>
                   {owner === 'node' && selectedNode ? (
                     <DrawerPanel panel="node" owner={owner}>
+                      {backToOverview}
                       <RelayNodePanel
                         node={selectedNode}
-                        primary={primaryTarget === 'drawer_details'}
                         state={relayView.nodeStates[selectedNode.id] ?? 'idle'}
                         locale={locale}
                         models={snapshot.telemetry?.models}
@@ -2770,6 +2850,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                         focusProposalId={focusProposalId}
                         onSelectProposal={selectProposal}
                       />
+                      {nodeHandoffs(selectedNode.id)}
                       {selectedMilestoneId ? nodeModelEditor('milestone', selectedMilestoneId) : null}
                       {selectedMilestoneId && loadLiveOutput
                         && snapshot.milestones.find((ms) => ms.id === selectedMilestoneId)?.status === 'RUNNING' ? (
@@ -2785,8 +2866,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   ) : null}
                   {owner === 'handoff' && selectedEdge ? (
                     <DrawerPanel panel="handoff" owner={owner}>
+                      {backToOverview}
                       <HandoffCard key={selectedEdge.id} runId={shownRunId} handoff={handoffForEdge(selectedEdge, handoffList)}
-                        primary={primaryTarget === 'drawer_details'}
                         fromLabel={nodeLabel(selectedEdge.source)} toLabel={nodeLabel(selectedEdge.target)} locale={locale}
                         loadArtifact={(key) => runClient.getRunArtifact(shownRunId, key)} />
                     </DrawerPanel>
@@ -2826,8 +2907,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           </div>
         )}
 
-        {shownStep === 'signoff' && shownRunId && snapshot && (
-          <div className="guided-workbench__stage">
+        {runStep === 'signoff' && shownRunId && snapshot && (
+          <div className="guided-workbench__stage" hidden={lookBackStep !== null}>
             {launchNotice}
             {archivedBanner}
             <div className="guided-workbench__panel">

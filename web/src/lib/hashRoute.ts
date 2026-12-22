@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { LOCATION_TERM_IDS, STUDIO_LOCATIONS, type LocationParam, type StudioLocation } from './locations.gen';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { LOCATION_TERM_IDS, MOVED_ADDRESSES, STUDIO_LOCATIONS, type LocationParam, type StudioLocation } from './locations.gen';
 
-export const SETTINGS_SECTIONS = ['preferences', 'notifications', 'providers', 'assistant', 'project', 'data'] as const;
+/** In the order the settings navigation lists them. */
+export const SETTINGS_SECTIONS = ['preferences', 'appearance', 'providers', 'assistant', 'personalization', 'workflow', 'notifications', 'remote', 'data'] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export type RouteMeta = {
@@ -162,7 +163,8 @@ function parseSubs(
 }
 
 export function parseHash(hash: string, registry: readonly StudioLocation[] = STUDIO_LOCATIONS): Route {
-  const raw = hash.startsWith('#') ? hash.slice(1) : hash;
+  const address = hash.startsWith('#') ? hash.slice(1) : hash;
+  const raw = Object.hasOwn(MOVED_ADDRESSES, address) ? MOVED_ADDRESSES[address] : address;
   if (!raw) return { view: 'none' };
 
   const queryStart = raw.indexOf('?');
@@ -313,17 +315,36 @@ function currentRoute(): Route {
   return parseHash(typeof window === 'undefined' ? '' : window.location?.hash ?? '');
 }
 
+/** Asked before the address changes. Returning true holds the change; `proceed` carries it out later. */
+export type LeaveGuard = (next: Route, proceed: () => void) => boolean;
+let leaveGuard: LeaveGuard | null = null;
+
+export function setLeaveGuard(guard: LeaveGuard | null): void {
+  leaveGuard = guard;
+}
+
 export function useHashRoute() {
   const [route, setRoute] = useState(currentRoute);
+  const remember = useRef(() => {});
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let shown = { hash: window.location?.hash, state: window.history?.state as unknown };
     const sync = () => {
       const next = currentRoute();
-      if (next.view === 'settings' && window.location.hash !== formatRoute(next)) {
+      const asked = window.location.hash;
+      // Back, Forward and typed addresses have already changed the URL: put it back while the user decides.
+      if (leaveGuard?.(next, () => { window.location.hash = asked; })) {
+        window.history.pushState(shown.state, '', shown.hash);
+        return;
+      }
+      if (next.view !== 'none' && (next.view === 'settings' || Object.hasOwn(MOVED_ADDRESSES, asked.slice(1)))
+        && asked !== formatRoute(next)) {
         window.history.replaceState(window.history.state, '', formatRoute(next));
       }
+      shown = { hash: window.location.hash, state: window.history?.state };
       setRoute(next);
     };
+    remember.current = () => { shown = { hash: window.location?.hash, state: window.history?.state }; };
     sync();
     window.addEventListener?.('hashchange', sync);
     window.addEventListener?.('popstate', sync);
@@ -333,12 +354,14 @@ export function useHashRoute() {
     };
   }, []);
 
-  const navigate = useCallback((next: Destination, opts?: { replace?: boolean; state?: unknown }) => {
+  const navigate = useCallback((next: Destination, opts?: { replace?: boolean; state?: unknown }): void => {
+    if (leaveGuard?.(next, () => navigate(next, opts))) return;
     const nextHash = formatRoute(next);
     if (typeof window !== 'undefined') {
       if (opts?.replace && window.history?.replaceState) window.history.replaceState(opts.state ?? null, '', nextHash);
       else if (opts?.state && window.history?.pushState) window.history.pushState(opts.state, '', nextHash);
       else if (window.location) window.location.hash = nextHash;
+      remember.current();
     }
     setRoute(parseHash(nextHash));
   }, []);

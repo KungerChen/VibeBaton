@@ -4,8 +4,9 @@ import './MobileWorkbench.css';
 import { useEffect, useRef, useState } from 'react';
 import {
   ApiError,
-  type BatonApiClient, type GateReceipt, type InboxItem, type LiveOutputChunk, type MergeTargetInfo,
-  type OpenDecision, type RunApprovalResponse, type RunDiffFile, type RunDiffResponse, type RunEvidenceResponse,
+  isFinalizeAccepted, type BatonApiClient, type GateReceipt, type InboxItem, type LiveOutputChunk, type MergeTargetInfo,
+  type OpenDecision, type RunApproval, type RunDecision, type RunDiffFile, type RunDiffResponse, type RunEvidenceResponse,
+  type RunSnapshot,
 } from '../../api/client';
 import type { RunHandoffResponse } from '../../api/diagnosis';
 import { computeLiveSeconds, formatDurationSec, isRunStatusActive } from '../../engine/liveClock';
@@ -20,16 +21,29 @@ import { BrandMark } from '../ui/BrandMark';
 import { Button } from '../ui/button';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline } from '../ui/MarkdownView';
+import { Modal } from '../ui/Modal';
+import { receiptHistory } from './gateReceipt';
+import {
+  buildResolvePayload, cleanHumanPrompt, decisionErrorText, decisionReasonNotice, optionsFromEvent, toResolveRunRequest,
+  type GuidedDecisionOption,
+} from './GuidedDecisionModal';
+import { localizeGuidedError } from './guidedErrors';
+import { runLevelDecision, waitingDecision } from './GuidedWorkbench';
 import { QuotaStatusSection } from './QuotaStatus';
+import { planTitles, reasonLabel } from './SignoffDiffViewer';
 
 export interface MobileWorkbenchProps {
   client: BatonApiClient;
   locale: Locale;
   snapshot: LiveRunSnapshot | null;
+  /** The run in the address is not on screen yet, or could not be read. */
+  load?: 'loading' | 'failed';
+  onRetryLoad?: () => void;
   recentRuns: readonly RunListItem[];
   inboxItems: readonly InboxItem[];
   liveNowSec: number;
   controlsBusy: boolean;
+  reconnecting?: boolean;
   isRemoteSession: boolean;
   allowRemoteFinalize: boolean;
   onChangeLocale: (locale: Locale) => void;
@@ -85,15 +99,136 @@ function activeLiveTarget(snapshot: LiveRunSnapshot | null): string | undefined 
   return typeof lastTask?.id === 'string' ? lastTask.id : undefined;
 }
 
+interface DecisionView { question: string; taskTitle?: string; options: GuidedDecisionOption[] }
+
+/** The decision's own question and choices, read the same way as the desktop drawer. */
+function decisionView(snapshot: LiveRunSnapshot, decision: OpenDecision): DecisionView {
+  // The shared readers only describe a WAITING_HUMAN run, but a paused run can still hold an open decision.
+  const waiting = { ...snapshot, run: { ...snapshot.run, status: 'WAITING_HUMAN' } } as RunSnapshot;
+  const task = waitingDecision(waiting, decision);
+  if (task) return { question: task.question, taskTitle: task.context?.taskTitle, options: task.options };
+  const question = cleanHumanPrompt(runLevelDecision(waiting, decision)?.question ?? '');
+  if (decision.decision_kind !== 'plan_signoff') return { question, options: optionsFromEvent(decision) };
+  const en = MESSAGES.en.guided.decision.planSignoff;
+  const zh = MESSAGES.zh.guided.decision.planSignoff;
+  return {
+    question,
+    options: [
+      { id: 'approve', label_en: en.approve, label_zh: zh.approve, hint_en: en.approveHint, hint_zh: zh.approveHint },
+      { id: 'reject', label_en: en.reject, label_zh: zh.reject, hint_en: en.rejectHint, hint_zh: zh.rejectHint },
+    ],
+  };
+}
+
+function DecisionCard({ snapshot, decision, locale, busy, onDecide }: {
+  snapshot: LiveRunSnapshot;
+  decision: OpenDecision;
+  locale: Locale;
+  busy: boolean;
+  onDecide: (choice: RunDecision, note: string) => void;
+}) {
+  const messages = MESSAGES[locale];
+  const copy = messages.guided.remoteAccess;
+  const [note, setNote] = useState('');
+  const { question, taskTitle, options } = decisionView(snapshot, decision);
+  const { inbox } = messages.guided;
+  const target = decision.task_id ? inbox.targetTask(decision.task_id)
+    : decision.milestone_id ? inbox.targetMilestone(decision.milestone_id) : inbox.targetRun;
+  const kind = decision.decision_kind === 'plan_signoff'
+    ? messages.guided.decision.planSignoff.title : messages.approvalPolicy.kindLabels[decision.decision_kind];
+  const notice = decisionReasonNotice(decision, locale);
+  const scope = formatBlockedScope(readDecisionBlocking(snapshot, decision.decision_id) ?? undefined, locale);
+  const paths = decision.purpose === 'repair_paths' ? decision.repair_paths?.missing ?? [] : null;
+  const pathsMissing = paths !== null && (paths.length === 0 || !decision.repair_paths_digest);
+  return (
+    <article className="mobile-workbench__decision" data-decision-id={decision.decision_id}>
+      <h3 className="mobile-workbench__decision-title">{kind ? `${target} · ${kind}` : target}</h3>
+      {taskTitle ? <div className="mobile-workbench__metric-label"><MarkdownInline text={taskTitle} locale={locale} /></div> : null}
+      {question ? <MarkdownAuto text={question} locale={locale} /> : null}
+      {notice ? <p className="mobile-workbench__notice"><MarkdownInline text={notice.text} locale={locale} /></p> : null}
+      {paths?.length ? (
+        <div>
+          <div className="mobile-workbench__metric-label">{copy.mobileRequestedFiles}</div>
+          <ul className="mobile-workbench__files" data-field="repair-paths">
+            {paths.map((entry, index) => <li key={index}><code>{entry.path}</code> {entry.reason}</li>)}
+          </ul>
+        </div>
+      ) : null}
+      {scope ? <div className="mobile-workbench__blocked-scope" data-field="blocked-scope">{scope}</div> : null}
+      <input
+        type="text"
+        className="mobile-workbench__input"
+        aria-label={`${copy.mobileDecisionNote} · ${target}`}
+        placeholder={copy.mobileDecisionNote}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+      />
+      {options.map((option) => {
+        const hint = locale === 'zh' ? option.hint_zh : option.hint_en;
+        return (
+          <div key={option.id} className="mobile-workbench__option">
+            <Button
+              variant="outline"
+              disabled={busy || (option.id === 'approve' && pathsMissing)}
+              data-mobile-decision={option.id}
+              onClick={() => onDecide(option.id, note)}
+            >
+              {locale === 'zh' ? option.label_zh : option.label_en}
+            </Button>
+            {hint ? <p className="mobile-workbench__metric-label">{hint}</p> : null}
+          </div>
+        );
+      })}
+    </article>
+  );
+}
+
+/** Rejections that mean the reviewed target itself moved; every other refusal keeps its own explanation. */
+const TARGET_CHANGED_CODES: readonly (string | undefined)[] = ['UNATTENDED_CHECKLIST_CHANGED', 'BASE_MOVED'];
+const SHOWN_FAILURE_FILES = 8;
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+}
+
+function MergeFailure({ error, locale }: { error: ApiError; locale: Locale }) {
+  const copy = MESSAGES[locale].guided.remoteAccess;
+  const reasons: Readonly<Record<string, string>> = MESSAGES[locale].guided.m3.errors;
+  const dirty = error.code === 'DIRTY_WORKTREE';
+  const files = dirty ? stringList(error.data?.dirty_files) : stringList(error.data?.conflicts);
+  const reason = error.code ? reasons[error.code] : undefined;
+  const detail = localizeGuidedError(error, locale);
+  return (
+    <div className="mobile-workbench__notice" data-tone="failed" data-field="mobile-merge-failure" data-code={error.code} role="alert">
+      <strong>{dirty ? copy.mobileDirtyTitle : copy.mobileMergeFailed}</strong>
+      {dirty ? <p>{copy.mobileDirtyBody}</p> : (
+        <>
+          {reason ? <p>{reason}</p> : null}
+          {detail !== reason ? <p>{detail}</p> : null}
+        </>
+      )}
+      {files.length > 0 ? (
+        <ul className="mobile-workbench__files">
+          {files.slice(0, SHOWN_FAILURE_FILES).map((path) => <li key={path}><code>{path}</code></li>)}
+          {files.length > SHOWN_FAILURE_FILES ? <li>{copy.mobileMoreFiles(files.length - SHOWN_FAILURE_FILES)}</li> : null}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
 /** Single-column 4-card mobile workbench for narrow viewports (< 640px). */
 export function MobileWorkbench({
   client,
   locale,
   snapshot,
+  load,
+  onRetryLoad,
   recentRuns,
   inboxItems,
   liveNowSec,
   controlsBusy,
+  reconnecting = false,
   isRemoteSession,
   allowRemoteFinalize,
   onChangeLocale,
@@ -108,6 +243,9 @@ export function MobileWorkbench({
   const inspector = messages.inspector;
 
   const runId = typeof snapshot?.run?.id === 'string' ? snapshot.run.id : '';
+  // The picker can switch runs while a merge request is on its way; its result belongs to the run that asked.
+  const shownRunId = useRef(runId);
+  shownRunId.current = runId;
   const status = typeof snapshot?.run?.status === 'string' ? snapshot.run.status : '';
   const isActive = isRunStatusActive(status);
   const telemetry = snapshot?.telemetry ?? null;
@@ -115,9 +253,10 @@ export function MobileWorkbench({
   const elapsed = computeLiveSeconds(telemetry?.elapsed_sec ?? 0, serverNow, isActive && Number.isFinite(serverNow), liveNowSec);
   const doneCount = snapshot?.tasks.filter((t) => t.status === 'PASSED').length ?? 0;
   const totalCount = snapshot?.tasks.length ?? 0;
-  const openDecisions = readOpenDecisions(snapshot);
 
-  const [decisionNote, setDecisionNote] = useState('');
+  // An answered card goes away at once; the snapshot that drops the decision arrives a moment later.
+  const [answered, setAnswered] = useState<readonly string[]>([]);
+  const openDecisions = readOpenDecisions(snapshot).filter((decision) => !answered.includes(decision.decision_id));
   const [retryModel, setRetryModel] = useState('');
   const [retryNote, setRetryNote] = useState('');
   const [reviseNote, setReviseNote] = useState('');
@@ -126,10 +265,11 @@ export function MobileWorkbench({
   const [handoff, setHandoff] = useState<RunHandoffResponse | null>(null);
   const [liveOutput, setLiveOutput] = useState<LiveOutputChunk | null>(null);
   const [evidence, setEvidence] = useState<RunEvidenceResponse | null>(null);
-  const [approval, setApproval] = useState<RunApprovalResponse['approval']>(null);
+  const [approval, setApproval] = useState<RunApproval | null>(null);
   const [mergeTarget, setMergeTarget] = useState<{ runId: string; info: MergeTargetInfo | 'error' } | null>(null);
   const [mergeTargetAttempt, setMergeTargetAttempt] = useState(0);
-  const [targetDrift, setTargetDrift] = useState<string | null>(null);
+  const [mergeFailure, setMergeFailure] = useState<ApiError | null>(null);
+  const [confirming, setConfirming] = useState<{ branch: string; sha: string } | null>(null);
   const [diff, setDiff] = useState<RunDiffResponse | null>(null);
   const [diffUnavailable, setDiffUnavailable] = useState(false);
   const [expandedFile, setExpandedFile] = useState<string | null>(null);
@@ -142,9 +282,13 @@ export function MobileWorkbench({
     setEvidence(null);
     setApproval(null);
     setMergeTarget(null);
-    setTargetDrift(null);
+    setMergeFailure(null);
+    setConfirming(null);
     setHandoff(null);
     setLiveOutput(null);
+    setRetryModel('');
+    setRetryNote('');
+    setReviseNote('');
   }, [runId]);
 
   const diffGuard = useRef({ runId, seq: 0, headSha: '', baseSha: '', pathSeq: new Map<string, number>() });
@@ -190,6 +334,25 @@ export function MobileWorkbench({
     return () => { active = false; clearInterval(timer); };
   }, [runId, targetId, isActive, eventCount, client]);
 
+  function reportMergeFailure(error: ApiError) {
+    setMergeFailure(error);
+    if (TARGET_CHANGED_CODES.includes(error.code)) {
+      setMergeTarget(null);
+      setMergeTargetAttempt((n) => n + 1);
+    }
+  }
+
+  // Approvals are numbered a1, a2…; an answer still on its way about an older one must not replace a newer one.
+  const newestApproval = useRef(0);
+  useEffect(() => { newestApproval.current = 0; }, [runId]);
+  function applyApproval(next: RunApproval | null) {
+    const number = Number(next?.approval_id.slice(1)) || 0;
+    if (number < newestApproval.current) return;
+    newestApproval.current = number;
+    setApproval(next);
+    if (next?.state === 'failed') reportMergeFailure(new ApiError(409, next.error, { ...next.details, code: next.code }));
+  }
+
   useEffect(() => {
     if (!runId || !signOffVisible) return;
     let active = true;
@@ -197,7 +360,7 @@ export function MobileWorkbench({
       void client.getRunEvidence(runId).then((res) => { if (active) setEvidence(res); }).catch(() => {});
     }
     if (typeof client.getRunApproval === 'function') {
-      void client.getRunApproval(runId).then((res) => { if (active) setApproval(res.approval); }).catch(() => {});
+      void client.getRunApproval(runId).then((res) => { if (active) applyApproval(res.approval); }).catch(() => {});
     }
     if (typeof client.getRunDiff === 'function') {
       void client.getRunDiff(runId)
@@ -205,7 +368,7 @@ export function MobileWorkbench({
         .catch(() => { if (active) setDiffUnavailable(true); });
     }
     return () => { active = false; };
-  }, [runId, signOffVisible, client]);
+  }, [runId, signOffVisible, client, reconnecting]);
 
   useEffect(() => {
     if (!runId || !signOffVisible) return;
@@ -217,6 +380,17 @@ export function MobileWorkbench({
     );
     return () => { active = false; };
   }, [runId, signOffVisible, client, mergeTargetAttempt]);
+
+  const approvalRunning = status === 'READY_FOR_FINAL_GATE' && approval?.state === 'running';
+  useEffect(() => {
+    if (!approvalRunning) return;
+    let active = true;
+    // The merge runs in the background, so its failure is only visible in the recorded approval.
+    const timer = setInterval(() => {
+      void client.getRunApproval(runId).then((res) => { if (active) applyApproval(res.approval); }).catch(() => {});
+    }, 2000);
+    return () => { active = false; clearInterval(timer); };
+  }, [approvalRunning, runId, client]);
 
   const currentTarget = mergeTarget?.runId === runId ? mergeTarget.info : null;
   const targetInfo = currentTarget && currentTarget !== 'error' ? currentTarget : null;
@@ -255,18 +429,22 @@ export function MobileWorkbench({
     }
   }
 
-  async function submitDecision(decision: 'approve' | 'reject', taskId?: string) {
+  async function submitDecision(decision: OpenDecision, choice: RunDecision, note: string) {
     if (!runId || busyAction) return;
     setBusyAction(true);
     try {
-      if (taskId && typeof client.resolveRunTask === 'function') {
-        await client.resolveRunTask(runId, { taskId, choice: decision, note: decisionNote.trim() });
-      } else {
-        await client.resolveRun(runId, { decision, note: decisionNote.trim() || undefined });
-      }
-      setDecisionNote('');
+      const policy = (snapshot as Partial<RunSnapshot> | null)?.approval_policy;
+      await client.resolveRun(runId, toResolveRunRequest(buildResolvePayload(runId, decision.task_id ?? '', choice, note, {
+        decisionId: decision.decision_id,
+        expectedPolicyVersion: policy?.version ?? 0,
+        ...(choice === 'approve' && decision.purpose === 'repair_paths' ? { repairPathsDigest: decision.repair_paths_digest } : {}),
+      })));
+      setAnswered((ids) => [...ids, decision.decision_id]);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), 'err');
+      if (shownRunId.current !== runId) return;
+      const changed = err instanceof ApiError && err.code === 'RUN_STATE_CONFLICT';
+      onToast(decisionErrorText(err, locale)
+        ?? (changed ? messages.approvalPolicy.decisionChanged : localizeGuidedError(err, locale)), 'err');
     } finally {
       setBusyAction(false);
     }
@@ -282,37 +460,35 @@ export function MobileWorkbench({
       });
       setRetryNote('');
     } catch (err) {
+      if (shownRunId.current !== runId) return;
       onToast(err instanceof Error ? err.message : String(err), 'err');
     } finally {
       setBusyAction(false);
     }
   }
 
-  async function submitFinalize(action: 'approve' | 'revise') {
+  async function submitFinalize(action: 'approve' | 'revise', reviewedSha?: string) {
     if (!runId || busyAction) return;
     if (action === 'revise' && !reviseNote.trim()) return;
-    const reviewedSha = action === 'approve' ? candidate : null;
-    if (action === 'approve') {
-      if (!reviewedSha || remoteFinalizeBlocked) return;
-      setTargetDrift(null);
-    }
+    if (action === 'approve' && (!reviewedSha || remoteFinalizeBlocked)) return;
+    setMergeFailure(null);
     setBusyAction(true);
     try {
-      await client.finalizeRun(runId, {
+      // The merge goes to the workspace its target was read from.
+      const target = action === 'approve' && targetInfo?.workspace ? client.withRunWorkspace(targetInfo.workspace) : client;
+      const result = await target.finalizeRun(runId, {
         action,
         note: reviseNote.trim(),
         ...(reviewedSha ? { background: true, reviewed_merge_sha: reviewedSha } : {}),
       });
+      if (shownRunId.current !== runId) return;
       if (action === 'revise') setReviseNote('');
-      if (action === 'approve' && typeof client.getRunApproval === 'function') {
-        const latest = await client.getRunApproval(runId).catch(() => null);
-        if (latest) setApproval(latest.approval);
-      }
+      // Polling starts from this answer, so a connection lost right after it cannot hide how the merge ended.
+      else if (isFinalizeAccepted(result)) applyApproval(result.approval);
     } catch (err) {
+      if (shownRunId.current !== runId) return;
       if (action === 'approve' && err instanceof ApiError && err.status === 409) {
-        setTargetDrift(runId);
-        setMergeTarget(null);
-        setMergeTargetAttempt((n) => n + 1);
+        reportMergeFailure(err);
         return;
       }
       onToast(err instanceof Error ? err.message : String(err), 'err');
@@ -324,12 +500,178 @@ export function MobileWorkbench({
   const outputTailLines = liveOutput?.text
     ? liveOutput.text.trimEnd().split(/\r?\n/).slice(-60).join('\n')
     : '';
-  const recentEvents = snapshot ? [...snapshot.events].slice(-8).reverse() : [];
-  const gates = collectEvidenceGates(evidence);
+  // An event without a message or a known kind only reads "Event recorded"; it tells the reader nothing.
+  const emptySummary = formatLiveEventMessage('', '', locale).summary;
+  const recentEvents = (snapshot?.events ?? []).map((ev) => ({
+    id: ev.id,
+    summary: formatLiveEventMessage(String(ev.kind ?? ''), String(ev.message ?? ''), locale, ev.payload ?? ev.payload_json).summary,
+  })).filter(({ summary }) => summary !== emptySummary).slice(-8).reverse();
+  const gates = receiptHistory(collectEvidenceGates(evidence), locale);
   const diffFiles = diff?.files ?? [];
+  const titles = planTitles(diff?.milestones ?? []);
+  const reasonCopy = messages.guided.signOff.diff.reasons;
+  const targetChanged = TARGET_CHANGED_CODES.includes(mergeFailure?.code);
+  const progress = messages.guided.m3.signOff.background;
+  const otherRunItems = inboxItems.filter((item) => item.run_id !== runId);
+  const needsAttention = openDecisions.length > 0 || status === 'FAILED';
+
+  const progressCard = (
+    <section className="mobile-workbench__card" data-mobile-card="progress">
+      <div className="mobile-workbench__card-head">
+        <h2 className="mobile-workbench__card-title">{copy.mobileProgressTitle}</h2>
+      </div>
+      <div>
+        <div className="mobile-workbench__metric-label">{copy.mobileOutputHeading}</div>
+        {outputTailLines ? (
+          <pre className="mobile-workbench__log" data-field="mobile-live-output">{outputTailLines}</pre>
+        ) : (
+          <p className="mobile-workbench__notice">{copy.mobileNoOutput}</p>
+        )}
+      </div>
+      {recentEvents.length > 0 ? (
+        <div>
+          <div className="mobile-workbench__metric-label">{copy.mobileEventsHeading}</div>
+          <ul className="mobile-workbench__list" data-field="mobile-events">
+            {recentEvents.map(({ id, summary }, idx) => (
+              <li key={String(id ?? idx)} className="mobile-workbench__list-item">
+                <MarkdownInline text={summary} locale={locale} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
+
+  const statusCard = (
+    <section className="mobile-workbench__card" data-mobile-card="status">
+      <div className="mobile-workbench__card-head">
+        <h2 className="mobile-workbench__card-title">{copy.mobileStatusTitle}</h2>
+        {status ? (
+          <span className="mobile-workbench__status-pill" data-status={status}>
+            {inspector.runStatuses[status] ?? status}
+          </span>
+        ) : null}
+      </div>
+      {!snapshot ? (
+        <div className="mobile-workbench__notice" role={load === 'failed' ? 'alert' : 'status'} data-run-load={load}>
+          {load === 'failed' ? copy.mobileRunLoadFailed : load ? copy.mobileRunLoading : copy.mobileNoActiveRun}{' '}
+          {load === 'failed' && onRetryLoad ? (
+            <Button size="sm" variant="outline" data-mobile-run-retry="true" onClick={onRetryLoad}>{copy.mobileMergeRetry}</Button>
+          ) : null}
+        </div>
+      ) : (
+        <>
+          <div className="mobile-workbench__metrics">
+            <div className="mobile-workbench__metric">
+              <div className="mobile-workbench__metric-label">{copy.mobileTasksLabel}</div>
+              <div className="mobile-workbench__metric-val">
+                {messages.guided.relay.overview.tasksDone(doneCount, totalCount)}
+              </div>
+            </div>
+            <div className="mobile-workbench__metric">
+              <div className="mobile-workbench__metric-label">{copy.mobileElapsedLabel}</div>
+              <div className="mobile-workbench__metric-val">{formatDurationSec(elapsed, locale, isActive)}</div>
+            </div>
+            <div className="mobile-workbench__metric">
+              <div className="mobile-workbench__metric-label">{copy.mobileCostLabel}</div>
+              <div className="mobile-workbench__metric-val">
+                {formatReportedUsd(telemetry?.billing?.total_cost_usd, locale)}
+              </div>
+            </div>
+            <div className="mobile-workbench__metric">
+              <div className="mobile-workbench__metric-label">{copy.mobileRunIdLabel}</div>
+              <div className="mobile-workbench__metric-val">{runId.slice(-8)}</div>
+            </div>
+          </div>
+          <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={liveNowSec} />
+          {runId && (status === 'RUNNING' || status === 'PAUSED') ? (
+            <div className="mobile-workbench__actions">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={controlsBusy || busyAction}
+                data-mobile-control={status === 'RUNNING' ? 'pause' : 'resume'}
+                onClick={() => void onChangeRun(runId, status === 'RUNNING' ? 'pause' : 'resume')}
+              >
+                {status === 'RUNNING'
+                  ? inspector.pauseRun
+                  : inspector.resumeRun}
+              </Button>
+            </div>
+          ) : null}
+        </>
+      )}
+    </section>
+  );
+
+  const inboxCard = needsAttention || otherRunItems.length > 0 ? (
+    <section className="mobile-workbench__card" data-mobile-card="inbox">
+      <div className="mobile-workbench__card-head">
+        <h2 className="mobile-workbench__card-title">{copy.mobileInboxTitle}</h2>
+      </div>
+
+      {snapshot ? openDecisions.map((decision) => (
+        <DecisionCard key={decision.decision_id} snapshot={snapshot} decision={decision} locale={locale} busy={busyAction}
+          onDecide={(choice, note) => void submitDecision(decision, choice, note)} />
+      )) : null}
+
+      {status === 'FAILED' && runId && isRemoteSession ? (
+        <a href={formatRoute(recoveryRoute(runId))}>{recoveryCopy[locale].desktop}</a>
+      ) : status === 'FAILED' && !isRemoteSession ? (
+        <div className="mobile-workbench__decision" data-mobile-retry="true">
+          <label className="mobile-workbench__metric-label">
+            {copy.mobileModelLabel}
+            <select
+              className="mobile-workbench__select"
+              aria-label={copy.mobileModelLabel}
+              value={retryModel}
+              onChange={(e) => setRetryModel(e.target.value)}
+            >
+              <option value="">{messages.guided.relay.failureRecovery.modelLabel}</option>
+              {(handoff?.retry_models ?? []).map((opt) => {
+                const spec = `${opt.provider}:${opt.model}`;
+                return (
+                  <option key={spec} value={spec}>
+                    {`${formatProviderDisplay(opt.provider)} / ${opt.label || opt.model}`}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          <input
+            type="text"
+            className="mobile-workbench__input"
+            placeholder={copy.mobileRetryNote}
+            value={retryNote}
+            onChange={(e) => setRetryNote(e.target.value)}
+          />
+          <Button size="sm" disabled={busyAction} data-mobile-retry-btn="true" onClick={() => void submitRetry()}>
+            {copy.mobileRetryButton}
+          </Button>
+        </div>
+      ) : null}
+
+      {!needsAttention ? (
+        <ul className="mobile-workbench__list">
+          {otherRunItems.slice(0, 4).map((item) => (
+            <li key={item.id} className="mobile-workbench__list-item">
+              <Button size="sm" variant="ghost" onClick={() => onSelectRun(item.run_id)}>
+                <MarkdownInline text={`${item.run_id.slice(-8)} · ${item.message || item.title}`} locale={locale} disableLinks />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  ) : null;
 
   return (
     <main className="mobile-workbench" data-mobile-workbench="true" data-run-id={runId || undefined}>
+      {/* Always mounted, so a screen reader announces the text when it appears. */}
+      <div className="mobile-workbench__connection" data-field="mobile-reconnecting" role="status">
+        {reconnecting ? copy.mobileReconnecting : null}
+      </div>
       <header className="mobile-workbench__header">
         <span className="mobile-workbench__brand">
           <BrandMark size={22} />
@@ -352,10 +694,11 @@ export function MobileWorkbench({
         {recentRuns.length > 0 ? (
           <select
             className="mobile-workbench__run-select"
-            aria-label={messages.guided.relay.overview.title}
+            aria-label={copy.mobileRunSelect}
             value={runId}
             onChange={(e) => onSelectRun(e.target.value)}
           >
+            {runId ? null : <option value="">-</option>}
             {recentRuns.map((item) => (
               <option key={item.id} value={item.id}>
                 {`${item.id} (${inspector.runStatuses[item.status] ?? item.status})`}
@@ -365,209 +708,12 @@ export function MobileWorkbench({
         ) : null}
       </header>
 
-      {/* Card 1: Run Status + Quotas + Pause/Resume */}
-      <section className="mobile-workbench__card" data-mobile-card="status">
-        <div className="mobile-workbench__card-head">
-          <h2 className="mobile-workbench__card-title">{copy.mobileStatusTitle}</h2>
-          {status ? (
-            <span className="mobile-workbench__status-pill" data-status={status}>
-              {inspector.runStatuses[status] ?? status}
-            </span>
-          ) : null}
-        </div>
-        {!snapshot ? (
-          <p className="mobile-workbench__notice">{copy.mobileNoActiveRun}</p>
-        ) : (
-          <>
-            <div className="mobile-workbench__metrics">
-              <div className="mobile-workbench__metric">
-                <div className="mobile-workbench__metric-label">{copy.mobileStatusTitle}</div>
-                <div className="mobile-workbench__metric-val">
-                  {messages.guided.relay.overview.tasksDone(doneCount, totalCount)}
-                </div>
-              </div>
-              <div className="mobile-workbench__metric">
-                <div className="mobile-workbench__metric-label">{inspector.totalElapsed('')}</div>
-                <div className="mobile-workbench__metric-val">{formatDurationSec(elapsed, locale, isActive)}</div>
-              </div>
-              <div className="mobile-workbench__metric">
-                <div className="mobile-workbench__metric-label">{inspector.billingTitle}</div>
-                <div className="mobile-workbench__metric-val">
-                  {formatReportedUsd(telemetry?.billing?.total_cost_usd, locale)}
-                </div>
-              </div>
-              <div className="mobile-workbench__metric">
-                <div className="mobile-workbench__metric-label">{messages.guided.relay.overview.title}</div>
-                <div className="mobile-workbench__metric-val">{runId.slice(-8)}</div>
-              </div>
-            </div>
-            <QuotaStatusSection locale={locale} quotas={snapshot.quotas} nowSec={liveNowSec} />
-            {runId && (status === 'RUNNING' || status === 'PAUSED') ? (
-              <div className="mobile-workbench__actions">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={controlsBusy || busyAction}
-                  data-mobile-control={status === 'RUNNING' ? 'pause' : 'resume'}
-                  onClick={() => void onChangeRun(runId, status === 'RUNNING' ? 'pause' : 'resume')}
-                >
-                  {status === 'RUNNING'
-                    ? inspector.pauseRun
-                    : inspector.resumeRun}
-                </Button>
-              </div>
-            ) : null}
-          </>
-        )}
-      </section>
+      {/* Whatever waits on the reader comes before the run's figures. */}
+      {needsAttention ? inboxCard : null}
+      {statusCard}
+      {needsAttention ? null : inboxCard}
 
-      {/* Card 2: Action Inbox & Failure Retry */}
-      {(openDecisions.length > 0 || status === 'FAILED' || inboxItems.length > 0) ? (
-        <section className="mobile-workbench__card" data-mobile-card="inbox">
-          <div className="mobile-workbench__card-head">
-            <h2 className="mobile-workbench__card-title">{copy.mobileInboxTitle}</h2>
-          </div>
-
-          {openDecisions.map((dec) => {
-            const blocking = readDecisionBlocking(snapshot, dec.decision_id);
-            const scopeText = blocking && (blocking.in_milestone + blocking.later_milestones + blocking.later_tasks) > 0
-              ? messages.guided.blockedScope(
-                blocking.in_milestone,
-                blocking.later_milestones,
-                blocking.later_tasks,
-              )
-              : null;
-            const fallbackScope = blocking
-              ? formatBlockedScope(
-                { in_milestone: blocking.in_milestone, later_milestones: blocking.later_milestones, later_tasks: blocking.later_tasks },
-                locale,
-              )
-              : null;
-            return (
-              <div key={dec.decision_id} className="mobile-workbench__decision" data-decision-id={dec.decision_id}>
-                <MarkdownAuto
-                  text={dec.reason || String(snapshot?.run?.human_prompt ?? dec.decision_kind)}
-                  locale={locale}
-                />
-                {scopeText ? (
-                  <div className="mobile-workbench__blocked-scope" data-field="blocked-scope">{scopeText}</div>
-                ) : fallbackScope ? (
-                  <div className="mobile-workbench__blocked-scope" data-field="blocked-scope">{fallbackScope}</div>
-                ) : null}
-                <input
-                  type="text"
-                  className="mobile-workbench__input"
-                  placeholder={copy.mobileDecisionNote}
-                  value={decisionNote}
-                  onChange={(e) => setDecisionNote(e.target.value)}
-                />
-                <div className="mobile-workbench__actions">
-                  <Button
-                    size="sm"
-                    disabled={busyAction}
-                    data-mobile-decision="approve"
-                    onClick={() => void submitDecision('approve', dec.task_id ?? undefined)}
-                  >
-                    {messages.guided.decision.submitApprove}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={busyAction}
-                    data-mobile-decision="reject"
-                    onClick={() => void submitDecision('reject', dec.task_id ?? undefined)}
-                  >
-                    {messages.guided.decision.submitReject}
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
-
-          {status === 'FAILED' && runId && isRemoteSession ? (
-            <a href={formatRoute(recoveryRoute(runId))}>{recoveryCopy[locale].desktop}</a>
-          ) : status === 'FAILED' && !isRemoteSession ? (
-            <div className="mobile-workbench__decision" data-mobile-retry="true">
-              <label className="mobile-workbench__metric-label">
-                {copy.mobileModelLabel}
-                <select
-                  className="mobile-workbench__select"
-                  aria-label={copy.mobileModelLabel}
-                  value={retryModel}
-                  onChange={(e) => setRetryModel(e.target.value)}
-                >
-                  <option value="">{messages.guided.relay.failureRecovery.modelLabel}</option>
-                  {(handoff?.retry_models ?? []).map((opt) => {
-                    const spec = `${opt.provider}:${opt.model}`;
-                    return (
-                      <option key={spec} value={spec}>
-                        {`${formatProviderDisplay(opt.provider)} / ${opt.label || opt.model}`}
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-              <input
-                type="text"
-                className="mobile-workbench__input"
-                placeholder={copy.mobileRetryNote}
-                value={retryNote}
-                onChange={(e) => setRetryNote(e.target.value)}
-              />
-              <Button size="sm" disabled={busyAction} data-mobile-retry-btn="true" onClick={() => void submitRetry()}>
-                {copy.mobileRetryButton}
-              </Button>
-            </div>
-          ) : null}
-
-          {openDecisions.length === 0 && status !== 'FAILED' && inboxItems.length > 0 ? (
-            <ul className="mobile-workbench__list">
-              {inboxItems.slice(0, 4).map((item) => (
-                <li key={item.id} className="mobile-workbench__list-item">
-                  <Button size="sm" variant="ghost" onClick={() => onSelectRun(item.run_id)}>
-                    <MarkdownInline text={`${item.run_id.slice(-8)} · ${item.message || item.title}`} locale={locale} disableLinks />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </section>
-      ) : null}
-
-      {/* Card 3: Live Progress Stream & Events */}
-      <section className="mobile-workbench__card" data-mobile-card="progress">
-        <div className="mobile-workbench__card-head">
-          <h2 className="mobile-workbench__card-title">{copy.mobileProgressTitle}</h2>
-        </div>
-        <div>
-          <div className="mobile-workbench__metric-label">{copy.mobileOutputHeading}</div>
-          {outputTailLines ? (
-            <pre className="mobile-workbench__log" data-field="mobile-live-output">{outputTailLines}</pre>
-          ) : (
-            <p className="mobile-workbench__notice">{copy.mobileNoOutput}</p>
-          )}
-        </div>
-        {recentEvents.length > 0 ? (
-          <div>
-            <div className="mobile-workbench__metric-label">{copy.mobileEventsHeading}</div>
-            <ul className="mobile-workbench__list" data-field="mobile-events">
-              {recentEvents.map((ev, idx) => {
-                const formatted = formatLiveEventMessage(
-                  String(ev.kind ?? ''),
-                  String(ev.message ?? ''),
-                  locale,
-                  typeof ev.payload_json === 'string' ? ev.payload_json : undefined,
-                );
-                return (
-                  <li key={String(ev.id ?? idx)} className="mobile-workbench__list-item">
-                    <MarkdownInline text={formatted.summary} locale={locale} />
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ) : null}
-      </section>
+      {signOffVisible ? null : progressCard}
 
       {/* Card 4: Sign-Off & Risk-Sorted Single-Column Diff */}
       {signOffVisible ? (
@@ -580,7 +726,6 @@ export function MobileWorkbench({
             <div className="mobile-workbench__metrics" data-field="mobile-merge-target">
               {([
                 ['mobile-merge-project', copy.mobileMergeProject, targetInfo.project],
-                ['mobile-merge-run', copy.mobileMergeRun, targetInfo.run_id || runId],
                 ['mobile-merge-branch', copy.mobileMergeBranch, branch ?? messages.guided.relay.unknown],
                 ['mobile-merge-sha', copy.mobileMergeCommit, candidate ? candidate.slice(0, 8) : messages.guided.relay.unknown],
               ] as const).map(([field, label, value]) => (
@@ -603,28 +748,16 @@ export function MobileWorkbench({
           ) : null}
 
           {targetInfo && !targetReady ? <p className="mobile-workbench__notice" data-field="mobile-target-unknown">{copy.mobileMergeUnknown}</p> : null}
-          {targetDrift === runId ? <p className="mobile-workbench__notice" data-field="mobile-target-drift" role="status">{copy.mobileMergeDrifted}</p> : null}
 
           {gates.length > 0 ? (
             <ul className="mobile-workbench__list" data-field="mobile-gates">
-              {gates.map((gate, i) => {
-                const gateStatus = gate.environment_error ? 'error' : gate.passed ? 'pass' : 'fail';
-                return (
-                  <li key={`${gate.command}-${i}`} className="mobile-workbench__list-item mobile-workbench__diff-head">
-                    <span>{gate.command}</span>
-                    <span className="mobile-workbench__gate-badge" data-status={gateStatus}>
-                      {gateStatus}
-                    </span>
-                  </li>
-                );
-              })}
+              {gates.map(({ receipt, label, suffix }) => (
+                <li key={receipt.event_id} className="mobile-workbench__list-item mobile-workbench__diff-head">
+                  <span><span className="mobile-workbench__metric-label">{receipt.target_id}</span> {receipt.command}</span>
+                  <span className="mobile-workbench__gate-badge" data-status={suffix}>{label}</span>
+                </li>
+              ))}
             </ul>
-          ) : null}
-
-          {approval?.state === 'running' ? (
-            <p className="mobile-workbench__notice" data-field="mobile-approval-progress">
-              {approval.phase || 'Integrating & running gates...'}
-            </p>
           ) : null}
 
           {diffUnavailable ? (
@@ -636,7 +769,7 @@ export function MobileWorkbench({
                 {diffFiles.map((file) => {
                   const full = loadedFileDiff[file.path] ?? file;
                   const open = expandedFile === file.path;
-                  const reasonLabel = (file.reasons ?? []).map((r) => r.kind).join(', ');
+                  const reasons = (file.reasons ?? []).map((reason) => reasonLabel(reason, reasonCopy, titles)).join(' · ');
                   return (
                     <li key={file.path} className="mobile-workbench__diff-file" data-diff-path={file.path}>
                       <div className="mobile-workbench__diff-head">
@@ -644,7 +777,7 @@ export function MobileWorkbench({
                         <span className="mobile-workbench__diff-stats">{`+${file.additions} -${file.deletions}`}</span>
                       </div>
                       <div className="mobile-workbench__diff-head">
-                        <span className="mobile-workbench__metric-label">{reasonLabel}</span>
+                        <span className="mobile-workbench__metric-label">{reasons}</span>
                         <Button size="sm" variant="ghost" onClick={() => void toggleFileDiff(file)}>
                           {open ? copy.mobileHideDiff : copy.mobileShowDiff}
                         </Button>
@@ -690,12 +823,22 @@ export function MobileWorkbench({
                   {copy.mobileRemoteFinalizeDisabled}
                 </p>
               ) : null}
+              {approvalRunning ? (
+                <p className="mobile-workbench__notice" data-field="mobile-approval-progress" role="status">
+                  {approval.gate ? progress.gating(approval.gate.index, approval.gate.total) : progress.integrating}
+                </p>
+              ) : targetChanged ? (
+                <p className="mobile-workbench__notice" data-field="mobile-target-drift" role="alert">{copy.mobileMergeDrifted}</p>
+              ) : mergeFailure ? <MergeFailure error={mergeFailure} locale={locale} />
+                : approval?.state === 'interrupted' ? (
+                  <p className="mobile-workbench__notice" data-field="mobile-approval-interrupted" role="alert">{progress.interrupted}</p>
+                ) : null}
               <div className="mobile-workbench__actions">
                 <Button
                   size="sm"
-                  disabled={busyAction || remoteFinalizeBlocked || !targetReady || approval?.state === 'running'}
+                  disabled={busyAction || remoteFinalizeBlocked || !targetReady || approvalRunning}
                   data-mobile-approve-merge="true"
-                  onClick={() => void submitFinalize('approve')}
+                  onClick={() => { if (branch && candidate) setConfirming({ branch, sha: candidate }); }}
                 >
                   {branch ? copy.mobileApproveMergeInto(branch) : copy.mobileApproveMerge}
                 </Button>
@@ -710,9 +853,38 @@ export function MobileWorkbench({
                 </Button>
               </div>
             </>
-          ) : null}
+          ) : <p className="mobile-workbench__notice" data-field="mobile-merged" role="status">{messages.guided.m3.signOff.merged}</p>}
         </section>
       ) : null}
+
+      {/* 验收时先看签收，再看过程。 */}
+      {signOffVisible ? progressCard : null}
+
+      <Modal open={confirming !== null} title={confirming ? copy.mobileMergeConfirmTitle(confirming.branch) : ''}
+        onClose={() => setConfirming(null)}>
+        {confirming ? (
+          <div className="mobile-workbench__confirm" data-field="mobile-merge-confirm">
+            <p>{copy.mobileMergeConfirmBody(confirming.branch)}</p>
+            <div className="mobile-workbench__metrics">
+              <div className="mobile-workbench__metric">
+                <div className="mobile-workbench__metric-label">{copy.mobileMergeBranch}</div>
+                <div className="mobile-workbench__metric-val">{confirming.branch}</div>
+              </div>
+              <div className="mobile-workbench__metric">
+                <div className="mobile-workbench__metric-label">{copy.mobileMergeCommit}</div>
+                <div className="mobile-workbench__metric-val">{confirming.sha.slice(0, 8)}</div>
+              </div>
+            </div>
+            <div className="mobile-workbench__actions">
+              <Button onClick={() => setConfirming(null)}>{copy.mobileMergeCancel}</Button>
+              <Button variant="default" data-mobile-confirm-merge="true"
+                onClick={() => { setConfirming(null); void submitFinalize('approve', confirming.sha); }}>
+                {copy.mobileMergeConfirm}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
     </main>
   );
 }

@@ -5,7 +5,8 @@ import { formatDurationSec, useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { Button } from '../ui/button';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { Switch } from '../ui/switch';
+import { ConfirmButton, SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 
 export interface RemoteAccessSettingsProps {
   client: Pick<
@@ -20,38 +21,6 @@ function isLocalDesktopError(err: unknown): boolean {
   return typeof err === 'object' && err !== null && 'code' in err && err.code === 'LOCAL_DESKTOP_ONLY';
 }
 
-function SwitchControl({
-  id,
-  label,
-  checked,
-  disabled,
-  testAttr,
-  onToggle,
-}: {
-  id: string;
-  label: string;
-  checked: boolean;
-  disabled: boolean;
-  testAttr: string;
-  onToggle: () => void;
-}) {
-  return (
-    <Button
-      id={id}
-      size="sm"
-      variant={checked ? 'default' : 'outline'}
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      {...{ [testAttr]: checked ? 'true' : 'false' }}
-      onClick={onToggle}
-    >
-      {checked ? 'ON' : 'OFF'}
-    </Button>
-  );
-}
-
 /** Desktop-only controls for enabling authenticated remote access, QR phone pairing, and revocation. */
 export function RemoteAccessSettings({ client, locale: requestedLocale, onToast }: RemoteAccessSettingsProps) {
   const i18n = useI18n();
@@ -59,6 +28,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
   const copy = MESSAGES[locale].guided.remoteAccess;
   const [config, setConfig] = useState<RemoteAccessConfigResponse | null>(null);
   const [desktopOnly, setDesktopOnly] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pairing, setPairing] = useState<RemotePairingResult | null>(null);
   const [customUrl, setCustomUrl] = useState('');
@@ -73,6 +43,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
 
   const loadConfig = useCallback(async () => {
     if (typeof client.getRemoteAccessConfig !== 'function') return;
+    setLoadFailed(false);
     try {
       const next = await client.getRemoteAccessConfig();
       setConfig(next);
@@ -80,6 +51,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
       setCustomUrl((prev) => prev || next.candidate_urls[0]?.url || `http://127.0.0.1:${next.port}`);
     } catch (err) {
       if (isLocalDesktopError(err)) setDesktopOnly(true);
+      else setLoadFailed(true);
     }
   }, [client]);
 
@@ -167,13 +139,13 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
               description={`${copy.enableDesc} ${copy.enableHintDesktop}`}
               htmlFor={enableId}
             >
-              <SwitchControl
+              <Switch
                 id={enableId}
-                label={copy.enableLabel}
+                aria-label={copy.enableLabel}
                 checked={config.enabled}
                 disabled={busy}
-                testAttr="data-remote-enable"
-                onToggle={() => void patchConfig({ enabled: !config.enabled })}
+                data-remote-enable={config.enabled ? 'true' : 'false'}
+                onCheckedChange={(checked) => void patchConfig({ enabled: checked })}
               />
             </SettingsRow>
 
@@ -184,13 +156,13 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
             ) : null}
 
             <SettingsRow label={copy.plaintextLanLabel} description={copy.plaintextLanWarning} htmlFor={lanId}>
-              <SwitchControl
+              <Switch
                 id={lanId}
-                label={copy.plaintextLanLabel}
+                aria-label={copy.plaintextLanLabel}
                 checked={config.allow_plaintext_lan}
                 disabled={busy}
-                testAttr="data-remote-plaintext-lan"
-                onToggle={() => void patchConfig({ allow_plaintext_lan: !config.allow_plaintext_lan })}
+                data-remote-plaintext-lan={config.allow_plaintext_lan ? 'true' : 'false'}
+                onCheckedChange={(checked) => void patchConfig({ allow_plaintext_lan: checked })}
               />
             </SettingsRow>
 
@@ -201,13 +173,13 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
             ) : null}
 
             <SettingsRow label={copy.remoteFinalizeLabel} description={copy.remoteFinalizeWarning} htmlFor={finalizeId}>
-              <SwitchControl
+              <Switch
                 id={finalizeId}
-                label={copy.remoteFinalizeLabel}
+                aria-label={copy.remoteFinalizeLabel}
                 checked={config.allow_remote_finalize}
                 disabled={busy}
-                testAttr="data-remote-finalize"
-                onToggle={() => void patchConfig({ allow_remote_finalize: !config.allow_remote_finalize })}
+                data-remote-finalize={config.allow_remote_finalize ? 'true' : 'false'}
+                onCheckedChange={(checked) => void patchConfig({ allow_remote_finalize: checked })}
               />
             </SettingsRow>
 
@@ -226,7 +198,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
                           {`${cand.kind.toUpperCase()}: ${cand.url}`}
                         </option>
                       ))}
-                      <option value="">Custom</option>
+                      <option value="">{copy.urlCustom}</option>
                     </select>
                   ) : null}
                   <input
@@ -283,15 +255,15 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
                     <span className="remote-access__devices-hint" data-field="revoke-all-hint">
                       {copy.revokeAllHint}
                     </span>
-                    <Button
-                      size="sm"
-                      variant="outline"
+                    <ConfirmButton
                       data-remote-revoke-all="true"
                       disabled={busy}
-                      onClick={() => void revoke()}
-                    >
-                      {copy.revokeAll}
-                    </Button>
+                      label={copy.revokeAll}
+                      consequence={copy.revokeAllConfirm(phoneSessionCount)}
+                      confirmLabel={copy.revokeAllConfirmAction}
+                      cancelLabel={copy.revokeAllCancel}
+                      onConfirm={() => void revoke()}
+                    />
                   </div>
                 ) : null}
               </div>
@@ -329,7 +301,7 @@ export function RemoteAccessSettings({ client, locale: requestedLocale, onToast 
               )}
             </div>
           </>
-        ) : null}
+        ) : <SettingsLoadState failed={loadFailed} onRetry={() => void loadConfig()} />}
       </div>
     </SettingsGroup>
   );

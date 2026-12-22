@@ -1,11 +1,11 @@
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
-import { CredentialRows, CredentialSettings } from './CredentialSettings';
+import { CredentialRows } from './CredentialSettings';
 
 const copy = MESSAGES.en.credentials;
 
@@ -46,14 +46,15 @@ async function mountCredentials(element: ReturnType<typeof createElement>) {
   return { container, byAttr, click };
 }
 
-describe('CredentialSettings in Settings', () => {
-  test('keeps its anchor, one row per stored key, and the same set, replace and clear controls', async () => {
+describe('CredentialRows', () => {
+  test('sets, replaces and clears a key, asking before it clears', async () => {
     const client = fakeClient();
     const onToast = vi.fn();
-    const { container, byAttr, click } = await mountCredentials(createElement(CredentialSettings, { client, onToast }));
-    const group = collectElements(container, (el) => el.getAttribute('id') === 'settings-credentials');
-    expect(group).toHaveLength(1);
-    expect(group[0].textContent).toContain(copy.title);
+    function Rows() {
+      const [statuses, setStatuses] = useState(initialStatuses);
+      return createElement(CredentialRows, { client, onToast, statuses, onStatuses: setStatuses });
+    }
+    const { container, byAttr, click } = await mountCredentials(createElement(Rows));
     expect(byAttr('data-credential-edit', 'DEEPSEEK_API_KEY')?.textContent).toBe(copy.set);
     expect(byAttr('data-credential-edit', 'OPENAI_API_KEY')?.textContent).toBe(copy.replace);
     expect(byAttr('data-credential-clear', 'OPENAI_API_KEY')).toBeDefined();
@@ -61,32 +62,18 @@ describe('CredentialSettings in Settings', () => {
     expect(byAttr('data-credential-edit', 'GEMINI_API_KEY')).toBeUndefined();
     expect(container.textContent).toContain(copy.fromEnv);
 
+    // Clearing asks first, says what stops working, and Cancel changes nothing.
     await click(byAttr('data-credential-clear', 'OPENAI_API_KEY'));
+    expect(container.textContent).toContain(copy.clearConfirm(copy.keyLabels.OPENAI_API_KEY));
+    await click(collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === copy.cancel)[0]);
+    expect(client.saveCredentials).not.toHaveBeenCalled();
+    await click(byAttr('data-credential-clear', 'OPENAI_API_KEY'));
+    await click(byAttr('data-confirm-action', 'true'));
     expect(client.saveCredentials).toHaveBeenCalledExactlyOnceWith({ OPENAI_API_KEY: '' });
     expect(onToast).toHaveBeenCalledExactlyOnceWith(copy.clearedToast, 'ok');
     expect(byAttr('data-credential-edit', 'OPENAI_API_KEY')?.textContent).toBe(copy.set);
   });
 
-  test('puts the OpenCode credential only in its dedicated settings slot with the original shared status', async () => {
-    const client = fakeClient();
-    const openCode: CredentialStatus = { provider_key: 'OPENCODE_API_KEY', configured: true, source: 'env', masked: '****go' };
-    client.listCredentials.mockResolvedValueOnce([...initialStatuses(), openCode]);
-    const onToast = vi.fn();
-    const { container } = await mountCredentials(createElement(CredentialSettings, {
-      client,
-      onToast,
-      renderOpenCode: (credentials) => createElement('div', { 'data-open-code-slot': 'true' },
-        createElement(CredentialRows, { ...credentials, onToast, keys: ['OPENCODE_API_KEY'] })),
-    }));
-    const slot = collectElements(container, (el) => el.hasAttribute('data-open-code-slot'))[0];
-    expect(slot.textContent).toContain('OPENCODE_API_KEY');
-    expect(slot.textContent).toContain(copy.fromEnv);
-    expect(container.textContent.match(/OPENCODE_API_KEY/g)).toHaveLength(1);
-    expect(collectElements(slot, (el) => el.hasAttribute('data-credential-edit') || el.hasAttribute('data-credential-clear'))).toHaveLength(0);
-  });
-});
-
-describe('CredentialRows', () => {
   test('calls onSaved after a successful save, not after a failed one, and carries no anchor', async () => {
     const client = fakeClient();
     const onToast = vi.fn();
@@ -110,6 +97,7 @@ describe('CredentialRows', () => {
 
     client.saveCredentials.mockRejectedValueOnce(new Error('LOCAL_DESKTOP_ONLY'));
     await click(byAttr('data-credential-clear', 'OPENAI_API_KEY'));
+    await click(byAttr('data-confirm-action', 'true'));
     expect(onToast).toHaveBeenLastCalledWith('LOCAL_DESKTOP_ONLY', 'err');
     expect(onSaved).toHaveBeenCalledOnce();
   });

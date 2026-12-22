@@ -1,5 +1,7 @@
+import { SETTINGS_COPY } from './copy';
 import { act, createElement } from 'react';
-import { afterEach, assert, expect, test, vi } from 'vitest';
+import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { APPROVAL_GATES } from '../../policy/approvalPolicy';
 import type { ModelCatalogEntry, ModelCatalogResponse, RolesConfigResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -8,6 +10,7 @@ import { collectElements, mount, propsOf, unmountAll, type TestElement } from '.
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { sortModelPickerOptions, type ModelPickerSortContext } from '../ui/modelPickerSort';
 import { ProjectDefaults, type ProjectDefaultsProps } from './ProjectDefaults';
+import { CHOICE_SETTLE_MS } from './SettingsLayout';
 
 type Client = ProjectDefaultsProps['client'];
 const capturedPicker = vi.hoisted(() => ({ sortContexts: [] as unknown[] }));
@@ -114,7 +117,7 @@ async function mountProjectDefaults(options: MountOptions = {}) {
   const element = (defaultsVersion?: number) => createElement(I18nProvider, {
     children: createElement(ProjectDefaults, { locale: 'en', client, onToast, onSaved, defaultsVersion }),
   });
-  const { container, render: renderMounted } = await mount(element(), {
+  const { container, render: renderMounted, unmount } = await mount(element(), {
     locale: 'en',
     setup: ({ win }) => {
       Object.assign(win, { matchMedia: () => ({ matches: false }) });
@@ -145,7 +148,7 @@ async function mountProjectDefaults(options: MountOptions = {}) {
   const modelRows = (): TestElement[] => collectElements(container.ownerDocument.body, (el) =>
     el.hasAttribute('data-model-picker-option'));
   return {
-    container, client, cachedQuotas, getRolesConfig, updateRolesConfig, render, openModelPicker, modelRows,
+    container, client, cachedQuotas, getRolesConfig, updateRolesConfig, setBudgetProfile, onToast, render, unmount, openModelPicker, modelRows,
   };
 }
 
@@ -225,12 +228,6 @@ test('saving the approval policy keeps the subscription-only lock when the confi
     (propsOf(gate).onChange as (event: { currentTarget: { checked: boolean } }) => void)(
       { currentTarget: { checked: false } },
     );
-  });
-  const save = collectElements(mounted.container, (el) =>
-    el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.approvalPolicy.save)[0];
-  assert(save);
-  await act(async () => {
-    (propsOf(save).onClick as () => void)();
     await Promise.resolve();
     await Promise.resolve();
   });
@@ -241,4 +238,94 @@ test('saving the approval policy keeps the subscription-only lock when the confi
   const rows = mounted.modelRows();
   expect(rows.map((row) => row.getAttribute('data-model-picker-option'))).toEqual(['gpt-http']);
   expect(rows[0].textContent).toContain(MESSAGES.en.modelPicker.metered_locked);
+});
+
+test('a budget change between two approval changes keeps both approvals', async () => {
+  const { container, updateRolesConfig, setBudgetProfile } = await mountProjectDefaults();
+  let answer!: () => void;
+  updateRolesConfig.mockImplementationOnce(() => new Promise((resolve) => {
+    answer = () => resolve({ policies: { approval_policy: { gates: [], preset: 'custom' } } });
+  }));
+  const gates = () => collectElements(container, (el) => el.tagName === 'INPUT' && propsOf(el).type === 'checkbox'
+    && propsOf(el).disabled === false && APPROVAL_GATES.includes(propsOf(el).value as never) && propsOf(el).checked === false);
+  const tick = (el: TestElement) => act(async () => { (propsOf(el).onChange as (e: object) => void)({ currentTarget: { checked: true } }); });
+  const [first, second] = gates().map((el) => propsOf(el).value as string);
+  await tick(gates()[0]);
+  const budget = collectElements(container, (el) => el.attributes.role === 'radio' && el.attributes['aria-checked'] === 'false')[0];
+  await act(async () => { (propsOf(budget).onClick as () => void)(); });
+  await tick(gates().find((el) => propsOf(el).value === second)!);
+  await act(async () => { answer(); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(setBudgetProfile).toHaveBeenCalledOnce();
+  const sent = (updateRolesConfig.mock.calls as unknown as [{ policies: { approval_policy: string[] } }][]).map(([body]) => body.policies.approval_policy);
+  expect(sent.at(-1)).toEqual(expect.arrayContaining([first, second]));
+});
+
+describe('budget choice', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  async function openBudget() {
+    const mounted = await mountProjectDefaults();
+    const group = () => collectElements(mounted.container, (el) => el.attributes.role === 'radiogroup'
+      && el.attributes['aria-label'] === SETTINGS_COPY.en.workflow.budget)[0];
+    const checked = () => collectElements(group(), (el) => el.attributes['aria-checked'] === 'true')[0].textContent;
+    const options = () => collectElements(group(), (el) => el.attributes.role === 'radio');
+    const press = async (key: string) => {
+      const current = options().findIndex((el) => el.attributes['aria-checked'] === 'true');
+      const wrapper = group().parentNode as TestElement;
+      await act(async () => {
+        (propsOf(wrapper).onKeyDownCapture as (event: object) => void)({ key });
+        if (key.startsWith('Arrow')) (propsOf(options()[current]).onKeyDown as (event: object) => void)({ key, preventDefault() {} });
+      });
+    };
+    vi.useFakeTimers();
+    return { ...mounted, group, checked, options, press };
+  }
+
+  test('a click saves at once and says so', async () => {
+    const { options, setBudgetProfile, onToast } = await openBudget();
+    await act(async () => (propsOf(options()[2]).onClick as () => void)());
+    expect(setBudgetProfile).toHaveBeenCalledOnce();
+    expect(setBudgetProfile.mock.calls[0][0]).toBe('max_quality');
+    expect(onToast).toHaveBeenCalledWith(MESSAGES.en.settings.layout.saved, 'ok');
+  });
+
+  test('arrow keys move the selection and save only where they stop', async () => {
+    const { press, checked, setBudgetProfile } = await openBudget();
+    await press('ArrowRight');
+    expect(checked()).toContain(MESSAGES.en.budgetProfile.options.max_quality.label);
+    await press('ArrowRight');
+    expect(checked()).toContain(MESSAGES.en.budgetProfile.options.eco.label);
+    expect(setBudgetProfile).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHOICE_SETTLE_MS); });
+    expect(setBudgetProfile).toHaveBeenCalledOnce();
+    expect(setBudgetProfile.mock.calls[0][0]).toBe('eco');
+  });
+
+  test('Enter, leaving the group and closing Settings each save a waiting choice', async () => {
+    const enter = await openBudget();
+    await enter.press('ArrowRight');
+    await enter.press('Enter');
+    expect(enter.setBudgetProfile).toHaveBeenCalledOnce();
+    enter.unmount();
+
+    vi.useRealTimers();
+    const blur = await openBudget();
+    await blur.press('ArrowRight');
+    const wrapper = blur.group().parentNode as TestElement;
+    await act(async () => (propsOf(wrapper).onBlurCapture as (event: object) => void)({ currentTarget: wrapper, relatedTarget: null }));
+    expect(blur.setBudgetProfile).toHaveBeenCalledOnce();
+    await blur.press('ArrowLeft');
+    blur.unmount();
+    await act(async () => {});
+    expect(blur.setBudgetProfile).toHaveBeenCalledTimes(2);
+  });
+
+  test('arrowing away and back saves nothing', async () => {
+    const { press, setBudgetProfile } = await openBudget();
+    await press('ArrowRight');
+    await press('ArrowLeft');
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHOICE_SETTLE_MS); });
+    expect(setBudgetProfile).not.toHaveBeenCalled();
+  });
 });

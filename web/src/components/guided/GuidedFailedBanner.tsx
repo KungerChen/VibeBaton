@@ -1,7 +1,6 @@
 import { useId } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
-import { ShortRunId } from './ContextDrawer';
 import { recoveryCopy } from './recoveryCopy';
 import './GuidedFailedBanner.css';
 
@@ -12,7 +11,7 @@ export interface GuidedFailedBannerProps {
   /** Supply only when the failed run can be retried from its failed work. */
   onRetry?: () => void;
   /** Supply only when the server can plan a recovery: the banner then just opens the recovery window. */
-  recovery?: { runId: string; onOpen: () => void };
+  recovery?: { status?: string; onOpen: () => void };
   busy?: boolean;
   primary?: boolean;
 }
@@ -25,7 +24,7 @@ export function GuidedFailedBanner({ detail, onStopAndReplan, onRetry, recovery,
 
   if (recovery) return (
     <div className="guided-workbench__notice" role="status">
-      <ShortRunId runId={recovery.runId} />
+      <span>{recovery.status}</span>
       <button className="guided-workbench__button" aria-haspopup="dialog" onClick={recovery.onOpen}
         data-primary={primary ? 'true' : undefined}>{recoveryCopy[locale].title}</button>
     </div>

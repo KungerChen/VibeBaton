@@ -15,12 +15,13 @@ import { Button } from '../ui/button';
 import { Select } from '../ui/input';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Switch } from '../ui/switch';
-import { SettingsRow } from './SettingsLayout';
+import { SettingsLoadState, SettingsRow, useMounted } from './SettingsLayout';
 
 export interface SceneModeSettingsProps {
   client: Pick<BatonApiClient, 'getSceneMode' | 'updateSceneMode'>
     & Partial<Pick<BatonApiClient, 'cachedQuotas'>>;
   onSaved?: () => void;
+  onToast?: (message: string, kind?: 'ok' | 'err') => void;
   describedBy?: string;
 }
 
@@ -38,12 +39,14 @@ function cloneTableWithCell(base: SceneTable, scene: SceneId, slot: SlotName, sp
   };
 }
 
-export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSettingsProps) {
+export function SceneModeSettings({ client, onSaved, onToast, describedBy }: SceneModeSettingsProps) {
   const { locale, messages } = useI18n();
   const copy = messages.guided.m3.lineup.sceneMode;
   const [sceneMode, setSceneMode] = useState<SceneModeResponse | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  const mounted = useMounted();
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -59,7 +62,7 @@ export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSet
     return () => {
       active = false;
     };
-  }, [client]);
+  }, [client, attempt]);
 
   async function saveUpdate(body: { state: 'on' | 'off'; table?: SceneTable | null }) {
     setSaving(true);
@@ -68,8 +71,10 @@ export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSet
       const updated = await client.updateSceneMode(body);
       setSceneMode(updated);
       onSaved?.();
+      onToast?.(messages.settings.layout.saved, 'ok');
     } catch {
       setFailed(true);
+      if (!mounted.current) onToast?.(messages.settings.failed, 'err');
     } finally {
       setSaving(false);
     }
@@ -118,6 +123,11 @@ export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSet
     translateRole('micro_orchestrator', locale),
   );
 
+  if (!sceneMode && failed) {
+    return <SettingsLoadState failed message={<>{copy.settings.switchLabel}: {messages.settings.layout.loadFailed}</>}
+      onRetry={() => setAttempt((count) => count + 1)} />;
+  }
+
   return (
     <>
       <SettingsRow label={copy.settings.switchLabel} description={copy.settings.switchDescription}>
@@ -126,7 +136,7 @@ export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSet
           aria-describedby={describedBy}
           aria-label={copy.settings.switchLabel}
           checked={isOn}
-          disabled={saving || (!sceneMode && !failed)}
+          disabled={saving || !sceneMode}
           onCheckedChange={(next) => void saveUpdate({ state: next ? 'on' : 'off' })}
         />
       </SettingsRow>

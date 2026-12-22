@@ -65,16 +65,20 @@ export function ReadinessCapsule({
   const Icon = ICONS[state];
   const reasons = resultReasonTexts(result, locale).join(locale === 'zh' ? '；' : '; ');
   const activeQuotas = result.items.flatMap((item) => item.code === 'cooldown' ? [item.quota] : []);
+  // The full path stays in the tooltip (and in the panel this opens); the pill has room for the folder name only.
+  const folder = workspacePath?.split(/[\\/]/).filter(Boolean).at(-1);
+  const title = [copy.panelTitle, state === 'ready' || state === 'checking' ? '' : copy[state], reasons, workspacePath]
+    .filter(Boolean).join('\n');
   const checkFailed = result.items.some((item) => item.code === 'check_failed');
   return (
     <div className="readiness-capsule" data-state={state} data-pending-count={result.pendingCount}
       data-failed={checkFailed || undefined}>
-      <button type="button" className="readiness-capsule__pill" aria-expanded={expanded} title={copy.panelTitle} onClick={onToggle}>
+      <button type="button" className="readiness-capsule__pill" aria-expanded={expanded} title={title} onClick={onToggle}>
         <Icon className="readiness-capsule__icon" size={14} aria-hidden="true" />
-        <span className="readiness-capsule__label">{copy[state]}</span>
-        <span>{copy.pendingCount.replace('{count}', String(result.pendingCount))}</span>
+        <span className="readiness-capsule__label">{result.pendingCount > 0
+          ? MESSAGES[locale].guided.workbench.issueCount.replace('{count}', String(result.pendingCount)) : copy[state]}</span>
         {reasons ? <span className="readiness-capsule__reason">{reasons}</span> : null}
-        {workspacePath ? <code data-term-skip="true" className="readiness-capsule__path">{workspacePath}</code> : null}
+        {folder ? <span data-term-skip="true" className="readiness-capsule__folder">{folder}</span> : null}
       </button>
       {activeQuotas.length > 0 ? (
         <div className="readiness-capsule__quotas" data-field="provider-quotas">

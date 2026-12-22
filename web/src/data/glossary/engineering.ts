@@ -86,7 +86,7 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'Static verification that every expression matches its expected type, using TypeScript, mypy, or an equivalent checker. The VibeBaton mechanical gate runs `tsc --noEmit` for the web app, so a type error blocks sign-off even when all tests happen to pass.',
     proExplain_zh:
-      '使用 TypeScript、mypy 或同类检查器静态验证每个表达式的类型是否符合预期。VibeBaton 的机械门禁会为 Web 应用运行 `tsc --noEmit`，因此即使所有测试碰巧通过，类型错误仍然会阻止签收。',
+      '使用 TypeScript、mypy 或同类检查器静态验证每个表达式的类型是否符合预期。VibeBaton 的机械门禁会为 Web 应用运行 `tsc --noEmit`，因此即使所有测试碰巧通过，类型错误仍然会阻止验收。',
     related: ['lint', 'ci', 'build', 'type-error', 'typescript'],
   },
   {
@@ -184,7 +184,7 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A test that exercises the full stack, for example launching the web UI against a real server and asserting on the rendered result. VibeBaton reserves them for critical paths such as starting a run and reaching the final gate, because they are slower and more brittle than unit tests.',
     proExplain_zh:
-      '覆盖完整链路的测试，例如启动 Web 界面并连接真实服务器，再对渲染结果做断言。由于比单元测试更慢、更脆弱，VibeBaton 只把它们用在启动运行、到达终审门禁等关键路径上。',
+      '覆盖完整链路的测试，例如启动 Web 界面并连接真实服务器，再对渲染结果做断言。由于比单元测试更慢、更脆弱，VibeBaton 只把它们用在开始施工、到达验收门禁等关键路径上。',
     related: ['integration-test', 'unit-test', 'regression', 'critical-task'],
   },
   {
@@ -235,7 +235,7 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A test double that records calls and returns programmed responses, often created with `vi.fn()` or `unittest.mock`. VibeBaton workers must mock true external boundaries such as provider APIs rather than the code under test, so the test still proves the logic works.',
     proExplain_zh:
-      '会记录调用并返回预设响应的测试替身，常用 `vi.fn()` 或 `unittest.mock` 创建。VibeBaton 的执行者只能对供应方 API 这类真正的外部边界使用 mock，而不能 mock 被测代码本身，否则测试就无法证明逻辑正确。',
+      '会记录调用并返回预设响应的测试替身，常用 `vi.fn()` 或 `unittest.mock` 创建。VibeBaton 的执行者只能对服务商 API 这类真正的外部边界使用 mock，而不能 mock 被测代码本身，否则测试就无法证明逻辑正确。',
     related: ['fixture', 'unit-test', 'integration-test', 'assertion'],
   },
   {
@@ -473,7 +473,7 @@ export const ENGINEERING_TERMS: GlossaryEntry[] = [
     term: 'Code Review',
     category: 'engineering',
     oneLiner_en: 'A careful reading of a change by someone other than its author before it lands.',
-    oneLiner_zh: '改动合入之前，由作者之外的其他人仔细阅读检查。',
+    oneLiner_zh: '改动合并之前，由作者之外的其他人仔细阅读检查。',
     plainExplain_en:
       'Like having a second pair of eyes check a navigation before the trip: the driver may be tired or too close to the route to notice a wrong turn. Review catches intent gaps, risky assumptions, and missing tests that tooling cannot judge.',
     plainExplain_zh:

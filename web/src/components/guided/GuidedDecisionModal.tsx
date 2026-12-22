@@ -133,8 +133,8 @@ export const PLAN_AMENDMENT_OPTIONS: readonly GuidedDecisionOption[] = [
     id: 'approve',
     label_en: 'Approve within the current allowed paths',
     label_zh: '按当前白名单放行',
-    hint_en: 'Keep the allowed paths as they are, judge the task on what it can finish inside them, and continue; edits beyond them go to later tasks. Add a note below if needed.',
-    hint_zh: '不改白名单，只按白名单内能完成的部分验收并继续；超出的改动留给后续任务，可在下方备注说明。',
+    hint_en: 'Keep the allowed paths as they are, judge the task on what it can finish inside them, and continue; edits beyond them go to later tasks. Add a note if needed.',
+    hint_zh: '不改白名单，只按白名单内能完成的部分验收并继续；超出的改动留给后续任务，可在备注里说明。',
   },
   {
     id: 'reject',
@@ -161,15 +161,15 @@ export function cleanHumanPrompt(raw: string, taskId?: string): string {
 const SEPARATION_OPTION_COPY: Record<'reassign_reviewer' | 'waive_once' | 'redo' | 'abort', Omit<GuidedDecisionOption, 'id'>> = {
   reassign_reviewer: {
     label_en: 'Reassign reviewer',
-    label_zh: '改派其他审核模型',
+    label_zh: '改派其他评审模型',
     hint_en: 'Keep the current candidate and review budget, and switch the reviewer to a different model.',
-    hint_zh: '保留当前候选和修复次数，改用其他模型继续审核。',
+    hint_zh: '保留当前候选和修复次数，改用其他模型继续评审。',
   },
   waive_once: {
     label_en: 'Waive once for this review',
     label_zh: '仅本次豁免',
     hint_en: 'Allow same-model review for this exact candidate and round only; recorded in audit and signoff.',
-    hint_zh: '仅对当前候选和轮次单次放行同模审核，写入审计并标注在签收页与战报。',
+    hint_zh: '仅对当前候选和轮次单次放行同模评审，写入审计并标注在验收页与战报。',
   },
   redo: {
     label_en: 'Redo this node',
@@ -181,7 +181,7 @@ const SEPARATION_OPTION_COPY: Record<'reassign_reviewer' | 'waive_once' | 'redo'
     label_en: 'Abort run',
     label_zh: '中止运行',
     hint_en: 'Stop the run here without waiving review separation.',
-    hint_zh: '在此中止运行，不放行同模审核。',
+    hint_zh: '在此中止运行，不放行同模评审。',
   },
 };
 
@@ -404,14 +404,14 @@ const PURPOSE_COPY = {
   zh: {
     label: '本次批准的用途',
     purposes: {
-      review_retry: '重新审核。只对同一候选再审一次，不增加文件，不重写代码，审核者仍可提出修改。',
-      review_auth: '登录后继续审核。只对同一候选再审一次，不增加文件。',
+      review_retry: '重新评审。只对同一候选再审一次，不增加文件，不重写代码，评审者仍可提出修改。',
+      review_auth: '登录后继续评审。只对同一候选再审一次，不增加文件。',
       scope_amendment: '按现有策略处理范围修订。只在已有范围内继续，批准本身不增加文件。',
       repair_paths: '为下列问题放行这些文件，仅限本次候选。其他任务和后续周期不能沿用。',
-      merge_conflict: '只用于解决这次合并冲突，不代替审核，也不扩大范围。',
-      plan_signoff: '只用于签收计划。',
-      milestone_signoff: '只用于签收这个里程碑。',
-      final_merge: '只用于把结果合入主分支。',
+      merge_conflict: '只用于解决这次合并冲突，不代替评审，也不扩大范围。',
+      plan_signoff: '只用于批准计划。',
+      milestone_signoff: '只用于验收这个里程碑。',
+      final_merge: '只用于把结果合并到主分支。',
     } satisfies Record<ApprovalPurpose, string>,
     pathsLabel: (n: number) => `申请的文件（${n}）`,
     operations: { create: '新建', modify: '修改', delete: '删除', rename: '重命名' } as Record<string, string>,

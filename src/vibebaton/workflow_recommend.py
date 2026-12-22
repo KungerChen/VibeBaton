@@ -281,7 +281,7 @@ def format_provider_readiness_hint(
 ) -> str:
     provider, reason = entry["provider"], entry["reason"]
     zh = locale.lower().startswith("zh")
-    subject = provider or ("此决策的提供方" if zh else "The provider for this decision")
+    subject = provider or ("此决策的服务商" if zh else "The provider for this decision")
     if role is not None:
         subject = f"{role} 的 {provider}" if zh else f"Role {role}'s {provider}"
     if reason == "not_installed":
@@ -827,29 +827,15 @@ def rescan_auth_decision(
     }
 
 
-def rescan_open_auth_decisions(
-    store: StateStore, run_id: str, repo_path: Path, cfg: BatonConfig,
-) -> list[ProviderReadinessIssue]:
-    """Recheck each distinct provider in a bulk approval before settling any decisions."""
-    decisions = store.list_open_decisions(run_id)
-    if not decisions:
-        return []
-    events = store.waiting_decision_payloads(run_id)
-    seen: set[str] = set()
-    issues: list[ProviderReadinessIssue] = []
-    for decision in decisions:
-        payload = events.get(decision["decision_id"], {})
-        if payload.get("reason") != "auth_expired":
-            continue
-        name = payload.get("provider")
-        if isinstance(name, str):
-            if name in seen:
-                continue
-            seen.add(name)
-        issue = rescan_auth_decision(payload, repo_path, cfg)
-        if issue is not None:
-            issues.append(issue)
-    return issues
+def rescan_open_auth_decision(
+    store: StateStore, run_id: str, repo_path: Path, cfg: BatonConfig, decision_id: str | None = None,
+) -> ProviderReadinessIssue | None:
+    """Recheck the provider of the decision about to be approved: the named one, or the only one open."""
+    targets = [row["decision_id"] for row in store.list_open_decisions(run_id)
+               if decision_id is None or row["decision_id"] == decision_id]
+    if len(targets) != 1:
+        return None  # Nothing to check, or the store refuses the answer for not naming one.
+    return rescan_auth_decision(store.waiting_decision_payloads(run_id).get(targets[0], {}), repo_path, cfg)
 
 
 def provider_hints(

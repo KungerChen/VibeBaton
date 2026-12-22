@@ -318,9 +318,11 @@ describe('GuidedWorkbench', () => {
         expect(rail).toContain(title);
       }
       expect(rail).not.toContain(MESSAGES[locale].guided.m3.stepper.setup);
-      // Before a stage is reached nothing on the rail is current.
+      // Getting the folder and tools ready happens on the Blueprint page; later stages cannot be opened yet.
       expect(html).toContain('data-step="setup"');
-      expect(rail).not.toContain('aria-current');
+      expect(rail.match(/<li [^>]*>/g)?.map((tag) => tag.includes('aria-current="step"'))).toEqual([true, false, false]);
+      expect(rail.match(/<button [^>]*>/g)?.map((tag) => tag.includes('disabled'))).toEqual([false, true, true]);
+      expect(rail).toContain(MESSAGES[locale].guided.workbench.stageNotReached);
     }
   });
 
@@ -1519,17 +1521,16 @@ describe('GuidedWorkbench live interactions', () => {
     await select({ kind: 'node', id: 'live-ms-M1' });
     expect(drawer().props.owner).toBe('node');
     expect(find((node) => node.type === RelayNodePanel).props.node).toMatchObject({ id: 'live-ms-M1' });
-    expect(find((node) => node.type === RelayNodePanel).props.primary).toBe(true);
     await select({ kind: 'edge', id: 'live-edge-live-planner-to-live-task-T1' });
     expect(drawer().props.owner).toBe('handoff');
     expect(find((node) => node.type === HandoffCard).props).toMatchObject({
-      handoff: handoffs[0], fromLabel: '01_PLAN · Tactical Plan', toLabel: 'T1 · Write', primary: true,
+      handoff: handoffs[0], fromLabel: '01_PLAN · Tactical Plan', toLabel: 'T1 · Write',
     });
     await select({ kind: 'edge', id: 'live-edge-live-task-T2-to-live-ms-M1' });
     expect(find((node) => node.type === HandoffCard).props.handoff).toBeNull();
     await select({ kind: 'node', id: 'live-task-T1' });
     expect(drawer().props.owner).toBe('task');
-    expect(find((node) => node.type === NodeDetailDrawer).props).toMatchObject({ taskId: 'T1', primary: true });
+    expect(find((node) => node.type === NodeDetailDrawer).props).toMatchObject({ taskId: 'T1' });
     await select(null);
     expect(drawer().props.owner).toBe('overview');
     expect(find((node) => node.type === NodeDetailDrawer).props.taskId).toBeNull();
@@ -2022,9 +2023,9 @@ describe('GuidedWorkbench live interactions', () => {
     expect(elements(milestonePanel.props.children as ReactNode).find((node) => node.type === NodeModelEditor)?.props)
       .toMatchObject({ editable: true, current: { node_kind: 'milestone', target_id: 'M1' } });
 
-    // A line carries no editor, so the decision stays in front; clearing the selection brings it back too.
+    // A node lists its handoffs, so one of those opens in front as well; clearing the selection brings the decision back.
     await select({ kind: 'edge', id: 'live-edge-live-planner-to-live-task-T1' });
-    expect(drawer().props.owner).toBe('decision');
+    expect(drawer().props.owner).toBe('handoff');
     await select({ kind: 'node', id: 'live-ms-M1' });
     await select(null);
     expect(drawer().props.owner).toBe('decision');
@@ -2269,7 +2270,7 @@ describe('GuidedWorkbench live interactions', () => {
     test('a run ready for sign-off or completed offers sign-off; an unknown state offers nothing', () => {
       const enterSignOff = vi.fn();
       for (const status of ['READY_FOR_FINAL_GATE', 'COMPLETED']) {
-        expect(dockActionFor(status, 'zh', { enterSignOff })).toEqual({ label: '进入签收', onAct: enterSignOff });
+        expect(dockActionFor(status, 'zh', { enterSignOff })).toEqual({ label: '进入验收', onAct: enterSignOff });
       }
       expect(dockActionFor('SUPERSEDED', 'en', { enterSignOff })).toBeNull();
     });
@@ -2403,7 +2404,55 @@ describe('GuidedWorkbench live interactions', () => {
     expect(api.getRelayTimeline).toHaveBeenCalledExactlyOnceWith(OLD);
   });
 
-  test('viewing an older run shows its short ID and the way back, writes nothing and is not moved by another run', async () => {
+  test('a run paused at Sign-Off can be looked back on and returned to', async () => {
+    setup(relaySnapshot());
+    const onRouteChange = vi.fn();
+    const at = (stage: 'build' | 'signoff') => ({ view: 'run', runId: OLD, stage }) as const;
+    useStore({ route: at('signoff'), recentRuns: recentRuns.map((row) => row.id === OLD ? { ...row, status: 'PAUSED' } : row), onRouteChange });
+    const rerender = await mount();
+    current = snapshot({ id: OLD, status: 'PAUSED' });
+    await rerender();
+    const stages = () => elements(view).filter((node) => node.props.className === 'guided-workbench__step-button');
+    const looking = () => elements(view).find((node) => node.props['data-look-back'] !== undefined);
+    await act(async () => { (stages()[1].props.onClick as () => void)(); });
+    expect(onRouteChange).toHaveBeenLastCalledWith(at('build'), expect.anything());
+    // The address now says Build and the status only says paused; the page still knows where it came from.
+    extra = { ...extra, route: at('build') };
+    await rerender();
+    expect(body().props['data-step']).toBe('live');
+    expect(stages()[2].props.disabled).toBe(false);
+    const back = looking();
+    assert(back, 'Expected the way back to Sign-Off');
+    const button = elements(back.props.children as ReactNode).find((node) => node.type === 'button')!;
+    await act(async () => { (button.props.onClick as () => void)(); });
+    expect(onRouteChange).toHaveBeenLastCalledWith(at('signoff'), { replace: false });
+    extra = { ...extra, route: at('signoff') };
+    await rerender();
+    expect(body().props['data-step']).toBe('signoff');
+    expect(looking()).toBeUndefined();
+  });
+
+  test('the main button goes to what the run needs: nothing while it works, the repair once it failed, even on another run', async () => {
+    setup(relaySnapshot());
+    useStore({ onSelectRun: vi.fn() });
+    const rerender = await mount();
+    const primaries = () => elements(view).filter((node) => node.props['data-primary'] === 'true' || node.props.primary === true
+      || (node.props.action as { primary?: boolean } | undefined)?.primary === true);
+    expect(primaries()).toEqual([]);
+    await select({ kind: 'node', id: 'live-task-T1' });
+    expect(primaries()).toEqual([]);
+    await select(null);
+
+    // The run history lists the newest first; its failure can be decided although the session follows another run.
+    extra = { ...extra, recentRuns: [...recentRuns].sort((a) => a.id === OLD ? -1 : 1) };
+    await rerender();
+    await viewOld();
+    current = relaySnapshot({}, { id: OLD, status: 'FAILED', finished_at: 9 });
+    await rerender();
+    expect(primaries().map((node) => node.type)).toEqual([FailedRunDecisionPanel]);
+  });
+
+  test('viewing an older run says so and shows the way back, writes nothing and is not moved by another run', async () => {
     setup(relaySnapshot());
     const store = useStore();
     const rerender = await mount();
@@ -2415,8 +2464,9 @@ describe('GuidedWorkbench live interactions', () => {
     await viewOld();
     expect(store.onSelectRun).toHaveBeenCalledWith(OLD);
     const indicator = find((node) => node.props['data-viewing-run'] === OLD);
-    expect(elements(indicator.props.children as ReactNode).find((node) => node.type === ShortRunId)?.props.runId).toBe(OLD);
-    expect(shortRunId(OLD)).toBe('abc123');
+    expect(renderToStaticMarkup(indicator)).toContain(relayCopy.viewingRun);
+    // Going back is always possible, but it is not what the run needs next.
+    expect(renderToStaticMarkup(indicator)).not.toContain('data-primary');
     // The store still holds the current run: none of it is shown as the older run.
     expect(find((node) => node.props.children === relayCopy.loadingRun('abc123'))).toBeTruthy();
     expect(has((node) => node.type === RunOverviewPanel || node.type === BottomDock)).toBe(false);
@@ -2506,8 +2556,8 @@ describe('GuidedWorkbench live interactions', () => {
     const panel = find((node) => node.type === RunDecisionPanel);
     expect(panel.props).toMatchObject({ runId: OLD, question: 'Change the plan?', milestoneId: 'M1' });
     const html = renderToStaticMarkup(createElement(RunDecisionPanel, panel.props as unknown as Parameters<typeof RunDecisionPanel>[0]));
-    expect(html).toContain(relayCopy.approveRun(shortRunId(panel.props.runId as string)));
-    expect(html).toContain(relayCopy.rejectRun('abc123'));
+    expect(html).toContain(relayCopy.approveRun);
+    expect(html).toContain(relayCopy.rejectRun);
     expect(html).toContain(relayCopy.runDecisionMilestone('M1'));
 
     current = relaySnapshot({}, { id: 'r1', status: 'WAITING_HUMAN' });

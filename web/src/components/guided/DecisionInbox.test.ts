@@ -199,6 +199,23 @@ describe('DecisionInbox', () => {
     ).toBe(false);
   });
 
+  test('lists each open decision of a run, archives the run once, and moves focus into the list', async () => {
+    const runId = FIVE_ITEMS[0].run_id;
+    const items = ['T1', 'T2'].map((task_id) => makeItem('waiting_human', runId,
+      { stage: 'build', milestone_id: 'M1', task_id }, { id: `${runId}|${task_id}`, message: `Question about ${task_id}` }));
+    const mounted = await mountInbox(createElement(DecisionInbox, { items, locale: 'en', onOpen: vi.fn(), onArchive: vi.fn() }));
+    const rows = () => mounted.body.querySelectorAll('[data-inbox-run]');
+    Object.assign(mounted.doc, { getElementById: (id: string) => {
+      const panel = mounted.body.find('DIV', (node) => node.getAttribute('id') === id);
+      return panel ? Object.assign(panel, { querySelector: () => rows()[0] ?? null }) : null;
+    } });
+
+    await mounted.click(mounted.trigger());
+    expect(rows().map((row) => row.textContent)).toEqual([expect.stringContaining('Question about T1'), expect.stringContaining('Question about T2')]);
+    expect(mounted.body.querySelectorAll('[data-archive-run]')).toHaveLength(1);
+    expect(mounted.doc.activeElement).toBe(rows()[0]);
+  });
+
   test('opens the popover for an external request and stays open when asked twice', async () => {
     const onOpen = vi.fn();
     expect(openDecisionInbox()).toBe('pending');

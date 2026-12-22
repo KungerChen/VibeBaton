@@ -19,7 +19,7 @@ from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, build_opener
 
-from . import studio_settings, web_auth
+from . import studio_settings, studio_storage, web_auth
 from .studio_build import needs_web_build, record_web_build, web_inputs
 from .studio_startup import LAUNCH_ENV, LAUNCH_HEADER, runtime_snapshot, startup_proof
 from .cli_runner import _which_without_curdir
@@ -1166,8 +1166,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--console", action="store_true")
     parser.add_argument("--no-exit-on-disconnect", action="store_true")
     args = parser.parse_args(argv)
+    # The desktop shortcut always names a folder; the project chosen in Settings replaces it. A restart keeps the open one.
+    chosen = None if args.restart else studio_storage.load_default_workspace(default_credentials_path())
     return launch_studio(
-        repo_path=Path(args.repo),
+        repo_path=chosen or Path(args.repo),
         port=args.port,
         browser_only=args.browser,
         no_open=args.no_open or args.restart,

@@ -1146,6 +1146,34 @@ def _model_calls(
     return calls
 
 
+_PREVIEW_FACTS = {
+    "zh": ("用 60 到 120 个字回答，只使用给出的事实。",
+           "M2-T3 为什么失败？事实：门禁读回日元金额 1099，期望 1100；src/invoice/discount.py 直接截断了小数；其他币种已通过。"),
+    "en": ("Answer in 40 to 80 words, using only the facts given.",
+           "Why did M2-T3 fail? Facts: the gate read back a yen amount of 1099 and expected 1100; "
+           "src/invoice/discount.py cuts the fraction off; the other currencies passed."),
+}
+
+
+def preview_persona(
+    profile: AssistantProfile, config: AssistantConfig, transport: ChatTransport, repo_root: Path,
+    ledger: UsageLedger, project: BatonConfig, credentials_path: Path | None, locale: str,
+) -> tuple[str, str, str]:
+    """One short, billed reply in the given persona. Returns the text, the provider and the model."""
+    persona = render_persona_section(profile, locale)
+    if _has_suspected_secret(persona, credentials_path, project):
+        raise InvalidMessage("Remove the suspected secret from the persona before sending it")
+    choice, _ = _choose_channel(config, project, repo_root, credentials_path)
+    calls = _model_calls(choice, config, project, transport, repo_root, ledger, CancelToken(),
+                         lambda _event, _data: None, locale, "persona-preview", credentials_path)
+    task, question = _PREVIEW_FACTS[locale]
+    reply = calls.request([ChatMessage(role="system", content=f"{task}\n\n{persona}".strip()),
+                           ChatMessage(role="user", content=question)], ()).text.strip()
+    if not reply:
+        raise TransportError("The model returned an empty reply")
+    return reply, calls.provider, calls.model
+
+
 def session_telemetry(
     session: AssistantSession, *, repo_root: Path | None = None, workspace_generation: int | None = None,
     include_archives: bool = False,

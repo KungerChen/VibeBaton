@@ -282,7 +282,7 @@ export const GIT_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'The default branch that `HEAD` points to after a clone and the usual target of protected-branch rules; its name is a convention, not a Git requirement. VibeBaton calls the configured one the base branch, keeps its own dev branch separate, and merges dev into base only at the final gate.',
     proExplain_zh:
-      '它是克隆后 `HEAD` 默认指向的分支，通常也是受保护分支规则的目标；其名称只是约定，并非 Git 的硬性要求。VibeBaton 把配置的主分支称为基础分支，单独维护开发分支，并且只在终审门禁时才把开发分支合并进基础分支。',
+      '它是克隆后 `HEAD` 默认指向的分支，通常也是受保护分支规则的目标；其名称只是约定，并非 Git 的硬性要求。VibeBaton 把配置的主分支称为基础分支，单独维护开发分支，并且只在验收门禁时才把开发分支合并进基础分支。',
     related: ['branch', 'merge', 'dev-branch', 'head', 'fast-forward'],
   },
   {
@@ -394,7 +394,7 @@ export const GIT_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'Git hashes a header plus the commit body (tree, parents, author, committer, message), producing a SHA-1 id by default and SHA-256 in repositories created with that object format. Abbreviated hashes are unique within a repository. VibeBaton records the merged commit hash at the final gate so a later rollback can confirm that the base branch has not moved.',
     proExplain_zh:
-      'Git 会对提交头与提交正文（目录树、父提交、作者、提交者、提交信息）一起做哈希，默认生成 SHA-1 ID，而采用新对象格式的仓库会生成 SHA-256 ID。缩写哈希在单个仓库内保持唯一。VibeBaton 在终审门禁记录合并后的提交哈希，使后续回退能够确认基础分支没有被移动过。',
+      'Git 会对提交头与提交正文（目录树、父提交、作者、提交者、提交信息）一起做哈希，默认生成 SHA-1 ID，而采用新对象格式的仓库会生成 SHA-256 ID。缩写哈希在单个仓库内保持唯一。VibeBaton 在验收门禁记录合并后的提交哈希，使后续回退能够确认基础分支没有被移动过。',
     related: ['commit', 'commit-message', 'head', 'log', 'revert'],
   },
   {

@@ -6,7 +6,7 @@ import json
 import re
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict, cast, get_args
 
@@ -14,7 +14,11 @@ from .assistant_config import _write_atomic_text
 
 
 BuiltinAvatar = Literal["default", "robot", "spark", "compass", "book", "baton", "vivi"]
-PersonalityPreset = Literal["patient_mentor", "concise_engineer", "warm_companion", "rigorous_architect"]
+PersonalityPreset = Literal[
+    "concise_engineer", "rigorous_architect", "warm_companion", "candid_partner", "terse_operator", "patient_mentor",
+]
+TraitLevel = Literal["less", "more"]
+TRAITS = ("warmth", "detail", "lists", "emoji")
 BUILTIN_AVATARS = get_args(BuiltinAvatar)
 PERSONALITY_PRESETS = get_args(PersonalityPreset)
 
@@ -59,11 +63,38 @@ class AvatarBadge(TypedDict):
 Avatar = BuiltinAvatar | AvatarBadge
 
 
+# What each style and trait asks of the model. The interface shows its own, shorter descriptions.
+_STYLE_TEXT: dict[str, str] = {
+    "rigorous_architect": "Precise and formal. State assumptions, trade-offs and what remains unverified.",
+    "warm_companion": "Warm and conversational. Acknowledge the situation briefly, then help.",
+    "candid_partner": "Frank. Say plainly when an idea is weak and what to do instead.",
+    "terse_operator": "As short as possible: the answer first, no preamble, no recap.",
+    "patient_mentor": "Explain the reasoning step by step and define terms the first time they appear.",
+}
+_TRAIT_TEXT: dict[str, dict[str, str]] = {
+    "warmth": {"more": "Be warmer than the style asks.", "less": "Keep a neutral, matter-of-fact tone."},
+    "detail": {"more": "Give more background and detail.", "less": "Keep answers shorter."},
+    "lists": {"more": "Prefer headings and lists.", "less": "Prefer plain paragraphs over headings and lists."},
+    "emoji": {"more": "Emoji are welcome.", "less": "Do not use emoji."},
+}
+
+
 @dataclass(frozen=True)
 class AssistantProfile:
+    """The assistant's own name, look and style, then what it should know about the user."""
+
     name: str
     avatar: Avatar
     personality: str
+    traits: Mapping[str, TraitLevel] = field(default_factory=dict)
+    call_me: str = ""
+    about_me: str = ""
+    instructions: str = ""
+
+    def to_dict(self) -> dict[str, object]:
+        """The saved form; settings left at their default are not written."""
+        document = asdict(self)
+        return {key: value for key, value in document.items() if value or key in ("name", "avatar", "personality")}
 
 
 def DEFAULT_PROFILE(locale: str = "en") -> AssistantProfile:
@@ -89,6 +120,14 @@ def render_persona_section(profile: AssistantProfile, locale: str = "en") -> str
             if locale == "zh"
             else "Lead with the conclusion first, then evidence and next steps."
         )
+    if profile.personality in _STYLE_TEXT:
+        fields["style"] = _STYLE_TEXT[profile.personality]
+    if profile.traits:
+        fields["adjustments"] = " ".join(_TRAIT_TEXT[trait][level] for trait, level in profile.traits.items())
+    for key, value in (("call_the_user", profile.call_me), ("about_the_user", profile.about_me),
+                       ("user_instructions", profile.instructions)):
+        if value:
+            fields[key] = value
     return f"{boundary}\n{json.dumps(fields, ensure_ascii=False)}"
 
 
@@ -101,6 +140,27 @@ def _profile_text(value: object, field: str, maximum: int, *, strip: bool = Fals
     if not cleaned or len(value) > maximum:
         raise ValueError(f"{field} must contain 1 to {maximum} characters")
     return value
+
+
+def _optional_text(body: Mapping[str, object], field_name: str, maximum: int) -> str:
+    """Free text that may be empty and may span lines."""
+    value = body.get(field_name, "")
+    if not isinstance(value, str) or any(
+        char not in "\n\t" and unicodedata.category(char) in _CONTROL_CATEGORIES for char in value.replace("\r\n", "\n")
+    ):
+        raise ValueError(f"{field_name} must be text without control characters")
+    text = value.replace("\r\n", "\n").strip()
+    if len(text) > maximum:
+        raise ValueError(f"{field_name} must contain at most {maximum} characters")
+    return text
+
+
+def _validate_traits(value: object) -> dict[str, TraitLevel]:
+    if not isinstance(value, Mapping) or any(
+        key not in TRAITS or level not in ("less", "default", "more") for key, level in value.items()
+    ):
+        raise ValueError("traits must map known names to less, default or more")
+    return {key: value[key] for key in TRAITS if value.get(key, "default") != "default"}
 
 
 def _single_avatar_grapheme(value: str) -> bool:
@@ -144,7 +204,13 @@ def validate_profile(body: object) -> AssistantProfile:
     personality = _profile_text(body.get("personality"), "personality", 300)
     if "```" in personality:
         raise ValueError("personality must not contain triple backticks")
-    return AssistantProfile(name, avatar, personality)
+    call_me = _optional_text(body, "call_me", 24)
+    if "\n" in call_me:
+        raise ValueError("call_me must be a single line")
+    return AssistantProfile(
+        name, avatar, personality, _validate_traits(body.get("traits", {})), call_me,
+        _optional_text(body, "about_me", 500), _optional_text(body, "instructions", 2000),
+    )
 
 
 def load_profile(path: str | Path, locale: str = "en") -> AssistantProfile:
@@ -157,8 +223,8 @@ def load_profile(path: str | Path, locale: str = "en") -> AssistantProfile:
 
 def save_profile(path: str | Path, profile: AssistantProfile) -> None:
     """Replace the local file with the complete, validated profile."""
-    validated = validate_profile(asdict(profile))
-    text = json.dumps(asdict(validated), ensure_ascii=False, allow_nan=False, indent=2)
+    validated = validate_profile(profile.to_dict())
+    text = json.dumps(validated.to_dict(), ensure_ascii=False, allow_nan=False, indent=2)
     _write_atomic_text(Path(path), text + "\n")
 
 

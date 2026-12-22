@@ -33,7 +33,7 @@ const OPTIONS: GuidedDecisionOption[] = [
     label_en: 'Send it back',
     label_zh: '退回',
     hint_en: 'Ask the team for changes.',
-    hint_zh: '请团队继续修改。',
+    hint_zh: '请阵容继续修改。',
   },
 ];
 

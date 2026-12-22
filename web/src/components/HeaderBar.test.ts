@@ -28,6 +28,7 @@ type HeaderBarTestProps = {
   inLab?: boolean;
   replayActive?: boolean;
   inbox?: ComponentProps<typeof HeaderBar>['inbox'];
+  assistant?: ComponentProps<typeof HeaderBar>['assistant'];
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
   onOpenSettings?: () => void;
@@ -67,6 +68,11 @@ describe('HeaderBar route & Lab controls', () => {
     const { html } = render('en', { inbox, onOpenSettings: vi.fn() });
     expect(html).toContain('class="header-bar__right" data-tour-id="header-controls"><span data-test="decision-inbox">');
     expect(render('en', { inbox, inLab: true }).html).not.toContain('data-test="decision-inbox"');
+  });
+
+  test('keeps the assistant button in the top bar, in the workbench and in Lab', () => {
+    const assistant = createElement('span', { 'data-test': 'assistant' });
+    for (const inLab of [false, true]) expect(render('en', { assistant, inLab }).html, String(inLab)).toContain('data-test="assistant"');
   });
 
   test('orders glossary, term lens, palette, settings and overflow, with each trigger attribute once', () => {

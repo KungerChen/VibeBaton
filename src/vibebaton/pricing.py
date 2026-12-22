@@ -14,6 +14,7 @@ from decimal import Decimal, DecimalException
 from pathlib import Path
 from typing import Literal, Protocol, TypedDict, cast
 
+from . import studio_storage
 from .model_speed import split_speed
 
 
@@ -267,7 +268,7 @@ def _write_json_atomic(path: Path, data: Mapping[str, object]) -> None:
 
 def load_custom_pricing(path: _PricingPath) -> dict[str, dict[str, float]]:
     """Read usable per-model overrides from the custom JSON file."""
-    return _parse_rate_table(_read_json_object(Path(path or _DEFAULT_CUSTOM_PATH).expanduser()))
+    return _parse_rate_table(_read_json_object(studio_storage.expand(path or _DEFAULT_CUSTOM_PATH)))
 
 
 def save_custom_pricing(
@@ -278,7 +279,7 @@ def save_custom_pricing(
     A null or empty rate object clears its model. A replacement needs both
     input and output rates, with an optional cached input rate.
     """
-    file = Path(path or _DEFAULT_CUSTOM_PATH).expanduser()
+    file = studio_storage.expand(path or _DEFAULT_CUSTOM_PATH)
     with _CUSTOM_WRITE_LOCK:
         models = load_custom_pricing(file)
         for model, row in updates.items():
@@ -315,7 +316,7 @@ def _pricing_sources(
     yield "custom", custom_pricing or {}
     yield "custom", load_custom_pricing(custom_path)
     if cache is None:
-        cache = _load_official_cache(Path(cache_path or _DEFAULT_CACHE_PATH).expanduser())
+        cache = _load_official_cache(studio_storage.expand(cache_path or _DEFAULT_CACHE_PATH))
     yield "official_cache", cache.models
     yield "builtin", DEFAULT_MODEL_PRICING
 
@@ -488,7 +489,7 @@ def sync_official_pricing(
     Timestamps are Unix seconds. A failed refresh reports the previous cache
     metadata and leaves the cache file in place.
     """
-    path = Path(cache_path or settings.cache_path or _DEFAULT_CACHE_PATH).expanduser()
+    path = studio_storage.expand(cache_path or settings.cache_path or _DEFAULT_CACHE_PATH)
     cache = _load_official_cache(path)
     timestamp = time.time() if now is None else now
     if not force and _cache_is_fresh(cache.age_sec(timestamp), settings.refresh_interval_hours):
@@ -535,8 +536,8 @@ def build_pricing_catalog(
     custom_path: _PricingPath = None,
 ) -> PricingCatalog:
     """Return the resolved model rates and cache status as JSON-ready data."""
-    cache_file = Path(cache_path or settings.cache_path or _DEFAULT_CACHE_PATH).expanduser()
-    custom_file = Path(custom_path or settings.custom_path or _DEFAULT_CUSTOM_PATH).expanduser()
+    cache_file = studio_storage.expand(cache_path or settings.cache_path or _DEFAULT_CACHE_PATH)
+    custom_file = studio_storage.expand(custom_path or settings.custom_path or _DEFAULT_CUSTOM_PATH)
     cache = _load_official_cache(cache_file)
     age_sec = cache.age_sec(time.time())
     models: list[_CatalogModel] = []

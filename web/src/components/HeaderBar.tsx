@@ -21,6 +21,7 @@ export function HeaderBar({
   onOpenGuide,
   inLab,
   inbox,
+  assistant,
   onOpenLab,
   onBackToWorkbench,
   onOpenSettings,
@@ -74,6 +75,7 @@ export function HeaderBar({
 
       <div className="header-bar__right" data-tour-id="header-controls">
         {!inLab && inbox}
+        {assistant}
         {inLab && onBackToWorkbench && (
           <Button variant="outline" size="sm" className="header-bar__back-workbench" onClick={onBackToWorkbench}>
             {messages.header.backToWorkbench}

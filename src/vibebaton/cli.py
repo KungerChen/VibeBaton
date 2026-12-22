@@ -25,7 +25,7 @@ from .approval_policy import APPROVAL_PRESETS, KNOWN_DISABLED_PRESETS, resolve_l
 from .cli_runner import check_provider_binary, invoke_provider, run_provider_cli
 from .config import BatonConfig, HotReloadConfig, find_config_path, parse_config_dict
 from .credentials import default_credentials_path
-from .db import ActiveRunError, StateStore, resolve_plan_file
+from .db import ActiveRunError, DecisionConflictError, StateStore, resolve_plan_file
 from .engine import OrchestrationEngine, record_model_upgrades
 from .git_ops import GitError, _is_link_or_reparse, is_git_repository
 from .mcp_server import VibeBatonMCPServer, _await_executor_exit, _phase_budget, _spawn_detached_daemon
@@ -395,10 +395,9 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     if args.decision == "approve" and run:
         if run["status"] == RunStatus.WAITING_HUMAN.value:
             _await_executor_exit(store, args.run_id)
-        issues = workflow_recommend.rescan_open_auth_decisions(store, args.run_id, repo, loader.current)
-        if issues:
-            for issue in issues:
-                print(f"[error] {workflow_recommend.format_provider_readiness_hint(issue)}", file=sys.stderr)
+        issue = workflow_recommend.rescan_open_auth_decision(store, args.run_id, repo, loader.current, args.decision_id)
+        if issue is not None:
+            print(f"[error] {workflow_recommend.format_provider_readiness_hint(issue)}", file=sys.stderr)
             return 1
     if args.decision_id is not None:
         # Purpose-bound decisions, including exact path requests, are settled by ID only.
@@ -425,7 +424,11 @@ def cmd_resolve(args: argparse.Namespace) -> int:
     if args.repair_paths_digest is not None:
         print("[error] --repair-paths-digest requires --decision-id", file=sys.stderr)
         return 1
-    result = store.record_human_decision(args.run_id, args.decision, args.note)
+    try:
+        result = store.record_human_decision(args.run_id, args.decision, args.note, require_single=True)
+    except DecisionConflictError as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 1
     print(f"[ok] Recorded '{args.decision}' for run {args.run_id}")
     if args.decision == "approve" and args.resume:
         if store.unattended_snapshot(args.run_id) and result["run_status"] != RunStatus.RUNNING:
@@ -1032,7 +1035,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_res.add_argument("--decision", choices=["approve", "reject"], required=True)
     p_res.add_argument("--note", default="")
     p_res.add_argument("--resume", action="store_true", help="Automatically spawn daemon on approve")
-    p_res.add_argument("--decision-id", default=None, help="Resolve exactly this open decision")
+    p_res.add_argument("--decision-id", default=None, help="Resolve exactly this open decision. Required when several are open")
     p_res.add_argument("--expected-policy-version", type=int, default=None)
     p_res.add_argument("--idempotency-key", default=None)
     p_res.add_argument("--repair-paths-digest", default=None,

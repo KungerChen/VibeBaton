@@ -11,6 +11,7 @@ import time
 import unittest
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -991,7 +992,7 @@ class AssistantUsageRouteTests(AssistantChatCase):
     """GET /api/assistant/usage aggregates the local ledger and never returns message text."""
 
     URL = "/api/assistant/usage"
-    ZERO = {"calls": 0, "tokens": 0, "reported_cost_usd": 0.0, "unreported_calls": 0}
+    ZERO = {"calls": 0, "tokens": 0, "reported_cost_usd": 0.0, "unreported_calls": 0, "models": []}
 
     def test_usage_summary_counts_calls_tokens_cost_and_unreported_without_text(self) -> None:
         self.local.mkdir(parents=True, exist_ok=True)
@@ -1016,6 +1017,8 @@ class AssistantUsageRouteTests(AssistantChatCase):
             "tokens": 26,
             "reported_cost_usd": 0.75,
             "unreported_calls": 2,
+            "models": [{"provider": "", "model": "", "calls": 5, "input_tokens": 17, "output_tokens": 9,
+                        "reported_cost_usd": 0.75, "unreported_calls": 2}],
         })
         self.assertNotIn("fixture-private-message-marker", json.dumps(body))
 
@@ -1034,9 +1037,65 @@ class AssistantUsageRouteTests(AssistantChatCase):
         status, body = self.get(self.URL)
 
         self.assertEqual(status, 200, body)
-        self.assertEqual(body, {
+        self.assertEqual({key: value for key, value in body.items() if key != "models"}, {
             "calls": 2,
             "tokens": 5,
             "reported_cost_usd": 1.0,
             "unreported_calls": 1,
         })
+
+    def test_usage_is_split_by_model_across_projects_and_can_be_limited_to_recent_days(self) -> None:
+        self.local.mkdir(parents=True, exist_ok=True)
+        now = datetime.now(timezone.utc)
+
+        def row(days_ago: int, model: str, tokens: int, project: str) -> str:
+            return json.dumps({
+                "time": (now - timedelta(days=days_ago)).isoformat(), "provider": "openai_http", "model": model,
+                "tokens": {"prompt_tokens": tokens, "completion_tokens": 1}, "reported_cost_usd": 0.1, "workspace": project,
+            })
+
+        self.ledger.write_text("\n".join([
+            row(0, "small", 10, "a"), row(1, "large", 100, "a"), row(2, "large", 100, "b"), row(40, "old", 500, "a"),
+        ]) + "\n", encoding="utf-8")
+
+        status, body = self.get(self.URL)
+        self.assertEqual(status, 200, body)
+        self.assertEqual([(entry["model"], entry["calls"], entry["input_tokens"]) for entry in body["models"]],
+                         [("old", 1, 500), ("large", 2, 200), ("small", 1, 10)])
+        status, body = self.get(self.URL + "?days=7")
+        self.assertEqual([entry["model"] for entry in body["models"]], ["large", "small"])
+        self.assertEqual((body["calls"], body["tokens"], body["reported_cost_usd"]), (3, 213, 0.3))
+        for days in ("0", "-1", "week"):
+            with self.subTest(days=days):
+                self.assertEqual(self.get(f"{self.URL}?days={days}")[0], 400)
+
+
+class PersonaPreviewTests(AssistantChatCase):
+    """POST /api/assistant/profile/preview sends one short request and saves nothing but its usage."""
+
+    URL = "/api/assistant/profile/preview"
+    PROFILE = {"name": "Mira", "avatar": "default", "personality": "Speak like a calm sailor"}
+
+    def test_the_unsaved_persona_reaches_the_current_model_once(self) -> None:
+        upstream = self.enterContext(MockChatCompletionsServer([
+            MockResponse(sse_chunks=[delta(content="Steady: the yen amount was cut off.")]),
+        ]))
+        self.api_settings(upstream, stream=True, tools=True)
+        with self.request(self.URL, {"profile": self.PROFILE, "locale": "en"}) as response:
+            body = json.load(response)
+        self.assertEqual(body["text"], "Steady: the yen amount was cut off.")
+        self.assertTrue(body["model"])
+        [sent] = upstream.requests
+        messages = sent.json_body["messages"]
+        self.assertIn("calm sailor", messages[0]["content"])
+        self.assertEqual([message["role"] for message in messages], ["system", "user"])
+        self.assertEqual(len(self.usage_rows()), 1)
+        self.assertFalse((self.local / "assistant_profile.json").exists())
+
+    def test_without_a_ready_model_or_with_a_bad_persona_nothing_is_sent(self) -> None:
+        # An endpoint that was never checked is not ready, and an explicit choice never falls back to another tool.
+        assistant_config.save(AssistantConfig(mode="api", api=ApiConfig(base_url="http://127.0.0.1:1", model="x")), self.settings)
+        for body, status in (({"profile": {**self.PROFILE, "personality": ""}}, 400), ({"profile": self.PROFILE}, 502)):
+            with self.subTest(status=status), self.request(self.URL, body) as response:
+                self.assertEqual(response.status, status)
+        self.assertEqual(self.usage_rows(), [])

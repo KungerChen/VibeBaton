@@ -135,6 +135,7 @@ export interface HeaderBarProps {
   replayActive?: boolean;
   inLab?: boolean;
   inbox?: ReactNode;
+  assistant?: ReactNode;
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
   onOpenSettings?: () => void;
@@ -161,4 +162,5 @@ export interface ToastItem {
 
 export interface ToastHostProps {
   toasts: readonly ToastItem[];
+  onDismiss?(id: number): void;
 }

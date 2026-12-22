@@ -459,13 +459,6 @@
 
 .assistant-thinking-box__toggle:hover { color: var(--foreground); }
 
-.assistant-thinking-box__chevron {
-  flex: none;
-  transition: transform 140ms var(--assistant-prototype-ease);
-}
-
-.assistant-thinking-box[data-expanded='true'] .assistant-thinking-box__chevron { transform: rotate(90deg); }
-
 .assistant-thinking-box__content {
   display: grid;
   grid-template-rows: 0fr;
@@ -655,8 +648,6 @@
   border-block-start: 1px solid var(--card-border, var(--border));
 }
 
-.context-divider__summary::-webkit-details-marker { display: none; }
-
 .context-divider__archive {
   display: grid;
   gap: 0.5rem;
@@ -727,10 +718,4 @@
   font-variant-numeric: tabular-nums;
 }
 
-.context-divider__chevron {
-  display: none;
-  flex: none;
-  transition: transform 140ms var(--assistant-prototype-ease);
-}
-
-.context-divider[data-expanded='true'] .context-divider__chevron { transform: rotate(90deg); }
+.context-divider__label > .context-divider__chevron { display: none; }

@@ -54,7 +54,7 @@ it('禁用原因按原因码取双语文案，不展示后端原文', () => {
   expect(reasonOf('zh', '后端说明')).toMatch(/[\u4e00-\u9fff]/);
 });
 
-it('按建议替换审核节点，保留写入者和无解节点', () => {
+it('按建议替换评审节点，保留写入者和无解节点', () => {
   const lineup = Object.freeze({ writer: 'a', t: 'a', m: 'a', u: 'a' });
   expect(converge(lineup, preview)).toEqual({ writer: 'a', t: 'b', m: 'c', u: 'a' });
   expect(converge(lineup, { ...preview, active: false })).toEqual(lineup);

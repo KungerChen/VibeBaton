@@ -185,6 +185,8 @@ export interface OpenDecision extends OpenDecisionDetail, RepairDecisionBinding 
   milestone_id: string | null;
   task_id: string | null;
   candidate_sha: string | null;
+  /** Its own question, from the event that opened it; that event may no longer be in the snapshot. */
+  prompt?: string;
 }
 
 /**
@@ -318,6 +320,15 @@ export interface PtyQuotaProbeSettings {
 export interface StudioSettings {
   cli_scan_cache_minutes: number;
   show_console_on_launch?: boolean;
+}
+
+/** The project Studio opens first and the folder that holds its local files (`/api/studio-settings/storage`). */
+export interface StudioStorage {
+  default_workspace: string | null;
+  data_dir: string;
+  is_default_data_dir: boolean;
+  /** Set after a move: used once Studio restarts. */
+  pending_data_dir: string | null;
 }
 
 export interface RestartStudioResult {
@@ -597,6 +608,8 @@ export interface MergeTargetInfo {
   run_id: string;
   base_ref: string | null;
   merge_sha: string | null;
+  /** The workspace this was read from; the merge has to go to the same one. */
+  workspace?: WorkspaceIdentity;
 }
 
 export interface WorkspaceInfo {
@@ -2642,6 +2655,7 @@ export class BatonApiClient {
       project: workspace.path.split(/[\\/]/).pop() || workspace.path, run_id: runId,
       base_ref: run?.base_ref || null,
       merge_sha: (unattended ? unattended.merge_sha : run?.result_sha) || null,
+      workspace,
     };
   }
 
@@ -2855,6 +2869,24 @@ export class BatonApiClient {
     return this.requestJson('/api/studio-settings/pty-quota', { method: 'PUT', body: patch });
   }
 
+  getStudioStorage(): Promise<StudioStorage> {
+    return this.requestJson('/api/studio-settings/storage');
+  }
+
+  /** Send one of the two; null goes back to the default. */
+  updateStudioStorage(change: { default_workspace: string | null } | { data_dir: string | null }): Promise<StudioStorage> {
+    return this.requestJson('/api/studio-settings/storage', { method: 'PUT', body: change });
+  }
+
+  /** Opens the system folder dialog on the computer that runs Studio. */
+  pickFolder(): Promise<{ path: string | null }> {
+    return this.requestJson('/api/studio-settings/storage/pick', { method: 'POST', body: {} });
+  }
+
+  openDataFolder(): Promise<{ path: string }> {
+    return this.requestJson('/api/studio-settings/storage/open', { method: 'POST', body: {} });
+  }
+
   updateStudioSettings(settings: Partial<StudioSettings>): Promise<StudioSettings> {
     return this.requestJson('/api/studio-settings', { method: 'PUT', body: settings });
   }
@@ -2995,6 +3027,8 @@ export class BatonApiClient {
     roles: Record<string, string>;
     model_overrides?: Record<string, string>;
     panelists?: PanelSpecialist[];
+    /** Refuse with LINEUP_NAME_TAKEN instead of replacing a lineup of the same name. */
+    create_only?: boolean;
   }): Promise<SaveLineupProfileResponse> {
     if (this.mode === 'demo') {
       const profile: SavedLineupProfile = {

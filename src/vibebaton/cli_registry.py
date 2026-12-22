@@ -806,7 +806,7 @@ def build_recommended_lineup(
         "roles": roles,
         "source": source,
         "notes_en": f"Every role is covered by ready providers: {chosen}.",
-        "notes_zh": f"所有角色均已分配到可用的提供方：{chosen}。",
+        "notes_zh": f"所有角色均已分配到可用的服务商：{chosen}。",
     }
 
 
@@ -877,13 +877,13 @@ def _next_step_notes(
         login = " ".join(driver["login_cmd"])
         return (
             f"Nothing is ready yet. Next step: sign in to {driver['name']} by running `{login}`.",
-            f"尚无可用的提供方。下一步：运行 `{login}` 登录 {driver['name']}。",
+            f"尚无可用的服务商。下一步：运行 `{login}` 登录 {driver['name']}。",
         )
     needed = next((keys for entry in entries if (keys := (keys_needed or {}).get(entry["id"]))), None)
     if needed:
         return (
             f"Nothing is ready yet. Add {' or '.join(needed)}",
-            f"尚无可用的提供方，需填写 {' 或 '.join(needed)}",
+            f"尚无可用的服务商，需填写 {' 或 '.join(needed)}",
         )
     present = set(keys_present)
     keyed = next((
@@ -898,12 +898,12 @@ def _next_step_notes(
         name = drivers[keyed["id"]]["name"]
         return (
             f"Nothing is ready yet. Next step: install {name} (one click).",
-            f"尚无可用的提供方。下一步：一键安装 {name}。",
+            f"尚无可用的服务商。下一步：一键安装 {name}。",
         )
     if keyed is None and (driver := by_status.get("missing")):
         return (
             f"Nothing is ready yet. Next step: install {driver['name']} (one click, then sign in).",
-            f"尚无可用的提供方。下一步：一键安装 {driver['name']}，然后登录。",
+            f"尚无可用的服务商。下一步：一键安装 {driver['name']}，然后登录。",
         )
     key = next(
         (provider.api_key_env for provider in cfg.providers.values() if provider.type == "http" and provider.api_key_env),
@@ -912,10 +912,10 @@ def _next_step_notes(
     if key and keyed is None:
         return (
             f"Nothing is ready yet. Next step: add {key}.",
-            f"尚无可用的提供方。下一步：填写 {key}。",
+            f"尚无可用的服务商。下一步：填写 {key}。",
         )
     prereq = next((p for entry in ([keyed] if keyed else entries) for p in entry["prereq_missing"]), "node")
     return (
         f"Nothing is ready yet. Next step: install {prereq}, then install one AI coding CLI.",
-        f"尚无可用的提供方。下一步：先安装 {prereq}，再安装一个 AI 编程 CLI。",
+        f"尚无可用的服务商。下一步：先安装 {prereq}，再安装一个 AI 编程 CLI。",
     )

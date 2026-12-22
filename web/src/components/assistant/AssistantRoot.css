@@ -22,22 +22,28 @@
   --assistant-surface-top: calc(44px + 3rem + var(--assistant-inset));
 }
 
-#root:has(.guided-app:not([hidden]) .bottom-dock) .assistant-root {
-  --assistant-launcher-bottom: 3rem;
+/* The top bar holds the assistant's button. A floating one remains only over dialogs, which cover the bar. */
+/* The panel cannot be dragged over that button either. */
+:root:has(.header-bar__assistant) :not(dialog) > .assistant-root {
+  --assistant-ceiling: calc(44px + 0.5rem);
+  --assistant-launcher-size: 0px;
+  --assistant-launcher-bottom: 0.5rem;
 }
 
-#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) .assistant-root {
-  --assistant-launcher-bottom: min(
-    calc(2rem + min(var(--bottom-dock-body-height, 280px), 70dvh) + var(--assistant-inset)),
-    calc(100dvh - var(--assistant-launcher-size) - var(--assistant-surface-top, 4.5rem))
-  );
+:root:has(.header-bar__assistant) :not(dialog) > .assistant-root > .assistant-root__launcher { display: none; }
+
+/* The open panel stays above the dock's one-line bar, and above its body while that is open. */
+#root:has(.guided-app:not([hidden]) .bottom-dock) :not(dialog) > .assistant-root { --assistant-launcher-bottom: 1.75rem; }
+
+#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) :not(dialog) > .assistant-root {
+  --assistant-launcher-bottom: calc(min(var(--bottom-dock-body-height, 280px), 70dvh) + 1.75rem);
 }
 
-/* Inside the full-height glossary drawer, keep the launcher at the drawer's own bottom-right corner. */
-#root:has(.guided-app:not([hidden]) .bottom-dock) .glossary-drawer > .assistant-root,
-#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) .glossary-drawer > .assistant-root,
-.glossary-drawer > .assistant-root {
-  --assistant-launcher-bottom: var(--assistant-inset);
+/* Beside an open side sheet, not over its fields. A sheet as wide as the window leaves only its own corner. */
+@media (min-width: 601px) {
+  .sheet > .assistant-root .assistant-root__launcher {
+    inset-inline-end: calc(var(--sheet-width, 380px) + var(--assistant-inset));
+  }
 }
 
 .assistant-root__launcher,
@@ -51,22 +57,8 @@
   inset-block-end: var(--assistant-launcher-bottom);
   width: var(--assistant-launcher-size);
   height: var(--assistant-launcher-size);
+  border-radius: 999px;
   box-shadow: var(--shadow-md);
-}
-
-.assistant-root__launcher-icon {
-  font-size: var(--fs-stage);
-  line-height: 1;
-}
-
-.assistant-root__launcher[aria-expanded='false'] .assistant-root__launcher-icon {
-  display: grid;
-  place-content: center;
-  width: 1.25rem;
-  height: 1rem;
-  border: 1px solid currentColor;
-  border-radius: 0.375rem 0.375rem 0.375rem 0;
-  font-size: var(--fs-meta);
 }
 
 @keyframes assistant-surface-in {
@@ -93,6 +85,50 @@
   border-radius: 12px;
   overflow: hidden;
   background: var(--card);
+}
+
+/* Dragged elsewhere: the panel stays whole in the window, and gets shorter as it moves down. */
+.assistant-root__move { display: none; }
+
+@media (min-width: 601px) {
+  .assistant-root__surface[data-moved] {
+    --assistant-floor: calc(var(--assistant-launcher-bottom) + var(--assistant-launcher-size) + 0.5rem);
+    --assistant-top: clamp(var(--assistant-ceiling, 0.5rem), var(--assistant-moved-top), calc(100% - var(--assistant-floor) - 20rem));
+    inset-block: var(--assistant-top) auto;
+    inset-inline-end: clamp(0.5rem, var(--assistant-moved-end), calc(100% - var(--assistant-panel-width, 30rem) - 0.5rem));
+    height: calc(100% - var(--assistant-top) - var(--assistant-floor));
+    margin-block-start: 0;
+  }
+
+  .assistant-root__move {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: calc(50% - 1.5rem);
+    z-index: 14;
+    display: block;
+    width: 3rem;
+    height: 1rem;
+    padding: 0;
+    border: 0;
+    background: none;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .assistant-root__move::before {
+    content: '';
+    position: absolute;
+    inset: 0.25rem 0.5rem auto;
+    height: 3px;
+    border-radius: 3px;
+    background: var(--border-strong);
+    transition: background-color 140ms;
+  }
+
+  .assistant-root__surface:is(:hover, [data-moving]) .assistant-root__move::before { background: var(--muted-foreground); }
+  .assistant-root__surface .assistant-panel__header { cursor: grab; touch-action: none; user-select: none; }
+  .assistant-root__surface[data-moving],
+  .assistant-root__surface[data-moving] :is(.assistant-panel__header, .assistant-root__move) { cursor: grabbing; }
 }
 
 .assistant-root__surface:has(.assistant-root__resize[data-dragging="true"]) {

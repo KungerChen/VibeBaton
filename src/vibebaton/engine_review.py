@@ -1409,7 +1409,7 @@ class ReviewMixin:
                         attempts.append(f"{seat} ({category})")
                 reason = exc.category if isinstance(exc, _engine._ReviewerUnavailable) else "quota_exhausted"
                 if reason == "quota_exhausted" and self.store.unattended_snapshot(run_id):
-                    reason = exc.parking_reason("审核")
+                    reason = exc.parking_reason("评审")
                 detail = ", ".join(attempts) if attempts else "no dispatch"
                 change = _engine.ReviewFailure(request, f"{reason} [{detail}]", "", unavailable=True)
                 operation = uuid.uuid4().hex
@@ -1471,9 +1471,9 @@ class ReviewMixin:
             if isinstance(change, _engine.ReviewFailure):
                 if updated.pending and updated.pending.kind == "review_wait":
                     if milestone and self.store.unattended_snapshot(run_id):
-                        await self._emit_attention(run_id, "waiting_human", "warning", "审核未完成",
+                        await self._emit_attention(run_id, "waiting_human", "warning", "评审未完成",
                                                    self.store.get_run(run_id)["human_prompt"],
-                                                   "请恢复审核席位后批准重审。", milestone_id=milestone_id)
+                                                   "请恢复评审席位后批准重审。", milestone_id=milestone_id)
                     raise _engine._ReviewWaiting()
                 if updated.pending != _engine.Pending("review", replace(request, correction=1)) or request.correction:
                     raise _engine.SchemaValidationError("Unexpected correction request")

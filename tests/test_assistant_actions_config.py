@@ -352,7 +352,7 @@ class RoleModelActionTests(_ConfigActionTestCase):
         }, ctx)
         self.assertEqual(card.fingerprint, ("codex_sub", "gpt-6.2-sol@high"))
         self.assertEqual(card.rows, [
-            {"label": "提供方", "before": "codex_sub", "after": "host_native"},
+            {"label": "服务商", "before": "codex_sub", "after": "host_native"},
             {"label": "角色模型", "before": "gpt-6.2-sol@high", "after": "gpt-6.2-sol@high"},
         ])
         status, _ = self.confirm(card, ctx)

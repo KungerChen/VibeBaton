@@ -29,7 +29,7 @@ NO_GATE_EN = (
     "All 3 milestone(s) passed AI reviews and are merged into 'dev'. "
     "No mechanical gate ran in this run. Ready for L0 final gate review before merging to 'main'."
 )
-NO_GATE_ZH = "全部 3 个里程碑已通过 AI 审校并合入 'dev'。本次运行没有运行任何机械门禁。等待 L0 终审合入 'main'"
+NO_GATE_ZH = "全部 3 个里程碑已通过 AI 评审并合并到 'dev'。本次运行没有运行任何机械门禁。等待你验收并合并到 'main'"
 WITH_GATES_EN = (
     "All 3 milestone(s) passed mechanical gates and AI reviews and are merged into 'dev'. "
     "Ready for L0 final gate review before merging to 'main'."

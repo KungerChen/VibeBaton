@@ -1,8 +1,8 @@
 import './SignoffDiffViewer.css';
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { RunDiffFile, RunDiffHunk, RunDiffLine, RunDiffMilestone, RunDiffReason, RunDiffResponse } from '../../api/client';
 import { MESSAGES, type Locale, type Messages } from '../../i18n/messages';
+import { Chevron } from '../ui/Chevron';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
@@ -80,14 +80,14 @@ export function groupFilesByTask(
 
 interface PlanTitles { milestones: ReadonlyMap<string, string>; tasks: ReadonlyMap<string, string> }
 
-function planTitles(milestones: readonly RunDiffMilestone[]): PlanTitles {
+export function planTitles(milestones: readonly RunDiffMilestone[]): PlanTitles {
   return {
     milestones: new Map(milestones.map(({ id, title }) => [id, title])),
     tasks: new Map(milestones.flatMap(({ tasks }) => tasks.map(({ id, title }) => [id, title] as const))),
   };
 }
 
-function reasonLabel(reason: RunDiffReason, copy: DiffCopy['reasons'], titles: PlanTitles): string {
+export function reasonLabel(reason: RunDiffReason, copy: DiffCopy['reasons'], titles: PlanTitles): string {
   const task = (id: string) => titles.tasks.get(id) ?? '';
   const milestone = (id: string) => titles.milestones.get(id) ?? '';
   switch (reason.kind) {
@@ -498,7 +498,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
               if (element) toggles.current.set(file.path, element);
               else toggles.current.delete(file.path);
             } : undefined}>
-            {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+            <Chevron open={open} />
             <code className="signoff-diff__path">{file.path}</code>
           </button>
           <LineCounts additions={file.additions} deletions={file.deletions} copy={copy} />

@@ -74,7 +74,9 @@ def default_credentials_path(credentials_path: Path | None = None) -> Path:
     """Return the override or the user-local credentials file."""
     if credentials_path is not None:
         return credentials_path
-    return Path.home() / ".vibebaton" / "credentials.json"
+    from .studio_storage import data_dir
+
+    return data_dir() / "credentials.json"
 
 
 def mask_secret(value: str | None, credentials_path: Path | None = None) -> str:

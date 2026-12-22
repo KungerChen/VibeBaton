@@ -7,6 +7,7 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, mount, propsOf, unmountAll, type TestElement, type TestNode } from '../../testSupport/reactDom';
 import type { CredentialStatus } from '../../types/graph';
 import { GuidedDriverRow } from '../guided/GuidedSetupStep';
+import { SETTINGS_COPY } from './copy';
 import { ProviderTools, type ProviderToolsProps } from './ProviderTools';
 
 function driver(id: string, name: string, providerIds: string[] = [id], envKeys: string[] = []): CliDriver {
@@ -80,7 +81,7 @@ describe('ProviderTools login verification badge', () => {
       { driver: driver('codex', 'Codex'), entry: entry('codex', 'ready', true) },
       { driver: driver('gemini', 'Gemini CLI'), entry: entry('gemini', 'ready', false) },
       { driver: driver('dsh', 'DeepSeek Harness'), entry: entry('dsh', 'installed_unauthenticated', false) },
-    ]);
+    ], { providersOnly: false });
     const label = MESSAGES.en.guided.setup.loginUnverified;
     expect(html.match(new RegExp(label, 'g'))).toHaveLength(2);
     expect(html).toContain(`Claude Code: ${label}`);
@@ -93,7 +94,7 @@ describe('ProviderTools login verification badge', () => {
   test('uses the Chinese badge copy', () => {
     const html = render('zh', [
       { driver: driver('claude', 'Claude Code'), entry: entry('claude', 'ready') },
-    ]);
+    ], { providersOnly: false });
     expect(html).toContain(`Claude Code：${MESSAGES.zh.guided.setup.loginUnverified}`);
     expect(html).not.toContain(MESSAGES.en.guided.setup.loginUnverified);
   });
@@ -102,7 +103,7 @@ describe('ProviderTools login verification badge', () => {
     const html = render('en', [
       { driver: driver('dsh', 'DeepSeek Harness'), entry: { ...entry('dsh', 'ready'), keys_needed: ['DEEPSEEK_API_KEY'] } },
       { driver: driver('claude', 'Claude Code'), entry: { ...entry('claude', 'ready'), keys_needed: [] } },
-    ]);
+    ], { providersOnly: false });
     const label = MESSAGES.en.guided.setup.loginUnverified;
     expect(html).not.toContain(`DeepSeek Harness: ${label}`);
     expect(html).toContain(`Claude Code: ${label}`);
@@ -130,6 +131,66 @@ describe('ProviderTools login verification badge', () => {
     }));
     expect(html).toContain(MESSAGES.en.guided.setup.syncModels);
     expect(html).not.toContain('role="status"');
+  });
+});
+
+describe('ProviderTools card status', () => {
+  const copy = MESSAGES.en.settings.providerCards;
+  const statusOf = (html: string, id: string) => card(html, id).match(/data-provider-status="(\w+)">.*?<\/svg>([^<]*)</)?.slice(1);
+
+  test('each card leads with one status and says what is missing; the rest waits in the details', () => {
+    const html = render('en', [
+      { driver: driver('claude', 'Claude Code', ['claude_sub']), entry: entry('claude', 'ready', true) },
+      { driver: driver('codex', 'Codex', ['codex_sub']), entry: entry('codex', 'ready') },
+      { driver: driver('gemini', 'Gemini CLI', ['gemini_sub']), entry: entry('gemini', 'installed_unauthenticated') },
+      { driver: driver('qwen', 'Qwen'), entry: entry('qwen', 'missing') },
+      { driver: driver('dsh', 'DeepSeek Harness', ['dsh_deepseek'], ['DEEPSEEK_API_KEY']),
+        entry: { ...entry('dsh', 'ready'), keys_needed: ['DEEPSEEK_API_KEY'] } },
+    ], { doctorRole: vi.fn(), doctorProviders: ['codex_sub'] });
+    expect(statusOf(html, 'claude')).toEqual(['ok', copy.statusUsable]);
+    expect(statusOf(html, 'codex')).toEqual(['unknown', copy.statusUnverified]);
+    expect(card(html, 'codex')).toContain(copy.hintUnverified);
+    expect(statusOf(html, 'gemini')).toEqual(['todo', copy.statusNeedsLogin]);
+    expect(statusOf(html, 'qwen')).toEqual(['todo', copy.statusMissing]);
+    expect(statusOf(html, 'dsh')).toEqual(['todo', copy.statusKeyMissing]);
+    expect(html).not.toContain(MESSAGES.en.guided.setup.loginUnverified);
+    for (const id of ['claude', 'codex', 'gemini', 'qwen', 'dsh']) {
+      const html_ = card(html, id);
+      expect(html_.indexOf('data-provider-readiness')).toBeGreaterThan(html_.indexOf('<details'));
+    }
+    // A missing key is the next step, so its row stays outside the details.
+    const dsh = card(html, 'dsh');
+    expect(dsh.indexOf('data-provider-key="DEEPSEEK_API_KEY"')).toBeLessThan(dsh.indexOf('<details'));
+  });
+
+  test('an API key makes a missing tool usable only when its HTTP provider is configured', () => {
+    const rows = [{ driver: driver('codex', 'Codex', ['codex_sub'], ['OPENAI_API_KEY']), entry: entry('codex', 'missing') }];
+    const present = ['OPENAI_API_KEY'];
+    expect(statusOf(render('en', rows, { present }), 'codex')).toEqual(['todo', copy.statusMissing]);
+    expect(statusOf(render('en', rows, { present, configuredProviders: ['openai_http'] }), 'codex'))
+      .toEqual(['ok', copy.statusViaApi]);
+  });
+
+  test('a check updates the same status instead of adding another', async () => {
+    const doctorRole = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValueOnce({ ok: true });
+    const { container } = await mountProviderTools({
+      readyCount: 1, total: 1, doctorProviders: ['codex_sub'], doctorRole,
+      children: createElement(GuidedDriverRow, {
+        locale: 'en', driver: driver('codex', 'Codex', ['codex_sub']), entry: entry('codex', 'ready'),
+        busy: false, login: null, onInstall: () => {}, onLogin: () => {},
+      }),
+    });
+    const statuses = () => collectElements(container, (el) => el.hasAttribute('data-provider-status')).map((el) => el.textContent);
+    const check = () => act(async () => {
+      (propsOf(byAttr(container, 'data-provider-doctor', 'codex_sub')).onClick as () => void)();
+    });
+    expect(statuses()).toEqual([copy.statusUnverified]);
+    await check();
+    expect(statuses()).toEqual([copy.statusFailed]);
+    expect(container.textContent).toContain(copy.hintFailed);
+    await check();
+    expect(statuses()).toEqual([copy.statusUsable]);
+    expect(byAttr(container, 'data-provider-health', 'set').textContent).toBe(copy.healthVerified);
   });
 });
 
@@ -199,40 +260,42 @@ describe('ProviderTools provider cards', () => {
     expect(copy.modelsCount(1)).toBe('1 model');
   });
 
-  test('key popover is write-only and shows only the stored mask', async () => {
-    const stored: CredentialStatus = {
-      provider_key: 'ANTHROPIC_API_KEY', configured: true, source: 'local_file', masked: '****6655',
+  test('a card takes its own keys, write-only, and a saved key shows up as a mask', async () => {
+    const stored: CredentialStatus = { provider_key: 'ANTHROPIC_API_KEY', configured: true, source: 'local_file', masked: '****6655' };
+    const client = {
+      listCredentials: vi.fn(async () => [stored]),
+      saveCredentials: vi.fn(async () => [{ ...stored, masked: '****7788' }]),
     };
-    const credentials = {
-      client: {
-        listCredentials: vi.fn(async () => [stored]),
-        saveCredentials: vi.fn(async () => [stored]),
-      },
-      onToast: vi.fn(),
-      onSaved: vi.fn(),
-    };
-    const { doc, container } = await mountProviderTools({
+    const credentials = { client, onToast: vi.fn(), onSaved: vi.fn() };
+    const { container } = await mountProviderTools({
       readyCount: 1, total: 1, present: [], credentials,
       children: createElement(GuidedDriverRow, {
         locale: 'en', driver: driver('claude', 'Claude Code', ['claude_sub'], ['ANTHROPIC_API_KEY']),
         entry: entry('claude', 'ready', true), busy: false, login: null, onInstall: () => {}, onLogin: () => {},
       }),
     });
-    const pill = byAttr(container, 'data-provider-key', 'ANTHROPIC_API_KEY');
-    expect(pill.textContent).toBe(`${MESSAGES.en.settings.providerCards.keySaved} ****6655`);
-    expect(pill.attributes['data-state']).toBe('set');
-    await act(async () => {
-      (propsOf(byAttr(container, 'data-provider-key-trigger', 'claude')).onClick as () => void)();
-    });
-    await act(async () => {
-      (propsOf(byAttr(doc.body, 'data-credential-edit', 'ANTHROPIC_API_KEY')).onClick as () => void)();
-    });
-    const input = byAttr(doc.body, 'data-credential-input', 'ANTHROPIC_API_KEY');
+    const card = byAttr(container, 'data-provider-card', 'claude');
+    expect(card.textContent).toContain('****6655');
+    await act(async () => { (propsOf(byAttr(card, 'data-credential-edit', 'ANTHROPIC_API_KEY')).onClick as () => void)(); });
+    const input = byAttr(card, 'data-credential-input', 'ANTHROPIC_API_KEY');
     expect(propsOf(input)).toMatchObject({ type: 'password', autoComplete: 'off', value: '' });
-    await act(async () => {
-      (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: 'sk-live-secret' } });
-    });
-    expect(doc.body.textContent).not.toContain('sk-live-secret');
-    expect(doc.body.textContent).toContain('****6655');
+    await act(async () => { (propsOf(input).onChange as (event: object) => void)({ currentTarget: { value: 'sk-live-secret' } }); });
+    expect(container.textContent).not.toContain('sk-live-secret');
+    const form = collectElements(card, (el) => el.tagName === 'FORM')[0];
+    await act(async () => { (propsOf(form).onSubmit as (event: object) => void)({ preventDefault() {} }); });
+    expect(card.textContent).toContain('****7788');
+    expect(credentials.onSaved).toHaveBeenCalled();
+    // One place per key: nothing else on the page edits it.
+    expect(collectElements(container, (el) => el.getAttribute('data-credential-edit') === 'ANTHROPIC_API_KEY')).toHaveLength(1);
+  });
+
+  test('keys that cannot be read say so and can be tried again', async () => {
+    const client = { listCredentials: vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue([]), saveCredentials: vi.fn() };
+    const { container } = await mountProviderTools({ readyCount: 0, total: 0, present: [], credentials: { client, onToast: vi.fn(), onSaved: vi.fn() }, children: null });
+    expect(container.textContent).toContain(SETTINGS_COPY.en.providers.keysFailed);
+    const retry = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.layout.retry)[0];
+    await act(async () => { (propsOf(retry).onClick as () => void)(); });
+    expect(client.listCredentials).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain(SETTINGS_COPY.en.providers.keysFailed);
   });
 });

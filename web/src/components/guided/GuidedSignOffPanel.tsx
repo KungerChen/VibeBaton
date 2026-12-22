@@ -1,3 +1,4 @@
+import { gateResult } from './gateReceipt';
 import { Term } from '../term/Term';
 import './GuidedSignOffPanel.css';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -43,7 +44,7 @@ import { InspectorPanel } from '../ui/InspectorPanel';
 import { Textarea } from '../ui/input';
 import { MarkdownInline, MarkdownView } from '../ui/MarkdownView';
 import { ApprovalActivity } from './BriefingRunBlock';
-import { criteriaChangeNote, EvidenceMatrix, type ConfirmBinding, type EvidenceLoader } from './EvidenceMatrix';
+import { criteriaChangeNote, criteriaTally, EvidenceMatrix, type ConfirmBinding, type EvidenceLoader } from './EvidenceMatrix';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import type { LineageSummaryProps } from './LineageSummary';
 import { LineageTimeMachine, type RfcSide } from './LineageTimeMachine';
@@ -265,11 +266,11 @@ function approvalFailure(error: unknown): ApproveAndMergeResult | null {
 
 /** Route landings of the Sign-Off page, in the order its sections are rendered. */
 export const LANDING_IDS = [
-  'run.signoff.lineage',
   'run.signoff.kpis',
   'run.signoff.approvals',
   'run.signoff.evidence',
   'run.signoff.files',
+  'run.signoff.lineage',
   'run.signoff.criterion',
 ] as const;
 
@@ -296,7 +297,7 @@ export function landSignOffSection(
   reason: (code: ReasonCode) => void,
 ): LandingResult {
   const found = (element: Element) => {
-    highlightElement(element);
+    revealElement(element);
     return 'done' as const;
   };
   const unavailable = (code: ReasonCode) => {
@@ -324,6 +325,22 @@ export function landSignOffSection(
   // `run.signoff.files` lands on the section with the id `signoff-files`, and so on.
   const target = rendered ? dom?.getElementById(locationId.replace('run.signoff.', 'signoff-')) : null;
   return target ? found(target) : unavailable('section_missing');
+}
+
+/** Highlight a section, opening it first when it is folded. */
+function revealElement(target: Element) {
+  if (target.tagName === 'DETAILS') (target as HTMLDetailsElement).open = true;
+  highlightElement(target);
+}
+
+/** Go to the evidence rows (or block) matching the selector and move keyboard focus to the first one. */
+function jumpToEvidence(selector: string) {
+  const targets = [...document.querySelectorAll<HTMLElement>(`#signoff-evidence :is(${selector})`)];
+  for (const target of targets) highlightElement(target);
+  if (!targets[0]) return;
+  targets[0].scrollIntoView({ block: 'center' });
+  targets[0].tabIndex = -1;
+  targets[0].focus({ preventScroll: true });
 }
 
 export interface GuidedSignOffPanelProps {
@@ -450,6 +467,7 @@ export function useGuidedSignOffView({
   const waiverLabels = locale === 'zh'
     ? { node: '节点', round: '轮次', model: '模型', actor: '操作者' }
     : { node: 'Node', round: 'Round', model: 'Model', actor: 'Actor' };
+  const bar = copy.bar;
   const digest = summarizeSignOff(summary, locale);
   const expressionStyle = useExpressionStyle();
   const [note, setNote] = useState('');
@@ -518,6 +536,9 @@ export function useGuidedSignOffView({
   const landingState = useRef<SignOffLandingState>({
     loading: true, approvals: false, evidence: false, evidenceLoading: false,
   });
+  const barRef = useRef<HTMLDivElement>(null);
+  const reviseButtonRef = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
   const currentRun = useRef(runId);
   currentRun.current = runId;
   const context = loaded?.runId === runId ? loaded.value : suppliedLineage;
@@ -609,7 +630,8 @@ export function useGuidedSignOffView({
     lineage: context?.lineage ?? { parent_run_id: null, base_ref: null, start_sha: null, result_sha: null },
     rootStartSha: context?.rootStartSha ?? null,
     currentBaseSha: context?.currentBaseSha ?? null,
-    mergedSha: context?.mergedSha ?? null,
+    mergedSha: context?.mergedSha
+      ?? (completedResult?.action === 'approve' ? completedResult.merged_commit ?? null : null),
   };
   const { parent_run_id: parentId, start_sha: startSha, result_sha: resultSha, base_ref: baseRef } = lineageSummary.lineage;
   const ancestors = context?.chain?.slice(0, -1) ?? (parentId
@@ -619,7 +641,7 @@ export function useGuidedSignOffView({
     chain: [...ancestors, { runId, status: lineageSummary.status, startSha, resultSha }],
     rootStartSha: lineageSummary.rootStartSha,
     currentBaseSha: lineageSummary.currentBaseSha,
-    mergedSha: lineageSummary.mergedSha ?? null,
+    mergedSha: context?.mergedSha ?? null,
     preMergeSha: context?.preMergeSha ?? null,
     readOnly: isStale,
     baseMoved: Boolean(currentGuidance || context?.guidance),
@@ -700,6 +722,18 @@ export function useGuidedSignOffView({
   const plain = plainState?.key === translationKey ? plainState : null;
   const plainLoading = Boolean(translationLoader) && (!plain || plain.status === 'loading');
   const evidenceStatus = evidence?.rfc_available ? 'ready' : !evidenceLoader || evidenceState?.runId === runId ? 'unavailable' : 'loading';
+  const tally = evidence ? criteriaTally(evidence.criteria) : null;
+  const criteriaTotal = evidence?.criteria.length ?? 0;
+  const runGates = evidence?.run_level_receipts.length ? gateResult(evidence.run_level_receipts) : null;
+  const noGateFailed = tally?.failed === 0 && runGates !== 'failed' && !evidence?.summary.environment_error
+    && Boolean(runGates || evidence?.criteria.some((criterion) => criterion.receipts.length));
+  // What approving means, shown only while approving is what comes next; otherwise the bar says what happened.
+  const showReadiness = ready && !currentOutcome;
+  const lockedReason = busy || isStale || isApproved || currentOutcome || lineageError === runId ? null
+    : archived ? bar.archived
+      : lineagePending ? bar.loading
+        : ready ? null : bar.notReady(MESSAGES[locale].inspector.runStatuses[effectiveStatus]
+          ?? MESSAGES[locale].inspector.runStatuses.UNKNOWN);
   const tasks = summary.deliverables ?? [];
   const localizedItems = new Map([...signOffOutcome.completed, ...signOffOutcome.incomplete].map(item => [item.key, item]));
   const originals = [
@@ -749,6 +783,29 @@ export function useGuidedSignOffView({
     }
     return () => { active = false; };
   }, [runId, suppliedLineage, lineageLoader, rejected]);
+
+  // 操作条的高度会变，舞台高度也随底栏展开而变：滚动定位要让开操作条，操作条最多占舞台的一部分。
+  useEffect(() => {
+    const element = barRef.current;
+    const stage = element?.closest?.<HTMLElement>('.guided-workbench__stage');
+    if (!element || !stage || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      stage.style.scrollPaddingBlockEnd = `${element.offsetHeight}px`;
+      element.style.setProperty('--sign-off-stage', `${stage.clientHeight}px`);
+    });
+    observer.observe(element);
+    observer.observe(stage);
+    return () => {
+      observer.disconnect();
+      stage.style.scrollPaddingBlockEnd = '';
+    };
+  }, []);
+
+  useEffect(() => {
+    if (reviseOpen || !returnFocus.current) return;
+    returnFocus.current = false;
+    reviseButtonRef.current?.focus();
+  }, [reviseOpen]);
 
   useEffect(() => {
     const unregister = LANDING_IDS.map((locationId) => registerLanding(locationId, ({ route, params, reason }) =>
@@ -1019,6 +1076,7 @@ export function useGuidedSignOffView({
     setStashed(null);
     setStashRestoreState(null);
     setLastApproval(null);
+    setReviseOpen(false);
     await operate(async () => {
       const result = await finalizer(runId, {
         ...buildFinalizePayload('approve', '', {
@@ -1050,6 +1108,11 @@ export function useGuidedSignOffView({
       }
       showApprovalFailure(runId, failure);
     });
+  }
+
+  function closeRevise() {
+    returnFocus.current = true;
+    setReviseOpen(false);
   }
 
   const [unsavedEditsBlock, setUnsavedEditsBlock] = useState(false);
@@ -1166,10 +1229,7 @@ export function useGuidedSignOffView({
   return (
     <section className="guided-sign-off" aria-label={copy.title} aria-busy={busyRuns.has(runId) || undefined}>
       <header className="guided-sign-off__header">
-        <div className="guided-sign-off__heading">
-          <h2 className="guided-sign-off__title"><Term id="sign-off">{copy.title}</Term></h2>
-          <code className="guided-sign-off__run" title={runId}>{runId}</code>
-        </div>
+        <h2 className="guided-sign-off__title"><Term id="sign-off">{copy.title}</Term></h2>
         <div className="guided-sign-off__header-actions">
           {onOpenPath && (
             <Button
@@ -1195,21 +1255,10 @@ export function useGuidedSignOffView({
 
       <section className="guided-sign-off__section" aria-labelledby="signoff-verdict-title">
         <h3 className="guided-sign-off__section-title" id="signoff-verdict-title">{copy.sectionVerdict}</h3>
-        <div id="signoff-lineage">
-          <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
-            outcomeCard={<SignOffOutcomeCard key={runId} outcome={signOffOutcome} evidenceStatus={evidenceStatus}
-              translationNote={translationNote}
-              structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />}
-            selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
-            preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
-            onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
-            serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
-        </div>
-        {lineageError === runId ? (
-          <p className="guided-sign-off__error" role="alert">
-            {locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'}
-          </p>
-        ) : null}
+        <SignOffOutcomeCard key={runId} outcome={signOffOutcome} evidenceStatus={evidenceStatus}
+          criteriaNote={tally && criteriaTotal ? bar.criteria(tally.passed, tally.failed, tally.pending) : null}
+          translationNote={translationNote}
+          structure={expressionStyle.structure} locale={locale} onOpenPreferences={onOpenExpressionStyle} />
 
         <div className="guided-sign-off__kpis" id="signoff-kpis">
           <div className="guided-sign-off__kpi" data-passed={digest.allPassed ? 'true' : 'false'}>
@@ -1259,9 +1308,6 @@ export function useGuidedSignOffView({
 
       <section className="guided-sign-off__section" aria-labelledby="signoff-proof-title">
         <h3 className="guided-sign-off__section-title" id="signoff-proof-title">{copy.sectionEvidence}</h3>
-        {changed && !isApproved && <p role="alert" className="guided-sign-off__error">
-          {MESSAGES[locale].unattended.UNATTENDED_CHECKLIST_CHANGED}
-        </p>}
         {checklist && <SignOffChecklist key={runId} data={checklist} locale={locale} reportFor={context?.reportFor}
           markOutlier={!busy && !archived && !isStale ? context?.markOutlier : undefined} />}
         {context?.approvalActivity ? (
@@ -1342,287 +1388,348 @@ export function useGuidedSignOffView({
         </InspectorPanel>
       )}
 
-      {trackedRun ? (
-        <div className="guided-sign-off__progress" data-approval-phase={trackedRun.phase} aria-busy="true"
-          aria-label={m3.signOff.background.progressLabel}>
-          {trackedRun.phase === 'gating' && trackedRun.gate ? (
-            <LiveGate runId={runId} gate={gateStart(trackedRun.gate)} locale={locale} nowSec={nowSec}
-              loadLog={gateLogLoader} />
-          ) : (
-            <p className="guided-sign-off__progress-status" role="status">
-              {m3.signOff.background.integrating}
+      <details className="guided-sign-off__technical" id="signoff-lineage">
+        <summary className="guided-sign-off__files-title">{bar.technical}</summary>
+        <LineageTimeMachine locale={locale} summary={lineageSummary} targets={targets}
+          selectedKey={selected?.key ?? null} onSelect={selectTimeMachineTarget}
+          preview={preview} rfc={rfc} busy={busy} canConfirm={canConfirm}
+          onConfirm={() => void rollback()} onCancel={() => setConfirmation(null)}
+          serverChecksHead={preview?.mode === 'undo' && !context?.currentBaseSha} />
+        {revertGuidance ? (
+          <div className="guided-sign-off__confirm" role="alert">
+            <strong>{m3.rollback.moved}</strong>
+            <p>
+              <MarkdownInline locale={locale}
+                text={locale === 'zh' || /\p{Script=Han}/u.test(revertGuidance) ? m3.signOff.revertGuidance : revertGuidance} />
             </p>
-          )}
-          <p className="guided-sign-off__report-state">{m3.signOff.background.keepWorktree}</p>
-          {pollTrouble === runId ? (
-            <p className="guided-sign-off__report-state" role="status">{m3.signOff.background.progressUnavailable}</p>
-          ) : null}
-        </div>
-      ) : currentOutcome ? (
-        <>
-          {lastApproval?.runId === runId && lastApproval.kind === 'failed' ? (
-            <p className="guided-sign-off__report-state">
-              {m3.signOff.background.failedAt(lastApproval.startedAt
-                ? new Date(lastApproval.startedAt * 1000).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US') : '—')}
-            </p>
-          ) : null}
-          {/* The merge result says only what happened to the branch; checks are the separate verification result. */}
-          <div className={merged ? 'guided-sign-off__done' : 'guided-sign-off__error'} role={merged ? 'status' : 'alert'}
-            data-outcome={currentOutcome.kind}>
-            {currentOutcome.kind === 'merged' || currentOutcome.kind === 'reintegrated' ? (
-              <>
-                <strong>{currentOutcome.kind === 'merged' ? m3.signOff.merged : m3.signOff.reintegrated}</strong>
-                <p>{m3.signOff.mergedSha}: <code data-term-skip="true">{currentOutcome.result.merged_commit}</code></p>
-                {currentOutcome.kind === 'reintegrated' ? (
-                  <p>{locale === 'zh' ? '基准分支在运行期间发生变化；本次结果已与新基准整合。'
-                    : 'The base branch advanced during this run; the result was integrated with the updated base.'}</p>
-                ) : null}
-              </>
-            ) : currentOutcome.kind === 'dirty_worktree' ? (
-              <>
-                <strong>{m3.signOff.dirtyWorktree.title}</strong>
-                <p>{m3.signOff.dirtyWorktree.explain}</p>
-                {dirtyEntries.length > 0 ? (
-                  <ul className="guided-sign-off__dirty-list">
-                    {shownDirtyEntries.map(({ path, status }) => (
-                      <li key={path}>
-                        <code data-term-skip="true">{path}</code>
-                        <span className="guided-sign-off__dirty-tag">
-                          {status === 'untracked' ? m3.signOff.dirtyWorktree.untrackedTag : m3.signOff.dirtyWorktree.modifiedTag}
-                        </span>
-                        {path === '.baton' || path.startsWith('.baton/') ? (
-                          <span className="guided-sign-off__dirty-tag">{m3.signOff.dirtyWorktree.batonConfigTag}</span>
-                        ) : null}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                {hiddenDirtyCount > 0 ? (
-                  <p className="guided-sign-off__dirty-hint">
-                    {m3.signOff.dirtyWorktree.moreFiles(hiddenDirtyCount)}{' '}
-                    <Button variant="ghost" size="xs" onClick={() => setShowAllDirty(true)}>
-                      {m3.signOff.dirtyWorktree.showAll}
-                    </Button>
-                  </p>
-                ) : null}
-                <div className="guided-sign-off__dirty-actions">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={!canApprove}
-                    onClick={() => void approve({ stashDirty: true })}
-                  >
-                    {busy ? copy.working : m3.signOff.dirtyWorktree.stashAndMerge}
-                  </Button>
-                  <p className="guided-sign-off__dirty-hint">{m3.signOff.dirtyWorktree.stashHint}</p>
-                  <div className="guided-sign-off__command">
-                    <span>{m3.signOff.dirtyWorktree.manualCommandLabel}</span>
-                    <code data-term-skip="true">git stash push -u</code>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => void copyText('stash', 'git stash push -u')}
-                    >
-                      {copied === 'stash' ? m3.signOff.dirtyWorktree.copied : m3.signOff.dirtyWorktree.copyCommand}
-                    </Button>
-                  </div>
-                </div>
-              </>
-            ) : currentOutcome.kind === 'conflict' ? (
-              <>
-                <strong>{m3.signOff.conflict}</strong>
-                <p>{locale === 'zh' ? '没有合并任何改动。' : 'Nothing was merged.'} {m3.drift.conflict}</p>
-                <p>{m3.signOff.currentBaseSha}: <code data-term-skip="true">{currentOutcome.base_head}</code></p>
-                <ul>{currentOutcome.conflicts.map((path) => <li key={path}><code data-term-skip="true">{path}</code></li>)}</ul>
-              </>
-            ) : (
-              <>
-                <strong>{currentOutcome.error.code === 'GATE_EXECUTION_FAILED'
-                  ? m3.errors.GATE_EXECUTION_FAILED : m3.signOff.gateFailed}</strong>
-                <p>{m3.drift.gateFailed}</p>
-              </>
-            )}
-          </div>
-          {currentOutcome.kind === 'reintegrated' ? <VerificationResult gates={completedResult?.gates} locale={locale} />
-            : currentOutcome.kind === 'gate_failed' ? <VerificationResult gates={currentOutcome.gates} locale={locale} /> : null}
-        </>
-      ) : isApproved ? <p className="guided-sign-off__done" role="status">{m3.signOff.merged}</p>
-        : lastApproval?.runId === runId && lastApproval.kind === 'interrupted' ? (
-          <div className="guided-sign-off__notice" role="status" data-approval-state="interrupted">
-            <p>{m3.signOff.background.interrupted}</p>
-          </div>
-        ) : null}
-      {currentStashed && !trackedRun ? (
-        <div className="guided-sign-off__notice guided-sign-off__stash-banner"
-          role={stashBlocked || currentStashRestore?.status === 'conflict' ? 'alert' : 'status'}
-          data-stash-status={currentStashRestore?.status ?? (stashBlocked ? 'blocked' : 'pending')}>
-          {currentStashRestore?.status === 'restored' ? (
-            <p>{m3.signOff.dirtyWorktree.stashRestored}</p>
-          ) : currentStashRestore?.status === 'not_found' ? (
-            <p>{m3.signOff.dirtyWorktree.stashNotFound}</p>
-          ) : (
-            <>
-              {currentStashed.sha && <code data-term-skip="true">stash {currentStashed.sha}</code>}
-              {currentStashRestore?.status === 'conflict' ? (
-                <>
-                  <p>{m3.signOff.dirtyWorktree.stashConflict}</p>
-                  {currentStashRestore.conflicts?.length ? (
-                    <ul className="guided-sign-off__dirty-list">
-                      {currentStashRestore.conflicts.map((path) => (
-                        <li key={path}><code data-term-skip="true">{path}</code></li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </>
-              ) : stashBlocked ? (
-                <>
-                  {currentStashed.error && <p>{currentStashed.error}</p>}
-                  <p>{currentStashRestore?.errorMessage ?? currentStashed.guidance}</p>
-                  <p>{locale === 'zh' ? '请在原工作区核对当前分支和暂存记录，解决冲突后再恢复本地改动。'
-                    : 'Check the branch and stash in the original workspace. Resolve any conflicts before restoring local changes.'}</p>
-                  <code data-term-skip="true">git status</code>
-                  <code data-term-skip="true">git stash list --format="%H %gs"</code>
-                </>
-              ) : (
-                <>
-                  <p>{m3.signOff.dirtyWorktree.stashedNotice(currentStashed.fileCount)}</p>
-                  {currentStashRestore?.errorMessage && <p>{currentStashRestore.errorMessage}</p>}
-                  <Button variant="secondary" size="xs" disabled={busy || isStale} onClick={() => void restoreStash()}>
-                    {currentStashRestore?.status === 'restoring'
-                      ? m3.signOff.dirtyWorktree.restoringStash : m3.signOff.dirtyWorktree.restoreStash}
-                  </Button>
-                </>
-              )}
-            </>
-          )}
-        </div>
-      ) : null}
-      {completedResult?.action === 'rollback' ? (
-        <p className="guided-sign-off__done" role="status">{m3.rollback.restored}: <code data-term-skip="true">{completedResult.restored_to}</code></p>
-      ) : null}
-      {isStale ? (
-        <p className="guided-sign-off__error" role="status">{isSuperseded ? m3.errors.RUN_SUPERSEDED : m3.errors.RUN_STALE}</p>
-      ) : null}
-
-      {error ? (
-        <p className="guided-sign-off__error" role="alert">{error}</p>
-      ) : null}
-
-      <div className="guided-sign-off__actions">
-        <Button
-          variant="default"
-          primary={primary}
-          size="sm"
-          disabled={!canApprove}
-          onClick={() => void approve()}
-        >
-          {busy ? copy.working : baseRef ? copy.approveInto(baseRef) : copy.approve}
-        </Button>
-
-        {lineNotes.length > 0 ? (
-          <>
-            <span className="guided-sign-off__report-state" data-annotation-count={lineNotes.length}>
-              {copy.diff.notesTitle(lineNotes.length)}
-            </span>
-            <span className="guided-sign-off__report-state">{copy.diff.notesApproveHint}</span>
-          </>
-        ) : null}
-
-        {reviseOpen ? (
-          <div
-            className="guided-sign-off__revise"
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                setReviseOpen(false);
-              }
-            }}
-          >
-            <Textarea
-              className="guided-sign-off__note"
-              value={note}
-              aria-label={copy.revise}
-              placeholder={lineNotes.length > 0 ? copy.diff.noteOptional : copy.reviseNote}
-              disabled={!canRevise}
-              autoFocus
-              onChange={(event) => setNote(event.currentTarget.value)}
-            />
-            <p className="guided-sign-off__report-state">{copy.reviseHint}</p>
-            {lineNotes.length > 0 ? (
-              <p className="guided-sign-off__report-state">{copy.diff.notesIncluded(lineNotes.length)}</p>
-            ) : null}
-            {lineNotesTooLong ? (
-              <p className="guided-sign-off__error">{copy.diff.limitCompiled(MAX_COMPILED_CHARS)}</p>
-            ) : null}
-            {unsavedEditsBlock ? (
-              <div className="guided-sign-off__error" role="alert">
-                <span>
-                  {locale === 'zh'
-                    ? '存在未保存的行批注草稿，请先保存或放弃草稿后再退回修改。'
-                    : 'Unsaved line-note edits exist. Save or discard them before requesting changes.'}
-                </span>
-                <Button variant="ghost" size="xs" data-action="discard-unsaved-edits" onClick={() => {
-                  annotations.clearEdits();
-                  setUnsavedEditsBlock(false);
-                }}>
-                  {locale === 'zh' ? '放弃未保存草稿' : 'Discard unsaved edits'}
+            {revertCommand ? (
+              <div className="guided-sign-off__command">
+                <code>{revertCommand}</code>
+                <Button variant="secondary" size="xs" onClick={() => void copyText('revert', revertCommand)}>
+                  {copied === 'revert' ? (locale === 'zh' ? '已复制' : 'Copied')
+                    : revertCommand.includes('<') ? (locale === 'zh' ? '复制命令模板' : 'Copy command template')
+                      : (locale === 'zh' ? '复制命令' : 'Copy command')}
                 </Button>
               </div>
             ) : null}
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={!canRevise || (!note.trim() && lineNotes.length === 0) || lineNotesTooLong}
-              onClick={() => void requestRevision()}
-            >
-              {copy.reviseSubmit}
-            </Button>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => setReviseOpen(false)}>
-              {m3.rollback.cancel}
-            </Button>
           </div>
-        ) : (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!canRevise}
-            onClick={() => {
-              setError(null);
-              setUnsavedEditsBlock(false);
-              setConfirmation(null);
-              setReviseOpen(true);
-            }}
-          >
-            {copy.revise}
-          </Button>
-        )}
+        ) : null}
+      </details>
 
-      </div>
-      {!isApproved && !isStale && !archived && (!onRequestRevision || !priorRfc?.trim()) ? (
-        <p className="guided-sign-off__report-state">
-          {locale === 'zh' ? '当前会话中无蓝图草稿，无法退回修改。' : 'This session has no blueprint draft, so changes cannot be requested.'}
-        </p>
-      ) : null}
+      <div className="guided-sign-off__bar" role="region" aria-label={bar.label} ref={barRef}>
+        <div className="guided-sign-off__tray">
+          {lineageError === runId ? (
+            <p className="guided-sign-off__error" role="alert">
+              {locale === 'zh' ? '无法读取运行历史；回退操作不可用。' : 'Could not load run lineage; rollback is unavailable.'}
+            </p>
+          ) : null}
+          {changed && !isApproved && <p role="alert" className="guided-sign-off__error">
+            {MESSAGES[locale].unattended.UNATTENDED_CHECKLIST_CHANGED}
+          </p>}
+          {trackedRun ? (
+            <div className="guided-sign-off__progress" data-approval-phase={trackedRun.phase} aria-busy="true"
+              aria-label={m3.signOff.background.progressLabel}>
+              {!(trackedRun.phase === 'gating' && trackedRun.gate) ? (
+                <p className="guided-sign-off__progress-status" role="status">
+                  {m3.signOff.background.integrating}
+                </p>
+              ) : null}
+              {trackedRun.phase === 'gating' && trackedRun.gate ? (
+                <LiveGate runId={runId} gate={gateStart(trackedRun.gate)} locale={locale} nowSec={nowSec}
+                  loadLog={gateLogLoader} />
+              ) : null}
+              <p className="guided-sign-off__report-state">{m3.signOff.background.keepWorktree}</p>
+              {pollTrouble === runId ? (
+                <p className="guided-sign-off__report-state" role="status">{m3.signOff.background.progressUnavailable}</p>
+              ) : null}
+            </div>
+          ) : currentOutcome && currentOutcome.kind !== 'merged' ? (
+            <>
+              {lastApproval?.runId === runId && lastApproval.kind === 'failed' ? (
+                <p className="guided-sign-off__report-state">
+                  {m3.signOff.background.failedAt(lastApproval.startedAt
+                    ? new Date(lastApproval.startedAt * 1000).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US') : '—')}
+                </p>
+              ) : null}
+              {/* The merge result says only what happened to the branch; checks are the separate verification result. */}
+              <div className={merged ? 'guided-sign-off__done' : 'guided-sign-off__error'} role={merged ? 'status' : 'alert'}
+                data-outcome={currentOutcome.kind}>
+                {currentOutcome.kind === 'reintegrated' ? (
+                  <>
+                    <strong>{m3.signOff.reintegrated}</strong>
+                    <p>{locale === 'zh' ? '基准分支在运行期间发生变化；本次结果已与新基准整合。'
+                      : 'The base branch advanced during this run; the result was integrated with the updated base.'}</p>
+                  </>
+                ) : currentOutcome.kind === 'dirty_worktree' ? (
+                  <>
+                    <strong>{m3.signOff.dirtyWorktree.title}</strong>
+                    <p>{m3.signOff.dirtyWorktree.explain}</p>
+                    {dirtyEntries.length > 0 ? (
+                      <ul className="guided-sign-off__dirty-list">
+                        {shownDirtyEntries.map(({ path, status }) => (
+                          <li key={path}>
+                            <code data-term-skip="true">{path}</code>
+                            <span className="guided-sign-off__dirty-tag">
+                              {status === 'untracked' ? m3.signOff.dirtyWorktree.untrackedTag : m3.signOff.dirtyWorktree.modifiedTag}
+                            </span>
+                            {path === '.baton' || path.startsWith('.baton/') ? (
+                              <span className="guided-sign-off__dirty-tag">{m3.signOff.dirtyWorktree.batonConfigTag}</span>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {hiddenDirtyCount > 0 ? (
+                      <p className="guided-sign-off__dirty-hint">
+                        {m3.signOff.dirtyWorktree.moreFiles(hiddenDirtyCount)}{' '}
+                        <Button variant="ghost" size="xs" onClick={() => setShowAllDirty(true)}>
+                          {m3.signOff.dirtyWorktree.showAll}
+                        </Button>
+                      </p>
+                    ) : null}
+                    <div className="guided-sign-off__dirty-actions">
+                      <Button
+                        variant="default"
+                        primary={primary}
+                        size="sm"
+                        disabled={!canApprove}
+                        onClick={() => void approve({ stashDirty: true })}
+                      >
+                        {busy ? copy.working : m3.signOff.dirtyWorktree.stashAndMerge}
+                      </Button>
+                      <p className="guided-sign-off__dirty-hint">{m3.signOff.dirtyWorktree.stashHint}</p>
+                      <div className="guided-sign-off__command">
+                        <span>{m3.signOff.dirtyWorktree.manualCommandLabel}</span>
+                        <code data-term-skip="true">git stash push -u</code>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => void copyText('stash', 'git stash push -u')}
+                        >
+                          {copied === 'stash' ? m3.signOff.dirtyWorktree.copied : m3.signOff.dirtyWorktree.copyCommand}
+                        </Button>
+                      </div>
+                    </div>
+                  </>
+                ) : currentOutcome.kind === 'conflict' ? (
+                  <>
+                    <strong>{m3.signOff.conflict}</strong>
+                    <p>{locale === 'zh' ? '没有合并任何改动。' : 'Nothing was merged.'} {m3.drift.conflict}</p>
+                    <p>{m3.signOff.currentBaseSha}: <code data-term-skip="true">{currentOutcome.base_head}</code></p>
+                    <ul>{currentOutcome.conflicts.map((path) => <li key={path}><code data-term-skip="true">{path}</code></li>)}</ul>
+                  </>
+                ) : (
+                  <>
+                    <strong>{currentOutcome.error.code === 'GATE_EXECUTION_FAILED'
+                      ? m3.errors.GATE_EXECUTION_FAILED : m3.signOff.gateFailed}</strong>
+                    <p>{m3.drift.gateFailed}</p>
+                  </>
+                )}
+              </div>
+              {currentOutcome.kind === 'reintegrated' ? <VerificationResult gates={completedResult?.gates} locale={locale} />
+                : currentOutcome.kind === 'gate_failed' ? <VerificationResult gates={currentOutcome.gates} locale={locale} /> : null}
+            </>
+          ) : !isApproved && lastApproval?.runId === runId && lastApproval.kind === 'interrupted' ? (
+            <div className="guided-sign-off__notice" role="status" data-approval-state="interrupted">
+              <p>{m3.signOff.background.interrupted}</p>
+            </div>
+          ) : null}
+          {currentStashed && !trackedRun ? (
+            <div className="guided-sign-off__notice guided-sign-off__stash-banner"
+              role={stashBlocked || currentStashRestore?.status === 'conflict' ? 'alert' : 'status'}
+              data-stash-status={currentStashRestore?.status ?? (stashBlocked ? 'blocked' : 'pending')}>
+              {currentStashRestore?.status === 'restored' ? (
+                <p>{m3.signOff.dirtyWorktree.stashRestored}</p>
+              ) : currentStashRestore?.status === 'not_found' ? (
+                <p>{m3.signOff.dirtyWorktree.stashNotFound}</p>
+              ) : (
+                <>
+                  {currentStashed.sha && <code data-term-skip="true">stash {currentStashed.sha}</code>}
+                  {currentStashRestore?.status === 'conflict' ? (
+                    <>
+                      <p>{m3.signOff.dirtyWorktree.stashConflict}</p>
+                      {currentStashRestore.conflicts?.length ? (
+                        <ul className="guided-sign-off__dirty-list">
+                          {currentStashRestore.conflicts.map((path) => (
+                            <li key={path}><code data-term-skip="true">{path}</code></li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </>
+                  ) : stashBlocked ? (
+                    <>
+                      {currentStashed.error && <p>{currentStashed.error}</p>}
+                      <p>{currentStashRestore?.errorMessage ?? currentStashed.guidance}</p>
+                      <p>{locale === 'zh' ? '请在原工作区核对当前分支和暂存记录，解决冲突后再恢复本地改动。'
+                        : 'Check the branch and stash in the original workspace. Resolve any conflicts before restoring local changes.'}</p>
+                      <code data-term-skip="true">git status</code>
+                      <code data-term-skip="true">git stash list --format="%H %gs"</code>
+                    </>
+                  ) : (
+                    <>
+                      <p>{m3.signOff.dirtyWorktree.stashedNotice(currentStashed.fileCount)}</p>
+                      {currentStashRestore?.errorMessage && <p>{currentStashRestore.errorMessage}</p>}
+                      <Button variant="secondary" size="xs" disabled={busy || isStale} onClick={() => void restoreStash()}>
+                        {currentStashRestore?.status === 'restoring'
+                          ? m3.signOff.dirtyWorktree.restoringStash : m3.signOff.dirtyWorktree.restoreStash}
+                      </Button>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+          ) : null}
+          {completedResult?.action === 'rollback' ? (
+            <p className="guided-sign-off__done" role="status">{m3.rollback.restored}: <code data-term-skip="true">{completedResult.restored_to}</code></p>
+          ) : null}
+          {isStale ? (
+            <p className="guided-sign-off__error" role="status">{isSuperseded ? m3.errors.RUN_SUPERSEDED : m3.errors.RUN_STALE}</p>
+          ) : null}
 
-      {revertGuidance ? (
-        <div className="guided-sign-off__confirm" role="alert">
-          <strong>{m3.rollback.moved}</strong>
-          <p>
-            <MarkdownInline locale={locale}
-              text={locale === 'zh' || /\p{Script=Han}/u.test(revertGuidance) ? m3.signOff.revertGuidance : revertGuidance} />
-          </p>
-          {revertCommand ? (
-            <div className="guided-sign-off__command">
-              <code>{revertCommand}</code>
-              <Button variant="secondary" size="xs" onClick={() => void copyText('revert', revertCommand)}>
-                {copied === 'revert' ? (locale === 'zh' ? '已复制' : 'Copied')
-                  : revertCommand.includes('<') ? (locale === 'zh' ? '复制命令模板' : 'Copy command template')
-                    : (locale === 'zh' ? '复制命令' : 'Copy command')}
+          {error ? (
+            <p className="guided-sign-off__error" role="alert">{error}</p>
+          ) : null}
+          {reviseOpen ? (
+            <div
+              className="guided-sign-off__revise"
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  closeRevise();
+                }
+              }}
+            >
+              <Textarea
+                className="guided-sign-off__note"
+                value={note}
+                aria-label={copy.revise}
+                placeholder={lineNotes.length > 0 ? copy.diff.noteOptional : copy.reviseNote}
+                disabled={!canRevise}
+                autoFocus
+                onChange={(event) => setNote(event.currentTarget.value)}
+              />
+              <p className="guided-sign-off__report-state">{copy.reviseHint}</p>
+              {lineNotes.length > 0 ? (
+                <p className="guided-sign-off__report-state">{copy.diff.notesIncluded(lineNotes.length)}</p>
+              ) : null}
+              {lineNotesTooLong ? (
+                <p className="guided-sign-off__error">{copy.diff.limitCompiled(MAX_COMPILED_CHARS)}</p>
+              ) : null}
+              {unsavedEditsBlock ? (
+                <div className="guided-sign-off__error" role="alert">
+                  <span>
+                    {locale === 'zh'
+                      ? '存在未保存的行批注草稿，请先保存或放弃草稿后再退回修改。'
+                      : 'Unsaved line-note edits exist. Save or discard them before requesting changes.'}
+                  </span>
+                  <Button variant="ghost" size="xs" data-action="discard-unsaved-edits" onClick={() => {
+                    annotations.clearEdits();
+                    setUnsavedEditsBlock(false);
+                  }}>
+                    {locale === 'zh' ? '放弃未保存草稿' : 'Discard unsaved edits'}
+                  </Button>
+                </div>
+              ) : null}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!canRevise || (!note.trim() && lineNotes.length === 0) || lineNotesTooLong}
+                onClick={() => void requestRevision()}
+              >
+                {copy.reviseSubmit}
+              </Button>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={closeRevise}>
+                {m3.rollback.cancel}
               </Button>
             </div>
           ) : null}
         </div>
-      ) : null}
+        <div className="guided-sign-off__actions">
+          <div className="guided-sign-off__status">
+            {showReadiness ? (
+              <>
+                {evidenceStatus === 'loading' ? <span>{m3.signOff.outcome.evidencePending}</span>
+                  : !tally ? <span>{m3.signOff.outcome.evidenceUnavailable}</span> : (
+                    <>
+                      {tally.failed > 0 ? (
+                        <button type="button" className="guided-sign-off__jump" data-tone="failed"
+                          onClick={() => jumpToEvidence('[data-cell="receipt_failed"][data-criterion]')}>
+                          {bar.failed(tally.failed)}
+                        </button>
+                      ) : null}
+                      {runGates === 'failed' ? (
+                        <button type="button" className="guided-sign-off__jump" data-tone="failed"
+                          onClick={() => jumpToEvidence('[data-field="run-level"]')}>
+                          {bar.gateFailed}
+                        </button>
+                      ) : null}
+                      {tally.pending > 0 ? (
+                        <button type="button" className="guided-sign-off__jump"
+                          onClick={() => jumpToEvidence('[data-criterion]:not([data-cell="receipt_passed"], [data-cell="receipt_failed"])')}>
+                          {bar.pending(tally.pending)}
+                        </button>
+                      ) : null}
+                      {criteriaTotal === 0 ? <span>{bar.noCriteria}</span>
+                        : tally.passed === criteriaTotal ? <span>{bar.allPassed(criteriaTotal)}</span> : null}
+                      {noGateFailed ? <span>{bar.noGateFailed}</span> : null}
+                    </>
+                  )}
+                <span>{bar.impact(diff?.totals.files ?? summary.changedFiles.length, baseRef)}</span>
+              </>
+            ) : lockedReason ? <span>{lockedReason}</span>
+              : isApproved && !trackedRun && currentOutcome?.kind !== 'reintegrated' ? (
+                <strong role="status" data-outcome={currentOutcome?.kind}>{m3.signOff.merged}</strong>
+              ) : null}
+            {lineNotes.length > 0 ? (
+              <>
+                <span data-annotation-count={lineNotes.length}>{copy.diff.notesTitle(lineNotes.length)}</span>
+                <span>{copy.diff.notesApproveHint}</span>
+              </>
+            ) : null}
+            {!isApproved && !isStale && !archived && (!onRequestRevision || !priorRfc?.trim()) ? (
+              <span>
+                {locale === 'zh' ? '当前会话中无蓝图草稿，无法退回修改。' : 'This session has no blueprint draft, so changes cannot be requested.'}
+              </span>
+            ) : null}
+          </div>
+          {isApproved ? (canUndo ? (
+            <Button variant="ghost" size="sm" onClick={() => {
+              const target = document.getElementById('signoff-lineage');
+              if (target) revealElement(target);
+            }}>
+              {bar.undo}
+            </Button>
+          ) : null) : (
+            <>
+              {reviseOpen ? null : (
+                <Button
+                  ref={reviseButtonRef}
+                  variant="secondary"
+                  size="sm"
+                  disabled={!canRevise}
+                  onClick={() => {
+                    setError(null);
+                    setUnsavedEditsBlock(false);
+                    setConfirmation(null);
+                    setReviseOpen(true);
+                  }}
+                >
+                  {copy.revise}
+                </Button>
+              )}
+              <Button
+                variant="default"
+                primary={primary && currentOutcome?.kind !== 'dirty_worktree'}
+                size="sm"
+                disabled={!canApprove}
+                onClick={() => void approve()}
+              >
+                {busy ? copy.working : baseRef ? copy.approveInto(baseRef) : copy.approve}
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

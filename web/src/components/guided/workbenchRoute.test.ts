@@ -1,10 +1,10 @@
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { BatonApiClient, GuidedSession, GuidedSessionPatch } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { Route } from '../../lib/hashRoute';
 import type { LiveRunSnapshot } from '../../types/graph';
-import { mount, TestElement, TestNode, unmountAll } from '../../testSupport/reactDom';
+import { collectElements, mount, TestElement, TestNode, unmountAll } from '../../testSupport/reactDom';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({
@@ -178,10 +178,12 @@ describe('GuidedWorkbench hash route integration', () => {
     expect(onSelectRun).toHaveBeenCalledExactlyOnceWith('run-a');
   });
 
-  test('replaces Blueprint on Back while a run stays active and follows the current run on Forward', async () => {
+  test('the Blueprint address shows the read-only blueprint of the active run, and a run address leaves it', async () => {
     const current: Route = { view: 'run', runId: 'run-cur-111111', stage: 'build' };
     const older: Route = { view: 'run', runId: 'run-old-222222', stage: 'signoff' };
     const { client } = stubClient(buildSession(current.runId));
+    const getRunRfc = vi.fn(async (runId: string) => ({ run_id: runId, rfc: { text: '# What was agreed', truncated: false, bytes: 17 } }));
+    client.getRunRfc = getRunRfc;
     const onRouteChange = vi.fn();
     const onSelectRun = vi.fn();
     const onFollowRun = vi.fn();
@@ -197,8 +199,21 @@ describe('GuidedWorkbench hash route integration', () => {
     await rerender({ route: current });
     onRouteChange.mockClear();
 
+    const lookBack = () => findNode(
+      container, (node) => node instanceof TestElement && node.attributes['data-look-back'] === 'brainstorm',
+    );
     await rerender({ route: { view: 'blueprint' } });
-    expect(onRouteChange.mock.calls).toEqual([[current, { replace: true }]]);
+    expect(onRouteChange).not.toHaveBeenCalled();
+    expect(lookBack()?.textContent).toContain(MESSAGES.en.guided.workbench.lookBack.building);
+    expect(getRunRfc).toHaveBeenCalledWith(current.runId);
+    expect(container.textContent).toContain('What was agreed');
+    // The run's own stage stays mounted underneath, with whatever was typed there.
+    await vi.waitFor(() => {
+      expect(findNode(container, (node) => node instanceof TestElement && node.attributes['data-testid'] === 'live-canvas')).toBeTruthy();
+    });
+    await rerender({ route: current });
+    expect(lookBack()).toBeUndefined();
+    expect(onRouteChange).not.toHaveBeenCalled();
 
     await rerender({ route: older, liveSnapshot: snap(older.runId, 'COMPLETED') });
     expect(onSelectRun).toHaveBeenCalledWith(older.runId);
@@ -261,6 +276,48 @@ describe('GuidedWorkbench hash route integration', () => {
       (node) => node instanceof TestElement && node.attributes['data-viewing-run'] === 'run-old-222222',
     );
     assert(viewing, 'Expected element with data-viewing-run="run-old-222222"');
+  });
+
+  test('the rail opens reached stages only, and looking back at a finished build leaves the sign-off where it was', async () => {
+    const { client } = stubClient(buildSession('run-cur-111111'));
+    client.getRunRfc = vi.fn(async (runId: string) => ({ run_id: runId, rfc: null }));
+    const signoff: Route = { view: 'run', runId: 'run-cur-111111', stage: 'signoff' };
+    const build: Route = { ...signoff, stage: 'build' };
+    const onRouteChange = vi.fn();
+    const { rerender } = await mountWorkbench({
+      client, liveSnapshot: snap('run-cur-111111', 'RUNNING'), route: build, onRouteChange, onSelectRun: vi.fn(),
+    });
+    const stage = (index: number) => {
+      const button = collectElements(container, (el) => el.className === 'guided-workbench__step-button')[index];
+      assert(button);
+      return button;
+    };
+    const press = (button: TestElement) => act(async () => { button.dispatchEvent(new Event('click', { bubbles: true })); });
+    const lookingAt = () => collectElements(container, (el) => el.attributes['data-look-back'] !== undefined)[0]?.attributes['data-look-back'];
+    expect([0, 1, 2].map((index) => stage(index).hasAttribute('disabled'))).toEqual([false, false, true]);
+
+    // Back in the browser returns from the blueprint, so it is its own history entry.
+    await press(stage(0));
+    expect(lookingAt()).toBe('brainstorm');
+    expect(onRouteChange).toHaveBeenLastCalledWith({ view: 'blueprint' }, { replace: false });
+    await rerender({ route: { view: 'blueprint' } });
+    await press(stage(1));
+    expect(lookingAt()).toBeUndefined();
+    expect(onRouteChange).toHaveBeenLastCalledWith(build, { replace: false });
+
+    await rerender({ route: signoff, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
+    expect([0, 1, 2].map((index) => stage(index).hasAttribute('disabled'))).toEqual([false, false, false]);
+    await press(stage(1));
+    expect(lookingAt()).toBe('live');
+    await rerender({ route: build, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
+    expect(lookingAt()).toBe('live');
+    // The dock leads back too: the run is already at Sign-Off, so saving that stage again would change nothing.
+    const enter = collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.guided.dock.enterSignOff)[0];
+    await press(enter);
+    expect(lookingAt()).toBeUndefined();
+    expect(onRouteChange).toHaveBeenLastCalledWith(signoff, expect.anything());
+    await rerender({ route: signoff, liveSnapshot: snap('run-cur-111111', 'READY_FOR_FINAL_GATE') });
+    expect(lookingAt()).toBeUndefined();
   });
 
   test('normalizes mismatched stage when route says signoff while run is RUNNING', async () => {

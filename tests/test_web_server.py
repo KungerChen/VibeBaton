@@ -1170,6 +1170,14 @@ class TestCredentialsApi(WebServerTestCase):
         self.assertEqual([(p["id"], p["name"], p["roles"]) for p in profiles],
                          [(second["id"], "Beta", roles), (first["id"], "Alpha", roles)])
 
+    def test_a_create_only_lineup_never_replaces_one_of_the_same_name(self) -> None:
+        route = "/api/lineup-profiles"
+        kept = self.send_json(route, {"name": "Alpha", "roles": {"l0": "agy_sub"}})[2]["profile"]
+        status, _, refused = self.send_json(route, {"name": "alpha", "roles": {"l0": "codex_sub"}, "create_only": True})
+        self.assertEqual((status, refused["code"]), (409, "LINEUP_NAME_TAKEN"))
+        self.assertEqual([p["roles"] for p in self.get(route)[2]["profiles"]], [kept["roles"]])
+        self.assertEqual(self.send_json(route, {"name": "Beta", "roles": {"l0": "codex_sub"}, "create_only": True})[0], 200)
+
     def test_lineup_profiles_crud_and_last_used_round_trip(self) -> None:
         status, _, empty = self._request(Request(self.base + "/api/lineup-profiles"))
         self.assertEqual(status, 200)

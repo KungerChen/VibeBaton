@@ -55,7 +55,11 @@ describe('RemoteAccessSettings', () => {
       allow_plaintext_lan: true,
       sessions: [{ session_id: 'rem-abc123', label: 'Pixel 9', created_at: 1000, last_seen_at: 1001, expires_at: 999999 }],
     }));
-    const updateSpy = vi.spyOn(client, 'updateRemoteAccessConfig').mockResolvedValue(baseConfig({ enabled: true, allow_remote_finalize: true }));
+    const updateSpy = vi.spyOn(client, 'updateRemoteAccessConfig').mockResolvedValue(baseConfig({
+      enabled: true,
+      allow_remote_finalize: true,
+      sessions: [{ session_id: 'rem-abc123', label: 'Pixel 9', created_at: 1000, last_seen_at: 1001, expires_at: 999999 }],
+    }));
     const pairSpy = vi.spyOn(client, 'createRemotePairing').mockResolvedValue({
       pairing_code: 'ABCD-2345-EFGH',
       pair_url: 'http://100.64.0.2:7860/?pair=ABCD-2345-EFGH',
@@ -87,10 +91,29 @@ describe('RemoteAccessSettings', () => {
     expect(propsOf(imgs[0]).src).toContain('data:image/svg+xml');
 
     const revokeBtn = collectElements(container, (el) => el.hasAttribute('data-remote-revoke-all'))[0];
-    if (revokeBtn) {
-      await act(async () => { await (propsOf(revokeBtn).onClick as () => void)(); });
-      expect(revokeSpy).toHaveBeenCalled();
-    }
+    await act(async () => { await (propsOf(revokeBtn).onClick as () => void)(); });
+    expect(container.textContent).toContain(MESSAGES.en.guided.remoteAccess.revokeAllConfirm(1));
+    expect(revokeSpy).not.toHaveBeenCalled();
+    const confirmBtn = collectElements(container, (el) => el.hasAttribute('data-confirm-action'))[0];
+    await act(async () => { await (propsOf(confirmBtn).onClick as () => void)(); });
+    expect(revokeSpy).toHaveBeenCalledExactlyOnceWith(undefined);
+  });
+
+  test('offers a retry instead of an empty card when the settings cannot be read', async () => {
+    const { container } = setupDom();
+    vi.stubGlobal('window', new EventTarget());
+    const client = new BatonApiClient();
+    const read = vi.spyOn(client, 'getRemoteAccessConfig').mockRejectedValueOnce(new Error('offline')).mockResolvedValue(baseConfig());
+    root = createRoot(container as unknown as HTMLElement);
+    await act(async () => {
+      root!.render(createElement(I18nProvider, null, createElement(RemoteAccessSettings, { client, locale: 'en' })));
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(container.textContent).toContain(MESSAGES.en.settings.layout.loadFailed);
+    const retry = collectElements(container, (el) => el.hasAttribute('data-settings-retry'))[0];
+    await act(async () => { (propsOf(retry).onClick as () => void)(); });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain(MESSAGES.en.guided.remoteAccess.enableLabel);
   });
 
   test('renders LOCAL_DESKTOP_ONLY message in ZH when accessed remotely', async () => {

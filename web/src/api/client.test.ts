@@ -117,7 +117,7 @@ test('merge target uses the scoped review candidate and leaves unknown targets e
   const { client, fetchImpl } = await localClient(workspace,
     { run: { base_ref: 'release', result_sha: 'source' }, unattended: { merge_sha: 'candidate' } }, { run: {} });
   expect(await client.getMergeTarget('r')).toEqual({
-    project: 'repo', run_id: 'r', base_ref: 'release', merge_sha: 'candidate',
+    project: 'repo', run_id: 'r', base_ref: 'release', merge_sha: 'candidate', workspace,
   });
   expect(fetchImpl.mock.calls[2][0]).toBe('/api/runs/r?expected_workspace=' + encodeURIComponent(JSON.stringify(workspace)));
   expect(await client.withRunWorkspace(workspace).getMergeTarget('old')).toMatchObject({ base_ref: null, merge_sha: null });
@@ -177,7 +177,7 @@ test('init erases the desktop code before exchanging it and probing health', asy
 });
 
 test.each([false, true])('settings startup exchanges the code before health and preserves the group (StrictMode=%s)', async (strict) => {
-  const clean = 'http://localhost/?lang=zh#/settings/data?group=lineups';
+  const clean = 'http://localhost/?lang=zh#/settings/workflow?group=lineups';
   const location = new URL(clean + '&desktop=abc');
   const state = { settingsBase: '#/lab' };
   const replaceState = vi.fn((_state: unknown, _title: string, url: string) => {
@@ -211,7 +211,7 @@ test.each([false, true])('settings startup exchanges the code before health and 
     expect(replaceState).toHaveBeenCalledBefore(fetchImpl);
     expect(location.href).toBe(clean);
     expect(routes[0]).toEqual({
-      view: 'settings', section: 'data', location: 'settings.data.lineups', params: { group: 'lineups' },
+      view: 'settings', section: 'workflow', location: 'settings.data.lineups', params: { group: 'lineups' },
     });
 
     const laterFetch = healthyFetch();

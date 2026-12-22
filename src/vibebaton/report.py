@@ -14,7 +14,7 @@ from typing import Any, NotRequired, TypedDict
 from . import pricing
 from .blocking import blocked_scope
 from .cli_runner import EXECUTABLE_ERRNOS, EXECUTABLE_WINERRORS
-from .db import DECISION_DETAIL_KEYS, StateStore
+from .db import DECISION_DETAIL_KEYS, RunDecision, StateStore
 from .evidence import ReviewEvidence
 from .interventions import count_human_interventions
 from .review_repair import Contract, NodeKey, NodeState
@@ -43,13 +43,13 @@ _STATUS_ZH = {
     "RUNNING": "运行中",
     "PAUSED": "已暂停",
     "WAITING_HUMAN": "等待人工审批",
-    "READY_FOR_FINAL_GATE": "待终审合入",
+    "READY_FOR_FINAL_GATE": "等待验收",
     "PASSED": "已通过",
     "COMPLETED": "已完成",
     "FAILED": "已失败",
     "COOLDOWN": "配额冷却中",
     "GATE_CHECKING": "机械门禁检查中",
-    "REVIEWING": "微审复核中",
+    "REVIEWING": "逐项评审中",
     "SKIPPED": "已跳过",
 }
 
@@ -59,10 +59,10 @@ _TIER_ZH = {
 }
 
 _ROLE_ZH = {
-    "brainstorm_and_final_gate": "L0 架构决策与终审",
+    "brainstorm_and_final_gate": "L0 架构决策与验收",
     "tactical_planner": "L1 战术规划师",
-    "milestone_reviewer": "L1 里程碑架构审核",
-    "micro_orchestrator": "L2 质量微审与编排",
+    "milestone_reviewer": "L1 里程碑架构评审",
+    "micro_orchestrator": "L2 逐项评审与编排",
     "critical_executor": "L2 专家重难任务执行器",
     "bulk_worker": "L3 高吞吐主力执行器",
 }
@@ -1131,6 +1131,37 @@ def derive_in_flight_review(events: list[dict[str, Any]]) -> dict[str, Any] | No
     return None
 
 
+def _decision_inbox_items(
+    store: StateStore, base: dict[str, Any], decisions: list[RunDecision],
+) -> list[dict[str, Any]]:
+    """One item per open decision, each with its own target and prompt.
+
+    The run has a single attention message, and the latest decision overwrites it.
+    """
+    openings = store.waiting_decision_payloads(base["run_id"])
+    policy = store.effective_approval_policy(base["run_id"])
+    items = []
+    for decision in decisions:
+        opening = openings.get(decision["decision_id"], {})
+        milestone_id, task_id = decision["milestone_id"], decision["task_id"]
+        item = {
+            **base,
+            "id": f"{base['run_id']}|{base['kind']}|{milestone_id or ''}|{task_id or ''}",
+            "message": opening.get("prompt") or base["message"],
+            "target": {**base["target"], "milestone_id": milestone_id, "task_id": task_id},
+            "created_at": decision["created_at"],
+            **{key: opening[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in opening},
+            "decision_id": decision["decision_id"],
+        }
+        if any(item["id"] == other["id"] for other in items):
+            item["id"] += f"|{decision['decision_id']}"
+        # The link is made now, so it carries the policy in force now; the decision may predate a policy change.
+        if decision.get("policy_version") is not None:
+            item["policy_version"] = policy.version if policy else decision["policy_version"]
+        items.append(item)
+    return items
+
+
 def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None) -> dict[str, Any]:
     """List current attention items from the most recent runs, newest attention first."""
     items: list[dict[str, Any]] = []
@@ -1157,19 +1188,6 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
         created_at = float(
             attention.get("created_at") or attention.get("since") or run.get("updated_at") or run.get("created_at") or 0.0
         )
-        details: dict[str, Any] = {}
-        if kind == "waiting_human" and (decisions := store.list_open_decisions(run_id)):
-            # Keep the displayed target while it is open. An older attention event may outlive it.
-            decision = next((row for row in reversed(decisions) if row["task_id"] == task_id
-                             and (task_id is not None or row["milestone_id"] == milestone_id)), decisions[-1])
-            opening = store.waiting_decision_payloads(run_id).get(decision["decision_id"], {})
-            if opening.get("reason"):
-                milestone_id, task_id = decision["milestone_id"], decision["task_id"]
-                created_at = decision["created_at"]
-                details = {key: opening[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in opening}
-            details.setdefault("decision_id", decision["decision_id"])
-            if decision.get("policy_version") is not None:
-                details.setdefault("policy_version", decision["policy_version"])
         item = {
             "id": f"{run_id}|{kind}|{milestone_id or ''}|{task_id or ''}",
             "run_id": run_id,
@@ -1179,16 +1197,21 @@ def derive_inbox(store: StateStore, *, limit: int = 20, now: float | None = None
             "message": attention.get("message", ""),
             "target": {"stage": stage, "milestone_id": milestone_id, "task_id": task_id},
             "created_at": created_at,
-            "blocked": blocked_scope(
-                store.get_tasks(run_id), store.get_milestones(run_id), task_id=task_id, milestone_id=milestone_id,
-            ),
-            **details,
         }
+        if kind == "waiting_human" and (decisions := store.list_open_decisions(run_id)):
+            pending = _decision_inbox_items(store, item, decisions)
+        else:
+            pending = [item]
+        tasks, milestones = store.get_tasks(run_id), store.get_milestones(run_id)
+        for entry in pending:
+            entry["blocked"] = blocked_scope(
+                tasks, milestones, task_id=entry["target"]["task_id"], milestone_id=entry["target"]["milestone_id"],
+            )
         if kind == "paused":
             item["in_flight_review"] = derive_in_flight_review(store.get_events(run_id, limit=-1))
         if isinstance(attention.get("limit"), dict):
             item["limit"] = attention["limit"]
-        items.append(item)
+        items.extend(pending)
 
     items.sort(key=lambda item: item["created_at"], reverse=True)
     return {"window": limit, "items": items}
@@ -1688,7 +1711,7 @@ def _panel_section(events: list[dict[str, Any]], *, lang: str) -> list[str]:
 
     if lang == "zh":
         heading = "## 专家会诊与综合"
-        header = "| 成员 | 视角 | 提供方 / 模型 | 成功 | Token | 美元成本 |"
+        header = "| 成员 | 视角 | 服务商 / 模型 | 成功 | Token | 美元成本 |"
         yes_label, no_label = "是", "否"
         synthesizer_label, master_spec_label = "综合器", "主规格文档"
         token_suffix = "个 Token"
@@ -1750,7 +1773,7 @@ def _localized_summary(summary: str, lang: str) -> str:
     )
     if match:
         count, dev, base = match.groups()
-        return f"全部 {count} 个里程碑已通过 AI 审校并合入 '{dev}'。本次运行没有运行任何机械门禁。等待 L0 终审合入 '{base}'"
+        return f"全部 {count} 个里程碑已通过 AI 评审并合并到 '{dev}'。本次运行没有运行任何机械门禁。等待你验收并合并到 '{base}'"
     match = re.fullmatch(
         r"All ([0-9]+) milestone\(s\) passed mechanical gates and AI reviews and are merged into '(\S+)'\. "
         + final_gate,
@@ -1758,7 +1781,7 @@ def _localized_summary(summary: str, lang: str) -> str:
     )
     if match:
         count, dev, base = match.groups()
-        return f"全部 {count} 个里程碑已通过机械门禁与 AI 审校并合入 '{dev}'，等待 L0 终审合入 '{base}'"
+        return f"全部 {count} 个里程碑已通过机械门禁与 AI 评审并合并到 '{dev}'，等待你验收并合并到 '{base}'"
     return summary
 
 
@@ -1807,7 +1830,7 @@ def _repair_section(
         return []
     zh = lang == "zh"
     usage = compute_repair_usage(events)
-    lines = ["", "## 审核与修复" if zh else "## Review and repair", ""]
+    lines = ["", "## 评审与修复" if zh else "## Review and repair", ""]
     for key, label in (("cumulative", "运行累计" if zh else "Run total"),
                        ("period", "当前计量周期" if zh else "Current period")):
         meter = usage[key]
@@ -1829,7 +1852,7 @@ def _repair_section(
             for accepted in state.reviews:
                 record = index.lookup(accepted, state.node, mid)
                 if record["status"] != "available":
-                    label = "审核证据缺口" if zh else "Review evidence gap"
+                    label = "评审证据缺口" if zh else "Review evidence gap"
                     lines.append(f"- {label} · {_inline_code_text(target)} · "
                                  f"{_inline_code_text(record['review_id'])} · {record['status']}")
     return [*lines, "", *rows, ""]
@@ -2072,9 +2095,9 @@ def _build_zh_report(
         "",
         "| 核心指标 | 数值 | 实战意义 |",
         "| :--- | :--- | :--- |",
-        f"| 机械门禁本地拦截 | **{gate_catches}** | 在消耗上层高阶审核额度前，先由自动化测试就地拦住缺陷 |",
+        f"| 机械门禁本地拦截 | **{gate_catches}** | 在消耗上层高阶评审额度前，先由自动化测试就地拦住缺陷 |",
         f"| 路径白名单越界拦截 | **{whitelist_catches}** | 自动回滚越界改动，防止并发任务互相踩踏污染 |",
-        f"| 常规执行器首次通过率 | **{routine_rate}** | 常规批量任务一次性通过微审验收的比例 |",
+        f"| 常规执行器首次通过率 | **{routine_rate}** | 常规批量任务一次性通过逐项评审验收的比例 |",
         f"| 熔断自动升级次数 | **{escalated_tasks}** | 连续返修受阻的棘手任务自动接力交给 L2 专家接管完成 |",
         f"| 限流冷却自动续跑 | **{cooldown_hits}** | 遭遇 429 配额窗口后自动退避等待并无缝续跑 |",
     ]
@@ -2106,7 +2129,7 @@ def _build_zh_report(
                 "",
                 "## 模型调用与耗时统计",
                 "",
-                "| 逻辑角色 | 提供方 | 模型 | 调用次数 | 累计运行耗时 | 单次均值 | 耗时占比 |",
+                "| 逻辑角色 | 服务商 | 模型 | 调用次数 | 累计运行耗时 | 单次均值 | 耗时占比 |",
                 "| :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
             ]
         )
@@ -2124,7 +2147,7 @@ def _build_zh_report(
             "",
             "## 任务明细清单",
             "",
-            "| 任务 | 层级 | 最终执行角色 | 状态 | 自愈次数 | 审核打回 | 是否升级 | 耗时 |",
+            "| 任务 | 层级 | 最终执行角色 | 状态 | 自愈次数 | 评审打回 | 是否升级 | 耗时 |",
             "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
         ]
     )
@@ -2181,7 +2204,7 @@ def _human_interventions_section(events: list[dict[str, Any]], *, lang: str = "e
     )
 
     if locale == "zh":
-        signoff_clause = f"；另有终审签收 {signoffs} 次" if signoffs > 0 else ""
+        signoff_clause = f"；另有验收 {signoffs} 次" if signoffs > 0 else ""
         line = f"- 人工介入 {total} 次（{details}）{signoff_clause}。不含在 Studio 外手动改文件或操作 Git。"
         return ["", "## 人工介入", "", line]
 
@@ -2229,11 +2252,11 @@ def _review_separation_waiver_section(events: list[dict[str, Any]], *, lang: str
     locale = normalize_report_lang(lang)
     zh = locale == "zh"
     count_line = (
-        f"- 单次审核分离豁免：**{len(waivers)}** 次"
+        f"- 单次评审分离豁免：**{len(waivers)}** 次"
         if zh else
         f"- One-time review separation {'waiver' if len(waivers) == 1 else 'waivers'}: **{len(waivers)}**"
     )
-    lines = ["", "## 审核职责分离豁免" if zh else "## Review Separation Waivers", "", count_line]
+    lines = ["", "## 评审职责分离豁免" if zh else "## Review Separation Waivers", "", count_line]
     labels = ("节点", "轮次", "purpose", "模型", "操作者") if zh else ("Node", "Round", "purpose", "Model", "Actor")
     separator = " · " if zh else "; "
     for event in waivers:
@@ -2316,7 +2339,7 @@ def _smart_allocation_summary(events: list[dict[str, Any]], *, lang: str = "en")
             f"- 人工锁定任务数：`{pinned_count}`",
         ]
         if allocations:
-            lines.extend(["", "| 任务 | 提供方 | 模型 | 配给原因 |", "| :--- | :--- | :--- | :--- |"])
+            lines.extend(["", "| 任务 | 服务商 | 模型 | 配给原因 |", "| :--- | :--- | :--- | :--- |"])
             for task_id, allocation in allocations.items():
                 provider_label = display_provider_name(str(allocation["provider"]), "zh")
                 cells = (f"`{task_id}`", provider_label, f"`{allocation['model']}`", str(allocation["reason"]))

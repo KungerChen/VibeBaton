@@ -1517,11 +1517,11 @@ class StateStore:
                         ).fetchone()[0]
                         decision_id = self._open_decision_in_conn(
                             conn, node.run_id, "general", milestone_id, task_id, current.candidate.candidate_sha,
-                            prompt=("审核材料超出容量，请先人工拆分。批准仅重审原候选，拒绝将保持暂停。"
+                            prompt=("评审材料超出容量，请先人工拆分。批准仅重审原候选，拒绝将保持暂停。"
                                     if change.needs_split else
-                                    (f"审核未完成。{change.error}。" if change.unavailable else
-                                     f"审核补正仍无效。{change.diagnostic}。")
-                                    + "批准仅对原候选重新审核，拒绝将保持暂停。"),
+                                    (f"评审未完成。{change.error}。" if change.unavailable else
+                                     f"评审补正仍无效。{change.diagnostic}。")
+                                    + "批准仅对原候选重新评审，拒绝将保持暂停。"),
                             reason=rs.ERROR_UNSATISFIABLE if change.error.startswith(rs.ERROR_UNSATISFIABLE)
                             else "review_only",
                         )
@@ -3867,7 +3867,7 @@ class StateStore:
             raise ValueError(f"Unknown decision kind: {kind!r}")
         run = self._require_decision_run(conn, run_id)
         if reason == rs.ERROR_UNSATISFIABLE:
-            prompt = "当前没有符合职责分离要求的模型。请改派审核模型、申请单次豁免、重做或中止。"
+            prompt = "当前没有符合职责分离要求的模型。请改派评审模型、申请单次豁免、重做或中止。"
         if run["status"] in _TERMINAL_RUN_STATUSES:
             raise RunTerminalError(run_id, run["status"])
         if run["status"] == RunStatus.READY_FOR_FINAL_GATE.value:
@@ -3994,18 +3994,22 @@ class StateStore:
             return self._list_open_decisions_in_conn(conn, run_id)
 
     def waiting_decision_payloads(self, run_id: str) -> dict[str, dict[str, Any]]:
-        """Read the immutable opening event for each decision, keyed by decision ID."""
+        """Read the immutable opening event for each decision, keyed by decision ID, with its question as `prompt`."""
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT payload_json FROM events WHERE run_id = ? AND kind = 'waiting_human_decision' ORDER BY id",
-                (run_id,),
-            )
-            payloads: dict[str, dict[str, Any]] = {}
-            for row in rows:
-                payload = json.loads(row["payload_json"])
-                if decision_id := payload.get("decision_id"):
-                    payloads[decision_id] = payload
-            return payloads
+            return self._waiting_payloads_in_conn(conn, run_id)
+
+    @staticmethod
+    def _waiting_payloads_in_conn(conn: sqlite3.Connection, run_id: str) -> dict[str, dict[str, Any]]:
+        rows = conn.execute(
+            "SELECT message, payload_json FROM events WHERE run_id = ? AND kind = 'waiting_human_decision' ORDER BY id",
+            (run_id,),
+        )
+        payloads: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            if decision_id := payload.get("decision_id"):
+                payloads[decision_id] = {**payload, "prompt": row["message"]}
+        return payloads
 
     def _require_decision_run(self, conn: sqlite3.Connection, run_id: str) -> sqlite3.Row:
         run = self._find_run_row(conn, run_id)
@@ -4398,7 +4402,7 @@ class StateStore:
             # candidate can subsequently start a new review request.
             self._open_decision_in_conn(
                 conn, run_id, "general", milestone_id, task_id, reconsider.candidate.candidate_sha,
-                prompt="审核已暂停。批准后只重新审核原候选，拒绝将保持暂停。", reason="review_only",
+                prompt="评审已暂停。批准后只重新评审原候选，拒绝将保持暂停。", reason="review_only",
             )
 
         if decision != "approve":
@@ -4483,8 +4487,13 @@ class StateStore:
 
     def record_human_decision(
         self, run_id: str, decision: str, note: str = "", task_id: str | None = None, *, preserve_pause: bool = False,
+        require_single: bool = False,
     ) -> ResolveDecisionResult:
-        """Resolve through the legacy run or task selector."""
+        """Resolve through the legacy run or task selector.
+
+        Studio, the CLI and MCP pass `require_single`: an answer settles one decision and must not approve the others
+        unseen, not even others of the same task. Sending a finished run back with `revise` settles them all.
+        """
         if decision not in ("approve", "reject", "revise"):
             raise ValueError(f"Unknown human decision: {decision!r}")
         now = time.time()
@@ -4513,6 +4522,15 @@ class StateStore:
             ):
                 raise ValueError("Milestone signoff requires a run-level decision")
             selected = [item for item in open_decisions if task_id is None or item["task_id"] == task_id]
+            if require_single and len(selected) > 1:
+                asked = self._waiting_payloads_in_conn(conn, run_id)
+                listed = "; ".join(
+                    f"{item['decision_id']} ({item['task_id'] or item['milestone_id'] or 'run'}, {item['decision_kind']}) "
+                    + " ".join((asked.get(item["decision_id"], {}).get("prompt") or "").split())[:160]
+                    for item in selected)
+                raise DecisionConflictError(
+                    f"Run {run_id} has {len(selected)} open decisions. Answer one at a time by decision_id: {listed}",
+                    self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id), open_decisions))
             for item in selected:
                 self._consume_decision_in_conn(conn, item, decision, note, source="human", now=now)
             remaining = len(open_decisions) - len(selected)

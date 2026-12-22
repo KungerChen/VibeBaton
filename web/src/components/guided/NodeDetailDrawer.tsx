@@ -24,7 +24,6 @@ export interface NodeDetailDrawerProps {
   costReported?: boolean;
   /** Given inside the context drawer: shows the back button and puts the facts under technical details. */
   onBack?(): void;
-  primary?: boolean;
   /** Replaces the back button's label when it returns somewhere other than the run overview. */
   backLabel?: string;
   /** With `onBack` only: what the run snapshot recorded for this task, shown with the technical details. */
@@ -208,7 +207,6 @@ export function NodeDetailDrawer({
   costReported,
   onBack,
   audit,
-  primary = false,
   backLabel,
 }: NodeDetailDrawerProps) {
   const copy = MESSAGES[locale].guided.nodeDetail;
@@ -297,7 +295,7 @@ export function NodeDetailDrawer({
           </div>
         </div>
         {onBack ? (
-          <button type="button" className="context-drawer__button" data-primary={primary ? 'true' : undefined} onClick={onBack}>
+          <button type="button" className="context-drawer__button" onClick={onBack}>
             {backLabel ?? copy.backToOverview}
           </button>
         ) : null}

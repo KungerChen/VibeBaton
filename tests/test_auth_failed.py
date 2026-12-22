@@ -595,16 +595,18 @@ class AuthResumeRescanTests(WebServerTestCase):
         status, _, payload = self.send_json(f"/api/runs/{run_id}/resolve", {"decision": "approve", **body})
         return status, payload
 
-    def _cli_resolve(self, run_id: str, decision: str = "approve") -> tuple[int, str]:
+    def _cli_resolve(self, run_id: str, decision: str = "approve", decision_id: str | None = None) -> tuple[int, str]:
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
-            status = cli.main(["resolve", "--repo", str(self.repo), "--run-id", run_id,
-                               "--decision", decision, "--resume"])
+            status = cli.main(["resolve", "--repo", str(self.repo), "--run-id", run_id, "--decision", decision,
+                               "--resume", *(["--decision-id", decision_id] if decision_id else [])])
         return status, stderr.getvalue()
 
-    def _mcp_resolve(self, run_id: str, decision: str = "approve") -> tuple[bool, str]:
+    def _mcp_resolve(self, run_id: str, decision: str = "approve", decision_id: str | None = None) -> tuple[bool, str]:
         reply = mcp_server.VibeBatonMCPServer(self.repo).handle_request({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                "name": "baton_resolve", "arguments": {"run_id": run_id, "decision": decision},
+                "name": "baton_resolve", "arguments": {
+                    "run_id": run_id, "decision": decision, **({"decision_id": decision_id} if decision_id else {}),
+                },
             },
         })
         self.assertIsNotNone(reply)
@@ -698,7 +700,7 @@ class AuthResumeRescanTests(WebServerTestCase):
         self.assertEqual(self._web_resolve(run_id, **request)[0], 200)
         self._assert_resumed(run_id)
 
-    def test_inbox_and_briefing_follow_the_current_open_decision(self) -> None:
+    def test_inbox_and_briefing_list_every_open_decision(self) -> None:
         run_id = self._run()
         self.store.register_plan(run_id, PlanDAG("v1", "M", [MilestoneSpec("M1", "Checks", tasks=[
             TaskSpec("M1-T1", "First task"), TaskSpec("M1-T2", "Second task"),
@@ -717,30 +719,45 @@ class AuthResumeRescanTests(WebServerTestCase):
             payload={"category": "waiting_human", **_AUTH_DETAILS},
         )
 
-        def waiting_item() -> dict[str, Any]:
+        def waiting_items() -> dict[str, dict[str, Any]]:
             status, _, inbox = self.get("/api/inbox")
             self.assertEqual(status, 200)
             status, _, briefing = self.get("/api/briefing")
             self.assertEqual(status, 200)
-            item, = inbox["items"]
-            self.assertEqual(briefing["runs"][0]["waiting"], [item])
-            return item
+            self.assertEqual(briefing["runs"][0]["waiting"], inbox["items"])
+            self.assertEqual(len({item["id"] for item in inbox["items"]}), len(inbox["items"]))
+            return {item["decision_id"]: item for item in inbox["items"]}
 
-        item = waiting_item()
-        self.assertEqual(item["target"], {"stage": "build", "milestone_id": "M1", "task_id": "M1-T1"})
-        self.assertEqual({key: item[key] for key in claude_details}, claude_details)
+        items = waiting_items()
+        self.assertEqual(set(items), {first, second})
+        for decision_id, task_id, details in ((first, "M1-T1", claude_details), (second, "M1-T2", _AUTH_DETAILS)):
+            item = items[decision_id]
+            self.assertEqual(item["target"], {"stage": "build", "milestone_id": "M1", "task_id": task_id})
+            self.assertEqual({key: item[key] for key in details}, details)
 
         self.authenticated.add("claude")
         self.assertEqual(self._web_resolve(run_id, decision_id=first)[0], 200)
         self._assert_waiting(run_id, second)
-        item = waiting_item()
-        self.assertEqual(item["target"], {"stage": "build", "milestone_id": "M1", "task_id": "M1-T2"})
-        self.assertEqual({key: item[key] for key in _AUTH_DETAILS}, _AUTH_DETAILS)
+        self.assertEqual(set(waiting_items()), {second})
 
-        self.store.open_decision(run_id, "general", "M1", "M1-T1", None, prompt="Approve the change?")
-        item = waiting_item()
-        self.assertEqual(item["target"]["task_id"], "M1-T1")
-        self.assertTrue(item.keys().isdisjoint(_AUTH_DETAILS))
+        third = self.store.open_decision(run_id, "general", "M1", "M1-T1", None, prompt="Approve the change?")
+        fourth = self.store.open_decision(run_id, "general", "M1", "M1-T1", None, prompt="Drop the old case?")
+        items = waiting_items()
+        self.assertEqual(set(items), {second, third, fourth})
+        self.assertEqual([items[key]["message"] for key in (third, fourth)], ["Approve the change?", "Drop the old case?"])
+        self.assertEqual(items[third]["target"]["task_id"], "M1-T1")
+        self.assertTrue(items[third].keys().isdisjoint(_AUTH_DETAILS))
+
+        # Two questions about one task: naming only the task must not answer both.
+        status, refused = self._web_resolve(run_id, task_id="M1-T1")
+        self.assertEqual(status, 409)
+        self.assertIn(third, refused["error"])
+        self.assertIn(fourth, refused["error"])
+        self.assertEqual({row["decision_id"] for row in self.store.list_open_decisions(run_id)}, {second, third, fourth})
+        # Each decision carries its own question, however many events have come since.
+        detail = self.get(f"/api/runs/{run_id}")[2]
+        self.assertEqual({row["decision_id"]: row["prompt"] for row in detail["open_decisions"] if row["decision_id"] != second},
+                         {third: "Approve the change?", fourth: "Drop the old case?"})
 
     def test_web_http_approval_checks_key_presence_without_scanning_drivers(self) -> None:
         run_id = self._run()
@@ -772,28 +789,43 @@ class AuthResumeRescanTests(WebServerTestCase):
         self.assertEqual([row["decision_id"] for row in self.store.list_open_decisions(run_id)], [sibling])
         self.assertEqual(len(self.spawn_calls), 1)
 
-    def test_cli_and_mcp_rescan_all_open_providers_before_recording_any_decision(self) -> None:
-        for resolve, rejected in ((self._cli_resolve, 1), (self._mcp_resolve, True)):
+    def test_cli_and_mcp_must_name_one_of_several_open_decisions(self) -> None:
+        for resolve, ok, rejected in ((self._cli_resolve, 0, 1), (self._mcp_resolve, False, True)):
             with self.subTest(entry=resolve.__name__):
                 run_id = self._run()
                 codex = self._open_auth(run_id, _PRIMARY)
                 claude = self._open_auth(run_id, "claude_sub")
-                duplicate = self._open_auth(run_id, _PRIMARY)
-                http = self._open_auth(run_id, "gemini_http")
+                question = self.store.open_decision(run_id, "general", None, None, None, prompt="Drop the old case?")
 
-                status, message = resolve(run_id)
-                self.assertEqual(status, rejected)
-                self.assertIn("codex login", message)
-                self.assertIn("claude auth login", message)
-                self.assertIn("GEMINI_API_KEY", message)
-                self._assert_driver_scopes("codex", "claude")
-                self._assert_waiting(run_id, codex, claude, duplicate, http)
+                for decision in ("approve", "reject"):
+                    status, message = resolve(run_id, decision)
+                    self.assertEqual(status, rejected)
+                    for listed in (codex, claude, question, "Drop the old case?"):
+                        self.assertIn(listed, message)
+                self._assert_driver_scopes()
+                self._assert_waiting(run_id, codex, claude, question)
                 self.assertEqual(_events(self.store, run_id, "human_decision"), [])
 
-                self.authenticated.update(("codex", "claude"))
-                with patch.dict(os.environ, {"GEMINI_API_KEY": "fixture-key"}):
-                    self.assertFalse(resolve(run_id)[0])
-                self._assert_driver_scopes("codex", "claude")
+                # Only the named decision's provider has to be ready.
+                status, message = resolve(run_id, decision_id=codex)
+                self.assertEqual(status, rejected)
+                self.assertIn("codex login", message)
+                self.assertNotIn("claude auth login", message)
+                self._assert_driver_scopes("codex")
+                self.authenticated.add("codex")
+                self.assertEqual(resolve(run_id, decision_id=codex)[0], ok)
+                self._assert_driver_scopes("codex")
+                self._assert_waiting(run_id, claude, question)
+
+                self.assertEqual(resolve(run_id, decision_id=question)[0], ok)
+                self._assert_driver_scopes()
+                self._assert_waiting(run_id, claude)
+
+                # The last one left needs no ID.
+                self.assertEqual(resolve(run_id)[0], rejected)
+                self.authenticated.add("claude")
+                self.assertEqual(resolve(run_id)[0], ok)
+                self._assert_driver_scopes("claude", "claude")
                 self._assert_resumed(run_id)
                 self.authenticated.clear()
                 self.spawn_calls.clear()

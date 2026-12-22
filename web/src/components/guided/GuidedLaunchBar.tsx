@@ -1398,9 +1398,9 @@ export function GuidedLaunchBar({
         <p>
           {copy.launch.defaultLineupNotice}{' '}
           {onOpenBudget ? (
-            <button type="button" data-open-project-config className="guided-launch-bar__link" onClick={onOpenBudget}>
+            <a data-open-project-config className="guided-launch-bar__link" href="#/settings/workflow?group=roles">
               {copy.launch.defaultLineupOpenConfig}
-            </button>
+            </a>
           ) : null}
         </p>
       ) : null}
@@ -1740,7 +1740,7 @@ export function GuidedLaunchBar({
         </div>
       </div>
       <ActionDock primaryClassName="guided-launch-bar__launch" yieldPrimary={yieldPrimary}
-        summary={launchResult && <>{status} &middot; {copy.readiness.pendingCount.replace('{count}', String(launchResult.pendingCount))}</>}
+        summary={launchResult && <>{status}{launchResult.pendingCount > 0 && <> &middot; {copy.readiness.pendingCount.replace('{count}', String(launchResult.pendingCount))}</>}</>}
         secondaryActions={
           <button type="button" className="guided-launch-bar__link" aria-expanded={!collapsed}
             onClick={() => setCollapsed(!collapsed)}>{copy.recommendation.title}</button>

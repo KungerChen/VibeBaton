@@ -10,6 +10,8 @@ import { collectElements, TestDocument, type TestElement } from '../../testSuppo
 import type { PricingStatusResponse } from '../../types/graph';
 import { assistantApi } from '../assistant/api';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
+import { SETTINGS_ENTRIES } from './searchIndex';
+import { pickSetting } from './settingsEntry';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { LANDING_IDS, landingElementId } from './SettingsLayout';
 
@@ -26,12 +28,15 @@ const PRICING: PricingStatusResponse = {
 };
 
 const DOM_IDS: Readonly<Record<SettingsSection, readonly string[]>> = {
-  preferences: ['settings-expression', 'settings-appearance', 'settings-sound', 'settings-reading', 'settings-advanced'],
-  notifications: ['settings-permission', 'settings-channels'],
-  providers: ['settings-scan', 'settings-credentials', 'settings-tools'],
-  assistant: ['settings-persona'],
-  project: ['settings-run-policy', 'settings-roles', 'settings-diagnosis'],
-  data: ['settings-lineups', 'settings-cases', 'settings-session', 'settings-about'],
+  preferences: ['settings-storage', 'settings-sound'],
+  appearance: ['settings-appearance', 'settings-motion'],
+  providers: ['settings-tools', 'settings-credentials'],
+  assistant: ['settings-model', 'settings-persona'],
+  personalization: ['settings-instructions', 'settings-expression', 'settings-reading', 'settings-memory'],
+  workflow: ['settings-roles', 'settings-automatic', 'settings-lineups', 'settings-run-policy', 'settings-limits', 'settings-diagnosis', 'settings-worktree-presets'],
+  notifications: ['settings-alert-events', 'settings-permission', 'settings-quiet-hours'],
+  remote: [],
+  data: ['settings-desktop', 'settings-cases', 'settings-advanced', 'settings-about'],
 };
 
 const navigate = vi.fn();
@@ -86,6 +91,9 @@ function setup({ roles = Promise.resolve(ROLES) }: { roles?: Promise<RolesConfig
   const client = new BatonApiClient();
   client.mode = 'local';
   vi.spyOn(client, 'getStudioSettings').mockResolvedValue({ cli_scan_cache_minutes: 60 });
+  vi.spyOn(client, 'getNotificationSettings').mockResolvedValue({
+    enabled: true, quiet_hours_start: '22:00', quiet_hours_end: '08:00', quiet_hours_timezone: '',
+  } as never);
   vi.spyOn(client, 'getRegressionSettings').mockResolvedValue({ platform: 'linux', enabled: true, can_disable: false });
   vi.spyOn(client, 'getRolesConfig').mockReturnValue(roles);
   vi.spyOn(client, 'getModelCatalog').mockResolvedValue({ ...BUILTIN_MODEL_CATALOG, cache: {} } as never);
@@ -152,10 +160,11 @@ test('landing ids cover exactly the routable settings sub-locations', () => {
   const expected = STUDIO_LOCATIONS
     .filter(({ id, route, kind }) => id.startsWith('settings.') && route !== null && kind !== 'page')
     .map(({ id }) => id);
-  expect(expected).toHaveLength(19);
+  expect(expected).toHaveLength(27);
   expect([...LANDING_IDS]).toEqual(expected);
   expect(LANDING_IDS.filter((id) => id !== 'settings.data.pricing').map(landingElementId))
-    .toEqual(Object.values(DOM_IDS).flat());
+    .toEqual(expect.arrayContaining(Object.values(DOM_IDS).flat()));
+  expect(Object.values(DOM_IDS).flat()).toHaveLength(expected.length - 1);
   expect(landingElementId('settings.data.pricing')).toBe('settings-pricing');
 });
 
@@ -177,15 +186,16 @@ test('project groups stay pending until the config commits, then scroll and high
   const mounted = setup({ roles });
   setLandingNavigator(navigate);
   setLandingNotifier(vi.fn());
-  await mounted.render('project');
+  await mounted.render('workflow');
 
   const hash = '#/settings/project?group=run-policy';
   mounted.window.location.hash = hash;
   const route = parseHash(hash);
   await act(async () => { dispatchLanding(route, { local: true, onLab: false }); });
 
-  const [loading] = mounted.findId('settings-run-policy');
-  assert(loading, 'Missing the run-policy loading group');
+  const [loading] = mounted.findId('settings-roles');
+  assert(loading, 'Missing the loading group');
+  expect(mounted.findId('settings-run-policy')).toHaveLength(0);
   expect(loading.attributes['data-settings-loading']).toBe('true');
   expect(loading.hasAttribute('data-location-highlight')).toBe(false);
   expect(navigate).not.toHaveBeenCalled();
@@ -201,7 +211,7 @@ test('project groups stay pending until the config commits, then scroll and high
   expect(target.hasAttribute('data-settings-loading')).toBe(false);
   expect(target.attributes['data-location-highlight']).toBe('true');
   expect(navigate).toHaveBeenCalledExactlyOnceWith(
-    { view: 'settings', section: 'project' },
+    { view: 'settings', section: 'workflow' },
     { replace: true, state: { marker: 'settings' } },
   );
 });
@@ -213,7 +223,7 @@ test('a credentials landing waits for the late credentials list, then scrolls an
   setLandingNavigator(navigate);
   setLandingNotifier(vi.fn());
   await mounted.render('providers');
-  expect(mounted.findId('settings-credentials')).toHaveLength(0);
+  expect(mounted.findId('settings-credentials')[0]?.hasAttribute('data-settings-loading')).toBe(true);
 
   mounted.window.location.hash = '#/settings/providers?group=credentials';
   await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });
@@ -229,11 +239,45 @@ test('a credentials landing waits for the late credentials list, then scrolls an
   expect(navigate).toHaveBeenCalledOnce();
 });
 
+test('a searched setting marks its own row, not the whole group', async () => {
+  const mounted = setup();
+  setLandingNavigator(navigate);
+  setLandingNotifier(vi.fn());
+  await mounted.render('appearance');
+
+  const theme = SETTINGS_ENTRIES.find(({ id }) => id === 'settings.preferences.appearance.0');
+  assert(theme, 'Missing the theme entry');
+  pickSetting(theme);
+  mounted.window.location.hash = '#/settings/appearance?group=appearance';
+  await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });
+
+  const marked = () => collectElements(mounted.container, (el) => el.hasAttribute('data-location-highlight'));
+  expect(marked()).toHaveLength(1);
+  expect(marked()[0].getAttribute('class')).toBe('settings-item');
+  expect(marked()[0].textContent).toContain(theme.label.en);
+
+  // The next plain link to the group marks the group again: the choice was used up.
+  await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });
+  expect(marked().map((el) => el.getAttribute('id'))).toContain('settings-appearance');
+});
+
+test('each key is typed once: the assistant key with the custom provider, the others in the provider cards', async () => {
+  const mounted = setup();
+  vi.mocked(mounted.client.listCredentials).mockResolvedValue(
+    ['OPENAI_API_KEY', 'VIBEBATON_ASSISTANT_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']
+      .map((provider_key) => ({ provider_key, configured: false, source: 'none' as const, masked: '' })),
+  );
+  await mounted.render('providers');
+  const edits = collectElements(mounted.container, (el) => el.hasAttribute('data-credential-edit')).map((el) => el.getAttribute('data-credential-edit'));
+  expect(edits.sort()).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'OPENAI_API_KEY']);
+  expect(collectElements(mounted.container, (el) => el.getAttribute('data-custom-field') === 'key')).toHaveLength(1);
+});
+
 test('a diagnosis landing stays pending after the config request fails', async () => {
   const mounted = setup();
   vi.mocked(mounted.client.getDiagnosisConfig).mockRejectedValue(new Error('Config unavailable'));
   setLandingNavigator(navigate);
-  await mounted.render('project');
+  await mounted.render('workflow');
 
   const [target] = mounted.findId('settings-diagnosis');
   assert(target, 'Missing the diagnosis group');
@@ -251,7 +295,7 @@ test('model pricing opens the existing dialog and settles the landing with setti
   const mounted = setup();
   setLandingNavigator(navigate);
   setLandingNotifier(vi.fn());
-  await mounted.render('data');
+  await mounted.render('workflow');
 
   const [opener] = collectElements(mounted.container, (el) => el.hasAttribute('data-open-pricing'));
   assert(opener, 'Missing the pricing opener');
@@ -269,7 +313,7 @@ test('model pricing opens the existing dialog and settles the landing with setti
   expect(click).not.toHaveBeenCalled();
   expect(mounted.onClose).not.toHaveBeenCalled();
   expect(navigate).toHaveBeenCalledExactlyOnceWith(
-    { view: 'settings', section: 'data' },
+    { view: 'settings', section: 'workflow' },
     { replace: true, state: { marker: 'settings' } },
   );
 });

@@ -77,12 +77,14 @@ test('submits only the displayed plan once and reads progress on reopening witho
 });
 
 test('conflict refreshes without approving a new request', async () => {
-  const { send, host, find, click } = await mountDialog();
+  const { send, host, click } = await mountDialog();
   send.mockResolvedValueOnce(Response.json({}, { status: 409 }))
     .mockResolvedValueOnce(Response.json({ ...plan, plan_id: 'p2', state: 'blocked', action: 'manual', next_step: 'Review scope' }));
   await act(async () => click('修复并继续'));
   expect(host.textContent).toContain('Review scope');
-  expect(find('修复并继续').hasAttribute('disabled')).toBe(true);
+  // 不能自动修时不留灰按钮，直接展开处理办法。
+  expect(collectElements(host, el => el.className.includes('context-drawer__actions'))[0].textContent).not.toContain('修复并继续');
+  expect(host.textContent).toContain('选一种处理办法');
   expect(send).toHaveBeenCalledTimes(3);
 });
 
@@ -127,7 +129,7 @@ test('remote recovery is read-only and links to the desktop failure', async () =
 });
 
 test('shows recovery permissions and the next action in English without translating raw evidence', async () => {
-  const raw = '沿用原运行授权、额度和签收要求。';
+  const raw = '沿用原运行授权、额度和验收要求。';
   const { host } = await mountDialog(true, Response.json({
     ...plan, action: 'diagnose', authorization: raw, preserved: '保留 6 个已通过任务和原提交。',
     next_step: '只读诊断，按已有授权重试失败任务并验证。', cost: '已报告累计 USD 0.125', evidence: [raw],

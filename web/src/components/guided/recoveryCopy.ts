@@ -6,7 +6,7 @@ export function recoveryRoute(runId: string, workspacePath?: string): RunRoute {
 
 export const recoveryCopy = {
   zh: {
-    title: '修复并继续', later: '稍后处理', advanced: '进阶操作', details: '证据、路径与费用', cost: '费用', unknown: '未知',
+    title: '修复并继续', later: '稍后处理', advanced: '进阶操作', choose: '选一种处理办法', details: '证据、路径与费用', cost: '费用', unknown: '未知',
     problem: '停在何处', preserved: '保留的成果', next_step: '下一步', authorization: '授权范围',
     ready: '方案已就绪', accepted: '已受理', waiting: '等待中', resumed: '已重新派发', blocked: '受阻', completed: '已完成',
     desktop: '在桌面端处理', loading: '正在核对方案…', sending: '正在提交…', refresh: '刷新方案',
@@ -14,7 +14,7 @@ export const recoveryCopy = {
     legacy: '未找到恢复方案，请核对原始故障后手动处理。',
   },
   en: {
-    title: 'Repair and continue', later: 'Later', advanced: 'Advanced options', details: 'Evidence, paths and cost', cost: 'Cost', unknown: 'Unknown',
+    title: 'Repair and continue', later: 'Later', advanced: 'Advanced options', choose: 'Choose how to proceed', details: 'Evidence, paths and cost', cost: 'Cost', unknown: 'Unknown',
     problem: 'Stopped at', preserved: 'Work preserved', next_step: 'Next step', authorization: 'Authorization',
     ready: 'Ready', accepted: 'Accepted', waiting: 'Waiting', resumed: 'Dispatched again', blocked: 'Blocked', completed: 'Completed',
     desktop: 'Handle on desktop', loading: 'Checking plan…', sending: 'Submitting…', refresh: 'Refresh plan',
@@ -25,11 +25,11 @@ export const recoveryCopy = {
 
 /** Translate only server-authored instructions. Keep IDs, paths and raw evidence verbatim. */
 const instructions = new Map([
-  ['沿用原运行授权、额度和签收要求。', 'The original permissions, usage limits and sign-off requirements still apply.'],
+  ['沿用原运行授权、额度和验收要求。', 'The original permissions, usage limits and sign-off requirements still apply.'],
   ['运行已完成。', 'The run is complete.'],
   ['配置无法重新加载，请修复项目配置后刷新。', 'Could not reload the project settings. Correct them and refresh.'],
   ['运行已归档、替代或正在停止，请查看原记录。', 'This run was archived, superseded or is stopping. Check the original record.'],
-  ['请先处理待办中的认证、授权或签收请求。', 'Resolve pending sign-in, permission or sign-off requests first.'],
+  ['请先处理待办中的认证、授权或验收请求。', 'Resolve pending sign-in, permission or sign-off requests first.'],
   ['请核对累计用量并明确调整额度后再继续。', 'Check total usage and confirm a new limit before continuing.'],
   ['已重新派发，请查看运行进度。', 'Work has been dispatched again. Check the run for progress.'],
   ['等待执行事件。', 'Waiting for execution to start.'],

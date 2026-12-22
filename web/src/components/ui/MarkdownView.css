@@ -157,6 +157,12 @@
   text-decoration: line-through;
 }
 
+.markdown-view [data-code='comment'] { color: var(--muted-foreground); }
+.markdown-view [data-code='string'] { color: var(--code-string); }
+.markdown-view [data-code='number'] { color: var(--code-number); }
+.markdown-view [data-code='keyword'] { color: var(--code-keyword); }
+.markdown-view [data-code='call'] { color: var(--code-call); }
+
 .markdown-view code,
 .markdown-inline code {
   padding: 0.125rem 0.375rem;
@@ -239,9 +245,11 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--text-strong);
+  color: var(--foreground);
   font-family: var(--font-mono);
   font-size: var(--fs-body);
+  font-variant-ligatures: none;
+  line-height: 1.6;
   overflow-wrap: normal;
 }
 

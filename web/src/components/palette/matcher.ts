@@ -1,7 +1,7 @@
 import { PALETTE_GROUP_ORDER, PALETTE_LIST_CAP, type PaletteCommand, type PaletteGroup } from './registry';
 
 function capGroup(group: PaletteGroup, items: PaletteCommand[]): PaletteCommand[] {
-  return group === 'runs' || group === 'terms' ? items.slice(0, PALETTE_LIST_CAP) : items;
+  return group === 'runs' || group === 'terms' || group === 'settings' ? items.slice(0, PALETTE_LIST_CAP) : items;
 }
 
 export function matchPaletteCommands(commands: readonly PaletteCommand[], query: string): PaletteCommand[] {
@@ -13,7 +13,8 @@ export function matchPaletteCommands(commands: readonly PaletteCommand[], query:
 
   if (!text) {
     for (const command of commands) {
-      if (command.group !== 'terms') buckets.get(command.group)?.matches.push(command);
+      // Terms and single settings are too many to browse; they only answer a search.
+      if (command.group !== 'terms' && command.group !== 'settings') buckets.get(command.group)?.matches.push(command);
     }
     return PALETTE_GROUP_ORDER.flatMap((group) => capGroup(group, buckets.get(group)!.matches));
   }

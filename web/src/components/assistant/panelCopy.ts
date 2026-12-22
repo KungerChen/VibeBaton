@@ -45,7 +45,7 @@ export const PANEL_COPY = {
     projectQuestions: ['下一步该做什么？', '总结最近一次运行', '检查门禁失败原因'],
     runRecipesLabel: '只读核对配方',
     runRecipes: [
-      '这次运行能否直接合入？请核对验收证据和未通过门禁。',
+      '这次运行能否直接合并？请核对验收证据和未通过门禁。',
       '当前阻塞点是什么？下一步最稳妥的操作是什么？',
       '失败原因是什么？有哪些只读恢复选项？',
     ],
@@ -60,7 +60,7 @@ export const PANEL_COPY = {
     ghostHint: '按 Tab 采纳建议，按 Esc 忽略。',
     cardBusy: '助手正在执行已确认的操作。',
     compactBusy: '助手正在压缩对话。',
-    cooldown: '当前供应商处于冷却中',
+    cooldown: '当前服务商处于冷却中',
     carryIn: { action: '带入蓝图', done: '已带入蓝图', failed: '请先打开蓝图页' },
     thoughtFor: (seconds: number) => `已思考 ${seconds}s`,
     thinkingFor: (seconds: number) => `思考中 · ${seconds}s`,

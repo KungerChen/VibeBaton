@@ -77,7 +77,7 @@ async function mountSettings({
 
   const onToast = vi.fn();
   const props: SettingsCentreProps = {
-    section: 'project', client, mode: 'local', permission: 'default', lineup: null, pricingWrite: { current: null },
+    section: 'workflow', client, mode: 'local', permission: 'default', lineup: null, pricingWrite: { current: null },
     onToast, onNavigate: vi.fn(), onClose: vi.fn(), requestPermission: vi.fn(),
   };
   const { container } = await mount(
@@ -136,7 +136,7 @@ describe('WorktreePresetsSettings', () => {
       (propsOf(sharedBox).onChange as (e: unknown) => void)({ currentTarget: { value: 'node_modules\n.venv' } });
       (propsOf(copyBox).onChange as (e: unknown) => void)({ currentTarget: { value: '.env.test, config/local.test.json' } });
     });
-    const saveBtn = find((el) => el.getAttribute('data-worktree-save') === 'true', 'save button');
+    const saveBtn = find((el) => el.hasAttribute('data-settings-save') || el.hasAttribute('data-worktree-save'), 'save button');
     await act(async () => { saveBtn.dispatchEvent(new Event('click', { bubbles: true })); });
     expect(writes[1]).toEqual({
       shared_dirs: ['node_modules', '.venv'],

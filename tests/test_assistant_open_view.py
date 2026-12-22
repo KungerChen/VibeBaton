@@ -93,6 +93,7 @@ class OpenViewTests(unittest.TestCase):
             ("overlay.glossary.term", {"page": "page.lab", "term": "gate"},
              "#/lab?term=gate&overlay=glossary", "Glossary term"),
             ("settings.project.roles", {}, "#/settings/project?group=roles", "Roles and models"),
+            ("settings.project.roles", {}, "#/settings/roles?group=roles", "Roles and models"),
         ):
             with self.subTest(location=location_id):
                 expected = {"route": format_route(location_id, params), "label": label}
@@ -184,13 +185,13 @@ class OpenViewTests(unittest.TestCase):
         self.assert_fallback({"route": f"{matrix}&criterion=1000"}, "criterion", matrix, "Evidence matrix")
 
     def test_rejects_never_and_link_only_locations(self) -> None:
-        self.assert_fallback({"location": "settings.data.reset-confirm"}, "never", "#/settings/data", "Data")
+        self.assert_fallback({"location": "settings.project.diagnosis-confirm"}, "never", "#/settings/workflow", "Workflow")
         self.assert_fallback(
             {"location": "run.build.failure.retry-confirm", "params": {"runId": self.failed}},
             "never", f"#/run/{self.failed}/build", "Build",
         )
         self.assert_fallback({"route": "#/settings/data?dialog=reset-confirm"},
-                             "dialog", "#/settings/data", "Data")
+                             "dialog", "#/settings/data", "System")
         for arguments in (
             {"route": "#recipe=eyJ2IjoxfQ"},
             {"location": "page.lab.recipe", "params": {"recipeHash": "#recipe=eyJ2IjoxfQ"}},
@@ -214,7 +215,7 @@ class OpenViewTests(unittest.TestCase):
 
     def test_dialogs_drop_navigate_now_and_report_it_only_in_tool_result(self) -> None:
         for arguments, route, label in (
-            ({"location": "settings.data.pricing"}, "#/settings/data?dialog=pricing", "Model pricing"),
+            ({"location": "settings.data.pricing"}, "#/settings/workflow?dialog=pricing", "Model pricing"),
             ({"route": f"#/run/{self.running}/build?overlay=briefing&dock=gates"},
              f"#/run/{self.running}/build?dock=gates&overlay=briefing", "Morning briefing"),
         ):

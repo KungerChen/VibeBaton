@@ -4,6 +4,11 @@
   min-width: 0;
 }
 
+.provider-card__details .settings-card { margin-top: 0.5rem; }
+/* One line per provider until it is opened. */
+.provider-card:not(:has(> details[open])) .guided-setup__meta { display: none; }
+#settings-credentials { margin-top: 0.75rem; }
+
 .provider-tools__toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -11,13 +16,6 @@
   justify-content: space-between;
   gap: 0.5rem 0.75rem;
   min-width: 0;
-}
-
-.provider-tools__filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
 }
 
 .provider-cards {
@@ -52,13 +50,86 @@
   border-bottom: 0;
 }
 
-.provider-card__standalone-head {
+/* The card states one status of its own, so the shared row's pill would repeat or contradict it. */
+.provider-card .guided-setup__pill {
+  display: none;
+}
+
+.provider-card__main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.5rem 1.5rem;
+  min-width: 0;
+}
+
+.provider-card__verdict {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+  justify-content: flex-end;
+  gap: 0.5rem 0.75rem;
   min-width: 0;
+}
+
+.provider-card__verdict > [aria-live] {
+  max-width: 20rem;
+  text-align: end;
+}
+
+.provider-card__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+}
+
+.provider-card__status[data-provider-status='failed'] {
+  color: var(--status-failed);
+}
+
+.provider-card__status[data-provider-status='unknown'] {
+  color: var(--muted-foreground);
+}
+
+.provider-card__hint {
+  margin: 0.125rem 0 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  line-height: 1.5;
+}
+
+.provider-card__details > summary {
+  width: fit-content;
+  color: var(--muted-foreground);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.provider-card__details[open] > summary {
+  margin-bottom: 0.5rem;
+}
+
+.provider-card__details > * + .provider-card__keys,
+.provider-card__details > * + .provider-card__channels {
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 40rem) {
+  .provider-card__main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .provider-card__verdict {
+    justify-content: flex-start;
+  }
+
+  .provider-card__verdict > [aria-live] {
+    text-align: start;
+  }
 }
 
 .provider-card__standalone-title {
@@ -88,14 +159,6 @@
   gap: 0.5rem;
   padding-top: 0.5rem;
   border-top: 1px solid var(--divider);
-}
-
-.provider-card__doctor {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.375rem;
-  margin-inline-start: auto;
 }
 
 .provider-card__keys {
@@ -236,3 +299,6 @@
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
 }
+
+.provider-tools__missing > summary { padding: 0.5rem 0.25rem; color: var(--muted-foreground); cursor: pointer; }
+.provider-tools__missing > .provider-cards { margin-top: 0.5rem; }

@@ -71,11 +71,35 @@ _PREFERENCES = "/settings/preferences"
 _NOTIFICATIONS = "/settings/notifications"
 _PROVIDERS = "/settings/providers"
 _ASSISTANT = "/settings/assistant"
-_PROJECT = "/settings/project"
+_WORKFLOW = "/settings/workflow"
 _DATA = "/settings/data"
+_REMOTE = "/settings/remote"
+_APPEARANCE = "/settings/appearance"
+_PERSONALIZATION = "/settings/personalization"
 _BUILD = "/run/{runId}/build"
 _SIGNOFF = "/run/{runId}/signoff"
 _GLOBAL_PAGES = ("page.blueprint", "page.lab", "run.build", "run.signoff")
+
+# Addresses that moved to another page. Links saved before the move still open the right place.
+MOVED_ADDRESSES: dict[str, str] = {
+    f"{_PREFERENCES}?group=appearance": f"{_APPEARANCE}?group=appearance",
+    f"{_PREFERENCES}?group=reading": f"{_PERSONALIZATION}?group=reading",
+    f"{_PREFERENCES}?group=expression": f"{_PERSONALIZATION}?group=expression",
+    f"{_PREFERENCES}?group=advanced": f"{_DATA}?group=advanced",
+    f"{_PROVIDERS}?group=scan": f"{_DATA}?group=advanced",
+    "/settings/project": _WORKFLOW,
+    **{f"/settings/project?group={group}": f"{_WORKFLOW}?group={group}"
+       for group in ("run-policy", "diagnosis", "worktree-presets", "roles")},
+    "/settings/roles": _WORKFLOW,
+    "/settings/roles?group=roles": f"{_WORKFLOW}?group=roles",
+    "/settings/roles?group=lineups": f"{_WORKFLOW}?group=lineups",
+    "/settings/roles?dialog=pricing": f"{_WORKFLOW}?dialog=pricing",
+    f"{_DATA}?group=lineups": f"{_WORKFLOW}?group=lineups",
+    f"{_DATA}?dialog=pricing": f"{_WORKFLOW}?dialog=pricing",
+    f"{_DATA}?group=session": _BLUEPRINT,
+    f"{_NOTIFICATIONS}?group=engine-alerts": f"{_NOTIFICATIONS}?group=permission",
+    f"{_NOTIFICATIONS}?group=channels": f"{_NOTIFICATIONS}?group=permission",
+}
 
 
 # Order follows the RFC table and is the order in which parsed sub-locations land.
@@ -83,53 +107,73 @@ LOCATIONS: tuple[StudioLocation, ...] = (
     _entry("page.blueprint", None, "page", "蓝图", "Blueprint", path=_BLUEPRINT),
     _entry("page.lab", None, "page", "实验室", "Lab", path=_LAB),
     _entry("page.lab.recipe", "page.lab", "page", "实验室", "Lab", path=_RECIPE, assistant="link_only"),
-    _entry("settings.preferences", None, "page", "偏好设置", "Preferences", path=_PREFERENCES),
-    _entry("settings.notifications", None, "page", "通知", "Notifications", path=_NOTIFICATIONS),
-    _entry("settings.providers", None, "page", "模型提供方", "Providers", path=_PROVIDERS),
+    _entry("settings.preferences", None, "page", "常规", "General", path=_PREFERENCES),
+    _entry("settings.appearance", None, "page", "外观", "Appearance", path=_APPEARANCE),
+    _entry("settings.providers", None, "page", "配置", "Providers", path=_PROVIDERS),
     _entry("settings.assistant", None, "page", "助手", "Assistant", path=_ASSISTANT),
-    _entry("settings.project", None, "page", "项目默认", "Project", path=_PROJECT),
-    _entry("settings.data", None, "page", "数据", "Data", path=_DATA),
+    _entry("settings.personalization", None, "page", "个性化", "Personalization", path=_PERSONALIZATION),
+    _entry("settings.workflow", None, "page", "工作流", "Workflow", path=_WORKFLOW),
+    _entry("settings.notifications", None, "page", "通知", "Notifications", path=_NOTIFICATIONS),
+    _entry("settings.remote", None, "page", "远程控制", "Remote control", path=_REMOTE),
+    _entry("settings.data", None, "page", "系统", "System", path=_DATA),
     _entry("run.build", None, "page", "施工", "Build", path=_BUILD),
     _entry("run.signoff", None, "page", "验收", "Sign-off", path=_SIGNOFF),
 
-    _entry("settings.preferences.expression", "settings.preferences", "group", "表达风格", "Expression style",
-           path=_PREFERENCES, query={"group": "expression"}),
-    _entry("settings.preferences.appearance", "settings.preferences", "group", "外观", "Appearance",
-           path=_PREFERENCES, query={"group": "appearance"}),
-    _entry("settings.preferences.sound", "settings.preferences", "group", "声音", "Sound",
+    # Ids outlive the page a group sits on, so the moved groups keep theirs.
+    _entry("settings.preferences.storage", "settings.preferences", "group", "项目与数据", "Project and data",
+           path=_PREFERENCES, query={"group": "storage"}, requires=("local",)),
+    _entry("settings.preferences.sound", "settings.preferences", "group", "语言与声音", "Language and sound",
            path=_PREFERENCES, query={"group": "sound"}),
-    _entry("settings.preferences.reading", "settings.preferences", "group", "阅读辅助", "Reading aids",
-           path=_PREFERENCES, query={"group": "reading"}),
-    _entry("settings.preferences.advanced", "settings.preferences", "group", "高级", "Advanced",
-           path=_PREFERENCES, query={"group": "advanced"}, requires=("local",)),
-    _entry("settings.notifications.permission", "settings.notifications", "group", "通知权限", "Notification permission",
-           path=_NOTIFICATIONS, query={"group": "permission"}),
-    _entry("settings.notifications.channels", "settings.notifications", "group", "通知通道", "Notification channels",
-           path=_NOTIFICATIONS, query={"group": "channels"}),
-    _entry("settings.providers.scan", "settings.providers", "group", "扫描", "Scan",
-           path=_PROVIDERS, query={"group": "scan"}, requires=("local",)),
-    _entry("settings.providers.credentials", "settings.providers", "group", "凭据", "Credentials",
-           path=_PROVIDERS, query={"group": "credentials"}, requires=("local",)),
-    _entry("settings.providers.tools", "settings.providers", "group", "工具", "Tools",
+    _entry("settings.preferences.appearance", "settings.appearance", "group", "主题与字体", "Theme and fonts",
+           path=_APPEARANCE, query={"group": "appearance"}),
+    _entry("settings.appearance.motion", "settings.appearance", "group", "动效", "Motion",
+           path=_APPEARANCE, query={"group": "motion"}),
+    _entry("settings.providers.tools", "settings.providers", "group", "已配置的供应商", "Configured providers",
            path=_PROVIDERS, query={"group": "tools"}, requires=("local",)),
+    _entry("settings.providers.credentials", "settings.providers", "group", "待配置的供应商", "Providers to set up",
+           path=_PROVIDERS, query={"group": "credentials"}, requires=("local",)),
+    _entry("settings.assistant.model", "settings.assistant", "group", "助手模型", "Assistant model",
+           path=_ASSISTANT, query={"group": "model"}, requires=("local",)),
     _entry("settings.assistant.persona", "settings.assistant", "group", "助手人设", "Assistant persona",
            path=_ASSISTANT, query={"group": "persona"}, requires=("local",)),
-    _entry("settings.project.run-policy", "settings.project", "group", "运行策略", "Run policy",
-           path=_PROJECT, query={"group": "run-policy"}, requires=("local",)),
-    _entry("settings.project.roles", "settings.project", "group", "角色与模型", "Roles and models",
-           path=_PROJECT, query={"group": "roles"}, requires=("local",)),
-    _entry("settings.project.diagnosis", "settings.project", "group", "失败诊断", "Failure diagnosis",
-           path=_PROJECT, query={"group": "diagnosis"}, requires=("local",)),
-    _entry("settings.data.lineups", "settings.data", "group", "已保存的阵容", "Saved lineups",
-           path=_DATA, query={"group": "lineups"}, requires=("local",)),
+    _entry("settings.personalization.instructions", "settings.personalization", "group", "自定义指令", "Custom instructions",
+           path=_PERSONALIZATION, query={"group": "instructions"}, requires=("local",)),
+    _entry("settings.preferences.expression", "settings.personalization", "group", "验收风格", "Sign-off style",
+           path=_PERSONALIZATION, query={"group": "expression"}),
+    _entry("settings.preferences.reading", "settings.personalization", "group", "术语透镜", "Term Lens",
+           path=_PERSONALIZATION, query={"group": "reading"}),
+    _entry("settings.personalization.memory", "settings.personalization", "group", "记忆", "Memory",
+           path=_PERSONALIZATION, query={"group": "memory"}, requires=("local",)),
+    _entry("settings.project.roles", "settings.workflow", "group", "模型分工", "Roles and models",
+           path=_WORKFLOW, query={"group": "roles"}, requires=("local",)),
+    _entry("settings.workflow.automatic", "settings.workflow", "group", "自动分配", "Automatic assignment",
+           path=_WORKFLOW, query={"group": "automatic"}, requires=("local",)),
+    _entry("settings.data.lineups", "settings.workflow", "group", "已保存的阵容", "Saved lineups",
+           path=_WORKFLOW, query={"group": "lineups"}, requires=("local",)),
+    _entry("settings.project.run-policy", "settings.workflow", "group", "审批", "Approvals",
+           path=_WORKFLOW, query={"group": "run-policy"}, requires=("local",)),
+    _entry("settings.workflow.limits", "settings.workflow", "group", "用量上限", "Usage limits",
+           path=_WORKFLOW, query={"group": "limits"}, requires=("local",)),
+    _entry("settings.data.pricing", "settings.workflow", "dialog", "模型单价", "Model pricing",
+           path=_WORKFLOW, query={"dialog": "pricing"}, requires=("local",)),
+    _entry("settings.project.diagnosis", "settings.workflow", "group", "失败诊断", "Failure diagnosis",
+           path=_WORKFLOW, query={"group": "diagnosis"}, requires=("local",)),
+    _entry("settings.project.worktree-presets", "settings.workflow", "group", "任务工作树预置", "Task worktree presets",
+           path=_WORKFLOW, query={"group": "worktree-presets"}, requires=("local",)),
+    _entry("settings.notifications.alert-events", "settings.notifications", "group", "通知事项", "What to notify about",
+           path=_NOTIFICATIONS, query={"group": "alert-events"}),
+    _entry("settings.notifications.permission", "settings.notifications", "group", "通知方式", "How to notify",
+           path=_NOTIFICATIONS, query={"group": "permission"}),
+    _entry("settings.notifications.quiet-hours", "settings.notifications", "group", "免打扰", "Do not disturb",
+           path=_NOTIFICATIONS, query={"group": "quiet-hours"}),
+    _entry("settings.data.desktop", "settings.data", "group", "启动与重启", "Launch and restart",
+           path=_DATA, query={"group": "desktop"}, requires=("local",)),
     _entry("settings.data.cases", "settings.data", "group", "案例", "Cases",
            path=_DATA, query={"group": "cases"}),
-    _entry("settings.data.session", "settings.data", "group", "会话", "Session",
-           path=_DATA, query={"group": "session"}),
+    _entry("settings.preferences.advanced", "settings.data", "group", "实验功能", "Experiments",
+           path=_DATA, query={"group": "advanced"}, requires=("local",)),
     _entry("settings.data.about", "settings.data", "group", "关于", "About",
            path=_DATA, query={"group": "about"}),
-    _entry("settings.data.pricing", "settings.data", "dialog", "模型单价", "Model pricing",
-           path=_DATA, query={"dialog": "pricing"}, requires=("local",)),
 
     _entry("run.build.overview", "run.build", "panel", "运行总览", "Run overview",
            path=_BUILD, query={"panel": "overview"}),
@@ -202,22 +246,21 @@ LOCATIONS: tuple[StudioLocation, ...] = (
     _entry("run.build.stop-confirm", "run.build", "dialog", "停止施工确认", "Confirm stopping the build", assistant="never"),
     _entry("run.signoff.stop-confirm", "run.signoff", "dialog", "停止运行确认", "Confirm stopping the run", assistant="never"),
     _entry("blueprint.reset-confirm", "page.blueprint", "dialog", "重置蓝图确认", "Confirm blueprint reset", assistant="never"),
-    _entry("settings.data.reset-confirm", "settings.data", "dialog", "重置草稿确认", "Confirm draft reset", assistant="never"),
     _entry("blueprint.install-cli", "page.blueprint", "dialog", "安装命令行工具", "Install CLI", assistant="never"),
     _entry("run.signoff.rollback-preview", "run.signoff", "dialog", "回退预览", "Rollback preview", assistant="never"),
-    _entry("blueprint.launch-confirm", "page.blueprint", "dialog", "发车确认", "Confirm launch", assistant="never"),
+    _entry("blueprint.launch-confirm", "page.blueprint", "dialog", "开始施工确认", "Confirm launch", assistant="never"),
     _entry("blueprint.cross-review-confirm", "page.blueprint", "dialog", "交叉审阅确认", "Confirm cross-review", assistant="never"),
     _entry("blueprint.launch-confirm.review-separation", "page.blueprint", "group",
-           "审核分离策略", "Review separation policy", assistant="never"),
+           "评审分离策略", "Review separation policy", assistant="never"),
     _entry("run.build.review-separation", "run.build", "group",
            "节点模型冲突", "Node model conflicts", assistant="never"),
     _entry("lab.review-separation", "page.lab", "group",
-           "审核分离状态", "Review separation status", assistant="never"),
+           "评审分离状态", "Review separation status", assistant="never"),
     _entry("run.signoff.review-separation", "run.signoff", "group",
-           "单次审核分离豁免", "One-time review separation waivers", assistant="never"),
+           "单次评审分离豁免", "One-time review separation waivers", assistant="never"),
     _entry("run.signoff.revise", "run.signoff", "dialog", "返修确认", "Confirm revision", assistant="never"),
     _entry("run.build.failure.retry-confirm", "run.build", "dialog", "重试失败任务确认", "Confirm retrying failed task", assistant="never"),
-    _entry("settings.project.diagnosis-confirm", "settings.project", "dialog", "诊断设置确认", "Confirm diagnosis settings", assistant="never"),
+    _entry("settings.project.diagnosis-confirm", "settings.workflow", "dialog", "诊断设置确认", "Confirm diagnosis settings", assistant="never"),
     _entry("blueprint.rfc.restore-confirm", "page.blueprint", "dialog", "恢复 RFC 确认", "Confirm RFC restore", assistant="never"),
 )
 
@@ -439,6 +482,7 @@ def parse_route(route: str, *, registry: Sequence[StudioLocation] = LOCATIONS) -
     if not isinstance(route, str) or not route:
         raise _invalid("expected a hash address")
     raw = route.removeprefix("#")
+    raw = MOVED_ADDRESSES.get(raw, raw)
     path, _, raw_query = raw.partition("?")
     page, params = _parse_page(raw, path.rstrip("/"), registry)
     if "recipeHash" in params:

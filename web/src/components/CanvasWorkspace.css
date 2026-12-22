@@ -34,6 +34,11 @@
   box-shadow: var(--shadow-md);
 }
 
+/* The library draws its control icons filled; this one is an outline. */
+.canvas-workspace .canvas-workspace__locate svg {
+  fill: none;
+}
+
 .canvas-workspace .react-flow__minimap {
   border: 1px solid var(--border-strong);
   border-radius: 0.875rem;

@@ -174,7 +174,7 @@ describe('the workbench with its real Workspace & tools wizard', () => {
     expect(propsOf(byClass('guided-setup__button--primary'))['data-primary']).toBeUndefined();
     expect(propsOf(byClass('guided-brainstorm__send'))['data-primary']).toBe('true');
     expect(server.calls.saveLastUsedLineup).toHaveBeenCalledOnce();
-    expect(container.textContent).toContain('/repo');
+    expect(propsOf(byClass('readiness-capsule__pill')).title).toContain('/repo');
 
     await act(async () => { (propsOf(byClass('readiness-capsule__pill')).onClick as () => void)(); });
     expectSheet(true);
@@ -195,6 +195,24 @@ describe('the workbench with its real Workspace & tools wizard', () => {
     expect(propsOf(byClass('readiness-capsule__pill'))['aria-expanded']).toBe(true);
     expect(byClass('readiness-capsule__reason').textContent).toContain('Version history is off for this folder');
     expect(server.calls.saveLastUsedLineup).not.toHaveBeenCalled();
+  });
+
+  test('closing the wizard leaves a page that says what is missing and leads back to it', async () => {
+    const server = fakeServer(session('setup'), { workspace: { ...repo, is_git_repo: false, branch: null, has_commits: false } });
+    await mountWorkbench(server);
+    const close = collectElements(sheet(), (el) => el.className.split(/\s+/).includes('sheet__close'))[0];
+    assert(close);
+    await pressWithKeyboard(close);
+    expectSheet(false);
+    const copy = MESSAGES.en.guided.m3.readiness;
+    const start = byClass('guided-workbench__start');
+    expect(start.textContent).toContain(copy.noGit);
+    expect(start.textContent).toContain(MESSAGES.en.guided.workbench.teamNotAccepted);
+    const [open] = visiblePrimaries();
+    assert(open);
+    expect(open.textContent).toBe(copy.openSetup);
+    await pressWithKeyboard(open);
+    expectSheet(true);
   });
 
   test('a restored Build session keeps its run and stage when no tool is ready, and does not open the wizard', async () => {

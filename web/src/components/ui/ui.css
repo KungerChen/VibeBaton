@@ -147,18 +147,34 @@
   color: var(--muted-foreground);
 }
 
-/* The native arrow hugs the right border and cannot be moved, so draw a chevron with the theme's muted color
-   (two 1.5px strokes) and keep the same inset as the text on the left. */
-.ui-select {
+/* One arrow for everything that drops down or folds: right while folded, down when open. It is an image, since a
+   select cannot hold an element. */
+.chevron,
+summary:not(.context-divider__summary)::before {
+  content: '';
+  display: inline-block;
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  background: var(--arrow) center no-repeat;
+  vertical-align: -0.0625rem;
+  transform: rotate(-90deg);
+  transition: transform 150ms;
+}
+
+.chevron[data-open='true'],
+details[open] > summary:not(.context-divider__summary)::before { transform: none; }
+
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { margin-inline-end: 0.5rem; }
+
+/* The extra :root outranks the padding and background of each page's own select class. */
+:root select {
   appearance: none;
   padding-inline-end: 2rem;
-  background-image:
-    linear-gradient(45deg, transparent calc(50% - 0.75px), var(--muted-foreground) calc(50% - 0.75px),
-      var(--muted-foreground) calc(50% + 0.75px), transparent calc(50% + 0.75px)),
-    linear-gradient(-45deg, transparent calc(50% - 0.75px), var(--muted-foreground) calc(50% - 0.75px),
-      var(--muted-foreground) calc(50% + 0.75px), transparent calc(50% + 0.75px));
-  background-position: right 0.95rem center, right calc(0.95rem - 5px) center;
-  background-size: 6px 6px;
+  background-image: var(--arrow);
+  background-position: right 0.75rem center;
   background-repeat: no-repeat;
 }
 
@@ -411,7 +427,8 @@
   position: fixed;
   inset-inline-end: 1rem;
   inset-block-end: 1rem;
-  z-index: 30;
+  /* 高过助手面板：一直留着的错误不能被它挡住。 */
+  z-index: 42;
   display: grid;
   gap: 0.5rem;
   width: min(23rem, calc(100% - 2rem));
@@ -431,6 +448,29 @@
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
   overflow-wrap: anywhere;
+}
+
+/* 错误会一直留着：可以点按钮、选中文字，太长时在框内滚动。 */
+.toast-host__item--err {
+  align-items: flex-start;
+  border-color: var(--status-failed-border);
+  pointer-events: auto;
+}
+
+.toast-host__item--err .toast-host__icon {
+  margin-top: 0.125rem;
+}
+
+.toast-host__message {
+  flex: 1;
+  min-width: 0;
+  max-height: 8rem;
+  overflow-y: auto;
+}
+
+.toast-host__close {
+  flex-shrink: 0;
+  margin: -0.25rem -0.5rem -0.25rem 0;
 }
 
 .toast-host__item--ok .toast-host__icon {
@@ -522,4 +562,31 @@
 
 :is(.ui-menu, .ui-segmented) button:disabled {
   color: var(--muted-foreground);
+}
+
+.page-error {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 1rem;
+  min-height: min(24rem, 100vh);
+  padding: 2rem 1rem;
+  color: var(--text-strong);
+  font-size: var(--fs-body);
+  text-align: center;
+}
+
+.page-error[hidden] {
+  display: none;
+}
+
+.page-error p {
+  margin: 0;
+}
+
+.page-error__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
 }

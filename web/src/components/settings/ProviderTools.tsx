@@ -1,5 +1,6 @@
 import './ProviderTools.css';
-import { Children, isValidElement, useRef, useState, type ReactNode } from 'react';
+import { CircleAlert, CircleCheck, CircleHelp } from 'lucide-react';
+import { Children, isValidElement, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   cliEntryReady,
   type BatonApiClient,
@@ -8,14 +9,16 @@ import {
   type ModelCatalogEntry,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { formatProviderDisplay, isDshProvider } from '../../i18n/presets';
+import { formatDshChannelLabel, formatProviderDisplay, isDshProvider } from '../../i18n/presets';
+import { notifyLandingData } from '../../lib/locationLanding';
 import type { CredentialStatus } from '../../types/graph';
 import type { DriverFilter } from '../guided/GuidedSetupStep';
 import { Button } from '../ui/button';
 import { Popover } from '../ui/Popover';
 import { Segmented } from '../ui/Segmented';
 import { CredentialRows, useCredentialStatuses, type CredentialSettingsProps } from './CredentialSettings';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SETTINGS_COPY } from './copy';
+import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 
 type Doctor = BatonApiClient['doctorRole'];
 type PillState = 'set' | 'unset' | 'unknown';
@@ -164,21 +167,111 @@ function DoctorCheck({ provider, check, locale }: { provider: string; check: Doc
   </SettingsRow>;
 }
 
-function DoctorCheckInline({ provider, check, locale }: { provider: string; check: Doctor; locale: Locale }) {
-  const copy = MESSAGES[locale].settings;
-  const [status, setStatus] = useState<'working' | 'doctorOk' | 'doctorFailed' | null>(null);
-  async function run() {
-    setStatus('working');
-    try { setStatus((await check({ provider })).ok ? 'doctorOk' : 'doctorFailed'); }
-    catch { setStatus('doctorFailed'); }
+type DoctorState = 'working' | 'doctorOk' | 'doctorFailed';
+
+/** The one line a card leads with: can this tool be used, and if not, what is missing. */
+interface CardStatus {
+  state: 'ok' | 'todo' | 'failed' | 'unknown';
+  label: string;
+  hint?: string;
+}
+
+const STATUS_ICONS = { ok: CircleCheck, todo: CircleAlert, failed: CircleAlert, unknown: CircleHelp } as const;
+
+function driverStatus(entry: CliScanEntry | undefined, canCheck: boolean, apiUsable: boolean, locale: Locale): CardStatus {
+  const copy = MESSAGES[locale].settings.providerCards;
+  if (!entry) return { state: 'unknown', label: copy.statusChecking };
+  if (cliEntryReady(entry)) {
+    return entry.auth_verified === true
+      ? { state: 'ok', label: copy.statusUsable }
+      : { state: 'unknown', label: copy.statusUnverified, hint: canCheck ? copy.hintUnverified : copy.hintUnverifiedNoCheck };
   }
+  if (apiUsable) return { state: 'ok', label: copy.statusViaApi, hint: copy.hintViaApi };
+  if (entry.status === 'ready') return { state: 'todo', label: copy.statusKeyMissing, hint: copy.hintKeyMissing };
+  return { state: 'todo', label: entry.status === 'installed_unauthenticated' ? copy.statusNeedsLogin : copy.statusMissing };
+}
+
+/** One tool or service: its status and check up front, everything else behind the details. */
+function ProviderCard({
+  id, ready, head, status: scanned, doctorProviders, check, resetKey, health: scannedHealth, facts, keys, keysFirst, extra, channels, catalogModels, locale,
+}: {
+  id: string;
+  ready: boolean;
+  head: ReactNode;
+  status: CardStatus;
+  doctorProviders: readonly string[];
+  check: Doctor | undefined;
+  /** A new scan or key makes earlier check results stale. */
+  resetKey: unknown;
+  /** What the scan says about reaching the tool; a check run here overrides it. Omitted for services without one. */
+  health?: PillState;
+  facts: ReactNode;
+  keys: ReactNode;
+  /** The key is what is missing, so it must not hide behind the details. */
+  keysFirst: boolean;
+  /** Settings of this provider only, shown with its keys. */
+  extra?: ReactNode;
+  channels: readonly string[];
+  catalogModels: readonly ModelCatalogEntry[];
+  locale: Locale;
+}) {
+  const settings = MESSAGES[locale].settings;
+  const copy = settings.providerCards;
+  const own = SETTINGS_COPY[locale].providers;
+  const [results, setResults] = useState<Record<string, DoctorState>>({});
+  // A check started before a new scan or key says nothing about what is set up now.
+  const round = useRef(0);
+  useEffect(() => { round.current += 1; setResults({}); }, [resetKey]);
+  async function run(provider: string) {
+    if (!check) return;
+    const started = round.current;
+    const put = (state: DoctorState) => { if (round.current === started) setResults((current) => ({ ...current, [provider]: state })); };
+    put('working');
+    try { put((await check({ provider })).ok ? 'doctorOk' : 'doctorFailed'); }
+    catch { put('doctorFailed'); }
+  }
+  const checked = Object.values(results);
+  const status: CardStatus = checked.includes('working') ? { state: 'unknown', label: copy.statusTesting }
+    : checked.includes('doctorFailed') ? { state: 'failed', label: copy.statusFailed, hint: copy.hintFailed }
+      : checked.includes('doctorOk') ? { state: 'ok', label: copy.statusUsable }
+        : scanned;
+  const Icon = STATUS_ICONS[status.state];
+  const health = scannedHealth && (checked.includes('doctorFailed') ? 'unset' : checked.includes('doctorOk') ? 'set' : scannedHealth);
   return (
-    <span className="provider-card__doctor" data-provider-doctor={provider}>
-      {status && <span role="status" className="settings-pill" data-state={status}>{copy[status]}</span>}
-      <Button size="sm" variant="outline" disabled={status === 'working'} aria-label={copy.doctor + ' ' + provider} onClick={run}>
-        {copy.layout.check}
-      </Button>
-    </span>
+    <article className="provider-card" data-provider-card={id} data-provider-ready={ready ? 'true' : 'false'}>
+      <div className="provider-card__main">
+        <div className="provider-card__head">{head}</div>
+        <div className="provider-card__verdict">
+          <div aria-live="polite">
+            <p className="provider-card__status" data-provider-status={status.state}>
+              <Icon size={14} aria-hidden="true" />{status.label}
+            </p>
+            {status.hint && <p className="provider-card__hint">{status.hint}</p>}
+          </div>
+          {check && doctorProviders.map((provider) => (
+            <Button key={provider} size="sm" variant="outline" data-provider-doctor={provider}
+              disabled={results[provider] === 'working'} aria-label={settings.doctor + ' ' + provider} onClick={() => void run(provider)}>
+              {settings.layout.check}{doctorProviders.length > 1 && ` · ${formatDshChannelLabel(provider, locale)}`}
+            </Button>
+          ))}
+        </div>
+      </div>
+      {keysFirst && keys}
+      <details className="provider-card__details">
+        <summary>{ready ? own.manage : own.setUp}</summary>
+        <div className="provider-card__status-row">
+          {facts}
+          {health && (
+            <span className="settings-pill" data-provider-health={health} data-state={health}>
+              {health === 'set' ? copy.healthVerified : health === 'unset' ? copy.healthOffline : copy.healthUnchecked}
+            </span>
+          )}
+        </div>
+        {!keysFirst && keys}
+        {extra}
+        <ChannelSummaryList channels={channels} catalogModels={catalogModels} locale={locale} />
+      </details>
+    </article>
   );
 }
 
@@ -205,60 +298,6 @@ function maskedKeyPresentation(
   return present.includes(key)
     ? { state: 'set', label: settings.set }
     : { state: 'unset', label: settings.unset };
-}
-
-function ProviderKeyPopover({
-  cardId,
-  keys,
-  locale,
-  credentials,
-  statuses,
-  onStatuses,
-}: {
-  cardId: string;
-  keys: readonly string[];
-  locale: Locale;
-  credentials: CredentialSettingsProps & { onSaved(): void };
-  statuses: CredentialStatus[];
-  onStatuses(statuses: CredentialStatus[]): void;
-}) {
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const copy = MESSAGES[locale].settings.providerCards;
-  return (
-    <>
-      <Button
-        ref={triggerRef}
-        size="xs"
-        variant="outline"
-        aria-expanded={open}
-        data-provider-key-trigger={cardId}
-        onClick={() => setOpen((current) => !current)}
-      >
-        {copy.manageKey}
-      </Button>
-      <Popover
-        open={open}
-        anchorRef={triggerRef}
-        onClose={() => setOpen(false)}
-        className="provider-card__popover"
-        data-provider-key-popover={cardId}
-      >
-        <div className="provider-card__popover-head">
-          <span className="provider-card__popover-title">{copy.apiKeyLabel}</span>
-          <Button size="xs" variant="ghost" onClick={() => setOpen(false)}>{copy.closeKeyPopover}</Button>
-        </div>
-        <CredentialRows
-          client={credentials.client}
-          onToast={credentials.onToast}
-          statuses={statuses}
-          onStatuses={onStatuses}
-          onSaved={credentials.onSaved}
-          keys={keys}
-        />
-      </Popover>
-    </>
-  );
 }
 
 function ChannelModelsPopover({
@@ -424,18 +463,33 @@ export interface ProviderToolsProps {
   catalogModels?: readonly ModelCatalogEntry[];
   /** Configured provider channels in baton.toml (CLI and HTTP). */
   configuredProviders?: readonly string[];
+  /** Settings only: the OpenCode account panel for its card, and the provider the user adds. */
+  openCode?: ReactNode;
+  custom?: { ready: boolean; card: ReactNode };
   children: ReactNode;
 }
 
 export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, scanning, onScan,
   onSyncModels, syncingModels = false, onCollapse,
   providersOnly, driverFilter, setDriverFilter, envKeys, present, credentials, doctorProviders, doctorRole,
-  catalogModels = [], configuredProviders = [], children }: ProviderToolsProps) {
+  catalogModels = [], configuredProviders = [], openCode, custom, children }: ProviderToolsProps) {
   const copy = MESSAGES[locale].guided.setup;
   const settings = MESSAGES[locale].settings;
   const cardCopy = settings.providerCards;
   const keys = new Set(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY', 'OPENCODE_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', ...envKeys]);
-  const [statuses, setStatuses] = useCredentialStatuses(credentials?.client);
+  const [statuses, setStatuses, keyLoad] = useCredentialStatuses(credentials?.client);
+  // A link to a key waits for the list; let it try again once the list is there.
+  useEffect(() => { notifyLandingData(); }, [statuses, keyLoad.failed]);
+  // A key saved in the list below changes which tools are ready.
+  const seenStatuses = useRef(statuses);
+  useEffect(() => {
+    if (providersOnly && seenStatuses.current && statuses !== seenStatuses.current) credentials?.onSaved();
+    seenStatuses.current = statuses;
+  }, [statuses]);
+  /** The keys of one card, each typed right where its provider is. */
+  const editableKeys = (keys: readonly string[]) => credentials && statuses && keys.length > 0
+    && <div className="settings-card"><CredentialRows client={credentials.client} onToast={credentials.onToast} statuses={statuses} onStatuses={setStatuses} keys={keys} /></div>;
+  const shownKeys = new Set(['OPENCODE_API_KEY', 'VIBEBATON_ASSISTANT_API_KEY']);
   const readOnlyRow = (key: string) => {
     const configured = present?.includes(key);
     return <SettingsRow key={key} label={<code>{key}</code>}>
@@ -450,6 +504,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
   const coveredProviders = new Set<string>();
   const coveredDoctorProviders = new Set<string>();
 
+  const missing = new Set(driverItems.filter(({ entry }) => entry?.status === 'missing' || entry?.status === 'prereq_missing').map(({ driver }) => driver.id));
   const driverCards = providersOnly
     ? driverItems.map(({ driver, entry, element }) => {
       const channels = channelsForDriver(driver, configuredProviders, catalogModels);
@@ -459,6 +514,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
       const hasHttpChannel = channels.some((pid) => providerTransport(pid) === 'http');
       const cardEnvKeys = [...new Set([
         ...driver.env_keys,
+        ...(driver.id === 'claude' ? ['CLAUDE_CODE_OAUTH_TOKEN'] : []),
         ...channels
           .map((pid) => HTTP_PROVIDER_ENV_KEYS[pid])
           .filter((key): key is string => Boolean(key)),
@@ -473,30 +529,29 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
           ? 'unset'
           : 'unknown';
       const managedKeys = statuses
-        ? cardEnvKeys.filter((key) => statuses.some((status) => status.provider_key === key))
+        ? cardEnvKeys.filter((key) => !shownKeys.has(key) && statuses.some((status) => status.provider_key === key))
         : [];
+      for (const key of managedKeys) shownKeys.add(key);
       const cardDoctorProviders = doctorRole
         ? channels.filter((pid) => doctorSet.has(pid))
         : [];
       for (const pid of cardDoctorProviders) coveredDoctorProviders.add(pid);
-      const healthPill = cliReady
-        ? entry?.auth_verified === true
-          ? { state: 'set' as const, label: cardCopy.healthVerified }
-          : { state: 'unknown' as const, label: cardCopy.healthUnchecked }
-        : entry
-          ? { state: 'unset' as const, label: cardCopy.healthOffline }
-          : null;
+      const apiUsable = channels.some((pid) => providerTransport(pid) === 'http' && configuredProviders.includes(pid)
+        && keyViews.some((item) => item.key === HTTP_PROVIDER_ENV_KEYS[pid] && item.state === 'set'));
+      const health: PillState | undefined = cliReady ? (entry?.auth_verified === true ? 'set' : 'unknown') : entry ? 'unset' : undefined;
 
       return (
-        <article
+        <ProviderCard
           key={driver.id}
-          className="provider-card"
-          data-provider-card={driver.id}
-          data-provider-ready={cliReady ? 'true' : 'false'}
-        >
-          <ul className="provider-card__driver-list">{element}</ul>
-
-          <div className="provider-card__status-row">
+          id={driver.id}
+          ready={cliReady || apiUsable}
+          head={<ul className="provider-card__driver-list">{element}</ul>}
+          status={driverStatus(entry, cardDoctorProviders.length > 0, apiUsable, locale)}
+          doctorProviders={cardDoctorProviders}
+          check={doctorRole}
+          resetKey={entry}
+          health={health}
+          facts={<>
             {hasCliChannel && (
               <span
                 className="settings-pill"
@@ -515,21 +570,10 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
                 {httpState === 'set' ? cardCopy.httpReady : httpState === 'unset' ? cardCopy.httpUnset : cardCopy.httpUnknown}
               </span>
             )}
-            {healthPill && (
-              <span
-                className="settings-pill"
-                data-provider-health={healthPill.state}
-                data-state={healthPill.state}
-              >
-                {healthPill.label}
-              </span>
-            )}
-            {doctorRole && cardDoctorProviders.map((provider) => (
-              <DoctorCheckInline key={provider} provider={provider} check={doctorRole} locale={locale} />
-            ))}
-          </div>
-
-          {cardEnvKeys.length > 0 && (
+          </>}
+          keysFirst={entry?.status === 'ready' && !cliReady}
+          extra={driver.id === 'opencode' && openCode}
+          keys={managedKeys.length > 0 ? editableKeys(managedKeys) : cardEnvKeys.length > 0 && driver.id !== 'opencode' && (
             <div className="provider-card__keys">
               <div className="provider-card__key-list">
                 {keyViews.map(({ key, state, label }) => (
@@ -539,21 +583,12 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
                   </span>
                 ))}
               </div>
-              {credentials && statuses && managedKeys.length > 0 && (
-                <ProviderKeyPopover
-                  cardId={driver.id}
-                  keys={managedKeys}
-                  locale={locale}
-                  credentials={credentials}
-                  statuses={statuses}
-                  onStatuses={setStatuses}
-                />
-              )}
             </div>
           )}
-
-          <ChannelSummaryList channels={channels} catalogModels={catalogModels} locale={locale} />
-        </article>
+          channels={channels}
+          catalogModels={catalogModels}
+          locale={locale}
+        />
       );
     })
     : [];
@@ -573,43 +608,44 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
     const transport = providerTransport(provider);
     const envKey = HTTP_PROVIDER_ENV_KEYS[provider];
     const keyView = envKey ? maskedKeyPresentation(envKey, statuses, present, locale) : null;
-    const managed = Boolean(envKey && statuses?.some((status) => status.provider_key === envKey));
+    const managed = Boolean(envKey && !shownKeys.has(envKey) && statuses?.some((status) => status.provider_key === envKey));
+    if (managed) shownKeys.add(envKey);
     const hasDoctor = Boolean(doctorRole && doctorSet.has(provider));
     if (hasDoctor) coveredDoctorProviders.add(provider);
 
+    const status: CardStatus = keyView?.state === 'set' ? { state: 'unknown', label: cardCopy.statusKeySet, hint: hasDoctor ? cardCopy.hintKeySet : undefined }
+      : keyView?.state === 'unset' ? { state: 'todo', label: cardCopy.statusKeyMissing, hint: cardCopy.hintKeyMissing }
+        : { state: 'unknown', label: hasDoctor ? cardCopy.statusUntested : cardCopy.statusUnknown };
     return (
-      <article
+      <ProviderCard
         key={provider}
-        className="provider-card provider-card--standalone"
-        data-provider-card={provider}
-        data-provider-ready={keyView?.state === 'set' ? 'true' : 'false'}
-      >
-        <div className="provider-card__standalone-head">
+        id={provider}
+        ready={keyView?.state === 'set'}
+        head={(
           <div className="provider-card__standalone-title">
             <span className="provider-card__name">{formatProviderDisplay(provider)}</span>
             <code className="provider-card__id">{provider}</code>
           </div>
-          <div className="provider-card__channel-metrics">
-            {transport === 'http' ? (
-              <span
-                className="settings-pill"
-                data-provider-readiness="http"
-                data-state={keyView?.state ?? 'unknown'}
-              >
-                {keyView?.state === 'set' ? cardCopy.httpReady : keyView?.state === 'unset' ? cardCopy.httpUnset : cardCopy.httpUnknown}
-              </span>
-            ) : (
-              <span className="settings-pill" data-provider-readiness="cli" data-state="unknown">
-                {cardCopy.channelCli}
-              </span>
-            )}
-            {hasDoctor && doctorRole && (
-              <DoctorCheckInline provider={provider} check={doctorRole} locale={locale} />
-            )}
-          </div>
-        </div>
-
-        {envKey && keyView && (
+        )}
+        status={status}
+        doctorProviders={hasDoctor ? [provider] : []}
+        check={doctorRole}
+        resetKey={keyView?.state}
+        facts={transport === 'http' ? (
+          <span
+            className="settings-pill"
+            data-provider-readiness="http"
+            data-state={keyView?.state ?? 'unknown'}
+          >
+            {keyView?.state === 'set' ? cardCopy.httpReady : keyView?.state === 'unset' ? cardCopy.httpUnset : cardCopy.httpUnknown}
+          </span>
+        ) : (
+          <span className="settings-pill" data-provider-readiness="cli" data-state="unknown">
+            {cardCopy.channelCli}
+          </span>
+        )}
+        keysFirst={keyView?.state === 'unset'}
+        keys={managed ? editableKeys([envKey]) : envKey && keyView && (
           <div className="provider-card__keys">
             <div className="provider-card__key-list">
               <span className="provider-card__key-item">
@@ -617,33 +653,68 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
                 <span className="settings-pill" data-provider-key={envKey} data-state={keyView.state}>{keyView.label}</span>
               </span>
             </div>
-            {credentials && statuses && managed && (
-              <ProviderKeyPopover
-                cardId={provider}
-                keys={[envKey]}
-                locale={locale}
-                credentials={credentials}
-                statuses={statuses}
-                onStatuses={setStatuses}
-              />
-            )}
           </div>
         )}
-
-        <ChannelSummaryList channels={[provider]} catalogModels={catalogModels} locale={locale} />
-      </article>
+        channels={[provider]}
+        catalogModels={catalogModels}
+        locale={locale}
+      />
     );
   });
 
   const remainingDoctorProviders = (doctorProviders ?? []).filter((provider) => !coveredDoctorProviders.has(provider));
 
+  if (providersOnly) {
+    const own = SETTINGS_COPY[locale].providers;
+    const cards = [...driverCards.filter((card) => !missing.has(card.key ?? '')), ...standaloneCards];
+    const connected = cards.filter((card) => card.props.ready);
+    const waiting = cards.filter((card) => !card.props.ready);
+    const otherKeys = (statuses ?? []).map(({ provider_key }) => provider_key).filter((key) => !shownKeys.has(key));
+    return <>
+      <section id="settings-tools" className="settings-group provider-tools" data-provider-cards="true">
+        <div className="settings-group__head provider-tools__toolbar">
+          <h3>{own.connected}{connected.length > 0 && ` (${connected.length + (custom?.ready ? 1 : 0)})`}</h3>
+          <div className="guided-setup__actions">
+            <Button size="sm" variant="ghost" disabled={isBusy} onClick={onScan}>{scanning ? copy.scanning : copy.rescan}</Button>
+            {onSyncModels && <Button size="sm" variant="ghost" disabled={isBusy} onClick={onSyncModels}>
+              {syncingModels ? copy.syncingModels : copy.syncModels}</Button>}
+          </div>
+        </div>
+        {scanning && <div className="guided-setup__progress-wrap" role="status" aria-live="polite">
+          <div className="guided-setup__progress" aria-hidden="true"><div className="guided-setup__progress-bar" /></div>
+          <span className="guided-setup__progress-text">{copy.scanning}</span>
+        </div>}
+        <div className="provider-cards" data-provider-card-grid="true">
+          {connected}
+          {custom?.ready && custom.card}
+          {!connected.length && !custom?.ready && !scanning && <p className="settings-placeholder">{own.noneConnected}</p>}
+        </div>
+      </section>
+      <section id="settings-credentials" className="settings-group provider-tools" data-settings-loading={credentials && !statuses && !keyLoad.failed ? 'true' : undefined}>
+        <div className="settings-group__head"><h3>{own.available}</h3></div>
+        {credentials && !statuses && <div className="settings-card"><SettingsLoadState failed={keyLoad.failed}
+          message={own.keysFailed} onRetry={keyLoad.retry} /></div>}
+        <div className="provider-cards">
+          {waiting}
+          {custom && !custom.ready && custom.card}
+          {editableKeys(otherKeys)}
+        </div>
+        {missing.size > 0 && <details className="provider-tools__missing" data-provider-missing="true">
+          <summary>{cardCopy.notInstalled(missing.size)}</summary>
+          <div className="provider-cards">{driverCards.filter((card) => missing.has(card.key ?? ''))}</div>
+        </details>}
+        {nonDriverChildren.length > 0 && <ul className="guided-setup__drivers">{nonDriverChildren}</ul>}
+      </section>
+      {doctorRole && remainingDoctorProviders.length > 0 && (
+        <SettingsGroup title={settings.doctor} scope="project" note={settings.layout.doctorHelp}>
+          {remainingDoctorProviders.map((provider) => <DoctorCheck key={provider} provider={provider} check={doctorRole} locale={locale} />)}
+        </SettingsGroup>
+      )}
+    </>;
+  }
   return <>
       {showDrivers ? (
-        <section
-          id={providersOnly ? 'settings-tools' : undefined}
-          className={providersOnly ? 'guided-setup__card provider-tools' : 'guided-setup__card'}
-          data-provider-cards={providersOnly ? 'true' : undefined}
-        >
+        <section className="guided-setup__card">
           <div className="guided-setup__row guided-setup__row--spread guided-setup__row--wrap provider-tools__toolbar">
             <div className="guided-setup__title-group">
               <h3 className="guided-setup__title">{copy.aiTools}</h3>
@@ -660,7 +731,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
                   {syncingModels ? copy.syncingModels : copy.syncModels}
                 </Button>
               ) : null}
-              {!providersOnly && readyCount > 0 ? (
+              {readyCount > 0 ? (
                 <Button size="sm" variant="outline" onClick={onCollapse}>
                   {MESSAGES[locale].glossary.close}
                 </Button>
@@ -696,29 +767,14 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
               <span className="guided-setup__progress-text">{copy.scanning}</span>
             </div>
           ) : null}
-          {providersOnly ? (
-            <>
-              {(driverCards.length > 0 || standaloneCards.length > 0) && (
-                <div className="provider-cards" data-provider-card-grid="true">
-                  {driverCards}
-                  {standaloneCards}
-                </div>
-              )}
-              {nonDriverChildren.length > 0 && (
-                <ul className="guided-setup__drivers">{nonDriverChildren}</ul>
-              )}
-            </>
-          ) : (
-            <ul className="guided-setup__drivers">{children}</ul>
-          )}
+          <ul className="guided-setup__drivers">{children}</ul>
         </section>
       ) : null}
-      {/* Settings has its own credentials editor; the blueprint setup keeps its key list and order, editing the keys Studio keeps. */}
-      {!providersOnly && <SettingsGroup title={settings.env} note={settings.envHelp}>
+      <SettingsGroup title={settings.env} note={settings.envHelp}>
         {credentials && statuses ? <CredentialRows client={credentials.client} onToast={credentials.onToast}
           statuses={statuses} onStatuses={setStatuses} onSaved={credentials.onSaved}
           keys={[...keys]} renderOther={readOnlyRow} /> : [...keys].map(readOnlyRow)}
-      </SettingsGroup>}
+      </SettingsGroup>
       {doctorRole && remainingDoctorProviders.length > 0 && (
         <SettingsGroup title={settings.doctor} scope="project" note={settings.layout.doctorHelp}>
           {remainingDoctorProviders.map((provider) => (

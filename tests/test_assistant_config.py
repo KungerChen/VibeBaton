@@ -61,6 +61,20 @@ class TestAssistantConfig(unittest.TestCase):
         })
         self.assertEqual(list(self.config_path.parent.iterdir()), [self.config_path])
 
+    def test_the_custom_provider_survives_choosing_another_one_and_reads_older_files(self) -> None:
+        address = {"base_url": "https://gateway.example.test/v1", "headers": {"X-Client": "studio"}}
+        old = AssistantConfig.from_dict({"mode": "api", "api": {"source": "custom", "model": "a", **address}})
+        self.assertEqual(old.to_dict()["custom"], {**address, "models": []})
+        document = old.to_dict()
+        document["api"] = {"source": "openai_http", "model": "b"}
+        other = AssistantConfig.from_dict(document)
+        self.assertEqual((other.api.source, other.api.base_url), ("openai_http", ""))
+        document = other.to_dict()
+        document["api"]["source"] = "custom"
+        back = AssistantConfig.from_dict(document)
+        self.assertEqual((back.api.base_url, back.api.headers), tuple(address.values()))
+        self.assertNotIn("custom", AssistantConfig().to_dict())
+
     def test_replace_failure_preserves_previous_file_and_removes_temporary_file(self) -> None:
         assistant_config.save(AssistantConfig(mode="cli"), self.config_path)
         previous = self.config_path.read_bytes()

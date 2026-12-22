@@ -277,7 +277,7 @@ describe('Enhanced Markdown parser and renderer', () => {
     expect(formatted).toContain('\n````\n\n## Milestone Gate Commands');
     const html = renderToStaticMarkup(createElement(MarkdownView, { markdown: formatted }));
     expect(html).toContain('class="markdown-view__code-tag">json<');
-    expect(html).toContain('&quot;verdict&quot;: &quot;MAJOR_REWORK&quot;');
+    expect(html.replace(/<span data-code="\w+">([\s\S]*?)<\/span>/g, '$1')).toContain('&quot;verdict&quot;: &quot;MAJOR_REWORK&quot;');
 
     const alreadyFenced = [
       '## Blocking Feedback',

@@ -1,0 +1,79 @@
+"""The default project and the movable data folder."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from vibebaton import credentials, studio_launcher, studio_settings, studio_storage
+
+
+class StudioStorageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.home, self.project = self.root / "home", self.root / "project"
+        for folder in (self.home / ".vibebaton", self.project):
+            folder.mkdir(parents=True)
+        home = patch.object(Path, "home", return_value=self.home)
+        home.start()
+        self.addCleanup(home.stop)
+        self.keys = self.home / ".vibebaton/credentials.json"
+        self.keys.write_text('{"OPENAI_API_KEY": "old"}', encoding="utf-8")
+
+    def move(self, target: Path | None) -> None:
+        studio_storage.move_data_dir(credentials.default_credentials_path(), None if target is None else str(target), self.project)
+
+    def test_the_data_folder_moves_by_copy_and_back_again(self) -> None:
+        (self.home / ".vibebaton/cache").mkdir()
+        (self.home / ".vibebaton/cache/a.json").write_text("{}", encoding="utf-8")
+        target = self.root / "elsewhere"
+        self.move(target)
+        self.assertEqual(credentials.default_credentials_path(), target / "credentials.json")
+        self.assertEqual(studio_storage.expand("~/.vibebaton/pricing_cache.json"), target / "pricing_cache.json")
+        self.assertTrue((target / "cache/a.json").is_file())
+        self.assertTrue(self.keys.is_file(), "running jobs keep reading the old folder")
+
+        (target / "credentials.json").write_text('{"OPENAI_API_KEY": "new"}', encoding="utf-8")
+        self.move(None)
+        self.assertEqual(credentials.default_credentials_path(), self.keys)
+        self.assertEqual(json.loads(self.keys.read_text(encoding="utf-8")), {"OPENAI_API_KEY": "new"})
+        [backup] = (self.home / ".vibebaton").glob("backup-*")
+        self.assertIn("old", (backup / "credentials.json").read_text(encoding="utf-8"))
+
+    def test_a_folder_that_could_leak_or_loop_is_refused(self) -> None:
+        (self.root / "repo/.git").mkdir(parents=True)
+        for target in (self.project / "data", self.root / "repo/data", self.home / ".vibebaton/inner", self.home, self.keys.parent):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                self.move(target)
+        self.assertEqual(credentials.default_credentials_path(), self.keys)
+
+    def test_a_missing_data_folder_falls_back_to_the_default_one(self) -> None:
+        (self.home / ".vibebaton/data_location.json").write_text(json.dumps({"data_dir": str(self.root / "gone")}), encoding="utf-8")
+        self.assertEqual(studio_storage.data_dir(), self.home / ".vibebaton")
+
+    def test_the_launcher_opens_the_default_project_but_a_restart_keeps_the_open_one(self) -> None:
+        other = self.root / "other"
+        opened = []
+        with patch.object(studio_launcher, "launch_studio", side_effect=lambda **kwargs: opened.append(kwargs["repo_path"]) or 0):
+            studio_launcher.main(["--repo", str(other)])
+            studio_storage.save_default_workspace(self.keys, str(self.project))
+            studio_launcher.main(["--repo", str(other)])
+            studio_launcher.main(["--repo", str(other), "--restart"])
+            studio_storage.save_default_workspace(self.keys, None)
+            studio_launcher.main(["--repo", str(other)])
+        self.assertEqual(opened, [other, self.project, other, other])
+
+    def test_the_default_project_must_exist_and_keeps_other_settings(self) -> None:
+        studio_settings.save(self.keys, 30)
+        for value in ("relative", str(self.root / "missing"), 3):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                studio_storage.save_default_workspace(self.keys, value)
+        studio_storage.save_default_workspace(self.keys, str(self.project))
+        self.assertEqual(studio_settings.load(self.keys)["cli_scan_cache_minutes"], 30)
+        self.assertEqual(studio_storage.describe(self.keys)["default_workspace"], str(self.project))
+
+
+if __name__ == "__main__":
+    unittest.main()

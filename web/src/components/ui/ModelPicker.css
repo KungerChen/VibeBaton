@@ -42,10 +42,6 @@
   white-space: nowrap;
 }
 
-.model-picker__caret {
-  color: var(--muted-foreground);
-}
-
 .model-picker__popover {
   display: grid;
   gap: 0.25rem;

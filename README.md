@@ -150,11 +150,11 @@ What goes wrong when several agents share one repository, and what VibeBaton doe
 
 ### Approval Policy
 
-Choose how often a run stops to ask you: `step_by_step`, `smart_guard`, `final_gate_only`, or custom gates. Set the project default in **Settings → Project** (`#/settings/project`), override it per launch in **Blueprint**, or switch mid-run in **Build**. An eligible decision can be authorized once for the rest of the run, covering later decisions of the same kind. Merges into `main` always require explicit human approval, and a milestone's deferred scope items link back to the gate receipts of the milestone that closes them.
+Choose how often a run stops to ask you: `step_by_step`, `smart_guard`, `final_gate_only`, or custom gates. Set the project default in **Settings → Workflow** (`#/settings/workflow`), override it per launch in **Blueprint**, or switch mid-run in **Build**. An eligible decision can be authorized once for the rest of the run, covering later decisions of the same kind. Merges into `main` always require explicit human approval, and a milestone's deferred scope items link back to the gate receipts of the milestone that closes them.
 
 ### Remote Pairing & Mobile Workbench
 
-1. Enable **Settings → This device → Remote & Mobile Access**.
+1. Enable **Settings → Remote control** (`#/settings/remote`).
 2. Start Studio on a non-loopback interface with `baton ui --host 0.0.0.0`, or reverse-proxy HTTPS / Tailscale to `127.0.0.1`.
 3. On the phone, scan the QR code (an inline SVG generated with the standard library only) and enter the 12-character one-time code.
 
@@ -165,7 +165,7 @@ Choose how often a run stops to ask you: `step_by_step`, `smart_guard`, `final_g
 
 ### Studio Assistant, Glossary & Workflow Lab
 
-- **Studio Assistant (`Ctrl+/`)**: Answers questions about the project and its runs from workspace records, over a verified HTTP endpoint or a read-only CLI. It can propose 13 allowlisted operations; each needs a server-generated confirmation card and is checked against workspace and engine-state boundaries. Project memory and redacted chat exports live under `<repo>/.baton/assistant/` (`memory.json`, `logs/*.jsonl`, gitignored); the assistant persona is stored per device.
+- **Studio Assistant (`Ctrl+/`)**: Opens from the top bar in a panel you can drag anywhere. It answers questions about the project and its runs from workspace records, over a verified HTTP endpoint or a read-only CLI. It can propose 13 allowlisted operations; each needs a server-generated confirmation card and is checked against workspace and engine-state boundaries. Project memory and redacted chat exports live under `<repo>/.baton/assistant/` (`memory.json`, `logs/*.jsonl`, gitignored); the persona, custom instructions and the usage totals per model are kept on this computer and cover every project.
 - **Tech Glossary, Term Lens & Command Palette**: 220+ bilingual `EN | 中文` engineering and VibeBaton terms, searchable from the Glossary drawer or the **Ctrl+K** palette, with optional inline **Term Lens** highlights (`Alt+T`). Studio routes are declared once in `src/vibebaton/studio_locations.py`.
 - **Workflow Lab (`#/lab`)**: Previews 8 built-in presets, validates custom node topologies offline, exports and imports `#recipe=` links, and runs the **Case Replay Player** over sanitized `.baton-case.json` archives (`baton export-case`).
 
@@ -187,7 +187,7 @@ These GIFs were recorded on the `v1.0.4` Workflow Lab shell; the features remain
 <details>
 <summary>Worktree Presets (<code>[worktree]</code>)</summary>
 
-Share large dependency directories (for example `web/node_modules`) with every task worktree through NTFS junctions or symlinks, and copy untracked config templates (for example `.env`) into them. Edit in `.baton/baton.toml` or **Settings → Project**:
+Share large dependency directories (for example `web/node_modules`) with every task worktree through NTFS junctions or symlinks, and copy untracked config templates (for example `.env`) into them. Edit in `.baton/baton.toml` or **Settings → Workflow**:
 ```toml
 [worktree]
 shared_dirs = ["web/node_modules"]

@@ -236,6 +236,7 @@ describe('OpenCodeApiSettings', () => {
     expect(collectElements(keySection, (el) => el.hasAttribute('data-credential-input'))).toHaveLength(0);
 
     await click(byAttr(keySection, 'data-credential-clear'));
+    await click(byAttr(keySection, 'data-confirm-action'));
     expect(credentialClient.saveCredentials).toHaveBeenLastCalledWith({ OPENCODE_API_KEY: '' });
     expect(onModelsChanged).toHaveBeenCalledTimes(2);
     expect(client.getUsage).toHaveBeenCalledTimes(2);

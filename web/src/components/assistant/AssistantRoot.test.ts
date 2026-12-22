@@ -1271,7 +1271,7 @@ describe('AssistantRoot integration', () => {
   });
 
   test.each(['before', 'after'] as const)('keeps the assistant and manual limit edits when saving %s the refresh', async (saveTiming) => {
-    const { render, launcher, click, find } = setup('#/settings/project');
+    const { render, launcher, click, find } = setup('#/settings/workflow');
     loadedWorkspace = FIRST_WORKSPACE;
     const baseline = { max_invocations: 25, max_model_minutes: 0, max_reported_cost_usd: 5 };
     let limits = { ...baseline };
@@ -1308,6 +1308,8 @@ describe('AssistantRoot integration', () => {
     vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
     await act(async () => { assistantStore.newConversation(); });
     await render(createElement(App));
+    // The settings pages load on demand.
+    await act(async () => { await import('../settings/SettingsCentre'); });
     const calls = (path: string) => fetch.mock.calls.filter(([url]) => url === path);
     const field = (key: string) => find(`[data-limit-field="${key}"]`);
     const minutes = field('max_model_minutes');
@@ -1327,7 +1329,8 @@ describe('AssistantRoot integration', () => {
     await act(async () => { await assistantStore.send('Lower the invocation ceiling'); });
     let deliverConfig: (() => void) | undefined;
     if (saveTiming === 'before') delayNextConfigRead = new Promise<void>((resolve) => { deliverConfig = resolve; });
-    await click(find('[data-primary="true"]'));
+    // The unsaved limit keeps the settings save bar up, which has a primary of its own.
+    await click(firstButton(find('[data-card-status="pending"]'))!);
 
     expect(find('[data-card-status="executed"]')).toBeTruthy();
     expect(calls('/api/config/roles')).toHaveLength(readsBefore + 1);
@@ -1679,6 +1682,54 @@ describe('docked panel width', () => {
     expect(handle.getAttribute('aria-valuenow')).toBe('480');
   });
 
+  test('the title bar and the grip move the panel, which stays in the window and remembers its place', async () => {
+    const { render, click, launcher, find, press, document } = setup();
+    const saved = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => { saved.set(key, value); }, removeItem: (key: string) => { saved.delete(key); } });
+    const store = createAssistantStore();
+    store.setConnection(resolveAssistantConnection(CONFIG, READY_CLI));
+    await render(createElement(AssistantRoot, { store, locale: 'en' }));
+    await click(launcher());
+    const surface = find('.assistant-root__surface');
+    let box = { left: 944, top: 164, right: 1424, bottom: 864, width: 480, height: 700 };
+    const holdPanel = vi.fn();
+    Object.assign(surface, { setPointerCapture: holdPanel, getBoundingClientRect: () => box });
+    Object.assign(surface.parentNode as object, { getBoundingClientRect: () => ({ left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 }) });
+    const drag = (target: { dispatchEvent(event: Event): boolean }, type: string, clientX: number, clientY: number) => act(async () => {
+      target.dispatchEvent(Object.assign(new Event(type, { bubbles: true, cancelable: true }), { pointerId: 3, button: 0, clientX, clientY }));
+    });
+    const place = () => saved.get('vibebaton.assistant.position');
+    const header = find('.assistant-panel__header');
+    Object.assign(header, { setPointerCapture: vi.fn() });
+    await drag(header, 'pointerdown', 1000, 180);
+    await drag(header, 'pointermove', 1001, 181);
+    await drag(header, 'pointerup', 1001, 181);
+    expect(place()).toBeUndefined();
+    await drag(header, 'pointerdown', 1000, 180);
+    await drag(header, 'pointermove', 800, 230);
+    await drag(header, 'pointerup', 800, 230);
+    expect(JSON.parse(place()!)).toEqual({ end: 216, top: 214 });
+    expect(surface.getAttribute('data-moved')).toBe('true');
+    // The browser reports a double click on the element that holds the pointer, so that must be the title bar.
+    expect(holdPanel).not.toHaveBeenCalled();
+    await act(async () => { header.dispatchEvent(new Event('dblclick', { bubbles: true })); });
+    expect(place()).toBeUndefined();
+    expect(surface.hasAttribute('data-moved')).toBe(false);
+    box = { ...box, left: 744, right: 1224, top: 214 };
+    await drag(header, 'pointerdown', 800, 230);
+    await drag(header, 'pointermove', -5000, 5000);
+    await drag(header, 'pointerup', -5000, 5000);
+    expect(JSON.parse(place()!)).toEqual({ end: 952, top: 572 });
+    await click(find('.assistant-root__move'));
+    await press('ArrowUp');
+    expect(JSON.parse(place()!)).toEqual({ end: 216, top: 198 });
+    await press('Home');
+    expect(place()).toBeUndefined();
+    expect(surface.hasAttribute('data-moved')).toBe(false);
+    expect(document.activeElement).toBe(find('.assistant-root__move'));
+  });
+
   test('keeps the resize range at 320–480 px', async () => {
     const { clampPanelWidth } = await import('./AssistantRoot');
     expect(clampPanelWidth(200, 1600)).toBe(320);
@@ -1735,8 +1786,9 @@ describe('docked panel width', () => {
     expect(css).toContain('.guided-workbench__session-bar');
     expect(css).toContain('--assistant-surface-top-measured');
     expect(css).toContain(".assistant-root__surface[data-entering='true']");
-    expect(css).toMatch(/\.glossary-drawer\s*>\s*\.assistant-root\s*\{[^}]*--assistant-launcher-bottom:\s*var\(--assistant-inset\)/);
-    expect(css).toContain('#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open=\'true\']) .glossary-drawer > .assistant-root');
+    // The top bar has the button. Over a dialog, such as the glossary, the floating one keeps its default corner.
+    expect(css).toContain(':root:has(.header-bar__assistant) :not(dialog) > .assistant-root > .assistant-root__launcher { display: none; }');
+    for (const rule of css.match(/^#root:has\(.*\.bottom-dock.*$/gm) ?? []) expect(rule).toContain(':not(dialog) > .assistant-root');
     expect(css).not.toMatch(/\.glossary-drawer:has\(>\s*\.assistant-root\)/);
     expect(inboxCss).toContain('.decision-inbox__popover');
     expect(inboxCss).not.toContain("#root:has(.assistant-root[data-open='true']) .decision-inbox__popover");

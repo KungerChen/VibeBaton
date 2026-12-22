@@ -31,6 +31,10 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
   const executable = !children && !!client && !busy && !remote && plan?.state === 'ready'
     && plan.can_execute === true && plan.action !== 'manual' && !!plan.plan_id.trim();
 
+  // 不能自动修时，主按钮没有用处：收起它，直接展开可选的处理办法。
+  const manual = plan?.state === 'blocked' && !children && !panel.disabled;
+  useEffect(() => { if (manual) setAdvanced(true); }, [manual]);
+
   useLayoutEffect(() => {
     const origin = document.activeElement as HTMLElement | null;
     return () => {
@@ -95,7 +99,7 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
           </div>)}</dl>}
         <div className="context-drawer__actions">
           {remote ? <a href={formatRoute(recoveryRoute(runId, workspacePath))}>{copy.desktop}</a>
-            : <Button variant="default" disabled={!executable} onClick={() => { if (executable && plan) void request(plan.plan_id); }}>{copy.title}</Button>}
+            : !manual && <Button variant="default" disabled={!executable} onClick={() => { if (executable && plan) void request(plan.plan_id); }}>{copy.title}</Button>}
           <button ref={later} className="context-drawer__button" onClick={onLater}>{copy.later}</button>
           {client && notice && !plan && <button className="context-drawer__button" onClick={refresh}>{copy.refresh}</button>}
         </div>
@@ -106,9 +110,9 @@ export default function RecoveryDialog({ client, workspacePath, children, ...pan
         </details>}
         {!remote && client && notice !== 'workspace' && children}
         {!remote && client && !children && !panel.disabled && (notice === 'legacy' || plan?.state === 'ready' || plan?.state === 'blocked') &&
-          <details onToggle={event => setAdvanced(event.currentTarget.open)}>
-            <summary>{copy.advanced}</summary>
-            {advanced && <FailedRunDecisionPanel {...panel} primary={false} disabled={busy} advanced />}
+          <details open={advanced} onToggle={event => setAdvanced(event.currentTarget.open)}>
+            <summary>{manual ? copy.choose : copy.advanced}</summary>
+            {advanced && <FailedRunDecisionPanel {...panel} primary={manual} disabled={busy} advanced />}
           </details>}
       </section>
     </Modal>

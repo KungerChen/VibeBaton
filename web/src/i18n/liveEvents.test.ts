@@ -49,7 +49,7 @@ describe('liveEvents i18n', () => {
     ['budget_profile_changed', '预算档位已更新'],
     ['mechanical_gate_caught', '机械门禁拦截了本次结果'],
     ['whitelist_violation', '超出白名单的改动已回滚'],
-    ['quota_rate_limited', '供应方触发限流，等待冷却'],
+    ['quota_rate_limited', '服务商触发限流，等待冷却'],
     ['milestone_fix_applied', '已应用里程碑修复'],
     ['criterion_binding_confirmed', '验收条件绑定已确认'],
     ['run_paused', '运行已暂停'],
@@ -204,7 +204,7 @@ describe('approval policy events', () => {
     ['auto_approved', 'Auto-approved by policy', '已按策略自动放行'],
     ['approval_policy_updated', 'Approval policy updated', '审批策略已更新'],
     ['waiting_human_decision', 'Waiting for human decision', '等待人工裁决'],
-    ['milestone_signoff_recorded', 'Milestone sign-off recorded', '已登记里程碑签字'],
+    ['milestone_signoff_recorded', 'Milestone sign-off recorded', '已登记里程碑验收'],
     ['scope_deferred_fix_started', 'Deferred scope repair started', '开始补齐范围缺口'],
     ['scope_deferred_fix_finished', 'Deferred scope repair finished', '范围缺口补齐流程已结束'],
   ])('labels %s in both languages with neutral tone', (kind, en, zh) => {
@@ -237,11 +237,11 @@ describe('human_attention_required', () => {
   });
 
   test.each([
-    ['waiting_human', 'Human decision · Human decision required', '人工裁决 · 等待人工裁决'],
-    ['ready_for_final_gate', 'Final gate · Ready for final gate', '终审 · 待终审合入'],
+    ['waiting_human', 'Human decision · Approval needed', '人工裁决 · 等待审批'],
+    ['ready_for_final_gate', 'Final gate · Ready to merge', '验收 · 等待合并'],
     ['failed', 'Failed · Run failed', '失败 · 运行失败'],
-    ['paused', 'Paused · Run paused', '暂停 · 运行已暂停'],
-    ['long_cooldown', 'Quota cooldown · Provider quota cooldown', '配额冷却 · 供应方配额冷却中'],
+    ['paused', 'Paused · Run paused', '暂停 · 运行暂停'],
+    ['long_cooldown', 'Quota cooldown · Provider quota cooldown', '配额冷却 · 服务商配额冷却中'],
   ])('uses localized fallback copy for %s', (category, en, zh) => {
     const payload = { category, title: ' ' };
     expect(formatLiveEventMessage(kind, '', 'en', payload)).toEqual({ summary: en });
@@ -261,7 +261,7 @@ describe('human_attention_required', () => {
 describe('final gate summaries', () => {
   const noGate = "All 2 milestone(s) passed AI reviews and are merged into 'dev'. "
     + "No mechanical gate ran in this run. Ready for L0 final gate review before merging to 'main'.";
-  const noGateZh = "全部 2 个里程碑已通过 AI 审校并合入 'dev'（未执行机械门禁），等待 L0 终审合入 'main'";
+  const noGateZh = "全部 2 个里程碑已通过 AI 评审并合并到 'dev'（未执行机械门禁），等待你验收并合并到 'main'";
   const withGates = "All 2 milestone(s) passed mechanical gates and AI reviews and are merged into 'dev'. "
     + "Ready for L0 final gate review before merging to 'main'.";
 
@@ -273,7 +273,7 @@ describe('final gate summaries', () => {
   test('still recognizes the older wording that says the gates passed', () => {
     expect(localizeFinalGateSummary(withGates, 'en')).toBe(withGates);
     expect(localizeFinalGateSummary(withGates, 'zh'))
-      .toBe("全部 2 个里程碑已通过机械门禁与 AI 审校并合入 'dev'，等待 L0 终审合入 'main'");
+      .toBe("全部 2 个里程碑已通过机械门禁与 AI 评审并合并到 'dev'，等待你验收并合并到 'main'");
   });
 
   test('leaves every other message as written', () => {
@@ -369,9 +369,9 @@ describe('scene mode events', () => {
     {
       kind: 'task_scene_review_unresolved',
       enLabel: 'Per-task Review Deferred',
-      zhLabel: '逐任务审核转交评审',
+      zhLabel: '逐任务评审转交里程碑评审',
       enSummary: 'Per-task review was inconclusive; deferred to milestone review',
-      zhSummary: '逐任务审核未得出结论，已转交里程碑评审把关',
+      zhSummary: '逐任务评审未得出结论，已转交里程碑评审把关',
     },
   ])('localizes $kind in the label and summary tables for en and zh', ({
     kind, enLabel, zhLabel, enSummary, zhSummary,
@@ -477,8 +477,8 @@ describe('repair contract events', () => {
   const TARGET_HIGH = { role: 'bulk_worker', provider: 'codex_sub', model: 'gpt-6.2-sol', effort: 'high', speed: '' };
 
   test.each([
-    ['review_invalid', 'Review Output Invalid', '审核结果无效'],
-    ['review_issues_updated', 'Review Issues Updated', '审核问题已更新'],
+    ['review_invalid', 'Review Output Invalid', '评审结果无效'],
+    ['review_issues_updated', 'Review Issues Updated', '评审问题已更新'],
     ['repair_routing', 'Repair Routing', '修复路由'],
     ['repair_scope_checked', 'Repair Scope Checked', '修复范围已核对'],
     ['repair_stopped', 'Repair Stopped', '修复已停止'],
@@ -512,7 +512,7 @@ describe('repair contract events', () => {
     expect(en.rawDetail).toBeUndefined();
     expect(zh.summary).toContain('rv-t1-2');
     expect(zh.summary).toContain('未消耗修复轮次');
-    expect(zh.summary).toMatch(/重新审核/);
+    expect(zh.summary).toMatch(/重新评审/);
     expect(zh.summary).toMatch(/补正/);
 
     const waiting = formatLiveEventMessage('review_invalid', '', 'en', {
@@ -534,16 +534,16 @@ describe('repair contract events', () => {
     expect(created.summary).toContain('rv-t1-1');
     expect(created.summary).toContain('rejected');
     expect(created.summary).toContain('1 new (B001)');
-    expect(format(event(22), 'zh').summary).toBe('审核 rv-t1-1 打回 · 新增 1 项（B001）');
+    expect(format(event(22), 'zh').summary).toBe('评审 rv-t1-1 打回 · 新增 1 项（B001）');
 
     const resolved = format(event(45), 'en');
     expect(resolved.summary).toContain('rv-t1-2');
     expect(resolved.summary).toContain('passed');
     expect(resolved.summary).toContain('1 resolved (B001)');
-    expect(format(event(45), 'zh').summary).toBe('审核 rv-t1-2 通过 · 已解决 1 项（B001）');
+    expect(format(event(45), 'zh').summary).toBe('评审 rv-t1-2 通过 · 已解决 1 项（B001）');
 
     const persistent = format(event(59), 'zh');
-    expect(persistent.summary).toBe('审核 rv-t2-2 打回 · 仍未解决 1 项（B001）');
+    expect(persistent.summary).toBe('评审 rv-t2-2 打回 · 仍未解决 1 项（B001）');
 
     const mixed = formatLiveEventMessage('review_issues_updated', '', 'en', {
       review_id: 'rv-3', verdict: 'MAJOR_REWORK',
@@ -645,7 +645,7 @@ describe('repair contract events', () => {
     });
     expect(waiting.summary).toContain('等待可用目标');
     expect(waiting.summary).toContain('计划目标');
-    expect(waiting.summary).toContain('提供方冷却中');
+    expect(waiting.summary).toContain('服务商冷却中');
     expect(waiting.summary).not.toContain('实际调用');
 
     const resultWithoutCall = formatLiveEventMessage('repair_routing', '', 'en', {
@@ -698,7 +698,7 @@ describe('repair contract events', () => {
       summary: 'Repair scope check: awaiting review · issues B001, B002 · 2 files, 3 blocks · repair rounds used 1',
     });
     expect(zh).toEqual({
-      summary: '修复范围核对：等待审核 · 问题 B001、B002 · 2 个文件、3 个变更块 · 已用修复轮次 1',
+      summary: '修复范围核对：等待评审 · 问题 B001、B002 · 2 个文件、3 个变更块 · 已用修复轮次 1',
     });
     for (const summary of [en.summary, zh.summary]) {
       expect(summary).not.toContain('secret');
@@ -728,18 +728,18 @@ describe('repair contract events', () => {
     expect(delegated.summary).toContain('L1 Milestone Reviewer');
     expect(delegated.summary).toContain('OpenAI Codex/gpt-6.2-astra@xhigh');
     expect(delegated.summary).not.toMatch(/\bMilestone Review\b/);
-    expect(delegatedZh.summary).toContain('任务审核');
+    expect(delegatedZh.summary).toContain('任务评审');
     expect(delegatedZh.summary).toContain('格式补正 1');
-    expect(delegatedZh.summary).toContain('L1 里程碑审校');
+    expect(delegatedZh.summary).toContain('L1 里程碑评审');
     expect(delegatedZh.summary).toContain('OpenAI Codex/gpt-6.2-astra@xhigh');
-    expect(delegatedZh.summary).not.toContain('里程碑审核');
+    expect(delegatedZh.summary).not.toMatch(/^里程碑评审/);
 
     const completed = format(event(44), 'en').summary;
     expect(completed).toContain('Task Review');
     expect(completed).toContain('Format Correction 1');
     expect(completed).toContain('Completed L1 Milestone Reviewer (OpenAI Codex/gpt-6.2-astra@xhigh) in 30.0s');
     expect(completed).toContain('30.0s');
-    expect(format(event(44), 'zh').summary).toContain('完成 L1 里程碑审校（OpenAI Codex/gpt-6.2-astra@xhigh），用时 30.0 秒');
+    expect(format(event(44), 'zh').summary).toContain('完成 L1 里程碑评审（OpenAI Codex/gpt-6.2-astra@xhigh），用时 30.0 秒');
 
     const executor = format(event(10), 'en').summary;
     const reviewer = format(event(20), 'en').summary;
@@ -748,7 +748,7 @@ describe('repair contract events', () => {
     expect(executor).toContain('OpenAI Codex/gpt-6.2-sol@medium');
     expect(reviewer).toContain('OpenAI Codex/gpt-6.2-sol@high');
     expect(format(event(10), 'zh').summary).toContain('任务执行');
-    expect(format(event(20), 'zh').summary).toContain('任务审核');
+    expect(format(event(20), 'zh').summary).toContain('任务评审');
 
     const repairCall = format(event(55), 'en').summary;
     expect(repairCall).toContain('Task Repair');
@@ -816,7 +816,7 @@ describe('translateCallPurpose', () => {
     }
     // A task review by the milestone reviewer is still the task's review seat.
     expect(translateCallPurpose('task_review', 'en')).toBe('Task Review');
-    expect(translateCallPurpose('task_review', 'zh')).toBe('任务审核');
+    expect(translateCallPurpose('task_review', 'zh')).toBe('任务评审');
     for (const value of [undefined, null, '', 'milestone_reviewer', 'toString', '__proto__', 3]) {
       expect(translateCallPurpose(value, 'en')).toBeNull();
       expect(translateCallPurpose(value, 'zh')).toBeNull();

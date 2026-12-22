@@ -38,7 +38,7 @@ _TEXT: dict[str, dict[str, BoundaryText]] = {
         "zh": {
             "title": "凭据受保护",
             "reason": "本机凭据和环境变量中的密钥属于私密数据。",
-            "alternative": "在设置的模型提供方页面管理凭据。",
+            "alternative": "在设置的模型服务商页面管理凭据。",
             "entry_route": "#/settings/providers",
         },
         "en": {
@@ -64,9 +64,9 @@ _TEXT: dict[str, dict[str, BoundaryText]] = {
     },
     BOUNDARY_FINAL_MERGE: {
         "zh": {
-            "title": "合入主分支需要终审",
-            "reason": "主分支的变更须通过终审合入门禁。",
-            "alternative": "在验收页审阅变更并批准合入。",
+            "title": "合并到主分支需要验收",
+            "reason": "主分支的变更须先通过验收。",
+            "alternative": "在验收页审阅变更并批准合并。",
             "entry_route": "#/run/{run_id}/signoff",
         },
         "en": {
@@ -79,8 +79,8 @@ _TEXT: dict[str, dict[str, BoundaryText]] = {
     BOUNDARY_RUN_IN_PROGRESS: {
         "zh": {
             "title": "运行尚未结束",
-            "reason": "从发车到终审结束，工作区补丁仅可预览。",
-            "alternative": "在施工页查看进度，终审结束后再应用补丁。",
+            "reason": "从开始施工到验收结束，工作区补丁仅可预览。",
+            "alternative": "在施工页查看进度，验收结束后再应用补丁。",
             "entry_route": "#/run/{run_id}/build",
         },
         "en": {

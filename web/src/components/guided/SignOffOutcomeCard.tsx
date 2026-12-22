@@ -61,9 +61,11 @@ function OutcomeGroup({ label, items, empty, expanded, structure, copy, locale }
   </section>;
 }
 
-export function SignOffOutcomeCard({ outcome, evidenceStatus, translationNote, structure, locale, onOpenPreferences }: {
+export function SignOffOutcomeCard({ outcome, evidenceStatus, criteriaNote, translationNote, structure, locale, onOpenPreferences }: {
   outcome: SignOffOutcome;
   evidenceStatus: 'ready' | 'loading' | 'unavailable';
+  /** How many acceptance criteria passed, failed or still need a person; null until the evidence is read. */
+  criteriaNote?: string | null;
   /** Says that some items are being translated, or are shown as written. */
   translationNote?: string | null;
   structure: ExpressionStyle['structure'];
@@ -84,7 +86,7 @@ export function SignOffOutcomeCard({ outcome, evidenceStatus, translationNote, s
     data-outcome-structure={structure} data-expanded={expanded} data-overflow={overflow} aria-labelledby={heading}>
     <header className="guided-sign-off__outcome-header">
       <h3 id={heading}>{copy.title}</h3>
-      <a className="guided-sign-off__report" href={formatRoute({ view: 'settings', section: 'preferences' })}
+      <a className="guided-sign-off__report" href={formatRoute({ view: 'settings', section: 'personalization' })}
         onClick={(event) => {
           if (!onOpenPreferences || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();
@@ -92,6 +94,7 @@ export function SignOffOutcomeCard({ outcome, evidenceStatus, translationNote, s
         }}>{settings.expression.title}</a>
     </header>
     <p className="guided-sign-off__outcome-intro">{outcome.intro}</p>
+    {criteriaNote ? <p className="guided-sign-off__outcome-intro">{criteriaNote}</p> : null}
     <p className="guided-sign-off__outcome-note">{outcome.checks}{' · '}{copy.fileCount(outcome.changedCount)}</p>
     {translationNote ? <p className="guided-sign-off__outcome-note" role="status">{translationNote}</p> : null}
     <div className="guided-sign-off__outcome-groups" id={groupsId}>

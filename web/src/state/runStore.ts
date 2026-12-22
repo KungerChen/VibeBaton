@@ -291,10 +291,10 @@ export function createRunStore({
     }
   }
 
-  /** The user opens a run from the run history. */
-  async function selectRun(runId: string) {
+  /** The user opens a run from the run history; `pinned` keeps it even when a newer run starts. */
+  async function selectRun(runId: string, pinned = false) {
     if (!runId) return;
-    await loadRun(runId, runId === state.latestRunId);
+    await loadRun(runId, !pinned && runId === state.latestRunId);
   }
 
   /** The workbench launched or restored its own run. */

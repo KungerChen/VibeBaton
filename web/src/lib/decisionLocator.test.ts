@@ -21,6 +21,10 @@ test.each([
   expect(resolveDecisionLocator(context, { ...context, ...change })).toStrictEqual({ status: 'stale', reason });
 });
 
+test('a run without a recorded policy counts as version 0', () => {
+  expect(resolveDecisionLocator(locator, { ...context, policyVersion: undefined })).toEqual({ status: 'ok', decision: b });
+});
+
 test('reports stale B without redirecting to A', () => {
   const route = decisionLocatorToRoute(locator);
   const reasons: string[] = [];

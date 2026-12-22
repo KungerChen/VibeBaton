@@ -6,7 +6,8 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { Button } from '../ui/button';
 import { Textarea } from '../ui/input';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { useSettingsForm } from './settingsDrafts';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
 export interface WorktreePresetsSettingsProps {
@@ -67,12 +68,14 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
   const [sharedDraft, setSharedDraft] = useState(() => (initialData?.shared_dirs ?? []).join('\n'));
   const [copyDraft, setCopyDraft] = useState(() => (initialData?.copy_files ?? []).join('\n'));
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const inFlight = useRef(false);
   const seeded = useRef(Boolean(initialData));
 
   useEffect(() => {
     let active = true;
+    setFailed(false);
     void refreshProjectCache(client, 'worktreePresets', () => client.getWorktreePresets()).then(
       () => {
         if (!active) return;
@@ -93,7 +96,7 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
       },
     );
     return () => { active = false; };
-  }, [client]);
+  }, [client, attempt]);
 
   useEffect(() => { notifyLandingData(); }, [data, failed]);
 
@@ -111,8 +114,8 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
       || data.candidates.copy_files.some((item) => !copySet.has(item));
   }, [data, parsedCopy, parsedShared]);
 
-  async function savePresets(sharedDirs: string[], copyFiles: string[], successMessage: string) {
-    if (inFlight.current) return;
+  async function savePresets(sharedDirs: string[], copyFiles: string[], successMessage: string): Promise<boolean> {
+    if (inFlight.current) return false;
     inFlight.current = true;
     setSaving(true);
     try {
@@ -126,14 +129,21 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
       setCopyDraft(updated.copy_files.join('\n'));
       seeded.current = true;
       onToast(successMessage, 'ok');
+      return true;
     } catch (error) {
       onToast(error instanceof Error ? error.message : String(error), 'err');
+      return false;
     } finally {
       inFlight.current = false;
       setSaving(false);
     }
   }
 
+  const sharedSave = useSettingsForm({
+    dirty: data !== undefined && (parsedShared.join('\n') !== data.shared_dirs.join('\n') || parsedCopy.join('\n') !== data.copy_files.join('\n')),
+    save: () => savePresets(parsedShared, parsedCopy, copy.saved),
+    discard: () => { setSharedDraft((data?.shared_dirs ?? []).join('\n')); setCopyDraft((data?.copy_files ?? []).join('\n')); },
+  });
   const missingPaths = data ? [...data.missing_shared_dirs, ...data.missing_copy_files] : [];
 
   return (
@@ -145,8 +155,7 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
         scope="project"
         note={copy.note}
       >
-        {failed && !data && <p className="settings-placeholder" role="alert">{copy.loadFailed}</p>}
-        {!failed && !data && <p className="settings-placeholder" role="status">{messages.settings.layout.loading}</p>}
+        {!data && <SettingsLoadState failed={failed} message={copy.loadFailed} onRetry={() => setAttempt((count) => count + 1)} />}
         {data && (
           <>
             {!data.explicit && data.effective_shared_dirs.length > 0 && (
@@ -230,7 +239,7 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
                 onChange={(event) => setCopyDraft(event.currentTarget.value)}
               />
             </SettingsRow>
-            <div className="worktree-presets__actions">
+            {!sharedSave && <div className="worktree-presets__actions">
               <Button
                 variant="outline"
                 data-worktree-save="true"
@@ -239,7 +248,7 @@ export function WorktreePresetsSettings({ locale: requestedLocale, client, onToa
               >
                 {saving ? copy.saving : copy.save}
               </Button>
-            </div>
+            </div>}
           </>
         )}
       </SettingsGroup>

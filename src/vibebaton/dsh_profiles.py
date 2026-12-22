@@ -575,7 +575,9 @@ def _default_overlay_dir() -> Path:
     env_dir = os.environ.get("VIBEBATON_DSH_OVERLAY_DIR", "").strip()
     if env_dir:
         return Path(env_dir)
-    return Path.home() / ".vibebaton" / "cache" / "dsh-overlays"
+    from .studio_storage import data_dir
+
+    return data_dir() / "cache" / "dsh-overlays"
 
 
 def ensure_dsh_overlay_patch(

@@ -51,7 +51,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'A checkpoint-sized group of tasks that are reviewed and merged as one unit.',
-    oneLiner_zh: '一组围绕同一目标的任务，作为一个整体接受评审并合入集成分支。',
+    oneLiner_zh: '一组围绕同一目标的任务，作为一个整体接受评审并合并到集成分支。',
     plainExplain_en:
       'Think of a milestone as one floor of a building: several rooms can be finished in parallel, but the floor is inspected and handed over as a whole before the next stage. Grouping work this way keeps progress visible and limits how much can break at once.',
     plainExplain_zh:
@@ -112,7 +112,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A task with `tier: routine` in the Plan DAG. It defaults to the `bulk_worker` role with a `micro_orchestrator` reviewer, runs in its own Git worktree, and can be scheduled in parallel up to each provider concurrency cap. The allocator chooses its cost tier from the budget profile, so routine work stays economical unless maximum quality is requested.',
     proExplain_zh:
-      'Plan DAG 中 `tier: routine` 的任务。默认分配给 `bulk_worker` 角色，由 `micro_orchestrator` 做微观评审，在独立 Git worktree 中运行，并按各供应方的并发上限并行调度。分配器会依据预算档位优先选择经济或标准成本档模型。',
+      'Plan DAG 中 `tier: routine` 的任务。默认分配给 `bulk_worker` 角色，由 `micro_orchestrator` 做微观评审，在独立 Git worktree 中运行，并按各服务商的并发上限并行调度。分配器会依据预算档位优先选择经济或标准成本档模型。',
     related: ['critical-task', 'budget-profile', 'allowed-paths', 'unit-test'],
   },
   {
@@ -124,7 +124,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     plainExplain_en:
       'After a campaign, a commander wants more than "we won": losses, time, and which defenses held. The battle report is that debrief for a run, generated from recorded events so you can review the evidence before the final gate or share the story publicly.',
     plainExplain_zh:
-      '一场战役结束后，指挥者关心的不只是“赢了没有”，还有耗时、代价和哪几道防线真正起了作用。战报就是一次运行的复盘，由事件记录生成，方便你在终审前核对证据，也可以公开分享。',
+      '一场战役结束后，指挥者关心的不只是“赢了没有”，还有耗时、代价和哪几道防线真正起了作用。战报就是一次运行的复盘，由事件记录生成，方便你在验收前核对证据，也可以公开分享。',
     proExplain_en:
       'Produced by `baton report` or the Studio report view from SQLite telemetry. It includes status, elapsed time, milestone and task pass counts, gate and whitelist catches, first-pass rate, escalations, cooldown hits, stage timing, per-model calls and runtime, per-task outcomes, and token and USD billing. Reports are localized in English and Chinese.',
     proExplain_zh:
@@ -227,7 +227,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A Studio mode kept fully compatible with existing workflows; the Studio opens in Guided mode and Pro mode is entered from the top bar. It exposes the preset library, node palette, graph validation, edge editing, live DAG, stage timing, model telemetry, battle report, recipe and case import-export, and final-gate controls. The Guided and Pro switcher only changes presentation, not engine behavior.',
     proExplain_zh:
-      'Studio 的一种模式，与既有工作流完全兼容；Studio 默认打开引导模式，专业模式从顶栏进入。它开放配方库、节点面板、图校验、连线编辑、实时 DAG、阶段耗时、模型遥测、战报、配方与案例导入导出，以及终审控制。引导与专业的切换只改变呈现方式，不改变引擎行为。',
+      'Studio 的一种模式，与既有工作流完全兼容；Studio 默认打开引导模式，专业模式从顶栏进入。它开放配方库、节点面板、图校验、连线编辑、实时 DAG、阶段耗时、模型遥测、战报、配方与案例导入导出，以及验收控制。引导与专业的切换只改变呈现方式，不改变引擎行为。',
     related: ['guided-mode', 'canvas', 'studio', 'preset'],
   },
   {
@@ -243,7 +243,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A React single-page app served by `baton ui` on `127.0.0.1`, port 7860 by default, and backed by the stdlib HTTP and SSE server. It renders presets and live Plan DAGs, edits routing, launches runs, surfaces attention states, previews battle reports, and handles final sign-off through the same REST API the CLI uses.',
     proExplain_zh:
-      '由 `baton ui` 在 `127.0.0.1`（默认端口 7860）提供服务的 React 单页应用，后端是标准库 HTTP 与 SSE 服务。它渲染配方与实时 Plan DAG、编辑路由、启动运行、呈现需关注状态、预览战报，并通过与 CLI 相同的 REST API 完成最终签收。',
+      '由 `baton ui` 在 `127.0.0.1`（默认端口 7860）提供服务的 React 单页应用，后端是标准库 HTTP 与 SSE 服务。它渲染配方与实时 Plan DAG、编辑路由、开始施工、呈现需关注状态、预览战报，并通过与 CLI 相同的 REST API 完成最终验收。',
     related: ['canvas', 'guided-mode', 'pro-mode', 'recipe'],
   },
   {
@@ -275,7 +275,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A `*.baton.json` file under `presets/` that parses into a `WorkflowGraph` and passes `validate_graph`. VibeBaton ships eight, from `starter_2tier` to `flagship_4tier` and `specialist_panel`; each declares difficulty, recommended use, required providers, and cost tier. Studio lists them in Recipe Plaza.',
     proExplain_zh:
-      '`presets/` 目录下的 `*.baton.json` 文件，可解析为 `WorkflowGraph` 并通过 `validate_graph` 校验。VibeBaton 内置八个预设，从 `starter_2tier` 到 `flagship_4tier` 与 `specialist_panel`，各自声明难度、适用场景、所需供应方和成本档位。Studio 会在工作流广场列出它们。',
+      '`presets/` 目录下的 `*.baton.json` 文件，可解析为 `WorkflowGraph` 并通过 `validate_graph` 校验。VibeBaton 内置八个预设，从 `starter_2tier` 到 `flagship_4tier` 与 `specialist_panel`，各自声明难度、适用场景、所需服务商和成本档位。Studio 会在工作流广场列出它们。',
     related: ['recipe', 'canvas', 'lineup', 'budget-profile'],
   },
   {
@@ -291,7 +291,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A serialized `WorkflowGraph`: node types, edges, layout, titles, role and provider assignments, budget profile, and concurrency settings. Studio exports and imports recipes through the same JSON used on the canvas. A recipe has no automatic redaction, so review custom fields before sharing it.',
     proExplain_zh:
-      '序列化后的 `WorkflowGraph`：节点类型、连线、布局、标题、角色与供应方分配、预算档位以及并发设置。Studio 通过画布使用的同一份 JSON 导入导出配方。配方不会自动脱敏，分享前需要检查自定义字段。',
+      '序列化后的 `WorkflowGraph`：节点类型、连线、布局、标题、角色与服务商分配、预算档位以及并发设置。Studio 通过画布使用的同一份 JSON 导入导出配方。配方不会自动脱敏，分享前需要检查自定义字段。',
     related: ['preset', 'canvas', 'case-bundle', 'studio'],
   },
   {
@@ -299,15 +299,15 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     term: 'Lineup',
     category: 'vibebaton',
     oneLiner_en: 'The role-to-provider roster that turns ready tools into a working team.',
-    oneLiner_zh: '把本机可用工具编排成团队的角色到供应方分配表。',
+    oneLiner_zh: '把本机可用工具编排成阵容的角色到服务商分配表。',
     plainExplain_en:
       'A coach cannot field a team until every position has a player. A lineup fills each role with a provider that is actually available on this machine, and it can still form a complete team when only one capable provider is ready.',
     plainExplain_zh:
-      '教练要先给每个位置安排球员，球队才能上场。阵容会把每个角色分配给本机真正可用的供应方；即使只有一个可用工具，也能组成一支完整可运行的队伍。',
+      '教练要先给每个位置安排球员，球队才能上场。阵容会把每个角色分配给本机真正可用的服务商；即使只有一个可用工具，也能组成一支完整可运行的队伍。',
     proExplain_en:
       '`build_recommended_lineup` maps every configured role to a provider that a ready CLI driver or a present HTTP key can actually run. It preserves a valid configured provider, substitutes the best ready one otherwise, and returns `ready=false` with one next step when nothing is available. Specialist panels also use a member lineup.',
     proExplain_zh:
-      '`build_recommended_lineup` 把每个已配置角色映射到真正可运行的供应方：由就绪的 CLI 驱动或已存在的 HTTP 密钥支撑。有效配置会保留，否则替换为最合适的就绪供应方；完全不可用时返回 `ready=false` 并给出唯一推荐的下一步。专家会诊也使用成员阵容。',
+      '`build_recommended_lineup` 把每个已配置角色映射到真正可运行的服务商：由就绪的 CLI 驱动或已存在的 HTTP 密钥支撑。有效配置会保留，否则替换为最合适的就绪服务商；完全不可用时返回 `ready=false` 并给出唯一推荐的下一步。专家会诊也使用成员阵容。',
     related: ['role', 'provider', 'cli-driver', 'guided-mode'],
   },
   {
@@ -316,7 +316,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     matchCase: true,
     category: 'vibebaton',
     oneLiner_en: 'A named job in the relay that maps to a provider, model, and prompt.',
-    oneLiner_zh: '接力中的一个具名职责，映射到具体的供应方、模型与提示词。',
+    oneLiner_zh: '接力中的一个具名职责，映射到具体的服务商、模型与提示词。',
     plainExplain_en:
       'A role is a seat at the table, not a person: planner, reviewer, specialist, bulk worker. You can change who fills the seat without rewriting the workflow, which is what lets a plan stay stable while the models underneath evolve.',
     plainExplain_zh:
@@ -336,11 +336,11 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     plainExplain_en:
       'A provider is the phone line to a model rather than the model itself: one line may dial Claude through its CLI, another may reach an OpenAI-compatible API. If a line is busy or rate-limited, VibeBaton can route around it without changing the role.',
     plainExplain_zh:
-      '供应方是通往模型的电话线，而不是模型本身：一条线通过 Claude CLI 拨号，另一条可能连接 OpenAI 兼容 API。某条线占线或被限流时，VibeBaton 可以绕开它，而无需改变角色定义。',
+      '服务商是通往模型的电话线，而不是模型本身：一条线通过 Claude CLI 拨号，另一条可能连接 OpenAI 兼容 API。某条线占线或被限流时，VibeBaton 可以绕开它，而无需改变角色定义。',
     proExplain_en:
       'A `[providers.<name>]` entry. CLI providers declare an argv `command` template, prompt transport, stall and hard timeouts, concurrency, and rate-limit regex; HTTP providers declare `base_url`, `api_key_env`, headers, and optional per-model pricing. Cooldowns and concurrency slots are tracked per provider.',
     proExplain_zh:
-      '`[providers.<name>]` 配置项。CLI 供应方声明 argv `command` 模板、提示词传输方式、卡死与硬超时、并发数及限流正则；HTTP 供应方声明 `base_url`、`api_key_env`、请求头和可选的按模型计价。冷却与并发槽按供应方分别跟踪。',
+      '`[providers.<name>]` 配置项。CLI 服务商声明 argv `command` 模板、提示词传输方式、卡死与硬超时、并发数及限流正则；HTTP 服务商声明 `base_url`、`api_key_env`、请求头和可选的按模型计价。冷却与并发槽按服务商分别跟踪。',
     related: ['role', 'cli-driver', 'quota-cooldown', 'api-key'],
   },
   {
@@ -356,7 +356,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'An entry in `presets/cli_registry.json`, loaded by `cli_registry.py`. Each driver carries id, name, tier (`official` or `community`), binary, prerequisites, install and login argv, official URL, command template, provider ids, and environment keys. Install recipes must match an allowlisted prefix.',
     proExplain_zh:
-      '`presets/cli_registry.json` 中由 `cli_registry.py` 加载的条目。每个驱动包含 id、名称、层级（`official` 或 `community`）、可执行文件、前置依赖、安装与登录 argv、官网地址、命令模板、供应方 id 和环境变量键。安装命令必须匹配允许列表中的前缀。',
+      '`presets/cli_registry.json` 中由 `cli_registry.py` 加载的条目。每个驱动包含 id、名称、层级（`official` 或 `community`）、可执行文件、前置依赖、安装与登录 argv、官网地址、命令模板、服务商 id 和环境变量键。安装命令必须匹配允许列表中的前缀。',
     related: ['provider', 'lineup', 'guided-mode', 'command-not-found'],
   },
   {
@@ -372,7 +372,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       '`[policies].budget_profile` with `eco`, `balanced` (default), or `max_quality`. It feeds the allocator: eco prefers eco or standard tiers for routine work, balanced prefers standard for routine and flagship for critical, and max_quality prefers flagship plus higher reasoning effort. With a single ready provider, it adjusts effort instead of switching models.',
     proExplain_zh:
-      '`[policies].budget_profile`，可选 `eco`、`balanced`（默认）或 `max_quality`。它驱动分配器：eco 对常规任务优先经济或标准档，balanced 对常规任务优先标准档、对关键任务优先旗舰档，max_quality 则全面优先旗舰档并提高推理强度。只有单一就绪供应方时，它会调整推理强度而不是切换模型。',
+      '`[policies].budget_profile`，可选 `eco`、`balanced`（默认）或 `max_quality`。它驱动分配器：eco 对常规任务优先经济或标准档，balanced 对常规任务优先标准档、对关键任务优先旗舰档，max_quality 则全面优先旗舰档并提高推理强度。只有单一就绪服务商时，它会调整推理强度而不是切换模型。',
     related: ['routine-task', 'critical-task', 'lineup', 'model-routing'],
   },
   {
@@ -466,15 +466,15 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The human approval that lets a completed run merge from dev into main.',
-    oneLiner_zh: '让已完成的运行从 dev 合入 main 的最终人工批准。',
+    oneLiner_zh: '让已完成的运行从 dev 合并到 main 的最终人工批准。',
     plainExplain_en:
       'The relay finishes on dev, not on main. The final gate is your last review: read the battle report, inspect the changed files, and decide whether the work lands. Nothing reaches main until you sign it off.',
     plainExplain_zh:
-      '接力的终点是 dev，而不是 main。终审门禁是你最后一次把关：读战报、看改动文件，再决定成果是否落地。在你签字之前，任何内容都不会进入 main。',
+      '接力的终点是 dev，而不是 main。验收门禁是你最后一次把关：读战报、看改动文件，再决定成果是否落地。在你验收之前，任何内容都不会进入 main。',
     proExplain_en:
       'The `READY_FOR_FINAL_GATE` stage reached after every milestone passes and merges into `dev`. It is a human policy point (`final_merge` in `require_human_approval_at`); approval through `POST /api/runs/<id>/finalize` or the Studio sign-off panel merges `dev` into the base branch and records the merge commit and backup tag.',
     proExplain_zh:
-      '所有里程碑通过并合入 `dev` 后进入的 `READY_FOR_FINAL_GATE` 阶段。它是人工策略点（`require_human_approval_at` 中的 `final_merge`）；通过 `POST /api/runs/<id>/finalize` 或 Studio 验收面板批准后，才会把 `dev` 合入基础分支，并记录合并提交与备份标签。',
+      '所有里程碑通过并合并 `dev` 后进入的 `READY_FOR_FINAL_GATE` 阶段。它是人工策略点（`require_human_approval_at` 中的 `final_merge`）；通过 `POST /api/runs/<id>/finalize` 或 Studio 验收面板批准后，才会把 `dev` 合并基础分支，并记录合并提交与备份标签。',
     related: ['sign-off', 'battle-report', 'dev-branch', 'rollback'],
   },
   {
@@ -487,7 +487,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     plainExplain_en:
       'A sign-off is a signature with consequences: approve to land the work, request changes to send it back with notes, or roll back to restore the branch. The panel puts the evidence in front of you first, so the decision is informed rather than assumed.',
     plainExplain_zh:
-      '验收就像一份郑重的签字确认：批准让成果落地，要求修改则带着意见退回，回滚则恢复分支。面板会先把证据摆在你面前，让决定建立在事实之上，而不是默认放行。',
+      '验收就像在交付单上确认：批准让成果落地，要求修改则带着意见退回，回滚则恢复分支。面板会先把证据摆在你面前，让决定建立在事实之上，而不是默认放行。',
     proExplain_en:
       'The Guided sign-off panel calls `POST /api/runs/<id>/finalize` with `approve`, `revise`, or `rollback`. Approve requires `READY_FOR_FINAL_GATE` and a clean working tree; revise requires a note and pauses the run with a revisions file; rollback only undoes its own still-current merge. Every decision is stored as a human event.',
     proExplain_zh:
@@ -534,15 +534,15 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'A timed pause for one rate-limited provider while other workers keep running.',
-    oneLiner_zh: '让某个被限流的供应方定时冷却，同时其他执行者继续工作。',
+    oneLiner_zh: '让某个被限流的服务商定时冷却，同时其他执行者继续工作。',
     plainExplain_en:
       'When one phone line is temporarily blocked, you do not shut the whole office; you wait for that line and use the others. A quota cooldown parks only the provider that returned a rate limit, then retries it after the backoff window.',
     plainExplain_zh:
-      '一条电话线暂时占线时，不该让整个办公室停工，而应等待这条线并继续使用其他线路。配额冷却只暂停返回限流的那个供应方，退避窗口结束后自动重试。',
+      '一条电话线暂时占线时，不该让整个办公室停工，而应等待这条线并继续使用其他线路。配额冷却只暂停返回限流的那个服务商，退避窗口结束后自动重试。',
     proExplain_en:
       'When a provider response matches its `rate_limit_regex` or HTTP 429, the engine calls `trigger_provider_cooldown`. The cooldown is stored per provider in SQLite with `cooldown_backoff_sec` steps such as 300, 900, and 1800 seconds; dispatching waits for the remaining time, while sibling providers continue. Repeated hits advance the backoff step.',
     proExplain_zh:
-      '当供应方响应命中其 `rate_limit_regex` 或 HTTP 429 时，引擎调用 `trigger_provider_cooldown`。冷却状态按供应方存入 SQLite，并按 `cooldown_backoff_sec`（如 300、900、1800 秒）逐级退避；派发会等待剩余时间，其他供应方照常工作。重复命中会推进退避级别。',
+      '当服务商响应命中其 `rate_limit_regex` 或 HTTP 429 时，引擎调用 `trigger_provider_cooldown`。冷却状态按服务商存入 SQLite，并按 `cooldown_backoff_sec`（如 300、900、1800 秒）逐级退避；派发会等待剩余时间，其他服务商照常工作。重复命中会推进退避级别。',
     related: ['fallback-chain', 'provider', 'rate-limit', 'timeout'],
   },
   {
@@ -551,7 +551,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The ordered backup providers a role tries when its primary target is unavailable.',
-    oneLiner_zh: '主供应方不可用时，角色按顺序尝试的备用供应方列表。',
+    oneLiner_zh: '主服务商不可用时，角色按顺序尝试的备用服务商列表。',
     plainExplain_en:
       'A good plan names a substitute before the lead is unavailable. The fallback chain is that bench: if the primary model stays throttled, the engine moves to the next configured target instead of failing the task outright.',
     plainExplain_zh:
@@ -559,7 +559,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'Each role and panel member can declare `fallback = [{ provider, model }]` in TOML. When a provider stays throttled after the retry budget, the dispatcher walks the chain in order, logs `role_fallback`, and records the model that actually ran. It is distinct from step-up, which raises capability for a failing task.',
     proExplain_zh:
-      '每个角色与专家成员都可以在 TOML 中声明 `fallback = [{ provider, model }]`。当供应方在重试预算用尽后仍被限流，调度器按顺序遍历该链，记录 `role_fallback` 事件以及实际执行的模型。它与升档不同：升档针对失败任务提高能力层级。',
+      '每个角色与专家成员都可以在 TOML 中声明 `fallback = [{ provider, model }]`。当服务商在重试预算用尽后仍被限流，调度器按顺序遍历该链，记录 `role_fallback` 事件以及实际执行的模型。它与升档不同：升档针对失败任务提高能力层级。',
     related: ['role', 'quota-cooldown', 'circuit-breaker', 'provider'],
   },
   {
@@ -591,7 +591,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       '`--mode overnight` is the default run mode alongside `interactive` and `panel`. It runs without per-step prompts, relies on quota cooldowns and fallbacks to survive rate limits, and still halts at `WAITING_HUMAN` and the final gate. On Windows it can prevent system sleep, and notifications report long cooldowns or completion.',
     proExplain_zh:
-      '`--mode overnight` 是默认运行模式，与 `interactive`、`panel` 并列。它没有逐步交互提示，依靠配额冷却与回退链熬过限流，但仍会在 `WAITING_HUMAN` 和终审门禁处停下。在 Windows 上可阻止系统休眠，并通过通知报告长时间冷却或完成状态。',
+      '`--mode overnight` 是默认运行模式，与 `interactive`、`panel` 并列。它没有逐步交互提示，依靠配额冷却与回退链熬过限流，但仍会在 `WAITING_HUMAN` 和验收门禁处停下。在 Windows 上可阻止系统休眠，并通过通知报告长时间冷却或完成状态。',
     related: ['daemon', 'quota-cooldown', 'waiting-human', 'fallback-chain'],
   },
   {
@@ -600,7 +600,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     autoMatch: true,
     category: 'vibebaton',
     oneLiner_en: 'The integration branch where milestones collect before the final gate.',
-    oneLiner_zh: '各里程碑在终审之前汇总的集成分支。',
+    oneLiner_zh: '各里程碑在验收之前汇总的集成分支。',
     plainExplain_en:
       'Think of a rehearsal stage in front of the main auditorium. Milestones are merged onto the dev branch as they pass, so the full run can be assembled and tested there while the main branch remains untouched.',
     plainExplain_zh:
@@ -608,7 +608,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       '`[daemon].dev_branch`, `dev` by default. It is created from the base branch if missing. Each milestone branch is cut from and merged back into `dev` after passing its gate and review; when all milestones pass, the run becomes `READY_FOR_FINAL_GATE` and `dev` can be approved into the base branch.',
     proExplain_zh:
-      '`[daemon].dev_branch`，默认为 `dev`。若不存在，会从基础分支创建。每个里程碑分支都从 `dev` 切出，通过门禁与评审后再合并回 `dev`；全部里程碑通过后，运行进入 `READY_FOR_FINAL_GATE`，此时可批准把 `dev` 合入基础分支。',
+      '`[daemon].dev_branch`，默认为 `dev`。若不存在，会从基础分支创建。每个里程碑分支都从 `dev` 切出，通过门禁与评审后再合并回 `dev`；全部里程碑通过后，运行进入 `READY_FOR_FINAL_GATE`，此时可批准把 `dev` 合并基础分支。',
     related: ['milestone', 'final-gate', 'branch', 'worktree'],
   },
   {
@@ -640,7 +640,7 @@ export const VIBEBATON_TERMS: GlossaryEntry[] = [
     proExplain_en:
       '`brainstorm_turn` supports multi-turn chat, five starter scenarios, and a deterministic offline fallback when no provider is available. It returns a reply, an updated RFC draft, and a Blueprint Card. `confirm_blueprint` writes `.baton/00_RFC.md` and runs the readiness checker. Live dispatch uses the best ready provider.',
     proExplain_zh:
-      '`brainstorm_turn` 支持多轮对话、五个起步场景，并在没有可用供应方时提供确定性的离线回退。它返回回复、更新后的 RFC 草稿与蓝图卡。`confirm_blueprint` 会写出 `.baton/00_RFC.md` 并运行就绪度检查。在线派发会选用最合适的就绪供应方。',
+      '`brainstorm_turn` 支持多轮对话、五个起步场景，并在没有可用服务商时提供确定性的离线回退。它返回回复、更新后的 RFC 草稿与蓝图卡。`confirm_blueprint` 会写出 `.baton/00_RFC.md` 并运行就绪度检查。在线派发会选用最合适的就绪服务商。',
     related: ['blueprint-card', 'rfc', 'guided-mode', 'spec'],
   },
   {

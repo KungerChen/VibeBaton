@@ -73,7 +73,7 @@ async function mountSettingsCentre({
 
   const onToast = vi.fn();
   const props: SettingsCentreProps = {
-    section: 'project', client, mode: 'local', permission: 'default', lineup: null, pricingWrite: { current: null },
+    section: 'workflow', client, mode: 'local', permission: 'default', lineup: null, pricingWrite: { current: null },
     onToast, onDefaultsSaved: vi.fn(), onNavigate: vi.fn(), onClose: vi.fn(), requestPermission: vi.fn(),
   };
   const element = (defaultsVersion = 0) => createElement(I18nProvider, null,
@@ -177,11 +177,11 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
     const toggle = (key: string) => find((el) => el.getAttribute('data-unattended-setting') === key, key);
     const group = find((el) => el.getAttribute('aria-label') === copy.title, copy.title);
     expect(group.textContent).toContain(copy.description);
-    expect(group.textContent).toContain(copy.confirmNodeBudget);
-    expect(group.textContent).toContain(copy.useRecommended);
+    // Its details only matter, and only show, while it is on.
+    expect(group.textContent).not.toContain(copy.confirmNodeBudget);
+    expect(group.textContent).not.toContain(copy.useRecommended);
     expect(group.textContent).not.toContain(approvalPolicy.presets.custom);
     expect(toggle('enabled').getAttribute('aria-checked')).toBe('false');
-    expect(toggle('confirm_node_budget').hasAttribute('disabled')).toBe(true);
     await click(toggle('enabled'));
     expect(write).toHaveBeenCalledExactlyOnceWith({ ...unattended, enabled: true }, workspace);
     expect(toggle('confirm_node_budget').hasAttribute('disabled')).toBe(false);
@@ -210,8 +210,6 @@ describe('ProjectDefaults unattended settings in SettingsCentre', () => {
     });
     const change = propsOf(gate('milestone_amendment')).onChange as (e: { currentTarget: { checked: boolean } }) => void;
     await act(async () => change({ currentTarget: { checked: false } }));
-    expect(group.textContent).toContain(approvalPolicy.presets.custom);
-    await click(button(container, approvalPolicy.save));
     expect(save).toHaveBeenCalledExactlyOnceWith({ policies: { approval_policy: ['final_merge'] } }, workspace);
     expect(group.textContent).toContain(approvalPolicy.presets.custom);
     expect(write).toHaveBeenCalledTimes(5);

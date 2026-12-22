@@ -79,6 +79,10 @@
   cursor: pointer;
 }
 
+.context-drawer__back {
+  justify-self: start;
+}
+
 .context-drawer__details {
   display: grid;
   gap: 0.5rem;
@@ -88,14 +92,6 @@
 
 .context-drawer__details-toggle {
   justify-self: start;
-}
-
-.context-drawer__details-toggle::before {
-  content: '▸ ';
-}
-
-.context-drawer__details-toggle[aria-expanded='true']::before {
-  content: '▾ ';
 }
 
 .context-drawer__details-body {
@@ -132,8 +128,7 @@
   text-align: end;
 }
 
-.run-short-id,
-.context-drawer__run-id code {
+.run-short-id {
   font-family: var(--font-mono);
   font-size: var(--fs-meta);
 }
@@ -349,6 +344,14 @@
 
 .context-drawer__task {
   cursor: pointer;
+}
+
+.context-drawer__task[data-edge] {
+  justify-content: flex-start;
+}
+
+.context-drawer__task[data-edge] > .context-drawer__label {
+  flex: none;
 }
 
 .context-drawer__task:hover {

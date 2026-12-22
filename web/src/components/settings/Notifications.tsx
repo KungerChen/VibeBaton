@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ApiError,
   type BatonApiClient,
@@ -11,23 +11,24 @@ import { readBrowserNotificationsEnabled, writeBrowserNotificationsEnabled } fro
 import { assistantStore } from '../assistant/assistantStore';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SETTINGS_COPY } from './copy';
+import { notifyLandingData } from '../../lib/locationLanding';
+import { TimePicker, TimeZonePicker } from './PickerField';
+import { SettingsGroup, SettingsLoadState, SettingsRow, useKeepFocus, useMounted } from './SettingsLayout';
+import { useSettingsForm } from './settingsDrafts';
 
 const channels = new Set(['webhook', 'desktop_toast', 'terminal_bell']);
 const reasons = new Set(['not_configured', 'not_windows', 'not_a_tty', 'invalid_url', 'delivery_failed',
   'unresolved', 'toast_failed', 'bell_failed', 'failed', 'skipped', 'unknown']);
-const PREF_KEYS = [
-  'enabled', 'desktop_toast', 'terminal_bell', 'on_waiting_human', 'on_ready_for_final_gate', 'on_failed', 'on_paused',
-  'quiet_hours_enabled', 'quiet_hours_start', 'quiet_hours_end', 'quiet_hours_timezone',
-] as const;
+/** Text and times wait for Save; every switch saves on its own. */
+const FORM_KEYS = ['quiet_hours_start', 'quiet_hours_end', 'quiet_hours_timezone'] as const;
+type FormDraft = Pick<NotificationSettings, (typeof FORM_KEYS)[number]>;
+type SwitchKey = 'enabled' | 'desktop_toast' | 'terminal_bell' | 'on_waiting_human' | 'on_ready_for_final_gate'
+  | 'on_failed' | 'on_paused' | 'quiet_hours_enabled';
 
-function pickDraft(res: NotificationSettingsResponse): NotificationSettings {
+function pickForm(res: NotificationSettingsResponse): FormDraft {
   return {
-    enabled: res.enabled, desktop_toast: res.desktop_toast, terminal_bell: res.terminal_bell,
-    on_waiting_human: res.on_waiting_human, on_ready_for_final_gate: res.on_ready_for_final_gate,
-    on_failed: res.on_failed, on_paused: res.on_paused, on_long_cooldown_sec: res.on_long_cooldown_sec,
-    quiet_hours_enabled: res.quiet_hours_enabled, quiet_hours_start: res.quiet_hours_start,
-    quiet_hours_end: res.quiet_hours_end, quiet_hours_timezone: res.quiet_hours_timezone,
+    quiet_hours_start: res.quiet_hours_start, quiet_hours_end: res.quiet_hours_end, quiet_hours_timezone: res.quiet_hours_timezone,
   };
 }
 
@@ -46,19 +47,20 @@ export function NotificationResults({ result }: { result: NotificationsTestRespo
   })}</ul>;
 }
 
-export function Notifications({ client, permission, requestPermission, local, onSaved }: {
+export function Notifications({ client, permission, requestPermission, local, onSaved, onToast }: {
   client: BatonApiClient; permission: NotificationPermission | 'unsupported';
   requestPermission(): Promise<void>; local: boolean; onSaved?(): void;
+  onToast?(message: string, kind?: 'ok' | 'err'): void;
 }) {
-  const { messages } = useI18n();
+  const { locale, messages } = useI18n();
   const [result, setResult] = useState<NotificationsTestResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState<NotificationSettingsResponse | null>(null);
-  const [draft, setDraft] = useState<NotificationSettings | null>(null);
+  const [draft, setDraft] = useState<FormDraft | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'error' | 'ready'>('loading');
   const [saving, setSaving] = useState(false);
-  const [saveNote, setSaveNote] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [saveNote, setSaveNote] = useState('');
   const [readOnlyRemote, setReadOnlyRemote] = useState(!local);
   const loadSeq = useRef(0);
   const [reloadTick, setReloadTick] = useState(0);
@@ -71,7 +73,7 @@ export function Notifications({ client, permission, requestPermission, local, on
     void client.getNotificationSettings().then((res) => {
       if (seq !== loadSeq.current) return;
       setLoaded(res);
-      setDraft(pickDraft(res));
+      setDraft(pickForm(res));
       setLoadState('ready');
     }, () => {
       if (seq !== loadSeq.current) return;
@@ -79,6 +81,9 @@ export function Notifications({ client, permission, requestPermission, local, on
     });
     return () => { loadSeq.current += 1; };
   }, [client, reloadTick]);
+
+  // The groups below only exist once the settings arrive; retry a landing after that commit.
+  useEffect(() => { notifyLandingData(); }, [loadState]);
 
   async function testChannels() {
     setBusy(true); setFailed(false); setResult(null);
@@ -88,138 +93,118 @@ export function Notifications({ client, permission, requestPermission, local, on
   }
   const [enabled, setEnabled] = useState(readBrowserNotificationsEnabled);
   const settings = messages.settings;
-  const layout = settings.layout;
+  const copy = SETTINGS_COPY[locale].notify;
   const on = enabled && permission === 'granted';
   const blocked = permission === 'denied' || permission === 'unsupported';
-  const description = permission === 'denied' ? settings.deniedHelp
-    : permission === 'default' ? layout.browserNotificationsAsk
-      : permission === 'granted' && !enabled ? layout.browserNotificationsOff
-        : layout.notificationsHelp;
   async function toggle(next: boolean) {
     setEnabled(next);
     writeBrowserNotificationsEnabled(next);
     if (next && permission === 'default') await requestPermission();
   }
 
-  const dirty = Boolean(loaded && draft && PREF_KEYS.some((key) => draft[key] !== loaded[key]));
+  const dirty = Boolean(loaded && draft && FORM_KEYS.some((key) => draft[key] !== loaded[key]));
   const editable = local && !readOnlyRemote && !saving;
-  function update<K extends keyof NotificationSettings>(key: K, value: NotificationSettings[K]) {
-    setSaveNote(null);
+  useKeepFocus(saving);
+  const mounted = useMounted();
+  function update(key: keyof FormDraft, value: string) {
+    setSaveNote('');
     setDraft((prev) => prev ? { ...prev, [key]: value } : prev);
   }
-  async function saveChanges() {
-    if (!loaded || !draft || !dirty || !editable) return;
-    setSaving(true); setSaveNote(null);
-    const patch: Partial<NotificationSettings> = {};
-    for (const key of PREF_KEYS) {
-      if (draft[key] !== loaded[key]) (patch as Record<string, unknown>)[key] = draft[key];
-    }
+  async function save(patch: Partial<NotificationSettings>): Promise<boolean> {
+    if (!loaded || !editable) return false;
+    setSaving(true); setSaveNote('');
     try {
       const saved = await client.putNotificationSettings(patch, loaded.workspace);
       setLoaded(saved);
-      setDraft(pickDraft(saved));
-      setSaveNote({ kind: 'ok', text: settings.quietHoursSaved });
+      // Keep only what is still being typed; an untouched field takes the server's value, which may be newer.
+      setDraft((prev) => {
+        const next = pickForm(saved);
+        if (prev) for (const key of FORM_KEYS) if (!(key in patch) && prev[key] !== loaded[key]) next[key] = prev[key];
+        return next;
+      });
+      onToast?.(settings.quietHoursSaved, 'ok');
       onSaved?.();
+      return true;
     } catch (err) {
+      let message: string = settings.quietHoursSaveFailed;
       if (err instanceof ApiError && err.status === 409 && err.code === 'WORKSPACE_CHANGED') {
-        setSaveNote({ kind: 'err', text: settings.quietHoursConflict });
+        message = settings.quietHoursConflict;
         void assistantStore.refreshWorkspaceInfo();
       } else if (err instanceof ApiError && err.status === 403 && err.code === 'LOCAL_DESKTOP_ONLY') {
         setReadOnlyRemote(true);
-        setSaveNote({ kind: 'err', text: settings.quietHoursLocalOnly });
-      } else {
-        setSaveNote({ kind: 'err', text: settings.quietHoursSaveFailed });
+        message = settings.quietHoursLocalOnly;
       }
+      // The note sits below the form; a switch may be flipped far above it, where only a toast is in view.
+      if (mounted.current && FORM_KEYS.some((key) => key in patch)) setSaveNote(message);
+      else onToast?.(message, 'err');
+      return false;
     } finally { setSaving(false); }
   }
+  async function saveForm(): Promise<boolean> {
+    if (!loaded || !draft || !dirty) return true;
+    const patch: Partial<NotificationSettings> = {};
+    for (const key of FORM_KEYS) if (draft[key] !== loaded[key]) patch[key] = draft[key];
+    return save(patch);
+  }
+  useSettingsForm({ dirty, save: saveForm, discard: () => { setSaveNote(''); if (loaded) setDraft(pickForm(loaded)); } });
+  const switchRow = (key: SwitchKey, label: string, description?: ReactNode) => <SettingsRow key={key} label={label} description={description}>
+    <Switch aria-label={label} checked={loaded?.[key] === true} disabled={!editable} data-notif-pref={key}
+      onCheckedChange={(next) => void save({ [key]: next })} />
+  </SettingsRow>;
+  const time = (key: 'quiet_hours_start' | 'quiet_hours_end', label: string) => <TimePicker label={label} value={draft?.[key] ?? ''} disabled={!editable}
+    data-quiet-hours={key} onChange={(value) => update(key, value)} />;
+  const loading = loadState !== 'ready' && <SettingsLoadState failed={loadState === 'error'} message={settings.quietHoursLoadFailed}
+    onRetry={() => setReloadTick((n) => n + 1)} />;
 
   return <>
-    <SettingsGroup id="settings-permission" title={settings.permission} scope="device">
-      <SettingsRow label={layout.browserNotifications} description={<>
-        <span data-notification-permission={permission}>{layout.browserPermission}: {settings[permission]}</span>
-        {' · '}{description}
-      </>}>
-        <Switch aria-label={layout.browserNotifications} checked={on} disabled={blocked}
-          data-browser-notifications onCheckedChange={(next) => void toggle(next)} />
-      </SettingsRow>
-    </SettingsGroup>
-    <SettingsGroup id="settings-quiet-hours" title={settings.quietHoursTitle} scope="project">
-      {loadState === 'loading' && <p role="status" data-settings-loading="true">{settings.quietHoursLoading}</p>}
-      {loadState === 'error' && (
-        <SettingsRow label={settings.quietHoursLoadFailed}>
-          <Button size="sm" variant="outline" onClick={() => setReloadTick((n) => n + 1)}>{settings.quietHoursRetry}</Button>
-        </SettingsRow>
-      )}
-      {loadState === 'ready' && draft && <>
-        <SettingsRow label={settings.quietHoursEnabled} description={readOnlyRemote ? settings.quietHoursLocalOnly : settings.quietHoursHelp}>
-          <Switch aria-label={settings.quietHoursEnabled} checked={draft.quiet_hours_enabled}
-            disabled={!editable} data-quiet-hours-enabled
-            onCheckedChange={(next) => update('quiet_hours_enabled', next)} />
-        </SettingsRow>
-        <SettingsRow label={settings.quietHoursStart}>
-          <input type="time" value={draft.quiet_hours_start} disabled={!editable} data-quiet-hours-start
-            aria-label={settings.quietHoursStart} onChange={(e) => update('quiet_hours_start', e.target.value)} />
-        </SettingsRow>
-        <SettingsRow label={settings.quietHoursEnd}>
-          <input type="time" value={draft.quiet_hours_end} disabled={!editable} data-quiet-hours-end
-            aria-label={settings.quietHoursEnd} onChange={(e) => update('quiet_hours_end', e.target.value)} />
-        </SettingsRow>
-        <SettingsRow label={settings.quietHoursTimezone}>
-          <input type="text" value={draft.quiet_hours_timezone} disabled={!editable} data-quiet-hours-timezone
-            aria-label={settings.quietHoursTimezone} placeholder={settings.quietHoursTimezonePlaceholder}
-            onChange={(e) => update('quiet_hours_timezone', e.target.value)} />
-        </SettingsRow>
-        <SettingsRow label={settings.prefsEnabled}>
-          <Switch aria-label={settings.prefsEnabled} checked={draft.enabled} disabled={!editable}
-            data-notif-pref="enabled" onCheckedChange={(next) => update('enabled', next)} />
-        </SettingsRow>
-        <SettingsRow label={settings.prefsDesktopToast}>
-          <Switch aria-label={settings.prefsDesktopToast} checked={draft.desktop_toast} disabled={!editable}
-            data-notif-pref="desktop_toast" onCheckedChange={(next) => update('desktop_toast', next)} />
-        </SettingsRow>
-        <SettingsRow label={settings.prefsTerminalBell}>
-          <Switch aria-label={settings.prefsTerminalBell} checked={draft.terminal_bell} disabled={!editable}
-            data-notif-pref="terminal_bell" onCheckedChange={(next) => update('terminal_bell', next)} />
-        </SettingsRow>
-        <SettingsRow label={settings.prefsWaitingHuman}>
-          <Switch aria-label={settings.prefsWaitingHuman} checked={draft.on_waiting_human} disabled={!editable}
-            data-notif-pref="on_waiting_human" onCheckedChange={(next) => update('on_waiting_human', next)} />
-        </SettingsRow>
-        <SettingsRow label={settings.prefsFinalGate}>
-          <Switch aria-label={settings.prefsFinalGate} checked={draft.on_ready_for_final_gate} disabled={!editable}
-            data-notif-pref="on_ready_for_final_gate" onCheckedChange={(next) => update('on_ready_for_final_gate', next)} />
-        </SettingsRow>
-        <SettingsRow label={settings.prefsFailed}>
-          <Switch aria-label={settings.prefsFailed} checked={draft.on_failed} disabled={!editable}
-            data-notif-pref="on_failed" onCheckedChange={(next) => update('on_failed', next)} />
-        </SettingsRow>
-        <SettingsRow label={settings.prefsPaused}>
-          <Switch aria-label={settings.prefsPaused} checked={draft.on_paused} disabled={!editable}
-            data-notif-pref="on_paused" onCheckedChange={(next) => update('on_paused', next)} />
-        </SettingsRow>
-        {dirty && editable && (
-          <SettingsRow label={settings.quietHoursSave}>
-            <Button size="sm" variant="default" data-primary="true" data-quiet-hours-save
-              disabled={saving} onClick={() => void saveChanges()}>
-              {saving ? settings.quietHoursSaving : settings.quietHoursSave}
-            </Button>
-          </SettingsRow>
-        )}
-        {saveNote && <p role={saveNote.kind === 'err' ? 'alert' : 'status'} data-quiet-hours-note={saveNote.kind}>{saveNote.text}</p>}
+    <SettingsGroup id="settings-alert-events" title={copy.events} scope="project" loading={loadState === 'loading'}
+      note={loadState === 'ready' && readOnlyRemote ? settings.quietHoursLocalOnly : undefined}>
+      {loading || <>
+        {switchRow('on_waiting_human', copy.approval, copy.approvalHelp)}
+        {switchRow('on_ready_for_final_gate', copy.ready, copy.readyHelp)}
+        {switchRow('on_failed', copy.failed, copy.failedHelp)}
+        {switchRow('on_paused', copy.paused, copy.pausedHelp)}
       </>}
     </SettingsGroup>
-    <SettingsGroup id="settings-channels" title={settings.projectChannels} scope="project">
-      <SettingsRow label={settings.test} description={local ? settings.layout.channelsHelp : settings.localOnly}>
-        <Button size="sm" variant="outline" disabled={busy || !local} data-notifications-test onClick={testChannels}>
-          {busy ? settings.testing : result || failed ? settings.layout.runTestAgain : settings.layout.runTest}
-        </Button>
+    <SettingsGroup id="settings-permission" title={copy.methods} scope="project">
+      <SettingsRow label={copy.browser} description={<span data-notification-permission={permission}>
+        {permission === 'denied' ? copy.browserDenied : permission === 'unsupported' ? copy.browserUnsupported : copy.browserHelp}</span>}>
+        <Switch aria-label={copy.browser} checked={on} disabled={blocked}
+          data-browser-notifications onCheckedChange={(next) => void toggle(next)} />
       </SettingsRow>
-      {(result || failed) && (
-        <SettingsRow label={settings.layout.testResult} stacked>
-          {result && <NotificationResults result={result} />}
-          {failed && <p role="alert">{settings.failed}</p>}
-        </SettingsRow>
-      )}
+      {loadState === 'ready' && <>
+        {switchRow('enabled', copy.background, copy.backgroundHelp)}
+        {/* The ways to send one only matter while background notifications are on. */}
+        {loaded?.enabled && <div className="settings-subrows">
+          {switchRow('desktop_toast', copy.desktop)}
+          {switchRow('terminal_bell', copy.bell)}
+          <SettingsRow label={copy.webhook} description={loaded.webhook_url_masked ? <code>{loaded.webhook_url_masked}</code> : copy.webhookOff} />
+          <SettingsRow label={copy.test} description={local ? copy.testHelp : settings.localOnly}>
+            <Button size="sm" variant="outline" disabled={busy || !local} data-notifications-test onClick={testChannels}>
+              {busy ? settings.testing : result || failed ? settings.layout.runTestAgain : settings.layout.runTest}
+            </Button>
+          </SettingsRow>
+          {(result || failed) && <SettingsRow label={settings.layout.testResult} stacked>
+            {result && <NotificationResults result={result} />}
+            {failed && <p role="alert">{settings.failed}</p>}
+          </SettingsRow>}
+        </div>}
+      </>}
     </SettingsGroup>
+    {loadState === 'ready' && draft && <SettingsGroup id="settings-quiet-hours" title={copy.dnd} scope="project">
+      {switchRow('quiet_hours_enabled', copy.dndSwitch, copy.dndHelp)}
+      {loaded?.quiet_hours_enabled && <>
+        <SettingsRow label={copy.range} description={draft.quiet_hours_start > draft.quiet_hours_end && copy.rangeNextDay}>
+          <div className="settings-time-range">
+            {time('quiet_hours_start', copy.start)}<span aria-hidden="true">–</span>{time('quiet_hours_end', copy.end)}
+          </div>
+        </SettingsRow>
+        <SettingsRow label={copy.zone}>
+          <TimeZonePicker label={copy.zone} value={draft.quiet_hours_timezone} disabled={!editable} data-quiet-hours-timezone=""
+            onChange={(value) => update('quiet_hours_timezone', value)} />
+        </SettingsRow>
+      </>}
+      {saveNote && <p role="alert" className="settings-placeholder settings-field-error" data-quiet-hours-note="err">{saveNote}</p>}
+    </SettingsGroup>}
   </>;
 }

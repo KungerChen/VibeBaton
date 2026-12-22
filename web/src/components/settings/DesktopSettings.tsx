@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Modal } from '../ui/Modal';
 import { Switch } from '../ui/switch';
-import { SettingsGroup, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 
 export interface DesktopSettingsProps {
   client: Pick<BatonApiClient, 'getStudioSettings' | 'updateStudioSettings' | 'restartStudio'>;
@@ -17,6 +17,8 @@ export function DesktopSettings({ client, onToast }: DesktopSettingsProps) {
   const desktopCopy = messages.settings.desktop;
   const [showConsole, setShowConsole] = useState(false);
   const [consoleLoaded, setConsoleLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [savingConsole, setSavingConsole] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -30,16 +32,17 @@ export function DesktopSettings({ client, onToast }: DesktopSettingsProps) {
   useEffect(() => {
     if (typeof client.getStudioSettings !== 'function') return;
     let active = true;
+    setLoadFailed(false);
     void client.getStudioSettings().then(
       (settings) => {
         if (!active) return;
         setShowConsole(Boolean(settings.show_console_on_launch));
         setConsoleLoaded(true);
       },
-      () => { if (active) setConsoleLoaded(false); },
+      () => { if (active) setLoadFailed(true); },
     );
     return () => { active = false; };
-  }, [client]);
+  }, [client, attempt]);
 
   async function toggleConsole(next: boolean) {
     if (savingConsole) return;
@@ -92,7 +95,7 @@ export function DesktopSettings({ client, onToast }: DesktopSettingsProps) {
   return (
     <>
       <SettingsGroup id="settings-desktop" title={desktopCopy.title} scope="device">
-        <SettingsRow label={desktopCopy.showConsoleLabel} description={desktopCopy.showConsoleHelp}>
+        {loadFailed ? <SettingsLoadState failed onRetry={() => setAttempt((count) => count + 1)} /> : <SettingsRow label={desktopCopy.showConsoleLabel} description={desktopCopy.showConsoleHelp}>
           <Switch
             aria-label={desktopCopy.showConsoleLabel}
             data-pref-show-console="true"
@@ -100,7 +103,7 @@ export function DesktopSettings({ client, onToast }: DesktopSettingsProps) {
             disabled={!consoleLoaded || savingConsole || restarting}
             onCheckedChange={(next) => void toggleConsole(next)}
           />
-        </SettingsRow>
+        </SettingsRow>}
         <SettingsRow label={desktopCopy.restartLabel} description={desktopCopy.restartHelp}>
           <Button
             size="sm"

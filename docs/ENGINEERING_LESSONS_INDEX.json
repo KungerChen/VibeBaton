@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sha256": "7d882e682277709ae5f0685934cd864713efbec5d3e5ebef93d371f16c66cff4",
+  "sha256": "3159b4dea259661dcf3ef16bbb039408d1ba5d1fe63a8f89606bd4eeda56ab63",
   "entries": [
     {
       "id": "HTTP-001",
@@ -1585,6 +1585,44 @@
       "related": [],
       "start": 386,
       "end": 386
+    },
+    {
+      "id": "UI-015",
+      "title": "指针捕获会改变双击事件的目标",
+      "section": "5. Step 6.5–10 自举与前端拆包复盘",
+      "tags": [
+        "拖动",
+        "双击",
+        "setPointerCapture",
+        "dblclick",
+        "target",
+        "合成事件"
+      ],
+      "files": [
+        "web/src/components/assistant/AssistantRoot.tsx"
+      ],
+      "related": [],
+      "start": 389,
+      "end": 389
+    },
+    {
+      "id": "UI-016",
+      "title": "类型检查不能证明文案无人使用",
+      "section": "5. Step 6.5–10 自举与前端拆包复盘",
+      "tags": [
+        "无用文案",
+        "删除",
+        "messages",
+        "动态下标",
+        "Record",
+        "首屏体积"
+      ],
+      "files": [
+        "web/src/i18n/messages.ts"
+      ],
+      "related": [],
+      "start": 392,
+      "end": 392
     }
   ]
 }

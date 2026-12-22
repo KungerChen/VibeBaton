@@ -306,7 +306,7 @@ class TestBattleReportHumanInterventions(unittest.TestCase):
         expected_zh_line = (
             "- 人工介入 7 次（决策 1 \u00b7 失败处置 2 \u00b7 运行控制 1 \u00b7 "
             "返工/回滚 1 \u00b7 策略修改 1 \u00b7 放宽文件范围 1）；"
-            "另有终审签收 2 次。不含在 Studio 外手动改文件或操作 Git。"
+            "另有验收 2 次。不含在 Studio 外手动改文件或操作 Git。"
         )
         expected_zh_block = f"\n## 人工介入\n\n{expected_zh_line}\n"
         self.assertIn(expected_zh_block, zh_report)
@@ -372,7 +372,7 @@ class TestBattleReportHumanInterventions(unittest.TestCase):
         zh_report = generate_battle_report(store, run_id, lang="zh")
         self.assertIn(
             "\n## 人工介入\n\n"
-            "- 人工介入 1 次（决策 1）；另有终审签收 1 次。不含在 Studio 外手动改文件或操作 Git。\n",
+            "- 人工介入 1 次（决策 1）；另有验收 1 次。不含在 Studio 外手动改文件或操作 Git。\n",
             zh_report,
         )
 

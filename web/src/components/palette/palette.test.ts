@@ -1,4 +1,5 @@
 /** Red-first contract tests for Studio Workbench Phase 5, Milestones 1 & 2 (Ctrl+K Navigation Palette). */
+import { SETTINGS_ENTRIES } from '../settings/searchIndex';
 import { PaletteLauncher } from './PaletteLauncher';
 import * as launcherModule from './PaletteLauncher';
 import { act, createElement, lazy, StrictMode } from 'react';
@@ -64,8 +65,11 @@ const EXPECTED_COMMAND_IDS = [
   'settings.notifications',
   'settings.providers',
   'settings.assistant',
-  'settings.project',
+  'settings.appearance',
+  'settings.personalization',
   'settings.data',
+  'settings.remote',
+  'settings.workflow',
   'dock.timeline',
   'dock.terminal',
   'dock.gates',
@@ -168,9 +172,22 @@ function clickElement(target: TestElement) {
   });
 }
 
+describe('single settings', () => {
+  test.each([['主题', 'appearance'], ['免打扰', 'notifications'], ['do not disturb', 'notifications'], ['模型单价', 'workflow'], ['无人值守', 'workflow'], ['数据存储目录', 'preferences']])(
+    '%s is found by name and opens its group', (query, section) => {
+      const handlers = makeHandlers();
+      const commands = buildPaletteCommands(makeContext({ settings: SETTINGS_ENTRIES }), handlers);
+      expect(matchPaletteCommands(commands, '').some(({ group }) => group === 'settings')).toBe(false);
+      const hit = matchPaletteCommands(commands, query).find(({ group }) => group === 'settings');
+      assert(hit, `No setting for ${query}`);
+      hit.run();
+      expect(handlers.openSettings).toHaveBeenCalledExactlyOnceWith(section, expect.any(Object));
+    });
+});
+
 describe('1. Command inventory & bilingual labels', () => {
   test('declares the unique static commands in fixed order with valid groups and bilingual labels', () => {
-    expect(PALETTE_GROUP_ORDER).toEqual(['inbox', 'navigation', 'switches', 'runs', 'terms']);
+    expect(PALETTE_GROUP_ORDER).toEqual(['inbox', 'navigation', 'settings', 'switches', 'runs', 'terms']);
     expect(PALETTE_COMMAND_DEFS).toHaveLength(EXPECTED_COMMAND_IDS.length);
 
     const ids = PALETTE_COMMAND_DEFS.map((def) => def.id);
@@ -230,7 +247,7 @@ describe('2. Availability per route & mode', () => {
     const demoIds = buildPaletteCommands(
       makeContext({ serverConnected: false, followedRun: null, inLab: false, dockMounted: false }),
       handlers,
-    ).map((c) => c.id);
+    ).filter((c) => c.group !== 'settings').map((c) => c.id);
     expect(demoIds).toEqual([
       'nav.blueprint',
       'nav.lab',
@@ -238,8 +255,11 @@ describe('2. Availability per route & mode', () => {
       'settings.notifications',
       'settings.providers',
       'settings.assistant',
-      'settings.project',
+      'settings.appearance',
+  'settings.personalization',
       'settings.data',
+      'settings.remote',
+      'settings.workflow',
       'nav.glossary',
       'switch.assistant',
     ]);
@@ -853,7 +873,8 @@ describe('8. Palette directory source scan', () => {
       makeContext({ serverConnected: true, followedRun: { runId: 'r-scan', stage: 'build' }, dockMounted: true }),
       makeHandlers(),
     );
-    for (const cmd of allCommands) {
+    // A setting is named after what it controls, but choosing it only opens its page.
+    for (const cmd of allCommands.filter(({ group }) => group !== 'settings')) {
       expect(cmd.id).not.toMatch(FORBIDDEN_ACTION_WORDS);
       expect(cmd.label.en).not.toMatch(FORBIDDEN_ACTION_WORDS);
       for (const kw of cmd.keywords) {
@@ -874,7 +895,6 @@ describe('8. Palette directory source scan', () => {
       ['../guided/LineageTimeMachine.tsx', 1],
       // Reset and shared stop confirmation. GuidedWorkbench.test exercises both stop locations.
       ['../guided/GuidedWorkbench.tsx', 2],
-      ['../settings/DataSection.tsx', 1],
       ['../settings/DesktopSettings.tsx', 1],
       ['../settings/DiagnosisDefaults.tsx', 1],
       ['../transfer/ImportTransferModal.tsx', 1],
@@ -1004,7 +1024,7 @@ describe('App navigation palette', () => {
   });
 
   test('a switch over Settings takes effect without closing Settings and restores focus there', async () => {
-    const { find, palette, doc } = await mount('#/settings/preferences');
+    const { find, palette, doc } = await mount('#/settings/appearance');
     await act(async () => assistantStore.setOpen(true));
     const settings = find('[data-settings-centre]');
     const reduced = collectElements(settings, (el) => el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.settings.reduced)[0];
@@ -1016,15 +1036,15 @@ describe('App navigation palette', () => {
     expect(palette()).toHaveLength(0);
     expect(find('[data-settings-centre]')).toBe(settings);
     expect(settings.open).toBe(true);
-    expect(window.location.hash).toBe('#/settings/preferences');
+    expect(window.location.hash).toBe('#/settings/appearance');
     expect(find('[data-assistant-launcher]').getAttribute('aria-expanded')).toBe('false');
     expect(doc.activeElement).toBe(reduced);
   });
 
   test('the assistant command opens and closes the floating surface while Settings stays open', async () => {
-    const { find, palette } = await mount('#/settings/preferences');
+    const { find, palette } = await mount('#/settings/personalization');
     const settings = find('dialog[data-settings-centre]');
-    const trigger = find('[data-settings-nav="preferences"]');
+    const trigger = find('[data-settings-nav="personalization"]');
 
     async function chooseAssistant() {
       trigger.focus();
@@ -1048,23 +1068,8 @@ describe('App navigation palette', () => {
     expect(find('[data-assistant-launcher]').getAttribute('aria-expanded')).toBe('false');
   });
 
-  test('Settings Data blocks the shortcut only while the reset confirmation is visible', async () => {
-    const { find, palette } = await mount('#/settings/data');
-    const settings = find('[data-settings-centre]');
-    const copy = MESSAGES.en.guided.m3.session;
-    const button = (label: string) => collectElements(settings, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
-    clickElement(button(MESSAGES.en.settings.layout.draftResetButton));
-    find('[data-confirm-open="true"]', settings);
-    expect(dispatchKey(button(copy.cancel), 'k', { ctrlKey: true }).defaultPrevented).toBe(true);
-    expect(palette()).toHaveLength(0);
-    clickElement(button(copy.cancel));
-    dispatchKey(button(MESSAGES.en.settings.layout.draftResetButton), 'k', { ctrlKey: true });
-    await settlePanel();
-    expect(palette()[0]?.open).toBe(true);
-  });
-
   test('a Settings term card survives IME composition and yields to the palette shortcut', async () => {
-    const { find, palette, doc } = await mount('#/settings/preferences');
+    const { find, palette, doc } = await mount('#/settings/personalization');
     const settings = find('[data-settings-centre]');
     clickElement(find('.term-mark', settings));
     const card = find('[data-term-popover="card"]', settings);
@@ -1193,7 +1198,7 @@ describe('App navigation palette', () => {
   });
 
   test('pressing Escape after opening palette from a Settings term card restores focus inside the open Settings dialog', async () => {
-    const { find, palette, doc } = await mount('#/settings/preferences');
+    const { find, palette, doc } = await mount('#/settings/personalization');
     const settings = find('[data-settings-centre]');
     clickElement(find('.term-mark', settings));
     const card = find('[data-term-popover="card"]', settings);
@@ -1207,7 +1212,7 @@ describe('App navigation palette', () => {
     dispatchKey(find('[role="combobox"]', palette()[0]), 'Escape');
     expect(palette()).toHaveLength(0);
     expect(settings.open).toBe(true);
-    expect(doc.activeElement).toBe(find('button[data-settings-nav="preferences"]', settings));
+    expect(doc.activeElement).toBe(find('button[data-settings-nav="personalization"]', settings));
   });
 });
 
@@ -1439,7 +1444,7 @@ describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens 
         {
           id: 'term.provider',
           group: 'terms',
-          label: { en: 'Provider', zh: '模型提供方' },
+          label: { en: 'Provider', zh: '模型服务商' },
           keywords: ['provider'],
           run: () => {},
         },

@@ -69,7 +69,7 @@ describe('deriveAttentionAlert', () => {
     expect(deriveAttentionAlert(snapshot)).toEqual({
       category: 'waiting_human',
       severity: 'warning',
-      title: 'Human decision required',
+      title: 'Approval needed',
       message: 'Review the merge blocker.',
       action_hint: 'Review and resolve the blocker in Studio.',
       milestone_id: null,
@@ -152,9 +152,9 @@ describe('formatAttentionDocumentTitle', () => {
   test('alternates the full alert and the warning prefix', () => {
     expect(formatAttentionDocumentTitle(base, alert, 'en', true)).toBe('[! Resolve the merge blocker] · VibeBaton Studio');
     expect(formatAttentionDocumentTitle(base, alert, 'en', false)).toBe('[!] · VibeBaton Studio');
-    expect(formatAttentionDocumentTitle(base, { ...alert, title: '' }, 'zh', true)).toBe('[⚠ 提醒 等待人工裁决] · VibeBaton Studio');
+    expect(formatAttentionDocumentTitle(base, { ...alert, title: '' }, 'zh', true)).toBe('[⚠ 提醒 等待审批] · VibeBaton Studio');
     // The engine's English title never leaks into the Chinese tab title.
-    expect(formatAttentionDocumentTitle(base, alert, 'zh', true)).toBe('[⚠ 提醒 等待人工裁决] · VibeBaton Studio');
+    expect(formatAttentionDocumentTitle(base, alert, 'zh', true)).toBe('[⚠ 提醒 等待审批] · VibeBaton Studio');
   });
 
   test.each([true, false])('restores the base title with no alert on tick %s', (tickOdd) => {
@@ -184,7 +184,14 @@ describe('dispatchBrowserNotification', () => {
     const { calls, NotificationCtor } = recordNotifications();
 
     expect(dispatchBrowserNotification({ ...alert, title: '', message: '' }, 'zh', 'granted', NotificationCtor)).toBe(true);
-    expect(calls).toEqual([{ title: '等待人工裁决', options: { body: '运行正在等待人工裁决。' } }]);
+    expect(calls).toEqual([{ title: '等待审批', options: { body: '运行正在等待人工裁决。' } }]);
+  });
+
+  test('an event turned off in Settings is not shown in the browser either', () => {
+    const { calls, NotificationCtor } = recordNotifications();
+    expect(dispatchBrowserNotification(alert, 'en', 'granted', NotificationCtor, { on_waiting_human: false })).toBe(false);
+    expect(dispatchBrowserNotification(alert, 'en', 'granted', NotificationCtor, { on_failed: false })).toBe(true);
+    expect(calls).toHaveLength(1);
   });
 
   test('skips the constructor when this device turned browser notifications off, and resumes when turned on', () => {

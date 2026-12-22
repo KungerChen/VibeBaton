@@ -32,7 +32,7 @@ const phrases: Pair[] = [
   ['l0modelswitcher (top-bar model selector)', '顶栏模型选择器'], ['workflowswitchpill (iteration 2+ recommendation change hint)', '从第二轮开始提示工作流推荐变化'],
   ['lineagesummary (a/b/c commit lineage display)', '展示三代提交关系的溯源摘要'],
   ['streamlined guidedsetupstep (no role table, collapsible cli summary, install popover, sign-in highlight, focus rescan)', '精简工作区设置，移除角色表，支持折叠工具摘要、确认安装、突出登录入口并在窗口重新聚焦时扫描'],
-  ['guidedbrainstormstep with l0 switcher, offline-guard retry, revision fast-track, launch bar and lineup drawer', '在蓝图讨论页切换模型、重试离线请求、快速修订、启动运行并查看团队阵容'],
+  ['guidedbrainstormstep with l0 switcher, offline-guard retry, revision fast-track, launch bar and lineup drawer', '在蓝图讨论页切换模型、重试离线请求、快速修订、开始施工并查看阵容'],
   ['non-blocking human-gate drawer, failed banner and safe stop & replan in guidedworkbench', '在施工页通过侧栏处理人工审批，显示失败提示并支持安全停止与重新规划'],
   ['sha-aware sign-off, request changes revision and undo/rollback in guidedsignoffpanel', '按提交标识验收，支持提出修订、撤销与回退'],
   ['4-stage loop wiring', '串联四个引导阶段'], ['session restore', '恢复会话'], ['exports', '模块导出'],
