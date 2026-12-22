@@ -403,6 +403,15 @@ body:has(.bottom-dock__resize[data-dragging='true']) {
   overflow-wrap: anywhere;
 }
 
+/* Only a receipt with exit code 0 is green; everything else that is not a failure stays neutral. */
+.bottom-dock__pass {
+  color: var(--status-passed);
+}
+
+.bottom-dock__fail {
+  color: var(--status-failed);
+}
+
 .bottom-dock__sr-only {
   position: absolute;
   width: 1px;

@@ -1119,3 +1119,10 @@ test('exports the eight dock landing ids in registry order', () => {
     'run.signoff.dock.relay',
   ]);
 });
+
+test('BottomDock.css defines dynamic pass/fail receipt status classes', async () => {
+  const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: 'utf8'): string }>('node:fs');
+  const css = readFileSync(new URL('./BottomDock.css', import.meta.url), 'utf8');
+  expect(css).toContain('.bottom-dock__pass');
+  expect(css).toContain('.bottom-dock__fail');
+});

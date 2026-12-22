@@ -7453,7 +7453,7 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - **日期**：2026-12-22
 - **分支 / 基线**：`feat/step12-uip5c`（基线 `main@6dc804c9`；Step 11 `UI-P5A` 按决议默认跳过）
 - **交付范围（Step 12 `UI-P5C`：契约安全收口、旧 CSS 清理、经验库归档与全矩阵终验）**：
-  - 全仓扫描并清理 6 份样式表中零消费者旧 CSS 规则（`GuidedSignOffPanel.css`、`DecisionInbox.css`、`DiagnosisDefaults.css`、`LeftSidebar.css`、`RightInspector.css`、`BottomDock.css`，共净删 `115` 行）；确认 `CommandPalette` 6 个重复偏好开关已在 Step 7 删净，`groups.switches` 仍服务于语言/主题命令予以保留。
+  - 全仓扫描并清理 6 份样式表中的旧 CSS 规则与重复定义（`GuidedSignOffPanel.css`、`DecisionInbox.css`、`DiagnosisDefaults.css`、`LeftSidebar.css` 含重复折叠箭头规则与孤儿动画 `baton-live-pulse`、`RightInspector.css`、`BottomDock.css`，生产 CSS 净删 `111` 行）；双模型 L0 终审发现 `.bottom-dock__pass` / `.bottom-dock__fail` 由 `BottomDock.tsx:690,719` 动态拼接使用，已立即恢复并补齐 `BottomDock.test.ts` 样式契约测试。确认 `CommandPalette` 6 个重复偏好开关已在 Step 7 删净，`groups.switches` 仍服务于 `switch.assistant` 予以保留。
   - 在 `docs/ENGINEERING_LESSONS.md` 归档 Step 6.5–10 关键工程经验（`ENGINE-001`、`UI-014`、`DATA-004`），运行 `python scripts/search_lessons.py --build` / `--check` 与 `test_search_lessons` 校验通过。
   - 完成 `scripts/clean_worktrees.py` 只读盘点（`eligible_worktrees=43`、`eligible_shells=0`、`dirty_worktrees=33`、`kept_worktrees=49`）。
   - 执行最终全量五联门禁（位置注册表、`tsc --noEmit`、全量前端 vitest 含明暗/中英/动效/多分辨率矩阵契约、`vite build`、独立 Python 全量回归）与 `size_budget.py --max-net-production 0 --max-net-total 0 --max-bundle-gzip 500000` 及双模型 L0 只读终审。
