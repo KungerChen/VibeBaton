@@ -296,7 +296,7 @@ describe('views', () => {
     const markup = renderToStaticMarkup(createElement(SignoffDiffViewer, {
       diff: diffOf(), locale: 'zh', canAnnotate: false, loadFile: vi.fn(),
       annotations: { annotations: [], add: vi.fn(), update: vi.fn(), remove: vi.fn(), clear: vi.fn(),
-        readEdit: () => null, latestEdit: () => null, writeEdit: vi.fn(), removeEdit: vi.fn(), storageAvailable: true, limitReached: false },
+        readEdit: () => null, latestEdit: () => null, writeEdit: vi.fn(), removeEdit: vi.fn(), clearEdits: vi.fn(), storageAvailable: true, limitReached: false },
     }));
     expect(markup).toContain(ZH.viewPriority);
     expect(markup).toContain(ZH.viewTask);

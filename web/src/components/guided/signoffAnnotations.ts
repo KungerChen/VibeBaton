@@ -186,11 +186,12 @@ function storedList(raw: string | null, headSha: string): unknown[] | null {
 
 function readStored<T extends PendingEdit>(storage: DraftStorage | null, scope: DraftScope, parse: (value: unknown) => T | null, prefix: string): T[] | null {
   if (!storage) return null;
+  if (prefix === EDITS_PREFIX && !scope.workspace) return [];
   try {
     const raw = storage.getItem(draftKey(scope.workspace, scope.runId, prefix));
     const own = storedList(raw, scope.headSha);
     // An unscoped list for another commit may belong to another project, so it is left where it is.
-    const unscoped = own ? null : storedList(storage.getItem(draftKey('', scope.runId, prefix)), scope.headSha);
+    const unscoped = own || prefix === EDITS_PREFIX ? null : storedList(storage.getItem(draftKey('', scope.runId, prefix)), scope.headSha);
     const items = (own ?? unscoped ?? []).flatMap((item) => parse(item) ?? []);
     if (unscoped || (raw !== null && !own)) writeDraft(storage, scope, items, prefix);
     return items;
@@ -211,6 +212,7 @@ export function readDraft(storage: DraftStorage | null, scope: DraftScope): Line
 export function writeDraft(storage: DraftStorage | null, { workspace, runId, headSha }: DraftScope, items: readonly PendingEdit[],
   prefix = ANNOTATIONS_PREFIX): boolean {
   if (!storage) return false;
+  if (prefix === EDITS_PREFIX && !workspace) return true;
   try {
     const key = draftKey(workspace, runId, prefix);
     if (items.length === 0) storage.removeItem(key);
@@ -257,6 +259,8 @@ export interface SignoffAnnotationsController {
   writeEdit(edit: PendingEdit): void;
   /** Call it once a note is saved, cancelled or deleted: `add`, `update` and `remove` keep its edit. Ignored while disabled. */
   removeEdit(target: EditTarget): void;
+  /** Drop all unsaved edits without touching saved annotations. */
+  clearEdits(): void;
   /** False when notes cannot be saved on this computer and live only in memory. */
   storageAvailable: boolean;
   limitReached: boolean;
@@ -322,7 +326,7 @@ export function useSignoffAnnotations({ workspace, runId, headSha, enabled }: Si
     setStorageAvailable(stored !== null);
     setDraft((previous) => {
       const held = previous && covers(previous, scope) ? previous.annotations : NO_ANNOTATIONS;
-      return { ...scope, annotations: merged(stored ?? NO_ANNOTATIONS, held), edits: held.length ? 1 : 0 };
+      return { ...scope, annotations: merged(stored ?? NO_ANNOTATIONS, held).slice(0, MAX_ANNOTATIONS), edits: held.length ? 1 : 0 };
     });
   }, [enabled, workspace, runId, headSha, loadEdits]);
 
@@ -381,7 +385,13 @@ export function useSignoffAnnotations({ workspace, runId, headSha, enabled }: Si
   }, [loadEdits]);
   const writeEdit = useCallback((edit: PendingEdit) => replaceEdit(edit, edit.text.trim() ? [edit] : []), [replaceEdit]);
   const removeEdit = useCallback((target: EditTarget) => replaceEdit(target, []), [replaceEdit]);
+  const clearEdits = useCallback(() => {
+    const held = loadEdits();
+    if (!held) return;
+    held.items = [];
+    writeDraft(browserStorage(), held, [], EDITS_PREFIX);
+  }, [loadEdits]);
   const annotations = draft && covers(draft, live.current) ? draft.annotations : NO_ANNOTATIONS;
-  return { annotations, add, update, remove, clear, readEdit, latestEdit, writeEdit, removeEdit, storageAvailable,
+  return { annotations, add, update, remove, clear, readEdit, latestEdit, writeEdit, removeEdit, clearEdits, storageAvailable,
     limitReached: annotations.length >= MAX_ANNOTATIONS };
 }
