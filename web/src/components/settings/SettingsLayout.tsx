@@ -142,6 +142,16 @@ export function ConfirmButton({
   );
 }
 
+/** Reads false once the page is gone: a failure that arrives then has to be told outside it. */
+export function useMounted() {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return mounted;
+}
+
 /** Saving disables the control being used, which drops keyboard focus. Put it back once the save ends. */
 export function useKeepFocus(saving: boolean) {
   const held = useRef<HTMLElement | null>(null);

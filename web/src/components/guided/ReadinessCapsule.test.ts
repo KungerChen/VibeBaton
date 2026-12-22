@@ -51,7 +51,7 @@ describe('ReadinessCapsule', () => {
         const copy = MESSAGES[locale].guided.m3.readiness;
         expect(html).toContain(`data-state="${state}"`);
         expect(html).toContain(`data-pending-count="${launchResult.pendingCount}"`);
-        const issues = copy.issueCount.replace('{count}', String(launchResult.pendingCount));
+        const issues = MESSAGES[locale].guided.workbench.issueCount.replace('{count}', String(launchResult.pendingCount));
         expect(html).toContain(`<span class="readiness-capsule__label">${launchResult.pendingCount ? issues : copy[state]}</span>`);
         if (!launchResult.pendingCount) expect(visibleText(html)).not.toContain(issues);
         // The state's own words stay in the tooltip when the count takes their place.

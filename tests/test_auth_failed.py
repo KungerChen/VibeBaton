@@ -746,6 +746,17 @@ class AuthResumeRescanTests(WebServerTestCase):
         self.assertEqual(items[third]["target"]["task_id"], "M1-T1")
         self.assertTrue(items[third].keys().isdisjoint(_AUTH_DETAILS))
 
+        # Two questions about one task: naming only the task must not answer both.
+        status, refused = self._web_resolve(run_id, task_id="M1-T1")
+        self.assertEqual(status, 409)
+        self.assertIn(third, refused["error"])
+        self.assertIn(fourth, refused["error"])
+        self.assertEqual({row["decision_id"] for row in self.store.list_open_decisions(run_id)}, {second, third, fourth})
+        # Each decision carries its own question, however many events have come since.
+        detail = self.get(f"/api/runs/{run_id}")[2]
+        self.assertEqual({row["decision_id"]: row["prompt"] for row in detail["open_decisions"] if row["decision_id"] != second},
+                         {third: "Approve the change?", fourth: "Drop the old case?"})
+
     def test_web_http_approval_checks_key_presence_without_scanning_drivers(self) -> None:
         run_id = self._run()
         selected = self._open_auth(run_id, "gemini_http")

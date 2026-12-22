@@ -172,6 +172,34 @@ describe('MobileWorkbench decisions', () => {
     expect(query('data-decision-id').map((el) => el.getAttribute('data-decision-id'))).toEqual(['dec-scope']);
   });
 
+  test('a decision older than the recent events still shows its own question', async () => {
+    const snapshot = { ...twoDecisionSnapshot(), events: [],
+      open_decisions: [{ ...TWO_DECISIONS[0], prompt: 'May T2 edit fonts.py?' }, { ...TWO_DECISIONS[1], prompt: 'Is M1 ready?' }] };
+    const { query } = await renderMobile(localClient(), { snapshot: snapshot as unknown as LiveRunSnapshot });
+    const [scope] = query('data-decision-id');
+    expect(scope.textContent).toContain('May T2 edit fonts.py?');
+    expect(scope.textContent).not.toContain('Is M1 ready?');
+  });
+
+  test('notes typed for one run do not follow to another', async () => {
+    const { container, render } = await renderMobile(localClient(), { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
+    const note = () => collectElements(container, (el) => ['INPUT', 'TEXTAREA'].includes(el.tagName)).at(-1)!;
+    await act(async () => { (propsOf(note()).onChange as (e: unknown) => void)({ target: { value: 'Rename it' } }); });
+    expect(propsOf(note()).value).toBe('Rename it');
+    await render({ snapshot: makeSnapshot('READY_FOR_FINAL_GATE', 'run-mobile-02') });
+    expect(propsOf(note()).value).toBe('');
+  });
+
+  test('a run that is not loaded says so, and offers a retry once it failed', async () => {
+    const onRetryLoad = vi.fn();
+    const { container, query, press, render } = await renderMobile(localClient(), { snapshot: null, load: 'loading', onRetryLoad });
+    expect(container.textContent).toContain(MESSAGES.zh.guided.remoteAccess.mobileRunLoading);
+    await render({ snapshot: null, load: 'failed', onRetryLoad });
+    expect(container.textContent).toContain(MESSAGES.zh.guided.remoteAccess.mobileRunLoadFailed);
+    await press(query('data-mobile-run-retry')[0]);
+    expect(onRetryLoad).toHaveBeenCalledOnce();
+  });
+
   test('a refused answer keeps the card and says why', async () => {
     const client = localClient();
     vi.spyOn(client, 'resolveRun').mockRejectedValue(new ApiError(409, 'Decision is no longer open', { code: 'RUN_STATE_CONFLICT' }));
@@ -255,13 +283,36 @@ describe('MobileWorkbench merge', () => {
     vi.spyOn(client, 'getRunApproval').mockResolvedValue({ run_id: 'run-mobile-01', approval: null });
     let refuse!: (cause: Error) => void;
     vi.spyOn(client, 'finalizeRun').mockReturnValue(new Promise((_, reject) => { refuse = reject; }));
-    const { container, query, press, render } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
+    const { container, query, press, render, onToast } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
     await press(query('data-mobile-approve-merge')[0]);
     await confirmMerge(container);
     const other = makeSnapshot('READY_FOR_FINAL_GATE');
     await render({ snapshot: { ...other, run: { ...other.run, id: 'run-mobile-02' } } as LiveRunSnapshot });
     await act(async () => { refuse(new ApiError(409, 'server detail', { code: 'INTEGRATION_CONFLICT' })); });
     expect(container.textContent).not.toContain(copy.mobileMergeFailed);
+    expect(onToast).not.toHaveBeenCalled();
+  });
+
+  test('an accepted merge is followed from its answer, so losing the next request cannot hide its failure', async () => {
+    const client = mergeClient();
+    const approval = vi.spyOn(client, 'getRunApproval').mockResolvedValueOnce({ run_id: 'run-mobile-01', approval: null })
+      .mockRejectedValueOnce(new Error('offline'));
+    vi.spyOn(client, 'finalizeRun').mockResolvedValue({ ok: true, run_id: 'run-mobile-01', action: 'approve', status: 'READY_FOR_FINAL_GATE',
+      approval: { approval_id: 'a2', state: 'running', phase: 'integrating', started_at: 1, result_sha: sha } });
+    const poll = vi.spyOn(globalThis, 'setInterval');
+    const { container, query, press } = await renderMobile(client, { snapshot: makeSnapshot('READY_FOR_FINAL_GATE') });
+    await press(query('data-mobile-approve-merge')[0]);
+    await confirmMerge(container);
+    const tick = () => act(async () => { (poll.mock.calls.at(-1)![0] as () => void)(); await new Promise((r) => setTimeout(r, 0)); });
+    await tick();
+    expect(propsOf(query('data-mobile-approve-merge')[0]).disabled).toBe(true);
+    // A late answer about an older attempt changes nothing; the current one's failure is shown.
+    approval.mockResolvedValueOnce({ run_id: 'run-mobile-01', approval: { approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'old' } });
+    await tick();
+    expect(container.textContent).not.toContain(copy.mobileMergeFailed);
+    approval.mockResolvedValue({ run_id: 'run-mobile-01', approval: { approval_id: 'a2', state: 'failed', code: 'GATE_FAILED', error: 'check failed' } });
+    await tick();
+    expect(container.textContent).toContain(copy.mobileMergeFailed);
   });
 
   test('cancelling the confirmation merges nothing', async () => {

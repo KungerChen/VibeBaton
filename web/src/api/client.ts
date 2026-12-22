@@ -185,6 +185,8 @@ export interface OpenDecision extends OpenDecisionDetail, RepairDecisionBinding 
   milestone_id: string | null;
   task_id: string | null;
   candidate_sha: string | null;
+  /** Its own question, from the event that opened it; that event may no longer be in the snapshot. */
+  prompt?: string;
 }
 
 /**
@@ -597,6 +599,8 @@ export interface MergeTargetInfo {
   run_id: string;
   base_ref: string | null;
   merge_sha: string | null;
+  /** The workspace this was read from; the merge has to go to the same one. */
+  workspace?: WorkspaceIdentity;
 }
 
 export interface WorkspaceInfo {
@@ -2642,6 +2646,7 @@ export class BatonApiClient {
       project: workspace.path.split(/[\\/]/).pop() || workspace.path, run_id: runId,
       base_ref: run?.base_ref || null,
       merge_sha: (unattended ? unattended.merge_sha : run?.result_sha) || null,
+      workspace,
     };
   }
 
@@ -2995,6 +3000,8 @@ export class BatonApiClient {
     roles: Record<string, string>;
     model_overrides?: Record<string, string>;
     panelists?: PanelSpecialist[];
+    /** Refuse with LINEUP_NAME_TAKEN instead of replacing a lineup of the same name. */
+    create_only?: boolean;
   }): Promise<SaveLineupProfileResponse> {
     if (this.mode === 'demo') {
       const profile: SavedLineupProfile = {

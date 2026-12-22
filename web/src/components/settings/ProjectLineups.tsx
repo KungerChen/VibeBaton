@@ -1,13 +1,13 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Switch } from '../ui/switch';
-import type { BatonApiClient, LineupProfilesResponse, SavedLineupProfile } from '../../api/client';
+import { ApiError, type BatonApiClient, type LineupProfilesResponse, type SavedLineupProfile } from '../../api/client';
 import { useI18n } from '../../i18n';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { ScopeBadge } from './ScopeBadge';
 import { SceneModeSettings } from './SceneModeSettings';
-import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow, useMounted } from './SettingsLayout';
 import { readProjectCache, refreshProjectCache, writeProjectCache } from './projectCache';
 
 /** A deleted lineup the user can still bring back: where its row was, and whether the server cleared a last-used link to it. */
@@ -29,7 +29,8 @@ export function ProjectLineups({ client, draft, onSaved, onToast }: {
   const scopeId = useId();
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState('');
+  const mounted = useMounted();
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [deleted, setDeleted] = useState<DeletedLineup[]>([]);
@@ -79,9 +80,13 @@ export function ProjectLineups({ client, draft, onSaved, onToast }: {
   }
   async function run(write: () => Promise<void>) {
     setBusy(true);
-    setFailed(false);
+    setFailed('');
     try { await write(); }
-    catch { setFailed(true); }
+    catch (cause) {
+      const text = cause instanceof ApiError && cause.code === 'LINEUP_NAME_TAKEN' ? settings.layout.lineupNameTaken : settings.failed;
+      setFailed(text);
+      if (!mounted.current) onToast?.(text, 'err');
+    }
     finally { setBusy(false); }
   }
   function saveNew() {
@@ -101,7 +106,9 @@ export function ProjectLineups({ client, draft, onSaved, onToast }: {
   function restore(item: DeletedLineup) {
     return run(async () => {
       const { name: savedName, roles, model_overrides, panelists } = item.profile;
-      const saved = await client.saveLineupProfile({ name: savedName, roles, model_overrides, ...(panelists?.length ? { panelists } : {}) });
+      const saved = await client.saveLineupProfile({
+        name: savedName, roles, model_overrides, create_only: true, ...(panelists?.length ? { panelists } : {}),
+      });
       setDeleted((current) => current.filter((other) => other !== item));
       applyLineups(saved);
       // The restored lineup has a new id, so point "last used" at it again.
@@ -150,6 +157,6 @@ export function ProjectLineups({ client, draft, onSaved, onToast }: {
         checked={panelAutoTeam} disabled={busy || !hasLastUsedLineup} onCheckedChange={(on) => void toggleAutoTeam(on)} />
     </SettingsRow>}
     <SceneModeSettings client={client} onSaved={onSaved} onToast={onToast} describedBy={scopeId} />
-    {failed && <p className="settings-placeholder" role="alert">{settings.failed}</p>}
+    {failed && <p className="settings-placeholder" role="alert">{failed}</p>}
   </SettingsGroup>;
 }

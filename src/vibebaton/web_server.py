@@ -592,7 +592,7 @@ def _save_lineup_profile(
     roles: dict[str, str],
     model_overrides: dict[str, str],
     profile_id: str | None = None,
-    panelists: list[dict[str, str]] | None = None,
+    panelists: list[dict[str, str]] | None = None, *, create_only: bool = False,
 ) -> dict[str, Any]:
     clean_name = name.strip()
     if not clean_name:
@@ -606,6 +606,8 @@ def _save_lineup_profile(
         profiles: list[dict[str, Any]] = store["profiles"]
         named = next((p for p in profiles if p["name"].casefold() == clean_name.casefold()), None)
         existing = named
+        if create_only and named is not None:
+            raise _LineageError("LINEUP_NAME_TAKEN", "Another lineup profile already uses this name")
         if profile_id:
             existing = next((p for p in profiles if p["id"] == profile_id), None)
             if existing is None:
@@ -1145,6 +1147,7 @@ class _OpenDecision(TypedDict):
     candidate_id: NotRequired[str]
     repair_paths: NotRequired[dict[str, Any]]
     repair_paths_digest: NotRequired[str]
+    prompt: NotRequired[str]
 
 
 class _RunApprovalState(TypedDict):
@@ -2671,7 +2674,7 @@ def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> 
         payload = {
             "decision_id": row["decision_id"], "decision_kind": row["decision_kind"],
             "milestone_id": row["milestone_id"], "task_id": row["task_id"], "candidate_sha": row["candidate_sha"],
-            **{key: event[key] for key in ("reason", *DECISION_DETAIL_KEYS, *_DECISION_BINDING_KEYS) if key in event},
+            **{key: event[key] for key in ("reason", "prompt", *DECISION_DETAIL_KEYS, *_DECISION_BINDING_KEYS) if key in event},
         }
         if event.get("reason") == "review_separation_unsatisfiable":
             payload["options"] = event.get("options", [])
@@ -5239,7 +5242,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 {"roles": roles, "model_overrides": model_overrides}, catalog)[0]["model_overrides"]
             if panelists is not None:
                 panelists, _ = _normalize_panelists(panelists, catalog)
-            result = _save_lineup_profile(path, name, roles, model_overrides, profile_id, panelists=panelists)
+            result = _save_lineup_profile(path, name, roles, model_overrides, profile_id, panelists=panelists,
+                                          create_only=_request_flag(payload, "create_only"))
         except OSError:
             self._send_json(500, {"error": "Lineup profiles could not be saved"})
             return
@@ -7663,6 +7667,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             chain, result_sha = self._lineage_chain(run)
             if result_sha is None:
                 raise _LineageError("RUN_STALE", "Run has no recorded result")
+            if reviewed_merge_sha not in (None, result_sha) and not store.unattended_snapshot(run_id):
+                raise _LineageError("BASE_MOVED", "The reviewed commit is no longer this run's result; review it again")
             base, root = run["base_ref"], chain[0]["start_sha"]
             base_head = resolve_ref_sha(repo, f"refs/heads/{base}")
             ancestor = _git(repo, "merge-base", "--is-ancestor", root, result_sha)
@@ -7879,6 +7885,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     merged_commit = web_unattended.confirm_target(
                         store, run_id, payload.get("reviewed_merge_sha"), pre_merge_head, source_head, squash)
                     backup_tag = create_backup_tag(repo, run_id, base_branch)
+                elif payload.get("reviewed_merge_sha") not in (None, source_head):
+                    raise _LineageError("BASE_MOVED", "The reviewed commit is no longer this run's result; review it again")
                 else:
                     merged_commit = squash()
                 approved = dict(backup_tag=backup_tag, base_branch=base_branch, dev_branch=dev_branch,

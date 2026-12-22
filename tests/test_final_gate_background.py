@@ -185,6 +185,22 @@ sys.exit(1 if Path(__file__).with_name("fail-gate").exists() else 0)
                 self.fail(f"Approval condition not reached for {run_id}: {body}")
             time.sleep(0.05)
 
+    def test_an_ordinary_run_merges_only_the_commit_that_was_reviewed(self) -> None:
+        run_id = self.launch()
+        reviewed = self.commit_run(run_id, "first.txt", "first\n")
+        result = self.commit_run(run_id, "second.txt", "second\n")
+        before = _git(self.repo, "rev-parse", "main")
+        path = f"/api/runs/{run_id}/finalize"
+
+        status, refused = self._post(path, {"action": "approve", "reviewed_merge_sha": reviewed})
+        self.assertEqual((status, refused.get("code")), (409, "BASE_MOVED"), refused)
+        self.assertEqual(_git(self.repo, "rev-parse", "main"), before)
+        self.assertEqual(self.store.get_run(run_id)["status"], RunStatus.READY_FOR_FINAL_GATE)
+
+        status, merged = self._post(path, {"action": "approve", "reviewed_merge_sha": result})
+        self.assertEqual(status, 200, merged)
+        self.assertNotEqual(_git(self.repo, "rev-parse", "main"), before)
+
     def test_background_approval_reports_integration_live_gates_and_success(self) -> None:
         run_id = self.launch()
         result_sha = self.commit_run(run_id, "feature.txt", "approved feature\n")

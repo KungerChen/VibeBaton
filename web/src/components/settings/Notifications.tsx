@@ -11,7 +11,7 @@ import { readBrowserNotificationsEnabled, writeBrowserNotificationsEnabled } fro
 import { assistantStore } from '../assistant/assistantStore';
 import { Button } from '../ui/button';
 import { Switch } from '../ui/switch';
-import { SettingsGroup, SettingsLoadState, SettingsRow, useKeepFocus } from './SettingsLayout';
+import { SettingsGroup, SettingsLoadState, SettingsRow, useKeepFocus, useMounted } from './SettingsLayout';
 
 const channels = new Set(['webhook', 'desktop_toast', 'terminal_bell']);
 const reasons = new Set(['not_configured', 'not_windows', 'not_a_tty', 'invalid_url', 'delivery_failed',
@@ -104,6 +104,7 @@ export function Notifications({ client, permission, requestPermission, local, on
   const dirty = Boolean(loaded && draft && FORM_KEYS.some((key) => draft[key] !== loaded[key]));
   const editable = local && !readOnlyRemote && !saving;
   useKeepFocus(saving);
+  const mounted = useMounted();
   function update(key: keyof FormDraft, value: string) {
     setSaveNote('');
     setDraft((prev) => prev ? { ...prev, [key]: value } : prev);
@@ -114,11 +115,16 @@ export function Notifications({ client, permission, requestPermission, local, on
     try {
       const saved = await client.putNotificationSettings(patch, loaded.workspace);
       setLoaded(saved);
-      // A switch keeps whatever is still being typed in the quiet-hours fields.
-      setDraft((prev) => prev && !FORM_KEYS.some((key) => key in patch) ? prev : pickForm(saved));
+      // Keep only what is still being typed; an untouched field takes the server's value, which may be newer.
+      setDraft((prev) => {
+        const next = pickForm(saved);
+        if (prev) for (const key of FORM_KEYS) if (!(key in patch) && prev[key] !== loaded[key]) next[key] = prev[key];
+        return next;
+      });
       onToast?.(settings.quietHoursSaved, 'ok');
       onSaved?.();
     } catch (err) {
+      if (!mounted.current) onToast?.(settings.quietHoursSaveFailed, 'err');
       if (err instanceof ApiError && err.status === 409 && err.code === 'WORKSPACE_CHANGED') {
         setSaveNote(settings.quietHoursConflict);
         void assistantStore.refreshWorkspaceInfo();

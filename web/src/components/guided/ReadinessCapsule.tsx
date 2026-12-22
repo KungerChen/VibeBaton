@@ -76,7 +76,7 @@ export function ReadinessCapsule({
       <button type="button" className="readiness-capsule__pill" aria-expanded={expanded} title={title} onClick={onToggle}>
         <Icon className="readiness-capsule__icon" size={14} aria-hidden="true" />
         <span className="readiness-capsule__label">{result.pendingCount > 0
-          ? copy.issueCount.replace('{count}', String(result.pendingCount)) : copy[state]}</span>
+          ? MESSAGES[locale].guided.workbench.issueCount.replace('{count}', String(result.pendingCount)) : copy[state]}</span>
         {reasons ? <span className="readiness-capsule__reason">{reasons}</span> : null}
         {folder ? <span data-term-skip="true" className="readiness-capsule__folder">{folder}</span> : null}
       </button>

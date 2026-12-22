@@ -740,10 +740,12 @@ function AppContent() {
   }, [mode, authRequired, runStore, hasOpenedGuided, workspaceChangeCount, openingRunLink]);
 
   // The desktop workbench loads the run its address names. The mobile page replaces it, so the same has to happen here.
+  // The run stays pinned: a newer one starting elsewhere must not take the page over under the same address.
   const mobileRunId = isMobileViewport && !openingRunLink ? routedRunIdRef.current : null;
   useEffect(() => {
-    if (mode !== 'local' || authRequired || !mobileRunId || runStore.getState().selectedRunId === mobileRunId) return;
-    void runStore.selectRun(mobileRunId);
+    if (mode !== 'local' || authRequired || !mobileRunId) return;
+    const { selectedRunId, followLatest } = runStore.getState();
+    if (selectedRunId !== mobileRunId || followLatest) void runStore.selectRun(mobileRunId, true);
   }, [mode, authRequired, runStore, mobileRunId]);
 
   async function onEnableNotifications() {
@@ -795,7 +797,9 @@ function AppContent() {
     );
   }
   if (mode === 'local' && !authRequired && isMobileViewport && !inLab && route.view !== 'settings') {
-    const mobileSnapshot = openingRunLink ? null : liveSnapshot;
+    // Never show one run under another's address: its buttons would act on the wrong run.
+    const mobileSnapshot = openingRunLink || (mobileRunId && liveSnapshot?.run?.id !== mobileRunId) ? null : liveSnapshot;
+    const mobileLoad = !mobileRunId || mobileSnapshot ? undefined : runSyncStatus === 'error' ? 'failed' : 'loading';
     const isRemote = client.remoteAuthInfo?.is_remote === true;
     const allowRemoteFinalize = client.remoteAuthInfo?.allow_remote_finalize === true;
     return (
@@ -805,6 +809,8 @@ function AppContent() {
             client={activeRunLink?.client ?? client}
             locale={locale}
             snapshot={mobileSnapshot}
+            load={openingRunLink ? 'loading' : mobileLoad}
+            onRetryLoad={() => { if (mobileRunId) void runStore.selectRun(mobileRunId, true); }}
             recentRuns={recentRuns}
             inboxItems={inboxState.items}
             liveNowSec={liveNowSec}
@@ -813,7 +819,7 @@ function AppContent() {
             isRemoteSession={isRemote}
             allowRemoteFinalize={allowRemoteFinalize}
             onChangeLocale={setLocale}
-            onSelectRun={(id) => { if (!openingRunLink) navigate({ view: 'run', runId: id, stage: 'build' }); }}
+            onSelectRun={(id) => { if (!openingRunLink) navigate({ view: 'run', runId: id, stage: 'build', workspaceKey: linkedRun?.workspaceKey }); }}
             onChangeRun={runStore.changeRun}
             onOpenSettings={() => openSettings('preferences')}
             onSignOut={signOutRemote}

@@ -3993,17 +3993,17 @@ class StateStore:
             return self._list_open_decisions_in_conn(conn, run_id)
 
     def waiting_decision_payloads(self, run_id: str) -> dict[str, dict[str, Any]]:
-        """Read the immutable opening event for each decision, keyed by decision ID."""
+        """Read the immutable opening event for each decision, keyed by decision ID, with its question as `prompt`."""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT payload_json FROM events WHERE run_id = ? AND kind = 'waiting_human_decision' ORDER BY id",
+                "SELECT message, payload_json FROM events WHERE run_id = ? AND kind = 'waiting_human_decision' ORDER BY id",
                 (run_id,),
             )
             payloads: dict[str, dict[str, Any]] = {}
             for row in rows:
                 payload = json.loads(row["payload_json"])
                 if decision_id := payload.get("decision_id"):
-                    payloads[decision_id] = payload
+                    payloads[decision_id] = {**payload, "prompt": row["message"]}
             return payloads
 
     def _require_decision_run(self, conn: sqlite3.Connection, run_id: str) -> sqlite3.Row:
@@ -4486,8 +4486,8 @@ class StateStore:
     ) -> ResolveDecisionResult:
         """Resolve through the legacy run or task selector.
 
-        Without a task, the CLI and MCP settle every open decision at once. Studio passes `require_single`, because
-        its reader answers one card and must not approve the others unseen.
+        The CLI and MCP settle every matching decision at once. Studio passes `require_single`, because its reader
+        answers one card and must not approve the others unseen, not even others of the same task.
         """
         if decision not in ("approve", "reject", "revise"):
             raise ValueError(f"Unknown human decision: {decision!r}")
@@ -4516,13 +4516,13 @@ class StateStore:
                 signoff is not None or any(item["decision_kind"] == "milestone_signoff" for item in open_decisions)
             ):
                 raise ValueError("Milestone signoff requires a run-level decision")
-            if require_single and task_id is None and len(open_decisions) > 1:
-                listed = "; ".join(f"{item['decision_id']} ({item['task_id'] or item['milestone_id'] or 'run'})"
-                                   for item in open_decisions)
-                raise DecisionConflictError(
-                    f"Run {run_id} has {len(open_decisions)} open decisions. Answer one at a time by decision_id: {listed}",
-                    self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id), open_decisions))
             selected = [item for item in open_decisions if task_id is None or item["task_id"] == task_id]
+            if require_single and len(selected) > 1:
+                listed = "; ".join(f"{item['decision_id']} ({item['task_id'] or item['milestone_id'] or 'run'})"
+                                   for item in selected)
+                raise DecisionConflictError(
+                    f"Run {run_id} has {len(selected)} open decisions. Answer one at a time by decision_id: {listed}",
+                    self._decision_state(current, self._latest_approval_policy_in_conn(conn, run_id), open_decisions))
             for item in selected:
                 self._consume_decision_in_conn(conn, item, decision, note, source="human", now=now)
             remaining = len(open_decisions) - len(selected)

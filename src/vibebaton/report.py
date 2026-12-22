@@ -1138,19 +1138,16 @@ def _decision_inbox_items(
 
     The run has a single attention message, and the latest decision overwrites it.
     """
-    openings = {
-        payload.get("decision_id"): (event.get("message"), payload)
-        for event in store.get_events(base["run_id"], limit=-1) if event["kind"] == "waiting_human_decision"
-        for payload in (_parse_json_payload(event.get("payload_json")),)
-    }
+    openings = store.waiting_decision_payloads(base["run_id"])
+    policy = store.effective_approval_policy(base["run_id"])
     items = []
     for decision in decisions:
-        message, opening = openings.get(decision["decision_id"], (None, {}))
+        opening = openings.get(decision["decision_id"], {})
         milestone_id, task_id = decision["milestone_id"], decision["task_id"]
         item = {
             **base,
             "id": f"{base['run_id']}|{base['kind']}|{milestone_id or ''}|{task_id or ''}",
-            "message": message or base["message"],
+            "message": opening.get("prompt") or base["message"],
             "target": {**base["target"], "milestone_id": milestone_id, "task_id": task_id},
             "created_at": decision["created_at"],
             **{key: opening[key] for key in ("reason", *DECISION_DETAIL_KEYS) if key in opening},
@@ -1158,8 +1155,9 @@ def _decision_inbox_items(
         }
         if any(item["id"] == other["id"] for other in items):
             item["id"] += f"|{decision['decision_id']}"
+        # The link is made now, so it carries the policy in force now; the decision may predate a policy change.
         if decision.get("policy_version") is not None:
-            item["policy_version"] = decision["policy_version"]
+            item["policy_version"] = policy.version if policy else decision["policy_version"]
         items.append(item)
     return items
 

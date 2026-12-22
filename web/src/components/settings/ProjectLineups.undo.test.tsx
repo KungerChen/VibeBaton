@@ -2,7 +2,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import {
-  BatonApiClient, emptySceneTable, type LineupProfilesResponse, type SavedLineupProfile, type SceneModeResponse,
+  ApiError, BatonApiClient, emptySceneTable, type LineupProfilesResponse, type SavedLineupProfile, type SceneModeResponse,
 } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -43,7 +43,8 @@ async function mount() {
       };
       return store;
     }),
-    saveLineupProfile: vi.fn(async (payload: Omit<SavedLineupProfile, 'id' | 'updated_at'>) => {
+    saveLineupProfile: vi.fn(async ({ create_only, ...payload }: Omit<SavedLineupProfile, 'id' | 'updated_at'> & { create_only?: boolean }) => {
+      if (create_only && store.profiles.some((item) => item.name === payload.name)) throw new ApiError(409, 'taken', { code: 'LINEUP_NAME_TAKEN' });
       const profile = { ...payload, id: 'p-new', updated_at: 2 };
       store = { ...store, profiles: [profile, ...store.profiles] };
       return { profile, ...store };
@@ -60,7 +61,7 @@ async function mount() {
   const button = (text: string) => collectElements(container, (el) => el.tagName === 'BUTTON'
     && (el.attributes['aria-label'] === text || el.textContent === text))[0];
   const click = (text: string) => act(async () => { (propsOf(button(text)).onClick as () => void)(); });
-  return { client, container, button, click, store: () => store };
+  return { client, container, button, click, store: () => store, createElsewhere: (profile: SavedLineupProfile) => { store = { ...store, profiles: [...store.profiles, profile] }; } };
 }
 
 test('deleting a lineup leaves an undo in its place that restores everything, including the last-used link', async () => {
@@ -72,7 +73,7 @@ test('deleting a lineup leaves an undo in its place that restores everything, in
 
   await click(copy.settings.layout.undo);
   expect(client.saveLineupProfile).toHaveBeenCalledExactlyOnceWith({
-    name: 'Alpha', roles: alpha.roles, model_overrides: alpha.model_overrides, panelists: alpha.panelists,
+    name: 'Alpha', roles: alpha.roles, model_overrides: alpha.model_overrides, panelists: alpha.panelists, create_only: true,
   });
   expect(store().last_used).toMatchObject({ profile_id: 'p-new', profile_name: 'Alpha' });
   expect(button(copy.settings.layout.undo)).toBeUndefined();
@@ -88,4 +89,14 @@ test('two deletions can both be undone, and undoing one that was not last used l
   await click(copy.guided.setup.deleteProfileAria('Alpha'));
   await click(copy.guided.setup.deleteProfileAria('Beta'));
   expect(collectElements(container, (el) => el.hasAttribute('data-lineup-undo'))).toHaveLength(2);
+});
+
+test('undo never replaces a lineup of the same name made in another window', async () => {
+  const { container, click, button, store, createElsewhere } = await mount();
+  await click(copy.guided.setup.deleteProfileAria('Alpha'));
+  createElsewhere({ ...beta, id: 'p-other', name: 'Alpha' });
+  await click(copy.settings.layout.undo);
+  expect(store().profiles.find((item) => item.name === 'Alpha')).toMatchObject({ id: 'p-other', roles: beta.roles });
+  expect(container.textContent).toContain(copy.settings.layout.lineupNameTaken);
+  expect(button(copy.settings.layout.undo)).toBeDefined();
 });

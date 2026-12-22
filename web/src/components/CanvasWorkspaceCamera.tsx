@@ -75,9 +75,13 @@ export function CanvasCamera({ focus, held }: { focus: CanvasFocus; held: RefObj
     // nodeKey 代表 nodeIds 的内容，状态刷新产生的新数组不应重新对焦。
   }, [ready, nodeKey, selectedKey, show, held]);
 
-  // 从列表或链接选中的节点可能在画面外；在画布上点选的本来就看得见，不动。
+  // 从列表或链接选中的节点可能在画面外；在画布上点选的本来就看得见，不动。画布变窄把它挤出去时也移过去。
+  const checked = useRef('');
   useLayoutEffect(() => {
     if (!ready || !selectedKey) return;
+    const resizedOnly = checked.current === selectedKey;
+    checked.current = selectedKey;
+    if (resizedOnly && held.current) return;
     const view = flow.getViewport();
     const visible = selectedIds.some((id) => {
       const node = flow.getInternalNode(id);
@@ -87,8 +91,8 @@ export function CanvasCamera({ focus, held }: { focus: CanvasFocus; held: RefObj
       return x >= 0 && y >= 0 && x <= width && y <= height;
     });
     if (!visible) show(selectedIds, true);
-    // 只在选中项变化时检查；之后用户拖走画面，不再拉回来。
-  }, [ready, selectedKey]);
+    // 只在选中项或画布尺寸变化时检查；用户拖走画面后不再拉回来。
+  }, [ready, selectedKey, width, height]);
 
   return (
     <ControlButton className="canvas-workspace__locate" title={locateLabel} aria-label={locateLabel}

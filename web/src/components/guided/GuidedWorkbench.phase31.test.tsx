@@ -427,7 +427,7 @@ describe('Phase 31 workbench', () => {
       const label = shown[state as 'ready' | 'partial' | 'blocked' | 'cooldown' | 'checking'];
       const pending = shown.pendingCount.replace('{count}', String(count));
       const within = (parent: TestElement, name: string) => collectElements(parent, el => el.className.split(/\s+/).includes(name));
-      expect(within(capsule, 'readiness-capsule__label').map(el => el.textContent)).toEqual([count ? shown.issueCount.replace('{count}', String(count)) : label]);
+      expect(within(capsule, 'readiness-capsule__label').map(el => el.textContent)).toEqual([count ? MESSAGES.en.guided.workbench.issueCount.replace('{count}', String(count)) : label]);
       expect(within(dock, 'action-dock__summary').map(el => el.textContent)).toEqual([count ? `${label} · ${pending}` : label]);
       return capsule;
     };

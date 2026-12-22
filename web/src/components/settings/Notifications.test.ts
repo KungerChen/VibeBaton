@@ -74,6 +74,30 @@ describe('Notifications settings', () => {
     expect(saveButtons(container)).toHaveLength(0);
   });
 
+  test('a switch does not bring back quiet hours another window has changed', async () => {
+    let server = sampleSettings({ quiet_hours_enabled: true });
+    const putNotificationSettings = vi.fn(async (patch: object) => { server = { ...server, ...patch }; return server; });
+    const client = { getNotificationSettings: vi.fn(async () => server), putNotificationSettings } as unknown as BatonApiClient;
+    const container = await mountNotifications(client);
+    server = { ...server, quiet_hours_start: '23:00' };
+    await click(pref(container, 'on_paused'));
+    expect(saveButtons(container)).toHaveLength(0);
+    const start = collectElements(container, (el) => propsOf(el)['data-quiet-hours-start'] !== undefined)[0];
+    expect(propsOf(start).value).toBe('23:00');
+  });
+
+  test('a save that fails after Settings closed is still reported', async () => {
+    let reject!: (cause: Error) => void;
+    const client = { getNotificationSettings: vi.fn(async () => sampleSettings()),
+      putNotificationSettings: vi.fn(() => new Promise((_, no) => { reject = no; })) } as unknown as BatonApiClient;
+    const onToast = vi.fn();
+    const container = await mountNotifications(client, true, undefined, onToast);
+    await click(pref(container, 'on_paused'));
+    unmountAll();
+    await act(async () => reject(new Error('offline')));
+    expect(onToast).toHaveBeenCalledExactlyOnceWith(MESSAGES.en.settings.quietHoursSaveFailed, 'err');
+  });
+
   test('with the engine switch off, how and what to alert are locked with the reason; quiet hours stay usable', async () => {
     const client = {
       getNotificationSettings: vi.fn(async () => sampleSettings({ enabled: false })),

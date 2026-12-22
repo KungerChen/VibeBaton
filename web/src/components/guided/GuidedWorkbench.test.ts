@@ -2023,9 +2023,9 @@ describe('GuidedWorkbench live interactions', () => {
     expect(elements(milestonePanel.props.children as ReactNode).find((node) => node.type === NodeModelEditor)?.props)
       .toMatchObject({ editable: true, current: { node_kind: 'milestone', target_id: 'M1' } });
 
-    // A line carries no editor, so the decision stays in front; clearing the selection brings it back too.
+    // A node lists its handoffs, so one of those opens in front as well; clearing the selection brings the decision back.
     await select({ kind: 'edge', id: 'live-edge-live-planner-to-live-task-T1' });
-    expect(drawer().props.owner).toBe('decision');
+    expect(drawer().props.owner).toBe('handoff');
     await select({ kind: 'node', id: 'live-ms-M1' });
     await select(null);
     expect(drawer().props.owner).toBe('decision');
@@ -2404,11 +2404,40 @@ describe('GuidedWorkbench live interactions', () => {
     expect(api.getRelayTimeline).toHaveBeenCalledExactlyOnceWith(OLD);
   });
 
+  test('a run paused at Sign-Off can be looked back on and returned to', async () => {
+    setup(relaySnapshot());
+    const onRouteChange = vi.fn();
+    const at = (stage: 'build' | 'signoff') => ({ view: 'run', runId: OLD, stage }) as const;
+    useStore({ route: at('signoff'), recentRuns: recentRuns.map((row) => row.id === OLD ? { ...row, status: 'PAUSED' } : row), onRouteChange });
+    const rerender = await mount();
+    current = snapshot({ id: OLD, status: 'PAUSED' });
+    await rerender();
+    const stages = () => elements(view).filter((node) => node.props.className === 'guided-workbench__step-button');
+    const looking = () => elements(view).find((node) => node.props['data-look-back'] !== undefined);
+    await act(async () => { (stages()[1].props.onClick as () => void)(); });
+    expect(onRouteChange).toHaveBeenLastCalledWith(at('build'), expect.anything());
+    // The address now says Build and the status only says paused; the page still knows where it came from.
+    extra = { ...extra, route: at('build') };
+    await rerender();
+    expect(body().props['data-step']).toBe('live');
+    expect(stages()[2].props.disabled).toBe(false);
+    const back = looking();
+    assert(back, 'Expected the way back to Sign-Off');
+    const button = elements(back.props.children as ReactNode).find((node) => node.type === 'button')!;
+    await act(async () => { (button.props.onClick as () => void)(); });
+    expect(onRouteChange).toHaveBeenLastCalledWith(at('signoff'), { replace: false });
+    extra = { ...extra, route: at('signoff') };
+    await rerender();
+    expect(body().props['data-step']).toBe('signoff');
+    expect(looking()).toBeUndefined();
+  });
+
   test('the main button goes to what the run needs: nothing while it works, the repair once it failed, even on another run', async () => {
     setup(relaySnapshot());
     useStore({ onSelectRun: vi.fn() });
     const rerender = await mount();
-    const primaries = () => elements(view).filter((node) => node.props['data-primary'] === 'true' || node.props.primary === true);
+    const primaries = () => elements(view).filter((node) => node.props['data-primary'] === 'true' || node.props.primary === true
+      || (node.props.action as { primary?: boolean } | undefined)?.primary === true);
     expect(primaries()).toEqual([]);
     await select({ kind: 'node', id: 'live-task-T1' });
     expect(primaries()).toEqual([]);

@@ -1,5 +1,6 @@
 import { act, createElement } from 'react';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
+import { APPROVAL_GATES } from '../../policy/approvalPolicy';
 import type { ModelCatalogEntry, ModelCatalogResponse, RolesConfigResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
@@ -236,6 +237,27 @@ test('saving the approval policy keeps the subscription-only lock when the confi
   const rows = mounted.modelRows();
   expect(rows.map((row) => row.getAttribute('data-model-picker-option'))).toEqual(['gpt-http']);
   expect(rows[0].textContent).toContain(MESSAGES.en.modelPicker.metered_locked);
+});
+
+test('a budget change between two approval changes keeps both approvals', async () => {
+  const { container, updateRolesConfig, setBudgetProfile } = await mountProjectDefaults();
+  let answer!: () => void;
+  updateRolesConfig.mockImplementationOnce(() => new Promise((resolve) => {
+    answer = () => resolve({ policies: { approval_policy: { gates: [], preset: 'custom' } } });
+  }));
+  const gates = () => collectElements(container, (el) => el.tagName === 'INPUT' && propsOf(el).type === 'checkbox'
+    && propsOf(el).disabled === false && APPROVAL_GATES.includes(propsOf(el).value as never) && propsOf(el).checked === false);
+  const tick = (el: TestElement) => act(async () => { (propsOf(el).onChange as (e: object) => void)({ currentTarget: { checked: true } }); });
+  const [first, second] = gates().map((el) => propsOf(el).value as string);
+  await tick(gates()[0]);
+  const budget = collectElements(container, (el) => el.attributes.role === 'radio' && el.attributes['aria-checked'] === 'false')[0];
+  await act(async () => { (propsOf(budget).onClick as () => void)(); });
+  await tick(gates().find((el) => propsOf(el).value === second)!);
+  await act(async () => { answer(); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(setBudgetProfile).toHaveBeenCalledOnce();
+  const sent = (updateRolesConfig.mock.calls as unknown as [{ policies: { approval_policy: string[] } }][]).map(([body]) => body.policies.approval_policy);
+  expect(sent.at(-1)).toEqual(expect.arrayContaining([first, second]));
 });
 
 describe('budget choice', () => {

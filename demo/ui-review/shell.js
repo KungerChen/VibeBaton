@@ -1,10 +1,10 @@
 const $ = (id) => document.getElementById(id);
-const SAVE = 'vb-ui-review';
+const SAVE = 'vb-ui-review-2';
 const saved = JSON.parse(localStorage.getItem(SAVE) ?? '{}');
 const view = { version: 'new', width: 'desk', theme: saved.theme ?? 'dark', locale: 'zh', scene: 'running', item: saved.item ?? ITEMS[0].id, fail: false, off: false, dirty: false };
 const verdicts = saved.verdicts ?? {};
 const SIZES = { desk: [1440, 900], tab: [900, 760], phone: [375, 812] };
-const NAMES = { new: '新版', old: '旧版' };
+const NAMES = { new: '优化后', old: '目前项目' };
 const item = () => ITEMS.find((entry) => entry.id === view.item);
 const keep = () => localStorage.setItem(SAVE, JSON.stringify({ verdicts, item: view.item, theme: view.theme }));
 async function act(action, version, scene = view.scene) {
@@ -27,7 +27,7 @@ function seg(id, options, key, after) {
   return paint;
 }
 const paints = [
-  seg('version', [['new', '新版'], ['old', '旧版'], ['both', '并排']], 'version', show),
+  seg('version', [['new', '优化后'], ['old', '目前项目'], ['both', '并排']], 'version', show),
   seg('width', [['desk', '桌面 1440'], ['tab', '窄窗 900'], ['phone', '手机 375']], 'width', show),
   seg('theme', [['dark', '深色'], ['light', '浅色']], 'theme', () => { document.documentElement.dataset.theme = view.theme; keep(); send({ theme: view.theme }); }),
   seg('locale', [['zh', '中文'], ['en', 'English']], 'locale', show),
@@ -90,6 +90,7 @@ function list() {
       button.dataset.v = v; button.setAttribute('aria-current', entry.id === view.item);
       button.innerHTML = `<i aria-hidden="true">${v === 'ok' ? '✓' : v === 'no' ? '✕' : '·'}</i><span></span>`;
       button.lastChild.textContent = entry.title;
+      if (entry.since) button.append(Object.assign(document.createElement('em'), { textContent: '有变化' }));
       button.onclick = () => pick(entry.id);
       nodes.push(button);
     }
@@ -113,9 +114,10 @@ function control(label, on, run) {
 function card() {
   const entry = item(), mark = (verdicts[entry.id] ??= {});
   const left = document.createElement('div');
-  left.innerHTML = '<h2></h2><p><b>原来</b> <span></span></p><p><b>现在</b> <span></span></p><ol></ol><div class="acts"></div>';
+  left.innerHTML = '<h2></h2><p><b>目前</b> <span></span></p><p><b>优化后</b> <span></span></p><p class="since"><b>比上次示例</b> <span></span></p><ol></ol><div class="acts"></div>';
   left.querySelector('h2').textContent = `${entry.no} ${entry.title}`;
-  const [before, after] = left.querySelectorAll('p span'); before.textContent = entry.before; after.textContent = entry.after;
+  const [before, after, since] = left.querySelectorAll('p span'); before.textContent = entry.before; after.textContent = entry.after;
+  since.textContent = entry.since ?? ''; since.parentElement.hidden = !entry.since;
   left.querySelector('ol').append(...entry.steps.map((text) => Object.assign(document.createElement('li'), { textContent: text })));
   const acts = left.querySelector('.acts'), each = (action) => Promise.all(versions().map((version) => act(action, version)));
   const can = entry.tools ?? [];

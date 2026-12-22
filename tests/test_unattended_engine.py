@@ -154,7 +154,7 @@ class _MandatoryStops:
 
     def test_exhausted_review_fallback(self):
         self.add_fallback("milestone_reviewer", "billing_exhausted", exhaust=True)
-        self.waiting(self.launch(), "general", "审核席位余额耗尽")
+        self.waiting(self.launch(), "general", "评审席位余额耗尽")
         self.assertEqual(len(self.calls), 3)
         self.assertFalse(self.events(self.rid, "milestone_fix_round"))
 

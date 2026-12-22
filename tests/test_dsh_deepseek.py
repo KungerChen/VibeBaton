@@ -569,7 +569,7 @@ class ReadinessAndLaunchTests(_IsolatedCase):
         self.assertIs(body["lineup"]["ready"], False)
         self.assertEqual(body["lineup"]["providers_ready"], [])
         self.assertEqual(self.keys_needed(body)["dsh"], list(DSH_KEYS))
-        self.assertEqual(body["lineup"]["notes_zh"], "尚无可用的提供方，需填写 OPENCODE_API_KEY 或 DEEPSEEK_API_KEY")
+        self.assertEqual(body["lineup"]["notes_zh"], "尚无可用的服务商，需填写 OPENCODE_API_KEY 或 DEEPSEEK_API_KEY")
         self.assertEqual(body["lineup"]["notes_en"], "Nothing is ready yet. Add OPENCODE_API_KEY or DEEPSEEK_API_KEY")
         by_name = {p.provider_id: p for p in snapshot.providers}
         for name in ("dsh_opencode", "dsh_deepseek"):
@@ -743,19 +743,19 @@ class NextStepNotesTests(unittest.TestCase):
 
     def test_signing_in_still_comes_before_a_missing_key(self) -> None:
         en, zh = self.notes({"codex": "installed_unauthenticated", "dsh": "ready"})
-        self.assertEqual(zh, "尚无可用的提供方。下一步：运行 `codex login` 登录 OpenAI Codex。")
+        self.assertEqual(zh, "尚无可用的服务商。下一步：运行 `codex login` 登录 OpenAI Codex。")
         self.assertTrue(en.startswith("Nothing is ready yet. Next step: sign in to OpenAI Codex"))
 
     def test_a_missing_key_comes_before_installing(self) -> None:
         self.assertEqual(self.notes({"claude": "missing", "dsh": "ready"}), (
             "Nothing is ready yet. Add OPENCODE_API_KEY or DEEPSEEK_API_KEY",
-            "尚无可用的提供方，需填写 OPENCODE_API_KEY 或 DEEPSEEK_API_KEY",
+            "尚无可用的服务商，需填写 OPENCODE_API_KEY 或 DEEPSEEK_API_KEY",
         ))
 
     def test_a_saved_key_points_to_its_tool_without_a_sign_in(self) -> None:
         self.assertEqual(self.notes({"claude": "missing", "codex": "missing", "dsh": "missing"}, ("DEEPSEEK_API_KEY",)), (
             "Nothing is ready yet. Next step: install DeepSeek Harness (one click).",
-            "尚无可用的提供方。下一步：一键安装 DeepSeek Harness。",
+            "尚无可用的服务商。下一步：一键安装 DeepSeek Harness。",
         ))
 
     def test_a_saved_key_with_node_missing_points_to_node_first(self) -> None:
@@ -764,18 +764,18 @@ class NextStepNotesTests(unittest.TestCase):
         statuses["aider"] = "missing"  # an installable tool without the key must not win
         self.assertEqual(self.notes(statuses, ("DEEPSEEK_API_KEY",)), (
             "Nothing is ready yet. Next step: install node, then install one AI coding CLI.",
-            "尚无可用的提供方。下一步：先安装 node，再安装一个 AI 编程 CLI。",
+            "尚无可用的服务商。下一步：先安装 node，再安装一个 AI 编程 CLI。",
         ))
 
     def test_without_keys_the_existing_order_and_wording_stay(self) -> None:
         self.assertEqual(self.notes({"claude": "missing", "dsh": "missing"}), (
             "Nothing is ready yet. Next step: install Claude Code (one click, then sign in).",
-            "尚无可用的提供方。下一步：一键安装 Claude Code，然后登录。",
+            "尚无可用的服务商。下一步：一键安装 Claude Code，然后登录。",
         ))
         statuses = {driver["id"]: "prereq_missing" for driver in cli_registry.load_cli_registry()["drivers"]}
         self.assertEqual(self.notes(statuses), (
             "Nothing is ready yet. Next step: add GEMINI_API_KEY.",
-            "尚无可用的提供方。下一步：填写 GEMINI_API_KEY。",
+            "尚无可用的服务商。下一步：填写 GEMINI_API_KEY。",
         ))
 
 

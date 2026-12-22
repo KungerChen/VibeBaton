@@ -214,10 +214,13 @@ function ProviderCard({
   const settings = MESSAGES[locale].settings;
   const copy = settings.providerCards;
   const [results, setResults] = useState<Record<string, DoctorState>>({});
-  useEffect(() => { setResults({}); }, [resetKey]);
+  // A check started before a new scan or key says nothing about what is set up now.
+  const round = useRef(0);
+  useEffect(() => { round.current += 1; setResults({}); }, [resetKey]);
   async function run(provider: string) {
     if (!check) return;
-    const put = (state: DoctorState) => setResults((current) => ({ ...current, [provider]: state }));
+    const started = round.current;
+    const put = (state: DoctorState) => { if (round.current === started) setResults((current) => ({ ...current, [provider]: state })); };
     put('working');
     try { put((await check({ provider })).ok ? 'doctorOk' : 'doctorFailed'); }
     catch { put('doctorFailed'); }
@@ -648,7 +651,7 @@ export function ProviderTools({ locale, showDrivers, readyCount, total, isBusy, 
     const hasDoctor = Boolean(doctorRole && doctorSet.has(provider));
     if (hasDoctor) coveredDoctorProviders.add(provider);
 
-    const status: CardStatus = keyView?.state === 'set' ? { state: 'ok', label: cardCopy.statusUsable }
+    const status: CardStatus = keyView?.state === 'set' ? { state: 'unknown', label: cardCopy.statusKeySet, hint: hasDoctor ? cardCopy.hintKeySet : undefined }
       : keyView?.state === 'unset' ? { state: 'todo', label: cardCopy.statusKeyMissing, hint: cardCopy.hintKeyMissing }
         : { state: 'unknown', label: hasDoctor ? cardCopy.statusUntested : cardCopy.statusUnknown };
     return (

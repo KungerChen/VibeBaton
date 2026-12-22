@@ -15,7 +15,7 @@ import { Button } from '../ui/button';
 import { Select } from '../ui/input';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Switch } from '../ui/switch';
-import { SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { SettingsLoadState, SettingsRow, useMounted } from './SettingsLayout';
 
 export interface SceneModeSettingsProps {
   client: Pick<BatonApiClient, 'getSceneMode' | 'updateSceneMode'>
@@ -45,6 +45,7 @@ export function SceneModeSettings({ client, onSaved, onToast, describedBy }: Sce
   const [sceneMode, setSceneMode] = useState<SceneModeResponse | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  const mounted = useMounted();
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
@@ -73,6 +74,7 @@ export function SceneModeSettings({ client, onSaved, onToast, describedBy }: Sce
       onToast?.(messages.settings.layout.saved, 'ok');
     } catch {
       setFailed(true);
+      if (!mounted.current) onToast?.(messages.settings.failed, 'err');
     } finally {
       setSaving(false);
     }

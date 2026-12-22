@@ -207,7 +207,7 @@ describe('the workbench with its real Workspace & tools wizard', () => {
     const copy = MESSAGES.en.guided.m3.readiness;
     const start = byClass('guided-workbench__start');
     expect(start.textContent).toContain(copy.noGit);
-    expect(start.textContent).toContain(copy.teamNotAccepted);
+    expect(start.textContent).toContain(MESSAGES.en.guided.workbench.teamNotAccepted);
     const [open] = visiblePrimaries();
     assert(open);
     expect(open.textContent).toBe(copy.openSetup);

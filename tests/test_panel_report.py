@@ -214,8 +214,12 @@ class TestPanelReport(unittest.TestCase):
                 # The line saying how many calls reported usage was added under the cost totals later.
                 coverage = "\n\n1 次调用中 1 次上报了用量。" if lang == "zh" else "\n\n1 of 1 calls reported usage."
                 self.assertIn(coverage, current)
-                self.assertEqual(current.replace(coverage, "", 1).encode("utf-8"),
-                                 self._render(baseline.generate_battle_report, lang).encode("utf-8"))
+                expected = self._render(baseline.generate_battle_report, lang)
+                # The unified names came later too; everything else still has to match byte for byte.
+                for old, new in (("审核额度", "评审额度"), ("微审验收", "逐项评审验收"), ("| 提供方 |", "| 服务商 |"),
+                                 ("审核打回", "评审打回")):
+                    expected = expected.replace(old, new)
+                self.assertEqual(current.replace(coverage, "", 1).encode("utf-8"), expected.encode("utf-8"))
 
 
 if __name__ == "__main__":

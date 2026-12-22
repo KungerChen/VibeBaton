@@ -172,7 +172,7 @@ class ApprovalPolicyResolveApiTests(WebServerTestCase):
         self.assertEqual(state.approval.decision_id, conflict["decision_id"])
         self.assertEqual(state.approval.purpose, ApprovalPurpose.CONFLICT)
         self.assertEqual(after["open_decisions"], [{
-            **_decision_body(conflict), "purpose": ApprovalPurpose.CONFLICT,
+            **_decision_body(conflict), "purpose": ApprovalPurpose.CONFLICT, "prompt": waiting["open_decisions"][-1]["prompt"],
             "cycle": 0, "candidate_id": state.candidate.candidate_id,
         }])
         self.assertEqual(after["approval_policy"], {

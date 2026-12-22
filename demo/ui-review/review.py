@@ -1,4 +1,4 @@
-"""UI 审核页：左边逐条清单，右边是真实的 Studio（旧版 main 与新版分支各一套真实后端）。
+"""UI 审核页：左边逐条清单，右边是真实的 Studio（目前的项目与优化后的分支各一套真实后端）。
 
 用法（在本目录）：python review.py            打开 http://127.0.0.1:7880
 首次运行会导出旧版源码并构建两份前端。每个场景用到时才启动，数据都在 ../VibeBaton-ui-demo-run/ 里，不碰真实项目。
@@ -10,8 +10,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 NEW_ROOT = HERE.parents[1]
 RUN = NEW_ROOT.parent / "VibeBaton-ui-demo-run"  # 放在仓库外，测试工具会拒绝目录里的未跟踪文件
-OLD_ROOT = RUN / "old-src"
-BASE = "a3859911"
+BASE = "28da14db"  # 目前的项目：main 加上已完成、待合入的 Step 9
+OLD_ROOT = RUN / f"src-{BASE}"
 SCENES = ["fresh", "blueprint", "running", "waiting", "two", "failed", "ready"]
 FILES = {"/": ("shell.html", "text/html"), "/items.js": ("items.js", "text/javascript"), "/shell.js": ("shell.js", "text/javascript"), "/shell.css": ("shell.css", "text/css")}
 HIDDEN = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}

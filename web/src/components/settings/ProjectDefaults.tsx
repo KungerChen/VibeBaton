@@ -230,9 +230,13 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
   }
 
   async function saveChoice(choice: { budget?: BudgetProfile; policy?: ApprovalGate[] }, key: string, write: () => Promise<void>) {
-    setWriting(choice);
+    // The budget and the approval policy can both be on their way; each keeps its own latest choice.
+    setWriting((current) => ({ ...current, ...choice }));
     await save(key, write);
-    setWriting((current) => current === choice ? null : current);
+    setWriting((current) => current && {
+      budget: current.budget === choice.budget ? undefined : current.budget,
+      policy: current.policy === choice.policy ? undefined : current.policy,
+    });
   }
 
   function saveBudget(profile: BudgetProfile) {

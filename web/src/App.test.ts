@@ -548,6 +548,9 @@ test('the mobile page shows the run its address names, not the latest one, and t
     await act(async () => { (propsOf(picker).onChange as (event: unknown) => void)({ target: { value: 'new' } }); });
     expect(location.hash).toBe('#/run/new/build');
     expect(shown()).toBe('new');
+    // A newer run starting elsewhere does not take the page over under this address.
+    await act(async () => { source!.emit('snapshot', { ...snapshot('newer'), run: { id: 'newer', status: 'RUNNING' } }); });
+    expect([location.hash, shown()]).toEqual(['#/run/new/build', 'new']);
     await act(async () => { source!.onerror!(); });
     expect(container.textContent).toContain(MESSAGES.zh.guided.remoteAccess.mobileReconnecting);
   } finally {

@@ -4,7 +4,7 @@ import './MobileWorkbench.css';
 import { useEffect, useRef, useState } from 'react';
 import {
   ApiError,
-  type BatonApiClient, type GateReceipt, type InboxItem, type LiveOutputChunk, type MergeTargetInfo,
+  isFinalizeAccepted, type BatonApiClient, type GateReceipt, type InboxItem, type LiveOutputChunk, type MergeTargetInfo,
   type OpenDecision, type RunApproval, type RunDecision, type RunDiffFile, type RunDiffResponse, type RunEvidenceResponse,
   type RunSnapshot,
 } from '../../api/client';
@@ -36,6 +36,9 @@ export interface MobileWorkbenchProps {
   client: BatonApiClient;
   locale: Locale;
   snapshot: LiveRunSnapshot | null;
+  /** The run in the address is not on screen yet, or could not be read. */
+  load?: 'loading' | 'failed';
+  onRetryLoad?: () => void;
   recentRuns: readonly RunListItem[];
   inboxItems: readonly InboxItem[];
   liveNowSec: number;
@@ -219,6 +222,8 @@ export function MobileWorkbench({
   client,
   locale,
   snapshot,
+  load,
+  onRetryLoad,
   recentRuns,
   inboxItems,
   liveNowSec,
@@ -282,6 +287,9 @@ export function MobileWorkbench({
     setConfirming(null);
     setHandoff(null);
     setLiveOutput(null);
+    setRetryModel('');
+    setRetryNote('');
+    setReviseNote('');
   }, [runId]);
 
   // Leaving a run (or unmounting) bumps seq, so its pending file diffs are dropped even after returning to it.
@@ -330,7 +338,13 @@ export function MobileWorkbench({
     }
   }
 
+  // Approvals are numbered a1, a2…; an answer still on its way about an older one must not replace a newer one.
+  const newestApproval = useRef(0);
+  useEffect(() => { newestApproval.current = 0; }, [runId]);
   function applyApproval(next: RunApproval | null) {
+    const number = Number(next?.approval_id.slice(1)) || 0;
+    if (number < newestApproval.current) return;
+    newestApproval.current = number;
     setApproval(next);
     if (next?.state === 'failed') reportMergeFailure(new ApiError(409, next.error, { ...next.details, code: next.code }));
   }
@@ -351,7 +365,7 @@ export function MobileWorkbench({
         .catch(() => { if (active) setDiffUnavailable(true); });
     }
     return () => { active = false; };
-  }, [runId, signOffVisible, client]);
+  }, [runId, signOffVisible, client, reconnecting]);
 
   useEffect(() => {
     if (!runId || !signOffVisible) return;
@@ -414,6 +428,7 @@ export function MobileWorkbench({
       })));
       setAnswered((ids) => [...ids, decision.decision_id]);
     } catch (err) {
+      if (shownRunId.current !== runId) return;
       const changed = err instanceof ApiError && err.code === 'RUN_STATE_CONFLICT';
       onToast(decisionErrorText(err, locale)
         ?? (changed ? messages.approvalPolicy.decisionChanged : localizeGuidedError(err, locale)), 'err');
@@ -432,6 +447,7 @@ export function MobileWorkbench({
       });
       setRetryNote('');
     } catch (err) {
+      if (shownRunId.current !== runId) return;
       onToast(err instanceof Error ? err.message : String(err), 'err');
     } finally {
       setBusyAction(false);
@@ -445,18 +461,20 @@ export function MobileWorkbench({
     setMergeFailure(null);
     setBusyAction(true);
     try {
-      await client.finalizeRun(runId, {
+      // The merge goes to the workspace its target was read from.
+      const target = action === 'approve' && targetInfo?.workspace ? client.withRunWorkspace(targetInfo.workspace) : client;
+      const result = await target.finalizeRun(runId, {
         action,
         note: reviseNote.trim(),
         ...(reviewedSha ? { background: true, reviewed_merge_sha: reviewedSha } : {}),
       });
+      if (shownRunId.current !== runId) return;
       if (action === 'revise') setReviseNote('');
-      if (action === 'approve' && typeof client.getRunApproval === 'function') {
-        const latest = await client.getRunApproval(runId).catch(() => null);
-        if (latest && shownRunId.current === runId) applyApproval(latest.approval);
-      }
+      // Polling starts from this answer, so a connection lost right after it cannot hide how the merge ended.
+      else if (isFinalizeAccepted(result)) applyApproval(result.approval);
     } catch (err) {
-      if (action === 'approve' && err instanceof ApiError && err.status === 409 && shownRunId.current === runId) {
+      if (shownRunId.current !== runId) return;
+      if (action === 'approve' && err instanceof ApiError && err.status === 409) {
         reportMergeFailure(err);
         return;
       }
@@ -523,7 +541,12 @@ export function MobileWorkbench({
         ) : null}
       </div>
       {!snapshot ? (
-        <p className="mobile-workbench__notice">{copy.mobileNoActiveRun}</p>
+        <div className="mobile-workbench__notice" role={load === 'failed' ? 'alert' : 'status'} data-run-load={load}>
+          {load === 'failed' ? copy.mobileRunLoadFailed : load ? copy.mobileRunLoading : copy.mobileNoActiveRun}{' '}
+          {load === 'failed' && onRetryLoad ? (
+            <Button size="sm" variant="outline" data-mobile-run-retry="true" onClick={onRetryLoad}>{copy.mobileMergeRetry}</Button>
+          ) : null}
+        </div>
       ) : (
         <>
           <div className="mobile-workbench__metrics">
@@ -662,6 +685,7 @@ export function MobileWorkbench({
             value={runId}
             onChange={(e) => onSelectRun(e.target.value)}
           >
+            {runId ? null : <option value="">-</option>}
             {recentRuns.map((item) => (
               <option key={item.id} value={item.id}>
                 {`${item.id} (${inspector.runStatuses[item.status] ?? item.status})`}

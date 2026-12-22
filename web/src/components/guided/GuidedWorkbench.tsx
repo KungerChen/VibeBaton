@@ -360,8 +360,10 @@ function preferredDecision(snapshot: RunSnapshot, exemptIds?: readonly string[])
 }
 
 function typedWaitingEvent(snapshot: RunSnapshot, decision: OpenDecision): Record<string, unknown> | undefined {
+  // A snapshot keeps only recent events, so an older decision brings its question itself.
   return [...snapshot.events].reverse().find((event) => event.kind === 'waiting_human_decision'
-    && eventPayload(event)?.decision_id === decision.decision_id);
+    && eventPayload(event)?.decision_id === decision.decision_id)
+    ?? (decision.prompt ? { ...decision, message: decision.prompt } : undefined);
 }
 
 /**
@@ -897,7 +899,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const prevShownRunIdRef = useRef<string | null | undefined>(undefined);
   const [caseExportRunId, setCaseExportRunId] = useState<string | null>(null);
   // An earlier stage of the shown run opened from the rail (or by the Blueprint address): looking only.
-  const [lookBack, setLookBack] = useState<{ runId: string; step: 'brainstorm' | 'live' } | null>(null);
+  const [lookBack, setLookBack] = useState<{ runId: string; step: 'brainstorm' | 'live'; fromSignOff?: boolean } | null>(null);
   const viewingOther = viewedRunId !== null;
   const shownRunId = viewedRunId ?? runId;
   const [signOffTask, setSignOffTask] = useState<{ runId: string; taskId: string } | null>(null);
@@ -1109,9 +1111,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
   const shownRunRoute = route?.view === 'run' && route.runId === shownRunId ? route : null;
   const runLandingRequested = Boolean(shownRunRoute && !shownRunRoute.invalidParams && hasLandingParams(shownRunRoute));
   // A paused final gate still has its resume page on a plain Sign-Off address.
-  const pausedAtSignOff = shownStatus === 'PAUSED' && (shownRunRoute
+  const pausedAtSignOff = shownStatus === 'PAUSED' && ((lookBack?.runId === shownRunId && lookBack?.fromSignOff) || (shownRunRoute
     ? shownRunRoute.stage === 'signoff' && !runLandingRequested
-    : !viewingOther && session?.active_stage === 'signoff');
+    : !viewingOther && session?.active_stage === 'signoff'));
   const statusStep = pausedAtSignOff ? 'signoff' : stepFromRun(shownStatus);
   const runStep: GuidedStep = viewingOther
     ? statusStep ?? 'live'
@@ -1371,9 +1373,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     ? (id: string, query: { target?: string; call?: number; offset: number; raw: boolean }) => runClient.getRunLiveOutput(id, query)
     : undefined;
   const relaySelection = selectedEdge || selectedNode ? selection : null;
-  // The stop after planning exists to change node models: a selected node opens in front of its card,
+  // The stop after planning exists to change node models: a selected node or handoff opens in front of its card,
   // and clearing the selection shows the card again. Every other decision keeps the drawer.
-  const planSignoffAside = runDecision?.record?.decision_kind === 'plan_signoff' && Boolean(selectedNode);
+  const planSignoffAside = runDecision?.record?.decision_kind === 'plan_signoff' && relaySelection !== null;
   const owner = drawerOwner(decisionOpen || (runDecisionOpen && !planSignoffAside) || failedDecisionOpen, relaySelection);
   const nodeLabel = (id: string) => relayView?.graph.nodes.find((node) => node.id === id)?.label ?? id;
   const handoffList = handoffs?.runId === shownRunId ? handoffs.list : null;
@@ -2010,7 +2012,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       retry: !onChangeRun ? undefined : supportsRecovery ? recoveryOffer
         : { label: copy.m3.failed.retry, disabledReason: dockBusy, onAct: () => void onChangeRun(shownRunId, 'retry') },
       // Looking back from Sign-Off, the run is already there: only the view has to return.
-      enterSignOff: () => lookBackStep ? setLookBack(null) : saveSession({ active_stage: 'signoff' }),
+      enterSignOff: () => lookBackStep ? leaveLookBack() : saveSession({ active_stage: 'signoff' }),
     }) : null;
   const dockKey = JSON.stringify([shownRunId, shownStatus, limitPause?.event_id, failedDecisionKey, dockOffer]);
   const currentDockKey = useRef<string | null>(null);
@@ -2053,6 +2055,14 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     // A click on what was offered before the run, its state or the workspace changed does nothing.
     onAct: () => { if (currentDockKey.current === dockKey && !switchingWorkspace.current) dockOffer.onAct(); },
   };
+
+  /** Back from an earlier stage. The status of a paused run does not say it stood at Sign-Off, so its address has to. */
+  function leaveLookBack() {
+    setLookBack(null);
+    if (lookBack?.fromSignOff && shownRunId && shownStatus === 'PAUSED') {
+      onRouteChange?.({ view: 'run', runId: shownRunId, stage: 'signoff', ...(shownRunRoute ? { workspaceKey: shownRunRoute.workspaceKey } : {}) }, { replace: false });
+    }
+  }
 
   async function archiveShownRun() {
     if (!shownRunId || archiveInFlight.current || typeof runClient.archiveRun !== 'function') return;
@@ -2435,7 +2445,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 : index === reachedIndex ? copy.workbench.stageReturn : copy.workbench.stageLookBack}
               onClick={() => {
                 const target = RAIL_STEPS[index];
-                setLookBack(shownRunId && index < reachedIndex && target !== 'signoff' ? { runId: shownRunId, step: target } : null);
+                if (shownRunId && index < reachedIndex && target !== 'signoff') {
+                  setLookBack({ runId: shownRunId, step: target, fromSignOff: runStep === 'signoff' });
+                } else leaveLookBack();
               }}>
               <span className="guided-workbench__step-index" aria-hidden="true">{index + 1}</span>
               <span className="guided-workbench__step-text">
@@ -2543,11 +2555,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         ) : null}
         {shownStep === 'setup' && setupMounted && !setupShown ? (
           needsSetup ? (
-            <section className="guided-workbench__start" aria-label={copy.m3.readiness.setupNeededTitle}>
-              <h2>{copy.m3.readiness.setupNeededTitle}</h2>
+            <section className="guided-workbench__start" aria-label={copy.workbench.setupNeededTitle}>
+              <h2>{copy.workbench.setupNeededTitle}</h2>
               <ul>
                 {[...readinessReasonTexts(readiness, checkFailed, locale),
-                  ...(firstUse === 'first' ? [copy.m3.readiness.teamNotAccepted] : [])].map((reason) => <li key={reason}>{reason}</li>)}
+                  ...(firstUse === 'first' ? [copy.workbench.teamNotAccepted] : [])].map((reason) => <li key={reason}>{reason}</li>)}
               </ul>
               <button type="button" className="guided-workbench__button" data-primary={primaryTarget === 'open_setup' ? 'true' : undefined}
                 onClick={() => setSetupOpen(true)}>{copy.m3.readiness.openSetup}</button>
@@ -2694,7 +2706,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         {lookBackStep && shownRunId ? (
           <div className="guided-workbench__notice" role="status" data-look-back={lookBackStep}>
             <span>{runStep === 'live' ? copy.workbench.lookBack.building : copy.workbench.lookBack.built}</span>
-            <button type="button" className="guided-workbench__button" onClick={() => setLookBack(null)}>
+            <button type="button" className="guided-workbench__button" onClick={leaveLookBack}>
               {runStep === 'live' ? copy.workbench.lookBack.backToBuild : copy.workbench.lookBack.backToSignoff}
             </button>
           </div>

@@ -117,7 +117,7 @@ test('merge target uses the scoped review candidate and leaves unknown targets e
   const { client, fetchImpl } = await localClient(workspace,
     { run: { base_ref: 'release', result_sha: 'source' }, unattended: { merge_sha: 'candidate' } }, { run: {} });
   expect(await client.getMergeTarget('r')).toEqual({
-    project: 'repo', run_id: 'r', base_ref: 'release', merge_sha: 'candidate',
+    project: 'repo', run_id: 'r', base_ref: 'release', merge_sha: 'candidate', workspace,
   });
   expect(fetchImpl.mock.calls[2][0]).toBe('/api/runs/r?expected_workspace=' + encodeURIComponent(JSON.stringify(workspace)));
   expect(await client.withRunWorkspace(workspace).getMergeTarget('old')).toMatchObject({ base_ref: null, merge_sha: null });
