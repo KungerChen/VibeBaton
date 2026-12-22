@@ -2,6 +2,7 @@
 (() => {
   const given = new URLSearchParams(location.search).get('demo');
   const state = given ? JSON.parse(given) : {};
+  if (state.fresh) { localStorage.clear(); sessionStorage.clear(); }  // 点了清单里的一条：连浏览器里记住的也回到起点
   if (state.theme) localStorage.setItem('vibebaton.theme', state.theme);
   if (state.locale) localStorage.setItem('vibebaton.locale', state.locale);
   let failing = state.fail ?? [];
@@ -107,8 +108,13 @@
       layer.style.cssText = 'position:fixed;inset:0;width:auto;height:auto;margin:0;padding:0;border:0;background:none;overflow:visible;pointer-events:none';
       document.body.append(layer); layer.showPopover(); setInterval(draw, 200); addEventListener('scroll', () => requestAnimationFrame(draw), true);
     }
-    for (const each of go) { try { await step(each); } catch { return; } }
-    draw();
+    let lost = '';
+    for (const each of go) { try { await step(each); } catch (error) { lost = error.message; break; } }
+    for (let i = 0; i < 40 && !lost && !next.some(([target]) => find(target).length); i++) await rest(150);
+    // 圈在画面外时带过去
+    if (next.length && !next.some(([target]) => find(target).some((e) => !area(e).below))) find(next[0][0])[0]?.scrollIntoView({ block: 'center' });
+    await rest(100); draw();
+    parent.postMessage({ type: 'vb-demo-found', rings: layer.querySelectorAll('.vb-ring').length, lost }, '*');
   }
   // 截图脚本用：圈和说明占的范围
   window.vbDemo = { step, begin, draw, drawn: () => [...document.querySelectorAll('.vb-ring,.vb-tag')].map((e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }) };

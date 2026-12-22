@@ -7,6 +7,7 @@ import { assistantStore } from '../assistant/assistantStore';
 import { GuidedSetupStep } from '../guided/GuidedSetupStep';
 import type { LineupDraft } from '../guided/GuidedBrainstormStep';
 import { SettingsCentreOverlay } from './SettingsCentre.overlay';
+import { takePickedNames } from './searchIndex';
 import { LANDING_IDS, landingElementId } from './SettingsLayout';
 import { Preferences } from './Preferences';
 import { PtyQuotaProbeSetting } from './PtyQuotaProbeSetting';
@@ -42,33 +43,57 @@ export interface SettingsCentreProps {
   pricingWrite: RefObject<Promise<void> | null>;
 }
 
-/** The route already opened the section; scroll to its group and mark it. */
+/** The route already opened the section; scroll to its group, or to the row the user searched for, and mark it. */
 function landSettingsGroup(locationId: string): LandingResult {
   const target = document.getElementById?.(landingElementId(locationId));
   if (!target || target.hasAttribute('data-settings-loading')) return 'pending';
   // Folded options open when a link points at them.
   target.querySelectorAll?.('details[data-landing-open]').forEach((details) => details.setAttribute('open', ''));
-  highlightElement(target);
-  keepAtTop(target);
+  holdInView(target, takePickedNames(locationId), target);
   return 'done';
 }
 
-/** Lists above a group often finish loading after the landing and push it away; hold it until they settle or the user moves. */
-function keepAtTop(target: Element) {
-  const pane = target.closest?.('.settings-content');
+/** The one row with this name on screen, unfolded when it sits inside closed options. */
+function namedRow(scope: Element, names: readonly string[]): Element | undefined {
+  const labels = [...scope.querySelectorAll('.settings-item__label, label, legend, h2, h3, button')];
+  const label = labels.find((el) => names.includes(el.textContent!.trim()))
+    ?? labels.find((el) => names.some((name) => el.textContent!.trim().startsWith(name)));
+  label?.closest('details:not([open])')?.setAttribute('open', '');
+  const row = label?.closest('.settings-item, .settings-expression-list__row, .settings-group__head');
+  // A row that holds a whole form is marked by its name only.
+  return row?.hasAttribute('data-stacked') || row?.tagName === 'DETAILS' ? label : row ?? label;
+}
+
+/** Lists above often finish loading after the landing and push the target away; hold it until they settle or the user moves. */
+function holdInView(scope: Element, names: readonly string[], fallback?: Element) {
+  let marked: Element | undefined;
+  const align = () => {
+    const row = names.length ? namedRow(scope, names) : undefined;
+    const target = row ?? fallback;
+    if (!target) return;
+    if (target !== marked) {
+      marked?.removeAttribute('data-location-highlight');
+      marked = target;
+      highlightElement(target);
+    }
+    target.scrollIntoView?.({ block: row ? 'center' : 'start' });
+  };
+  align();
+  const pane = scope.closest?.('.settings-content');
   if (!pane || typeof ResizeObserver === 'undefined') return;
-  const align = () => target.scrollIntoView({ block: 'start' });
-  const observer = new ResizeObserver(align);
+  const sizes = new ResizeObserver(align);
+  const rows = new MutationObserver(align);
   const moves = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
   const stop = () => {
-    observer.disconnect();
+    sizes.disconnect();
+    rows.disconnect();
     clearTimeout(timer);
     for (const move of moves) pane.removeEventListener(move, stop);
   };
   const timer = setTimeout(stop, 6_000);
   for (const move of moves) pane.addEventListener(move, stop, { passive: true });
-  for (const child of pane.children) observer.observe(child);
-  align();
+  for (const child of pane.children) sizes.observe(child);
+  rows.observe(pane, { childList: true, subtree: true });
 }
 
 export function SettingsCentre(props: SettingsCentreProps) {
@@ -93,6 +118,12 @@ export default function SettingsContent({ section, client, mode, permission, req
     queueMicrotask(notifyLandingData);
     return () => { for (const off of unregister) off(); };
   }, []);
+  // Pages without groups have no landing of their own; a searched row on them is marked here.
+  useEffect(() => {
+    const names = takePickedNames(`settings.${section}`);
+    const pane = names.length ? document.querySelector('.settings-content') : null;
+    if (pane) holdInView(pane, names);
+  });
   return <>
     {section === 'preferences' && <Preferences />}
     {section === 'notifications' && <Notifications {...{ client, permission, requestPermission, local, onSaved: onDefaultsSaved, onToast }} />}

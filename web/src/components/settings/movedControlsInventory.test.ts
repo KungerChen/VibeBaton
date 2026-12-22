@@ -389,7 +389,7 @@ describe('mounted Settings Centre', () => {
       expect(collectElements(nav, (el) => el.getAttribute('aria-current') === 'page')
         .map((el) => el.getAttribute('data-settings-nav'))).toEqual([section]);
     }
-    if (locale === 'zh') expect([copy.navDevice, copy.navProject]).toEqual(['这台电脑', '当前项目']);
+    if (locale === 'zh') expect([copy.navDevice, copy.navProject]).toEqual(['通用', '当前项目']);
   });
 
   test('a running build adds a passive notice to the local project section and blocks nothing', async () => {
@@ -702,7 +702,6 @@ describe('mounted Settings Centre', () => {
     for (const text of [goldenCase.title, 'This device only', '/sample', '4.2.1', MESSAGES.en.header.localConnected]) expect(container.textContent).toContain(text);
     await click(button(MESSAGES.en.settings.remove));
     expect(JSON.parse(storage.getItem(SAVED_CASES_KEY)!)).toEqual([]);
-    expect(find((el) => el.tagName === 'NAV').textContent).toContain('sample');
   });
 
   test('Assistant mounts local persona and memory settings and Save turns primary after an edit', async () => {

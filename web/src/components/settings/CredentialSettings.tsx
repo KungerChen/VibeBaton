@@ -68,11 +68,14 @@ export function CredentialSettings({ client, onToast, renderOpenCode }: Credenti
       </SettingsGroup>
     );
   }
-  const rows = renderOpenCode ? statuses.filter(({ provider_key }) => provider_key !== OPENCODE_CREDENTIAL_KEY) : statuses;
+  const listed = renderOpenCode ? statuses.filter(({ provider_key }) => provider_key !== OPENCODE_CREDENTIAL_KEY) : statuses;
+  const isAssistant = ({ provider_key }: CredentialStatus) => provider_key === ASSISTANT_CREDENTIAL_KEY;
   return (
     <SettingsGroup id="settings-credentials" title={copy.title} scope="device" note={copy.help}>
-      <CredentialRows client={client} onToast={onToast} statuses={rows} onStatuses={setStatuses} />
+      <CredentialRows client={client} onToast={onToast} statuses={listed.filter((row) => !isAssistant(row))} onStatuses={setStatuses} />
       {renderOpenCode?.({ client, statuses, onStatuses: setStatuses })}
+      {/* Last: the runs do not use this key and it is typed on another page. */}
+      <CredentialRows client={client} onToast={onToast} statuses={listed.filter(isAssistant)} onStatuses={setStatuses} />
     </SettingsGroup>
   );
 }

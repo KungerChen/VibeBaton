@@ -83,8 +83,8 @@ const LOCATION_ROWS: readonly LocationRow[] = [
   {
     "id": "settings.remote",
     "kind": "page",
-    "label_zh": "手机与远程",
-    "label_en": "Phone and remote",
+    "label_zh": "远程控制",
+    "label_en": "Remote control",
     "route": {"path": "/settings/remote", "query": {}},
     "requires": []
   },

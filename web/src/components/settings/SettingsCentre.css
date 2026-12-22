@@ -35,7 +35,6 @@
   padding: 0.75rem;
   border-inline-end: 1px solid var(--border);
 }
-.settings-nav-group__title strong { display: block; overflow: hidden; color: var(--text-strong); font-weight: var(--fw-strong); text-overflow: ellipsis; white-space: nowrap; }
 .settings-search { position: relative; display: block; color: var(--muted-foreground); }
 .settings-search svg { position: absolute; inset-block: 0; inset-inline-start: 0.5rem; margin-block: auto; pointer-events: none; }
 .settings-search input {
@@ -47,6 +46,7 @@
   background: var(--card);
   color: var(--text-strong);
 }
+.settings-centre .settings-search input:focus-visible { outline: 0; border-color: var(--ring); }
 .settings-search input::placeholder { color: var(--muted-foreground); }
 .settings-search__results { display: grid; gap: 0.125rem; }
 .settings-search__results p { padding: 0 0.5rem; color: var(--muted-foreground); font-size: var(--fs-meta); }
@@ -79,13 +79,19 @@
   border-color: var(--selected-border);
   color: var(--selected-fg);
 }
+.settings-centre .settings-nav-group button[aria-current='page']:not([class]):not([role='radio']) { border-color: transparent; font-weight: var(--fw-strong); }
 .settings-centre button:disabled { opacity: 0.6; }
-.settings-centre [data-location-highlight='true'] {
-  animation: settings-pulse 1s ease-in-out 2;
+/* A landing tints one row, or a group's heading, for a moment; no frame around the whole group. */
+.settings-centre [data-location-highlight='true'] { outline: 0; animation: none; }
+.settings-centre [data-location-highlight='true']:not(.settings-group, .provider-tools, .pricing-modal),
+.settings-centre .provider-tools[data-location-highlight='true'] > .provider-tools__toolbar,
+.settings-centre .settings-group[data-location-highlight='true'] > .settings-group__head {
+  border-radius: 0.5rem;
+  background-color: color-mix(in oklab, var(--text-strong) 14%, transparent);
+  animation: settings-landed 2s ease-out forwards;
 }
-@keyframes settings-pulse {
-  50% { outline-offset: 5px; outline-color: transparent; }
-}
+.settings-centre .settings-group[data-location-highlight='true'] > .settings-group__head { margin: -0.375rem; padding: 0.375rem; }
+@keyframes settings-landed { 60% { background-color: color-mix(in oklab, var(--text-strong) 14%, transparent); } 100% { background-color: transparent; } }
 .settings-centre :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .settings-content {
   display: grid;
@@ -247,7 +253,6 @@
   .settings-shell { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); height: 90dvh; }
   .settings-nav-group { flex-direction: row; flex-wrap: wrap; }
   .settings-nav-group__title { flex-basis: 100%; padding-block: 0; }
-  .settings-nav-group__title strong { display: inline; margin-inline-start: 0.375rem; }
   .settings-centre nav { grid-row: auto; gap: 0.5rem; max-height: 40dvh; border-inline-end: 0; border-bottom: 1px solid var(--border); }
   .settings-savebar { grid-column: 1; padding-inline: 0.75rem; }
   .settings-savebar p { flex-basis: 100%; }

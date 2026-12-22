@@ -10,6 +10,7 @@ import { collectElements, TestDocument, type TestElement } from '../../testSuppo
 import type { PricingStatusResponse } from '../../types/graph';
 import { assistantApi } from '../assistant/api';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
+import { pickSetting, SETTINGS_ENTRIES } from './searchIndex';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
 import { LANDING_IDS, landingElementId } from './SettingsLayout';
 
@@ -233,6 +234,43 @@ test('a credentials landing waits for the late credentials list, then scrolls an
   assert(target, 'Missing the credentials group after the list loaded');
   expect(target.attributes['data-location-highlight']).toBe('true');
   expect(navigate).toHaveBeenCalledOnce();
+});
+
+test('a searched setting marks its own row, not the whole group', async () => {
+  const mounted = setup();
+  setLandingNavigator(navigate);
+  setLandingNotifier(vi.fn());
+  await mounted.render('preferences');
+
+  const theme = SETTINGS_ENTRIES.find(({ id }) => id === 'settings.preferences.appearance.0');
+  assert(theme, 'Missing the theme entry');
+  pickSetting(theme);
+  mounted.window.location.hash = '#/settings/preferences?group=appearance';
+  await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });
+
+  const marked = () => collectElements(mounted.container, (el) => el.hasAttribute('data-location-highlight'));
+  expect(marked()).toHaveLength(1);
+  expect(marked()[0].getAttribute('class')).toBe('settings-item');
+  expect(marked()[0].textContent).toContain(theme.label.en);
+
+  // The next plain link to the group marks the group again: the choice was used up.
+  await act(async () => { dispatchLanding(parseHash(mounted.window.location.hash), { local: true, onLab: false }); });
+  expect(marked().map((el) => el.getAttribute('id'))).toContain('settings-appearance');
+});
+
+test('the assistant key is listed after every key the runs use', async () => {
+  const mounted = setup();
+  vi.mocked(mounted.client.listCredentials).mockResolvedValue(
+    ['OPENAI_API_KEY', 'OPENCODE_API_KEY', 'VIBEBATON_ASSISTANT_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN']
+      .map((provider_key) => ({ provider_key, configured: false, source: 'none' as const, masked: '' })),
+  );
+  await mounted.render('providers');
+  const text = mounted.findId('settings-credentials')[0]?.textContent ?? '';
+  const last = text.indexOf('VIBEBATON_ASSISTANT_API_KEY');
+  for (const earlier of ['OPENAI_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'OpenCode API']) {
+    expect(text.indexOf(earlier)).toBeGreaterThanOrEqual(0);
+    expect(text.indexOf(earlier)).toBeLessThan(last);
+  }
 });
 
 test('a diagnosis landing stays pending after the config request fails', async () => {

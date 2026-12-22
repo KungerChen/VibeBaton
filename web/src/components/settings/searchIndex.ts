@@ -59,6 +59,21 @@ export const SETTINGS_ENTRIES: readonly SettingsEntry[] = STUDIO_LOCATIONS.flatM
   }));
 });
 
+let picked: SettingsEntry | null = null;
+
+/** Remember the chosen result, so the page it opens can point at that one row. */
+export function pickSetting(entry: SettingsEntry): void {
+  picked = entry;
+}
+
+/** The names of the row chosen under this location, handed out once. */
+export function takePickedNames(locationId: string): readonly string[] {
+  if (!picked || picked.id.slice(0, picked.id.lastIndexOf('.')) !== locationId) return [];
+  const names = Object.values(picked.label);
+  picked = null;
+  return names;
+}
+
 export function searchSettings(query: string): SettingsEntry[] {
   const text = query.trim().toLowerCase();
   if (!text) return [];

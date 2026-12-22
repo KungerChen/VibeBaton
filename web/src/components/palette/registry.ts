@@ -6,7 +6,7 @@ import type { AttentionCategory, RunListItem } from '../../types/graph';
 import type { DockTab } from '../guided/BottomDock';
 import { assistantShortcutLabel } from '../assistant/shortcut';
 import { stepFromRun } from '../guided/GuidedWorkbench';
-import { SETTINGS_ENTRIES } from '../settings/searchIndex';
+import { pickSetting, SETTINGS_ENTRIES } from '../settings/searchIndex';
 
 export const PALETTE_LIST_CAP = 8;
 export const PALETTE_GROUP_ORDER = ['inbox', 'navigation', 'settings', 'switches', 'runs', 'terms'] as const;
@@ -206,7 +206,7 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
       label: entry.label,
       value: entry.where,
       keywords: [],
-      run: () => handlers.openSettings(entry.section, entry.query),
+      run: () => { pickSetting(entry); handlers.openSettings(entry.section, entry.query); },
     });
   }
   if (!context.serverConnected) return commands;

@@ -9,7 +9,7 @@ import { syncAssistantHost } from '../assistant/AssistantRoot';
 import { ProjectDefaults } from './ProjectDefaults';
 import { warmProjectCache } from './projectCache';
 import { SettingsScopeProvider } from './ScopeBadge';
-import { searchSettings } from './searchIndex';
+import { pickSetting, searchSettings, type SettingsEntry } from './searchIndex';
 import { SettingsDraftsProvider, SettingsSaveBar, useSettingsDrafts } from './settingsDrafts';
 import type { SettingsCentreProps } from './SettingsCentre';
 
@@ -31,13 +31,11 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
   const draftState = useSettingsDrafts(section);
   const [query, setQuery] = useState('');
   const found = searchSettings(query);
-  const [project, setProject] = useState('');
-  useEffect(() => {
-    let active = true;
-    if (local) void client.getWorkspaceInfo().then(
-      ({ path }) => { if (active) setProject(path?.split(/[\\/]/).filter(Boolean).at(-1) ?? ''); }, () => {});
-    return () => { active = false; };
-  }, [client, local]);
+  function openResult(entry: SettingsEntry) {
+    pickSetting(entry);
+    onNavigate(entry.section, entry.query);
+    setQuery('');
+  }
   function close() {
     if (draftState.hold(onClose)) return false;
     onClose();
@@ -79,7 +77,7 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
             data-settings-search="true" onChange={(event) => setQuery(event.currentTarget.value)}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || !query) return;
-              if (event.key === 'Enter' && found[0]) { onNavigate(found[0].section, found[0].query); setQuery(''); }
+              if (event.key === 'Enter' && found[0]) openResult(found[0]);
               // The first Escape clears the search, the next one closes Settings.
               else if (event.key === 'Escape') setQuery('');
               else return;
@@ -89,14 +87,12 @@ export function SettingsCentreOverlay({ content: Content, ...props }: SettingsCe
         </label>
         {query.trim() ? <div className="settings-search__results" role="group" aria-label={copy.search.results}>
           {found.map((entry) => <button key={entry.id} type="button" className="settings-search__result" data-settings-result={entry.id}
-            onClick={() => { onNavigate(entry.section, entry.query); setQuery(''); }}>
+            onClick={() => openResult(entry)}>
             {entry.label[locale]}<small>{entry.where[locale]}</small>
           </button>)}
           <p role="status">{found.length ? '' : copy.search.none}</p>
         </div> : NAV_GROUPS.map(([group, sections]) => <div key={group} role="group" className="settings-nav-group" aria-labelledby={title + group}>
-          <span id={title + group} className="settings-nav-group__title">
-            {copy[group]}{group === 'navProject' && project && <strong title={project} data-term-skip="true">{project}</strong>}
-          </span>
+          <span id={title + group} className="settings-nav-group__title">{copy[group]}</span>
           {sections.map((item) => <button key={item} ref={section === item ? activeNavRef : undefined} type="button"
             data-settings-nav={item} aria-current={section === item ? 'page' : undefined}
             onClick={() => onNavigate(item)}>{copy[item]}</button>)}
