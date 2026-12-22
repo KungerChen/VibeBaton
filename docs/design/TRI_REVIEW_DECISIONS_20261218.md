@@ -129,10 +129,11 @@
 | **3** | 3 | `Phase 34` 统一模型库与供应商管理（M1–M3） | M1 修渠道上下文窗口覆盖 Bug（**预留①：将 `canonical_model_key` 下沉至 `model_catalog.py`**）；M2 用 `UI-P0` 基元一步建成终态 `providers` 卡片页（**顺手抽 `_edit_repo_toml_locked` 收敛 7 处 TOML 手术**）；M3 基于 `UI-P0` `Popover` 交付统一 `<ModelPicker />` 替换 9 处入口并**同步删净旧级联下拉框**（**预留②：支持传入选项禁用原因回调**）。 |
 | **4** | 4 | `UI-P2` 蓝图发车面外壳定型（2 里程碑） | 新增 `guided/launchReadiness.ts`；首建 `ui/Sheet.tsx` 与 `ActionDock.tsx`，将 `GuidedLaunchBar` 外壳定型为底坞 + 发车确认容器 + 右侧 `380px Sheet`（**顺手将 `SceneModeOffer` 强弹窗改为发车区非模态内联推荐**；**预留③：确认容器预留一行策略位**，不提前建 `providerQuota.ts`）。 |
 | **5** | 5 | `Phase 35` 多渠道备用、三域配额与费用锁（M1–M3） | M1 直接往 `UI-P2` 确认容器填入渠道备用与“仅用已确认套餐”锁（**预留④：派发与备用过滤收敛为接收通用 `candidate_predicate`**）；M2 首建三域隔离版 `lib/providerQuota.ts` 接入 `QuotaStatus / QuotaPopover / ProjectPricing`（宽表进 `Sheet`，**删净各处自算配额逻辑**）；M3 `<ModelPicker />` 排序建议。 |
-| **6** | **新增** | **`Phase 36` 异构审核职责分离（M1–M3）** | 〔第六节第 4 条〕不再砍 Lab 导览与 `QuickStart`；直接消费 Step 3–5 四处预留钩子：M1 纯函数+配置+推荐器+预检+`/preview`+图显式字段；M2 引擎过滤+窄反向守卫+写入追踪+429 等待+5 锁豁免；M3 三端画布 UI+双语+战报标注。 |
-| **7** | 6 | `UI-P1b` 44px 顶栏外观与设置轻量收口（2 里程碑） | `HeaderBar` 44px 单行 + `OverflowMenu.tsx`；**`CommandPalette` 删掉与 Settings 重复的 6 个偏好开关**；设置中心「本机 / 项目」视觉组头与 `ScopeBadge.tsx` 图标化升级。 |
-| **8** | 7 | `UI-P3` 施工监控页与共用画布（3 里程碑） | `BatonEdge` SMIL 止动与并发上限、四态视觉派生态；首建 `ui/InspectorPanel.tsx` 收编 `ContextDrawer / NodeDetailDrawer`（**退役 `GuidedDecisionModal.tsx:752-761` 死包装并去重横幅**）；扩展 `BottomDock` 主行动与未读跟随。 |
-| **9** | 8 | `UI-P4` 终审签收页（2 里程碑） | 「判词 → 证据 → 变更」骨架、长报告进 `InspectorPanel / Sheet`、展示 Phase 36 豁免标注；在 `signoffAnnotations.ts` 扩展未提交编辑恢复缓冲区并修 `MobileWorkbench` 延迟 Diff 串运行；**给 `report.compute_run_telemetry` 补预加载行参数后安全拔除 `web_server.py:122-173` 兼容补丁（〔审计更正〕行号与理由见第四节第 3 条）**。 |
+| **6** | **新增** | **`Phase 36` 异构审核职责分离（M1–M3）** | 〔第六节第 4 条〕不再砍 Lab 导览与 `QuickStart`；直接消费 Step 3–5 四处预留钩子：M1 纯函数+配置+推荐器+预检+`/preview`+图显式字段；M2 引擎过滤+窄反向守卫+写入追踪+429 等待+5 锁豁免；M3 三端画布 UI+双语+战报标注。（**已完成 `196deb55`**） |
+| **6.5** | **新增** | **自举引擎可靠性与分片审核收口窗口（M1–M2，不自举）** | 见第七节（2026-12-21 Opus 5.6 High + GPT-6.3 Astra XHigh 会审定案）：M1 修并发 `WAITING_HUMAN` 兄弟任务 `unregistered_task_checkout`（2a）、禁裸写 `milestone=PASSED` 并校验运行分支交付链（2b）、补 `round0_repair` 边界测试（4c）；M2 落 `ReviewParts` 分片首尾随机标记 `read_receipt` 协议恢复 Claude plan-mode/`agy` 异构分片审核、交付只读优先的 `scripts/clean_worktrees.py`、合并 `tests/fixtures/unattended/` 三份重复夹具与删 `before-migration.json`（净减 `≥ 800` 行）；合入后立刻 `promote-seed` 再发车 Step 7。 |
+| **7** | 6 | `UI-P1b` 44px 顶栏外观与设置轻量收口（2 里程碑） | `HeaderBar` 44px 单行 + `OverflowMenu.tsx`；**`CommandPalette` 删掉与 Settings 重复的 6 个偏好开关及状态/测试传递**；设置中心「本机 / 项目」视觉组头与 `ScopeBadge.tsx` 图标化升级；33 份测试 `mount` 辅助收拢至 `testSupport/reactDom.ts`（净增预算：生产 `≤ 0`、合计 `≤ 0`、主包 `≤ 590 KB`）。 |
+| **8** | 7 | `UI-P3` 施工监控页与共用画布（3 里程碑） | `BatonEdge` SMIL 止动与并发上限、四态视觉派生态；首建 `ui/InspectorPanel.tsx` 收编 `ContextDrawer / NodeDetailDrawer`（同步迁施工页+签收页两处调用、**退役 `GuidedDecisionModal.tsx:877-886` 死包装并去重横幅与 4 处重复 `cooldownProviderSet`**）；扩展 `BottomDock` 主行动与未读跟随；**并入 Phase 36 非阻塞 4a/4b**（`NodeModelEditor` 首开预拉 preview + 前端按原因码双语映射，`/node-models/preview` 强制对象型 `expected_workspace` 校验 `generation`）（净增预算：生产 `≤ 0`、合计 `≤ 0`、主包 `≤ 560 KB`）。 |
+| **9** | 8 | `UI-P4` 终审签收页（2 里程碑） | 「判词 → 证据 → 变更」骨架、长报告进 `InspectorPanel / Sheet`、展示 Phase 36 豁免标注；合并战报与 Diff 文件操作重复代码；在 `signoffAnnotations.ts` 扩展未提交编辑恢复缓冲区并修 `MobileWorkbench` 延迟 Diff 串运行；**给 `report.compute_run_telemetry` 补预加载行参数后安全拔除 `web_server.py:134-188` 兼容补丁**（净增预算：生产 `≤ 0`、合计 `≤ 0`、主包 `≤ 510 KB`）。 |
 | **10** | 9 | 外部项目试点 → 助手第二批 / 白名单扩权（按数据择优） | Takeover Brief 人工接手交接单、签收页选区建议批注草稿（直接写入 `signoffAnnotations.ts`）、项目约定按需配方与带入蓝图。 |
 | **11** | 10 | `UI-P5A` Workflow Lab 布局与性能（**默认跳过**） | 仅在实测百节点画布卡顿后按需启用：三栏布局（展开门槛 `>= 992px`）+ 左下小地图浮岛 + 全 `lucide-react` 回放菜单 + 拖拽位置与结构计算分离。 |
 | **12** | 11 | `UI-P5C` 契约安全收口与全矩阵桌面走查 | 一次性清理失去消费者的旧 CSS 与无引用 `messages.ts` 死键；执行五联全量门禁、主包 gzip 核验、明暗/中英/动效/多分辨率走查与经验库归档。 |
@@ -163,3 +164,30 @@
 | 16 | Phase 32 合入前收口 | 合入 `main` 前先收口：`review_repair.py`、`cli_runner.py`、`evidence.py` 拆到每个文件 1,500 行以内；`engine.py` 只搬 Phase 32 新增的方法，净增上限 +1,000；测试不动，总量预算 +37,000（现状 +36,798）。收口交给其他会话施工，终审与合入交回 Phase 32 的宿主会话，见[收口交接](P32_CLOSEOUT_HANDOFF_20261219.md) | 五 Step 0 |
 
 **按以上选择的体量预期**：各期净增不超过 0 只保证生产加测试总量不再变大。审计估算不删功能时可删的冗余约 4.6 万–6.6 万行，而 Phase 33–36 预计新增约 6 万–10 万行（推测，按 Phase 31、32 的增量外推），这些冗余基本会被用来抵消新功能，总量预计持平或略降，到不了一半。要让总量真正下降，需要把某些期的预算设为净减，或另行做模块精简重写试点（审计 3.7）。第 10 条提问时的选项说明写了「走完 12 步大约能降 15%–20%」，这个说法不准确，以本段为准。用户得知这一更正后，于 2026-12-19 确认保持第 10 条。
+
+---
+
+## 七、2026-12-21 后 Phase 36 双模型会审增补（Opus 5.6 High × GPT-6.3 Astra XHigh）
+
+基线 `main@196deb55`（生产 `172,237`、测试 `217,846`、合计 `390,083` 行；首屏主包 gzip `595,759` 字节）。Step 4–6 连续三期功能交付后，双方就自举引擎隐患、分片审核异构断链、体量回正、Phase 36 遗留尾项与 112 个历史工作树清理完成联合只读会审，定案如下并直接融入第五节排期：
+
+### 1. 在 Step 7 前插入短窗口 `Step 6.5`（不自举，合入后立即 `promote-seed`）
+
+- **M1 · 自举引擎交付链修复（P0）**
+  - **2a 并发 `WAITING_HUMAN` 兄弟任务恢复**：根因在 `engine.py:4135` 早于 `:4138` 封存候选调用 `_check_repair_control(settling=True)`，而 `engine_repair.py:412` 将 `WAITING_HUMAN` 视作暂停抛出 `RunLimitPause`。修复：在 `try_dispatch_task()` 停止新派发的同时，允许**自身无待决事项、已完成编辑且通过白名单检查**的兄弟任务先封存候选并停放恢复（复用 `engine.py:3776-3806` 与 `engine_review.py:636-643` 停放路径，扩展至普通 `WAITING_HUMAN` 与有/无审核两类任务），不放宽全局 `settling`，保留用户暂停、停止请求与真实 `unregistered_task_checkout` 拦截。
+  - **2b 里程碑分支起点与交付链校验**（纠正初判：**严禁改从 `base_ref` 分叉**，否则会混入并行会话提交）：根因在 `db.py:4628` 允许裸写 `update_milestone(..., PASSED)` 绕过交付，且 `engine.py:2882` 仅看状态跳过导致运行分支停留在 `start_sha`。修复：v1 运行禁止 `update_milestone` 直接写 `PASSED`（统一走 `complete_milestone`）；创建下一里程碑前用 `git_ops.read_merge_facts()` 核验上一里程碑 `milestone_passed.result_sha` 为运行分支 `baton/runs/<id>` 祖先，偏离则停机保留现场并指引走 `return_handoff_run` 或另开运行。
+  - **4c `round0_repair` 标签边界核验**：普通第 0 轮已在 `engine.py:4905-4914` 正确传 `round0_repair`；针对 `engine.py:4783-4787` 提前进入 scoped repair 路径补一条定向回归测试，若复现误标为 `repair` 则显式传递来源。
+- **M2 · `ReviewParts` 异构审核协议 + 夹具瘦身 + 工作树盘点脚本**
+  - **分片审核 `read_receipt` 协议（P1）**：解决审核模板禁 shell 与 `review_parts.py:111-114` 要求计算 SHA256 的协议自相矛盾。引擎为每个分片首尾行注入随机标记（仅存于分片文件，不进 manifest/提示词/日志），并在转义 `\n` 后插真实换行防超长单行截断；审核 JSON 顶层新增 `read_receipt` 数组按顺序回传标记，引擎比对顺序与完整性并保留磁盘 `verify()`；`local_lineup()` 改为检查改写后的只读命令（支持 Claude `--permission-mode plan` 与 `agy --mode plan --sandbox`）。须对 Claude 与 `agy` 各做一次 ≥3 片（工作目录外）真实调用验证；若 `agy` 实测无法读工作目录外文件则暂不放行 `agy`，Claude plan-mode 照常合入。
+  - **测试基线去重（兑现净减）**：将 `tests/fixtures/unattended/{disabled,missing,fallback}.json`（三份各 858 行，仅差 2–4 个字段）合并为公共基线 + 差异补丁（保留逐字节还原校验，释放约 `1,650` 行）；清理已直读根目录 `presets/` 后冗余的 `before-migration.json`（约 `1,225` 行）及 `test_repair_review.py` / `test_repair_verdicts.py` 重复夹具。`Step 6.5` 目标总净变化 `≤ -800` 行。
+  - **工作树安全盘点与清理脚本 `scripts/clean_worktrees.py`**：默认只读盘点，加 `--apply` 才执行；必须同时满足已登记附加工作树、未锁定、`git status` 干净、无活跃进程/48h 无改动、对应运行已终结且无执行锁/待决/恢复义务、无子工作树；删除前先写 `refs/vibebaton-archive/<日期>/<名称>` 保护游离提交，调用 `git_ops.remove_worktree(..., force=False)`（不传 `branch_name` 不删分支，自动先拆 junction 防止误删主仓 `web/node_modules`）；对 `VibeBaton-wt-p35` / `VibeBaton-wt-uip2` 等未登记空壳先拆联接再删空目录；41 个含未提交改动的工作树仅列清单由用户决定。
+
+### 2. Phase 36 非阻塞 4a/4b 与 Step 7–12 强瘦身预算落地
+
+- **取消终审动态加预算惯例**：自 `Step 6.5` 起每期 RFC 开工前列明删除清单与预计释放行数，UI 期（Step 7/8/9/12）验收统一执行 `--max-net-production 0 --max-net-total 0`；超预算直接打回，不跨期借余，不通过压行或削弱测试过关。
+- **Phase 36 非阻塞 4a/4b 落入 Step 8（`UI-P3` M2）**：
+  - `NodeModelEditor.tsx:249` 可编辑节点首次打开即预拉 `/node-models/preview`（复用请求序号防竞态），前端 `reviewSeparation.ts` 按原因码输出中英文禁用文案；
+  - `web_server.py:7311-7315` 删除字符串 `expected_workspace` 自动补当前 `generation` 分支，统一按对象校验 `path + generation`，同步收紧 `client.ts:3196` 类型。
+- **更新失效行号**：原决议 `GuidedDecisionModal.tsx:752-761` 已移至 `:877-886`，`web_server.py:122-173` 已移至 `:134-188`；`tests/browser` p11/p13/p14/p15 已部分收敛至 1,071 行，不再重复计入 1,200 行删除预算；首屏 `Glossary` / `SettingsCentre` / `CommandPalette` 懒加载已落地，Step 7–12 包体优化聚焦 `GlossaryDrawer`、`BottomDock`、`GuidedSignOffPanel`/`SignoffDiffViewer` 与同步辅助导入剥离（目标依次 `≤590 / ≤560 / ≤510 / <500 KB`）。
+- **Markdown 换库**：保留为 Step 9 之后的独立小期（已获第六节第 13 条批准，预计净减生产 `~600` / 合计 `~1,000` 行）。
+
