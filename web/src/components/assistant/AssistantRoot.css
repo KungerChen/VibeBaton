@@ -15,11 +15,11 @@
 }
 
 #root:has(.header-bar) .assistant-root {
-  --assistant-surface-top: calc(54px + var(--assistant-inset));
+  --assistant-surface-top: calc(44px + var(--assistant-inset));
 }
 
 #root:has(.guided-app:not([hidden]) .guided-workbench__session-bar) .assistant-root {
-  --assistant-surface-top: calc(54px + 3rem + var(--assistant-inset));
+  --assistant-surface-top: calc(44px + 3rem + var(--assistant-inset));
 }
 
 /* With a dock on screen the launcher sits at the end of its one-line bar, so it never covers the graph, the drawer

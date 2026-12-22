@@ -1,12 +1,11 @@
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   type CliDriver, type CliRegistryScanResponse, type LineupProfilesResponse, type RecommendedLineup,
 } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import {
   BUILTIN_MODEL_CATALOG, effortDisplayName, GuidedSetupStep, type GuidedSetupApi, type GuidedSetupStepProps,
 } from './GuidedSetupStep';
@@ -64,32 +63,26 @@ function setupApi() {
 type SetupApi = ReturnType<typeof setupApi>;
 type MountProps = Omit<Partial<GuidedSetupStepProps>, 'api' | 'locale'>;
 
-let root: Root | undefined;
-
-afterEach(async () => { if (root) await act(async () => { root?.unmount(); }); root = undefined; vi.unstubAllGlobals(); });
+afterEach(() => { unmountAll(); vi.unstubAllGlobals(); });
 
 async function mountSetup(
   api: SetupApi = setupApi(),
   options: { locale?: Locale; props?: MountProps } = {},
 ) {
   const { locale = 'en', props = {} } = options;
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', {
-    ...document.defaultView, matchMedia: () => ({ matches: true }), addEventListener() {}, removeEventListener() {},
-    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-  });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = document.createElement('div');
-  root = createRoot(container as unknown as HTMLElement);
   const onReady = props.onReady ?? vi.fn();
-  async function render(override: Partial<GuidedSetupStepProps> = {}) {
-    await act(async () => {
-      root!.render( <GuidedSetupStep locale={locale} api={api} {...props} {...override} onReady={onReady} />);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-  }
-  await render();
+  const elementFor = (override: Partial<GuidedSetupStepProps> = {}) => (
+    <GuidedSetupStep locale={locale} api={api} {...props} {...override} onReady={onReady} />
+  );
+  const { container, render } = await mount(elementFor(), {
+    setup: ({ win }) => {
+      Object.assign(win, {
+        matchMedia: () => ({ matches: true }), addEventListener() {}, removeEventListener() {},
+        localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      });
+    },
+  });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   const button = (label: string): TestElement | undefined =>
     collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
   async function click(node: TestElement | undefined) {
@@ -102,7 +95,10 @@ async function mountSetup(
   }
   return {
     container, api, onReady, button, click, async clickLabel(label: string) { await click(button(label)); },
-    async rerender(override: Partial<GuidedSetupStepProps>) { await render(override); },
+    async rerender(override: Partial<GuidedSetupStepProps>) {
+      await render(elementFor(override));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    },
   };
 }
 

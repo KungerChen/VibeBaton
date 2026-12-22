@@ -1,6 +1,5 @@
 import { DEMO_ROLES_CONFIG, demoProviderHealth } from '../data/demoConfig';
 import { PRESET_REGISTRY, findPreset, presetToItem } from '../data/presets';
-import { buildOfficialStage1Case, parseAndValidateCaseBundle } from '../engine/caseReplay';
 import { simulateGraph, validateGraph } from '../engine/localSimulator';
 import type { Locale } from '../i18n/messages';
 import { registerProviderDisplayNames } from '../i18n/presets';
@@ -2678,6 +2677,7 @@ export class BatonApiClient {
     runId: string,
     options: { title?: string; includeReviews?: boolean; anonymize?: boolean } = {},
   ): Promise<BatonCaseBundle> {
+    const { buildOfficialStage1Case, parseAndValidateCaseBundle } = await import('../engine/caseReplay');
     let raw: unknown;
     if (this.mode === 'demo') {
       const bundle = buildOfficialStage1Case('en');

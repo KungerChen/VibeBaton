@@ -2142,6 +2142,10 @@ class StateStore:
             "(d.task_id=t.id OR (d.task_id IS NULL AND (d.milestone_id IS NULL OR d.milestone_id=t.milestone_id)))",
             (run_id, task_id)).fetchone())
 
+    def has_task_waiting_decision(self, run_id: str, task_id: str) -> bool:
+        with self._connect() as conn:
+            return self._task_waiting(conn, run_id, task_id)
+
     def try_dispatch_task(self, run_id: str, task_id: str, *, resume_existing: bool = False) -> bool:
         """Order task dispatch against a cross-process stop request."""
         with self._write_transaction() as conn:
@@ -2152,6 +2156,8 @@ class StateStore:
                 return False
             # Approval to re-review never grants a fresh worker invocation.
             if self._repair_contract(conn, run_id) == Contract.V1:
+                if row["status"] == RunStatus.WAITING_HUMAN:
+                    return False
                 task = conn.execute("SELECT status FROM tasks WHERE run_id=? AND id=?", (run_id, task_id)).fetchone()
                 if (not task or task["status"] in (TaskStatus.PASSED, TaskStatus.FAILED, TaskStatus.WAITING_HUMAN)
                         or self._task_waiting(conn, run_id, task_id)):
@@ -4645,6 +4651,8 @@ class StateStore:
     ) -> None:
         now = time.time()
         with self._connect() as conn:
+            if status == TaskStatus.PASSED and self._repair_contract(conn, run_id) == Contract.V1:
+                raise SchemaValidationError("v1 milestone completion requires complete_milestone()")
             if review_json is not None:
                 conn.execute(
                     "UPDATE milestones SET status = ?, review_json = ?, updated_at = ? "

@@ -1,12 +1,11 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type {
   BatonApiClient, ModelCatalogEntry, ModelCatalogResponse, ModelUpgrade, RolesConfigResponse, UpgradeReply,
 } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { ProjectDefaults, type ProjectDefaultsProps } from './ProjectDefaults';
 
@@ -102,11 +101,8 @@ function upgradeFixtures(): ModelUpgrade[] {
   ];
 }
 
-let root: Root | undefined;
-
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  root = undefined;
+afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -117,24 +113,10 @@ interface MountOptions {
   queryModelUpgrades?: QueryUpgrades | null;
 }
 
-async function mount(options: MountOptions = {}) {
+async function mountProjectDefaults(options: MountOptions = {}) {
   const locale = options.locale ?? 'en';
   const config = options.config ?? baseConfig();
   const catalog = options.catalog ?? baseCatalog();
-  const document = new TestDocument();
-  const stored = new Map<string, string>([['vibebaton.locale', locale]]);
-  const localStorage = {
-    getItem: (key: string) => stored.get(key) ?? null,
-    setItem: (key: string, value: string) => { stored.set(key, value); },
-    removeItem: (key: string) => { stored.delete(key); },
-  };
-  const windowStub = Object.assign(new EventTarget(), {
-    document, localStorage, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: false }),
-  });
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', windowStub);
-  vi.stubGlobal('localStorage', localStorage);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 
   const getRolesConfig = vi.fn(async () => structuredClone(config));
   const getModelCatalog = vi.fn(async () => structuredClone(catalog));
@@ -170,17 +152,18 @@ async function mount(options: MountOptions = {}) {
     ...(query ? { queryModelUpgrades: query } : {}),
     ...untouched,
   } as unknown as Client;
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
   const onToast = vi.fn();
   const onSaved = vi.fn();
-  await act(async () => {
-    root!.render(createElement(I18nProvider, {
-      children: createElement(ProjectDefaults, {
-        locale, client, onToast, onSaved,
-      }),
-    }));
+  const { container } = await mount(createElement(I18nProvider, {
+    children: createElement(ProjectDefaults, {
+      locale, client, onToast, onSaved,
+    }),
+  }), {
+    locale,
+    setup: ({ win }) => {
+      Object.assign(win, { matchMedia: () => ({ matches: false }) });
+      vi.stubGlobal('localStorage', win.localStorage);
+    },
   });
   await act(async () => { await Promise.resolve(); });
 
@@ -245,7 +228,7 @@ describe('ProjectDefaults model upgrade hints', () => {
   test.each(['en', 'zh'] as const)(
     'queries saved role primaries and shows only each row own successor (%s)',
     async (locale) => {
-      const mounted = await mount({ locale });
+      const mounted = await mountProjectDefaults({ locale });
       expect(mounted.query).toHaveBeenCalledTimes(1);
       expect(mounted.query).toHaveBeenCalledWith({
         lineup: {
@@ -280,7 +263,7 @@ describe('ProjectDefaults model upgrade hints', () => {
   );
 
   test('clicking a hint updates only that row draft and dropdowns, then the existing save writes it', async () => {
-    const mounted = await mount();
+    const mounted = await mountProjectDefaults();
     expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Sol');
     expect(propsOf(mounted.control('critical_executor', 'effort')).value).toBe('max');
     expect(mounted.modelText('bulk_worker')).toContain('GPT-6.2 Astra');
@@ -324,7 +307,7 @@ describe('ProjectDefaults model upgrade hints', () => {
     ['failed query', async () => { throw new Error('catalog offline'); }],
   ];
   test.each(unusableReplies)('keeps normal editing when the query has no usable result (%s)', async (_label, reply) => {
-    const mounted = await mount({ queryModelUpgrades: vi.fn<QueryUpgrades>(reply) });
+    const mounted = await mountProjectDefaults({ queryModelUpgrades: vi.fn<QueryUpgrades>(reply) });
     expect(collectElements(mounted.container, (el) => 'data-role-upgrade' in el.attributes)).toHaveLength(0);
     await mounted.pickModel('critical_executor', 'gpt-6.2-astra');
     expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Astra');
@@ -341,7 +324,7 @@ describe('ProjectDefaults model upgrade hints', () => {
 
   test('a stale response does not overwrite a selection changed while the query was in flight', async () => {
     const reply = deferred<UpgradeReply>();
-    const mounted = await mount({
+    const mounted = await mountProjectDefaults({
       queryModelUpgrades: vi.fn<QueryUpgrades>(() => reply.promise),
     });
     expect(mounted.modelText('critical_executor')).toContain('GPT-6.2 Sol');
@@ -369,7 +352,7 @@ describe('ProjectDefaults model upgrade hints', () => {
     const query = vi.fn<QueryUpgrades>()
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise);
-    const mounted = await mount({ queryModelUpgrades: query });
+    const mounted = await mountProjectDefaults({ queryModelUpgrades: query });
     expect(query).toHaveBeenCalledTimes(1);
     await mounted.pickModel('critical_executor', 'gpt-6.2-astra');
     await mounted.submit('critical_executor');
@@ -402,7 +385,7 @@ describe('ProjectDefaults model upgrade hints', () => {
   });
 
   test('omitting the optional query method leaves editing and saving intact', async () => {
-    const mounted = await mount({ queryModelUpgrades: null });
+    const mounted = await mountProjectDefaults({ queryModelUpgrades: null });
     expect(collectElements(mounted.container, (el) => 'data-role-upgrade' in el.attributes)).toHaveLength(0);
     await mounted.pickModel('critical_executor', 'gpt-6.2-astra');
     await mounted.submit('critical_executor');
@@ -418,7 +401,7 @@ describe('ProjectDefaults model upgrade hints', () => {
     catalog.models = catalog.models.map((entry) => entry.id === 'gpt-6.2-sol'
       ? { ...entry, context_window: 128_000, provider_context_windows: { codex_sub: 400_000 } }
       : entry.id === 'gpt-6.2-astra' ? { ...entry, context_window: 200_000 } : entry);
-    const mounted = await mount({ catalog });
+    const mounted = await mountProjectDefaults({ catalog });
     await mounted.openModelPicker('critical_executor');
     const rows = mounted.modelRows();
     const solWindow = rows.find((el) => el.getAttribute('data-model-picker-option') === 'gpt-6.2-sol')

@@ -1,10 +1,9 @@
 import { act, createElement, type ChangeEvent, type ComponentProps } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { BatonApiClient, type GuidedSession, type L0ModelsResult, type RfcFormatResult } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll } from '../../testSupport/reactDom';
 import { LAUNCH_MESSAGES } from '../inspector/wizard/messages';
 import { BUILTIN_MODEL_CATALOG, type GuidedSetupStep } from './GuidedSetupStep';
 import { GuidedWorkbench } from './GuidedWorkbench';
@@ -48,21 +47,15 @@ function sessionFor(path: string, text: string): GuidedSession {
   };
 }
 
-let root: Root | undefined;
-afterEach(async () => {
-  await act(async () => { root?.unmount(); });
-  root = undefined;
+afterEach(() => {
+  unmountAll();
   setup = undefined;
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-async function mount() {
-  const document = new TestDocument();
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', { ...document.defaultView, matchMedia: () => ({ matches: true }) });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+async function mountWorkbench() {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
   let session = sessionFor('/repo-a', original);
@@ -109,12 +102,11 @@ async function mount() {
     },
   });
 
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
-  await act(async () => { root!.render(createElement(GuidedWorkbench, {
+  const { container, doc: document } = await mount(createElement(GuidedWorkbench, {
     client, apiMode: 'local', locale: 'zh', liveSnapshot: null, onFollowRun: vi.fn(),
-  })); });
+  }), {
+    setup: ({ win }) => Object.assign(win, { matchMedia: () => ({ matches: true }) }),
+  });
 
   const find = (className: string) => collectElements(container, (el) => el.className.split(/\s+/).includes(className))[0];
   const button = (label: string) => collectElements(container, (el) => el.tagName === 'BUTTON' && el.textContent === label)[0];
@@ -138,7 +130,7 @@ async function mount() {
 }
 
 test('formats with the ready catalog and project budget, then downloads and restores the draft', async () => {
-  const workbench = await mount();
+  const workbench = await mountWorkbench();
   expect(workbench.container.textContent).toContain(LAUNCH_MESSAGES.zh.unsafeForOvernight);
   expect(workbench.text()).toBe(original);
   expect(workbench.recommend).not.toHaveBeenCalled();
@@ -205,7 +197,7 @@ test('formats with the ready catalog and project budget, then downloads and rest
 });
 
 test('aborts an in-flight format when the workbench selects another workspace', async () => {
-  const workbench = await mount();
+  const workbench = await mountWorkbench();
   await workbench.click(actions.formatWithModel);
   await workbench.click(format.start);
   const signal = workbench.formatCalls()[0][1]?.signal;

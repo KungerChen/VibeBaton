@@ -4,9 +4,9 @@ import { assert, expect, test, vi } from 'vitest';
 import App from './App';
 import { assistantStore } from './components/assistant/assistantStore';
 import { NavigateLink } from './components/assistant/NavigateLink';
-import { GlossaryDrawer, GuidedWorkbench } from './components/guided';
+import { GuidedWorkbench } from './components/guided';
 import type { GuidedWorkbenchProps } from './components/guided/GuidedWorkbench';
-import { GlossaryDrawer as RealGlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
+import { GlossaryDrawer, type GlossaryDrawerProps } from './components/guided/GlossaryDrawer';
 import appSource from './App.tsx?raw';
 import { HeaderBar } from './components/HeaderBar';
 import type { HeaderBarProps } from './components/types';
@@ -17,8 +17,8 @@ import { collectElements, propsOf, TestDocument } from './testSupport/reactDom';
 vi.mock('./components/guided', () => ({
   DecisionInbox: () => null,
   GuidedWorkbench: vi.fn((_props: GuidedWorkbenchProps) => null),
-  GlossaryDrawer: vi.fn((_props: GlossaryDrawerProps) => null),
 }));
+vi.mock('./components/guided/GlossaryDrawer', () => ({ GlossaryDrawer: vi.fn((_props: GlossaryDrawerProps) => null) }));
 vi.mock('./components/HeaderBar', () => ({ HeaderBar: vi.fn((_props: HeaderBarProps) => null) }));
 
 const noop = () => {};
@@ -188,7 +188,8 @@ test('opening a glossary address strips React route state and replaces the curre
     }, []);
     return { route, navigate };
   });
-  vi.mocked(GlossaryDrawer).mockImplementation(RealGlossaryDrawer);
+  const actual = await vi.importActual<typeof import('./components/guided/GlossaryDrawer')>('./components/guided/GlossaryDrawer');
+  vi.mocked(GlossaryDrawer).mockImplementation(actual.GlossaryDrawer);
 
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -207,6 +208,7 @@ test('opening a glossary address strips React route state and replaces the curre
   const root = createRoot(container as unknown as HTMLElement);
   try {
     await act(async () => root.render(createElement(StrictMode, null, createElement(App))));
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(glossary()?.getAttribute('data-glossary-term')).toBe('rfc');
     expect(glossary()?.getAttribute('data-location-highlight')).toBe('true');
     expect(history.replaceState).toHaveBeenCalledExactlyOnceWith(state, '', '#/blueprint');
@@ -539,7 +541,8 @@ test('the mobile page shows the run its address names, not the latest one, and t
   try {
     await act(async () => root.render(createElement(App)));
     await act(async () => { source!.emit('snapshot', snapshot('new')); });
-    expect(shown()).toBe('old');
+    // The mobile page loads on demand.
+    await vi.waitFor(async () => { await act(async () => {}); expect(shown()).toBe('old'); });
     const picker = collectElements(container, (el) => el.tagName === 'SELECT')[0];
     await act(async () => { (propsOf(picker).onChange as (event: unknown) => void)({ target: { value: 'new' } }); });
     expect(location.hash).toBe('#/run/new/build');

@@ -1,10 +1,9 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { LiveOutputChunk } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
-import { collectElements, propsOf, resolveControlLabelText, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, resolveControlLabelText, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import {
   applyLiveChunk, createLiveOutputPoller, EMPTY_LIVE_OUTPUT, LIVE_OUTPUT_MAX_CHARS, LIVE_OUTPUT_POLL_MS, LiveCallOutput,
   LiveCallOutputView, type LiveCallOutputProps, type LiveOutputView,
@@ -454,28 +453,24 @@ describe('LiveCallOutputView', () => {
 });
 
 describe('LiveCallOutput', () => {
-  let root: Root | undefined;
   afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
   type Scrollable = TestElement & { scrollTop: number; scrollHeight: number; clientHeight: number };
 
-  async function mount(initial: LiveCallOutputProps) {
+  async function mountLiveCallOutput(initial: LiveCallOutputProps) {
     vi.useFakeTimers();
-    const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
-    root = mounted as unknown as Root;
+    const { container, render } = await mount(createElement(LiveCallOutput, initial));
     let props = initial;
-    await act(async () => { root!.render(createElement(LiveCallOutput, props)); });
     const all = (predicate: (el: TestElement) => boolean) => collectElements(container, predicate);
     return {
       container,
       async rerender(next: Partial<LiveCallOutputProps>) {
         props = { ...props, ...next };
-        await act(async () => { root!.render(createElement(LiveCallOutput, props)); });
+        await render(createElement(LiveCallOutput, props));
       },
       async tick(ms: number) { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); },
       section: () => all((el) => el.getAttribute('data-field') === 'live-output')[0],
@@ -504,7 +499,7 @@ describe('LiveCallOutput', () => {
 
   test('shows nothing until the first answer, then follows the call every two seconds', async () => {
     const source = manual();
-    const view = await mount({ load: source.load, mode: 'target', enabled: true, locale: 'en' });
+    const view = await mountLiveCallOutput({ load: source.load, mode: 'target', enabled: true, locale: 'en' });
     expect(source.load.mock.calls).toEqual([[0, false]]);
     expect(view.container.childNodes).toHaveLength(0);
 
@@ -521,7 +516,7 @@ describe('LiveCallOutput', () => {
 
   test('a loader that keeps failing leaves nothing on the page', async () => {
     const source = manual();
-    const view = await mount({ load: source.load, mode: 'target', enabled: true, locale: 'en' });
+    const view = await mountLiveCallOutput({ load: source.load, mode: 'target', enabled: true, locale: 'en' });
     await source.answer(new Error('404'));
     await view.tick(2000);
     await source.answer(new Error('404'));
@@ -531,7 +526,7 @@ describe('LiveCallOutput', () => {
 
   test('does not read while disabled; disabling stops the reading and hides a late answer', async () => {
     const source = manual();
-    const view = await mount({ load: source.load, mode: 'target', enabled: false, locale: 'en' });
+    const view = await mountLiveCallOutput({ load: source.load, mode: 'target', enabled: false, locale: 'en' });
     await view.tick(10_000);
     expect(source.load).not.toHaveBeenCalled();
 
@@ -554,17 +549,16 @@ describe('LiveCallOutput', () => {
 
   test('unmounting stops the reading', async () => {
     const source = manual();
-    const view = await mount({ load: source.load, mode: 'target', enabled: true, locale: 'en' });
+    const view = await mountLiveCallOutput({ load: source.load, mode: 'target', enabled: true, locale: 'en' });
     await source.answer(chunk('a\n', 2));
-    act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
     await view.tick(60_000);
     expect(source.load).toHaveBeenCalledTimes(1);
   });
 
   test('a new loader function on every render does not restart the reading', async () => {
     const source = manual();
-    const view = await mount({ load: (offset, raw) => source.load(offset, raw), mode: 'target', enabled: true, locale: 'en' });
+    const view = await mountLiveCallOutput({ load: (offset, raw) => source.load(offset, raw), mode: 'target', enabled: true, locale: 'en' });
     await source.answer(chunk('a\n', 2));
     await view.rerender({ load: (offset, raw) => source.load(offset, raw) });
     await view.rerender({ load: (offset, raw) => source.load(offset, raw), locale: 'zh' });
@@ -575,7 +569,7 @@ describe('LiveCallOutput', () => {
 
   test('keeps the text and says the call has ended once its file is gone; a call view then stops', async () => {
     const source = manual();
-    const view = await mount({ load: source.load, mode: 'call', enabled: true, locale: 'zh' });
+    const view = await mountLiveCallOutput({ load: source.load, mode: 'call', enabled: true, locale: 'zh' });
     await source.answer(chunk('最后一行\n', 13));
     await view.tick(2000);
     await source.answer(gone(13));
@@ -588,7 +582,7 @@ describe('LiveCallOutput', () => {
 
   test('the raw switch clears the text and reads again from 0 with raw, and back', async () => {
     const source = manual();
-    const view = await mount({ load: source.load, mode: 'target', enabled: true, locale: 'en' });
+    const view = await mountLiveCallOutput({ load: source.load, mode: 'target', enabled: true, locale: 'en' });
     await source.answer(chunk('> npm test\n', 40));
     const toggle = async (checked: boolean) => {
       const input = view.rawSwitch();
@@ -619,7 +613,7 @@ describe('LiveCallOutput', () => {
 
   test('follows the bottom until the user scrolls up, and "Back to latest" follows again', async () => {
     const source = manual();
-    const view = await mount({ load: source.load, mode: 'target', enabled: true, locale: 'en' });
+    const view = await mountLiveCallOutput({ load: source.load, mode: 'target', enabled: true, locale: 'en' });
     const scrollTo = async (el: Scrollable, scrollTop: number) => {
       el.scrollTop = scrollTop;
       await act(async () => { (propsOf(el).onScroll as (event: { currentTarget: Scrollable }) => void)({ currentTarget: el }); });

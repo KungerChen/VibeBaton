@@ -1,11 +1,10 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { ReviewSeparationPreview } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import type { LaunchPolicySummary } from '../../lib/launchPolicy';
-import { collectElements, stubTestDom } from '../../testSupport/reactDom';
+import { collectElements, mount, unmountAll } from '../../testSupport/reactDom';
 import { policyLabel, REVIEW_SEPARATION_DISMISSED_KEY } from './reviewSeparation';
 import { LaunchPolicySlot, type LaunchPolicySlotProps } from './LaunchPolicySlot';
 
@@ -75,11 +74,8 @@ function visibleText(html: string): string {
   return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-let root: Root | undefined;
-
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -91,23 +87,16 @@ async function mountSlot(
   const onReviewSeparationChange = vi.fn();
   const onConverge = vi.fn();
   const merged = baseProps({ ...props, onToggle, onReviewSeparationChange, onConverge });
-  const { container, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
-  if (storage) {
-    (globalThis as unknown as { window: { localStorage: unknown } }).window.localStorage = storage;
-  }
-  const testRoot = mounted as unknown as Root;
-  root = testRoot;
-  await act(async () => {
-    testRoot.render(createElement(LaunchPolicySlot, merged));
+  const { container, render } = await mount(createElement(LaunchPolicySlot, merged), {
+    setup: storage ? ({ win }) => { (win as unknown as { localStorage: unknown }).localStorage = storage; } : undefined,
   });
   const switchOf = () => {
     const [toggle] = collectElements(container, (el) => el.getAttribute('role') === 'switch');
     assert(toggle, 'Missing subscription-only switch');
     return toggle;
   };
-  const rerender = (next: Partial<LaunchPolicySlotProps>) => act(async () => {
-    testRoot.render(createElement(LaunchPolicySlot, { ...merged, ...next }));
-  });
+  const rerender = (next: Partial<LaunchPolicySlotProps>) =>
+    render(createElement(LaunchPolicySlot, { ...merged, ...next }));
   return {
     container,
     onToggle,

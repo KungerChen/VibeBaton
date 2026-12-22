@@ -1,10 +1,9 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import type { AssistantProfile, AssistantProfileResponse } from '../assistant/types';
 import { PersonaSettings, type PersonaSettingsClient } from './PersonaSettings';
@@ -15,11 +14,8 @@ const PROFILE: AssistantProfile = { name: 'Mira', avatar: 'compass', personality
 
 const RESPONSE: AssistantProfileResponse = { profile: PROFILE, path_available: true, scope: 'local' };
 
-let roots: Root[] = [];
-
-afterEach(async () => {
-  for (const root of roots) await act(async () => root.unmount());
-  roots = [];
+afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -34,30 +30,16 @@ function makeClient(overrides: Partial<PersonaSettingsClient> = {}): PersonaSett
   };
 }
 
-interface MountOptions {
+interface PersonaOptions {
   locale?: Locale;
   client?: PersonaSettingsClient;
 }
 
-async function mount(options: MountOptions = {}) {
-  const doc = new TestDocument();
-  const win = Object.assign(new EventTarget(), {
-    document: doc,
-    HTMLIFrameElement: class {},
-    localStorage: { getItem: () => options.locale ?? 'en' },
-  });
-  vi.stubGlobal('document', doc);
-  vi.stubGlobal('window', win);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  const root = createRoot(container as unknown as HTMLElement);
-  roots.push(root);
-  const client = options.client ?? makeClient();
+async function mountPersona({ locale, client = makeClient() }: PersonaOptions = {}) {
   const onToast = vi.fn();
-  await act(async () => {
-    root.render(createElement(I18nProvider, null, createElement(PersonaSettings, { client, onToast })));
-  });
+  const { container } = await mount(
+    createElement(I18nProvider, null, createElement(PersonaSettings, { client, onToast })), { locale },
+  );
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   return { container, client, onToast };
 }
@@ -101,7 +83,7 @@ function primaries(container: TestElement): TestElement[] {
 
 describe('PersonaSettings', () => {
   test('loads the local persona, its scope badge and the three editors', async () => {
-    const { container } = await mount();
+    const { container } = await mountPersona();
     const copy = ASSISTANT_STRINGS.en;
 
     const section = byAttribute(container, 'data-persona-settings', 'persona block');
@@ -126,7 +108,7 @@ describe('PersonaSettings', () => {
   });
 
   test('choosing Custom name clears the recommended name and stays on Custom while typing', async () => {
-    const { container } = await mount();
+    const { container } = await mountPersona();
     const picker = () => byAttribute(container, 'data-persona-recommended-name', 'recommended names');
     const custom = find(picker(), (el) => el.tagName === 'OPTION' && el.getAttribute('value') === '', 'custom option');
     expect(custom.hasAttribute('disabled')).toBe(false);
@@ -143,7 +125,7 @@ describe('PersonaSettings', () => {
   });
 
   test('a recommended name fills the free input and the trimmed persona is saved', async () => {
-    const { container, client, onToast } = await mount();
+    const { container, client, onToast } = await mountPersona();
     const copy = ASSISTANT_STRINGS.en;
 
     await change(byAttribute(container, 'data-persona-recommended-name', 'recommended names'), 'atlas');
@@ -165,7 +147,7 @@ describe('PersonaSettings', () => {
   });
 
   test('each avatar kind previews and saves its wire form', async () => {
-    const { container, client } = await mount();
+    const { container, client } = await mountPersona();
 
     await chooseCustom(container);
     await change(kind(container, 'emoji'), 'emoji');
@@ -194,7 +176,7 @@ describe('PersonaSettings', () => {
   });
 
   test('a custom personality is saved as text and a preset as its ID', async () => {
-    const { container, client } = await mount();
+    const { container, client } = await mountPersona();
 
     await change(byAttribute(container, 'data-persona-personality', 'personality picker'), 'custom');
     await change(
@@ -215,7 +197,7 @@ describe('PersonaSettings', () => {
   });
 
   test('out-of-range fields show the front-end prompts and never reach the backend', async () => {
-    const { container, client } = await mount();
+    const { container, client } = await mountPersona();
     const copy = ASSISTANT_STRINGS.en;
     const name = byAttribute(container, 'data-persona-name', 'name input');
 
@@ -252,7 +234,7 @@ describe('PersonaSettings', () => {
   });
 
   test('rejects a dangling joiner in an emoji avatar but saves a complete ZWJ sequence', async () => {
-    const { container, client } = await mount();
+    const { container, client } = await mountPersona();
     const copy = ASSISTANT_STRINGS.en;
 
     await chooseCustom(container);
@@ -279,7 +261,7 @@ describe('PersonaSettings', () => {
     const client = makeClient({
       putProfile: vi.fn(async () => { throw new ApiError(400, message, { code: 'VALIDATION' }); }),
     });
-    const { container, onToast } = await mount({ client });
+    const { container, onToast } = await mountPersona({ client });
 
     await click(byAttribute(container, 'data-persona-save', 'save button'));
 
@@ -291,7 +273,7 @@ describe('PersonaSettings', () => {
     const client = makeClient({
       fetchProfile: vi.fn(async () => ({ ...structuredClone(RESPONSE), path_available: false })),
     });
-    const { container } = await mount({ client });
+    const { container } = await mountPersona({ client });
     const copy = ASSISTANT_STRINGS.en;
 
     expect(byAttribute(container, 'data-persona-readonly', 'read-only hint').textContent)
@@ -309,7 +291,7 @@ describe('PersonaSettings', () => {
         });
       }),
     });
-    const { container } = await mount({ client });
+    const { container } = await mountPersona({ client });
     const copy = ASSISTANT_STRINGS.en;
 
     await click(byAttribute(container, 'data-persona-save', 'save button'));
@@ -321,7 +303,7 @@ describe('PersonaSettings', () => {
   });
 
   test('renders the Chinese copy and its validation prompts', async () => {
-    const { container } = await mount({ locale: 'zh' });
+    const { container } = await mountPersona({ locale: 'zh' });
     const copy = ASSISTANT_STRINGS.zh;
 
     expect(container.textContent).toContain(copy.settings.localOnly);

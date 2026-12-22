@@ -1,5 +1,5 @@
 .app.lab-host {
-  grid-template-rows: minmax(54px, auto) auto minmax(0, 1fr);
+  grid-template-rows: minmax(44px, auto) auto minmax(0, 1fr);
 }
 
 .lab-host[hidden] {
@@ -22,6 +22,6 @@
 
 @media (width < 960px) {
   .app.lab-host {
-    grid-template-rows: minmax(54px, auto) auto auto minmax(0, 1fr);
+    grid-template-rows: minmax(44px, auto) auto auto minmax(0, 1fr);
   }
 }

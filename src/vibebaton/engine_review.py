@@ -413,7 +413,7 @@ class ReviewMixin:
             item = _engine.rr.registered_dispatch(state)
             cooldown = self._paused_repair_calls(state, item, events, history)
             row = _engine.evidence._payload(history[-1]) if history else {}
-            if row.get("heal_revision") == state.revision and self.store.unattended_snapshot(node.run_id):
+            if row.get("heal_revision") == state.revision:
                 baseline = _engine.rr.RepairBaseline(item.input_candidate, item.round)
                 gate = _engine.evidence._payload(history[-2]) if len(history) > 1 else {}
                 if (row.get("result") != "gate_failed" or row.get("environment_error")
@@ -635,10 +635,7 @@ class ReviewMixin:
 
         async with self._merge_lock:
             # A task without a review has no v1 review ledger to recover its writer from.
-            if not state.review_required and self._phase_stopped(rid):
-                _engine.git_ops.seal_candidate_ref(self.repo_path, state.candidate)
-                self.store.log_event(rid, "phase_task_sealed", task_id=spec.id, milestone_id=milestone_id,
-                                     payload=asdict(state))
+            if self._park_unreviewed_sibling(state, milestone_id):
                 raise _engine.RunLimitPause()
             self._check_repair_control(rid)
             candidate = state.candidate
@@ -663,11 +660,13 @@ class ReviewMixin:
                         duration_sec=time.monotonic() - start_time, verified_state=state):
                     raise _engine.RepairStopped("stale_handoff_verification")
                 return True
-            ready, facts, proof, _ = await self._publish_candidate(
-                state, facts, _engine.rr.MergePath.TASK, workdir, branch, target, f"feat({spec.id}): {spec.title}",
-                milestone_id, overrides)
-            intent = ready.merge_intent
-            task = self.store.get_task(rid, spec.id)
+            try:
+                ready, facts, proof, _ = await self._publish_candidate(
+                    state, facts, _engine.rr.MergePath.TASK, workdir, branch, target, f"feat({spec.id}): {spec.title}", milestone_id, overrides)
+            except _engine.RunLimitPause:
+                self._park_unreviewed_sibling(state, milestone_id)
+                raise
+            intent, task = ready.merge_intent, self.store.get_task(rid, spec.id)
             self.store.complete_task(
                 rid, milestone_id, spec.id, actor=task["current_role"] or actor,
                 message=f"Task {spec.id} merged into {target}", duration_sec=time.monotonic() - start_time,
@@ -1243,7 +1242,7 @@ class ReviewMixin:
             node.run_id, reviewer_role, prompt, workdir, artifact_key, overrides,
             task_id=node.target_id if node.node_kind == "task" else None, milestone_id=milestone_id,
             preferred=preferred, max_rate_limit_waits=max_rate_limit_waits, recover_lineup_cli_errors=True,
-            cfg=cfg, review_call=_engine._ReviewCall(request, purpose, template, instructions, context_hash, lineup, prior),
+            cfg=cfg, review_call=_engine._ReviewCall(request, purpose, template, instructions, context_hash, lineup, prior, parts=parts),
         )
         if res.status == "rate_limited":
             raise _engine._ProviderQuotaExhausted(actor, res)
@@ -1460,7 +1459,7 @@ class ReviewMixin:
                 raise _engine.SchemaValidationError("Confirmed bindings changed during review")
             if parts and not (isinstance(change, _engine.ReviewFailure) and change.unavailable):
                 try:
-                    parts.verify(getattr(change, "summary", None))
+                    parts.verify(None if isinstance(change, _engine.ReviewFailure) else result.text)
                 except SplitError as exc:
                     change = _engine.ReviewFailure(request, str(exc), change.artifact_key, unavailable=True)
             updated = self.store.commit_repair(

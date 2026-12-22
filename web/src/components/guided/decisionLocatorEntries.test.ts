@@ -23,7 +23,6 @@ describe('#05 decision locator across entry points and stale handling', () => {
     const handlers = { navigate: nav } as unknown as PaletteHandlers;
     const cmds = buildPaletteCommands({
       followedRun: null, inLab: false, serverConnected: true, dockMounted: false,
-      prefs: { termLens: true, theme: 'light', locale: 'en', sound: false, motion: 'system', typewriter: false },
       inboxItems: [{
         id: 'i-b', run_id: runId, kind: 'waiting_human', target: { stage: 'build' },
         decision_id: 'dec-B', policy_version: 2, workspaceKey: wk,

@@ -1,12 +1,11 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError, type NodeModelsResponse, type PutNodeModelRequest, type ReviewSeparationConflict, type ReviewSeparationPreview, type SceneTargetOption } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { closeAllOverlays } from '../../lib/overlay';
 import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
-import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { manualModelsTitle, NodeModelEditor, nodeModelText, type NodeModelEditorProps } from './NodeModelEditor';
 import { describeConflict } from './reviewSeparation';
 
@@ -28,11 +27,8 @@ const OPTIONS: NodeModelsResponse['options'] = { execute: [OPUS, SOL], review: [
 const TASK: PutNodeModelRequest = { node_kind: 'task', target_id: 'M1-T2', execute_model: null, review_model: null };
 const MILESTONE: PutNodeModelRequest = { node_kind: 'milestone', target_id: 'M1', review_model: null, fix_model: null };
 
-let root: Root | undefined;
-
 afterEach(() => {
-  if (root) act(() => root!.unmount());
-  root = undefined;
+  unmountAll();
   closeAllOverlays();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -43,22 +39,14 @@ function optionLabel(row: TestElement): string {
   return label?.textContent ?? row.textContent;
 }
 
-async function mount(overrides: Partial<NodeModelEditorProps> = {}) {
-  const document = new TestDocument();
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', Object.assign(new EventTarget(), {
-    document, HTMLIFrameElement: class HTMLIFrameElement {}, innerWidth: 1024, innerHeight: 768,
-  }));
+async function mountEditor(overrides: Partial<NodeModelEditorProps> = {}) {
   const onSave = vi.fn<NodeModelEditorProps['onSave']>(async () => undefined);
   let props: NodeModelEditorProps = { locale: 'en', current: TASK, options: OPTIONS, editable: true, onSave, ...overrides };
-  const container = document.createElement('div');
-  root = createRoot(container as unknown as HTMLElement);
+  const { doc, container, render: renderRoot } = await mount(createElement(NodeModelEditor, props));
   const render = async (next: Partial<NodeModelEditorProps> = {}) => {
     props = { ...props, ...next };
-    await act(async () => { root!.render(createElement(NodeModelEditor, props)); });
+    await renderRoot(createElement(NodeModelEditor, props));
   };
-  await render();
   const all = (predicate: (el: TestElement) => boolean) => collectElements(container, predicate);
   const slot = (name: string) => {
     const [found] = all((el) => el.tagName === 'FIELDSET' && el.getAttribute('data-slot') === name);
@@ -72,7 +60,7 @@ async function mount(overrides: Partial<NodeModelEditorProps> = {}) {
     if (!found) throw new Error(`Expected the ${name} model picker`);
     return found;
   };
-  const rows = () => collectElements(document.body, (el) => el.getAttribute('role') === 'option');
+  const rows = () => collectElements(doc.body, (el) => el.getAttribute('role') === 'option');
   const openPicker = async (name: string) => {
     await act(async () => { (propsOf(trigger(name)).onClick as () => void)(); });
   };
@@ -109,7 +97,7 @@ async function mount(overrides: Partial<NodeModelEditorProps> = {}) {
     async modelMenu(name: string) {
       await openPicker(name);
       const labels = rows().map(optionLabel);
-      const groups = collectElements(document.body, (el) => el.getAttribute('class')?.split(/\s+/).includes('model-picker__group') === true)
+      const groups = collectElements(doc.body, (el) => el.getAttribute('class')?.split(/\s+/).includes('model-picker__group') === true)
         .map((group) => group.textContent);
       const saved = rows().find((row) => row.getAttribute('data-model-picker-option') === 'saved');
       const result = {
@@ -129,7 +117,7 @@ async function mount(overrides: Partial<NodeModelEditorProps> = {}) {
 
 describe('NodeModelEditor', () => {
   test('a task offers its execution and per-task review models, with the review note; nothing is sent before Apply', async () => {
-    const editor = await mount();
+    const editor = await mountEditor();
     expect(editor.container.textContent).toContain(EN.taskTitle);
     expect(editor.container.textContent).toContain(EN.taskHint);
     for (const text of [EN.executeModel, EN.taskReviewModel, EN.taskReviewNote, EN.model, EN.effort]) {
@@ -148,7 +136,7 @@ describe('NodeModelEditor', () => {
   });
 
   test('a cooling provider sorts after ready providers and carries the cooldown hint', async () => {
-    const editor = await mount({
+    const editor = await mountEditor({
       quotas: [{
         provider: 'claude_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1,
         reset_at: null, quota_kind: 'unknown', rate_limit_summary: '',
@@ -164,7 +152,7 @@ describe('NodeModelEditor', () => {
   });
 
   test('picking a model takes its default effort; Apply sends the whole choice with the other slot as it was', async () => {
-    const editor = await mount({ current: { ...TASK, review_model: 'claude_sub:claude-opus-5-5@max' } });
+    const editor = await mountEditor({ current: { ...TASK, review_model: 'claude_sub:claude-opus-5-5@max' } });
     expect(await editor.selectedModel('review_model')).toBe('claude_sub:claude-opus-5-5');
     expect(editor.effortValue('review_model')).toBe('max');
 
@@ -182,7 +170,7 @@ describe('NodeModelEditor', () => {
   });
 
   test('a model without efforts is sent without one, and choosing the default again sends null', async () => {
-    const editor = await mount({ current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' } });
+    const editor = await mountEditor({ current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' } });
     await editor.chooseModel('review_model', 'gemini_http:gemini-4-neon');
     expect(propsOf(editor.select('review_model', 'effort')).disabled).toBe(true);
     await editor.chooseModel('execute_model', '');
@@ -193,14 +181,14 @@ describe('NodeModelEditor', () => {
   });
 
   test('Reset to defaults saves both slots as null at once', async () => {
-    const editor = await mount({ current: { ...MILESTONE, fix_model: 'codex_sub:gpt-6.2-sol@low' } });
+    const editor = await mountEditor({ current: { ...MILESTONE, fix_model: 'codex_sub:gpt-6.2-sol@low' } });
     expect(editor.disabled('reset')).toBe(false);
     await editor.click('reset');
     expect(editor.onSave).toHaveBeenCalledExactlyOnceWith({ node_kind: 'milestone', target_id: 'M1', review_model: null, fix_model: null });
   });
 
   test('a saved choice the lists cannot show stays as written and is sent back unchanged', async () => {
-    const editor = await mount({
+    const editor = await mountEditor({
       current: { ...TASK, execute_model: 'agy_sub:gemini-4-neon@high', review_model: 'claude_sub:claude-opus-5-5@high+fast' },
     });
     // A tool that is not ready now, and a speed the effort list does not offer.
@@ -223,7 +211,7 @@ describe('NodeModelEditor', () => {
   });
 
   test('an unapplied pick is dropped once the saved choice changes, and does not come back with the old choice', async () => {
-    const editor = await mount();
+    const editor = await mountEditor();
     await editor.chooseModel('execute_model', 'codex_sub:gpt-6.2-sol');
     expect(editor.disabled('apply')).toBe(false);
     await editor.render({ current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' } });
@@ -236,7 +224,7 @@ describe('NodeModelEditor', () => {
   });
 
   test('a pick whose model left the lists is dropped, so Apply cannot send it', async () => {
-    const editor = await mount();
+    const editor = await mountEditor();
     await editor.chooseModel('execute_model', 'codex_sub:gpt-6.2-sol');
     await editor.render({ options: { ...OPTIONS, execute: [OPUS] } });
     expect(await editor.selectedModel('execute_model')).toBe('');
@@ -249,7 +237,7 @@ describe('NodeModelEditor', () => {
   });
 
   test('a milestone offers its review and fix models; the fix model comes from the execution list', async () => {
-    const editor = await mount({ current: MILESTONE });
+    const editor = await mountEditor({ current: MILESTONE });
     expect(editor.container.textContent).toContain(EN.milestoneTitle);
     expect(editor.container.textContent).toContain(EN.milestoneHint);
     expect(editor.container.textContent).toContain(EN.reviewModel);
@@ -260,7 +248,7 @@ describe('NodeModelEditor', () => {
   });
 
   test('a refused save explains the code in place and keeps the choices; an unknown code shows the server text', async () => {
-    const editor = await mount();
+    const editor = await mountEditor();
     editor.onSave.mockRejectedValueOnce(new ApiError(409, 'Task M1-T2 is RUNNING', { code: 'NODE_NOT_EDITABLE' }));
     await editor.chooseModel('execute_model', 'claude_sub:claude-opus-5-5');
     await editor.click('apply');
@@ -287,7 +275,7 @@ describe('NodeModelEditor', () => {
 
   test('controls are disabled while saving and the draft clears once the save lands', async () => {
     let finish!: () => void;
-    const editor = await mount();
+    const editor = await mountEditor();
     editor.onSave.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
     await editor.chooseModel('execute_model', 'claude_sub:claude-opus-5-5');
     await editor.click('apply');
@@ -319,7 +307,7 @@ describe('NodeModelEditor', () => {
   });
 
   test('shows Chinese labels', async () => {
-    const editor = await mount({ locale: 'zh' });
+    const editor = await mountEditor({ locale: 'zh' });
     for (const text of [ZH.taskTitle, ZH.executeModel, ZH.taskReviewModel, ZH.taskReviewNote, ZH.useDefault, ZH.apply, ZH.reset]) {
       expect(editor.container.textContent).toContain(text);
     }
@@ -330,7 +318,7 @@ describe('NodeModelEditor', () => {
       policy: 'strict', active: true, conflicts: [], alternatives: {},
       disabled_reasons: { 'M1-T2': { [OPUS.model]: 'Same-node self review is blocked' } },
     };
-    const editor = await mount({
+    const editor = await mountEditor({
       current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' },
       reviewSeparationPreview: preview,
     });
@@ -351,7 +339,7 @@ describe('NodeModelEditor', () => {
     vi.useFakeTimers();
     try {
       const onRequestPreview = vi.fn((_changes: PutNodeModelRequest) => undefined);
-      const editor = await mount({ onRequestPreview });
+      const editor = await mountEditor({ onRequestPreview });
       expect(onRequestPreview).not.toHaveBeenCalled();
       await editor.chooseModel('execute_model', 'claude_sub:claude-opus-5-5');
       await editor.chooseEffort('execute_model', 'max');
@@ -378,7 +366,7 @@ describe('NodeModelEditor', () => {
       alternatives: { 'M1-T2': [SOL.model] },
       disabled_reasons: { 'M1-T2': { [OPUS.model]: 'Same-node self review is blocked' } },
     };
-    const editor = await mount({
+    const editor = await mountEditor({
       current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' },
       reviewSeparationPreview: preview,
     });
@@ -401,7 +389,7 @@ describe('NodeModelEditor', () => {
     const conflict: ReviewSeparationConflict = {
       node_id: 'M1-T2', kind: 'self_review', detail: 'same model writes and reviews', suggestions: [SOL.model],
     };
-    const editor = await mount();
+    const editor = await mountEditor();
     editor.onSave.mockRejectedValueOnce(new ApiError(409, 'Review separation conflict', {
       code: 'REVIEW_SEPARATION_CONFLICT', conflicts: [conflict] as unknown as string[],
     }));

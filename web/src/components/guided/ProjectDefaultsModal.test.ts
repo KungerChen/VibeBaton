@@ -1,12 +1,11 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { BatonApiClient, RolesConfigResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { translateRole } from '../../i18n/presets';
 import { APPROVAL_GATES } from '../../policy/approvalPolicy';
-import { TestDocument, type TestElement, collectElements, propsOf, resolveControlLabelText } from '../../testSupport/reactDom';
+import { mount, unmountAll, type TestElement, collectElements, propsOf, resolveControlLabelText } from '../../testSupport/reactDom';
 import type { BudgetProfile, RoleConfig } from '../../types/graph';
 import { ProjectDefaults, type ProjectDefaultsProps } from '../settings/ProjectDefaults';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
@@ -44,12 +43,10 @@ function enclosingGroup<T extends { tagName?: string; attributes: Record<string,
 }
 
 describe('ProjectDefaultsModal', () => {
-  let root: Root | undefined;
   let container: TestElement;
 
   afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
   });
 
@@ -58,17 +55,6 @@ describe('ProjectDefaultsModal', () => {
     config = buildRolesConfig(),
     getModelCatalog,
   }: { locale?: Locale; config?: RolesConfigResponse; getModelCatalog?: BatonApiClient['getModelCatalog'] } = {}) {
-    const document = new TestDocument();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', {
-      document,
-      HTMLIFrameElement: class HTMLIFrameElement {},
-      localStorage: { getItem: () => locale },
-      addEventListener: () => {}, removeEventListener: () => {},
-      innerWidth: 1024, innerHeight: 768,
-    });
-
     const getRolesConfig = vi.fn(async () => structuredClone(config));
     const setBudgetProfile = vi.fn(async (profile: BudgetProfile) => ({
       budget_profile: profile,
@@ -95,20 +81,16 @@ describe('ProjectDefaultsModal', () => {
     const onSaved = vi.fn();
     const onToast = vi.fn();
 
-    container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
-
-    await act(async () => {
-      root!.render(
-        createElement(I18nProvider, {
-          children: createElement(ProjectDefaults, {
-            client,
-            onSaved,
-            onToast,
-          }),
+    ({ container } = await mount(
+      createElement(I18nProvider, {
+        children: createElement(ProjectDefaults, {
+          client,
+          onSaved,
+          onToast,
         }),
-      );
-    });
+      }),
+      { locale },
+    ));
 
     return { client, getRolesConfig, setBudgetProfile, updateRole, updateRolesConfig, onSaved, onToast };
   }

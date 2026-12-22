@@ -1,11 +1,10 @@
 import { act, createElement, useCallback, useState } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { BatonApiClient, CliDriver, GuidedSession, GuidedSessionPatch, WorkspaceInfo } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { hasActiveOverlay } from '../../lib/overlay';
 import type { LiveRunSnapshot } from '../../types/graph';
-import { collectElements, findAncestor, resolveControlLabelText, TestElement, TestNode, propsOf, stubTestDom } from '../../testSupport/reactDom';
+import { collectElements, findAncestor, mount, propsOf, resolveControlLabelText, TestElement, TestNode, unmountAll } from '../../testSupport/reactDom';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => createElement('div', { 'data-testid': 'live-canvas' }) }));
@@ -76,17 +75,9 @@ function fakeServer(initial: GuidedSession, options: { workspace?: WorkspaceInfo
 }
 
 describe('the workbench with its real Workspace & tools wizard', () => {
-  let root: Root | undefined;
   let container: TestElement;
 
-  async function mount(server: ReturnType<typeof fakeServer>, props: Partial<GuidedWorkbenchProps> = {}) {
-    const { container: rootContainer, win, root: mounted } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
-    Object.assign(win, {
-      matchMedia: () => ({ matches: true }),
-      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    });
-    container = rootContainer;
-    root = mounted as unknown as Root;
+  async function mountWorkbench(server: ReturnType<typeof fakeServer>, props: Partial<GuidedWorkbenchProps> = {}) {
     function Host({ changes }: { changes: Partial<GuidedWorkbenchProps> }) {
       const [snapshot, setSnapshot] = useState<LiveRunSnapshot | null>(null);
       const follow = useCallback((id: string) => { void server.client.getRun(id).then(setSnapshot); }, []);
@@ -96,12 +87,18 @@ describe('the workbench with its real Workspace & tools wizard', () => {
     const settle = async () => {
       for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     };
-    const show = async (changes: Partial<GuidedWorkbenchProps> = {}) => {
-      await act(async () => { root!.render(createElement(Host, { changes })); });
+    const { container: rootContainer, render } = await mount(createElement(Host, { changes: props }), {
+      setup: ({ win }) => Object.assign(win, {
+        matchMedia: () => ({ matches: true }),
+        localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      }),
+    });
+    container = rootContainer;
+    await settle();
+    return async (changes: Partial<GuidedWorkbenchProps> = {}) => {
+      await render(createElement(Host, { changes }));
       await settle();
     };
-    await show(props);
-    return show;
   }
   function byClass(name: string) {
     const node = findNode(container, (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes(name));
@@ -153,15 +150,14 @@ describe('the workbench with its real Workspace & tools wizard', () => {
     });
   }
 
-  afterEach(async () => {
-    if (root) await act(async () => { root!.unmount(); });
-    root = undefined;
+  afterEach(() => {
+    unmountAll();
     vi.unstubAllGlobals();
   });
 
   test('a ready first session saves the team once on acceptance and then opens Blueprint', async () => {
     const server = fakeServer(session('setup'));
-    await mount(server);
+    await mountWorkbench(server);
     expect(step()).toBe('setup');
     expect(server.saved().active_stage).toBe('setup');
     expectSheet(true);
@@ -189,7 +185,7 @@ describe('the workbench with its real Workspace & tools wizard', () => {
 
   test('a workspace without Git stays on the wizard with the reason on the capsule', async () => {
     const server = fakeServer(session('setup'), { workspace: { ...repo, is_git_repo: false, branch: null, has_commits: false } });
-    await mount(server);
+    await mountWorkbench(server);
     expect(step()).toBe('setup');
     expect(server.saved().active_stage).toBe('setup');
     expect(capsuleState()).toBe('blocked');
@@ -203,7 +199,7 @@ describe('the workbench with its real Workspace & tools wizard', () => {
 
   test('closing the wizard leaves a page that says what is missing and leads back to it', async () => {
     const server = fakeServer(session('setup'), { workspace: { ...repo, is_git_repo: false, branch: null, has_commits: false } });
-    await mount(server);
+    await mountWorkbench(server);
     const close = collectElements(sheet(), (el) => el.className.split(/\s+/).includes('sheet__close'))[0];
     assert(close);
     await pressWithKeyboard(close);
@@ -221,7 +217,7 @@ describe('the workbench with its real Workspace & tools wizard', () => {
 
   test('a restored Build session keeps its run and stage when no tool is ready, and does not open the wizard', async () => {
     const server = fakeServer(session('build', 'run-1'), { toolReady: false });
-    await mount(server);
+    await mountWorkbench(server);
     expect(step()).toBe('live');
     expect(capsuleState()).toBe('blocked');
     expectSheet(false);
@@ -238,7 +234,7 @@ describe('the workbench with its real Workspace & tools wizard', () => {
 
   test('the configuration Sheet keeps its draft, closes by Escape and keyboard, restores focus and stays closed across page activity', async () => {
     const server = fakeServer(session('build', 'run-1'));
-    const show = await mount(server);
+    const show = await mountWorkbench(server);
     expect(step()).toBe('live');
     expectSheet(false);
     const scans = server.calls.scanCliRegistry.mock.calls.length;

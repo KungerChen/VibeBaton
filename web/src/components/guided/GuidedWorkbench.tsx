@@ -33,7 +33,6 @@ import {
   carryRfcDraft, CrossReviewLaunchContext, crossReviewLaunchReducer, initialCrossReviewLaunch,
   needsCrossReviewConfirmation, useRfcCheckHints,
 } from '../inspector/launchWizard';
-import { ExportCaseModal } from '../transfer/ExportCaseModal';
 import { dispatchWorkspaceChanged, sameWorkspace, subscribeWorkspaceChanged, type WorkspaceIdentity } from '../../lib/workspaceEvents';
 import { cn } from '../../lib/utils';
 import { CanvasWorkspace } from '../CanvasWorkspace';
@@ -963,6 +962,13 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 const RecoveryDialog = lazy(() => import('./RecoveryDialog'));
+const ExportCaseModal = lazy(() => import('../transfer/ExportCaseModal').then(({ ExportCaseModal }) => ({ default: ExportCaseModal })));
+
+/** Retries a pending landing once the lazy content beside it is on screen. */
+function LandingReady() {
+  useEffect(() => { queueMicrotask(notifyLandingData); }, []);
+  return null;
+}
 
 export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparation, setReviewSeparation, subscriptionOnly, onResetSubscriptionOnly, active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
@@ -1789,6 +1795,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           setCaseExportRunId(requested.runId);
           return 'pending';
         }
+        if (!workbenchRef.current?.querySelector('.transfer-export-case-body')) return 'pending';
         highlightTarget('.transfer-export-case-body');
         return 'done';
       case 'unavailable':
@@ -3035,9 +3042,14 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           </div>
         )}
 
-        <ExportCaseModal open={route !== null && caseExportRunId !== null} onClose={() => setCaseExportRunId(null)}
-          client={runClient} runId={caseExportRunId} anonymizeRunIdByDefault defaultTitle={MESSAGES[locale].transfer.exportCaseModal.defaultTitle}
-          onToast={onToast} />
+        {route !== null && caseExportRunId !== null && (
+          <Suspense fallback={null}>
+            <ExportCaseModal open onClose={() => setCaseExportRunId(null)}
+              client={runClient} runId={caseExportRunId} anonymizeRunIdByDefault defaultTitle={MESSAGES[locale].transfer.exportCaseModal.defaultTitle}
+              onToast={onToast} />
+            <LandingReady />
+          </Suspense>
+        )}
 
         {/* The dock belongs to Build and Sign-Off only, under the stage. */}
         {hasDock ? (

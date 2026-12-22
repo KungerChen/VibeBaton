@@ -19,7 +19,6 @@ import decisionInboxSource from './DecisionInbox.tsx?raw';
 vi.mock('./index', async (importOriginal) => ({
   DecisionInbox: (await importOriginal<typeof import('./index')>()).DecisionInbox,
   GuidedWorkbench: () => null,
-  GlossaryDrawer: () => null,
 }));
 vi.mock('../HeaderBar', () => ({ HeaderBar: vi.fn((_props: HeaderBarProps) => null) }));
 vi.mock('../../state/runStore', async (importOriginal) => {

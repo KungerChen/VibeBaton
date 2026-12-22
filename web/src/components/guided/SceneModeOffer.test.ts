@@ -1,17 +1,14 @@
 import { act, createElement, useState } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { emptySceneTable, type SceneModeResponse } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
-import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { SceneModeOffer } from './SceneModeOffer';
 
 const { readFileSync } = await vi.importActual<{ readFileSync(path: URL, encoding: string): string }>('node:fs');
 
-let root: Root | undefined;
-
-afterEach(() => { act(() => root?.unmount()); root = undefined; vi.unstubAllGlobals(); });
+afterEach(() => { unmountAll(); vi.unstubAllGlobals(); });
 
 async function dispatch(target: TestElement, event: Event) { await act(async () => { target.dispatchEvent(event); }); }
 
@@ -76,13 +73,15 @@ async function mountOffer({
     );
   }
 
-  const { doc, container, root: mounted } = stubTestDom(createRoot, { locale, stubGlobal: vi.stubGlobal });
-  const triggerProbe = doc.createElement('button');
-  doc.body.appendChild(triggerProbe);
-  if (focusBeforeMount) triggerProbe.focus();
-  const testRoot = mounted as unknown as Root;
-  root = testRoot;
-  await act(async () => { testRoot.render(createElement(I18nProvider, null, createElement(Host))); });
+  let triggerProbe!: TestElement;
+  const { doc, container } = await mount(createElement(I18nProvider, null, createElement(Host)), {
+    locale,
+    setup: ({ doc }) => {
+      triggerProbe = doc.createElement('button');
+      doc.body.appendChild(triggerProbe);
+      if (focusBeforeMount) triggerProbe.focus();
+    },
+  });
   await act(async () => { await Promise.resolve(); });
   return { doc, container, triggerProbe, onChoose, onHide };
 }
@@ -116,8 +115,7 @@ describe('SceneModeOffer', () => {
     expect(offer.textContent).toContain('Lineup default');
     expect(offer.textContent).not.toContain('Arena leaderboard');
 
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     const zhMount = await mountOffer({ locale: 'zh' });
     expect(zhMount.doc.activeElement).toBe(zhMount.triggerProbe);
     expect(zhMount.container.textContent).toContain('开启任务分工？');
@@ -156,8 +154,7 @@ describe('SceneModeOffer', () => {
     expect(collectElements(first.container, (el) => el.attributes['data-scene-offer'] === 'true')).toHaveLength(0);
     expect(first.doc.activeElement).toBe(first.triggerProbe);
 
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
 
     const second = await mountOffer();
     const [keepOffBtn] = collectElements(second.container, (el) => el.attributes['data-action'] === 'scene-off');
@@ -198,8 +195,7 @@ describe('SceneModeOffer', () => {
     expect(collectElements(first.container, (el) => el.attributes['data-scene-offer'] === 'true')).toHaveLength(0);
     expect(first.doc.activeElement).toBe(first.triggerProbe);
 
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
 
     const second = await mountOffer();
     const [hideByKeyboard] = collectElements(second.container, (el) => el.attributes['data-action'] === 'scene-hide');
@@ -279,8 +275,7 @@ describe('SceneModeOffer', () => {
     const { doc, triggerProbe } = await mountOffer();
     expect(doc.activeElement).toBe(triggerProbe);
     doc.activeElement = doc.body;
-    await act(async () => { root?.unmount(); });
-    root = undefined;
+    unmountAll();
     expect(doc.activeElement).toBe(doc.body);
   });
 
@@ -313,8 +308,7 @@ describe('SceneModeOffer', () => {
     await dispatchFocus(hideBtn, 'focusout', other);
     other.focus();
     doc.activeElement = doc.body;
-    await act(async () => { root?.unmount(); });
-    root = undefined;
+    unmountAll();
     expect(doc.activeElement).toBe(doc.body);
   });
 

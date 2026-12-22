@@ -298,6 +298,7 @@ describe('Phase 31 workbench', () => {
     const table = api.updateSceneMode.mock.calls[0][0].table!;
     expect(table.backend_core.review).toEqual(['codex_sub:gpt-6.3-sol@medium']);
     await resize(390);
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(collectElements(container, el => propsOf(el)['data-mobile-workbench'] === 'true')).toHaveLength(1);
     const saved = { ...await api.getSceneMode(), table };
     await act(async () => put.resolve(saved));

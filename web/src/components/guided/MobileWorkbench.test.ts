@@ -5,7 +5,8 @@ import { ApiError, BatonApiClient, type OpenDecision } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { collectElements, propsOf, TestDocument } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
-import { MobileWorkbench, useMobileViewport, type MobileWorkbenchProps } from './MobileWorkbench';
+import { useMobileViewport } from '../../lib/mobileViewport';
+import { MobileWorkbench, type MobileWorkbenchProps } from './MobileWorkbench';
 
 let root: Root | undefined;
 

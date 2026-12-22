@@ -1,9 +1,8 @@
 // 工具栏弹层走 ui/Menu、ui/Popover：portal 出面板，但面板内保留 [data-assistant-popup] 标记；位置夹取在视口内，Escape 先关弹层再关助手。
 import { act, createElement } from 'react';
-import { createRoot } from 'react-dom/client';
 import { afterEach, expect, test, vi } from 'vitest';
 import { closeAllOverlays, hasActiveOverlay, useOverlay } from '../../lib/overlay';
-import { collectElements, stubTestDom, type TestElement } from '../../testSupport/reactDom';
+import { collectElements, mount, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import { resolveAssistantConnection } from './AssistantRoot';
 import { createAssistantStore, type AssistantState, type AssistantStore } from './assistantStore';
 import { AssistantToolbar, assistantChoices, type AssistantControls } from './AssistantToolbar';
@@ -35,6 +34,7 @@ const isOpenPopup = (el: TestElement) => el.hasAttribute('data-assistant-popup')
   && el.getAttribute('aria-hidden') !== 'true' && !el.hasAttribute('hidden');
 
 afterEach(() => {
+  unmountAll();
   closeAllOverlays();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -47,8 +47,7 @@ interface MountOptions {
   quotas?: AssistantState['quotas'];
 }
 
-async function mount(options: MountOptions = {}) {
-  const { doc, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal, innerWidth: 1024, innerHeight: 768 });
+async function mountToolbar(options: MountOptions = {}) {
   const config = options.config ?? CONFIG;
   const models = options.models ?? MODELS;
   const baseStore = createAssistantStore({ startChat: vi.fn() });
@@ -74,7 +73,7 @@ async function mount(options: MountOptions = {}) {
     return createElement('aside', { className: 'assistant-panel' },
       createElement(AssistantToolbar, { store, controls, locale: 'en', disabled: false }));
   }
-  await act(async () => root.render(createElement(Assistant)));
+  const { doc, unmount } = await mount(createElement(Assistant));
   const panel = collectElements(doc.body, el => el.className === 'assistant-panel')[0];
   const control = (name: string) => collectElements(panel, el => el.getAttribute('data-assistant-control') === name)[0];
   const surfaces = () => collectElements(doc.body, el => el.className.split(' ').includes('assistant-tools__popup'));
@@ -92,7 +91,7 @@ async function mount(options: MountOptions = {}) {
       target.dispatchEvent(new Event('click', { bubbles: true, cancelable: true }));
     });
   }
-  return { doc, root, panel, control, surfaces, press, click, assistantClose, store, controls, select, connection };
+  return { doc, unmount, panel, control, surfaces, press, click, assistantClose, store, controls, select, connection };
 }
 
 test('assistantChoices reads provider_context_windows by channel and keeps the fallbacks', () => {
@@ -203,7 +202,7 @@ test('the model picker shows channel windows and keeps the effort only when the 
     }],
   };
   models.clis![0].models[0].efforts = ['low', 'high'];
-  const { doc, root, panel, click, select, store, connection } = await mount({ config, models });
+  const { doc, unmount, panel, click, select, store, connection } = await mountToolbar({ config, models });
   select.mockImplementation(async (choice, effort) => {
     store.setConnection({ ...connection!, channel: choice.channel, provider: choice.provider, model: choice.id,
       effort, window_tokens: choice.window });
@@ -231,7 +230,7 @@ test('the model picker shows channel windows and keeps the effort only when the 
     expect(select.mock.calls[1][0]).toMatchObject({ provider: 'codex_sub', id: 'gpt-8' });
     expect(select.mock.calls[1][1]).toBeNull();
   } finally {
-    await act(async () => root.unmount());
+    unmount();
   }
 });
 
@@ -252,7 +251,7 @@ test('the model picker shows each channel window and the compaction warning', as
       ],
     }],
   };
-  const { doc, root, panel, click } = await mount({
+  const { doc, unmount, panel, click } = await mountToolbar({
     config, models, telemetry: { context_prompt_tokens: 110_000, window_tokens: 128_000 },
   });
   try {
@@ -266,12 +265,12 @@ test('the model picker shows each channel window and the compaction warning', as
     expect(row('GPT-7').textContent).toContain('≈86% · Will compact');
     expect(row('GPT-7').querySelectorAll('[data-model-picker-warning]')[0].textContent).toContain('Will compact');
   } finally {
-    await act(async () => root.unmount());
+    unmount();
   }
 });
 
 test('menus portal through ui/Menu, keep the panel marker, clamp to the viewport and close before the assistant', async () => {
-  const { doc, root, panel, control, surfaces, press, click, assistantClose } = await mount();
+  const { doc, unmount, panel, control, surfaces, press, click, assistantClose } = await mountToolbar();
   try {
     const trigger = control('effort');
     trigger.rect = { top: 740, left: 1000, right: 1020, bottom: 760, width: 20, height: 20 };
@@ -307,12 +306,12 @@ test('menus portal through ui/Menu, keep the panel marker, clamp to the viewport
     await press('Escape');
     expect(assistantClose).toHaveBeenCalledOnce();
   } finally {
-    await act(async () => root.unmount());
+    unmount();
   }
 });
 
 test('quota opens a focused ui/Popover dialog that closes on outside pointerdown but not inside', async () => {
-  const { doc, root, panel, control, surfaces, click } = await mount();
+  const { doc, unmount, panel, control, surfaces, click } = await mountToolbar();
   try {
     await click(control('quota'));
     const [dialog] = surfaces();
@@ -330,7 +329,7 @@ test('quota opens a focused ui/Popover dialog that closes on outside pointerdown
     expect(collectElements(panel, isOpenPopup)).toHaveLength(0);
     expect(hasActiveOverlay()).toBe(true); // only the assistant layer remains
   } finally {
-    await act(async () => root.unmount());
+    unmount();
   }
 });
 
@@ -344,7 +343,7 @@ test('the model picker portal is marked, ignores inside interaction and closes b
       ],
     }],
   };
-  const { doc, root, panel, click, assistantClose, select } = await mount({ models });
+  const { doc, unmount, panel, click, assistantClose, select } = await mountToolbar({ models });
   const modelPopup = () => collectElements(doc.body, el => el.getAttribute('data-assistant-popup') === 'model')[0];
   const escape = () => act(async () => {
     doc.body.dispatchEvent(Object.assign(new Event('keydown', { bubbles: true, cancelable: true }), { key: 'Escape' }));
@@ -404,7 +403,7 @@ test('the model picker portal is marked, ignores inside interaction and closes b
     await escape();
     expect(assistantClose).toHaveBeenCalledOnce();
   } finally {
-    await act(async () => root.unmount());
+    unmount();
   }
 });
 
@@ -434,7 +433,7 @@ test('cached channel cooldowns sort that provider last in the model picker', asy
       loading: false, error: false,
     },
   };
-  const { doc, root, panel, click } = await mount({ models, quotas });
+  const { doc, unmount, panel, click } = await mountToolbar({ models, quotas });
   try {
     const trigger = collectElements(panel, el => el.getAttribute('aria-haspopup') === 'listbox')[0];
     await click(trigger);
@@ -447,7 +446,7 @@ test('cached channel cooldowns sort that provider last in the model picker', asy
     expect(rows().at(-1)?.textContent).toContain('Cooling down');
     expect(rows()[0].textContent).not.toContain('Cooling down');
   } finally {
-    await act(async () => root.unmount());
+    unmount();
   }
 });
 
@@ -480,7 +479,7 @@ test('a non-current provider cooldown restores the original order when it expire
       loading: false, error: false,
     },
   };
-  const { doc, root, panel, click } = await mount({ models, quotas });
+  const { doc, unmount, panel, click } = await mountToolbar({ models, quotas });
   try {
     const trigger = collectElements(panel, el => el.getAttribute('aria-haspopup') === 'listbox')[0];
     await click(trigger);
@@ -500,6 +499,6 @@ test('a non-current provider cooldown restores the original order when it expire
     ]);
     expect(rows().some(el => el.textContent.includes('Cooling down'))).toBe(false);
   } finally {
-    await act(async () => root.unmount());
+    unmount();
   }
 });

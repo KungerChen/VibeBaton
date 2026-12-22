@@ -1,3 +1,7 @@
+import { act, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { vi } from 'vitest';
+
 export class TestNode {
   childNodes: TestNode[] = [];
   parentNode: TestNode | null = null;
@@ -287,3 +291,50 @@ export function stubTestDom(
   return { doc, win, container, root };
 }
 
+type TestDom = ReturnType<typeof stubTestDom>;
+
+export interface MountOptions {
+  /** Stored locale that I18nProvider picks up; 'en' when omitted. */
+  locale?: string;
+  innerWidth?: number;
+  innerHeight?: number;
+  /** Runs once after the globals are stubbed and before the first render. */
+  setup?: (dom: Pick<TestDom, 'doc' | 'win'>) => void;
+}
+
+const mountedRoots = new Set<Root>();
+
+/**
+ * Renders `element` into a fresh test DOM whose globals are stubbed through `vi.stubGlobal`.
+ *
+ * - Provider: the element renders exactly as given. Components that read `useI18n` need an
+ *   explicit `createElement(I18nProvider, null, ...)`, here and in every `render(next)`.
+ * - Options: use `setup` to replace parts of the DOM before rendering, for example
+ *   `setup: ({ win }) => { Object.assign(win, { localStorage, matchMedia }); }`. Unrelated
+ *   globals such as `fetch` can be stubbed with `vi.stubGlobal` before calling `mount`.
+ * - Flushing: `mount` and `render` await one async `act`. Await another `act` in the test file
+ *   when a component needs more microtasks or timers.
+ * - Cleanup: in `afterEach`, call `unmountAll()` first and `vi.unstubAllGlobals()` second,
+ *   because effect cleanups still use the stubbed window and document.
+ */
+export async function mount(element: ReactNode, options: MountOptions = {}) {
+  const { setup, ...domOptions } = options;
+  const { doc, win, container, root: created } = stubTestDom(createRoot, { ...domOptions, stubGlobal: vi.stubGlobal });
+  const root = created as Root;
+  mountedRoots.add(root);
+  setup?.({ doc, win });
+  const render = (next: ReactNode) => act(async () => { root.render(next); });
+  const unmount = () => {
+    mountedRoots.delete(root);
+    act(() => { root.unmount(); });
+  };
+  await render(element);
+  return { doc, win, container, root, render, unmount };
+}
+
+/** Synchronously unmounts every root created by `mount`; call it before `vi.unstubAllGlobals()`. */
+export function unmountAll() {
+  const roots = [...mountedRoots];
+  mountedRoots.clear();
+  act(() => { for (const root of roots) root.unmount(); });
+}

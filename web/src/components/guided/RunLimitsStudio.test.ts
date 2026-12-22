@@ -1,6 +1,5 @@
 /** Red-first Studio contract tests for Phase 7 — Milestone 2: Limits in the Studio. */
 import { act, createElement, Fragment, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient, type GuidedSession, type InboxItem, type RecommendedLineup, type WorkflowRecommendation } from '../../api/client';
@@ -10,7 +9,7 @@ import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatLiveEventMessage } from '../../i18n/liveEvents';
 import { formatUsd } from '../inspector/billingFormat';
 import { ProjectDefaults } from '../settings/ProjectDefaults';
-import { TestDocument, type TestElement, collectElements, propsOf } from '../../testSupport/reactDom';
+import { mount, unmountAll, type TestElement, collectElements, propsOf } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot, RolesConfigResponse, RunLimitKey, RunLimitPause, RunLimitReached, RunLimits, RunLimitState, RunLimitUsage } from '../../types/graph';
 import { BriefingRunBlock } from './BriefingRunBlock';
 import { RunOverviewPanel } from './ContextDrawer';
@@ -114,28 +113,6 @@ function makeLimitPause(spec: (typeof LIMIT_PAUSE_CASES)[number]): RunLimitPause
     limits: { max_invocations: 50, max_model_minutes: 10, max_reported_cost_usd: 5 }, usage: SAMPLE_USAGE,
     baseline_event_id: 0,
   };
-}
-
-function setupDom(locale: Locale = 'en') {
-  const document = new TestDocument();
-  const storage = new Map<string, string>([['vibebaton.locale', locale]]);
-  const localStorage = {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value),
-    removeItem: (key: string) => storage.delete(key),
-  };
-  const win = Object.assign(new EventTarget(), {
-    document, localStorage,
-    HTMLIFrameElement: class extends (document.createElement('div').constructor as { new (): object }) {},
-    matchMedia: () => ({ matches: false }),
-  });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('document', document);
-  vi.stubGlobal('window', win);
-  vi.stubGlobal('localStorage', localStorage);
-  const container = document.createElement('div');
-  const root = createRoot(container as unknown as HTMLElement);
-  return { document, container, root };
 }
 
 function keyPaths(node: unknown, prefix = ''): string[] {
@@ -340,11 +317,8 @@ describe('2. Pure formatters (runLimits.ts) & messages.ts parity', () => {
 });
 
 describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
-  let root: Root | undefined;
-
-  afterEach(async () => {
-    await act(async () => root?.unmount());
-    root = undefined;
+  afterEach(() => {
+    unmountAll();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -353,9 +327,6 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
     locale: Locale,
     config: RolesConfigResponse = makeRolesConfig(ZERO_LIMITS),
   ) {
-    const dom = setupDom(locale);
-    root = dom.root;
-
     const getRolesConfig = vi.fn(async () => structuredClone(config));
     const updateRunLimits = vi.fn(async (changes: Partial<RunLimits>) => ({
       limits: { ...ZERO_LIMITS, ...config.limits, ...changes }, config_path: config.config_path,
@@ -368,13 +339,12 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
     const onToast = vi.fn();
     const onSaved = vi.fn();
 
-    await act(async () => {
-      root!.render(
-        createElement(I18nProvider, { children: createElement(ProjectDefaults, { locale, client, onToast, onSaved }), }),
-      );
-    });
+    const { container } = await mount(
+      createElement(I18nProvider, { children: createElement(ProjectDefaults, { locale, client, onToast, onSaved }), }),
+      { locale },
+    );
 
-    return { ...dom, client, updateRunLimits, onToast, onSaved };
+    return { container, client, updateRunLimits, onToast, onSaved };
   }
 
   test.each(['en', 'zh'] as const)('renders [data-run-limits] with project scope badge in %s', async (locale) => {
@@ -479,19 +449,15 @@ describe('3. Settings Centre (ProjectDefaults.tsx)', () => {
       assert(alertNode, `Missing role="alert" for invalid ${field}=${badValue}`);
       expect(alertNode.textContent).toContain(expectedLabel);
 
-      await act(async () => root?.unmount());
-      root = undefined;
+      unmountAll();
       vi.unstubAllGlobals();
     }
   });
 });
 
 describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
-  let root: Root | undefined;
-
-  afterEach(async () => {
-    await act(async () => root?.unmount());
-    root = undefined;
+  afterEach(() => {
+    unmountAll();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -518,8 +484,6 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
   test('renders [data-run-limits] on main card and confirmation <dl> with scope, [data-open-limits], and zero inputs/selects', async () => {
     const mod = await loadRunLimits();
     for (const locale of ['en', 'zh'] as const) {
-      const dom = setupDom(locale);
-      root = dom.root;
       const onOpenBudget = vi.fn();
       const onLaunch = vi.fn();
       const onConfirm = vi.fn();
@@ -527,25 +491,24 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
       const summary = mod.formatRunLimitsSummary(SAMPLE_LIMITS, locale);
       const expectedScope = locale === 'en' ? 'Project default' : '项目默认';
 
-      await act(async () => {
-        root!.render(
-          createElement(I18nProvider, {
-            children: createElement(
-              GuidedLaunchBar, launchBarProps({ runLimits: summary, onOpenBudget, onLaunch }) as GuidedLaunchBarProps,
-            ),
-          }),
-        );
-      });
+      const { container, render } = await mount(
+        createElement(I18nProvider, {
+          children: createElement(
+            GuidedLaunchBar, launchBarProps({ runLimits: summary, onOpenBudget, onLaunch }) as GuidedLaunchBarProps,
+          ),
+        }),
+        { locale },
+      );
 
-      expect(collectElements(dom.container, (el) => el.hasAttribute('data-confirm-open'))).toHaveLength(0);
-      const mainPrimary = collectElements(dom.container, (el) => el.getAttribute('data-primary') === 'true');
+      expect(collectElements(container, (el) => el.hasAttribute('data-confirm-open'))).toHaveLength(0);
+      const mainPrimary = collectElements(container, (el) => el.getAttribute('data-primary') === 'true');
       expect(mainPrimary).toHaveLength(1);
       expect(mainPrimary[0].className.split(/\s+/)).toContain('action-dock__primary');
       await act(async () => { (propsOf(mainPrimary[0]).onClick as () => void)(); });
       expect(onLaunch).toHaveBeenCalledOnce();
-      expect(collectElements(dom.container, (el) => el.hasAttribute('data-confirm-open'))).toHaveLength(0);
+      expect(collectElements(container, (el) => el.hasAttribute('data-confirm-open'))).toHaveLength(0);
 
-      const mainLimits = collectElements(dom.container, (el) => 'data-run-limits' in el.attributes)[0];
+      const mainLimits = collectElements(container, (el) => 'data-run-limits' in el.attributes)[0];
       assert(mainLimits, `Missing [data-run-limits] on main launch card (${locale})`);
       expect(mainLimits.textContent).toContain(summary);
       expect(mainLimits.textContent).toContain(expectedScope);
@@ -554,7 +517,7 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
       const mainOpenBtn = collectElements(mainLimits, (el) => 'data-open-limits' in el.attributes)[0];
       assert(mainOpenBtn, `Missing [data-open-limits] on main launch card (${locale})`);
       // Budget and limits open the same project settings: only the limits row keeps the link.
-      expect(collectElements(dom.container, (el) => 'data-open-budget' in el.attributes)).toHaveLength(0);
+      expect(collectElements(container, (el) => 'data-open-budget' in el.attributes)).toHaveLength(0);
       await act(async () => { (propsOf(mainOpenBtn).onClick as () => void)(); });
       expect(onOpenBudget).toHaveBeenCalledTimes(1);
 
@@ -571,23 +534,21 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
         } as Parameters<typeof launchConfirmation>[3] & { limits?: string },
       );
 
-      await act(async () => {
-        root!.render(
-          createElement(I18nProvider, {
-            children: createElement(
-              GuidedLaunchBar,
-              launchBarProps({ runLimits: summary, confirmation, onOpenBudget, onConfirm, onCancelConfirm }) as GuidedLaunchBarProps,
-            ),
-          }),
-        );
-      });
+      await render(
+        createElement(I18nProvider, {
+          children: createElement(
+            GuidedLaunchBar,
+            launchBarProps({ runLimits: summary, confirmation, onOpenBudget, onConfirm, onCancelConfirm }) as GuidedLaunchBarProps,
+          ),
+        }),
+      );
 
-      const confirmDialog = collectElements(dom.container, (el) => el.tagName === 'DIALOG' && el.open)[0];
+      const confirmDialog = collectElements(container, (el) => el.tagName === 'DIALOG' && el.open)[0];
       assert(confirmDialog, `Missing open confirmation dialog (${locale})`);
-      const confirmSection = collectElements( dom.container, (el) => el.attributes['data-confirm-open'] === 'true')[0];
+      const confirmSection = collectElements( container, (el) => el.attributes['data-confirm-open'] === 'true')[0];
       assert(confirmSection, `Missing confirmation section (${locale})`);
       expect(confirmDialog.contains(confirmSection)).toBe(true);
-      const confirmPrimary = collectElements(dom.container, (el) => el.getAttribute('data-primary') === 'true');
+      const confirmPrimary = collectElements(container, (el) => el.getAttribute('data-primary') === 'true');
       expect(confirmPrimary).toHaveLength(1);
       expect(confirmPrimary[0].className.split(/\s+/)).toContain('guided-launch-bar__confirm-start');
       const dl = collectElements(confirmSection, (el) => el.tagName === 'DL')[0];
@@ -617,8 +578,7 @@ describe('4. Launch Card (GuidedLaunchBar.tsx)', () => {
       await act(async () => { (propsOf(backButton).onClick as () => void)(); });
       expect(onCancelConfirm).toHaveBeenCalledOnce();
 
-      await act(async () => root?.unmount());
-      root = undefined;
+      unmountAll();
       vi.unstubAllGlobals();
     }
 
@@ -693,11 +653,8 @@ describe('5. Build stage usage against limits (RunOverviewPanel)', () => {
 });
 
 describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and Briefing', () => {
-  let root: Root | undefined;
-
-  afterEach(async () => {
-    await act(async () => root?.unmount());
-    root = undefined;
+  afterEach(() => {
+    unmountAll();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -725,11 +682,6 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
     stage?: 'build' | 'signoff';
     pendingGetRoles?: boolean;
   }) {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
-
     let view: ReactNode = null;
     const stored = buildSession(options.stage ?? 'build');
     const getRolesConfig = options.pendingGetRoles
@@ -757,14 +709,14 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       return null;
     }
 
-    await act(async () => { root!.render(createElement(Probe)); });
+    const { render } = await mount(createElement(Probe));
 
     const renderHtml = () => renderToStaticMarkup(createElement(I18nProvider, null, view));
 
     return {
       api, getRolesConfig, renderHtml, async update(patch: Partial<typeof currentProps>) {
         currentProps = { ...currentProps, ...patch };
-        await act(async () => { root!.render(createElement(Probe)); });
+        await render(createElement(Probe));
       },
     };
   }
@@ -813,8 +765,6 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       if (locale === 'zh') { expect(overviewHtml).not.toContain('Run limit reached:'); }
 
       // 3. DecisionInbox
-      const dom = setupDom(locale);
-      const inboxRoot = dom.root;
       const inboxItem = {
         id: `r1|paused|${spec.key}`,
         run_id: 'r1',
@@ -830,9 +780,10 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
         },
       } as InboxItem;
 
-      await act(async () => {
-        inboxRoot.render( createElement(DecisionInbox, { locale, items: [inboxItem], onOpen: vi.fn(), }));
-      });
+      const dom = await mount(
+        createElement(DecisionInbox, { locale, items: [inboxItem], onOpen: vi.fn(), }),
+        { locale },
+      );
       const trigger = collectElements(dom.container, (el) => el.tagName === 'BUTTON')[0];
       assert(trigger, 'Missing DecisionInbox trigger button');
       await act(async () => { (propsOf(trigger).onClick as () => void)(); });
@@ -846,7 +797,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       expect(inboxBtn.textContent).toContain(expectedNotice);
       expect(inboxBtn.textContent).not.toContain('failed');
       if (locale === 'zh') { expect(inboxBtn.textContent).not.toContain('Run limit reached:'); }
-      await act(async () => inboxRoot.unmount());
+      dom.unmount();
     },
   );
 
@@ -873,8 +824,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
     expect(wbEn.getRolesConfig).toHaveBeenCalledTimes(3);
     expect(wbEn.renderHtml()).toContain('Resume (limit removed)');
 
-    await act(async () => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
 
     // ZH: 50 -> 80 -> 0
@@ -891,16 +841,14 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
     await wbZh.update({ defaultsVersion: 3 });
     expect(wbZh.renderHtml()).toContain('继续运行（该上限已移除）');
 
-    await act(async () => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
 
     // Pending getRolesConfig falls back to pause.limit_value
     const wbPending = await mountWorkbenchView({ locale: 'en', snapshot: snap, pendingGetRoles: true, });
     expect(wbPending.renderHtml()).toContain('Resume and allow 50 more invocations');
 
-    await act(async () => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
 
     // Sign-Off stage paused banner also shows limit pause notice and allowance label
@@ -953,8 +901,7 @@ describe('6. Limit pause vs human pause across Workbench, Overview, Inbox, and B
       expect(overviewHtml).toContain(MESSAGES[locale].guided.relay.overview.resumeRun);
       expect(overviewHtml).not.toContain('data-field="limit-pause"');
 
-      await act(async () => root?.unmount());
-      root = undefined;
+      unmountAll();
       vi.unstubAllGlobals();
     }
   });

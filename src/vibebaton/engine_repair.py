@@ -126,6 +126,7 @@ class _ReviewCall:
     context_hash: str
     lineup: tuple[str, ...]
     prior: tuple[dict[str, Any], ...]
+    parts: Any = None
 
     def skipped(self, provider: str, model: str, reason: str) -> dict[str, Any]:
         candidate = self.request.candidate
@@ -923,7 +924,8 @@ class RepairMixin:
                     used = state.repairs_used if milestone else self.store.get_task(rid, task_id)["self_heal_count"]
                     parked = {}
                     # Another call may settle the last slot during any wait before the next dispatch.
-                    if task_id and not exc.suite.environment_error and used < limit and self.store.unattended_snapshot(rid):
+                    if (task_id and not exc.suite.environment_error and used < limit
+                            and (self.store.unattended_snapshot(rid) or self._waiting_sibling(rid, task_id))):
                         _engine.git_ops.seal_candidate_ref(self.repo_path, current)
                         parked = dict(heal_revision=state.revision, attempts=[asdict(a) for a in attempts],
                                       reason=str(exc))
