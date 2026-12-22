@@ -2,6 +2,7 @@ import './DiagnosisDefaults.css';
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import type { BatonApiClient } from '../../api/client';
 import type { DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosis';
+import { useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { formatProviderDisplay } from '../../i18n/presets';
 import { notifyLandingData } from '../../lib/locationLanding';
@@ -119,11 +120,15 @@ export function DiagnosisDefaults({ client, onToast }: DiagnosisDefaultsProps) {
   const modelGroups = groupModelsByProvider(availableModels);
   const configuredModel = config?.model ?? null;
   const hasCustomConfigured = configuredModel !== null && !availableModels.some((opt) => opt.spec === configuredModel);
-  const nowSec = Date.now() / 1000;
+  const cooldowns = client.cachedQuotas?.() ?? [];
+  const rawNowSec = Date.now() / 1000;
+  const clockSec = useLiveClock(
+    activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec: rawNowSec })).length > 0,
+  );
+  const nowSec = Math.max(clockSec, rawNowSec);
   const sortContext = {
-    cooldownProviders: activeCooldowns(buildProviderQuotaView({
-      cooldowns: client.cachedQuotas?.() ?? [], nowSec,
-    })).map((entry) => entry.provider),
+    cooldownProviders: activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec }))
+      .map((entry) => entry.provider),
     nowSec,
   };
   const modelOptions: ModelPickerOption[] = modelGroups.flatMap(([provider, options]) =>

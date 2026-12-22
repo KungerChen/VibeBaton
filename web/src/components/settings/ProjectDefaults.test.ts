@@ -7,15 +7,31 @@ import { MESSAGES } from '../../i18n/messages';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
+import { sortModelPickerOptions, type ModelPickerSortContext } from '../ui/modelPickerSort';
 import { ProjectDefaults, type ProjectDefaultsProps } from './ProjectDefaults';
 
 type Client = ProjectDefaultsProps['client'];
+const capturedPicker = vi.hoisted(() => ({ sortContexts: [] as unknown[] }));
+
+vi.mock('../ui/ModelPicker', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../ui/ModelPicker')>();
+  const { createElement } = await import('react');
+  return {
+    ...actual,
+    ModelPicker: (props: import('../ui/ModelPicker').ModelPickerProps) => {
+      capturedPicker.sortContexts.push(props.sortContext);
+      return createElement(actual.ModelPicker, props);
+    },
+  };
+});
 
 let root: Root | undefined;
 
 afterEach(async () => {
   await act(async () => root?.unmount());
   root = undefined;
+  capturedPicker.sortContexts.length = 0;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -116,11 +132,15 @@ async function mount(options: MountOptions = {}) {
   root = createRoot(container as unknown as HTMLElement);
   const onToast = vi.fn();
   const onSaved = vi.fn();
-  await act(async () => {
-    root!.render(createElement(I18nProvider, {
-      children: createElement(ProjectDefaults, { locale: 'en', client, onToast, onSaved }),
-    }));
-  });
+  const render = async (defaultsVersion?: number) => {
+    await act(async () => {
+      root!.render(createElement(I18nProvider, {
+        children: createElement(ProjectDefaults, { locale: 'en', client, onToast, onSaved, defaultsVersion }),
+      }));
+      await Promise.resolve();
+    });
+  };
+  await render();
   await act(async () => { await Promise.resolve(); });
 
   const row = (role: string) => {
@@ -140,7 +160,9 @@ async function mount(options: MountOptions = {}) {
   };
   const modelRows = (): TestElement[] => collectElements(container.ownerDocument.body, (el) =>
     el.hasAttribute('data-model-picker-option'));
-  return { container, client, cachedQuotas, openModelPicker, modelRows };
+  return {
+    container, client, cachedQuotas, getRolesConfig, updateRolesConfig, render, openModelPicker, modelRows,
+  };
 }
 
 test('active cached channel cooldowns mark the cooled provider as cooling in the model picker', async () => {
@@ -157,6 +179,14 @@ test('active cached channel cooldowns mark the cooled provider as cooling in the
   expect(rows.at(-1)?.textContent).toContain(MESSAGES.en.modelPicker.cooldown);
   expect(rows.every((row) => row.textContent?.includes(MESSAGES.en.modelPicker.cooldown))).toBe(true);
   expect(mounted.cachedQuotas).toHaveBeenCalled();
+  const sortContext = capturedPicker.sortContexts.at(-1) as ModelPickerSortContext;
+  expect(sortContext.cooldownProviders).toContain('codex_sub');
+  expect(sortContext.cooldownProviders).not.toContain('openai_http');
+  const mixed = [
+    { id: 'cooled', provider: 'codex_sub' },
+    { id: 'ready', provider: 'openai_http' },
+  ];
+  expect(sortModelPickerOptions(mixed, sortContext).map((option) => option.id)).toEqual(['ready', 'cooled']);
 });
 
 test('expired cached channel cooldowns do not mark the provider as cooling', async () => {
@@ -175,6 +205,54 @@ test('expired cached channel cooldowns do not mark the provider as cooling', asy
 
 test('the project subscription-only policy locks metered providers in the model picker', async () => {
   const mounted = await mount({ subscriptionOnly: true });
+  await mounted.openModelPicker('tactical_planner');
+  const rows = mounted.modelRows();
+  expect(rows.map((row) => row.getAttribute('data-model-picker-option'))).toEqual(['gpt-http']);
+  expect(rows[0].textContent).toContain(MESSAGES.en.modelPicker.metered_locked);
+});
+
+test('cooling clears when a cached channel cooldown expires without a config change', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  const start = 1_800_000_000;
+  vi.setSystemTime(start * 1000);
+  const mounted = await mount({
+    quotas: [{
+      provider: 'codex_sub', cooldown_until: start + 3, consecutive_429s: 1, reset_at: null,
+      quota_kind: 'window_cooldown', rate_limit_summary: '',
+    }],
+  });
+  await mounted.openModelPicker('critical_executor');
+  expect(mounted.modelRows().every((row) => row.textContent?.includes(MESSAGES.en.modelPicker.cooldown))).toBe(true);
+  await act(async () => { vi.advanceTimersByTime(4000); });
+  const rows = mounted.modelRows();
+  expect(rows.map((row) => row.getAttribute('data-model-picker-option'))).toEqual(['gpt-6.2-sol', 'gpt-6.3-sol']);
+  expect(rows.some((row) => row.textContent?.includes(MESSAGES.en.modelPicker.cooldown))).toBe(false);
+});
+
+test('saving the approval policy keeps the subscription-only lock when the config refresh fails', async () => {
+  const mounted = await mount({ subscriptionOnly: true });
+  mounted.getRolesConfig.mockRejectedValue(new Error('refresh failed'));
+  const approval = collectElements(mounted.container, (el) => el.hasAttribute('data-approval-policy'))[0];
+  assert(approval);
+  const gate = collectElements(approval, (el) =>
+    el.tagName === 'INPUT' && propsOf(el).value === 'milestone_amendment')[0];
+  assert(gate);
+  await act(async () => {
+    (propsOf(gate).onChange as (event: { currentTarget: { checked: boolean } }) => void)(
+      { currentTarget: { checked: false } },
+    );
+  });
+  const save = collectElements(mounted.container, (el) =>
+    el.tagName === 'BUTTON' && el.textContent === MESSAGES.en.approvalPolicy.save)[0];
+  assert(save);
+  await act(async () => {
+    (propsOf(save).onClick as () => void)();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  expect(mounted.updateRolesConfig).toHaveBeenCalledOnce();
+  await mounted.render(1);
+  expect(mounted.getRolesConfig).toHaveBeenCalledTimes(2);
   await mounted.openModelPicker('tactical_planner');
   const rows = mounted.modelRows();
   expect(rows.map((row) => row.getAttribute('data-model-picker-option'))).toEqual(['gpt-http']);

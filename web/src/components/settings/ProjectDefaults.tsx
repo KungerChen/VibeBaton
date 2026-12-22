@@ -7,6 +7,7 @@ import {
   formatDshChannelLabel, formatProviderDisplay, groupProvidersForSelect, isDshProvider, translateRole,
 } from '../../i18n/presets';
 import type { BudgetProfile, RoleConfig, RunLimitKey, RunLimits } from '../../types/graph';
+import { useLiveClock } from '../../engine/liveClock';
 import { derivePreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import { sameWorkspace } from '../../lib/workspaceEvents';
 import { notifyLandingData } from '../../lib/locationLanding';
@@ -216,8 +217,11 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
 
   function saveApprovalPolicy(gates: readonly ApprovalGate[]) {
     void save('approval_policy', async () => {
-      const { policies } = await client.updateRolesConfig({ policies: { approval_policy: gates } }, workspace);
-      applyConfig((current) => ({ ...current, policies }));
+      const result = await client.updateRolesConfig({ policies: { approval_policy: gates } }, workspace);
+      applyConfig((current) => ({
+        ...current,
+        policies: { ...(current.policies ?? {}), approval_policy: result.policies.approval_policy },
+      }));
       setEditedPolicy(null);
       onToast(policyCopy.saved, 'ok');
     });
@@ -239,11 +243,15 @@ export function ProjectDefaults({ locale: requestedLocale, client, defaultsVersi
     ? limitKeys.filter((key) => (config.limits?.[key] ?? 0) > 0)
       .map((key) => `${limitsCopy.fields[key]} ${config.limits?.[key]}`).join(' · ')
     : layout.limitsSummaryNone;
-  const nowSec = Date.now() / 1000;
+  const cooldowns = client.cachedQuotas?.() ?? [];
+  const rawNowSec = Date.now() / 1000;
+  const clockSec = useLiveClock(
+    activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec: rawNowSec })).length > 0,
+  );
+  const nowSec = Math.max(clockSec, rawNowSec);
   const sortContext = {
-    cooldownProviders: activeCooldowns(buildProviderQuotaView({
-      cooldowns: client.cachedQuotas?.() ?? [], nowSec,
-    })).map((entry) => entry.provider),
+    cooldownProviders: activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec }))
+      .map((entry) => entry.provider),
     subscriptionOnly: config?.policies?.subscription_only,
     nowSec,
   };

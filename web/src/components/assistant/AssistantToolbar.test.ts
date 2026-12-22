@@ -36,6 +36,7 @@ const isOpenPopup = (el: TestElement) => el.hasAttribute('data-assistant-popup')
 
 afterEach(() => {
   closeAllOverlays();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -412,14 +413,14 @@ test('cached channel cooldowns sort that provider last in the model picker', asy
     ...structuredClone(MODELS),
     clis: [
       {
-        name: 'codex_sub', tool: 'Codex', args: [], models: [
-          { id: 'gpt-6', label: 'GPT-6', efforts: ['low', 'high'] },
-          { id: 'gpt-7', label: 'GPT-7', efforts: ['low'] },
+        name: 'claude_sub', tool: 'Claude', args: [], models: [
+          { id: 'claude-1', label: 'Claude 1', efforts: ['high'] },
         ],
       },
       {
-        name: 'claude_sub', tool: 'Claude', args: [], models: [
-          { id: 'claude-1', label: 'Claude 1', efforts: ['high'] },
+        name: 'codex_sub', tool: 'Codex', args: [], models: [
+          { id: 'gpt-6', label: 'GPT-6', efforts: ['low', 'high'] },
+          { id: 'gpt-7', label: 'GPT-7', efforts: ['low'] },
         ],
       },
     ],
@@ -445,6 +446,59 @@ test('cached channel cooldowns sort that provider last in the model picker', asy
     ]);
     expect(rows().at(-1)?.textContent).toContain('Cooling down');
     expect(rows()[0].textContent).not.toContain('Cooling down');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('a non-current provider cooldown restores the original order when it expires', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  const start = 1_800_000_000;
+  vi.setSystemTime(start * 1000);
+  const models: AssistantModelsResponse = {
+    ...structuredClone(MODELS),
+    clis: [
+      {
+        name: 'claude_sub', tool: 'Claude', args: [], models: [
+          { id: 'claude-1', label: 'Claude 1', efforts: ['high'] },
+        ],
+      },
+      {
+        name: 'codex_sub', tool: 'Codex', args: [], models: [
+          { id: 'gpt-6', label: 'GPT-6', efforts: ['low', 'high'] },
+          { id: 'gpt-7', label: 'GPT-7', efforts: ['low'] },
+        ],
+      },
+    ],
+  };
+  const quotas: AssistantState['quotas'] = {
+    claude_sub: {
+      quota: {
+        provider: 'claude_sub', remaining_percent: null, reset_at: null,
+        cooldown_until: start + 3, requests: null, monthly_cost_usd: null, unlimited: false,
+      },
+      loading: false, error: false,
+    },
+  };
+  const { doc, root, panel, click } = await mount({ models, quotas });
+  try {
+    const trigger = collectElements(panel, el => el.getAttribute('aria-haspopup') === 'listbox')[0];
+    await click(trigger);
+    const rows = () => collectElements(doc.body, el => el.getAttribute('role') === 'option');
+    const ids = () => rows().map(el => el.getAttribute('data-model-picker-option'));
+    expect(ids()).toEqual([
+      JSON.stringify(['cli', 'codex_sub', 'gpt-6']),
+      JSON.stringify(['cli', 'codex_sub', 'gpt-7']),
+      JSON.stringify(['cli', 'claude_sub', 'claude-1']),
+    ]);
+    expect(rows().at(-1)?.textContent).toContain('Cooling down');
+    await act(async () => { vi.advanceTimersByTime(4000); });
+    expect(ids()).toEqual([
+      JSON.stringify(['cli', 'claude_sub', 'claude-1']),
+      JSON.stringify(['cli', 'codex_sub', 'gpt-6']),
+      JSON.stringify(['cli', 'codex_sub', 'gpt-7']),
+    ]);
+    expect(rows().some(el => el.textContent.includes('Cooling down'))).toBe(false);
   } finally {
     await act(async () => root.unmount());
   }

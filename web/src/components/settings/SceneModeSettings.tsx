@@ -6,6 +6,7 @@ import {
   type SceneModeResponse,
   type SceneTable,
 } from '../../api/client';
+import { useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { formatProviderDisplay, translateRole } from '../../i18n/presets';
 import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
@@ -100,11 +101,15 @@ export function SceneModeSettings({ client, onSaved, describedBy }: SceneModeSet
   }
 
   const isOn = sceneMode?.state === 'on';
-  const nowSec = Date.now() / 1000;
+  const cooldowns = client.cachedQuotas?.() ?? [];
+  const rawNowSec = Date.now() / 1000;
+  const clockSec = useLiveClock(
+    activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec: rawNowSec })).length > 0,
+  );
+  const nowSec = Math.max(clockSec, rawNowSec);
   const sortContext = {
-    cooldownProviders: activeCooldowns(buildProviderQuotaView({
-      cooldowns: client.cachedQuotas?.() ?? [], nowSec,
-    })).map((entry) => entry.provider),
+    cooldownProviders: activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec }))
+      .map((entry) => entry.provider),
     nowSec,
   };
   const fallbackText = copy.settings.fallbackNote(

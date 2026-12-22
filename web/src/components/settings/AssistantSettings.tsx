@@ -1,5 +1,6 @@
 import './AssistantSettings.css';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
@@ -272,6 +273,23 @@ export function AssistantSettings({
 }: AssistantSettingsProps) {
   const { locale } = useI18n();
   const assistantState = useAssistantStore();
+  const quotaCooldowns = Object.values(assistantState.quotas).flatMap((entry) => {
+    const quota = entry?.quota;
+    return quota ? [{
+      provider: quota.provider, cooldown_until: quota.cooldown_until ?? 0, consecutive_429s: 0,
+      reset_at: null, quota_kind: 'window_cooldown', rate_limit_summary: '',
+    }] : [];
+  });
+  const rawNowSec = Date.now() / 1000;
+  const clockSec = useLiveClock(
+    activeCooldowns(buildProviderQuotaView({ cooldowns: quotaCooldowns, nowSec: rawNowSec })).length > 0,
+  );
+  const nowSec = Math.max(clockSec, rawNowSec);
+  const sortContext = {
+    cooldownProviders: activeCooldowns(buildProviderQuotaView({ cooldowns: quotaCooldowns, nowSec }))
+      .map((entry) => entry.provider),
+    nowSec,
+  };
   const copy = ASSISTANT_STRINGS[locale];
   const settings = copy.settings;
   const effortNames = MESSAGES[locale].settings.effortNames as Record<string, string>;
@@ -745,20 +763,6 @@ export function AssistantSettings({
     && modelsError.baseUrl === draft.api.base_url;
   const destination = destinationFor(draft, config, models);
   const keyValue = keyEditing ? keyDraft : (config?.api_key_masked ?? '');
-  const nowSec = Date.now() / 1000;
-  const sortContext = {
-    cooldownProviders: activeCooldowns(buildProviderQuotaView({
-      cooldowns: Object.values(assistantState.quotas).flatMap((entry) => {
-        const quota = entry?.quota;
-        return quota ? [{
-          provider: quota.provider, cooldown_until: quota.cooldown_until ?? 0, consecutive_429s: 0,
-          reset_at: null, quota_kind: 'window_cooldown', rate_limit_summary: '',
-        }] : [];
-      }),
-      nowSec,
-    })).map((entry) => entry.provider),
-    nowSec,
-  };
 
   // One shared look with the other settings sections: titled cards of rows, wide controls stacked under their text.
   const select = (fieldId: string, label: string, control: ReactNode, description?: ReactNode) =>
