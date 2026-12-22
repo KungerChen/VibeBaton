@@ -18,7 +18,9 @@
     <div class="seg" id="theme" role="group" aria-label="主题"></div>
     <div class="seg" id="locale" role="group" aria-label="语言"></div>
     <label class="scene">场景 <select id="scene"></select></label>
+    <button id="marks" class="live" aria-pressed="true" title="在页面上圈出改了哪里">圈出改动</button>
     <span class="grow"></span>
+    <a href="/all" target="_blank">一页看全部改动</a>
     <button id="reset" title="把当前场景恢复到最初的数据">重置场景</button>
     <button id="pop" title="在新标签页里单独打开">单独打开</button>
   </div>
@@ -26,6 +28,7 @@
   <div id="stage"></div>
 </main>
 <script src="items.js"></script>
+<script src="marks.js"></script>
 <script src="shell.js"></script>
 </body>
 </html>

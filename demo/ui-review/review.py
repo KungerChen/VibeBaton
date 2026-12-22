@@ -13,7 +13,7 @@ RUN = NEW_ROOT.parent / "VibeBaton-ui-demo-run"  # 放在仓库外，测试工�
 BASE = "9fe4099f"  # 目前的项目：已合入 Step 9 的 main
 OLD_ROOT = RUN / f"src-{BASE}"
 SCENES = ["fresh", "blueprint", "running", "waiting", "two", "failed", "ready", "paused"]
-FILES = {"/": ("shell.html", "text/html"), "/items.js": ("items.js", "text/javascript"), "/shell.js": ("shell.js", "text/javascript"), "/shell.css": ("shell.css", "text/css")}
+FILES = {"/": ("shell.html", "text/html"), "/items.js": ("items.js", "text/javascript"), "/shell.js": ("shell.js", "text/javascript"), "/shell.css": ("shell.css", "text/css"), "/marks.js": ("marks.js", "text/javascript"), "/all": ("shell.html", "text/html")}
 HIDDEN = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 lock = threading.RLock()
 live: dict[tuple[str, str], subprocess.Popen] = {}
@@ -46,6 +46,7 @@ def prepare(rebuild):
             os.rmdir(link)
     if rebuild or not (RUN / "dist-new/demo-boot.js").is_file():
         build(NEW_ROOT, "new")
+    for name in ("old", "new"): shutil.copy(HERE / "boot.js", RUN / f"dist-{name}/demo-boot.js")
 
 
 def stop(key):
@@ -117,7 +118,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
     def do_GET(self):
-        found = FILES.get(self.path.split("?")[0])
+        path = self.path.split("?")[0]
+        shot = RUN / "shots" / Path(path).name  # 对照图由 shots.mjs 生成
+        if path.startswith("/shots/") and shot.is_file(): return self.reply(200, shot.read_bytes(), "image/webp")
+        found = FILES.get(path)
         self.reply(200, (HERE / found[0]).read_bytes(), found[1]) if found else self.reply(404, {"error": "not found"})
 
     def do_POST(self):

@@ -29,3 +29,15 @@ main{display:flex;flex-direction:column;min-width:0;min-height:0}
 
 #list em { margin-left: auto; font-style: normal; font-size: 12px; opacity: .75; white-space: nowrap; }
 #card .since b { color: inherit; }
+
+a{color:var(--strong)}
+#marks[aria-pressed=true]{border-color:var(--ok);color:var(--ok)}
+[data-view=shots] .bar :is(.live,#width,#theme,#locale,.scene,#reset,#pop){display:none}
+[data-view=shots] #stage{display:block;overflow:auto}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:6px 16px;align-items:start;margin-bottom:22px}
+.pair h3{grid-column:1/-1;margin:0;font-size:14px;color:var(--strong)}
+figure{margin:0;min-width:0}figcaption{margin-bottom:4px;font-weight:600}
+[data-version=old] figcaption{color:var(--no)}[data-version=new] figcaption{color:var(--ok)}
+figure img{display:block;max-width:100%;max-height:76vh;border:1px solid var(--line);border-radius:8px}
+body[data-view=all]{display:block;height:auto;max-width:1600px;margin:0 auto;padding:20px}
+[data-view=all] h2{margin:28px 0 2px;font-size:17px;color:var(--strong)}[data-view=all] p{margin:0 0 10px}

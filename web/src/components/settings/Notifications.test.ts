@@ -98,6 +98,17 @@ describe('Notifications settings', () => {
     expect(onToast).toHaveBeenCalledExactlyOnceWith(MESSAGES.en.settings.quietHoursSaveFailed, 'err');
   });
 
+  test('a switch that cannot be saved says so in a toast, since the form note may be out of view', async () => {
+    const client = { getNotificationSettings: vi.fn(async () => sampleSettings()),
+      putNotificationSettings: vi.fn(async () => { throw new Error('offline'); }) } as unknown as BatonApiClient;
+    const onToast = vi.fn();
+    const container = await mountNotifications(client, true, undefined, onToast);
+    await click(pref(container, 'on_paused'));
+    expect(onToast).toHaveBeenCalledExactlyOnceWith(MESSAGES.en.settings.quietHoursSaveFailed, 'err');
+    expect(collectElements(container, (el) => propsOf(el)['data-quiet-hours-note'] === 'err')).toHaveLength(0);
+    expect(pref(container, 'on_paused').attributes['aria-checked']).toBe('true');
+  });
+
   test('with the engine switch off, how and what to alert are locked with the reason; quiet hours stay usable', async () => {
     const client = {
       getNotificationSettings: vi.fn(async () => sampleSettings({ enabled: false })),

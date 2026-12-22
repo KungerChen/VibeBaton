@@ -124,16 +124,17 @@ export function Notifications({ client, permission, requestPermission, local, on
       onToast?.(settings.quietHoursSaved, 'ok');
       onSaved?.();
     } catch (err) {
-      if (!mounted.current) onToast?.(settings.quietHoursSaveFailed, 'err');
+      let message: string = settings.quietHoursSaveFailed;
       if (err instanceof ApiError && err.status === 409 && err.code === 'WORKSPACE_CHANGED') {
-        setSaveNote(settings.quietHoursConflict);
+        message = settings.quietHoursConflict;
         void assistantStore.refreshWorkspaceInfo();
       } else if (err instanceof ApiError && err.status === 403 && err.code === 'LOCAL_DESKTOP_ONLY') {
         setReadOnlyRemote(true);
-        setSaveNote(settings.quietHoursLocalOnly);
-      } else {
-        setSaveNote(settings.quietHoursSaveFailed);
+        message = settings.quietHoursLocalOnly;
       }
+      // The note sits below the form; a switch may be flipped far above it, where only a toast is in view.
+      if (mounted.current && FORM_KEYS.some((key) => key in patch)) setSaveNote(message);
+      else onToast?.(message, 'err');
     } finally { setSaving(false); }
   }
   function saveForm() {
