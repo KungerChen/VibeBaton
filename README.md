@@ -139,7 +139,7 @@ What goes wrong when several agents share one repository, and what VibeBaton doe
 
 ### Failure Recovery & Quota Scheduling
 
-- **[Focused review repair](.baton/00_RFC.md)** tracks unresolved findings across rounds, limits changes to approved paths and requires a fresh review of the repaired candidate. At launch you can let the same model use a higher reasoning effort for repairs in this run. This option defaults to off. Already authorized specialist takeovers and fallback models remain available.
+- **[Focused review repair](docs/RFC_STUDIO_WORKBENCH_P32.md)** tracks unresolved findings across rounds, limits changes to approved paths and requires a fresh review of the repaired candidate. At launch you can let the same model use a higher reasoning effort for repairs in this run. This option defaults to off. Already authorized specialist takeovers and fallback models remain available.
 - **Read-only failure diagnosis**: When a run fails, an isolated diagnosis runs (preferring a ready model other than the one that just failed), a wide read-only dialog takes follow-up questions, and one concrete next step is highlighted: plain retry, note-guided retry, `allowed_paths` expansion, or a longer gate timeout. A retry can also use a different model once (`retry_model`).
 - **Takeover worktree (`takeover-<milestone>`)**: When a run fails after planning, VibeBaton checks out the failing milestone branch so you can fix it and `git commit` locally, then click **Hand back & continue**. Uncommitted edits are protected with `409 WORKTREE_DIRTY`.
 - **Quota and environment handling**:
@@ -275,10 +275,10 @@ Releases **`v0.2.0` through `v1.2.0`** and Studio Workbench Phases 1–23 were b
 ### Running the Tests
 
 ```sh
-python scripts/run_tests_parallel.py
+python -I -B -X utf8 scripts/run_wsl_regression.py --standalone
 npm --prefix web ci && npm --prefix web test
 ```
 
-`scripts/run_tests_parallel.py` runs each `tests/test_*.py` module in its own worker process (14 in parallel by default). The suite takes about 4 minutes on Linux and about 9 minutes on Windows with `git.exe` excluded from Defender, against about 28 minutes serially. A module that fails under parallel load is rechecked on its own automatically and reported as flaky if it then passes.
+The first command runs the whole Python suite on the committed `HEAD`. On Windows it uses WSL2 when available (about 3 minutes) and otherwise falls back to native workers (about 9 minutes with `git.exe` excluded from Defender); on Linux it takes about 4 minutes. While working on a change, run only the modules it touches, for example `python scripts/run_tests_parallel.py test_gates`. A module that fails under parallel load is rechecked on its own automatically and reported as flaky if it then passes.
 
 [Tags](https://github.com/KungerChen/VibeBaton/tags) · [GitHub Releases](https://github.com/KungerChen/VibeBaton/releases) · [CHANGELOG](CHANGELOG.md) · [v1.0 Launch Notes](docs/RELEASE_NOTES_v1.0.md) · [Tutorial](docs/TUTORIAL.md) · [Roadmap](docs/ROADMAP.md) · [Security](docs/SECURITY.md) · [MIT License](LICENSE)

@@ -635,7 +635,7 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
         const dialog = openDialog(doc);
         const target = previous.isConnected && previous !== doc.body && !previous.closest?.('[hidden], dialog:not([open])')
           && (!dialog || dialog.contains(previous)) ? previous
-          : (!dialog && doc.querySelector<HTMLElement>('[data-assistant-header]')) || launcher.current;
+          : (!dialog && doc.querySelector?.<HTMLElement>('[data-assistant-header]')) || launcher.current;
         target?.focus({ preventScroll: true });
       }
     });

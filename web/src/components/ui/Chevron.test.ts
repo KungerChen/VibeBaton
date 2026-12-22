@@ -17,7 +17,7 @@ test('a dropdown points down, and a folded control says so', () => {
 test('selects, folds and pickers share one arrow, and no page draws its own', () => {
   const css = readFileSync(new URL('components/ui/ui.css', root), 'utf8');
   expect(css).toMatch(/:root select \{[^}]*var\(--arrow\)/);
-  expect(css).toMatch(/\.chevron,\nsummary[^{]*\{[^}]*var\(--arrow\)/);
+  expect(css).toMatch(/\.chevron,\r?\nsummary[^{]*\{[^}]*var\(--arrow\)/);
   for (const path of readdirSync(root, { recursive: true }).filter((name) => /\.(css|tsx)$/.test(name))) {
     expect(readFileSync(new URL(path.replaceAll('\\', '/'), root), 'utf8'), path).not.toMatch(/[▾▸▼▶⌄]|content: '›'|Chevron(Down|Right)/);
   }
