@@ -327,6 +327,40 @@ describe('sign-off summary', () => {
     expect(summarizeSignOff({ ...summary, testsPassed: 9 }, 'zh').allPassed).toBe(false);
   });
 
+  test('review separation waivers load from events and show node, round, model and actor in the summary', async () => {
+    const waived = MESSAGES.en.signoff.reviewSeparation.waived;
+    const getLineageRun = vi.fn(async (id: string): Promise<LineageRunSnapshot> => ({
+      run: id === 'run-42'
+        ? { id, status: 'READY_FOR_FINAL_GATE', ...lineage.lineage }
+        : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
+      events: id === 'run-42' ? [
+        { kind: 'review_separation_waived', actor: 'human', payload_json: JSON.stringify({
+          node_id: 'M1-T1', round: 0, model_key: 'provider/model-a', actor: 'human',
+        }) },
+      ] : [],
+      milestones: [], tasks: [], quotas: [], telemetry: null,
+    }));
+    const loaded = await loadSignOffLineage({ getLineageRun }, 'run-42');
+    expect(loaded.waivedAnnotations).toEqual([
+      { node: 'M1-T1', round: 0, model: 'provider/model-a', actor: 'human' },
+    ]);
+    const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ lineage: loaded })));
+    expect(markup).toContain(waived.title);
+    expect(markup).toContain(waived.detail);
+    expect(markup).toContain('M1-T1');
+    expect(markup).toContain('Round');
+    expect(markup).toContain('provider/model-a');
+    expect(markup).toContain('human');
+    expect(markup).toContain('guided-sign-off__waivers');
+    const zh = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ lineage: loaded, locale: 'zh' })));
+    expect(zh).toContain(MESSAGES.zh.signoff.reviewSeparation.waived.title);
+    expect(zh).toContain('轮次');
+    expect(zh).toContain('操作者');
+    const plain = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps()));
+    expect(plain).not.toContain(waived.title);
+    expect(plain).not.toContain('guided-sign-off__waivers');
+  });
+
   test('open review issues from the run events show on sign-off even without the diff viewer', () => {
     const repair = summarizeRepairFailures(V1_REPAIR_EVENTS as unknown as Record<string, unknown>[]);
     const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ summary, repair, locale: 'zh' })));
