@@ -278,6 +278,7 @@ def trace_upstream_writers(graph: WorkflowGraph, node_id: str) -> list[str]:
 def build_graph_validate_payload(graph: WorkflowGraph | None, policy: str, specs: Mapping[str, str],
                                  models: Models) -> dict[str, Any]:
     nodes = []
+    evaluated = False
     if graph:
         keys = {}
         for n in graph.nodes:
@@ -286,6 +287,10 @@ def build_graph_validate_payload(graph: WorkflowGraph | None, policy: str, specs
                 keys[n.id] = identity_key(provider, model, models=models)
             else:
                 keys[n.id] = _key(specs.get(n.role) if isinstance(n.role, str) else None, models)
+        evaluated = any(
+            n.type in ("worker_node", "reviewer_node") and not is_human_gate_role(n.role or "")
+            for n in graph.nodes
+        ) or any(bool(k) for k in keys.values())
         for node in graph.nodes:
             if node.type != "reviewer_node" or is_human_gate_role(node.role or ""):
                 continue
@@ -297,7 +302,7 @@ def build_graph_validate_payload(graph: WorkflowGraph | None, policy: str, specs
             else:
                 status = "conflict" if any(keys[w] == keys[node.id] for w in writers) else "ok"
             nodes.append(dict(node_id=node.id, upstream_writers=writers, status=status))
-    return dict(policy=policy, evaluated=graph is not None, nodes=nodes)
+    return dict(policy=policy, evaluated=evaluated, nodes=nodes)
 
 
 def build_preview_payload(

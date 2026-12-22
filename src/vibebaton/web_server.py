@@ -6821,9 +6821,13 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _start_run(self, payload: dict[str, Any]) -> None:
         cfg = self.server.loader.current
-        policy = payload.get("review_separation", cfg.policies.review_separation)
-        if policy not in rs.POLICY_VALUES:
-            raise _BadRequest("Invalid review_separation")
+        if "review_separation" in payload:
+            policy = payload["review_separation"]
+            if policy not in rs.POLICY_VALUES:
+                raise _BadRequest("Invalid review_separation")
+        else:
+            raw_policy = getattr(getattr(cfg, "policies", None), "review_separation", None)
+            policy = raw_policy if raw_policy in rs.POLICY_VALUES else "relaxed"
         request_id = payload.get("launch_request_id")
         deterministic_id = None
         if request_id is not None:
