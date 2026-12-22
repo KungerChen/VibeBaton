@@ -264,3 +264,47 @@ test.each([['en', 'Probe timed out'], ['zh', '探测超时']] as const)(
     await act(async () => { await failed.store.refreshQuota(base.provider, true); });
     expect(header(failed.container).textContent).not.toBe(word);
   });
+
+test('renders account quota, channel cooldown and assistant local usage from independent domains', async () => {
+  const ledger = { calls: 5, tokens: 2_400, estimated_cost_usd: 0.42, period: '7d' };
+  const { container } = await renderQuota('en', {
+    ...base,
+    source: 'official_cli',
+    groups: [{ id: 'default', windows: [
+      { window: '5h', remaining_percent: 40, reset_at: NOW + 3600 },
+      { window: 'weekly', remaining_percent: 70, reset_at: NOW + 3 * 86400 },
+    ] }],
+    cooldown_until: NOW + 90,
+    local_ledger: ledger,
+  });
+  expect(bars(container).map((bar) => bar.attributes['aria-valuenow'])).toEqual(['40', '70']);
+  expect(container.textContent).toContain('Rate limited for 1:30');
+  expect(container.textContent).toContain('Calls');
+  expect(container.textContent).toContain('2.4K');
+  expect(container.textContent).toContain('$0.42');
+  expect(collectElements(container, (el) => el.attributes['data-ledger'] != null)).toHaveLength(1);
+  expect(statusOf(container)).toBe('cooldown');
+  expect(header(container).textContent).toBe('Local usage');
+});
+
+test('drops the channel cooldown block when it reaches zero while keeping account quota', async () => {
+  const ledger = { calls: 2, tokens: 900, estimated_cost_usd: 0.1, period: '7d' };
+  const { container, store } = await renderQuota('en', {
+    ...base,
+    source: 'official_cli',
+    groups: [{ id: 'default', windows: [{ window: '5h', remaining_percent: 40, reset_at: NOW + 3600 }] }],
+    cooldown_until: NOW + 60,
+    local_ledger: ledger,
+  });
+  expect(container.textContent).toContain('Rate limited for 1:00');
+  expect(bars(container).map((bar) => bar.attributes['aria-valuenow'])).toEqual(['40']);
+  expect(statusOf(container)).toBe('cooldown');
+
+  vi.setSystemTime((NOW + 61) * 1000);
+  act(() => { root!.render(createElement(QuotaPopover, { store, locale: 'en', provider: base.provider })); });
+  expect(container.textContent).not.toContain('Rate limited for');
+  expect(statusOf(container)).toBe('normal');
+  expect(bars(container).map((bar) => bar.attributes['aria-valuenow'])).toEqual(['40']);
+  expect(container.textContent).toContain('Remaining 40%');
+  expect(collectElements(container, (el) => el.attributes['data-ledger'] != null)).toHaveLength(1);
+});

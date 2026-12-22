@@ -36,7 +36,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from vibebaton import RESOURCE_ROOT
 from . import (
-    __version__, agy_quota, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, evidence, guided_session,
+    __version__, agy_quota, assistant_config, brainstorm, case_export, cli_registry, credentials, diagnosis, dispatch_policy,
+    evidence, guided_session,
     handoff, live_output, model_catalog, model_upgrades, panel_ranking, presets, pricing, pty_quota_probe,
     rfc_format, run_queries, scene_mode, signoff_diff,
     studio_settings,
@@ -331,6 +332,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis"), "_post_run_diagnosis"),
     ("POST", re.compile(r"/api/runs/([^/]+)/diagnosis/chat"), "_post_run_diagnosis_chat"),
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
+    ("POST", re.compile(r"/api/runs"), "_post_run_start"),
     ("POST", re.compile(r"/api/runs/start"), "_post_run_start"),
     ("POST", re.compile(r"/api/runs/repair-preview"), "_post_run_repair_preview"),
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
@@ -1267,6 +1269,25 @@ def _request_flag(payload: dict[str, Any], key: str) -> bool:
     return value
 
 
+def _blocked_subscription_providers(lineup: dict[str, Any], config: BatonConfig,
+                                    panel: dict[str, Any] | None = None) -> list[str]:
+    providers: list[str] = []
+    for role, provider in lineup.get("roles", {}).items():
+        providers.append(provider)
+        role_config = config.roles.get(role)
+        if role_config is not None:
+            providers.extend(target.provider for target in role_config.fallback)
+    if panel is not None:
+        providers.extend(member["provider"] for member in panel["members"])
+        providers.append(panel["synthesizer_provider"])
+    return sorted({
+        provider for provider in providers
+        if isinstance(provider, str) and not dispatch_policy.is_confirmed_subscription_provider(
+            provider, vars(config.providers[provider]) if provider in config.providers else None,
+        )
+    })
+
+
 def _launch_scenes(payload: dict[str, Any], lineup: dict[str, Any] | None) -> scene_mode.SceneTable | None:
     if "scenes" not in payload:
         return None
@@ -2158,6 +2179,7 @@ def _config_roles_payload(config: BatonConfig, path: Path, credentials_path: Pat
             name: {
                 "max_concurrency": provider.max_concurrency,
                 "command": _display_command(provider.command, literals),
+                **({"billing_kind": provider.billing_kind} if provider.billing_kind is not None else {}),
                 **({"display_name": display_names[name]} if name in display_names else {}),
             }
             for name, provider in config.providers.items()
@@ -2995,7 +3017,10 @@ def _save_defaults(server: _CanvasHTTPServer, table: str, fields: dict, *, role:
         return 200, fields
     if "budget_profile" in fields:
         return 200, _budget_config_payload(server, config)
-    return 200, {"policies": {"approval_policy": approval_policy_of(config.policies)}}
+    policies_payload: dict[str, Any] = {"approval_policy": approval_policy_of(config.policies)}
+    if config.policies.subscription_only:
+        policies_payload["subscription_only"] = True
+    return 200, {"policies": policies_payload}
 
 
 def _put_config_role_locked(server: _CanvasHTTPServer, role: str, body: dict[str, Any]) -> _JsonResponse:
@@ -4526,6 +4551,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
         payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
                        policies=dict(approval_policy=approval_policy_of(config.policies)))
+        if config.policies.subscription_only:
+            payload["policies"]["subscription_only"] = True
         if config.unattended != UnattendedSettings():
             payload["unattended"] = asdict(config.unattended)
         self._send_json(200, payload)
@@ -6759,6 +6786,17 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             raise _BadRequest(f"Invalid approval_policy ({exc})") from exc
 
+    def _reject_metered_launch(self, lineup: dict[str, Any], panel: dict[str, Any] | None = None) -> bool:
+        with self.server.config_lock:
+            blocked = _blocked_subscription_providers(lineup, self.server.loader.current, panel)
+        if not blocked:
+            return False
+        self._send_json(400, {
+            "error": "subscription_only blocks non-subscription providers: " + ", ".join(blocked),
+            "blocked_providers": blocked,
+        })
+        return True
+
     def _start_run(self, payload: dict[str, Any]) -> None:
         request_id = payload.get("launch_request_id")
         deterministic_id = None
@@ -6778,9 +6816,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             raise _BadRequest("mode must be overnight, interactive or panel")
         approval_policy = self._launch_approval_policy(mode, payload)
         cross_review = _request_flag(payload, "cross_review")
+        if "subscription_only" in payload:
+            subscription_only = _request_flag(payload, "subscription_only")
+        else:
+            with self.server.config_lock:
+                subscription_only = self.server.loader.current.policies.subscription_only
         selected_lineup = self._structured_lineup(payload["lineup"]) if "lineup" in payload else None
         if selected_lineup is not None and ("role_providers" in payload or "model_overrides" in payload):
             raise _BadRequest("lineup cannot be combined with role_providers or model_overrides")
+        if subscription_only and selected_lineup is not None and self._reject_metered_launch(selected_lineup):
+            return
         preset = payload.get("preset")
         if preset is not None and not isinstance(preset, str):
             raise _BadRequest("preset must be a string or null")
@@ -6848,8 +6893,11 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                     for member, seat in zip(panel["members"], confirmed["seats"], strict=True)
                 ],
             }
+        if subscription_only and panel is not None and self._reject_metered_launch({}, panel):
+            return
         effective_lineup = selected_lineup or self._effective_lineup(overrides)
         selection: dict[str, Any] = {"lineup": effective_lineup, "preset": preset} if selected_lineup is not None else {}
+        selection["subscription_only"] = subscription_only
         guided = self._run_expected is not None or selected_lineup is not None
         if "unattended" in payload or (guided and self.server.loader.current.unattended.enabled):
             if not self._run_expected:
@@ -7364,6 +7412,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
             if unattended is not None and (not isinstance(unattended, dict) or unattended.keys() - {"confirmation"}):
                 raise _BadRequest("Only the inherited budget can be confirmed on a revision")
             selection.update(unattended=unattended or {}, workspace=self._run_expected)
+        if "subscription_only" in choices:
+            selection["subscription_only"] = choices["subscription_only"]
         if lean_flow is not None:
             selection["lean_flow"] = lean_flow  # the revision keeps the parent's choice
         if choices.get("pause_after_plan") is True:

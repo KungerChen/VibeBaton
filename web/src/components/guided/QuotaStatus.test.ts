@@ -70,6 +70,22 @@ describe('QuotaStatus', () => {
     expect(zhHtml).toContain('OpenAI API 额度耗尽');
   });
 
+  test('removes quota entries once their countdown reaches zero', () => {
+    const nowSec = 1_800_000_000;
+    const quotas = [
+      { provider: 'claude_sub', cooldown_until: nowSec + 60, reset_at: nowSec + 60, quota_kind: 'window_cooldown', rate_limit_summary: 'resets soon' },
+      { provider: 'gemini_sub', cooldown_until: nowSec + 30, reset_at: null, quota_kind: 'transient_429', rate_limit_summary: '429' },
+    ];
+
+    expect(activeProviderQuotas(quotas, nowSec + 29).map((item) => item.provider))
+      .toEqual(['claude_sub', 'gemini_sub']);
+    expect(activeProviderQuotas(quotas, nowSec + 30).map((item) => item.provider))
+      .toEqual(['claude_sub']);
+    expect(activeProviderQuotas(quotas, nowSec + 60)).toEqual([]);
+    const html = renderToStaticMarkup(createElement(QuotaStatusSection, { locale: 'en', quotas, nowSec: nowSec + 60 }));
+    expect(html).toBe('');
+  });
+
   test('renders QuotaStatusSection with live countdown, clock, and billing detail', () => {
     const nowSec = 1_800_000_000;
     const resetAt = nowSec + 3720;
@@ -124,4 +140,14 @@ describe('QuotaStatus', () => {
     await demoClient.init();
     expect(await demoClient.refreshQuotas()).toEqual([]);
   });
+});
+
+test('兼容旧渠道记录，忽略无效供应商和非文本摘要', () => {
+  const cooldowns = [
+    { provider: 42, cooldown_until: 200 },
+    { provider: ' alpha ', cooldown_until: 130, rate_limit_summary: 429 },
+  ];
+  expect(activeProviderQuotas(cooldowns, 100)).toEqual([{
+    provider: 'alpha', displayName: 'alpha', kind: 'cooldown', targetSec: 130, remainingSec: 30, summary: '',
+  }]);
 });

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from threading import RLock
 import unittest
 from unittest.mock import Mock, patch
 
@@ -305,6 +306,8 @@ class DefaultResolutionIntegrationTests(IsolatedCatalogCase):
         )
         saved = deepcopy(settings)
         handler = Mock()
+        handler.server.config_lock = RLock()
+        handler.server.loader.current.policies.subscription_only = False
         handler.server.credentials_path = self.root / "credentials.json"
         handler.server.loader.current.panel = settings
         handler._preflight.return_value = (panel.panel_plan(settings, "auto", None), [])

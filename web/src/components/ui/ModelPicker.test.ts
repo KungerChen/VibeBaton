@@ -33,6 +33,46 @@ async function mount(props: Partial<ModelPickerProps> = {}) {
   return { doc, trigger, search, rows, active, open, key, type, click, onChange, render };
 }
 
+test('按就绪状态排序后保留搜索、分组和渠道窗口，取消排序恢复原顺序', async () => {
+  const ui = await mount({ sortContext: {
+    readyProviders: ['codex_sub'], cooldownProviders: new Set(['claude_sub']), subscriptionOnly: true,
+  } });
+  await ui.open();
+  const ids = () => ui.rows().map(row => row.getAttribute('data-model-picker-option'));
+  expect(ids()).toEqual(['codex_sub:gpt', 'claude_sub:opus', 'dsh_account:opus']);
+  expect(ui.rows()[1].textContent).toContain('Cooling down');
+  expect(ui.rows()[2].textContent).toContain('Metered billing locked');
+  await ui.type('OPUS');
+  expect(ids()).toEqual(['claude_sub:opus', 'dsh_account:opus']);
+  expect(collectElements(ui.doc.body, el => el.getAttribute('role') === 'presentation')).toHaveLength(2);
+  expect(ui.rows().map(row => row.querySelectorAll('[data-model-picker-window]')[0].textContent))
+    .toEqual(['200K', '1M']);
+  await ui.type('');
+  await ui.render({ sortContext: undefined });
+  expect(ids()).toEqual(OPTIONS.map(option => option.id));
+  expect(ui.doc.body.textContent).not.toContain('Cooling down');
+});
+
+test('禁用原因覆盖排序提示，提示本身不禁用选项', async () => {
+  const ui = await mount({
+    locale: 'zh', sortContext: { readyProviders: [], subscriptionOnly: true, cooldownProviders: ['claude_sub'] },
+    getOptionDisabledReason: option => option.provider === 'dsh_account' ? '未登录' : null,
+  });
+  await ui.open();
+  const [unknown, cooling, locked] = ui.rows();
+  expect(unknown.textContent).toContain('就绪状态未知');
+  expect(cooling.textContent).toContain('冷却中');
+  expect(locked.textContent).toContain('未登录');
+  expect(locked.textContent).not.toContain('已锁定按量计费');
+  expect(locked.getAttribute('aria-disabled')).toBe('true');
+  await ui.click(locked);
+  await ui.key('End');
+  await ui.key('Enter');
+  expect(ui.onChange).not.toHaveBeenCalled();
+  await ui.click(cooling);
+  expect(ui.onChange).toHaveBeenCalledWith(OPTIONS[0].id, OPTIONS[0]);
+});
+
 test('助手标记只在显式传入时出现在弹层根节点', async () => {
   const ui = await mount();
   await ui.open();

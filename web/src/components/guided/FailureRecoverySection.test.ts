@@ -7,6 +7,7 @@ import type {
   PostRunHandoffRequest, PostRunHandoffResult, RetryModelOption, RetryRunRequest, RunHandoffInfo, RunHandoffResponse,
 } from '../../api/diagnosis';
 import { MESSAGES } from '../../i18n/messages';
+import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
 import { ModelPicker, type ModelPickerProps } from '../ui/ModelPicker';
 import { FailedRunDecisionPanel } from './ContextDrawer';
 import { FailureDiagnosisSummary, type FailureDiagnosisClient } from './FailureDiagnosisSummary';
@@ -104,6 +105,7 @@ async function mountRecovery(client = fakeClient(), initial: Partial<FailureReco
     change: (field: string, value: string) => call(get('data-field', field), 'onChange', { value }),
     modelValue: () => picker()?.props.value,
     modelOptions: () => picker()?.props.options ?? [],
+    modelSortContext: () => picker()?.props.sortContext,
     async changeModel(value: string) {
       const node = picker();
       assert(node, 'Missing retry model picker');
@@ -157,6 +159,20 @@ describe('failed run recovery', () => {
     await view.changeModel('gemini_sub:third');
     expect(view.field('retry-effort-select').props.disabled).toBe(true);
     expect(view.html()).toContain('<option value="" selected="">-</option>');
+  });
+
+  test('passes active quota cooldowns to the retry model picker', async () => {
+    const view = await mountRecovery(fakeClient(response(null)), {
+      quotas: [{
+        provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1,
+        reset_at: null, quota_kind: 'unknown', rate_limit_summary: '',
+      }],
+      nowSec: LAUNCH_NOW_SEC,
+    });
+    await view.click('open_retry_with_model');
+    const context = view.modelSortContext();
+    expect(context?.readyProviders).toEqual(['dsh_opencode', 'codex_sub', 'gemini_sub']);
+    expect(Array.from(context?.cooldownProviders ?? [])).toEqual(['codex_sub']);
   });
 
   test('retains the retry key after a rejected submission and starts a new confirmation after cancel', async () => {

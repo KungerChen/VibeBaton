@@ -11,6 +11,7 @@ import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { APPROVAL_GATES, gatesForPreset, type ApprovalGate } from '../../policy/approvalPolicy';
 import * as modelPickerModule from '../ui/ModelPicker';
+import type { ModelPickerOption, ModelPickerProps } from '../ui/ModelPicker';
 import { collectElements, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { CrossReviewLaunchContext } from '../inspector/launchWizard';
 import {
@@ -18,8 +19,9 @@ import {
   mergeTeamRows, notReadyHint, panelEffort, panelistRows, panelistsShareOneModel, panelToggleState, recommendationHeadline,
   recommendationReasons, requestFlow, rfcTitle, synthesizerLabel, teamRows, type GuidedLaunchBarProps, type LaunchApprovalFields,
 } from './GuidedLaunchBar';
-import { launchInput } from '../../testSupport/launch';
+import { LAUNCH_NOW_SEC, launchDom, launchInput } from '../../testSupport/launch';
 import { launchReadiness } from './launchReadiness';
+import { LaunchPolicySlot } from './LaunchPolicySlot';
 import { buildSnapshot } from './crossReview';
 import { initialWorkflow, isStaleRecommendation, launchRequest, refreshedRecommendation, startKeyedLaunch } from './GuidedBrainstormStep';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
@@ -271,6 +273,59 @@ describe('unified model pickers in the team editor', () => {
       expect(panelist.options.find(option => option.id === 'custom-unknown')).toMatchObject({
         label: 'custom-unknown', effort: 'high',
       });
+    } finally { spy.mockRestore(); }
+  });
+
+  test('a cooling provider is sorted after ready options with a cooldown hint', async () => {
+    const spy = vi.spyOn(modelPickerModule, 'ModelPicker');
+    let role: ModelPickerProps | undefined;
+    try {
+      renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+        lineup: { ...lineup, model_overrides: { planner: 'codex_sub:gpt-6.2-sol@high' } },
+        catalog, providers: ['claude_sub', 'codex_sub'],
+        quotas: [{
+          provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1,
+          reset_at: null, quota_kind: 'unknown', rate_limit_summary: '',
+        }],
+        nowSec: LAUNCH_NOW_SEC,
+      })));
+      role = spy.mock.calls.map(call => call[0]).find(picker => String(picker.id).includes('-role-planner'));
+    } finally { spy.mockRestore(); }
+    assert(role);
+    expect(role.sortContext?.readyProviders).toEqual(['claude_sub', 'codex_sub']);
+    expect(role.sortContext?.cooldownProviders).toEqual(new Set(['codex_sub']));
+
+    const { doc, render } = launchDom();
+    const ready: ModelPickerOption = { id: 'claude_sub:opus', label: 'Claude Opus', provider: 'claude_sub', model: 'opus' };
+    await render(createElement(modelPickerModule.ModelPicker, {
+      options: [...role.options, ready],
+      sortContext: role.sortContext,
+      value: '', onChange: vi.fn(), locale: 'en', ariaLabel: 'Model',
+    }));
+    const trigger = collectElements(doc.body, el => el.getAttribute('aria-haspopup') === 'listbox')[0];
+    await act(async () => (propsOf(trigger).onClick as () => void)());
+    const rows = collectElements(doc.body, el => el.getAttribute('role') === 'option');
+    const ids = rows.map(row => row.getAttribute('data-model-picker-option')).filter(Boolean);
+    expect(ids).toEqual(['claude_sub:opus', 'gpt-6.2-sol']);
+    const cooling = rows.find(row => row.getAttribute('data-model-picker-option') === 'gpt-6.2-sol');
+    expect(cooling?.textContent).toContain(MESSAGES.en.modelPicker.cooldown);
+  });
+
+  test('passes subscriptionOnly from the policy slot into the picker context', () => {
+    const spy = vi.spyOn(modelPickerModule, 'ModelPicker');
+    try {
+      renderToStaticMarkup(createElement(GuidedLaunchBar, props({
+        lineup: { ...lineup, model_overrides: { planner: 'codex_sub:gpt-6.2-sol@high' } },
+        catalog,
+        policySlot: createElement(LaunchPolicySlot, {
+          locale: 'en', subscriptionOnly: true, onToggle: vi.fn(),
+          summary: { roles: [], meteredProviders: [], blocked: false },
+        }),
+      })));
+      const role = spy.mock.calls.map(call => call[0]).find(picker => String(picker.id).includes('-role-planner'));
+      assert(role);
+      expect(role.sortContext?.subscriptionOnly).toBe(true);
+      expect(role.sortContext?.cooldownProviders).toEqual(new Set());
     } finally { spy.mockRestore(); }
   });
 });

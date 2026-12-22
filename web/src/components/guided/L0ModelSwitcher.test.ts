@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { LAUNCH_NOW_SEC } from '../../testSupport/launch';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
 import { Button } from '../ui/button';
 import { Select } from '../ui/input';
@@ -239,6 +240,19 @@ describe('L0ModelSwitcher', () => {
     expect(picker.value).toBe(MODELS[0].spec);
     expect(html).toContain(`<strong>${MODELS[0].label} · XHigh</strong>`);
     expect(picker.options.some((option) => option.id === 'codex_sub:gpt-test@xhigh')).toBe(false);
+  });
+
+  test('passes active quota cooldowns into the picker sort context', () => {
+    renderSwitcher('en', {
+      quotas: [{
+        provider: 'codex_sub', cooldown_until: LAUNCH_NOW_SEC + 60, consecutive_429s: 1,
+        reset_at: null, quota_kind: 'unknown', rate_limit_summary: '',
+      }],
+      nowSec: LAUNCH_NOW_SEC,
+    });
+    const picker = lastPicker();
+    expect(picker.sortContext?.readyProviders).toEqual(['codex_sub', 'gemini_sub']);
+    expect(Array.from(picker.sortContext?.cooldownProviders ?? [])).toEqual(['codex_sub']);
   });
 
   test('uses the channel context window from the catalog and shows a fast speed chip', () => {

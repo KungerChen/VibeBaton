@@ -67,6 +67,7 @@ class PolicySettings:
     max_quota_sleep_sec: int = 21600
     # Legacy runs still use the int-coerced value. V1 also checks its original type.
     review_limit_coerced: bool = field(default=False, repr=False)
+    subscription_only: bool = False
 
 
 class ApprovalPolicySummary(TypedDict):
@@ -139,6 +140,7 @@ class ProviderConfig:
     headers: dict[str, str] = field(default_factory=dict)
     model_pricing: dict[str, dict[str, float]] = field(default_factory=dict)
     auth_error_regex: str = r"(failed to authenticate|not logged in|oauth\S*\s.{0,40}(expired|invalid)|\b401\b|unauthori[sz]ed)"
+    billing_kind: str | None = None
 
 
 @dataclass
@@ -605,6 +607,9 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
     )
 
     p_raw = raw.get("policies", {})
+    subscription_only = p_raw.get("subscription_only", PolicySettings.subscription_only)
+    if not isinstance(subscription_only, bool):
+        raise ValueError("Invalid policies.subscription_only. Expected true or false.")
     try:
         approval_gates = normalize_gates(
             p_raw.get("require_human_approval_at", list(APPROVAL_PRESETS["smart_guard"]))
@@ -633,6 +638,7 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
         ),
         gate_timeout_sec=gate_timeout_sec,
         max_quota_sleep_sec=raw_max_quota_sleep,
+        subscription_only=subscription_only,
     )
 
     n_raw = raw.get("notifications", {})
@@ -703,7 +709,11 @@ def parse_config_dict(raw: dict[str, Any], source_path: Path | None = None) -> B
             except re.error as exc:
                 raise ValueError(f"Invalid providers.{name}.auth_error_regex: {exc}") from exc
 
+        billing_kind = item.get("billing_kind")
+        if billing_kind not in (None, "subscription", "metered"):
+            raise ValueError(f"Invalid providers.{name}.billing_kind. Expected subscription or metered.")
         providers[name] = ProviderConfig(
+            billing_kind=billing_kind,
             name=name,
             type=provider_type,
             max_concurrency=max(1, int(item.get("max_concurrency", 1))),

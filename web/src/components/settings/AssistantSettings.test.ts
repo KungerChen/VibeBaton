@@ -7,6 +7,7 @@ import type { Locale } from '../../i18n/messages';
 import { collectElements, propsOf, TestDocument, type TestElement } from '../../testSupport/reactDom';
 import { MESSAGES } from '../../i18n/messages';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
+import { assistantStore, type AssistantState } from '../assistant/assistantStore';
 import type {
   AssistantConfig, AssistantConfigUpdate, AssistantModelOption, AssistantModelsResponse, AssistantProfile,
   AssistantProfileResponse, AssistantUsage, ProbeResponse, ProbeResult,
@@ -1443,6 +1444,36 @@ describe('AssistantSettings provider context windows', () => {
 
     expect(propsOf(byAttribute(container, 'data-assistant-source', 'API source')).value).toBe('alpha_http');
     expect(propsOf(cwField()).value).toBe('1000000');
+  });
+});
+
+describe('AssistantSettings model picker cooldowns', () => {
+  test('cached assistant channel cooldowns mark the provider as cooling in the model picker', async () => {
+    const config: AssistantConfig = {
+      ...structuredClone(CONFIG),
+      mode: 'cli',
+      cli: { provider: 'codex_sub', model: 'fixture-cli', effort: 'low' },
+    };
+    const quotas: AssistantState['quotas'] = {
+      codex_sub: {
+        quota: {
+          provider: 'codex_sub', remaining_percent: null, reset_at: null,
+          cooldown_until: Date.now() / 1000 + 600, requests: null, monthly_cost_usd: null, unlimited: false,
+        },
+        loading: false, error: false,
+      },
+    };
+    const base = assistantStore.getSnapshot();
+    vi.spyOn(assistantStore, 'getSnapshot').mockReturnValue({ ...base, quotas });
+    const { container } = await mount({
+      client: makeClient({ getConfig: vi.fn(async () => structuredClone(config)) }),
+    });
+    const trigger = modelControl(container, '-cli-model');
+    assert(trigger.tagName === 'BUTTON', 'Expected a model picker trigger');
+    await act(async () => { (propsOf(trigger).onClick as () => void)(); });
+    const option = find(container.ownerDocument.body,
+      (el) => el.getAttribute('data-model-picker-option') === 'fixture-cli', 'model option fixture-cli');
+    expect(option.textContent).toContain('Cooling down');
   });
 });
 

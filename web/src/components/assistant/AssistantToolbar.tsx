@@ -4,8 +4,10 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, t
 import { Menu } from '../ui/Menu';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Popover } from '../ui/Popover';
+import { useLiveClock } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
+import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
 import { ContextPopover, useAnimatedPercent } from './ContextPopover';
 import { QuotaPopover } from './QuotaPopover';
 import { formatCooldown, formatTokenCount } from './strings';
@@ -101,6 +103,23 @@ interface Props {
 export function AssistantToolbar({ store, controls, locale, disabled, modelTriggerRef }: Props) {
   const state = useAssistantStore(store);
   const { connection, telemetry } = state;
+  const cooldowns = Object.values(state.quotas).flatMap((entry) => {
+    const quota = entry?.quota;
+    return quota ? [{
+      provider: quota.provider, cooldown_until: quota.cooldown_until ?? 0, consecutive_429s: 0,
+      reset_at: null, quota_kind: 'window_cooldown', rate_limit_summary: '',
+    }] : [];
+  });
+  const rawNowSec = Date.now() / 1000;
+  const clockSec = useLiveClock(
+    activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec: rawNowSec })).length > 0,
+  );
+  const nowSec = Math.max(clockSec, rawNowSec);
+  const sortContext = {
+    cooldownProviders: activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec }))
+      .map((entry) => entry.provider),
+    nowSec,
+  };
   const zh = locale === 'zh';
   const [popup, setPopup] = useState<Popup | null>(null);
   const [pickerKey, setPickerKey] = useState(0);
@@ -257,6 +276,7 @@ export function AssistantToolbar({ store, controls, locale, disabled, modelTrigg
         key={pickerKey}
         className="assistant-tools__model"
         options={modelOptions}
+        sortContext={sortContext}
         value={selected ? choiceKey(selected) : ''}
         placeholder={copy.model}
         ariaLabel={[copy.model, connection?.model, connection?.dataDestination].filter(Boolean).join(' · ')}

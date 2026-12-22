@@ -1,12 +1,13 @@
-import { act } from 'react';
+import { act, useState } from 'react';
 import { expect, onTestFinished, test, vi } from 'vitest';
-import { BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type WorkspaceInfo } from '../../api/client';
+import { ApiError, BatonApiClient, emptySceneTable, type CliDriver, type GuidedSession, type WorkspaceInfo } from '../../api/client';
 import { checkRfcReadiness } from '../../api/offlineRfc';
 import { MESSAGES } from '../../i18n/messages';
 import { LAUNCH_NOW_SEC, launchDom } from '../../testSupport/launch';
 import { collectElements, findAncestor, propsOf, type TestElement } from '../../testSupport/reactDom';
 import type { ProviderQuotaEntry } from '../../types/graph';
 import { BUILTIN_MODEL_CATALOG } from './GuidedSetupStep';
+import { LaunchPolicySlot } from './LaunchPolicySlot';
 import { SceneModeOffer } from './SceneModeOffer';
 import { GuidedWorkbench, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
@@ -24,7 +25,9 @@ const roles = { brainstorm_and_final_gate: 'codex_sub', critical_executor: 'code
 
 const LINEUP = { roles, model_overrides: {} };
 
-async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = []) {
+async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = [], provider = 'codex_sub', projectLock = false) {
+  const roles = { ...LINEUP.roles, critical_executor: provider };
+  const team = { ...LINEUP, roles };
   const { doc, render } = launchDom();
   vi.useFakeTimers({ now: LAUNCH_NOW_SEC * 1000, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers(); });
@@ -36,17 +39,21 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = []) {
       messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false,
       guided_entry: 'paste', guided_pasted_rfc: RFC,
     },
-    workflow: { mode: 'overnight', lineup: LINEUP, preset: null, panel_enabled: false, launch_request_id: null },
+    workflow: { mode: 'overnight', lineup: team, preset: null, panel_enabled: false, launch_request_id: null },
     open_human_gate: null, open_drawer: null,
   };
   vi.spyOn(client, 'cachedQuotas').mockReturnValue(quotas);
   vi.spyOn(client, 'getGuidedSession').mockResolvedValue(session);
-  vi.spyOn(client, 'saveGuidedSession').mockResolvedValue(session);
+  let saved = session;
+  vi.spyOn(client, 'saveGuidedSession').mockImplementation(async patch => {
+    saved = { ...saved, workflow: { ...saved.workflow, ...patch.workflow, lineup: saved.workflow.lineup } };
+    return saved;
+  });
   vi.spyOn(client, 'getWorkspaceInfo').mockResolvedValue(workspace);
   vi.spyOn(client, 'getCliRegistry').mockResolvedValue({ schema_version: 1, drivers: [codex], tags: [] });
   vi.spyOn(client, 'scanCliRegistry').mockResolvedValue({
     scan: { drivers: [{ id: 'codex', status: 'ready', binary_path: null, version: null, prereq_missing: [],
-      reason_en: '', reason_zh: '' }], http_api_keys_present: [], scanned_at: LAUNCH_NOW_SEC },
+      reason_en: '', reason_zh: '' }], http_api_keys_present: provider === 'openai_http' ? [provider] : [], scanned_at: LAUNCH_NOW_SEC },
     lineup: { ready: true, roles, source: 'cli', notes_en: '', notes_zh: '' },
   });
   vi.spyOn(client, 'getL0Models').mockResolvedValue({ models: [], auto_selected: null });
@@ -56,17 +63,19 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = []) {
     path: '', fetched_at: null, age_sec: null, stale: false, refresh_interval_hours: 24,
   } });
   vi.spyOn(client, 'getLineupProfiles').mockResolvedValue({ profiles: [], last_used: {
-    ...LINEUP, profile_id: null, profile_name: null, updated_at: 1,
+    ...team, profile_id: null, profile_name: null, updated_at: 1,
   } });
   vi.spyOn(client, 'getRolesConfig').mockResolvedValue({
-    budget_profile: 'balanced', config_path: '', providers: {}, roles: {}, model_catalog: [],
+    budget_profile: 'balanced', config_path: '', providers: {}, model_catalog: [],
+    policies: { subscription_only: projectLock, approval_policy: { gates: [], preset: 'custom' } },
+    roles: { critical_executor: { provider, model: 'test', fallback: [projectLock ? 'openai_http:model' : 'codex_sub:model'] } },
     limits: { max_invocations: 20, max_model_minutes: 0, max_reported_cost_usd: 0 },
   });
   const readiness = checkRfcReadiness(RFC);
   expect(readiness.safe_for_overnight).toBe(true);
   vi.spyOn(client, 'checkRfc').mockResolvedValue(readiness);
   vi.spyOn(client, 'recommendBlueprint').mockResolvedValue({ readiness, recommendation: {
-    mode: 'overnight', preset: null, size: 'medium', lineup: LINEUP, reason_code: 'medium_relay',
+    mode: 'overnight', preset: null, size: 'medium', lineup: team, reason_code: 'medium_relay',
     explanation_key: 'workflow.medium_relay', fallback: false, size_changed: null,
     explanation_codes: [], substitutions: [], flow: 'full',
   } });
@@ -78,7 +87,12 @@ async function mountShell(workspace = repo, quotas: ProviderQuotaEntry[] = []) {
 
   const props: GuidedWorkbenchProps = { client, apiMode: 'local', locale: 'en', liveSnapshot: null,
     liveNowSec: LAUNCH_NOW_SEC, onFollowRun: vi.fn() };
-  const show = (changes: Partial<GuidedWorkbenchProps> = {}) => render(<GuidedWorkbench {...props} {...changes} />);
+  function Shell(changes: Partial<GuidedWorkbenchProps>) {
+    const [subscriptionOnly, setSubscriptionOnly] = useState<boolean>();
+    return <GuidedWorkbench {...props} subscriptionOnly={subscriptionOnly}
+      policySlot={slot => <LaunchPolicySlot {...slot} locale="en" onToggle={setSubscriptionOnly} />} {...changes} />;
+  }
+  const show = (changes: Partial<GuidedWorkbenchProps> = {}) => render(<Shell {...changes} />);
   await show();
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   const hidden = (el: TestElement) => el.hasAttribute('hidden') || el.hasAttribute('inert')
@@ -233,4 +247,64 @@ test('Launch timeout error renders inside the open confirmation modal', async ()
   const confirm = find('guided-launch-bar__confirm');
   expect(confirm).toBeDefined();
   expect(confirm.textContent).toContain('The start result is unknown');
+});
+
+async function confirmWithPolicy(provider?: string) {
+  const shell = await mountShell(repo, [], provider);
+  const { client, click, primary, find, doc } = shell;
+  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+  const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
+  await click(primary()[0]);
+  const [slot] = collectElements(doc.body, el => el.getAttribute('data-launch-policy-slot') === 'true');
+  expect(slot.contains(find('launch-policy__fallbacks'))).toBe(true);
+  const [control] = collectElements(slot, el => el.getAttribute('role') === 'switch');
+  await click(control);
+  expect(control.getAttribute('aria-checked')).toBe('true');
+  return { ...shell, start, control };
+}
+
+test('subscription switch freezes the lock for launch and retry', async () => {
+  const { click, primary, start, control } = await confirmWithPolicy();
+  await click(primary()[0]);
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ subscription_only: true }));
+  expect(control.hasAttribute('disabled')).toBe(true);
+  await click(primary()[0]);
+  expect(start.mock.calls[1][0]).toEqual(start.mock.calls[0][0]);
+});
+
+test('locked metered lineup blocks confirmation before dispatch', async () => {
+  const { click, primary, start, find } = await confirmWithPolicy('openai_http');
+  expect(find('launch-policy__blocked').textContent).toContain('openai_http');
+  expect(primary()[0].hasAttribute('disabled')).toBe(true);
+  await click(primary()[0]);
+  expect(start).not.toHaveBeenCalled();
+});
+
+test('server policy refusal shows the blocked channels and releases the pending request', async () => {
+  const { click, primary, start, find, control } = await confirmWithPolicy();
+  start.mockRejectedValueOnce(new ApiError(400, 'blocked', { blocked_providers: ['openai_http'] }));
+  await click(primary()[0]);
+  const modal = find('guided-launch-bar__confirm');
+  expect(modal.textContent).toContain(MESSAGES.en.guided.m3.launchPolicy.blockedTitle);
+  expect(modal.textContent).toContain('openai_http');
+  expect(modal.textContent).not.toContain(MESSAGES.en.guided.m3.launch.uncertain);
+  expect(control.hasAttribute('disabled')).toBe(false);
+  expect(primary()[0].hasAttribute('disabled')).toBe(true);
+  await click(control);
+  expect(find('launch-policy__blocked')).toBeUndefined();
+  expect(primary()[0].hasAttribute('disabled')).toBe(false);
+});
+
+test('project lock includes configured fallbacks and can be overridden for one launch', async () => {
+  const { client, click, primary, find } = await mountShell(repo, [], 'codex_sub', true);
+  vi.spyOn(client, 'withRunWorkspace').mockReturnValue(client);
+  const start = vi.spyOn(client, 'startRun').mockRejectedValue(new Error('timeout'));
+  await click(primary()[0]);
+  expect(find('launch-policy__fallback').textContent).toContain('openai_http:model');
+  expect(find('launch-policy__blocked').textContent).toContain('openai_http');
+  const [control] = collectElements(find('launch-policy'), el => el.getAttribute('role') === 'switch');
+  expect(control.getAttribute('aria-checked')).toBe('true');
+  await click(control);
+  await click(primary()[0]);
+  expect(start).toHaveBeenCalledWith(expect.objectContaining({ subscription_only: false }));
 });

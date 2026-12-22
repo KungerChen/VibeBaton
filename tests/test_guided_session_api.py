@@ -718,6 +718,7 @@ class TestGuidedSessionApi(GuidedApiTestCase):
         # Without a confirmation the server saves the fixed-effort repair baseline it rebuilt itself.
         baseline = default_selection.get("repair_snapshot")
         self.assertEqual(default_selection, {
+            "subscription_only": False,
             "lineup": selection["lineup"], "preset": "starter_2tier",
             "approval_policy": {"gates": ["milestone_amendment", "final_merge"], "preset": "smart_guard"},
             "allow_repair_effort_step_up": False, "repair_snapshot": baseline,

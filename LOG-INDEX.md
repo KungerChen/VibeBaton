@@ -562,3 +562,7 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261221-182800-phase35b-closeout | 2026-12-21 | Phase 35b 收官：统一 ModelPicker、9 处选择器迁移、#06 完整换型影响预览与防静默落盘 | [LOG.md](LOG.md#20261221-182800-phase35b-closeout) | 已验·待主工作区合入（`origin/feat/phase35b`）
 20261221-132128-m2-launch-remediation | 2026-12-21 | UI-P2 M2 发车与配置浮层回归修复 | [LOG.md](LOG.md#20261221-132128-m2-launch-remediation) | 前端已自测，待审核节点 Python 全量和用户验收
 20261221-134100-step4-ui-p2-closeout | 2026-12-21 | Step 4（UI-P2 蓝图发车面外壳定型）收官：Sheet/ActionDock/launchReadiness、发车确认模态与预留钩子③、内联 SceneModeOffer 与 Phase 35b 4 项收口，双异族终审 B1-B5 全部修毕，全量 3,565 前端 + 4,608 Python 通过 | [LOG.md](LOG.md#20261221-134100-step4-ui-p2-closeout) | 已合入并推送
+20261221-144217-p35-m1-remediation | 2026-12-21 | Phase 35 M1 费用锁与旧事件兼容修复 | [LOG.md](LOG.md#20261221-144217-p35-m1-remediation) | 待审核节点复验
+20261221-154100-p35-m2-remediation | 2026-12-21 | Phase 35 M2 配额收敛与体量修复，六道门禁本地通过 | [LOG.md](LOG.md#20261221-154100-p35-m2-remediation) | 待审核节点复验
+20261221-154824-p35-m2-contract | 2026-12-21 | M2 恢复配额输入契约，六条本地检查通过 | [LOG.md](LOG.md#20261221-154824-p35-m2-contract) | 待补登记 Python 门禁并复审
+20261221-162200-step5-phase35-closeout | 2026-12-21 | Step 5（Phase 35 多渠道备用、三域配额与费用锁）收官：dispatch_policy.py + subscription_only + 预留钩子④ candidate_predicate、三域隔离 lib/providerQuota.ts、ProjectPricing Sheet 与 ModelPicker 排序建议，双异族终审 B1-B5 全部闭环 | [LOG.md](LOG.md#20261221-162200-step5-phase35-closeout) | 已验，准备合入推送

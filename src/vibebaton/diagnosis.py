@@ -674,11 +674,19 @@ def pick_diagnosis_target(
             readiness[name] = provider_ready(name)
         return readiness[name]
 
+    from .dispatch_policy import is_confirmed_subscription_provider
+
     configured = cfg.diagnosis.model
     if isinstance(configured, str) and configured.strip():
         provider_name, separator, model = configured.strip().partition(":")
         provider = cfg.providers.get(provider_name) if separator else None
-        if provider is not None and model.strip() and read_only_capable(provider) and is_ready(provider_name):
+        if (
+            provider is not None
+            and model.strip()
+            and read_only_capable(provider)
+            and (not cfg.policies.subscription_only or is_confirmed_subscription_provider(provider_name, provider))
+            and is_ready(provider_name)
+        ):
             return target(provider_name, model.strip())
 
     candidates: list[tuple[str, str]] = []
@@ -695,6 +703,8 @@ def pick_diagnosis_target(
     for provider_name, model in dict.fromkeys(candidates):
         provider = cfg.providers.get(provider_name)
         if provider is None or not model.strip() or not read_only_capable(provider):
+            continue
+        if cfg.policies.subscription_only and not is_confirmed_subscription_provider(provider_name, provider):
             continue
         if not is_ready(provider_name):
             continue

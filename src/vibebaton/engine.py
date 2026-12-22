@@ -25,7 +25,8 @@ from typing import Any, Iterator, TypedDict, TypeVar
 
 from vibebaton import RESOURCE_ROOT
 from . import credentials, diagnosis, evidence, handoff, model_catalog, plan_lint, pricing, scene_mode, studio_settings
-from . import allocation, git_ops, review_repair as rr
+from . import allocation, dispatch_policy, git_ops, review_repair as rr
+from .dispatch_policy import Candidate, CandidatePredicate
 from .allocation import compute_step_up_target, parse_model_spec, resolve_task_allocation
 from .approval_policy import ApprovalPolicy, derive_preset, normalize_gates, resolve_launch_policy
 from .cli_runner import CLIResult, invoke_provider, review_template_error
@@ -727,6 +728,11 @@ class _RunAttention:
                 )
 
 
+@dataclass(frozen=True, kw_only=True)
+class _FilteredRepairCall(_RepairCall):
+    filter_candidates: Callable[[list[Candidate]], list[Candidate]]
+
+
 class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
     """Self-hosting 4-tier DAG orchestration engine with hot-reload & quota awareness."""
 
@@ -831,11 +837,15 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             branch_target = start_sha
             return snapshot, start_sha
 
+        selection = dict(guided_launch_selection or {})
+        # Keep legacy CLI event streams unchanged unless a lock was requested.
+        if config.policies.subscription_only:
+            selection.setdefault("subscription_only", True)
         try:
             created_run_id = self.store.create_lineage_run(
                 self.repo_path, rid, parent_run_id=parent_run_id, mode=mode, plan_path=plan_path,
                 model_overrides=model_overrides, prepare=prepare, base_ref=configured_base,
-                approval_policy=approval_policy, guided_launch_selection=guided_launch_selection, cfg=config,
+                approval_policy=approval_policy, guided_launch_selection=selection or guided_launch_selection, cfg=config,
             )
         except BaseException:
             if branch_target is not None:
@@ -848,7 +858,6 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             raise
         with suppress(Exception):
             ensure_runtime_excluded(self.repo_path, config)
-        selection = guided_launch_selection or {}
         record_model_upgrades(
             self.store, created_run_id, config, mode, model_overrides or {}, credentials_path=self.credentials_path,
             panel_plan=cli_panel_plan or selection.get("panel"), scenes=selection.get("scenes"),
@@ -1690,8 +1699,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     pass
             return res
 
-    def _run_locale(self, run_id: str) -> str:
-        """Resolve the run's output language from its launch selection or RFC snapshot."""
+    def _launch_selections(self, run_id: str) -> Iterator[dict[str, Any]]:
         for event in reversed(self.store.get_events(run_id, limit=-1)):
             if event["kind"] == "guided_launch_selection":
                 raw = event.get("payload_json")
@@ -1699,8 +1707,17 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     payload = json.loads(raw) if isinstance(raw, str) and raw else {}
                 except (TypeError, ValueError):
                     payload = {}
-                if isinstance(payload, dict) and payload.get("locale") in ("zh", "en"):
-                    return str(payload["locale"])
+                if not isinstance(payload, dict):
+                    payload = {}
+                if "subscription_only" in payload:
+                    payload["subscription_only"] = bool(payload["subscription_only"])
+                yield payload
+
+    def _run_locale(self, run_id: str) -> str:
+        """Resolve the run's output language from its launch selection or RFC snapshot."""
+        for payload in self._launch_selections(run_id):
+            if payload.get("locale") in ("zh", "en"):
+                return str(payload["locale"])
         run = self.store.get_run(run_id)
         if run is None:
             return "en"
@@ -1711,6 +1728,44 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         if self._run_locale(run_id) == "zh" and _ZH_OUTPUT_LANGUAGE_NOTE not in prompt:
             return f"{prompt.rstrip()}\n\n{_ZH_OUTPUT_LANGUAGE_NOTE}\n"
         return prompt
+
+    def _candidate_filter(
+        self, run_id: str, cfg: BatonConfig, actor: str, task_id: str | None = None,
+        milestone_id: str | None = None, predicate: CandidatePredicate | None = None,
+    ) -> Callable[[list[Candidate]], list[Candidate]]:
+        locked = self._guided_launch_selection(run_id).get("subscription_only", cfg.policies.subscription_only)
+        providers = {name: vars(provider) for name, provider in cfg.providers.items()}
+        # 场景与主链可能重叠，修复路由也会反复核验。同次派发只判定一次。
+        decisions: dict[Candidate, bool] = {}
+
+        def select(candidates: list[Candidate]) -> list[Candidate]:
+            fresh = list(dict.fromkeys(c for c in candidates if c not in decisions))
+            if fresh:
+                kept = dispatch_policy.filter_dispatch_candidates(
+                    fresh, subscription_only=locked, providers_cfg=providers, candidate_predicate=predicate,
+                )
+                if len(kept) != len(fresh):
+                    self.store.log_event(
+                        run_id, "dispatch_candidates_blocked", actor=actor, task_id=task_id, milestone_id=milestone_id,
+                        payload={**dispatch_policy.describe_filtered(fresh, kept), "subscription_only": locked},
+                    )
+                accepted = set(kept)
+                decisions.update((c, c in accepted) for c in fresh)
+            return [c for c in candidates if decisions[c]]
+
+        return select
+
+    def _repair_route(
+        self, call: _RepairCall, events: list[dict[str, Any]], failed: set[rr.RepairTarget],
+    ) -> rr.RepairRouting:
+        route = super()._repair_route(call, events, failed)
+        if not isinstance(call, _FilteredRepairCall):
+            return route
+        allowed = set(call.filter_candidates([(t.provider, t.spec) for t in route.availability]))
+        return replace(route, availability={
+            t: status if (t.provider, t.spec) in allowed else "unavailable"
+            for t, status in route.availability.items()
+        })
 
     async def _invoke_role(
         self,
@@ -1732,18 +1787,21 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         reserve_milestone: Callable[[str, str, str], dict[str, Any]] | None = None,
         milestone_targets: Callable[[], tuple[rr.RepairTarget, ...]] | None = None,
         milestone_wake: Callable[[str, str], None] | None = None,
+        candidate_predicate: CandidatePredicate | None = None,
     ) -> tuple[CLIResult, str]:
         """Dispatch a prompt to a logical role with hot-reload, concurrency slots & quota cooldown.
 
         Authentication failures and exhausted quota waits always advance to the next fallback.
         ``fallback_on_error`` enables fallback for other errors on the normal dispatch path.
         """
+        cfg = self.cfg if cfg is None else cfg
+        select = self._candidate_filter(run_id, cfg, role_name, task_id, milestone_id, candidate_predicate)
         if repair_call:
             # Consume preferred, primary and fallback seats exclusively through the frozen plan.
             return await self._invoke_repair_targets(
-                repair_call, prompt, workdir, artifact_key, milestone_id, max_rate_limit_waits,
+                _FilteredRepairCall(**vars(repair_call), filter_candidates=select),
+                prompt, workdir, artifact_key, milestone_id, max_rate_limit_waits,
             )
-        cfg = self.cfg if cfg is None else cfg
         if role_name not in cfg.roles:
             raise KeyError(f"Unknown role '{role_name}'. Available roles: {sorted(cfg.roles)}")
         lineup_error: KeyError | None = None
@@ -1794,6 +1852,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     )
                     continue
                 targets.append(FallbackTarget(name, model))
+            targets = [FallbackTarget(*c) for c in select([(t.provider, t.model) for t in targets])]
             if not targets:
                 if last_auth and not prior_failure and last_auth in cfg.providers:
                     self._raise_review_auth(cfg, last_auth, review_call)
@@ -1847,14 +1906,27 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             )
             return wait_sec
 
+        # 同一条静态链一次过滤，整链被拒时只写一条含全部原因的事件。
+        scenes = {}
+        for spec in preferred:
+            if spec.partition(":")[0] in cfg.providers:
+                scenes[spec] = cfg.resolve_role(role_name, model_overrides={role_name: spec})
+        chain = [(p.name, r.model) for r, p in scenes.values() if p is not None]
+        if provider is not None:
+            chain.append((provider.name, role.model))
+            if milestone_targets is None:
+                chain.extend((fb.provider, fb.model) for fb in role.fallback)
+        eligible = set(select(chain))
         direct_scene = None
         for spec in preferred:
-            if spec.partition(":")[0] not in cfg.providers:
+            if spec not in scenes:
                 scene_fallback(spec, "provider_missing")
                 continue
-            target_role, target_provider = cfg.resolve_role(role_name, model_overrides={role_name: spec})
+            target_role, target_provider = scenes[spec]
             if target_provider is None:
                 scene_fallback(spec, "provider_missing")
+                continue
+            if (target_provider.name, target_role.model) not in eligible:
                 continue
             if provider is not None and (target_provider.name, target_role.model) == (provider.name, role.model):
                 # The coalesced primary is still a scene selection.
@@ -1876,6 +1948,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 )
             except _NodeModelReassigned as reassigned:
                 target_provider = reassigned.provider
+                if not select([(target_provider.name, reassigned.model)]):
+                    return CLIResult("error", 1, "", "No available fallback", 0, []), role_name
                 target_role = replace(target_role, provider=reassigned.provider.name, model=reassigned.model)
                 preferred_result = await self._dispatch_provider(
                     run_id, cfg, role_name, target_provider, target_role.model, full_prompt, workdir, artifact_key,
@@ -1918,11 +1992,14 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
 
         def writer_fallbacks() -> list[FallbackTarget]:
             if milestone_targets is None:
-                return list(role.fallback)
-            current = rr.RepairTarget.from_spec(role_name, active_provider.name, active_model)
-            return [FallbackTarget(t.provider, t.spec) for t in milestone_targets()
-                    if t != current and t not in attempted_writers]
+                candidates = [(fb.provider, fb.model) for fb in role.fallback]
+            else:
+                current = rr.RepairTarget.from_spec(role_name, active_provider.name, active_model)
+                candidates = [(t.provider, t.spec) for t in milestone_targets()
+                              if t != current and t not in attempted_writers]
+            return [FallbackTarget(*c) for c in select(candidates)]
 
+        primary_allowed = (provider.name, role.model) in eligible
         remaining_fallbacks = writer_fallbacks()
         following_auth_failure = False
         last_non_auth: tuple[CLIResult, str] | None = prior_failure
@@ -1958,6 +2035,13 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     continue
                 return fb
             return None
+
+        if not primary_allowed:
+            substitute = _pop_next_fallback()
+            if substitute is None:
+                return CLIResult("error", 1, "", "No available fallback", 0, []), f"{provider.name}:{role.model}"
+            active_provider = provider = cfg.providers[substitute.provider]
+            active_model = substitute.model
 
         while True:
             if review_call:
@@ -2017,6 +2101,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 old_target = f"{active_provider.name}/{active_model}"
                 active_provider = reassigned.provider
                 active_model = reassigned.model
+                if not select([(active_provider.name, active_model)]):
+                    return CLIResult("error", 1, "", "No available fallback", 0, []), f"{active_provider.name}:{active_model}"
                 if milestone_targets is not None:
                     # A new lock replaces the whole plan, including its remaining fallbacks.
                     # Never turn a previous authentication failure into a second paid attempt.
@@ -2835,7 +2921,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         prompt = self._with_output_language(run_id, prompt)
         targets = [(provider, model)] + [(fb.provider, fb.model) for fb in fallback]
         res: CLIResult | None = None
-        for name, target_model in targets:
+        for name, target_model in self._candidate_filter(run_id, cfg, artifact_key)(targets):
             if name not in cfg.providers:
                 continue
             active = cfg.providers[name]
@@ -2865,15 +2951,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
 
     def _guided_launch_selection(self, run_id: str) -> dict[str, Any]:
         """Payload of the run's latest ``guided_launch_selection`` event; {} when absent or unreadable."""
-        for event in reversed(self.store.get_events(run_id, limit=-1)):
-            if event["kind"] != "guided_launch_selection":
-                continue
-            try:
-                payload = json.loads(event.get("payload_json") or "{}")
-            except (TypeError, ValueError):
-                return {}
-            return payload if isinstance(payload, dict) else {}
-        return {}
+        return next(self._launch_selections(run_id), {})
 
     def _run_scene_table(self, run_id: str) -> scene_mode.SceneTable | None:
         scenes = self._guided_launch_selection(run_id).get("scenes")

@@ -4,12 +4,16 @@ import { readProjectCache, refreshProjectCache, writeProjectCache } from './proj
 import { RefreshCw, Search } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import type { BatonApiClient } from '../../api/client';
+import { useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
+import { isConfirmedSubscriptionProvider } from '../../lib/launchPolicy';
+import { activeCooldowns, buildProviderQuotaView, formatChannelStatus } from '../../lib/providerQuota';
 import type { CustomPricingUpdate, PricingModelEntry, PricingStatusResponse } from '../../types/graph';
 import { Badge, type BadgeProps } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Modal } from '../ui/Modal';
+import { Sheet } from '../ui/Sheet';
 import { formatUnitPrice } from '../inspector/billingFormat';
 
 const MODELS_PER_PAGE = 32;
@@ -35,14 +39,17 @@ function parseRate(value: string): number | null {
 }
 
 export function ProjectPricing({ client, onClose, pendingChange, id, nested }: {
-  client: Pick<BatonApiClient, 'getPricing' | 'syncPricing' | 'saveCustomPricing'>;
+  client: Pick<BatonApiClient, 'getPricing' | 'syncPricing' | 'saveCustomPricing'>
+    & Partial<Pick<BatonApiClient, 'cachedQuotas'>>;
   pendingChange: RefObject<Promise<void> | null>;
   onClose?: () => void;
   /** Set when the dialog is the settings landing target. */
   id?: string;
   nested?: boolean;
 }) {
-  const { locale, messages: { pricing: copy } } = useI18n();
+  const { locale, messages } = useI18n();
+  const copy = messages.pricing;
+  const quotaCopy = messages.guided.quota;
   const project = readProjectCache(client);
   const [catalog, setCatalog] = useState(() => project.pricing);
   const [operation, setOperation] = useState<'sync' | 'write' | null>(null);
@@ -56,6 +63,14 @@ export function ProjectPricing({ client, onClose, pendingChange, id, nested }: {
   const loading = !catalog && feedback === null;
   const syncing = operation === 'sync';
   const busy = loading || operation !== null;
+  // Pricing rows are model-level; channel billing domains and quota summaries come from cached provider quotas.
+  const cooldowns = client.cachedQuotas?.() ?? [];
+  const nowSec = useLiveClock(cooldowns.length > 0);
+  const providerQuotas = activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec })).map(entry => ({
+    provider: entry.provider,
+    subscription: isConfirmedSubscriptionProvider(entry.provider),
+    summary: [formatChannelStatus(entry, locale, nowSec), entry.summary].filter(Boolean).join(' · '),
+  }));
 
   useEffect(() => {
     let active = true;
@@ -203,6 +218,24 @@ export function ProjectPricing({ client, onClose, pendingChange, id, nested }: {
         {feedback === 'saveFailed' && <p className="pricing-modal__error" role="alert">{copy.saveFailed}</p>}
         {feedback === 'saved' && <Badge variant="secondary" role="status" className="pricing-modal__saved">{copy.saved}</Badge>}
 
+        {providerQuotas.length > 0 && (
+          <section className="pricing-modal__quotas" aria-label={quotaCopy.sectionTitle}>
+            <h4 className="pricing-modal__quotas-title">{quotaCopy.sectionTitle}</h4>
+            <ul className="pricing-modal__quota-list">
+              {providerQuotas.map((row) => (
+                <li key={row.provider} className="pricing-modal__quota-row" data-provider={row.provider}
+                  data-billing-domain={row.subscription ? 'subscription' : 'metered'}>
+                  <code>{row.provider}</code>
+                  <Badge variant={row.subscription ? 'secondary' : 'outline'}>
+                    {row.subscription ? (locale === 'zh' ? '套餐' : 'Plan') : (locale === 'zh' ? '按量' : 'Metered')}
+                  </Badge>
+                  <span className="pricing-modal__quota-summary">{row.summary}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         {!loading && catalog && (
           <>
             <div className="pricing-modal__search">
@@ -323,5 +356,9 @@ export function ProjectPricing({ client, onClose, pendingChange, id, nested }: {
         </div>}
       </div>
   );
-  return onClose ? <Modal open nested={nested} title={copy.title} onClose={onClose}>{content}</Modal> : content;
+  if (!onClose) return content;
+  if (typeof document === 'undefined') {
+    return <Modal open nested={nested} title={copy.title} onClose={onClose}>{content}</Modal>;
+  }
+  return <Sheet open nested={nested} onClose={onClose} title={copy.title}>{content}</Sheet>;
 }

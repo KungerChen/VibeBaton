@@ -1,11 +1,14 @@
 import { formatDurationSec } from '../../engine/liveClock';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
+import {
+  activeCooldowns, buildProviderQuotaView, cooldownRemainingSec, formatCountdownLabel, formatResetClock,
+  type ChannelCooldown,
+} from '../../lib/providerQuota';
 import type { ProviderQuotaEntry } from '../../types/graph';
 
-export type QuotaRowInput = Record<string, unknown> | ProviderQuotaEntry;
-
-export type NormalizedQuotaKind = 'billing_exhausted' | 'reset_window' | 'cooldown';
+export type QuotaRowInput = ProviderQuotaEntry | Record<string, unknown>;
+export type NormalizedQuotaKind = ChannelCooldown['kind'];
 
 export interface NormalizedProviderQuota {
   provider: string;
@@ -16,28 +19,16 @@ export interface NormalizedProviderQuota {
   summary: string;
 }
 
-const BILLING_VISIBILITY_SEC = 86_400;
+export { formatResetClock };
 
-function readFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-/** Local 24-hour clock for a quota reset timestamp, adding MM-DD when > 12h on another day. */
-export function formatResetClock(epochSec: number, nowSec?: number): string {
-  const target = new Date(epochSec * 1000);
-  const hh = String(target.getHours()).padStart(2, '0');
-  const mm = String(target.getMinutes()).padStart(2, '0');
-  const hhmm = `${hh}:${mm}`;
-  if (nowSec === undefined) return hhmm;
-  const now = new Date(nowSec * 1000);
-  const sameDay =
-    target.getFullYear() === now.getFullYear()
-    && target.getMonth() === now.getMonth()
-    && target.getDate() === now.getDate();
-  if (sameDay || epochSec - nowSec <= 43_200) return hhmm;
-  const mon = String(target.getMonth() + 1).padStart(2, '0');
-  const day = String(target.getDate()).padStart(2, '0');
-  return `${mon}-${day} ${hhmm}`;
+function toNormalizedQuota(entry: ChannelCooldown, nowSec: number): NormalizedProviderQuota {
+  const billing = entry.kind === 'billing_exhausted';
+  return {
+    provider: entry.provider, displayName: formatProviderDisplay(entry.provider),
+    kind: entry.kind, targetSec: billing ? null : entry.until,
+    remainingSec: cooldownRemainingSec(entry, nowSec),
+    summary: entry.summary,
+  };
 }
 
 /** Return active provider quota entries ordered deterministically by provider name. */
@@ -45,59 +36,18 @@ export function activeProviderQuotas(
   quotas: readonly QuotaRowInput[] | null | undefined,
   nowSec: number,
 ): NormalizedProviderQuota[] {
-  if (!quotas || quotas.length === 0) return [];
-  const active: NormalizedProviderQuota[] = [];
-  for (const rawRow of quotas) {
-    const row = rawRow as Record<string, unknown>;
-    const provider = typeof row.provider === 'string' ? row.provider.trim() : '';
-    if (!provider) continue;
-    const quotaKind = typeof row.quota_kind === 'string' ? row.quota_kind : 'unknown';
-    const cooldownUntil = readFiniteNumber(row.cooldown_until) ?? 0;
-    const resetAt = readFiniteNumber(row.reset_at);
-    const lastRateLimitAt = readFiniteNumber(row.updated_at) ?? readFiniteNumber(row.last_rate_limit_at);
-    const summary = typeof row.rate_limit_summary === 'string' ? row.rate_limit_summary.trim() : '';
-    const displayName = formatProviderDisplay(provider);
-
-    if (quotaKind === 'billing_exhausted') {
-      const recentlyHit = lastRateLimitAt !== null && nowSec - lastRateLimitAt < BILLING_VISIBILITY_SEC;
-      if (cooldownUntil > nowSec || recentlyHit) {
-        active.push({
-          provider,
-          displayName,
-          kind: 'billing_exhausted',
-          targetSec: null,
-          remainingSec: 0,
-          summary,
-        });
-      }
-      continue;
-    }
-
-    if (resetAt !== null && resetAt > nowSec) {
-      active.push({
-        provider,
-        displayName,
-        kind: 'reset_window',
-        targetSec: resetAt,
-        remainingSec: Math.max(0, Math.ceil(resetAt - nowSec)),
-        summary,
-      });
-      continue;
-    }
-
-    if (cooldownUntil > nowSec) {
-      active.push({
-        provider,
-        displayName,
-        kind: 'cooldown',
-        targetSec: cooldownUntil,
-        remainingSec: Math.max(0, Math.ceil(cooldownUntil - nowSec)),
-        summary,
-      });
-    }
-  }
-  active.sort((a, b) => a.provider.localeCompare(b.provider));
-  return active;
+  const numeric = (value: unknown) => typeof value === 'number' ? value : null;
+  const cooldowns = quotas?.map((row): ProviderQuotaEntry => ({
+    provider: typeof row.provider === 'string' ? row.provider : '',
+    cooldown_until: numeric(row.cooldown_until) ?? 0,
+    consecutive_429s: numeric(row.consecutive_429s) ?? 0,
+    reset_at: numeric(row.reset_at),
+    updated_at: numeric(row.updated_at),
+    last_rate_limit_at: numeric(row.last_rate_limit_at),
+    quota_kind: typeof row.quota_kind === 'string' ? row.quota_kind : '',
+    rate_limit_summary: typeof row.rate_limit_summary === 'string' ? row.rate_limit_summary : '',
+  }));
+  return activeCooldowns(buildProviderQuotaView({ cooldowns, nowSec })).map(entry => toNormalizedQuota(entry, nowSec));
 }
 
 export function formatQuotaPillText(entry: NormalizedProviderQuota, locale: Locale, nowSec: number): string {
@@ -116,11 +66,11 @@ export function formatQuotaDrawerText(entry: NormalizedProviderQuota, locale: Lo
   if (entry.kind === 'billing_exhausted') {
     return copy.drawerBilling(entry.displayName);
   }
-  const remaining = formatDurationSec(entry.remainingSec, locale, true);
   if (entry.kind === 'reset_window' && entry.targetSec !== null) {
+    const remaining = formatDurationSec(entry.remainingSec, locale, true);
     return copy.drawerWaitingReset(entry.displayName, remaining, formatResetClock(entry.targetSec, nowSec));
   }
-  return copy.drawerCooldown(entry.displayName, remaining);
+  return formatCountdownLabel(entry.displayName, entry.remainingSec, locale);
 }
 
 export interface QuotaStatusSectionProps {

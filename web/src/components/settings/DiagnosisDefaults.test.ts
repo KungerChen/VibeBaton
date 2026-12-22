@@ -5,6 +5,7 @@ import { BatonApiClient, type RolesConfigResponse, type UnattendedClient } from 
 import type { DiagnosisConfigResponse, DiagnosisModelOption, DiagnosisSettings } from '../../api/diagnosis';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import type { ProviderQuotaEntry } from '../../types/graph';
 import { collectElements, findAncestor, propsOf, stubTestDom, type TestElement } from '../../testSupport/reactDom';
 import { BUILTIN_MODEL_CATALOG } from '../guided/GuidedSetupStep';
 import { SettingsCentre, type SettingsCentreProps } from './SettingsCentre';
@@ -31,6 +32,7 @@ async function mount({
   workspace,
   defaults,
   setUnattendedConfig,
+  quotas = [],
 }: {
   locale?: Locale;
   initial?: DiagnosisSettings;
@@ -39,6 +41,7 @@ async function mount({
   workspace?: { path: string; generation: number };
   defaults?: Partial<RolesConfigResponse>;
   setUnattendedConfig?: UnattendedClient['setUnattendedConfig'];
+  quotas?: ProviderQuotaEntry[];
 } = {}) {
   let stored = { ...initial };
   const writes: unknown[] = [];
@@ -61,6 +64,7 @@ async function mount({
   const client = new BatonApiClient('', fetchImpl as unknown as typeof fetch);
   client.mode = 'local';
   Object.assign(client, { setUnattendedConfig });
+  vi.spyOn(client, 'cachedQuotas').mockReturnValue(quotas);
   vi.spyOn(client, 'getRolesConfig').mockImplementation(async () => ({
     config_path: CONFIG_PATH, budget_profile: 'balanced', model_catalog: [], providers: {}, roles: {}, ...defaults,
   }));
@@ -471,6 +475,27 @@ describe('DiagnosisDefaults in the project settings', () => {
     assert(dshRow);
     await act(async () => { (propsOf(dshRow).onClick as () => void)(); });
     expect(writes).toEqual([{ auto_on_failure: true, auto_apply: false, model: 'dsh_qianwen:qwen-max' }]);
+  });
+
+  test('cached channel cooldowns sort that provider after the others', async () => {
+    const availableModels: DiagnosisModelOption[] = [
+      { provider: 'claude_sub', model: 'opus', effort: 'high', spec: 'claude_sub:opus@high', label: 'Claude Opus' },
+      { provider: 'codex_sub', model: 'gpt-6.2-sol', effort: 'max', spec: 'codex_sub:gpt-6.2-sol@max', label: 'GPT 6.2 Sol' },
+    ];
+    const { toggleModelPicker, modelRows } = await mount({
+      initial: { auto_on_failure: true, auto_apply: false, model: null },
+      availableModels,
+      quotas: [{
+        provider: 'claude_sub', cooldown_until: Date.now() / 1000 + 600, consecutive_429s: 1,
+        reset_at: null, quota_kind: 'window_cooldown', rate_limit_summary: '',
+      }],
+    });
+    await toggleModelPicker();
+    const options = modelRows().filter((el) => el.getAttribute('data-model-picker-option'));
+    expect(options.map((el) => el.getAttribute('data-model-picker-option')))
+      .toEqual(['codex_sub:gpt-6.2-sol@max', 'claude_sub:opus@high']);
+    expect(options.at(-1)?.textContent).toContain(MESSAGES.en.modelPicker.cooldown);
+    expect(options[0].textContent).not.toContain(MESSAGES.en.modelPicker.cooldown);
   });
 });
 

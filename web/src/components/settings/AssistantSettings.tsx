@@ -1,8 +1,11 @@
 import './AssistantSettings.css';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useLiveClock } from '../../engine/liveClock';
 import { useI18n } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { activeCooldowns, buildProviderQuotaView } from '../../lib/providerQuota';
 import { assistantApi, assistantModelsFromError, type AssistantApiClient } from '../assistant/api';
+import { useAssistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import {
   DEFAULT_MEMORY_INJECT_CHARS, tierFromDecision,
@@ -269,6 +272,24 @@ export function AssistantSettings({
   client, openCodeClient, running = false, onProfileSaved, onToast,
 }: AssistantSettingsProps) {
   const { locale } = useI18n();
+  const assistantState = useAssistantStore();
+  const quotaCooldowns = Object.values(assistantState.quotas).flatMap((entry) => {
+    const quota = entry?.quota;
+    return quota ? [{
+      provider: quota.provider, cooldown_until: quota.cooldown_until ?? 0, consecutive_429s: 0,
+      reset_at: null, quota_kind: 'window_cooldown', rate_limit_summary: '',
+    }] : [];
+  });
+  const rawNowSec = Date.now() / 1000;
+  const clockSec = useLiveClock(
+    activeCooldowns(buildProviderQuotaView({ cooldowns: quotaCooldowns, nowSec: rawNowSec })).length > 0,
+  );
+  const nowSec = Math.max(clockSec, rawNowSec);
+  const sortContext = {
+    cooldownProviders: activeCooldowns(buildProviderQuotaView({ cooldowns: quotaCooldowns, nowSec }))
+      .map((entry) => entry.provider),
+    nowSec,
+  };
   const copy = ASSISTANT_STRINGS[locale];
   const settings = copy.settings;
   const effortNames = MESSAGES[locale].settings.effortNames as Record<string, string>;
@@ -816,6 +837,7 @@ export function AssistantSettings({
               ariaLabel={copy.model}
               value={draft.cli.model}
               options={cliModelOptions}
+              sortContext={sortContext}
               onChange={(value) => {
                 const model = selectedCli.models.find((option) => option.id === value);
                 if (model && model.id !== draft.cli.model) chooseCliModel(model);
@@ -918,6 +940,7 @@ export function AssistantSettings({
             ariaLabel={copy.model}
             value={draft.api.model}
             options={apiModelOptions}
+            sortContext={sortContext}
             onChange={(value) => {
               const model = apiModels.find((option) => option.id === value);
               if (model && model.id !== draft.api.model) chooseApiModel(model);
