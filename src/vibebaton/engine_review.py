@@ -635,7 +635,7 @@ class ReviewMixin:
 
         async with self._merge_lock:
             # A task without a review has no v1 review ledger to recover its writer from.
-            if not state.review_required and self._phase_stopped(rid):
+            if not state.review_required and (self._phase_stopped(rid) or self._waiting_sibling(rid, spec.id)):
                 _engine.git_ops.seal_candidate_ref(self.repo_path, state.candidate)
                 self.store.log_event(rid, "phase_task_sealed", task_id=spec.id, milestone_id=milestone_id,
                                      payload=asdict(state))
@@ -1460,7 +1460,7 @@ class ReviewMixin:
                 raise _engine.SchemaValidationError("Confirmed bindings changed during review")
             if parts and not (isinstance(change, _engine.ReviewFailure) and change.unavailable):
                 try:
-                    parts.verify(getattr(change, "summary", None))
+                    parts.verify(result.text)
                 except SplitError as exc:
                     change = _engine.ReviewFailure(request, str(exc), change.artifact_key, unavailable=True)
             updated = self.store.commit_repair(

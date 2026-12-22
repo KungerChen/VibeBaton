@@ -30,48 +30,7 @@ CRITERIA = tuple(CriterionRef(f.criterion, "f" * 64, n, f.suggested_fix)
 COVERAGE = Coverage(CRITERIA[0], "python -m unittest test_preserve_A")
 
 
-def scripted_context(previous=None, *, number=17, node=TASK, tasks=(), impacts=None,
-                     blocks=1, suspicious=("H1",), correction=0):
-    state = awaiting_review(number, previous, node=node)
-    suite = replace(state.gate_suite, receipt_ids=("G1",))
-    refs = tuple(EvidenceRef(f"H{i}", "change", f"C{number}/diff/{i}") for i in range(1, blocks + 1))
-    refs += (EvidenceRef("G1", "gate", f"C{number}/gate/1"), EvidenceRef("F1", "file", f"C{number}/src"))
-    evidence = CandidateEvidence(state.candidate, refs, suite, {"G1": COVERAGE}, bool(blocks), suspicious)
-    state = replace(state, gate_suite=suite)
-    selection = select_required_issues(state, evidence, impacts or {}, tasks)
-    request = replace(state.pending.request, evidence=refs, required_issue_ids=selection.required_issue_ids,
-                      reused=selection.reused, correction=correction)
-    state = replace(state, pending=Pending("review", request))
-    return ReviewContext(state, request, "task_reviewer", f"raw-{number}", CRITERIA, evidence, impacts or {}, tasks)
-
-
-def c17_context(**kwargs):
-    first = awaiting_review(16)
-    return scripted_context(apply_review(first, initial_review(first)), **kwargs)
-
-
-def golden_review():
-    return {
-        "target_id": "M1-T05", "candidate_id": "C17", "verdict": "MINOR_FIX",
-        "summary": "内置预设已能升级，外部预设仍会被覆盖。",
-        "blocking_issues": [], "delta_result": "related",
-        "issue_checks": [
-            {"id": "B001", "result": "resolved", "refs": ["H1", "G1"],
-             "evidence": "H1 保留内置代表型号的解析，内置预设用例通过。"},
-            {"id": "B002", "result": "open", "refs": ["H1"],
-             "evidence": "H1 的条件没有判断来源，外部副本仍进入升级路径。"},
-        ],
-        "change_checks": [
-            {"id": "H1", "issue_ids": ["B001", "B002"], "result": "related",
-             "evidence": "该条件决定两类预设的解析。"}
-        ],
-        "nitpicks": [],
-    }
-
-
-def initial_pass():
-    return dict(golden_review(), verdict="PASS", summary="Both presets preserved", delta_result="not_applicable",
-                issue_checks=[], change_checks=[])
+from tests.test_repair_verdicts import c17_context, golden_review, initial_pass, scripted_context
 
 
 class RepairReviewTests(unittest.TestCase):

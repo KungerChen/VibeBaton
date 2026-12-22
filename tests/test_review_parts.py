@@ -22,8 +22,13 @@ def _has_inherited_ace(path):
     return b"(I)" in subprocess.check_output(["icacls", str(path)])
 
 
+def _read_part_markers(path: Path) -> tuple[str, str, str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return lines[0], "\n".join(lines[1:-1]), lines[-1]
+
+
 class ReviewPartsTests(unittest.TestCase):
-    def test_complete_unicode_packet(self):
+    def test_complete_unicode_packet_and_read_receipt(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         files = {"F1": "中文🙂\r\n" * 300000, "F2": "验" * 190000,
                  "H1": "diff --git a/a b/a\n+中文\ndiff --git a/b b/b\n+🙂"}
@@ -31,16 +36,37 @@ class ReviewPartsTests(unittest.TestCase):
                           ensure_ascii=False, separators=(",", ":"))
         self.assertGreater(len(text), 2_290_000)
         packet = ReviewParts.create(root, text, files)
-        index = json.loads(packet.manifest.read_bytes())
+        manifest_text = packet.manifest.read_text(encoding="utf-8")
+        index = json.loads(manifest_text)
         chunks = [packet.manifest.parent / p["name"] for p in index["parts"]]
         self.assertGreaterEqual(sum(p["source"] == "H1" for p in index["parts"]), 2)
-        data = b"".join(path.read_bytes() for path in chunks)
-        self.assertEqual(data, text.encode())
+        # Random markers must live ONLY in part files, never in manifest or prompt.
+        prompt_text = packet.prompt(4000)
+        for tok in packet.expected_receipt:
+            self.assertNotIn(tok, manifest_text)
+            self.assertNotIn(tok, prompt_text)
+        # Reconstruct byte-for-byte original JSON by stripping head/tail and inserted newlines.
+        restored_chunks = []
+        receipt = []
+        for path, part in zip(chunks, index["parts"]):
+            head, body, tail = _read_part_markers(path)
+            receipt.extend([head, tail])
+            raw_body = body.replace("\n", "") if part["wrapped"] else body
+            restored_chunks.append(raw_body.encode("utf-8"))
+        data = b"".join(restored_chunks)
+        self.assertEqual(data, text.encode("utf-8"))
         self.assertEqual(index["sha256"], hashlib.sha256(data).hexdigest())
         self.assertEqual((packet.manifest.parent / "full.json").read_bytes(), data)
+        # Valid read_receipt passes; missing, out-of-order, or partial receipt rejected.
         packet.verify()
+        packet.verify(json.dumps({"verdict": "PASS", "read_receipt": receipt}))
+        packet.verify("```json\n" + json.dumps({"verdict": "PASS", "read_receipt": receipt}) + "\n```")
         with self.assertRaises(SplitError):
-            packet.verify("没有读取证明")
+            packet.verify(json.dumps({"verdict": "PASS"}))
+        with self.assertRaises(SplitError):
+            packet.verify(json.dumps({"verdict": "PASS", "read_receipt": list(reversed(receipt))}))
+        with self.assertRaises(SplitError):
+            packet.verify(json.dumps({"verdict": "PASS", "read_receipt": receipt[:-1]}))
         for path in (chunks[1], packet.manifest.parent / "full.json", packet.manifest):
             original = path.read_bytes()
             path.write_bytes(b"!" + original[1:])
@@ -67,8 +93,6 @@ class ReviewPartsTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows NTFS ACL check")
     def test_windows_review_dir_inherits_parent_acl(self):
-        # Use Path.mkdir rather than TemporaryDirectory because Python 3.12+
-        # mkdtemp creates a protected DACL without inherited ACEs on Windows.
         test_root = Path(tempfile.gettempdir()) / f"vb-acl-test-{secrets.token_hex(6)}"
         test_root.mkdir(exist_ok=False)
         self.addCleanup(shutil.rmtree, test_root, True)
@@ -94,12 +118,15 @@ class ReviewPartsTests(unittest.TestCase):
             ProviderConfig("claude_no_print", command=["claude", "--model", "{model}"]),
             ProviderConfig("claude_arg", command=["claude", "--print", "--model", "{model}"], prompt_via="arg"),
             ProviderConfig("claude_http", type="http", command=["claude", "-p"]),
+            ProviderConfig("agy_ok", command=["agy", "--model", "{model_name}", "-p", "{prompt}"], prompt_via="arg"),
+            ProviderConfig("agy_http", type="http", command=["agy", "-p", "{prompt}"]),
         )}
         seats = tuple(key + ":model" for key in providers)
-        self.assertEqual(local_lineup(providers, seats), ("local:model", "claude_ok:model"))
+        self.assertEqual(local_lineup(providers, seats), ("local:model", "claude_ok:model", "agy_ok:model"))
         self.assertEqual(local_lineup(providers, ("claude_ok:model",)), ("claude_ok:model",))
+        self.assertEqual(local_lineup(providers, ("agy_ok:model",)), ("agy_ok:model",))
         with self.assertRaises(SplitError):
-            local_lineup(providers, ("remote:model", "codex:model", "claude_no_print:model", "claude_arg:model", "claude_http:model"))
+            local_lineup(providers, ("remote:model", "codex:model", "claude_no_print:model", "claude_arg:model", "claude_http:model", "agy_http:model"))
 
 
 class SplitDispatchTests(EngineHarness):
@@ -114,12 +141,18 @@ class SplitDispatchTests(EngineHarness):
         manifest, = root.glob("review-*/manifest.json")
         data = json.loads(manifest.read_bytes())
         paths = [manifest.parent / p["name"] for p in data["parts"]]
-        raw = b"".join(p.read_bytes() for p in paths)
+        receipt = []
+        raw_chunks = []
+        for p, part in zip(paths, data["parts"]):
+            head, body, tail = _read_part_markers(p)
+            receipt.extend([head, tail])
+            raw_chunks.append((body.replace("\n", "") if part["wrapped"] else body).encode("utf-8"))
+        raw = b"".join(raw_chunks)
         self.assertEqual(json.loads(raw)["approvals"], list(self.sample.approvals))
         if self.tamper:
             paths[-1].write_bytes(b"changed")
-        summary = "已核对 " + hashlib.sha256(b"review:" + raw).hexdigest()
-        return reviews.ReviewIntegrationTests.reply(self, dict(reviews.initial_pass(), summary=summary))
+        payload = dict(reviews.initial_pass(), summary="已核对全部分片", read_receipt=receipt)
+        return reviews.ReviewIntegrationTests.reply(self, payload)
 
     async def test_local_pass(self):
         self.sample = replace(self.sample, approvals=("完整" * 1_145_000,))

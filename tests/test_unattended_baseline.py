@@ -199,8 +199,17 @@ def capture(directory: Path) -> None:
 
 
 class UnattendedBaselineTests(unittest.TestCase):
+    @staticmethod
+    def _load_fixture(case: str) -> Row:
+        raw = json.loads((FIXTURES / f"{case}.json").read_text(encoding="utf-8"))
+        if base_name := raw.get("$base"):
+            base = json.loads((FIXTURES / base_name).read_text(encoding="utf-8"))
+            base.update(raw.get("overrides") or {})
+            return base
+        return raw
+
     def check_case(self, case: str) -> None:
-        expected = json.loads((FIXTURES / f"{case}.json").read_text(encoding="utf-8"))
+        expected = self._load_fixture(case)
         authorization = json.loads((FIXTURES / "repair_authorization.json").read_text(encoding="utf-8"))
         for event in expected["events"]:
             if event["payload"] == {"$ref": "repair_authorization.json"}:

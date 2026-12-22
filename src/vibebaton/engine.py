@@ -84,7 +84,11 @@ from .git_ops import (
 )
 from .attention_delivery import FailureDelivery
 from .notifier import build_deep_link, AttentionEvent, AttentionNotifier, ChannelResult, should_notify
-from .panel_isolation import read_only_cli_flags
+from .panel_isolation import (
+    panel_read_only_command as _panel_read_only_command,
+    panel_read_only_provider as _panel_read_only_provider,
+    read_only_cli_flags,
+)
 from .panel import PANEL_SYNTHESIZED, STAGE_PANEL, build_default_panel_settings, panel_settings_from_plan, run_panel_phase
 from .report import compute_run_limit_state
 from .unattended import unattended_message
@@ -216,58 +220,6 @@ def _scope_candidate_unchanged(
 
 
 # Replace permission switches in the CLI template before inserting the panel's mode.
-_PANEL_CLI_MODES = {
-    "--sandbox": ({"--sandbox", "-s"}, {"--full-auto", "--dangerously-bypass-approvals-and-sandbox"}),
-    "--permission-mode": ({"--permission-mode"}, {"--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"}),
-    "--approval-mode": ({"--approval-mode"}, {"--yolo", "-y"}),
-    "--mode": ({"--mode"}, {"--sandbox", "--no-sandbox", "--dangerously-skip-permissions"}),
-}
-
-
-def _panel_read_only_command(command: list[str], flags: list[str]) -> list[str]:
-    value_options, switches = _PANEL_CLI_MODES[flags[0]]
-    filtered = command[:1]
-    args = iter(command[1:])
-    for arg in args:
-        if arg == "--":
-            filtered.extend((arg, *args))
-            break
-        name, equals, _ = arg.partition("=")
-        if name in value_options:
-            if not equals:
-                next(args, None)
-        elif name not in switches:
-            filtered.append(arg)
-    position = 2 if filtered[1:2] == ["exec"] else 1
-    return [*filtered[:position], *flags, *filtered[position:]]
-
-
-def _panel_read_only_provider(provider: ProviderConfig, flags: list[str]) -> ProviderConfig:
-    """Return a read-only copy of ``provider``; ``agy`` switches to ``stream-json`` over stdin."""
-    if not flags:
-        return provider
-    rewritten = _panel_read_only_command(provider.command, flags)
-    stem = PureWindowsPath(rewritten[0]).stem.lower() if rewritten else ""
-    if stem != "agy" and flags[:2] != ["--mode", "plan"]:
-        return replace(provider, command=rewritten)
-
-    cleaned = rewritten[:1]
-    tail: list[str] = []
-    args = iter(rewritten[1:])
-    for arg in args:
-        if arg == "--":
-            tail = [arg, *args]
-            break
-        name, equals, _ = arg.partition("=")
-        if name in ("-p", "--print", "--prompt", "--input-format", "--output-format"):
-            if not equals:
-                next(args, None)
-        else:
-            cleaned.append(arg)
-    cleaned.extend(("--input-format", "stream-json", "--output-format", "stream-json", *tail))
-    return replace(provider, command=cleaned, prompt_via="stdin")
-
-
 # Planner hint for runs the Guided page launched as a small project (medium/large add nothing).
 _SMALL_PROJECT_MAX_TASKS = 4
 _SMALL_PROJECT_PLAN_RULES = (
@@ -955,6 +907,36 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
     def _phase_stopped(self, run_id: str) -> bool:
         marker = self.store.unattended_snapshot(run_id)
         return bool(marker and phase_state(self.store.get_events(run_id, limit=-1), marker)["limit_pause"])
+
+    def _waiting_sibling(self, run_id: str, task_id: str) -> bool:
+        run = self.store.get_run(run_id)
+        return (
+            bool(run and run["status"] == RunStatus.WAITING_HUMAN)
+            and not self.store.is_stop_requested(run_id)
+            and not self.store.has_task_waiting_decision(run_id, task_id)
+        )
+
+    def _verify_previous_milestone_delivery(self, run_id: str, prev_milestone_id: str, dev_branch: str) -> str | None:
+        prev_state = self.store.get_repair_state(NodeKey(run_id, "milestone", prev_milestone_id))
+        intent = prev_state.merge_intent if prev_state else None
+        expected_target = f"refs/heads/{dev_branch}"
+        if not intent or intent.path != rr.MergePath.DELIVERY or intent.target_ref != expected_target:
+            return f"Previous milestone {prev_milestone_id} has no verified delivery intent targeting {dev_branch}"
+        events = self.store.get_events(run_id, limit=-1)
+        passed_ev = next(
+            (e for e in reversed(events) if e["kind"] == "milestone_passed" and e["milestone_id"] == prev_milestone_id),
+            None,
+        )
+        result_sha = evidence._payload(passed_ev).get("result_sha") if passed_ev else None
+        if not result_sha:
+            return f"Previous milestone {prev_milestone_id} is missing milestone_passed.result_sha"
+        try:
+            facts = git_ops.read_merge_facts(self.repo_path, intent, allow_descendant=True)
+        except GitError as exc:
+            return f"Previous milestone {prev_milestone_id} delivery verification failed: {exc}"
+        if facts is None or facts.result_sha != result_sha:
+            return f"Previous milestone {prev_milestone_id} delivery commit {result_sha} is not on {dev_branch}"
+        return None
 
     async def _stop_if_paused(
         self, run: dict[str, Any] | None, in_flight: Iterable[asyncio.Task[bool]] = (),
@@ -2899,6 +2881,25 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                 )
                             return RunStatus(self.store.get_run(run_id)["status"])
 
+                    if index and self.store.repair_contract(run_id) == Contract.V1:
+                        prev_id = plan.milestones[index - 1].id
+                        chain_err = self._verify_previous_milestone_delivery(run_id, prev_id, dev_branch)
+                        if chain_err:
+                            self.store.log_event(
+                                run_id, "repair_stopped", milestone_id=milestone.id, message=chain_err,
+                                payload={
+                                    "reason": "milestone_delivery_chain_broken",
+                                    "previous_milestone_id": prev_id,
+                                    "dev_branch": dev_branch,
+                                },
+                            )
+                            return await self._fail_milestone(
+                                run_id, milestone.id,
+                                f"{chain_err}. Workspace preserved; use return_handoff_run or start a new run.",
+                                title="Milestone delivery chain broken",
+                                action_hint="Run return_handoff_run to hand off the preserved branch, or start a new run.",
+                            )
+
                     m_branch = m_row["branch_name"]
                     ensure_branch(self.repo_path, m_branch, dev_branch)
                     self.store.update_milestone(run_id, milestone.id, TaskStatus.RUNNING)
@@ -3395,6 +3396,12 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     if (current_run and current_run["status"] == RunStatus.WAITING_HUMAN.value
                             and not waiting_ids and not self.store.list_open_decisions(run_id)):
                         self.store.update_run_status(run_id, RunStatus.RUNNING)
+                        halted_ids -= {
+                            tid for tid in halted_ids
+                            if db_tasks.get(tid, {}).get("status") in (
+                                TaskStatus.RUNNING.value, TaskStatus.GATE_CHECKING.value, TaskStatus.REVIEWING.value,
+                            )
+                        }
 
                 # Unselected failures stay FAILED: not dispatched, and not blocking the selected tasks.
                 parked = failed_ids - set(selected) if selected is not None else set()
@@ -3775,7 +3782,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     actor=current_role, allowed_paths=allowed_paths)
             phase = repair_v1 and self.store.unattended_snapshot(run_id) is not None
             parked = next((e for e in reversed(events) if e["kind"] in ("phase_task_sealed", "phase_task_heal")
-                           and e["task_id"] == spec.id and e["id"] > cycle), None) if phase else None
+                           and e["task_id"] == spec.id and e["id"] > cycle), None) if repair_v1 else None
             writer_returned = resume_writer = False
             if parked and parked["kind"] == "phase_task_sealed":
                 state = rr.decode_state(parked["payload_json"])
@@ -3886,7 +3893,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 # Every retry, step-up and takeover rejoins here before allocating a writer.
                 if phase:
                     await wait_for_settlement(self.store, run_id, self._phase_calls)
-                if phase and self._phase_stopped(run_id):
+                if (phase and self._phase_stopped(run_id)) or (repair_v1 and self._waiting_sibling(run_id, spec.id)):
                     if writer_returned or resume_writer:
                         candidate = candidate or seal_writer()
                         git_ops.seal_candidate_ref(self.repo_path, candidate)
@@ -4132,7 +4139,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 if repair_v1:
                     # A paid writer needs a sealed candidate before the next
                     # review can pause. An ordinary user pause still wins.
-                    self._check_repair_control(run_id, settling=True)
+                    if not self._waiting_sibling(run_id, spec.id):
+                        self._check_repair_control(run_id, settling=True)
                     self.store.update_task(run_id, spec.id, status=TaskStatus.GATE_CHECKING)
                     # Even an unchanged HEAD must run its first gate on a sealed, isolated checkout.
                     candidate = seal_writer()

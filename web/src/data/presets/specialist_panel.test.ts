@@ -2,10 +2,10 @@ import { expect, test } from 'vitest';
 import { simulateGraph, validateGraph } from '../../engine/localSimulator';
 import { SCENARIOS } from '../../types/graph';
 import { specialist_panel } from './specialist_panel';
-import snapshot from './__tests__/before-migration.json';
+import raw from '../../../../presets/specialist_panel.baton.json';
 
 test('specialist_panel matches the repository preset', () => {
-  expect(specialist_panel).toStrictEqual(snapshot.specialist_panel);
+  expect(specialist_panel).toStrictEqual(raw);
 });
 
 test('specialist_panel validates as a panel preset with eight nodes', () => {

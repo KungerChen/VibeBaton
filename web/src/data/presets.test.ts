@@ -1,10 +1,21 @@
 import { expect, test } from 'vitest';
 import { PRESET_REGISTRY } from './presets';
-import snapshot from './presets/__tests__/before-migration.json';
+import starterPreset from '../../../presets/starter_2tier.baton.json';
 import { loadPreset } from './presets/loadPreset';
 
-test('注册表包含迁移前的全部八个预设', () => {
-  expect(PRESET_REGISTRY.map(graph => graph.id).sort()).toStrictEqual(Object.keys(snapshot).sort());
+const EXPECTED_PRESET_IDS = [
+  'claude_only_3tier',
+  'codex_only_3tier',
+  'deepseek_bulk_factory',
+  'flagship_4tier',
+  'review_only_audit',
+  'solo_coder_3tier',
+  'specialist_panel',
+  'starter_2tier',
+];
+
+test('注册表包含全部八个内置预设', () => {
+  expect(PRESET_REGISTRY.map(graph => graph.id).sort()).toStrictEqual(EXPECTED_PRESET_IDS);
 });
 
 test.each([
@@ -14,5 +25,5 @@ test.each([
   { cost_tier: 'unknown' },
   { edges: [{ id: 'broken', source: 'plan', target: 'missing' }] },
 ])('加载时拒绝无效预设 %j', change => {
-  expect(() => loadPreset('starter_2tier', { ...snapshot.starter_2tier, ...change })).toThrow(/starter_2tier/);
+  expect(() => loadPreset('starter_2tier', { ...starterPreset, ...change })).toThrow(/starter_2tier/);
 });
