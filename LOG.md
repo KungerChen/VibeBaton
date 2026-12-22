@@ -7373,3 +7373,16 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - `python scripts/gen_studio_locations.py --check`、`npm.cmd --prefix web run typecheck`、`npm.cmd --prefix web test`、`npm.cmd --prefix web run build -- --configLoader runner` 全绿；
 - `python -B -X utf8 scripts/size_budget.py --base 692453e3 --max-net-production 2400 --max-net-total 5600 --max-bundle-gzip 625506 --file-growth src/vibebaton/web_server.py=200 --file-growth src/vibebaton/engine.py=200` 通过（生产 `+2,227`，测试 `+2,887`，合计 `+5,114`，首屏主包 gzip `595,759` 字节，`web_server.py` 与 `engine.py` 均 `<= 200`）；
 - `python -I -B -X utf8 scripts/run_wsl_regression.py --standalone --ref feat/step6-phase36` 全量回归见合入验收回执。
+
+<a id="20261221-204018-model-picker-groups"></a>
+## 2026-12-21 模型选择器分组标题重做，助手里能看清渠道
+
+**目的**：用户反馈助手模型下拉的分类不清楚。原标题与模型 ID 同字号、同灰色、同缩进，滚动后还会消失。
+
+**改动**：`ModelPicker.tsx/.css` 的分组标题改为正文色加粗、滚动时吸顶，组间加分隔线；新增可选字段 `groupDetail`，在标题右侧以次要色显示，放不下时截断，悬停看全文。`AssistantToolbar.tsx` 把数据去向（CLI 工具名或 API 域名）从组名拆到 `groupDetail`，搜索仍能按它匹配。`AssistantRoot.test.ts` 的一条断言随结构更新。
+
+**决策原因**：样式改在共用组件，不在助手里单独覆盖，因此设置页和节点编辑器的同款下拉一起变化。数据去向保留而不删，因为它说明内容发到哪里。列表由 grid 改为块级，因为网格项的吸顶范围只有自己那一行。
+
+**验证**：前端全量 228 个文件、3,702 条用例通过，`tsc --noEmit` 0 错误。用示例数据渲染 ModelPicker 并做无头 Chrome 截图，确认深浅主题、滚动吸顶、键盘上移不被标题遮挡和长名称截断。未在运行中的 Studio 里用真实模型列表验证，未跑 Python 回归（无 Python 改动）。
+
+**审核与提交**：用户在可交互示例（真实组件、新旧版本切换）里审核通过。代码提交 `e76383c3`。
