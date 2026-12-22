@@ -82,7 +82,6 @@ function launchMessages(locale: Locale) {
       `${role} is using fallback ${fallback} because ${provider} is not ready.`,
       `${role} 的主工具 ${provider} 未就绪，本次运行改用备用 ${fallback}。`,
     ),
-    activeRun: text('A build is already active.', '已有施工正在进行。'),
     flowLean: text(
       'Lean flow: one model builds it and another reviews it, with no separate planning step. The checks and your final sign-off still run.',
       '精简流程：跳过规划，直接施工与审查，测试和验收照常。',
@@ -527,7 +526,6 @@ function lineupMessages(locale: Locale) {
     effort: text('Thinking effort', '思考强度'),
     defaultModel: text('Tool default', '工具默认'),
     preset: text('Workflow preset', '工作流预设'),
-    useRecommendation: text('Use recommended team', '使用推荐阵容'),
     save: text('Apply team', '应用阵容'),
     cancel: text('Cancel', '取消'),
     unavailable: text('This selection is not ready.', '此选项尚未就绪。'),
@@ -629,7 +627,6 @@ function recommendationMessages(locale: Locale) {
       medium: text('medium-sized', '中型'),
       large: text('large', '大型'),
     },
-    unknownSize: text('Size not specified', '未指定规模'),
     unknownReason: text('Review the recommended workflow and team.', '请检查推荐的工作流和阵容。'),
     mode: text('Workflow', '工作流'),
     interactive: text('Interactive', '交互模式'),
@@ -680,7 +677,6 @@ function recommendationMessages(locale: Locale) {
       'Source & Safety': text('Source & Safety', '事实与严谨性'),
     } as Record<string, string>,
     substitutions: text('Provider substitutions', '服务商替换'),
-    previousTeam: text('Previous team retained', '已保留原阵容'),
     sizeChanged: text('Project size changed', '项目规模已变化'),
     headlines: {
       small_eco: text(
@@ -829,7 +825,6 @@ function guidedM3Messages(locale: Locale) {
     },
     brainstorm: {
       respondingModel: text('Responded with', '实际回复模型'),
-      requestedModel: text('Requested model', '请求的模型'),
       modelUnknown: text('Model not reported', '未报告模型'),
       offlineGuard: text(
         'The model did not reply this time; the blueprint keeps the previous round.',
@@ -837,7 +832,6 @@ function guidedM3Messages(locale: Locale) {
       ),
       retry: text('Try again', '重试'),
       retrying: text('Retrying...', '正在重试……'),
-      preservedDraft: text('Your current draft is preserved.', '当前草稿已保留。'),
       stale: sessionChanged,
       workspaceChanged: text(
         'The workspace changed. Reopen the original project before sending again.',
@@ -930,7 +924,6 @@ function guidedM3Messages(locale: Locale) {
       ),
       gateFailed: text('After integrating with the latest base, the checks below failed.', '与最新基准整合后，以下检查未通过。'),
       baseMoved: text('The base changed during approval. Retry to check the latest commit.', '验收期间基准分支发生变化，请重试以检查最新提交。'),
-      branchMoved: text('The run changed during approval. Refresh it before trying again.', '验收期间运行发生变化，请刷新后重试。'),
       dirty: text('Commit or stash workspace changes before approval.', '验收前请提交或暂存工作区改动。'),
     },
     session: {
@@ -1261,11 +1254,8 @@ function settingsMessages(locale: Locale) {
       doctorItem: text('baton.toml entry: {name}', 'baton.toml 配置项：{name}'),
       testResult: text('Test result', '测试结果'),
       rolesAndModels: text('Roles and models', '角色与模型'), diagnosis: guided.diagnosis.title,
-      projectNote: text('Saved to .baton/baton.toml in this repository and used by later runs.', '保存到本仓库的 .baton/baton.toml，后续运行都会使用。'),
       role: text('Role', '角色'),
       limitsSummaryNone: text('No limits', '未设上限'),
-      limitsEdit: text('Edit limits', '修改上限'),
-      deviceData: text('This device', '本机'),
       lineups: text('Saved lineups', '已保存的阵容'), pricing: text('Model pricing', '模型单价'),
       pricingHelp: text('Price per million tokens, used only for Studio cost estimates; it does not change what providers charge.', '每百万 Token 单价，只用于 Studio 估算费用，不影响各家实际计费。'),
       autoTeam: text('Auto-assemble panel specialists', '专家会诊自动组队'),
@@ -1626,7 +1616,6 @@ function signOffSummaryMessages(locale: Locale) {
       technical: text('Technical details and revision history', '技术细节与修订历史'),
       undo: text('Undo in revision history', '到修订历史中撤销'),
     },
-    rollbackHint: text('Available after approval while no newer commits land on your main branch.', '合并后可用，主分支产生新提交后将锁定。'),
     rollbackConfirm: text(
       'Roll back this merge? Your main branch returns to where it was before approval. Click Roll Back again to confirm, or press Esc to cancel.',
       '确定回滚本次合并？主分支将恢复至批准前状态。再次点击「回滚」确认，按 Esc 取消。',
@@ -1636,7 +1625,6 @@ function signOffSummaryMessages(locale: Locale) {
       '已合并到主分支。在主分支有新提交前可随时回滚，初始备份标签也将保留。',
     ),
     revisedDone: text('Sent back with your notes. The run is paused until you resume it.', '已附意见退回，运行已暂停。'),
-    rolledBackDone: text('Rolled back. Your main branch is back where it was before approval.', '已回滚，主分支已恢复到批准前的状态。'),
     kpiTests: text('Tasks completed', '完成的任务'),
     kpiFiles: detail.changedFiles,
     kpiCost: text('Total spend', '本次总花费'),
@@ -1653,13 +1641,11 @@ function signOffSummaryMessages(locale: Locale) {
     ),
     interventionNone: text('fully unattended', '全程无人值守'),
     interventionExcludesNote: text('Excludes files edited or Git commands run outside Studio', '不含在 Studio 外手动改文件或操作 Git'),
-    workspaceLocation: text('Project folder', '项目文件夹'),
     openFolder: text('Open folder', '打开项目文件夹'),
     openFile: text('Open', '打开'),
     revealFile: text('Locate', '定位目录'),
     openFailed: text('Could not open this path locally.', '本地无法打开该路径，请确认文件是否仍存在。'),
     deliverablesTitle: text('What was built', '最终交付成果'),
-    deliverablesEmpty: text('No task deliverables reported yet.', '暂未上报细分任务成果。'),
     originalRecords: text('Original records', '原始记录'),
     sectionVerdict: text('Verdict', '结论'),
     sectionEvidence: text('Evidence', '证据'),
@@ -1737,12 +1723,7 @@ function attentionMessages(locale: Locale) {
     approve: text('Approve', '批准'),
     reject: text('Reject', '拒绝'),
     resume: text('Resume', '恢复运行'),
-    viewBattleReport: text('View Battle Report', '查看战报'),
-    enableDesktopAlerts: text('Enable desktop alerts', '启用桌面提醒'),
-    notificationsEnabled: text('Desktop alerts enabled', '桌面提醒已启用'),
-    notificationsBlocked: text('Desktop alerts blocked', '桌面提醒已被阻止'),
     dismiss: text('Dismiss', '关闭提醒'),
-    rejectNotePlaceholder: text('Reason for rejection', '填写拒绝理由'),
     fallbackDetails: {
       waiting_human: text('The run is waiting for a human decision.', '运行正在等待人工裁决。'),
       ready_for_final_gate: text('All milestones passed and the run is ready for final review.', '全部里程碑已通过，等待验收。'),
@@ -1986,13 +1967,10 @@ function projectDefaultsMessages(locale: Locale) {
       '以下修改将写入当前仓库的 .baton/baton.toml，作为后续运行的默认配置。',
     ),
     budget: launch.confirmBudget,
-    rolesTitle: text('Role defaults', '角色默认配置'),
     provider: text('Provider', '服务商'),
     channel: text('Channel', '渠道'),
     model: text('Model', '模型'),
     effort: text('Effort', '思考强度'),
-    customModelOption: text('Custom model...', '自定义模型…'),
-    customModelInput: text('Custom model ID', '自定义模型名'),
     effortDefault: text('Model default', '模型默认'),
     rolesNote: text(
       'Each role uses these models by default. A model the planner names for a task comes first; Eco and Max quality may switch a single task to a cheaper or stronger model; with only one tool available, effort follows the budget profile.',
@@ -2184,17 +2162,11 @@ function messages(locale: Locale) {
     header: {
       localConnected: text('Local mode', '本地模式'),
       standaloneDemo: text('Standalone demo', '独立演示模式'),
-      languageAria: text('Interface language', '界面语言'),
       guideButton: text('Guide', '教程'),
-      switchToLight: text('Switch to light theme', '切换到浅色模式'),
-      switchToDark: text('Switch to dark theme', '切换到深色模式'),
-      soundButtonAria: text('Liquid sound effects settings', '液体切换音效设置'),
       soundTitle: text('Interface sounds', '界面音效'),
       soundToggleLabel: text('Sound effects', '开启音效'),
       soundVolumeLabel: text('Volume', '音量'),
       soundPreview: text('Preview', '试听'),
-      soundOn: text('On', '已开启'),
-      soundOff: text('Off', '默认关闭'),
       modeReplay: text('Replay', '案例回放'),
       /** Navigation between the workbench and the offline workflow lab. */
       lab: text('Workflow Lab', '工作流实验室'),
@@ -2214,12 +2186,7 @@ function messages(locale: Locale) {
       resizeHint: text('Double-click to reset the pane width.', '双击恢复面板默认宽度。'),
     },
     sidebar: {
-      presetsTitle: text('Presets', '预置工作流'),
       nodePaletteTitle: text('Node palette', '节点面板'),
-      importExportTitle: text('Import / export', '导入与导出'),
-      importButton: text('Import .baton.json', '导入 .baton.json'),
-      exportButton: text('Export JSON', '导出 JSON'),
-      shareButton: text('Share link', '分享链接'),
       validationTitle: text('Validation', '图校验'),
       notValidated: text('Not validated', '未校验'),
       valid: text('Valid', '校验通过'),
@@ -2239,16 +2206,12 @@ function messages(locale: Locale) {
       roleMustBeString: (index: number) =>
         locale === 'en' ? `nodes[${index}].role must be a string` : `第 ${index} 个节点的角色字段必须为字符串`,
       liveRunTitle: text('Live run workflow', '实时运行工作流'),
-      liveRunHint: text('Click to view real milestones & tasks on canvas', '点击查看真实里程碑与任务 DAG'),
       liveRunTasks: (passed: number, total: number) =>
         locale === 'en' ? `${passed}/${total} tasks` : `${passed}/${total} 个任务`,
-      liveRunActiveBadge: text('Live sync', '实时同步'),
     },
     transfer: {
       sectionTitle: text('Save, import & share', '工作流配方与案例分享'),
       sectionSubtitle: text('A recipe (.baton.json) is the workflow itself, saved as a file or link. A run case (.baton-case.json) is a recorded run you can import and replay on the canvas.', '配方（.baton.json）用于保存或分享工作流结构，案例（.baton-case.json）用于导出并在画布回放运行记录。'),
-      recipeBadge: text('Recipe', '配方'),
-      caseBadge: text('Run case', '运行案例'),
       importCard: {
         title: text('Import recipe or case', '导入配方或案例'),
         desc: text('Load a file or paste JSON or a recipe link.', '选择文件、粘贴 JSON 或配方链接。'),
@@ -2445,9 +2408,6 @@ function messages(locale: Locale) {
       tabInspector: text('Inspector', '属性检查'),
       tabTrace: text('Rehearsal & replay trace', '推演与回放轨迹'),
       detailsId: text('ID', '编号'),
-      detailsName: text('Name', '名称'),
-      detailsDifficulty: text('Difficulty', '难度'),
-      detailsDescription: text('Description', '说明'),
       detailsNodes: text('Nodes', '节点数'),
       detailsEdges: text('Edges', '连线数'),
       emptyHint: text('Click a node or edge on the canvas to edit its name, role, model and loop limit.', '点击画布上的节点或连线，可修改名称、角色、模型和循环次数。'),
@@ -2466,13 +2426,9 @@ function messages(locale: Locale) {
       },
       saveHotReload: text('Save to baton.toml (Hot-Reload)', '保存到 baton.toml（热重载）'),
       canvasImmediateNote: text('Edits here change only this Lab recipe, not your project. To change each role\'s default model, go to Settings > Workflow.', '此处修改仅影响实验室配方。如需修改项目默认模型，请前往「设置 → 工作流」。'),
-      demoHotSwapHintPrefix: text('Run ', '本地运行 '),
-      demoHotSwapHintSuffix: text(' locally to hot-swap models', ' 即可实时热切换模型'),
       traceTitle: text('Trace', '执行轨迹'),
       traceAria: text('Simulation trace', '仿真轨迹'),
       noTrace: text('No trace yet.', '暂无轨迹数据。'),
-      liveSectionAria: text('Live run', '实时运行'),
-      liveTitle: text('Live run', '实时运行'),
       reconnecting: text('reconnecting...', '重连中…'),
       runSyncing: text('Loading selected run...', '正在加载选中运行…'),
       runSyncFailed: text('Selected run failed to load. Refresh or choose another run.', '选中运行加载失败，请刷新或切换其他运行。'),
@@ -2487,7 +2443,6 @@ function messages(locale: Locale) {
         locale === 'en' ? `Prompt ${prompt} - Completion ${completion} - Cached ${cached}` : `输入 ${prompt} · 输出 ${completion} · 缓存 ${cached}`,
       billingPerModel: (prompt: string, completion: string) =>
         locale === 'en' ? `Prompt ${prompt} - Completion ${completion}` : `输入 ${prompt} · 输出 ${completion}`,
-      billingExactBadge: text('Exact billing', '精确计费'),
       /** Shown instead of an amount when no call reported a cost, in every cost display. */
       billingNotReported: text('Not reported', '未上报'),
       billingCoverage: (reported: number, total: number) =>
@@ -2499,10 +2454,6 @@ function messages(locale: Locale) {
         locale === 'en' ? `${count} calls` : `${count} 次调用`,
       avgDuration: (avg: string) =>
         locale === 'en' ? `avg ${avg}` : `均耗 ${avg}`,
-      taskDetailHint: text('Click any task row to inspect gates, files, and audit logs', '点击任意任务行可展开门禁、白名单与评审事件详情'),
-      taskDetailTitle: text('Task audit details', '任务审计详情'),
-      taskDetailModel: text('Assigned model', '分配模型'),
-      taskDetailDuration: text('Duration', '耗时'),
       taskDetailCounters: (heal: number, reject: number, escalated: number) =>
         locale === 'en' ? `Fixed and retried itself ${heal} - Sent back by review ${reject} - Handed to a stronger role ${escalated}` : `自愈重试 ${heal} 次 · 评审退回 ${reject} 次 · 升级接管 ${escalated} 次`,
       taskDetailFiles: text('Files it may change', '允许改动的文件'),
@@ -2525,7 +2476,6 @@ function messages(locale: Locale) {
         assignee: text('Assignee', '执行角色'),
       },
       noTasks: text('No tasks yet.', '暂无任务。'),
-      noRuns: text('No runs yet.', '暂无运行记录。'),
       runStatuses: {
         PLANNING: text('Planning', '规划中'),
         IN_PROGRESS: text('In progress', '进行中'),
@@ -2549,7 +2499,6 @@ function messages(locale: Locale) {
         ESCALATED: text('Escalated', '已升级'),
         UNKNOWN: text('Unknown', '未知状态'),
       } as Record<string, string>,
-      eventLogTitle: text('Event log', '事件日志'),
       eventLogAria: text('Run event log', '运行事件日志'),
       mergeConflictEventKinds: {
         merge_conflict_detected: text('Merge conflict detected', '检测到合并冲突'),
@@ -2571,12 +2520,7 @@ function messages(locale: Locale) {
       reportRaw: text('Raw Markdown', '原始 Markdown'),
       reportCopy: text('Copy Markdown', '复制 Markdown'),
       copiedInline: text('Copied', '已复制'),
-      rfcSourceLegend: text('RFC source', 'RFC 来源'),
       rfcMarkdownOption: text('RFC markdown', 'RFC Markdown 文本'),
-      rfcRepoPathOption: text('Repo path', '仓库路径'),
-      rfcMarkdownAria: text('RFC markdown', 'RFC Markdown 内容'),
-      rfcRepoPathAria: text('Repo path', '仓库相对路径'),
-      runModeLabel: text('Mode', '运行模式'),
       runModes: {
         overnight: text('overnight', '通宵无人值守'),
         interactive: text('interactive', '交互式'),
@@ -2597,8 +2541,6 @@ function messages(locale: Locale) {
         locale === 'en' ? `Loaded shared recipe: ${name}` : `已加载分享工作流：${name}`,
       invalidShared: (reason: string) =>
         locale === 'en' ? `Invalid shared recipe link: ${reason}` : `无效的分享链接：${reason}`,
-      shareCopied: text('Shareable link copied to clipboard', '已复制分享链接到剪贴板'),
-      shareUpdatedBar: text('Shareable URL updated in address bar', '已将分享链接更新至地址栏'),
       replayLoaded: text('Stage 1 Real Run (v0.2.0 - 107m @ 60x) loaded', '已加载一期真实自举回放（v0.2.0 · 107 分钟 @ 60×）'),
       unknownPreset: (id: string) =>
         locale === 'en' ? `Unknown preset '${id}'` : `未知预置工作流 '${id}'`,
@@ -2882,7 +2824,6 @@ function messages(locale: Locale) {
         executorRecoveredBanner: text('The background executor exited unexpectedly. The run was paused with its progress kept; resume when ready.', '后台进程意外中断，已暂停并保留进度，点击「继续运行」可断点续跑。'),
         archivedNotice: text('Archived (read-only)', '已归档，当前为只读状态'),
         resumeRun: text('Resume run', '继续运行'),
-        currentTeamPrefix: text('Current team:', '当前阵容：'),
       },
       steps: locale === 'en' ? GUIDED_STEPS_EN : GUIDED_STEPS_ZH,
       setup: {
@@ -2900,7 +2841,6 @@ function messages(locale: Locale) {
         filterNeedsSetup: text('Needs setup', '待配置'),
         install: text('Install', '安装'),
         installing: text('Installing...', '正在安装……'),
-        installConsent: text('Allow VibeBaton to run this install command:', '允许 VibeBaton 执行以下安装命令：'),
         login: text('Sign in', '登录'),
         openingLogin: text('Opening sign-in...', '正在打开登录窗口……'),
         needsLogin: text('Sign-in needed', '需要登录'),
@@ -2919,61 +2859,37 @@ function messages(locale: Locale) {
         prereqRestartNeeded: text('Installed, restart Studio to use it', '已安装，重启 Studio 后生效'),
         tiers: { official: text('Official', '官方'), community: text('Community', '社区') },
         lineupReady: text('Your lineup is ready.', '阵容已就绪。'),
-        lineupMissing: text('Install or sign in to at least one AI coding tool to build a lineup.', '请至少安装并登录一个 AI 编程工具以组建阵容。'),
         presetAllProvider: (provider: string) =>
           locale === 'en' ? `All ${provider}` : `全部使用 ${provider}`,
         customizeRoles: text('Customize roles', '自定义角色分工'),
-        hideCustomizeRoles: text('Hide role editor', '收起角色分工'),
-        resetLineup: text('Reset to recommended', '恢复推荐搭配'),
-        customBadge: text('Customized', '已自定义'),
         useLineup: text('Continue to Blueprint', '进入下一步：共创蓝图'),
-        useCustomLineup: text('Continue with this team', '使用当前搭配，进入下一步'),
         savedProfilesTitle: text('Saved lineups', '已保存的阵容'),
         saveProfilePlaceholder: text('Name this lineup (e.g. Ultra + Codex)', '给当前阵容命名（如 Ultra 主力 + Codex 攻坚）'),
-        saveProfileButton: text('Save lineup', '保存阵容'),
-        savingProfile: text('Saving...', '正在保存…'),
         profileSaved: (name: string) =>
           locale === 'en' ? `Saved lineup "${name}".` : `已保存阵容「${name}」。`,
         profileApplied: (name: string) =>
           locale === 'en' ? `Applied saved lineup "${name}".` : `已切换为「${name}」阵容。`,
         deleteProfileAria: (name: string) =>
           locale === 'en' ? `Delete saved lineup ${name}` : `删除已保存的阵容 ${name}`,
-        lastUsedBadge: text('Last used', '上次使用'),
         lastUsedNamedBadge: (name: string) =>
           locale === 'en' ? `Last Used: ${name}` : `上次使用：${name}`,
-        installedDone: text('Installed and rescanned.', '安装完成并已重新扫描。'),
         ...locale === 'en' ? WORKSPACE_EN.feedback : WORKSPACE_ZH.feedback,
         effortUnverified: text('Unverified', '未经核实'),
         effortUnverifiedTitle: text('No tool or provider data confirms these levels; they are a safe default.', '未能获取工具或服务方规格，当前档位为保守默认值。'),
         savedTeamCorrected: (changes: string) =>
           locale === 'en' ? `Some saved thinking-effort settings were not offered by their tool and were changed: ${changes}.` : `已保存阵容中存在不支持的思考强度配置，已自动调整：${changes}。`,
-        apiKeysTitle: text('API keys (optional)', 'API 密钥（可选，使用 API 时在此配置）'),
         apiKeysSummary: (configured: number, total: number) =>
           locale === 'en' ? `${configured}/${total} configured` : `已配置 ${configured}/${total}`,
-        apiKeysShow: text('Configure API keys', '配置 API 密钥'),
-        apiKeysHide: text('Hide API keys', '收起 API 密钥'),
-        apiKeysNote: text('Want to run models with an API key (Gemini, DeepSeek, OpenAI, Anthropic) instead of signing in to CLIs? Paste it here - stored locally on this computer only.', '可在此直接配置各平台 API 密钥以替代命令行登录。密钥仅存本机，不会写入仓库。'),
-        apiKeyPlaceholder: text('Paste API key...', '粘贴 API 密钥……'),
-        apiKeySaving: text('Saving & rescanning...', '正在保存并重新扫描……'),
-        apiKeySaved: text('API key updated and team rescanned.', 'API 密钥已更新，已重新检查可用模型。'),
-        apiKeyEnvSource: text('Environment', '环境变量'),
-        apiKeyMissing: text('Not set', '未设置'),
         needsApiKeyForTeam: (envKey: string) =>
           locale === 'en' ? `Installed, but ${envKey} is missing: add it in Settings > Providers to use it in your team.` : `已安装，缺少 ${envKey}：在「设置 → 配置」配置后即可加入阵容。`,
-        configureApiKeyAction: text('Set API key', '配置 API 密钥'),
         teamNeedsApiKeyNote: (names: string, keys: string) =>
           locale === 'en' ? `${names} installed, but ${keys} is missing: add it in Settings > Providers to use it in your team.` : `已安装 ${names}，缺少 ${keys}：在「设置 → 配置」配置后即可选用。`,
         syncModels: text('Check latest models', '检查最新模型'),
         syncingModels: text('Checking models...', '正在检查更新…'),
         modelsSyncedDone: (added: number) =>
           locale === 'en' ? (added > 0 ? `Catalog synced (${added} new models added).` : 'Model catalog is up to date.') : (added > 0 ? `已检查模型库，新增 ${added} 个模型。` : '模型库已是最新。'),
-        modelsDailyHint: text('Auto-checks daily; retired models are removed automatically.', '每天自动检查一次最新模型，已下架的模型会自动移除。'),
         modelsSyncFailed: text('Could not refresh the model list right now. Showing the last saved list; it will retry every hour.', '模型列表更新失败，暂显示上次缓存版本，后续将每小时自动重试。'),
-        providerColumnLabel: text('Provider', '服务商'),
-        modelColumnLabel: text('Model', '模型'),
-        effortColumnLabel: text('Thinking effort', '思考强度'),
         modelGroupLatest: text('Latest recommended', '最新推荐模型'),
-        modelGroupLegacy: text('More models', '更多可选模型'),
         effortUnsupported: text('This tool does not let you adjust thinking effort.', '该工具不支持调整思考强度。'),
         /** Switch beside the effort for a model whose tool offers the fast tier. */
         speedFast: text('Fast', '快速'),
@@ -3021,7 +2937,6 @@ function messages(locale: Locale) {
         liveFailed: (reason: string) =>
           locale === 'en' ? `The AI did not answer this time, so this draft was put together from your own words. Reason: ${reason}` : `本次 AI 响应失败，以下为基于输入原文整理的草稿。原因：${reason}`,
         retry: text('Try again', '重试'),
-        confirmLaunch: text('Confirm Blueprint & start building', '确认蓝图并开始施工'),
         launching: text('Starting the build...', '正在开始施工…'),
         showRfc: text('Show technical document', '查看技术文档'),
         hideRfc: text('Hide technical document', '收起技术文档'),
@@ -3047,7 +2962,6 @@ function messages(locale: Locale) {
         challenge: text('Challenge', '质疑'),
         notReviewed: text('Not reviewed', '未复核'),
         codeContentUnverified: text('Code content unverified', '代码内容未核实'),
-        synthesizerVerdict: text('Synthesizer verdict', '综合裁决'),
       },
       /** The Blueprint fast lane for people who already have their RFC written. */
       pasteRfc: {
@@ -3606,7 +3520,6 @@ function messages(locale: Locale) {
         kept: text('Kept', '将被保留'),
         droppedMergeOnly: text('Merge commit on the base branch only', '仅丢弃基准分支上的合并提交'),
         keptBranchAndResult: text('Run branch and its result commit', '保留运行分支及其结果提交'),
-        keptParentChain: text('Parent revision result and earlier commits', '保留上一版修订结果及更早提交'),
         keptBaseCommit: text('Original base commit', '保留最初的原始基线提交'),
         rfcTitle: text('Blueprint comparison', '蓝图快照对比'),
         currentRfc: text('Current revision blueprint', '当前修订蓝图'),

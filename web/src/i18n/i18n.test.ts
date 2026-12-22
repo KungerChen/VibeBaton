@@ -188,7 +188,7 @@ describe('i18n guarantees', () => {
     const keys = [
       'cancel', 'challenge', 'codeContentUnverified', 'confirmEnable', 'costNote', 'endorse',
       'ineligibleReasons', 'limitsInEffect', 'notReviewed', 'planChanged', 'plannedCallsChange',
-      'seats', 'switchLabel', 'synthesizer', 'synthesizerVerdict', 'title',
+      'seats', 'switchLabel', 'synthesizer', 'title',
     ];
     for (const locale of ['en', 'zh'] as const) {
       const copy = MESSAGES[locale].guided.crossReview;
