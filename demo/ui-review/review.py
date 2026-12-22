@@ -1,7 +1,7 @@
 """UI 审核页：左边逐条清单，右边是真实的 Studio（旧版 main 与新版分支各一套真实后端）。
 
 用法（在本目录）：python review.py            打开 http://127.0.0.1:7880
-首次运行会导出旧版源码并构建两份前端。每个场景用到时才启动，数据都在 .run/ 里，不碰真实项目。
+首次运行会导出旧版源码并构建两份前端。每个场景用到时才启动，数据都在 ../VibeBaton-ui-demo-run/ 里，不碰真实项目。
 """
 import argparse, io, json, os, shutil, subprocess, sys, tarfile, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,7 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NEW_ROOT = HERE.parents[1]
-RUN = HERE / ".run"
+RUN = NEW_ROOT.parent / "VibeBaton-ui-demo-run"  # 放在仓库外，测试工具会拒绝目录里的未跟踪文件
 OLD_ROOT = RUN / "old-src"
 BASE = "a3859911"
 SCENES = ["fresh", "blueprint", "running", "waiting", "two", "failed", "ready"]
