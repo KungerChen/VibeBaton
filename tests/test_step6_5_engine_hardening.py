@@ -20,10 +20,12 @@ from vibebaton.review_repair import Contract, NodeKey
 from vibebaton.schemas import (
     MilestoneSpec,
     PlanDAG,
+    RunLimitPause,
     RunStatus,
     SchemaValidationError,
     TaskSpec,
     TaskStatus,
+    VerdictKind,
 )
 
 
@@ -244,17 +246,69 @@ class Step65M1Tests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ok)
         self.assertEqual(seen_sources, ["round0_repair"])
 
-        with patch.object(self.store, "get_repair_state", return_value=active), \
-             patch.object(rr, "repair_trigger", return_value=True), \
+        # Real NodeState with an actual REWORK review (no mock on rr.repair_trigger):
+        # repair_trigger(active) is True -> routes to run_scoped_repair (post-review "repair").
+        req = rr.ReviewRequest("rev1", cand, "milestone", (), ())
+        finding = rr.Finding(file="a.txt", category="bug", message="broken", criterion="AC1",
+                             suggested_fix="fix", verification="test", line=1, tier="blocking")
+        rev = rr.Review(req, "claude_sub:claude-opus-5-6@high", VerdictKind.MINOR_FIX, "needs fix",
+                        blocking_issues=(finding,), delta_result="not_applicable")
+        rework_state = rr.apply_review(rr.NodeState(node, 0, 2, cand, pending=rr.Pending("review", req)), rev)
+        self.assertIsNotNone(rr.repair_trigger(rework_state))
+        with patch.object(self.store, "get_repair_state", return_value=rework_state), \
              patch.object(self.engine, "run_scoped_repair", new=AsyncMock(return_value=True)) as scoped:
             res = await self.engine._apply_milestone_fix(
                 run_id=rid, milestone=ms, milestone_branch=m_branch, fix_branch=m_branch,
-                workdir=self.repo, fix_round=1, feedback="rework",
+                workdir=self.repo, fix_round=0, feedback="rework",
                 deferrals=[], overrides={},
-                amendment_remediation=False, active=active,
+                amendment_remediation=False, active=rework_state,
             )
         self.assertTrue(res)
         scoped.assert_awaited_once()
+
+    async def test_2a_queued_writer_blocked_and_publish_recheck_parks_sibling(self):
+        plan = PlanDAG("v1", "s", [MilestoneSpec("M1", "m1", tasks=[
+            TaskSpec("T1", "t1", assignee_role="bulk_worker", reviewer_role=None, allowed_paths=["a.txt"]),
+            TaskSpec("T2", "t2", assignee_role="bulk_worker", reviewer_role=None, allowed_paths=["b.txt"]),
+        ])])
+        rid, dev_branch = self._setup_v1_run(plan)
+        m_branch = self.store.get_milestones(rid)[0]["branch_name"]
+        git_ops.ensure_branch(self.repo, m_branch, dev_branch)
+
+        # X-B2: a queued non-review writer must pause at _dispatch_provider when V1 run is WAITING_HUMAN.
+        self.store.open_decision(rid, "general", "M1", "T1", None, prompt="T1 waiting")
+        provider = next(iter(self.engine.cfg.providers.values()))
+        with self.assertRaises(RunLimitPause):
+            await self.engine._dispatch_provider(
+                rid, self.engine.cfg, "bulk_worker", provider, "gpt-6.3-astra@medium", "prompt", self.repo,
+                "T2_exec_1", record_role=False, task_id="T2", milestone_id="M1",
+            )
+
+        # C-B3 / X-B1: review-less sibling pausing during _publish_candidate seals phase_task_sealed.
+        decision, = self.store.list_open_decisions(rid)
+        self.store.resolve_decision(rid, "approve", decision_id=decision["decision_id"])
+        self.store.update_run_status(rid, RunStatus.RUNNING)
+
+        async def fake_invoke(*, workdir, **kwargs):
+            (Path(workdir) / "b.txt").write_text("from T2\n", encoding="utf-8")
+            return CLIResult("ok", 0, "done", "", 0.1, []), "codex_sub:gpt-6.3-astra@medium"
+
+        async def pause_during_publish(*args, **kwargs):
+            self.store.open_decision(rid, "general", "M1", "T1", None, prompt="T1 waiting during recheck")
+            raise RunLimitPause()
+
+        spec = plan.milestones[0].tasks[1]
+        with patch.object(self.engine, "_invoke_role", side_effect=fake_invoke), \
+             patch.object(self.engine, "_publish_candidate", side_effect=pause_during_publish):
+            ok = await self.engine._execute_task(
+                run_id=rid, plan=plan, milestone_id="M1", spec=spec,
+                milestone_branch=m_branch, overrides={}, catalog=[],
+            )
+        self.assertFalse(ok)
+        self.assertTrue(any(
+            e["kind"] == "phase_task_sealed" and e["task_id"] == "T2"
+            for e in self.store.get_events(rid, limit=-1)
+        ))
 
 
 class CleanWorktreesScriptTests(unittest.TestCase):
@@ -278,24 +332,40 @@ class CleanWorktreesScriptTests(unittest.TestCase):
             git_ops._run_git(repo, ["worktree", "add", "-b", "feat/dirty", str(dirty_wt), "main"])
             (dirty_wt / "untracked.txt").write_text("keep me\n", encoding="utf-8")
             (shell_wt / "web").mkdir(parents=True)
-            # Age clean_wt > 48h
+            # Age clean_wt & its gitdir > 48h
             old = _time.time() - 72 * 3600
-            for p in (clean_wt, clean_wt / ".git"):
-                os.utime(p, (old, old))
+            gd = Path(git_ops._run_git(clean_wt, ["rev-parse", "--git-dir"]).stdout.strip())
+            if not gd.is_absolute():
+                gd = (clean_wt / gd).resolve()
+            for base_dir in (clean_wt, gd):
+                for cur, dirs, files in os.walk(base_dir):
+                    for f in files:
+                        try:
+                            os.utime(Path(cur) / f, (old, old))
+                        except OSError:
+                            pass
+                    try:
+                        os.utime(cur, (old, old))
+                    except OSError:
+                        pass
+
+            with self.assertRaises(ValueError):
+                mod.audit_worktrees(repo, min_age_hours=-1.0)
+            with self.assertRaises(ValueError):
+                mod.audit_worktrees(repo, min_age_hours=float("nan"))
 
             audit = mod.audit_worktrees(repo, min_age_hours=48.0)
             self.assertEqual([x["path"] for x in audit["eligible_worktrees"]], [str(clean_wt)])
             self.assertEqual([x["path"] for x in audit["dirty_worktrees"]], [str(dirty_wt)])
             self.assertEqual([x["path"] for x in audit["eligible_shells"]], [str(shell_wt)])
 
-            applied = mod.apply_cleanup(repo, audit)
+            applied = mod.apply_cleanup(repo, audit, min_age_hours=48.0)
             self.assertEqual(applied["errors"], [])
             self.assertEqual(len(applied["removed_worktrees"]), 1)
             self.assertEqual(len(applied["removed_shells"]), 1)
             self.assertFalse(clean_wt.exists())
             self.assertFalse(shell_wt.exists())
             self.assertTrue(dirty_wt.exists())
-            # Branch must NOT be deleted and archive ref must exist.
             self.assertTrue(git_ops._branch_exists(repo, "feat/clean"))
             archive_ref = applied["removed_worktrees"][0]["archive_ref"]
             self.assertEqual(git_ops._run_git(repo, ["show-ref", "--verify", "--quiet", archive_ref], check=False).returncode, 0)

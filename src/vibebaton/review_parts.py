@@ -115,6 +115,13 @@ class ReviewParts:
     def expected_receipt(self) -> list[str]:
         return [tok for pair in self.tokens for tok in pair]
 
+    def redact(self, text: str) -> str:
+        """Replace all per-part random markers before persisting replies or logs."""
+        redacted = text
+        for head, tail in self.tokens:
+            redacted = redacted.replace(head, "[REDACTED_READ_RECEIPT]").replace(tail, "[REDACTED_READ_RECEIPT]")
+        return redacted
+
     @classmethod
     def create(cls, root: Path, text: str, artifacts: Mapping[str, str]) -> ReviewParts:
         data = text.encode("utf-8")

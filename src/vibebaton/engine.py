@@ -916,6 +916,16 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             and not self.store.has_task_waiting_decision(run_id, task_id)
         )
 
+    def _park_unreviewed_sibling(self, state: rr.NodeState, milestone_id: str) -> bool:
+        rid, tid = state.node.run_id, state.node.target_id
+        if state.review_required or not (self._phase_stopped(rid) or self._waiting_sibling(rid, tid)):
+            return False
+        if self.store.pending_task_merge(state.node):
+            return False
+        git_ops.seal_candidate_ref(self.repo_path, state.candidate)
+        self.store.log_event(rid, "phase_task_sealed", task_id=tid, milestone_id=milestone_id, payload=asdict(state))
+        return True
+
     def _verify_previous_milestone_delivery(self, run_id: str, prev_milestone_id: str, dev_branch: str) -> str | None:
         prev_state = self.store.get_repair_state(NodeKey(run_id, "milestone", prev_milestone_id))
         intent = prev_state.merge_intent if prev_state else None
@@ -1570,6 +1580,9 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     prompt_file.write_text(full_prompt, encoding="utf-8")
             if not review_call:
                 self._check_dispatch_pause(run_id)
+                if (self.store.repair_contract(run_id) == Contract.V1
+                        and self.store.get_run(run_id)["status"] == RunStatus.WAITING_HUMAN):
+                    raise RunLimitPause()
             # Output left under this key belongs to an earlier call; the new call must not inherit it.
             live_file = rt_dir / "live" / f"{artifact_key}.log"
             try:
@@ -1647,6 +1660,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
             if marked:
                 self._phase_calls[released] = run_id
                 started = time.monotonic()
+            split_parts = review_call.parts if review_call else None
             try:
                 res = await invoke_with_receipt(
                     invoke_provider, active_provider, marked,
@@ -1669,7 +1683,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     },
                     **({"recover_startup_errors": True} if recover_cli_startup_errors or marked else {}),
                     **({"review_startup": True} if review_call else {}),
-                    **({} if active_provider.type == "http" else {"live_file": live_file}),
+                    **({} if active_provider.type == "http" or split_parts else {"live_file": live_file}),
                 )
             except (Exception, asyncio.CancelledError) as exc:
                 if marked:
@@ -1681,6 +1695,18 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                      duration_sec=round(time.monotonic() - started, 3)),
                     )
                 raise
+            finally:
+                if split_parts:
+                    if provider_output.is_file():
+                        try:
+                            raw_out = provider_output.read_text(encoding="utf-8", errors="replace")
+                            provider_output.write_text(split_parts.redact(raw_out), encoding="utf-8", newline="")
+                        except OSError:
+                            pass
+                    try:
+                        live_file.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
             if marked and is_launch_rejection(active_provider, res):
                 res = replace(res, failure_kind="template_error")
@@ -1690,7 +1716,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 if review_call:
                     output_file.parent.mkdir(parents=True, exist_ok=True)
                     try:
-                        reply = res.text
+                        reply = split_parts.redact(res.text) if split_parts else res.text
                         reply.encode("utf-8")
                     except UnicodeEncodeError:
                         # Keep the invalid transport string reversible. Validate the original below.

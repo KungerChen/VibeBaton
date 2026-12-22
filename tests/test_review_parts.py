@@ -138,7 +138,7 @@ class SplitDispatchTests(EngineHarness):
 
     def review(self, *args, **kwargs):
         root = self.engine._runtime_dir("v1")
-        manifest, = root.glob("review-*/manifest.json")
+        manifest = sorted(root.glob("review-*/manifest.json"), key=lambda p: p.stat().st_mtime)[-1]
         data = json.loads(manifest.read_bytes())
         paths = [manifest.parent / p["name"] for p in data["parts"]]
         receipt = []
@@ -154,12 +154,39 @@ class SplitDispatchTests(EngineHarness):
         payload = dict(reviews.initial_pass(), summary="已核对全部分片", read_receipt=receipt)
         return reviews.ReviewIntegrationTests.reply(self, payload)
 
-    async def test_local_pass(self):
+    async def test_local_pass_and_redacts_persisted_tokens(self):
         self.sample = replace(self.sample, approvals=("完整" * 1_145_000,))
         self.tamper = False
         self.cli.side_effect = self.review
         self.assertEqual((await reviews.ReviewIntegrationTests.call(self)).verdict, "PASS")
         self.assertEqual(self.cli.await_count, 1)
+        # Random read_receipt markers must never persist in out/ or live/ artifacts.
+        rt = self.engine._runtime_dir("v1")
+        manifest, = rt.glob("review-*/manifest.json")
+        data = json.loads(manifest.read_bytes())
+        tokens = [tok for p in data["parts"] for tok in (_read_part_markers(manifest.parent / p["name"])[0],
+                                                         _read_part_markers(manifest.parent / p["name"])[2])]
+        for folder in (rt / "out", rt / "live"):
+            if folder.is_dir():
+                for artifact in folder.iterdir():
+                    text = artifact.read_text(encoding="utf-8", errors="replace")
+                    for tok in tokens:
+                        self.assertNotIn(tok, text)
+
+    async def test_malformed_first_reply_keeps_correction_round(self):
+        self.tamper = False
+        calls = 0
+
+        def responder(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return reviews.ReviewIntegrationTests.reply(self, "not-json-at-all")
+            return self.review(*args, **kwargs)
+
+        self.cli.side_effect = responder
+        self.assertEqual((await reviews.ReviewIntegrationTests.call(self)).verdict, "PASS")
+        self.assertEqual(calls, 2)
 
     async def test_changed_before_acceptance(self):
         self.tamper = True
