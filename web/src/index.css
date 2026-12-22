@@ -284,7 +284,7 @@
 .app {
   display: grid;
   grid-template-columns: var(--sidebar-w, 288px) 6px minmax(360px, 1fr) 6px var(--inspector-w, 376px);
-  grid-template-rows: 54px 1fr;
+  grid-template-rows: 44px 1fr;
   height: 100vh;
   overflow: hidden;
   background: var(--background);
@@ -295,7 +295,7 @@
 }
 
 .app:has(> .attention-banner) {
-  grid-template-rows: 54px auto 1fr;
+  grid-template-rows: 44px auto 1fr;
 }
 
 .app > .attention-banner {
@@ -366,12 +366,12 @@ body:has(.split-handle[data-dragging='true']) {
 @media (width < 960px) {
   .app {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(54px, auto) auto minmax(0, 1fr);
+    grid-template-rows: minmax(44px, auto) auto minmax(0, 1fr);
     height: 100dvh;
   }
 
   .app:has(> .attention-banner) {
-    grid-template-rows: minmax(54px, auto) auto auto minmax(0, 1fr);
+    grid-template-rows: minmax(44px, auto) auto auto minmax(0, 1fr);
   }
 
   .app:has(> .attention-banner) .app-pane--canvas .playback-bar.panel {

@@ -1764,8 +1764,8 @@ describe('docked panel width', () => {
     const { computeFloatingSurfaceTop } = await import('./AssistantRoot');
     expect(computeFloatingSurfaceTop([])).toBeNull();
     expect(computeFloatingSurfaceTop([0, Number.NaN])).toBeNull();
-    // Header (54px) + session bar (102px) -> 102 + 16px inset = 118px.
-    expect(computeFloatingSurfaceTop([54, 102.2])).toBe(119);
+    // Header (44px) + session bar (bottom 92.2px) -> ceil 93 + 16px inset = 109px.
+    expect(computeFloatingSurfaceTop([44, 92.2])).toBe(109);
   });
 
   test('selectRightContentEdge ignores hidden panels and keeps consistent edge with settings open', async () => {

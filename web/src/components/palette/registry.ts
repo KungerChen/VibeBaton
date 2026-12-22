@@ -2,8 +2,6 @@ import { GLOSSARY_INDEX, searchGlossary, searchGlossaryBilingual, type GlossaryE
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { decisionLocatorToRoute } from '../../lib/decisionLocator';
 import type { Route, SettingsSection } from '../../lib/hashRoute';
-import type { MotionPreference } from '../../lib/motion';
-import type { Theme } from '../../theme';
 import type { AttentionCategory, RunListItem } from '../../types/graph';
 import type { DockTab } from '../guided/BottomDock';
 import { assistantShortcutLabel } from '../assistant/shortcut';
@@ -40,12 +38,6 @@ export const PALETTE_LOCATION_IDS: Record<CommandId, string | null> = {
   'dock.relay': null,
   'nav.glossary': 'overlay.glossary',
   'nav.briefing': 'overlay.briefing',
-  'switch.termLens': null,
-  'switch.theme': null,
-  'switch.language': null,
-  'switch.sound': null,
-  'switch.motion': null,
-  'switch.typewriter': null,
   'switch.assistant': null,
 };
 
@@ -60,15 +52,6 @@ export interface PaletteInboxItem {
   workspaceKey?: string;
 }
 
-interface PalettePreferences {
-  termLens: boolean;
-  theme: Theme;
-  locale: Locale;
-  sound: boolean;
-  motion: MotionPreference;
-  typewriter: boolean;
-}
-
 export interface PaletteContext {
   serverConnected: boolean;
   inLab: boolean;
@@ -77,7 +60,6 @@ export interface PaletteContext {
   recentRuns?: readonly PaletteRunItem[];
   inboxItems?: readonly PaletteInboxItem[];
   dockMounted: boolean;
-  prefs: PalettePreferences;
 }
 
 export interface PaletteHandlers {
@@ -88,12 +70,6 @@ export interface PaletteHandlers {
   openGlossary(termId?: string): void;
   openBriefing(): void;
   toggleAssistant?(): void;
-  setTermLens(on: boolean): void;
-  setTheme(theme: Theme): void;
-  setLocale(locale: Locale): void;
-  setSound(on: boolean): void;
-  setMotion(motion: MotionPreference): void;
-  setTypewriter(on: boolean): void;
 }
 
 export interface PaletteCommand {
@@ -113,7 +89,6 @@ interface PaletteCommandDef {
   group: 'navigation' | 'switches';
   keywords: readonly string[];
   available(context: PaletteContext, handlers: PaletteHandlers): boolean;
-  value?(prefs: PalettePreferences): PaletteText;
   shortcut?: string | (() => string);
   run(context: PaletteContext, handlers: PaletteHandlers): void;
 }
@@ -150,10 +125,6 @@ function dockCommand(tab: DockTab, keywords: readonly string[]): PaletteCommandD
     available: ({ serverConnected, inLab, dockMounted }) => serverConnected && !inLab && dockMounted,
     run: (_, { openDockTab }) => openDockTab(tab),
   };
-}
-
-function settingsValue(key: 'on' | 'off' | Theme | MotionPreference): PaletteText {
-  return { en: MESSAGES.en.settings[key], zh: MESSAGES.zh.settings[key] };
 }
 
 export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
@@ -205,58 +176,6 @@ export const PALETTE_COMMAND_DEFS: readonly PaletteCommandDef[] = [
     run: (_, { openBriefing }) => openBriefing(),
   },
   {
-    id: 'switch.termLens',
-    group: 'switches',
-    keywords: ['terms', 'glossary', '术语标记'],
-    available: alwaysAvailable,
-    shortcut: 'Alt+T',
-    value: ({ termLens }) => settingsValue(termLens ? 'on' : 'off'),
-    run: ({ prefs }, { setTermLens }) => setTermLens(!prefs.termLens),
-  },
-  {
-    id: 'switch.theme',
-    group: 'switches',
-    keywords: ['light', 'dark', '浅色', '深色'],
-    available: alwaysAvailable,
-    value: ({ theme }) => settingsValue(theme),
-    run: ({ prefs }, { setTheme }) => setTheme(prefs.theme === 'dark' ? 'light' : 'dark'),
-  },
-  {
-    id: 'switch.language',
-    group: 'switches',
-    keywords: ['english', 'chinese', '中文', '英文'],
-    available: alwaysAvailable,
-    value: ({ locale }) => {
-      const name = locale === 'en' ? 'English' : '中文';
-      return { en: name, zh: name };
-    },
-    run: ({ prefs }, { setLocale }) => setLocale(prefs.locale === 'en' ? 'zh' : 'en'),
-  },
-  {
-    id: 'switch.sound',
-    group: 'switches',
-    keywords: ['audio', '音效'],
-    available: alwaysAvailable,
-    value: ({ sound }) => settingsValue(sound ? 'on' : 'off'),
-    run: ({ prefs }, { setSound }) => setSound(!prefs.sound),
-  },
-  {
-    id: 'switch.motion',
-    group: 'switches',
-    keywords: ['animation', 'reduced', 'full', '动画', '始终开启'],
-    available: alwaysAvailable,
-    value: ({ motion }) => settingsValue(motion),
-    run: ({ prefs }, { setMotion }) => setMotion(prefs.motion === 'reduced' ? 'system' : 'reduced'),
-  },
-  {
-    id: 'switch.typewriter',
-    group: 'switches',
-    keywords: ['typing', '打字效果'],
-    available: alwaysAvailable,
-    value: ({ typewriter }) => settingsValue(typewriter ? 'on' : 'off'),
-    run: ({ prefs }, { setTypewriter }) => setTypewriter(!prefs.typewriter),
-  },
-  {
     id: 'switch.assistant',
     group: 'switches',
     keywords: ['chat', 'help', 'offline guide', '聊天', '离线向导'],
@@ -272,7 +191,6 @@ export function buildPaletteCommands(context: PaletteContext, handlers: PaletteH
     group: def.group,
     keywords: def.keywords,
     label: { en: COMMAND_LABELS.en[def.id], zh: COMMAND_LABELS.zh[def.id] },
-    value: def.value?.(context.prefs),
     shortcut: typeof def.shortcut === 'function' ? def.shortcut() : def.shortcut,
     run: () => def.run(context, handlers),
   }));

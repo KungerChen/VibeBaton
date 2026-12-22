@@ -1,13 +1,13 @@
 import { act, createElement, lazy, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, assert, expect, test, vi } from 'vitest';
+import { afterEach, assert, expect, onTestFinished, test, vi } from 'vitest';
 import App from '../App';
 import { BatonApiClient, type GuidedSession } from '../api/client';
 import { BottomDock, LANDING_IDS as DOCK_LANDING_IDS } from '../components/guided/BottomDock';
 import SettingsContent, { SettingsCentre } from '../components/settings/SettingsCentre';
 import { SettingsCentreOverlay } from '../components/settings/SettingsCentre.overlay';
 import { I18nProvider } from '../i18n';
-import { collectElements, TestDocument, TestNode } from '../testSupport/reactDom';
+import { collectElements, TestDocument, TestElement, TestNode } from '../testSupport/reactDom';
 import { ThemeProvider } from '../theme';
 import type { LiveRunSnapshot } from '../types/graph';
 import { parseHash } from './hashRoute';
@@ -25,6 +25,13 @@ const snapshot: LiveRunSnapshot = {
   tasks: [{ id: 'T1', milestone_id: 'M1', status: 'PASSED' }],
   events: [],
   quotas: [],
+};
+
+const session: GuidedSession = {
+  schema_version: 1, active_stage: 'build', workspace_path: '/repo', active_run_id: 'r1',
+  brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
+  workflow: { mode: null, lineup: { roles: {}, model_overrides: {} }, preset: null, panel_enabled: false, launch_request_id: null },
+  open_human_gate: null, open_drawer: null,
 };
 
 let root: Root | undefined;
@@ -47,7 +54,7 @@ function setup(hash: string) {
   vi.stubGlobal('document', document);
   vi.stubGlobal('localStorage', localStorage);
   vi.stubGlobal('window', Object.assign(new EventTarget(), {
-    document, location, localStorage, setInterval, clearInterval, HTMLIFrameElement: class HTMLIFrameElement {},
+    document, location, localStorage, setTimeout, clearTimeout, setInterval, clearInterval, HTMLIFrameElement: class HTMLIFrameElement {},
     history: { state, replaceState },
   }));
   vi.stubGlobal('EventSource', class {
@@ -181,12 +188,6 @@ test('Build registers task landings and the App dispatches a corrected address o
   const source = '#/run/r1/signoff?section=evidence&criterion=2&dock=gates';
   const canonical = '#/run/r1/build?dock=gates';
   const { container, location, register, render, replaceState, state } = setup(source);
-  const session: GuidedSession = {
-    schema_version: 1, active_stage: 'build', workspace_path: '/repo', active_run_id: 'r1',
-    brainstorm: { messages: [], checklist: [], latest_rfc_draft: '', selected_l0_model: null, has_online_draft: false },
-    workflow: { mode: null, lineup: { roles: {}, model_overrides: {} }, preset: null, panel_enabled: false, launch_request_id: null },
-    open_human_gate: null, open_drawer: null,
-  };
   let resolveRun!: (run: LiveRunSnapshot) => void;
   const run = new Promise<LiveRunSnapshot>((resolve) => { resolveRun = resolve; });
   vi.stubGlobal('fetch', async (path: string) => {
@@ -231,9 +232,30 @@ test('the mounted dock registers the tabs for both run stages', async () => {
 test('the App registers the glossary overlay and highlights its requested term', async () => {
   const { glossary, register, render } = setup('#/blueprint?overlay=glossary&term=rfc');
   await render(createElement(App));
+  await act(async () => { await vi.dynamicImportSettled(); });
 
   expect(register).toHaveBeenCalledWith('overlay.glossary', expect.any(Function));
   expect(register).toHaveBeenCalledWith('overlay.glossary.term', expect.any(Function));
   expect(glossary()?.getAttribute('data-glossary-term')).toBe('rfc');
   expect(glossary()?.getAttribute('data-location-highlight')).toBe('true');
+});
+
+test('an export-case address waits for the lazy dialog, highlights it and is consumed once', async () => {
+  const { container, location, render, replaceState } = setup('#/run/r1/build?dialog=export-case');
+  // The shared test DOM only has querySelectorAll.
+  const prototype = TestElement.prototype as { querySelector?(selector: string): TestElement | null };
+  prototype.querySelector = function (this: TestElement, selector: string) { return this.querySelectorAll(selector)[0] ?? null; };
+  onTestFinished(() => { delete prototype.querySelector; });
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/api/health') return Response.json({ status: 'ok' });
+    if (path === '/api/guided/session') return Response.json({ session });
+    if (path === '/api/runs/r1') return Response.json(snapshot);
+    return new Response(null, { status: 404 });
+  });
+  await render(createElement(App));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const [body] = collectElements(container, (el) => el.className.includes('transfer-export-case-body'));
+  expect(body?.getAttribute('data-location-highlight')).toBe('true');
+  expect(location.hash).toBe('#/run/r1/build');
+  expect(replaceState).toHaveBeenCalledOnce();
 });

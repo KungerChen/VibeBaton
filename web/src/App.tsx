@@ -4,14 +4,13 @@ import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type Inb
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
 import { ASSISTANT_STRINGS } from './components/assistant/strings';
-import { DecisionInbox, GlossaryDrawer, GuidedWorkbench } from './components/guided';
+import { DecisionInbox, GuidedWorkbench } from './components/guided';
 import { recoveryRoute } from './components/guided/recoveryCopy';
 import { decisionLocatorToRoute } from './lib/decisionLocator';
 import { openDecisionInbox } from './components/guided/DecisionInbox';
 import type { ReviewSettings } from './components/guided/reviewSeparation';
 import { LaunchPolicySlot } from './components/guided/LaunchPolicySlot';
 import type { ModelUpgradeSession } from './components/guided/GuidedWorkbench';
-import { MobileWorkbench, useMobileViewport } from './components/guided/MobileWorkbench';
 import { RemoteLoginView } from './components/guided/RemoteLoginView';
 import { SceneModeOffer } from './components/guided/SceneModeOffer';
 import { SettingsCentreOverlay } from './components/settings/SettingsCentre.overlay';
@@ -19,12 +18,11 @@ import { clearProjectCache, invalidateProjectRoles } from './components/settings
 import type { LineupDraft } from './components/guided/GuidedBrainstormStep';
 import type { GuidedSessionSwitchLock } from './components/guided/useGuidedSession';
 import { isDockMounted, openDockTab } from './components/guided/BottomDock';
-import { setTypewriterOn, useTypewriterPref } from './components/guided/typewriterStore';
 import { isPaletteBlocked, paletteShortcutAction } from './components/palette/shortcut';
 import { buildPaletteCommands } from './components/palette/registry';
 import { PaletteLauncher } from './components/palette/PaletteLauncher';
 import { TermLensRoot, closeTermLensPopover } from './components/term/TermLensRoot';
-import { setTermLensOn, toggleTermLens, useTermLensStore } from './components/term/termStore';
+import { toggleTermLens } from './components/term/termStore';
 import { HeaderBar } from './components/HeaderBar';
 import type { LabLineupHandoff } from './components/lab/labLineup';
 import { ToastHost, useToasts } from './components/ui/Toast';
@@ -47,6 +45,7 @@ import {
   setLandingNavigator, setLandingNotifier, type LandingNotice,
 } from './lib/locationLanding';
 import { registerOverlayLandings } from './lib/overlayLanding';
+import { useMobileViewport } from './lib/mobileViewport';
 import { hasActiveOverlay } from './lib/overlay';
 import { sameWorkspace, subscribeProjectDefaultsChanged, subscribeWorkspaceChanged, type WorkspaceIdentity } from './lib/workspaceEvents';
 import { createRunStore, useRunStore } from './state/runStore';
@@ -55,6 +54,8 @@ import { ThemeProvider, useTheme } from './theme';
 import type { LiveRunSnapshot } from './types/graph';
 
 const SettingsCentre = lazy(() => import('./components/settings/SettingsCentre'));
+const GlossaryDrawer = lazy(() => import('./components/guided/GlossaryDrawer').then(({ GlossaryDrawer }) => ({ default: GlossaryDrawer })));
+const MobileWorkbench = lazy(() => import('./components/guided/MobileWorkbench').then(({ MobileWorkbench }) => ({ default: MobileWorkbench })));
 const LabHost = lazy(() => import('./components/lab/LabHost').then(({ LabHost }) => ({ default: LabHost })));
 
 const BLUEPRINT_ROUTE = { view: 'blueprint' } as const;
@@ -131,9 +132,7 @@ function wasPausedByRejection(snapshot: LiveRunSnapshot | null): boolean {
 
 function AppContent() {
   const { locale, messages, setLocale } = useI18n();
-  const { theme, setTheme, motionPreference, setMotionPreference, soundEnabled, setSoundEnabled, soundVolume } = useTheme();
-  const { on: termLens } = useTermLensStore();
-  const typewriter = useTypewriterPref();
+  const { soundEnabled, soundVolume } = useTheme();
   const [client] = useState(() => new BatonApiClient());
   const initialization = useRef<Promise<ApiMode> | null>(null);
   const [mode, setMode] = useState<ApiMode | null>(null);
@@ -164,7 +163,8 @@ function AppContent() {
   const [hasOpenedGuided, setHasOpenedGuided] = useState(!inLab);
   const [hasOpenedLab, setHasOpenedLab] = useState(inLab);
   const lastWorkbenchRouteRef = useRef<Exclude<Route, { view: 'none' | 'lab' | 'settings' }>>({ view: 'blueprint' });
-  const [glossaryState, setGlossaryState] = useState<{ open: boolean; termId?: string }>({ open: false });
+  // Null until the first open, then the drawer stays mounted so closing can hand focus back.
+  const [glossaryState, setGlossaryState] = useState<{ open: boolean; termId?: string } | null>(null);
   const openGlossary = useCallback((termId?: string) => setGlossaryState({ open: true, termId }), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const paletteOpenRef = useRef(paletteOpen);
@@ -798,7 +798,6 @@ function AppContent() {
       ...item,
       workspaceKey: inboxWorkspaceKey ?? briefingWorkspace?.workspace_key,
     })),
-    prefs: { termLens, theme, locale, sound: soundEnabled, motion: motionPreference, typewriter },
   }, {
     navigate: (next) => navigate(next),
     backToWorkbench: () => navigate(lastWorkbenchRouteRef.current),
@@ -810,12 +809,6 @@ function AppContent() {
     openGlossary,
     openBriefing,
     toggleAssistant: assistantStore.toggle,
-    setTermLens: setTermLensOn,
-    setTheme: (next) => setTheme(next),
-    setLocale,
-    setSound: setSoundEnabled,
-    setMotion: setMotionPreference,
-    setTypewriter: setTypewriterOn,
   }) : [];
   if (mode === 'local' && authRequired) {
     return (
@@ -836,23 +829,25 @@ function AppContent() {
     const allowRemoteFinalize = client.remoteAuthInfo?.allow_remote_finalize === true;
     return (
       <>
-        <MobileWorkbench
-          client={activeRunLink?.client ?? client}
-          locale={locale}
-          snapshot={mobileSnapshot}
-          recentRuns={recentRuns}
-          inboxItems={inboxState.items}
-          liveNowSec={liveNowSec}
-          controlsBusy={controlsBusy}
-          isRemoteSession={isRemote}
-          allowRemoteFinalize={allowRemoteFinalize}
-          onChangeLocale={setLocale}
-          onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
-          onChangeRun={runStore.changeRun}
-          onOpenSettings={() => openSettings('preferences')}
-          onSignOut={signOutRemote}
-          onToast={push}
-        />
+        <Suspense fallback={<div role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</div>}>
+          <MobileWorkbench
+            client={activeRunLink?.client ?? client}
+            locale={locale}
+            snapshot={mobileSnapshot}
+            recentRuns={recentRuns}
+            inboxItems={inboxState.items}
+            liveNowSec={liveNowSec}
+            controlsBusy={controlsBusy}
+            isRemoteSession={isRemote}
+            allowRemoteFinalize={allowRemoteFinalize}
+            onChangeLocale={setLocale}
+            onSelectRun={(id) => { if (!openingRunLink) void runStore.selectRun(id); }}
+            onChangeRun={runStore.changeRun}
+            onOpenSettings={() => openSettings('preferences')}
+            onSignOut={signOutRemote}
+            onToast={push}
+          />
+        </Suspense>
         <ToastHost toasts={toasts} />
       </>
     );
@@ -930,7 +925,7 @@ function AppContent() {
             sceneTable={sceneMode?.state === 'on' ? sceneMode.table : null}
             onSceneModeUpdated={applyScene}
             sceneOffer={mode === 'local' && !authRequired && !inLab && !openingRunLink && !landingRequested
-              && route.view !== 'settings' && !paletteOpen && !glossaryState.open && sceneOfferAllowed
+              && route.view !== 'settings' && !paletteOpen && !glossaryState?.open && sceneOfferAllowed
               && !sceneOfferHidden && sceneMode?.eligible && sceneMode.state === 'unset' ? (
                 <SceneModeOffer locale={locale} sceneMode={sceneMode} onHide={() => setSceneOfferHidden(true)}
                   onChoose={async state => {
@@ -986,8 +981,12 @@ function AppContent() {
         defaultsVersion={defaultsVersion} onDefaultsSaved={() => setDefaultsVersion((v) => v + 1)}
         onToast={push} pricingWrite={pricingWrite} lineup={lineupDraftRef.current}
         resetSession={hasOpenedGuided ? () => resetActionRef.current?.() ?? Promise.resolve(false) : undefined} />}
-      <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
-        onClose={() => setGlossaryState({ open: false })} locale={locale} />
+      {glossaryState && (
+        <Suspense fallback={null}>
+          <GlossaryDrawer open={glossaryState.open} initialTermId={glossaryState.termId}
+            onClose={() => setGlossaryState({ open: false })} locale={locale} />
+        </Suspense>
+      )}
       {paletteOpen && <PaletteLauncher commands={commands} locale={locale} exclusive={route.view !== 'settings'}
         onOpenTerm={openGlossary} onClose={() => setPaletteOpen(false)} />}
       <AssistantRoot locale={locale} client={mode === 'local' ? assistantApi : undefined} providersVersion={providersVersion}

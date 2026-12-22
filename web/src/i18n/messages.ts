@@ -1449,12 +1449,6 @@ function paletteMessages(locale: Locale) {
       'dock.relay': text('Dock: Relay', '底栏：接力泳道'),
       'nav.glossary': text('Glossary', '术语表'),
       'nav.briefing': text('Activity since you left', '离开期间的动态'),
-      'switch.termLens': settings.lens,
-      'switch.theme': settings.theme,
-      'switch.language': settings.language,
-      'switch.sound': text('Sounds', '声音'),
-      'switch.motion': settings.motion,
-      'switch.typewriter': text('Typewriter effect', '打字机效果'),
     },
   };
 }
@@ -2191,6 +2185,7 @@ function messages(locale: Locale) {
       lab: text('Workflow Lab', '工作流实验室'),
       backToWorkbench: text('Back to workbench', '返回工作台'),
       projectDefaults: text('Project defaults', '项目默认配置'),
+      more: text('More', '更多'),
     },
     tabs: {
       ariaLabel: text('Workspace views', '工作区视图'),
