@@ -271,7 +271,6 @@ body:has(.bottom-dock__resize[data-dragging='true']) {
 }
 
 .bottom-dock__timeline,
-.bottom-dock__receipts,
 .bottom-dock__calls {
   display: flex;
   flex-direction: column;
@@ -397,19 +396,6 @@ body:has(.bottom-dock__resize[data-dragging='true']) {
 
 .bottom-dock__markdown pre code {
   font-family: var(--font-mono);
-}
-
-.bottom-dock__receipt {
-  display: grid;
-  gap: 0.25rem;
-  padding: 0.375rem 0.5rem;
-  border: 1px solid var(--border);
-  border-radius: 0.45rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.bottom-dock__receipt p {
-  margin: 0;
 }
 
 .bottom-dock code.bottom-dock__command {

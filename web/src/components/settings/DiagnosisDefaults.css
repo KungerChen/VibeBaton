@@ -3,31 +3,6 @@
   min-width: 0;
 }
 
-.diagnosis-defaults__row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0.5rem 1rem;
-  padding-block: 0.5rem;
-}
-
-.diagnosis-defaults__row + .diagnosis-defaults__row {
-  border-top: 1px solid var(--border);
-}
-
-.diagnosis-defaults__label {
-  color: var(--text-strong);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-strong);
-}
-
-.diagnosis-defaults__text p {
-  margin: 0.25rem 0 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-  line-height: 1.5;
-}
-
 .diagnosis-defaults__confirm {
   display: grid;
   gap: 0.75rem;

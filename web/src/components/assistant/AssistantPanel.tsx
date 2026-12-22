@@ -1,9 +1,10 @@
 import './AssistantPanel.css';
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import type { LiveRunSnapshot } from '../../types/graph';
 import type { Locale } from '../../i18n/messages';
 import { formatProviderDisplay } from '../../i18n/presets';
+import { dispatchBlueprintCarryIn } from '../../lib/blueprintCarryIn';
 import { notifyLandingData } from '../../lib/locationLanding';
 import { useReducedMotion } from '../../lib/motion';
 import { sameWorkspace, type WorkspaceIdentity } from '../../lib/workspaceEvents';
@@ -22,7 +23,6 @@ import { ComposerGhostInput } from './ComposerGhostInput';
 import { ConfirmCard } from './ConfirmCard';
 import { ContextDivider } from './ContextDivider';
 import { EmptyStage, SuggestionChips } from './EmptyStage';
-import { MemoryDrawer } from './MemoryDrawer';
 import { ModeToggle } from './ModeToggle';
 import { NavigateLink } from './NavigateLink';
 import { PANEL_COPY } from './panelCopy';
@@ -32,6 +32,23 @@ import { revealedText, useSteadyReveal } from './steadyReveal';
 import { ASSISTANT_STRINGS } from './strings';
 import { isStreamingTier, workspaceName, type ConversationMode } from './types';
 import { useAssistantScroll } from './useAssistantScroll';
+
+import type { MemoryDrawerProps } from './MemoryDrawer';
+
+function FailedMemoryDrawer({ onClose, locale }: MemoryDrawerProps) {
+  return (
+    <div className="assistant-panel__notice" role="alert">
+      <span>{locale === 'zh' ? '记忆抽屉加载失败，请刷新重试。' : 'Failed to load memory drawer. Refresh and try again.'}</span>
+      <button type="button" onClick={onClose}>{locale === 'zh' ? '关闭' : 'Close'}</button>
+    </div>
+  );
+}
+
+const MemoryDrawer = lazy<React.ComponentType<MemoryDrawerProps>>(() =>
+  import('./MemoryDrawer')
+    .then(({ MemoryDrawer: Drawer }) => ({ default: Drawer }))
+    .catch(() => ({ default: FailedMemoryDrawer })),
+);
 
 type OpenMemoryPanel = () => 'pending' | 'unavailable';
 let openMemoryPanel: OpenMemoryPanel | undefined;
@@ -126,6 +143,20 @@ export function AssistantReply({ text, animate, replyKey, locale, reducedMotion 
 
   const isStreaming = animating && step < frames.length - 1;
   return <MarkdownView markdown={animating ? frames[Math.min(step, frames.length - 1)] : text} locale={locale} copyStyle="icon" breaks streaming={isStreaming} />;
+}
+
+/** The button directly follows the reply's Markdown: a selection wholly inside it is carried instead of the whole reply. */
+function CarryIn({ text, workspace, copy }: { text: string; workspace: WorkspaceIdentity; copy: typeof PANEL_COPY[Locale]['carryIn'] }) {
+  const [result, setResult] = useState<'done' | 'failed'>();
+  return <>
+    <button type="button" className="assistant-panel__carry" onMouseDown={(event) => event.preventDefault()} onClick={(event) => {
+      const reply = event.currentTarget.previousElementSibling;
+      const selection = window.getSelection();
+      const selected = selection && reply?.contains(selection.anchorNode) && reply.contains(selection.focusNode) ? `${selection}` : '';
+      setResult(dispatchBlueprintCarryIn(selected.trim() ? selected : text, workspace) ? 'done' : 'failed');
+    }}>{copy.action}</button>
+    {result && <p className="assistant-panel__stopped" role="status">{copy[result]}</p>}
+  </>;
 }
 
 /** Collapsible container for model thinking process: expanded while streaming, auto-collapsed once finished. */
@@ -410,8 +441,10 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
           ) : null}
           {!message.content ? null : message === tail && shown < message.content.length
             ? <MarkdownView markdown={revealedText(message.content, shown)} locale={language} copyStyle="icon" breaks streaming />
-            : <AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} locale={language}
-              reducedMotion={reducedMotion} />}
+            : <><AssistantReply text={message.content} animate={animateReplies && index === latestAssistant} replyKey={message} locale={language}
+              reducedMotion={reducedMotion} />
+              {workspace && message.workspace && !origin
+                && <CarryIn text={message.content} workspace={message.workspace} copy={design.carryIn} />}</>}
           {message.stopped ? <p className="assistant-panel__stopped">{copy.stopped}</p> : null}
         </>;
       }
@@ -689,10 +722,12 @@ export function AssistantPanel({ store, locale: localeOverride, canSend = true, 
         </div>
       )}
       {memoryOpen ? (
-        <MemoryDrawer open onClose={() => {
-          setMemoryOpen(false);
-          memoryRef.current?.focus();
-        }} locale={language} workspace={workspace} />
+        <Suspense fallback={null}>
+          <MemoryDrawer open onClose={() => {
+            setMemoryOpen(false);
+            memoryRef.current?.focus();
+          }} locale={language} workspace={workspace} />
+        </Suspense>
       ) : null}
     </aside>
   );

@@ -288,7 +288,8 @@ export type CardAction =
   | 'scan_cli_registry'
   | 'init_git'
   | 'switch_workspace'
-  | 'save_memory';
+  | 'save_memory'
+  | 'suggest_signoff_annotation';
 
 export type CardScope = 'project' | 'run' | 'device';
 export type CardStatus = 'pending' | 'executing' | 'executed' | 'failed' | 'dismissed' | 'stale';

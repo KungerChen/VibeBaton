@@ -270,6 +270,17 @@ describe('ConfirmCard', () => {
     }
   });
 
+  test.each([['en', 'File', 'Lines'], ['zh', '文件', '行范围']] as const)('shows where a sign-off note draft went in %s', (locale, file, lines) => {
+    const card: CardView = { ...baseCard, action: 'suggest_signoff_annotation', status: 'executed' };
+    for (const [end, range] of [[12, '12'], [18, '12-18']] as const) {
+      const { html } = renderCard(locale, {}, { ...card, receipt: { run_id: 'run-1', draft: { path: 'src/app.ts', start: 12, end, text: 'Secret' } } });
+      expect(html).toContain(`<dt>${file}</dt><dd>src/app.ts</dd></div><div><dt>${lines}</dt><dd>${range}</dd>`);
+      expect(html).not.toMatch(/run-1|Secret/);
+    }
+    const { html } = renderCard(locale, {}, { ...card, status: 'failed', reason: 'DRAFT_NOT_SAVED' });
+    expect(html).toContain(ASSISTANT_STRINGS[locale].errors.DRAFT_NOT_SAVED);
+  });
+
   test('distinguishes an unsuccessful role probe from a failed confirmation', () => {
     const { html } = renderCard('en', {}, {
       ...baseCard, action: 'run_role_doctor', rows: [], status: 'executed',

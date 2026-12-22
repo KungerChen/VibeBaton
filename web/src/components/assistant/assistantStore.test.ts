@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { ApiError } from '../../api/client';
 import { WORKSPACE_CHANGED_EVENT, WORKSPACE_READINESS_CHANGED_EVENT } from '../../lib/workspaceEvents';
+import { draftKey, EDITS_PREFIX } from '../guided/signoffAnnotations';
 import type { AssistantApiClient, AssistantChat } from './api';
 import {
   autoCompactRatio, canCompact, contextPercent, contextWindowTokens, createAssistantStore, isGenerating,
@@ -898,6 +899,37 @@ describe('Assistant turn attachments and cards', () => {
     expect(reread).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       detail: { path: workspaceA.path, generation: workspaceA.generation },
     }));
+  });
+
+  test.each<[string, object, boolean, boolean]>([
+    ['saves one draft, also when replayed', {}, true, true],
+    ['reports a receipt without a result commit', { head_sha: undefined }, true, false],
+    ['reports a receipt without a draft', { draft: null }, true, false],
+    ['reports a failed write', {}, false, false],
+  ])('sign-off suggestion: %s', async (_name, patch, writable, saved) => {
+    const fixture = scriptedChats();
+    const { store, confirmCard } = fixture;
+    const data = new Map<string, string>();
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: {
+      getItem: (key: string) => data.get(key) ?? null, removeItem: (key: string) => { data.delete(key); },
+      setItem: (key: string, value: string) => { if (!writable) throw new Error('Quota exceeded'); data.set(key, value); },
+    } }));
+    const request = vi.fn();
+    vi.stubGlobal('fetch', request);
+    const draft = { id: null, path: 'src/app.ts', side: 'new', start: 12, end: 18, text: 'Check this.', quote: '+x' };
+    const receipt = { ok: true, run_id: 'run-1', head_sha: 'abc', draft, ...patch };
+    // The wire path is shortened; the draft must be keyed by the full path the sign-off page uses.
+    const previews = ['preview-1', 'preview-2'].map((cardId) => ({ ...card, cardId, action: 'suggest_signoff_annotation' as const }));
+    await showCards(fixture, ...previews);
+    for (const [index, { cardId }] of previews.entries()) {
+      confirmCard.mockResolvedValueOnce({ ok: true, data: { status: 'executed', receipt, replayed: index > 0 } });
+      await store.confirmCard(cardId);
+      expect(store.getSnapshot().messages[index + 2]).toMatchObject({ card: saved
+        ? { status: 'executed' } : { status: 'failed', reason: 'DRAFT_NOT_SAVED' } });
+    }
+    expect([...data].map(([key, value]) => [key, JSON.parse(value)])).toEqual(saved
+      ? [[draftKey(workspaceA.path, 'run-1', EDITS_PREFIX), { head_sha: 'abc', annotations: [draft] }]] : []);
+    expect(request).not.toHaveBeenCalled();
   });
 
   test('does not let a workspace read started before a switch overwrite its receipt', async () => {

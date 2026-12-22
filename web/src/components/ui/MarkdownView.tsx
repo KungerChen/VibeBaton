@@ -2,8 +2,12 @@ import './MarkdownView.css';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import type { Locale } from '../../i18n/messages';
-import { hasBlockMarkdown, parseMarkdownBlocks } from './markdown/blocks';
-import { stripInlineMarkdown, tokenizeInlineMarkdown } from './markdown/inline';
+import {
+  hasBlockMarkdown,
+  parseMarkdownBlocks,
+  stripInlineMarkdown,
+  tokenizeInlineMarkdown,
+} from './markdown/parser';
 import { renderBlocks, renderInlineContent } from './markdown/render';
 import { parseMarkdownForDisplay, type StreamingParseCache } from './markdown/streaming';
 

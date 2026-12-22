@@ -7429,3 +7429,31 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
   - **M1**：`GuidedSignOffPanel` 重构为「结论（Verdict）→ 证据（Evidence）→ 变更（Changes）」三段骨架，长战报/交付成果/原始记录收进模态 `InspectorPanel`，展示 `review_separation_waived` 豁免明细；合并文件打开/定位操作至 `SignOffFileActions.tsx`；`signoffAnnotations.ts` 落地未保存编辑恢复缓冲区（工作区 `v2` 隔离、损坏/过期自清、存储失败内存保底、100 条上限合并截断），提交修订前拦截未保存草稿并提供显式放弃入口防静默丢失；修复 `MobileWorkbench.tsx` 延迟 Diff 竞态（按 `runId` / `signOffVisible` / `head_sha` / `base_sha` + 路径序号 + 响应身份校验过滤迟到响应）。
   - **M2**：`src/vibebaton/report.py` 原生接受预加载 `events` / `milestones` / `tasks` / `artifacts` 行参数（空列表不回退查库），移除 `web_server.py:134-188` 运行时 monkey-patch；按需懒加载 `CanvasWorkspace`（`@xyflow/react` 独立分包），首屏主包 gzip 压至 `485,036 B`（`< 500 KB`）。
 - **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1（未保存编辑跨工作区 `v1` 键隔离）、B2（提交修订防静默丢失未保存编辑）、B3（移动端同路径重展/切态/响应身份校验）与 N3 全部修复并补齐单测，全量 232 文件 / 3,848 前端测试、4,780 Python 独立回归与硬体量预算（生产 `-4`、合计 `-4`、gzip `485,036 B <= 510 KB`）全部通过。
+
+## 20261222-024700-step9-5-markdown
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step9-5-markdown`（自举运行 `run-20261222-014201-8f876a502fe04737bc79de0b1721a01b`，基线 `main@9fe4099f`）
+- **交付范围（Step 9.5：Markdown 解析器换库 `marked`）**：
+  - 删除自研 `web/src/components/ui/markdown/blocks.ts`（694 行）与 `inline.ts`（651 行），引入 `marked`（`18.4.4`）并在 `web/src/components/ui/markdown/parser.ts` 实现零 `dangerouslySetInnerHTML` 词法适配层，完整保留 `render.tsx` React 渲染、KaTeX 公式与货币区分、5 种 GFM 提示块、安全链接白名单（`http:`/`https:`/`mailto:`）、表格对齐元数据与流式尾部修复。
+  - `AssistantPanel.tsx` 懒加载 `MemoryDrawer` 并补齐 chunk 失败回退组件与焦点归还，保持首屏主包 `< 500 KB`（`498,480 B`）。
+- **双模型 L0 终审收口**：全部修复 Claude Opus 5.6 High（B1 列表/引用内 `[标签]:` 禁被 `def` 吞掉、B2 `alignListChildren` 同级异型标记及时终止消除平方级耗时、B3 `MemoryDrawer` 加载失败防白屏）与 Codex GPT-6.3 Astra XHigh（B1–B5 + N1 流式表格正则防回溯 + N3 `>  [!NOTE]` 前导空格兼容），补齐回归测试；全量 233 文件 / 3,865 前端测试、4,780 Python 独立回归与硬体量预算（生产 `-819`、合计 `-628`、主包 `498,480 B < 500 KB`）全部通过。
+
+## 20261222-040900-step10-assistant2
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step10-assistant2`（自举运行 `run-20261222-024748-b5e5cbf8479e4adcb17e602bba7bf677`，基线 `main@28673365`）
+- **交付范围（Step 10：Studio 助手第二批）**：
+  - **M1**：新增纯只读模块 `src/vibebaton/assistant_takeover.py` 与 `get_takeover_brief` 工具（脱敏结构化 JSON + 中英文交接单 Markdown）；`assistant_tools_repo.py` 新增 `get_project_conventions` 只读约定扫描（有界、防符号链接越界、BOM 兼容、支持 ≥3 反引号围栏）；`assistant_actions_run.py` 新增 `suggest_signoff_annotation` 确认卡动作（严格校验 `READY_FOR_FINAL_GATE` 并按真实 diff 重建规范 `quote`，纯只读预览不触发执行锁回收）。
+  - **M2**：`signoffAnnotations.ts` 导出 `stageAssistantSignoffEdit`（v2 工作区隔离 + `vibebaton:signoff-draft-updated` 同步），解耦 `signOffLineage.ts` 使 `signoffAnnotations` 独立分包（首屏主包降至 `497,509 B`）；`EmptyStage` / `panelCopy` 接入交接单与项目约定双语配方；新增 `blueprintCarryIn.ts` 非破坏性追加带入蓝图草稿。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High 0 阻塞 `PASS`；Codex GPT-6.3 Astra XHigh B1（`case_export.py` 补齐 HTTP Basic 与 DB 连接串凭据脱敏）、B2（`db.py:get_run(..., recover_stale=False)` 保证预览纯只读）、B3（禁用期间收到建议缓存失效并在恢复后重放）、B4（自动打开建议前重置旧 `anchor.current`）及 N2–N4 全部修复；全量 234 文件 / 3,877 前端测试、4,792 Python 独立回归与体量预算（生产 `+393 <= 400`、合计 `+798 <= 800`、主包 `497,509 B < 500 KB`）全部通过。
+
+## 20261222-041600-step12-ui-p5c
+
+- **日期**：2026-12-22
+- **分支 / 基线**：`feat/step12-uip5c`（基线 `main@6dc804c9`；Step 11 `UI-P5A` 按决议默认跳过）
+- **交付范围（Step 12 `UI-P5C`：契约安全收口、旧 CSS 清理、经验库归档与全矩阵终验）**：
+  - 全仓扫描并清理 6 份样式表中的旧 CSS 规则与重复定义（`GuidedSignOffPanel.css`、`DecisionInbox.css`、`DiagnosisDefaults.css`、`LeftSidebar.css` 含重复折叠箭头规则与孤儿动画 `baton-live-pulse`、`RightInspector.css`、`BottomDock.css`，生产 CSS 净删 `111` 行）；双模型 L0 终审发现 `.bottom-dock__pass` / `.bottom-dock__fail` 由 `BottomDock.tsx:690,719` 动态拼接使用，已立即恢复并补齐 `BottomDock.test.ts` 样式契约测试。确认 `CommandPalette` 6 个重复偏好开关已在 Step 7 删净，`groups.switches` 仍服务于 `switch.assistant` 予以保留。
+  - 在 `docs/ENGINEERING_LESSONS.md` 归档 Step 6.5–10 关键工程经验（`ENGINE-001`、`UI-014`、`DATA-004`），运行 `python scripts/search_lessons.py --build` / `--check` 与 `test_search_lessons` 校验通过。
+  - 完成 `scripts/clean_worktrees.py` 只读盘点（`eligible_worktrees=43`、`eligible_shells=0`、`dirty_worktrees=33`、`kept_worktrees=49`）。
+  - 执行最终全量五联门禁（位置注册表、`tsc --noEmit`、全量前端 vitest 含明暗/中英/动效/多分辨率矩阵契约、`vite build`、独立 Python 全量回归）与 `size_budget.py --max-net-production 0 --max-net-total 0 --max-bundle-gzip 500000` 及双模型 L0 只读终审。

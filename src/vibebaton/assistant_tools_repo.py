@@ -19,6 +19,7 @@ import subprocess
 from collections.abc import Iterator, Mapping
 from pathlib import Path, PureWindowsPath
 
+from . import case_export
 from .assistant_boundaries import BOUNDARY_OUTSIDE_WORKSPACE
 from .assistant_tools import (
     REGISTRY,
@@ -41,6 +42,8 @@ _MAX_LINE_BYTES = 2000
 _GIT_TIMEOUT_SEC = 10
 _GIT = ("git", "--no-optional-locks")
 _COMMIT_REF_RE = re.compile(r"^[A-Za-z0-9._/~^@-]+$")
+_CONVENTIONS = ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", ".baton/conventions.md")
+_CONVENTION_BYTES, _CONVENTION_LINES, _CONVENTION_HEADINGS, _CONVENTION_EXCERPT = 16 * 1024, 120, 20, 1000
 
 
 class _ArgumentError(ValueError):
@@ -547,6 +550,54 @@ def _get_git_diff(context: ToolContext, arguments: Mapping[str, object]) -> Tool
     )
 
 
+def _get_project_conventions(context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
+    if arguments:
+        return reject("get_project_conventions", "This tool takes no arguments.")
+    root = context.repo_root.resolve()
+    files, missing, skipped, truncated = [], [], [], []
+    for relative in _CONVENTIONS:
+        try:
+            if relative == ".baton/conventions.md":
+                path = (root / relative).resolve(strict=True)
+                if path != root / relative or not path.is_relative_to(root) or not path.is_file():
+                    raise RepoPathError("Repository path is excluded from repository reads.")
+            else:
+                path = resolve_repo_path(root, relative)
+            if not path.is_file():
+                raise RepoPathError("Repository path is not a file.")
+            with path.open("rb") as source:
+                raw = source.read(_CONVENTION_BYTES + 1)
+        except (OSError, ValueError, RuntimeError, RepoPathError):
+            try:
+                is_present = (root / relative).exists() or (root / relative).is_symlink()
+            except OSError:
+                is_present = True
+            (skipped if is_present else missing).append(relative)
+            continue
+        if b"\x00" in raw:
+            skipped.append(relative)
+            continue
+        raw, over_bytes = raw[:_CONVENTION_BYTES], len(raw) > _CONVENTION_BYTES
+        text = raw.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        lines = _text_lines(case_export.redact_secrets(text, None)[0])
+        lines, over_lines = lines[:_CONVENTION_LINES], len(lines) > _CONVENTION_LINES
+        body = "\n".join(lines)
+        unfenced = re.sub(r"(?ms)^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", "", body)
+        headings = [m.group(1).strip() for m in re.finditer(r"(?m)^[ \t]*#{1,6}\s+(.+)", unfenced)]
+        headings, over_headings = headings[:_CONVENTION_HEADINGS], len(headings) > _CONVENTION_HEADINGS
+        excerpt, over_excerpt = body[:_CONVENTION_EXCERPT], len(body) > _CONVENTION_EXCERPT
+        files.append({"path": relative, "headings": headings, "excerpt": excerpt})
+        if over_bytes or over_lines or over_headings or over_excerpt:
+            truncated.append(relative)
+    summary = (f"Found {len(files)} of {len(_CONVENTIONS)} convention files" if files
+               else "No project convention files found")
+    for label, items in (("missing", missing), ("skipped unreadable", skipped), ("truncated", truncated)):
+        if items:
+            summary += f"; {label}: {', '.join(items)}"
+    summary += "."
+    return ToolResult(ok=True, data={"files": files, "summary": summary})
+
+
 TOOLS: dict[str, ToolDef] = {
     "list_repo_files": ToolDef(
         name="list_repo_files",
@@ -654,6 +705,12 @@ TOOLS: dict[str, ToolDef] = {
             "additionalProperties": False,
         },
         handler=_get_git_diff,
+    ),
+    "get_project_conventions": ToolDef(
+        name="get_project_conventions",
+        description="Read existing project convention files with bounded, redacted headings and excerpts.",
+        parameters={"type": "object", "properties": {}, "additionalProperties": False},
+        handler=_get_project_conventions,
     ),
 }
 

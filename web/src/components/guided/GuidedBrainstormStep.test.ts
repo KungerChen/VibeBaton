@@ -6,6 +6,7 @@ import { ApiError, type BlueprintCard, type BrainstormTurnResult, type Checklist
   RepairPlanChangedError, type RepairPreviewRequest, type RepairSnapshot, type RoleFallbackWarning } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
 import { collectElements, mount as mountDom, propsOf as reactProps, unmountAll, type TestNode } from '../../testSupport/reactDom';
+import { dispatchBlueprintCarryIn } from '../../lib/blueprintCarryIn';
 import type { BudgetProfile, RfcReadinessResult } from '../../types/graph';
 import * as rfcStepModule from '../inspector/wizard/RfcStep';
 import * as launchBarModule from './GuidedLaunchBar';
@@ -1204,6 +1205,21 @@ describe('paste RFC fast lane', () => {
 
     expect(reactProps(lane.byClass('guided-brainstorm__input')).value).toBe(`${text}\n\n${text}`);
     expect(lane.api.brainstormChat).not.toHaveBeenCalled();
+  });
+
+  test('assistant carry-ins append to the latest input and survive a reload without sending', async () => {
+    const workspace = { path: '/repo', generation: 1 };
+    const saved = blankSession();
+    saved.brainstorm.guided_input = 'Mine';
+    const lane = await mount({ ...saved, workspace } as GuidedSession);
+    const carry = (text: string, generation = 1) => dispatchBlueprintCarryIn(text, { ...workspace, generation });
+    await act(async () => { expect([carry('One'), carry('Two'), carry('Other', 2)]).toEqual([true, true, false]); });
+    await lane.settle();
+    await lane.remount();
+    expect(reactProps(lane.byClass('guided-brainstorm__input')).value).toBe('Mine\n\nOne\n\nTwo');
+    expect(lane.api.brainstormChat).not.toHaveBeenCalled();
+    unmountAll();
+    expect(carry('Late')).toBe(false);
   });
 
   test('the shared paste action carries the draft locally when the host has no callback', async () => {
