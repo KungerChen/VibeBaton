@@ -376,3 +376,11 @@
 - **内置表里没有，不等于产品不知道**：换预设模型时只看了 `pricing.py` 的内置价格表，就去问用户新模型的价格，其实“模型单价”的行情缓存里早有。价格按 `pricing.resolve_model_pricing()` 的顺序查（用户自定义 → 行情缓存 → 内置表），模型清单查 `model_catalog.get_model_catalog()` 及其缓存，排名查榜单缓存。
 <!-- lesson: RFC-005 | 截断的搜索输出遗漏已支持的 CLI | 搜索 截断 grep | src/vibebaton/rfc_format.py -->
 - **不要拿截断的搜索输出当全貌**：曾只看了被截断的 grep 结果，就断定 `rfc_format._READ_ONLY_CLI_ARGS` 只有三个 CLI，实际早已包含 `gemini` 和 `agy`，据此排的待办大半是多余的。涉及“有没有”的结论，把定义处完整读一遍再说。
+
+### 5. Step 6.5–10 自举与前端拆包复盘
+<!-- lesson: ENGINE-001 | 并发 WAITING_HUMAN 兄弟任务停放与交付链校验 | WAITING_HUMAN unregistered_task_checkout 里程碑 交付链 read_merge_facts | src/vibebaton/engine.py, src/vibebaton/db.py -->
+- **并发 `WAITING_HUMAN` 时兄弟任务须先封存停放，且禁止裸写里程碑 `PASSED`**：在 Step 6.5 中修复了兄弟任务早于封存候选即因 `WAITING_HUMAN` 抛出 `RunLimitPause` 导致恢复时误判 `unregistered_task_checkout` 的隐患，随后在 Step 7 真实自举中直接保护了 `M2-T5` / `M2-T6`。同时 v1 运行禁止 `update_milestone(..., PASSED)` 绕过交付，建下一里程碑前用 `read_merge_facts(..., allow_descendant=True)` 核验运行分支交付链（严禁改从 `base_ref` 分叉）。
+<!-- lesson: UI-014 | 懒加载分包必须断开静态共享链并加失败回退 | lazy 分包 主包 gzip ErrorBoundary fallback signoffAnnotations MemoryDrawer | web/src/components/assistant/AssistantPanel.tsx, web/src/components/guided/signOffLineage.ts -->
+- **动态 `import()` 遇到同入口静态共享链不会拆包，且必须有失败回退**：Step 10 中 `signOffLineage.ts` 静态导入 `signoffAnnotations.ts` 导致 `assistantStore.ts` 的动态导入失效（Vite 报 `dynamic import will not move module into another chunk`），将 `waivedAnnotations` 解耦后主包立降约 1 KB；Step 9.5 中 `MemoryDrawer` 懒加载漏了失败回退，一旦旧哈希分包 404 会导致整个应用卸载，须在 `lazy()` 的 `import().catch(...)` 提供可关闭回退组件。
+<!-- lesson: DATA-004 | 只读预览禁触发生效写副作用并覆盖全类凭据脱敏 | 只读 预览 get_run recover_stale 脱敏 Basic 数据库连接串 | src/vibebaton/db.py, src/vibebaton/case_export.py, src/vibebaton/assistant_actions_run.py -->
+- **只读预览不得顺手触发执行锁回收，脱敏须覆盖 HTTP Basic 与 URL 凭据**：`StateStore.get_run()` 默认调用 `_reap_stale_locks_safely()`，导致助手预览动作会修改同工作区其他失效运行状态，须传 `recover_stale=False`。同时 `case_export._SECRET_RE` 须覆盖 `Basic <base64>` 与 `scheme://user:pass@host` 数据库/HTTP 连接串，避免只读工具泄露凭据。
