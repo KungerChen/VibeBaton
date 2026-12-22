@@ -576,3 +576,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261222-040900-step10-assistant2 | 2026-12-22 | Step 10 (助手第二批)：Takeover Brief 只读交接单、签收批注建议卡直写 `signoffAnnotations.ts`（含 `signOffLineage.ts` 拆包主包降至 497.5 KB）、项目约定只读扫描与非破坏性带入蓝图 | [LOG.md](LOG.md#20261222-040900-step10-assistant2) | 已通过双审与全量门禁
 20261222-041600-step12-ui-p5c | 2026-12-22 | Step 12 (UI-P5C 契约收口与全矩阵核验)：清理 6 份样式表净删 111 行冗余/旧 CSS（双审恢复动态拼接 `.bottom-dock__pass`/`.bottom-dock__fail` 并补单测）、归档 Step 6.5–10 工程经验（ENGINE-001/UI-014/DATA-004）并重建索引、完成 clean_worktrees.py 盘点与最终五联全量门禁（主包 < 500 KB） | [LOG.md](LOG.md#20261222-041600-step12-ui-p5c) | 已通过双审复核与全量门禁
 20261222-111524-ui-review-settings | 2026-12-22 | UI 审查落地与设置重做：九页设置、逐件审批、手机合并核对、可拖动的助手面板、统一箭头与叫法，删除 87 条无用文案 | 7461 | 5384263f
+20261222-112358-remote-off-refuses-lan | 2026-12-22 | 关闭远程访问后立即拒绝其他设备（原先认证随之停用而端口仍对局域网开放，修 B1） | 7484 | 873a5245
