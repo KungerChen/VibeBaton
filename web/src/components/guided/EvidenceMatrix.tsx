@@ -141,7 +141,7 @@ export function criteriaTally(criteria: readonly EvidenceCriterion[]) {
 /** The localized name of a gate target: milestones, tasks and the final gate read as words in Chinese. */
 function formatReceiptTarget(targetId: string, locale: Locale): string {
   if (locale !== 'zh' || !isCrossLanguage(targetId, locale)) return targetId;
-  if (/^final$/i.test(targetId)) return '终审';
+  if (/^final$/i.test(targetId)) return '验收';
   const milestoneTask = /^M(\d+)-T(\d+)$/i.exec(targetId);
   if (milestoneTask) return `${milestoneTask[1]} / ${milestoneTask[2]}`;
   const milestone = /^M(\d+)$/i.exec(targetId);

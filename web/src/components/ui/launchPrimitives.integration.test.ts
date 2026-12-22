@@ -7,7 +7,7 @@ import { launchReadiness } from '../guided/launchReadiness';
 import { ActionDock } from './ActionDock';
 import { Sheet } from './Sheet';
 
-test('原因弹层让位给配置抽屉，Escape 回焦后可按最新就绪结果发车', async () => {
+test('原因弹层让位给配置抽屉，Escape 回焦后可按最新就绪结果开始施工', async () => {
   const { doc, render } = launchDom();
   const launch = vi.fn();
   function Surface({ blockingReasons }: { blockingReasons: string[] }) {
@@ -19,8 +19,8 @@ test('原因弹层让位给配置抽屉，Escape 回焦后可按最新就绪结�
         summary: state + '/' + pendingCount,
         secondaryActions: h('button', { ref: triggerRef, onClick: () => setOpen(true) }, '配置'),
         primary: state === 'blocked'
-          ? { label: '发车', reason: items.map(item => item.code === 'launch_blocked' ? item.message : item.code).join() }
-          : { label: '发车', onClick: launch },
+          ? { label: '开始施工', reason: items.map(item => item.code === 'launch_blocked' ? item.message : item.code).join() }
+          : { label: '开始施工', onClick: launch },
       }),
       h(Sheet, { open, triggerRef, onClose: () => setOpen(false), title: '配置', children: '工作区' }));
   }

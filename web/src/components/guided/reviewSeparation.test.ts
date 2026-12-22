@@ -37,7 +37,7 @@ it('选择器只禁用同节点自审，允许跨节点分步调整', () => {
   expect(disabledReasonFor(null, 't')(option)).toBeNull();
 });
 
-it('按建议替换审核节点，保留写入者和无解节点', () => {
+it('按建议替换评审节点，保留写入者和无解节点', () => {
   const lineup = Object.freeze({ writer: 'a', t: 'a', m: 'a', u: 'a' });
   expect(converge(lineup, preview)).toEqual({ writer: 'a', t: 'b', m: 'c', u: 'a' });
   expect(converge(lineup, { ...preview, active: false })).toEqual(lineup);

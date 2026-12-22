@@ -1517,11 +1517,11 @@ class StateStore:
                         ).fetchone()[0]
                         decision_id = self._open_decision_in_conn(
                             conn, node.run_id, "general", milestone_id, task_id, current.candidate.candidate_sha,
-                            prompt=("审核材料超出容量，请先人工拆分。批准仅重审原候选，拒绝将保持暂停。"
+                            prompt=("评审材料超出容量，请先人工拆分。批准仅重审原候选，拒绝将保持暂停。"
                                     if change.needs_split else
-                                    (f"审核未完成。{change.error}。" if change.unavailable else
-                                     f"审核补正仍无效。{change.diagnostic}。")
-                                    + "批准仅对原候选重新审核，拒绝将保持暂停。"),
+                                    (f"评审未完成。{change.error}。" if change.unavailable else
+                                     f"评审补正仍无效。{change.diagnostic}。")
+                                    + "批准仅对原候选重新评审，拒绝将保持暂停。"),
                             reason=rs.ERROR_UNSATISFIABLE if change.error.startswith(rs.ERROR_UNSATISFIABLE)
                             else "review_only",
                         )
@@ -3860,7 +3860,7 @@ class StateStore:
             raise ValueError(f"Unknown decision kind: {kind!r}")
         run = self._require_decision_run(conn, run_id)
         if reason == rs.ERROR_UNSATISFIABLE:
-            prompt = "当前没有符合职责分离要求的模型。请改派审核模型、申请单次豁免、重做或中止。"
+            prompt = "当前没有符合职责分离要求的模型。请改派评审模型、申请单次豁免、重做或中止。"
         if run["status"] in _TERMINAL_RUN_STATUSES:
             raise RunTerminalError(run_id, run["status"])
         if run["status"] == RunStatus.READY_FOR_FINAL_GATE.value:
@@ -4391,7 +4391,7 @@ class StateStore:
             # candidate can subsequently start a new review request.
             self._open_decision_in_conn(
                 conn, run_id, "general", milestone_id, task_id, reconsider.candidate.candidate_sha,
-                prompt="审核已暂停。批准后只重新审核原候选，拒绝将保持暂停。", reason="review_only",
+                prompt="评审已暂停。批准后只重新评审原候选，拒绝将保持暂停。", reason="review_only",
             )
 
         if decision != "approve":

@@ -281,7 +281,7 @@ def format_provider_readiness_hint(
 ) -> str:
     provider, reason = entry["provider"], entry["reason"]
     zh = locale.lower().startswith("zh")
-    subject = provider or ("此决策的提供方" if zh else "The provider for this decision")
+    subject = provider or ("此决策的服务商" if zh else "The provider for this decision")
     if role is not None:
         subject = f"{role} 的 {provider}" if zh else f"Role {role}'s {provider}"
     if reason == "not_installed":

@@ -130,7 +130,7 @@ describe('the Sign-Off evidence matrix', () => {
       receipts: [receipt(index + 1, `command ${index + 1}`, 0, { target_id: target })],
     }));
     const shown = text(draw(evidence({ criteria: rows }), 'zh'));
-    expect(shown).toContain('终审');
+    expect(shown).toContain('验收');
     expect(shown).toContain('里程碑 1');
     expect(shown).toContain('任务 1');
     expect(shown).toContain('1 / 1');

@@ -2734,7 +2734,7 @@ def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> 
             payload["options"] = event.get("options", [])
             if "waive_once" in payload["options"]:
                 payload["option_labels"] = {"waive_once": {
-                    "zh": "仅本次允许同模型独立审核", "en": "Allow a separate review by the same model once",
+                    "zh": "仅本次允许同模型独立评审", "en": "Allow a separate review by the same model once",
                 }}
         payloads.append(cast(_OpenDecision, payload))
     return payloads
@@ -2845,7 +2845,7 @@ _TASK_STATUS_PHRASES_ZH = {
     "RUNNING": "正在开发中",
     "GATE_CHECKING": "正在运行自动检查",
     "REVIEWING": "正在接受评审",
-    "COOLDOWN": "正在等待模型供应方冷却",
+    "COOLDOWN": "正在等待模型服务商冷却",
     "WAITING_HUMAN": "需要你的决定",
     "PASSED": "已完成并通过了所有检查",
     "FAILED": "执行失败",

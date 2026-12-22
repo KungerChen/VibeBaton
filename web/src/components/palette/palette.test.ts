@@ -1597,7 +1597,7 @@ describe('10. Term lookup (bilingual, alias, cap at 8, independent of Term Lens 
         {
           id: 'term.provider',
           group: 'terms',
-          label: { en: 'Provider', zh: '模型提供方' },
+          label: { en: 'Provider', zh: '模型服务商' },
           keywords: ['provider'],
           run: () => {},
         },

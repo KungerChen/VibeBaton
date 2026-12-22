@@ -130,7 +130,7 @@ def finish(store, ws, r):
         write(ws, TASK_FILES[t.id])
         git(ws, "add", "."); git(ws, "commit", "-qm", f"{t.id} {t.title}")
     rs = git(ws, "rev-parse", "HEAD").decode().strip(); git(ws, "checkout", "-q", "main")
-    legacy_contract(ws, r); store.set_run_result_sha(r, rs); force(ws, r, "READY_FOR_FINAL_GATE", "全部里程碑通过，等待签收")
+    legacy_contract(ws, r); store.set_run_result_sha(r, rs); force(ws, r, "READY_FOR_FINAL_GATE", "全部里程碑通过，等待验收")
 
 def advance(ws, r):
     """把「施工中」场景往前推一步：完成正在做的任务，再开始下一个；全部完成后进入验收。"""
@@ -199,7 +199,7 @@ def seed(ws):
         r = ids["waiting"]; passed(store, ws, r, 4)
         force(ws, r, "RUNNING", ""); store.update_milestone(r, "M2", TaskStatus.RUNNING)
         store.open_decision(r, "task_scope_amendment", "M2", "M2-T2", None, prompt="任务需要修改 src/invoice/fonts/fallback_table.py，它不在允许范围内。是否放行这个文件？")
-        store.open_decision(r, "milestone_signoff", "M1", None, sha, prompt="M1 已通过门禁和审核，是否继续？")
+        store.open_decision(r, "milestone_signoff", "M1", None, sha, prompt="M1 已通过门禁和评审，是否继续？")
     # 两个任务同时等待
     if "two" in ids:
         r = ids["two"]; passed(store, ws, r, 3)

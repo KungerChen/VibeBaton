@@ -705,7 +705,7 @@ describe('human interventions', () => {
     expect(markup).toContain(copy.kpiHumanInterventions);
     expect(markup).toContain('guided-sign-off__kpi-value">5</strong>');
     expect(interventionNote(markup))
-      .toBe('决策 3 · 运行控制 2；另有终审签收 1 次。' + copy.interventionExcludesNote);
+      .toBe('决策 3 · 运行控制 2；另有验收 1 次。' + copy.interventionExcludesNote);
     expect(copy.interventionExcludesNote).toBe('不含在 Studio 外手动改文件或操作 Git');
   });
 
@@ -716,7 +716,7 @@ describe('human interventions', () => {
         by_category: { decision: 0, failure_action: 0, run_control: 0, outcome: 0, policy: 0, scope_extension: 0 },
       } },
     })));
-    expect(interventionNote(markup)).toBe('全程无人值守；另有终审签收 1 次。不含在 Studio 外手动改文件或操作 Git');
+    expect(interventionNote(markup)).toBe('全程无人值守；另有验收 1 次。不含在 Studio 外手动改文件或操作 Git');
   });
 });
 

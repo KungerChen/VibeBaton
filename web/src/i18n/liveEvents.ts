@@ -36,8 +36,8 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   task_escalated: { en: 'Task Escalated', zh: '熔断升级' },
   manual_escalation: { en: 'Manual Escalation', zh: '人工升级' },
   task_changes: { en: 'Task Changes', zh: '任务改动' },
-  task_review_passed: { en: 'Review Passed', zh: '审校通过' },
-  task_review_rejected: { en: 'Review Rejected', zh: '审校退回' },
+  task_review_passed: { en: 'Review Passed', zh: '评审通过' },
+  task_review_rejected: { en: 'Review Rejected', zh: '评审退回' },
   mechanical_gate_caught: { en: 'Gate Caught', zh: '门禁拦截' },
   whitelist_violation: { en: 'Whitelist Reverted', zh: '越界回滚' },
   quota_rate_limited: { en: 'Quota Cooldown', zh: '限流冷却' },
@@ -51,11 +51,11 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   milestone_fix_applied: { en: 'Fix Applied', zh: '应用修复' },
   milestone_fix_error: { en: 'Milestone Fix Failed', zh: '里程碑修复失败' },
   milestone_gate_failed: { en: 'Milestone Gate Failed', zh: '里程碑门禁未通过' },
-  ready_for_final_gate: { en: 'Ready for Sign-Off', zh: '待终审合入' },
-  final_gate_started: { en: 'Sign-Off Started', zh: '终审批准开始' },
-  final_gate_failed: { en: 'Sign-Off Failed', zh: '终审批准未完成' },
-  final_gate_approved: { en: 'Sign-Off Approved', zh: '终审已批准' },
-  final_gate_rolled_back: { en: 'Sign-Off Rolled Back', zh: '终审合入已回退' },
+  ready_for_final_gate: { en: 'Ready for Sign-Off', zh: '等待验收' },
+  final_gate_started: { en: 'Sign-Off Started', zh: '开始合并' },
+  final_gate_failed: { en: 'Sign-Off Failed', zh: '合并未完成' },
+  final_gate_approved: { en: 'Sign-Off Approved', zh: '已批准合并' },
+  final_gate_rolled_back: { en: 'Sign-Off Rolled Back', zh: '合并已撤销' },
   criterion_binding_confirmed: { en: 'Criterion Binding Confirmed', zh: '已确认验收条件绑定' },
   run_paused: { en: 'Run Paused', zh: '运行暂停' },
   run_resumed: { en: 'Run Resumed', zh: '运行恢复' },
@@ -98,10 +98,10 @@ const EVENT_KIND_LABELS: Record<string, { en: string; zh: string }> = {
   manual_handoff_returned: { en: 'Handed Back', zh: '已交还修改' },
   scene_domains_resolved: { en: 'Task Domains Set', zh: '任务领域已确定' },
   scene_fallback: { en: 'Routed Model Fallback', zh: '分工模型改用后备' },
-  task_scene_review_unresolved: { en: 'Per-task Review Deferred', zh: '逐任务审核转交评审' },
+  task_scene_review_unresolved: { en: 'Per-task Review Deferred', zh: '逐任务评审转交里程碑评审' },
   node_model_updated: { en: 'Models Changed', zh: '模型已调整' },
-  review_invalid: { en: 'Review Output Invalid', zh: '审核结果无效' },
-  review_issues_updated: { en: 'Review Issues Updated', zh: '审核问题已更新' },
+  review_invalid: { en: 'Review Output Invalid', zh: '评审结果无效' },
+  review_issues_updated: { en: 'Review Issues Updated', zh: '评审问题已更新' },
   repair_routing: { en: 'Repair Routing', zh: '修复路由' },
   repair_scope_checked: { en: 'Repair Scope Checked', zh: '修复范围已核对' },
   repair_stopped: { en: 'Repair Stopped', zh: '修复已停止' },
@@ -141,15 +141,15 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   budget_profile_changed: { en: 'Budget profile updated', zh: '预算档位已更新' },
   mechanical_gate_caught: { en: 'Mechanical gate rejected the result', zh: '机械门禁拦截了本次结果' },
   whitelist_violation: { en: 'Changes outside the allowlist were reverted', zh: '超出白名单的改动已回滚' },
-  quota_rate_limited: { en: 'Provider rate limited; waiting for cooldown', zh: '供应方触发限流，等待冷却' },
+  quota_rate_limited: { en: 'Provider rate limited; waiting for cooldown', zh: '服务商触发限流，等待冷却' },
   quota_waiting_until_reset: {
     en: 'All providers rate-limited; sleeping until quota reset',
-    zh: '无可用备用供应方，休眠等待配额重置',
+    zh: '无可用备用服务商，休眠等待配额重置',
   },
-  task_review_passed: { en: 'Micro-review passed', zh: '微观审校通过' },
-  task_review_rejected: { en: 'Review requested fixes', zh: '微观审校退回修复' },
-  milestone_passed: { en: 'Milestone review passed', zh: '里程碑审校通过' },
-  milestone_rejected: { en: 'Milestone review requested fixes', zh: '里程碑审校退回（需修复）' },
+  task_review_passed: { en: 'Micro-review passed', zh: '逐项评审通过' },
+  task_review_rejected: { en: 'Review requested fixes', zh: '逐项评审退回修复' },
+  milestone_passed: { en: 'Milestone review passed', zh: '里程碑评审通过' },
+  milestone_rejected: { en: 'Milestone review requested fixes', zh: '里程碑评审退回（需修复）' },
   review_known_limitations: { en: 'Review noted known limitations that do not block', zh: '评审记录了不阻断的已知限制' },
   milestone_fix_round: { en: 'Started milestone remediation round', zh: '已开始里程碑修复轮' },
   milestone_fix_round_voided: { en: 'Milestone remediation round was not counted', zh: '本次里程碑修复不计入轮次' },
@@ -168,7 +168,7 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   plan_flow_selected: { en: 'Execution flow selected', zh: '已选择执行流程' },
   scene_domains_resolved: { en: "Classified each task's domain for task routing", zh: '已识别各任务所属领域，用于匹配任务分工' },
   scene_fallback: { en: 'Routed model unavailable; switched to a fallback model', zh: '分工模型不可用，已改用后备模型' },
-  task_scene_review_unresolved: { en: 'Per-task review was inconclusive; deferred to milestone review', zh: '逐任务审核未得出结论，已转交里程碑评审把关' },
+  task_scene_review_unresolved: { en: 'Per-task review was inconclusive; deferred to milestone review', zh: '逐任务评审未得出结论，已转交里程碑评审把关' },
   run_completed: { en: 'Run has completed', zh: '运行已完成' },
   run_failed: { en: 'Run failed', zh: '运行失败' },
   plan_generated: { en: 'Execution plan saved', zh: '执行计划已生成' },
@@ -177,7 +177,7 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   plan_lint_failed: { en: 'Plan check could not run', zh: '计划检查未能执行' },
   run_created: { en: 'Run initialized', zh: '运行已初始化' },
   task_exec_error: { en: 'Worker execution failed', zh: '执行器运行异常' },
-  ready_for_final_gate: { en: 'All milestones passed; awaiting final gate sign-off', zh: '全部里程碑通过，等待 L0 终审合入' },
+  ready_for_final_gate: { en: 'All milestones passed; awaiting final gate sign-off', zh: '全部里程碑通过，等待你验收' },
   failure_diagnosis_started: { en: 'Read-only failure diagnosis started', zh: '已开始只读失败诊断' },
   failure_diagnosis_completed: { en: 'Failure diagnosis completed', zh: '失败诊断已完成' },
   failure_diagnosis_failed: { en: 'Failure diagnosis did not finish', zh: '失败诊断未完成' },
@@ -190,8 +190,8 @@ const FALLBACK_SUMMARY_BY_KIND: Record<string, { en: string; zh: string }> = {
   handoff_worktree_prepared: { en: 'Prepared takeover worktree for manual edits', zh: '已准备人工接手目录' },
   manual_handoff_returned: { en: 'Handed back with manual changes', zh: '已交还修改并继续' },
   node_model_updated: { en: 'Manually changed models for a task or milestone', zh: '已手动调整任务或里程碑的模型' },
-  review_invalid: { en: 'Review output was invalid; no repair round was consumed', zh: '审核结果无效，未消耗修复轮次' },
-  review_issues_updated: { en: 'Review updated the issue list', zh: '审核已更新问题清单' },
+  review_invalid: { en: 'Review output was invalid; no repair round was consumed', zh: '评审结果无效，未消耗修复轮次' },
+  review_issues_updated: { en: 'Review updated the issue list', zh: '评审已更新问题清单' },
   repair_routing: { en: 'Repair routing recorded', zh: '已记录修复路由' },
   repair_scope_checked: { en: 'Repair scope check recorded', zh: '已记录修复范围核对' },
   repair_stopped: { en: 'Repair stopped', zh: '修复已停止' },
@@ -372,10 +372,10 @@ const NEW_REPAIR_EVENT_KINDS = new Set([
 const CALL_PURPOSE_LABELS: Record<string, LocalizedText> = {
   task_execute: { en: 'Task Execution', zh: '任务执行' },
   task_repair: { en: 'Task Repair', zh: '任务修复' },
-  task_review: { en: 'Task Review', zh: '任务审核' },
-  task_scope_review: { en: 'Task Scope Review', zh: '任务范围审核' },
+  task_review: { en: 'Task Review', zh: '任务评审' },
+  task_scope_review: { en: 'Task Scope Review', zh: '任务范围评审' },
   milestone_repair: { en: 'Milestone Repair', zh: '里程碑修复' },
-  milestone_review: { en: 'Milestone Review', zh: '里程碑审核' },
+  milestone_review: { en: 'Milestone Review', zh: '里程碑评审' },
   merge_conflict: { en: 'Merge Conflict Resolution', zh: '合并冲突处理' },
 };
 
@@ -393,18 +393,18 @@ const REPAIR_REASON_LABELS: Record<string, LocalizedText> = {
   levels_exhausted: { en: 'no higher effort level is available', zh: '没有可用的更高档位' },
   no_eligible_upgrade: { en: 'no eligible upgrade target', zh: '没有合资格的升档目标' },
   unavailable: { en: 'no target is available', zh: '没有可用目标' },
-  provider_removed: { en: 'provider was removed from the workspace', zh: '提供方已从工作区移除' },
-  provider_unavailable: { en: 'provider is unavailable', zh: '提供方不可用' },
-  invalid_command: { en: 'provider command cannot run repairs', zh: '提供方命令无法执行修复' },
+  provider_removed: { en: 'provider was removed from the workspace', zh: '服务商已从工作区移除' },
+  provider_unavailable: { en: 'provider is unavailable', zh: '服务商不可用' },
+  invalid_command: { en: 'provider command cannot run repairs', zh: '服务商命令无法执行修复' },
   unsupported_spec: { en: 'model does not support this setting', zh: '型号不支持该设置' },
   budget_exhausted: { en: 'repair budget exhausted', zh: '修复预算已用尽' },
   no_pending_rejection: { en: 'no pending rejection', zh: '没有待处理的打回' },
   no_executor: { en: 'no executor is available', zh: '没有可用执行者' },
   authorization_changed: { en: 'repair authorization changed', zh: '修复授权已变化' },
   unauthorized_writer: { en: 'writer is not authorized', zh: '写入者未获授权' },
-  cooldown_exceeded: { en: 'provider cooldown exceeded the wait limit', zh: '提供方冷却超过等待上限' },
-  cooldown: { en: 'provider is cooling down', zh: '提供方冷却中' },
-  busy: { en: 'provider slot is busy', zh: '提供方并发槽已满' },
+  cooldown_exceeded: { en: 'provider cooldown exceeded the wait limit', zh: '服务商冷却超过等待上限' },
+  cooldown: { en: 'provider is cooling down', zh: '服务商冷却中' },
+  busy: { en: 'provider slot is busy', zh: '服务商并发槽已满' },
   route_changed: { en: 'repair route changed', zh: '修复路由已变化' },
   node_model_updated: { en: 'node model changed', zh: '节点模型已调整' },
   pause_or_limit: { en: 'run paused or reached a limit', zh: '运行已暂停或触及上限' },
@@ -417,12 +417,12 @@ const REPAIR_REASON_LABELS: Record<string, LocalizedText> = {
   repair_requires_isolated_checkout: { en: 'an isolated repair checkout is required', zh: '需要隔离的修复工作区' },
   wrong_repair_worktree: { en: 'repair worktree does not match', zh: '修复工作区不匹配' },
   pending_task_decision: { en: 'waiting for human decision', zh: '等待人工处理' },
-  pending_milestone_review: { en: 'waiting for milestone review', zh: '等待里程碑审核' },
-  review_wait: { en: 'waiting for review', zh: '等待审核' },
+  pending_milestone_review: { en: 'waiting for milestone review', zh: '等待里程碑评审' },
+  review_wait: { en: 'waiting for review', zh: '等待评审' },
   dispatch_unconfirmed: { en: 'dispatch or result could not be confirmed', zh: '无法确认派发或结果' },
-  merge_review_unavailable: { en: 'merge review is unavailable', zh: '合入审核不可用' },
-  merge_recheck_failed: { en: 'merge recheck failed', zh: '合入复审未通过' },
-  merge_candidate_rejected: { en: 'merge candidate was rejected', zh: '合入候选被拒绝' },
+  merge_review_unavailable: { en: 'merge review is unavailable', zh: '合并评审不可用' },
+  merge_recheck_failed: { en: 'merge recheck failed', zh: '合并复审未通过' },
+  merge_candidate_rejected: { en: 'merge candidate was rejected', zh: '合并候选被拒绝' },
   candidate_ref_missing: { en: 'candidate reference is missing', zh: '候选引用缺失' },
   candidate_ref_damaged: { en: 'candidate reference is damaged', zh: '候选引用已损坏' },
 };
@@ -468,10 +468,10 @@ const REVIEW_VERDICT_LABELS: Record<string, LocalizedText> = {
 const REPAIR_SCOPE_RESULT_LABELS: Record<string, LocalizedText> = {
   authorization_required: { en: 'waiting for human file approval', zh: '等待人工批准文件范围' },
   blocked: { en: 'blocked by the writer', zh: '被写入方标记为阻塞' },
-  rejected: { en: 'repair rejected before review', zh: '修复在审核前被拒绝' },
+  rejected: { en: 'repair rejected before review', zh: '修复在评审前被拒绝' },
   gate_failed: { en: 'mechanical gate failed', zh: '机械门禁未通过' },
-  integration_ready: { en: 'repair integrated, awaiting review', zh: '修复已集成，等待审核' },
-  pending_review: { en: 'awaiting review', zh: '等待审核' },
+  integration_ready: { en: 'repair integrated, awaiting review', zh: '修复已集成，等待评审' },
+  pending_review: { en: 'awaiting review', zh: '等待评审' },
   passed: { en: 'scope check passed', zh: '范围核对通过' },
   ok: { en: 'scope check passed', zh: '范围核对通过' },
 };
@@ -569,7 +569,7 @@ function reviewInvalidErrorLabel(error: string, locale: Locale): string {
   }
   if (/change/.test(lower)) return en ? 'invalid change check' : '变更核对无效';
   if (/issue/.test(lower)) return withIds('incomplete issue check', '问题核对不完整');
-  return en ? 'review output did not pass validation' : '审核结果未通过校验';
+  return en ? 'review output did not pass validation' : '评审结果未通过校验';
 }
 
 function formatReviewInvalid(data: Record<string, unknown>, locale: Locale): FormattedLiveEvent | null {
@@ -578,7 +578,7 @@ function formatReviewInvalid(data: Record<string, unknown>, locale: Locale): For
   const error = payloadText(data.error);
   if (!reviewId && !action && !error && data.review_kind === undefined) return null;
   const en = locale === 'en';
-  const prefix = reviewId ? (en ? `Review ${reviewId}` : `审核 ${reviewId}`) : (en ? 'Review output' : '审核结果');
+  const prefix = reviewId ? (en ? `Review ${reviewId}` : `评审 ${reviewId}`) : (en ? 'Review output' : '评审结果');
   const errorLabel = reviewInvalidErrorLabel(error, locale);
   if (action === 'wait') {
     return { summary: en
@@ -588,11 +588,11 @@ function formatReviewInvalid(data: Record<string, unknown>, locale: Locale): For
   if (action === 'correct') {
     return { summary: en
       ? `${prefix}: ${errorLabel}; requesting format correction and re-reviewing. No repair round was consumed.`
-      : `${prefix}：${errorLabel}，正在格式补正并重新审核。未消耗修复轮次。` };
+      : `${prefix}：${errorLabel}，正在格式补正并重新评审。未消耗修复轮次。` };
   }
   return { summary: en
     ? `${prefix}: ${errorLabel}; review correction pending. No repair round was consumed.`
-    : `${prefix}：${errorLabel}，等待审核补正。未消耗修复轮次。` };
+    : `${prefix}：${errorLabel}，等待评审补正。未消耗修复轮次。` };
 }
 
 function formatReviewIssuesUpdated(data: Record<string, unknown>, locale: Locale): FormattedLiveEvent | null {
@@ -602,7 +602,7 @@ function formatReviewIssuesUpdated(data: Record<string, unknown>, locale: Locale
     || ['new_finding', 'persistent', 'regression', 'resolved'].some((key) => Array.isArray(data[key])));
   if (!recognized) return null;
   const en = locale === 'en';
-  const subject = reviewId ? (en ? `Review ${reviewId}` : `审核 ${reviewId}`) : (en ? 'Review' : '审核');
+  const subject = reviewId ? (en ? `Review ${reviewId}` : `评审 ${reviewId}`) : (en ? 'Review' : '评审');
   const verdictLabel = REVIEW_VERDICT_LABELS[verdict]?.[locale];
   const parts = [verdictLabel ? `${subject} ${verdictLabel}` : subject];
   const groups: [string, LocalizedText][] = [
@@ -916,13 +916,13 @@ function finalGateSummary(message: string, locale: Locale): string | null {
   if (noGate) {
     const [, count, devBranch, baseBranch] = noGate;
     return locale === 'en' ? message
-      : `全部 ${count} 个里程碑已通过 AI 审校并合入 '${devBranch}'（未执行机械门禁），等待 L0 终审合入 '${baseBranch}'`;
+      : `全部 ${count} 个里程碑已通过 AI 评审并合并到 '${devBranch}'（未执行机械门禁），等待你验收并合并到 '${baseBranch}'`;
   }
   const passed = /^All\s+(\d+)\s+milestone\(s\)\s+passed mechanical gates and AI reviews and are merged into\s+'([^']+)'\.\s*Ready for L0 final gate review before merging to\s+'([^']+)'\.?$/i.exec(message);
   if (!passed) return null;
   const [, count, devBranch, baseBranch] = passed;
   return locale === 'en' ? message
-    : `全部 ${count} 个里程碑已通过机械门禁与 AI 审校并合入 '${devBranch}'，等待 L0 终审合入 '${baseBranch}'`;
+    : `全部 ${count} 个里程碑已通过机械门禁与 AI 评审并合并到 '${devBranch}'，等待你验收并合并到 '${baseBranch}'`;
 }
 
 export function localizeFinalGateSummary(message: string, locale: Locale): string {
@@ -977,10 +977,10 @@ export function formatLiveEventMessage(
         summary: `No fallback ready; sleeping ${duration} until ${target} quota resets${atClock}`,
       };
     }
-    const target = provider || '当前供应方';
+    const target = provider || '当前服务商';
     const atClock = resetClock ? `（预计 ${resetClock} 重置）` : '';
     return {
-      summary: `无可用备用供应方，休眠 ${duration} 等待 ${target} 配额重置${atClock}`,
+      summary: `无可用备用服务商，休眠 ${duration} 等待 ${target} 配额重置${atClock}`,
     };
   }
   if (kind === 'quota_rate_limited') {
@@ -988,7 +988,7 @@ export function formatLiveEventMessage(
     const quotaKind = typeof data.quota_kind === 'string' ? data.quota_kind : '';
     const provider = typeof data.provider === 'string' ? formatProviderDisplay(data.provider) : '';
     if (quotaKind === 'billing_exhausted') {
-      const target = provider || (locale === 'en' ? 'Provider' : '供应方');
+      const target = provider || (locale === 'en' ? 'Provider' : '服务商');
       return {
         summary: locale === 'en'
           ? `${target} credit or monthly cap exhausted`
@@ -999,7 +999,7 @@ export function formatLiveEventMessage(
       const dt = new Date(data.reset_at * 1000);
       const clock = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
       const waitSec = typeof data.wait_sec === 'number' && Number.isFinite(data.wait_sec) ? Math.max(0, data.wait_sec) : 0;
-      const target = provider || (locale === 'en' ? 'Provider' : '供应方');
+      const target = provider || (locale === 'en' ? 'Provider' : '服务商');
       return {
         summary: locale === 'en'
           ? `${target} rate-limited; resets at ${clock} (${formatDurationSec(waitSec, locale, true)})`
@@ -1094,7 +1094,7 @@ export function formatLiveEventMessage(
   if (match) {
     const [, taskId, branch] = match;
     return {
-      summary: locale === 'en' ? trimmed : `任务 ${taskId} 已合入分支 ${branch}`,
+      summary: locale === 'en' ? trimmed : `任务 ${taskId} 已合并到分支 ${branch}`,
     };
   }
 
@@ -1102,7 +1102,7 @@ export function formatLiveEventMessage(
   if (match) {
     const [, milestoneId, branch] = match;
     return {
-      summary: locale === 'en' ? trimmed : `里程碑 ${milestoneId} 已合入分支 ${branch}`,
+      summary: locale === 'en' ? trimmed : `里程碑 ${milestoneId} 已合并到分支 ${branch}`,
     };
   }
 
@@ -1171,12 +1171,12 @@ export function formatLiveEventMessage(
     }
     if (locale === 'zh' && !hasCjk) {
       return {
-        summary: `审校退回修改（第 ${round} 轮）`,
+        summary: `评审退回修改（第 ${round} 轮）`,
         rawDetail: trimmed,
       };
     }
     return {
-      summary: locale === 'en' ? `Minor fix (#${round}): ${note}` : `审校退回修改（第 ${round} 轮）：${note}`,
+      summary: locale === 'en' ? `Minor fix (#${round}): ${note}` : `评审退回修改（第 ${round} 轮）：${note}`,
     };
   }
 

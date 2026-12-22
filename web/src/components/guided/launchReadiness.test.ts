@@ -28,7 +28,7 @@ test('部分就绪合并工具原因，当前阵容冷却优先，检查中保�
   expect(launchReadiness(launchInput({ readiness: null }))).toEqual({ state: 'checking', pendingCount: 0, items: [] });
 });
 
-test('发车与工作区硬阻塞优先于检查和冷却，同一原因只计一次', () => {
+test('开始施工与工作区硬阻塞优先于检查和冷却，同一原因只计一次', () => {
   const input = launchInput({
     checking: true, quotas: [quota], blockingReasons: [' busy ', 'busy', ' '],
     readiness: { state: 'blocked', reasons: [{ code: 'no_git' }, { code: 'no_git' }, { code: 'no_team' }] },
@@ -60,7 +60,7 @@ test('到期和无关渠道不留冷却提示，重置窗口按显式秒数判�
   });
 });
 
-test('检查失败时旧工作区结论失效，独立发车限制与冷却仍生效并保持计数一致', () => {
+test('检查失败时旧工作区结论失效，独立开始施工限制与冷却仍生效并保持计数一致', () => {
   const old = {
     state: 'blocked' as const,
     reasons: [

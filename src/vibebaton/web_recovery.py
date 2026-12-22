@@ -80,7 +80,7 @@ def _plan(workspace: _Workspace, rid: str) -> _Plan:
                       asdict(cfg), policy, decisions, quotas, sorted(unavailable), boundary, diagnosis.failure_epoch(events))
     passed = sum(t["status"] == "PASSED" for t in tasks)
     view = dict(run_id=rid, problem=run["summary"] or status, preserved=f"保留 {passed} 个已通过任务和原提交。",
-                authorization="沿用原运行授权、额度和签收要求。", paths=[], evidence=[], cost=None)
+                authorization="沿用原运行授权、额度和验收要求。", paths=[], evidence=[], cost=None)
     usage = compute_repair_usage(events)["cumulative"] if limits.get("baseline_event_id") else limits["usage"]
     reported = usage["reported_cost_usd"]
     if reported:
@@ -101,7 +101,7 @@ def _plan(workspace: _Workspace, rid: str) -> _Plan:
         t["status"] == "WAITING_HUMAN" for t in tasks
     ):
         view["evidence"] = [d["decision_id"] for d in decisions]
-        return show("请先处理待办中的认证、授权或签收请求。")
+        return show("请先处理待办中的认证、授权或验收请求。")
     if limits["reached"] or limits["limit_pause"] or limits.get("hits"):
         return show("请核对累计用量并明确调整额度后再继续。")
 

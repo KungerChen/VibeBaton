@@ -25,11 +25,11 @@ export const recoveryCopy = {
 
 /** Translate only server-authored instructions. Keep IDs, paths and raw evidence verbatim. */
 const instructions = new Map([
-  ['沿用原运行授权、额度和签收要求。', 'The original permissions, usage limits and sign-off requirements still apply.'],
+  ['沿用原运行授权、额度和验收要求。', 'The original permissions, usage limits and sign-off requirements still apply.'],
   ['运行已完成。', 'The run is complete.'],
   ['配置无法重新加载，请修复项目配置后刷新。', 'Could not reload the project settings. Correct them and refresh.'],
   ['运行已归档、替代或正在停止，请查看原记录。', 'This run was archived, superseded or is stopping. Check the original record.'],
-  ['请先处理待办中的认证、授权或签收请求。', 'Resolve pending sign-in, permission or sign-off requests first.'],
+  ['请先处理待办中的认证、授权或验收请求。', 'Resolve pending sign-in, permission or sign-off requests first.'],
   ['请核对累计用量并明确调整额度后再继续。', 'Check total usage and confirm a new limit before continuing.'],
   ['已重新派发，请查看运行进度。', 'Work has been dispatched again. Check the run for progress.'],
   ['等待执行事件。', 'Waiting for execution to start.'],

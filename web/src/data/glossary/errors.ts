@@ -146,7 +146,7 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A throttle that caps requests or tokens per time window, usually signaled with HTTP 429 and a `Retry-After` header. VibeBaton treats provider rate limits as quota signals: the role enters quota cooldown and work can move along the fallback chain.',
     proExplain_zh:
-      '一种按时间窗口限制请求数或 token 数的节流机制，通常以 HTTP 429 和 `Retry-After` 头表示。VibeBaton 把供应方的速率限制视为配额信号：对应角色进入配额冷却，工作可沿回退链转移。',
+      '一种按时间窗口限制请求数或 token 数的节流机制，通常以 HTTP 429 和 `Retry-After` 头表示。VibeBaton 把服务商的速率限制视为配额信号：对应角色进入配额冷却，工作可沿回退链转移。',
     related: ['429', 'quota-exceeded', 'quota-cooldown', 'fallback-chain', 'api-key'],
   },
   {
@@ -162,7 +162,7 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'An authentication or authorization failure, usually HTTP 401 (credentials missing or invalid) or 403 (identity known but not permitted). For CLI drivers it often means the CLI session expired; rerun the provider login command or update the environment variable that holds the key.',
     proExplain_zh:
-      '身份验证或授权失败，通常是 HTTP 401（凭据缺失或无效）或 403（身份已知但无权限）。对 CLI 驱动而言，常常意味着 CLI 会话已过期；重新运行供应方的登录命令，或更新保存密钥的环境变量即可。',
+      '身份验证或授权失败，通常是 HTTP 401（凭据缺失或无效）或 403（身份已知但无权限）。对 CLI 驱动而言，常常意味着 CLI 会话已过期；重新运行服务商的登录命令，或更新保存密钥的环境变量即可。',
     related: ['401', '403', 'api-key', 'cli-driver', 'environment-variable'],
   },
   {
@@ -274,7 +274,7 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'Service Unavailable: a temporary condition such as overload, maintenance, or a dependency outage, sometimes with a `Retry-After` header. AI providers return it during capacity crunches, so retry with backoff or switch to a fallback provider.',
     proExplain_zh:
-      'Service Unavailable（服务不可用）：暂时性状况，例如过载、维护或依赖服务中断，有时附带 `Retry-After` 头。AI 供应方在算力紧张时会返回它，可以退避重试，或切换到备用供应方。',
+      'Service Unavailable（服务不可用）：暂时性状况，例如过载、维护或依赖服务中断，有时附带 `Retry-After` 头。AI 服务商在算力紧张时会返回它，可以退避重试，或切换到备用服务商。',
     related: ['500', '502', '429', 'fallback-chain', 'provider'],
   },
   {
@@ -612,7 +612,7 @@ export const ERRORS_TERMS: GlossaryEntry[] = [
     plainExplain_en:
       'Like a monthly phone data plan that has run out. Wait for the allowance to reset, raise the limit in the provider settings, or switch the role to another provider.',
     plainExplain_zh:
-      '就像手机的月流量用完了。等额度重置，在供应方设置中提高上限，或把该角色切换到另一家供应方。',
+      '就像手机的月流量用完了。等额度重置，在服务商设置中提高上限，或把该角色切换到另一家服务商。',
     proExplain_en:
       'A hard usage cap on a subscription or API key, distinct from a short rate limit because waiting seconds will not clear it. VibeBaton detects quota messages from CLI drivers, puts the role into quota cooldown, and continues through the fallback chain where one is configured.',
     proExplain_zh:

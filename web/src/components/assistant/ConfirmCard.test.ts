@@ -258,7 +258,7 @@ describe('ConfirmCard', () => {
       ]],
       ['set_role_model', { role_name: 'L0', role: { provider: 'fixture', model: 'model+fast', fallback: [{ provider: 'private' }] } }, [
         [locale === 'zh' ? '角色' : 'Role', 'L0'],
-        [locale === 'zh' ? '提供方' : 'Provider', 'fixture'],
+        [locale === 'zh' ? '服务商' : 'Provider', 'fixture'],
         [locale === 'zh' ? '模型' : 'Model', 'model+fast'],
       ]],
     ];

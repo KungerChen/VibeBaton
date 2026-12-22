@@ -115,7 +115,7 @@ describe('buildLiveRunGraph', () => {
   test('localizes planner and gate titles in Chinese', () => {
     const view = buildLiveRunGraph(sampleSnapshot, 'zh');
     expect(view.graph.nodes.find((n) => n.id === 'live-planner')?.label).toBe('01_PLAN · 战术规划');
-    expect(view.graph.nodes.find((n) => n.id === 'live-final-gate')?.label).toBe('L0 终审合入');
+    expect(view.graph.nodes.find((n) => n.id === 'live-final-gate')?.label).toBe('L0 验收并合并');
   });
 
   test('leaves the non-panel graph deep-equal to the previous output', () => {

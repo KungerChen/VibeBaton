@@ -143,7 +143,7 @@ describe('MobileWorkbench decisions', () => {
     expect(scope.textContent).toContain('任务 T2 · 任务范围修订');
     expect(scope.textContent).toContain('May T2 edit fonts.py?');
     expect(scope.textContent).not.toContain('Is M1 ready?');
-    expect(signoff.textContent).toContain('里程碑 M1 · 里程碑签字');
+    expect(signoff.textContent).toContain('里程碑 M1 · 里程碑验收');
     expect(signoff.textContent).toContain('Is M1 ready?');
 
     const [scopeNote, signoffNote] = collectElements(container, (el) => el.tagName === 'INPUT');

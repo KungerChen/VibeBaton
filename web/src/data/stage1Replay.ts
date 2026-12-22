@@ -126,7 +126,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: 'e11',
     outcome: 'out',
     message: '[Baton -> Merge] Merging M1 worktrees into milestone branch',
-    messageZh: '[接力 → 合入] 将 M1 工作区合入里程碑分支',
+    messageZh: '[接力 → 合并] 将 M1 工作区合并到里程碑分支',
   },
   {
     elapsedSec: 1500,
@@ -135,7 +135,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: null,
     outcome: null,
     message: '[Merge · M1] Squash-merging M1 & checking path whitelist',
-    messageZh: '[合入 · M1] 压缩合并 M1 分支并校验路径白名单',
+    messageZh: '[合并 · M1] 压缩合并 M1 分支并校验路径白名单',
   },
   {
     elapsedSec: 1530,
@@ -144,7 +144,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: null,
     outcome: 'out',
     message: '[Merge · M1] Clean squash merge -> handing baton to Claude Opus',
-    messageZh: '[合入 · M1] 合入完成，传递接力棒给 Claude Opus',
+    messageZh: '[合并 · M1] 合并完成，传递接力棒给 Claude Opus',
   },
   {
     elapsedSec: 1545,
@@ -288,7 +288,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: 'e7',
     outcome: 'pass',
     message: '[Baton -> L2 Astra] Micro-reviewing M2-T1 presets.py',
-    messageZh: '[接力 → L2 Astra] 对 M2-T1 预设加载器进行微观审校',
+    messageZh: '[接力 → L2 Astra] 对 M2-T1 预设加载器进行逐项评审',
   },
   {
     elapsedSec: 2700,
@@ -369,7 +369,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: 'e10',
     outcome: 'pass',
     message: '[Baton -> Merge] Merging M2 parallel branches',
-    messageZh: '[接力 → 合入] 合并 M2 并行开发分支',
+    messageZh: '[接力 → 合并] 合并 M2 并行开发分支',
   },
   {
     elapsedSec: 3630,
@@ -450,7 +450,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: 'e11',
     outcome: 'out',
     message: '[Baton -> Merge] Merging M3 CLI & MCP deliverables',
-    messageZh: '[接力 → 合入] 合并 M3 CLI 与 MCP 交付成果',
+    messageZh: '[接力 → 合并] 合并 M3 CLI 与 MCP 交付成果',
   },
   {
     elapsedSec: 5800,
@@ -459,7 +459,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: null,
     outcome: null,
     message: '[Merge · M3] Merging M3 into dev branch with clean whitelist check',
-    messageZh: '[合入 · M3] 通过白名单校验并合入 dev 分支',
+    messageZh: '[合并 · M3] 通过白名单校验并合并到 dev 分支',
   },
   {
     elapsedSec: 5840,
@@ -468,7 +468,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: null,
     outcome: 'out',
     message: '[Merge · M3] Merged cleanly -> sending to Claude Opus final review',
-    messageZh: '[合入 · M3] 合入完成，送交 Claude Opus 最终审计',
+    messageZh: '[合并 · M3] 合并完成，送交 Claude Opus 最终审计',
   },
   {
     elapsedSec: 5860,
@@ -477,7 +477,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: 'e12',
     outcome: 'out',
     message: '[Baton -> L1 Opus] Requesting M3 milestone review',
-    messageZh: '[接力 → L1 Opus] 请求 M3 里程碑审校',
+    messageZh: '[接力 → L1 Opus] 请求 M3 里程碑评审',
   },
   {
     elapsedSec: 5900,
@@ -495,7 +495,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: null,
     outcome: 'pass',
     message: '[L1 Opus · M3 PASS] Deliverable 4 verified · Ready for L0 Final Gate',
-    messageZh: '[L1 Opus · M3 通过] 第 4 项交付验证完毕 · 等待 L0 终审',
+    messageZh: '[L1 Opus · M3 通过] 第 4 项交付验证完毕 · 等待 L0 验收',
   },
   {
     elapsedSec: 6200,
@@ -504,7 +504,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: 'e13',
     outcome: 'pass',
     message: '[Baton -> L0 Final Gate] All 3/3 milestones & 9/9 tasks ready',
-    messageZh: '[接力 → L0 终审] 全部 3 个里程碑、9 项任务就绪',
+    messageZh: '[接力 → L0 验收] 全部 3 个里程碑、9 项任务就绪',
   },
   {
     elapsedSec: 6240,
@@ -513,7 +513,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: null,
     outcome: null,
     message: '[L0 Final Gate] User + Antigravity inspecting Stage 1 Battle Report (107m 31s)',
-    messageZh: '[L0 终审] 用户与 Antigravity 联合审查一期战报（107 分 31 秒）',
+    messageZh: '[L0 验收] 用户与 Antigravity 联合审查一期战报（107 分 31 秒）',
   },
   {
     elapsedSec: 6420,
@@ -522,7 +522,7 @@ const RAW_STAGE1_EVENTS: readonly RawReplayEvent[] = [
     edge_id: null,
     outcome: 'approve',
     message: '[v0.2.0 Released!] Signed off, merged dev -> main, tagged v0.2.0',
-    messageZh: '[v0.2.0 正式发布！] 终审签字合入主干并打上 v0.2.0 标签',
+    messageZh: '[v0.2.0 正式发布！] 验收后合并到主干并打上 v0.2.0 标签',
   },
   {
     elapsedSec: 6450.9,

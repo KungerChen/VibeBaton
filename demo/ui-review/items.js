@@ -1,5 +1,5 @@
 // 审核清单。before 是旧版现象，after 是新版做法，steps 是在右边真实页面里怎么看。
-const SCENES = { running: '施工中', failed: '运行失败', waiting: '待决：越界请求 + 签收', two: '待决：两个任务同时', ready: '等待验收', blueprint: '蓝图（没有运行）', fresh: '全新项目' };
+const SCENES = { running: '施工中', failed: '运行失败', waiting: '待决：越界请求 + 里程碑验收', two: '待决：两个任务同时', ready: '等待验收', blueprint: '蓝图（没有运行）', fresh: '全新项目' };
 const run = (scene, stage = 'build', more = '') => (runs) => `#/run/${runs[scene]}/${stage}${more}`;
 const set = (section) => () => `#/settings/${section}`;
 const ITEMS = [
@@ -34,22 +34,22 @@ const ITEMS = [
     before: '运行号重复出现，基准提交出现两次。', after: '各留一处，提交号放进折叠的技术细节。',
     steps: ['看首屏还剩哪些编号。', '展开技术细节，信息应当都还在。'] },
   { id: 'U1', no: 'U1', batch: '手机端', title: '批准一件，只批这一件', scene: 'waiting', width: 'phone', at: run('waiting'),
-    before: '只点里程碑签收的「批准」，另一个越界请求也一起被批准。', after: '每张卡只处理自己那一件，另一件仍在等你。',
-    steps: ['先看有两张待办卡。', '只批准里程碑签收那张。新版应剩一张，旧版两张都会消失。', '看完点右上角「重置场景」。'] },
+    before: '只点里程碑验收的「批准」，另一个越界请求也一起被批准。', after: '每张卡只处理自己那一件，另一件仍在等你。',
+    steps: ['先看有两张待办卡。', '只批准里程碑验收那张。新版应剩一张，旧版两张都会消失。', '看完点右上角「重置场景」。'] },
   { id: 'U2', no: 'U2', batch: '手机端', title: '每张卡写自己的事', scene: 'two', width: 'phone', at: run('two'),
     before: '两张卡显示同一段话，都是后一件的说明。桌面收件箱两件只列一条。', after: '每张卡写清是哪个任务、要放行什么，备注框也分开。收件箱两件各一条。',
     steps: ['对比两张卡的说明。', '在一张卡里写备注，另一张不应跟着变。', '切到「桌面 1440」，打开收件箱数条目。'] },
   { id: 'U3', no: 'U3', batch: '手机端', title: '链接打开的就是那次运行', scene: 'failed', width: 'phone', at: run('completed', 'signoff'),
     before: '点开已完成那次运行的链接，显示的却是最新的失败运行。', after: '链接指向哪次运行，就打开哪次。',
     steps: ['看顶部选中的运行，应是「已完成」的 c0ffee。', '切到旧版对比。'] },
-  { id: 'U4', no: 'U4', batch: '手机端', title: '合入失败说真正的原因', scene: 'ready', width: 'phone', at: run('ready', 'signoff'), tools: ['dirty'],
-    before: '任何冲突都说「合入目标已变化」，重试多少次都没用。', after: '电脑上有没提交的改动时，会直接说明并告诉你去哪里处理。',
-    steps: ['先点「制造未提交改动」。', '滚到底部批准并确认，看提示。', '清掉改动后再试，应能合入。'] },
-  { id: 'U15', no: 'U15', batch: '手机端', title: '手机合入要再确认一次', scene: 'ready', width: 'phone', at: run('ready', 'signoff'),
-    before: '点一下就直接合入。', after: '先弹出确认，写明目标分支和提交号。',
+  { id: 'U4', no: 'U4', batch: '手机端', title: '合并失败说真正的原因', scene: 'ready', width: 'phone', at: run('ready', 'signoff'), tools: ['dirty'],
+    before: '任何冲突都说「合并目标已变化」，重试多少次都没用。', after: '电脑上有没提交的改动时，会直接说明并告诉你去哪里处理。',
+    steps: ['先点「制造未提交改动」。', '滚到底部批准并确认，看提示。', '清掉改动后再试，应能合并。'] },
+  { id: 'U15', no: 'U15', batch: '手机端', title: '手机合并要再确认一次', scene: 'ready', width: 'phone', at: run('ready', 'signoff'),
+    before: '点一下就直接合并。', after: '先弹出确认，写明目标分支和提交号。',
     steps: ['点批准，看确认里的分支和提交号。', '先取消一次，再确认一次。'] },
   { id: 'U14', no: 'U14', batch: '手机端', title: '长文件名不撑破页面', scene: 'ready', width: 'phone', at: run('ready', 'signoff'),
-    before: '签收页被长文件名撑到 623 宽，要左右拖才能看全。', after: '长路径换行，没有横向滚动。',
+    before: '验收页被长文件名撑到 623 宽，要左右拖才能看全。', after: '长路径换行，没有横向滚动。',
     steps: ['往下滚到改动文件，左右拖一下试试。'] },
   { id: 'U24', no: 'U24', batch: '手机端', title: '没有内部代号和空事件', scene: 'ready', width: 'phone', at: run('ready', 'signoff'),
     before: '直接显示 pass、core_task，动态里有好几条没内容的「已记录事件」。', after: '换成中文说明，没有内容的事件不显示。',

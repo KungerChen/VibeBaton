@@ -62,7 +62,7 @@ describe('GuidedLaunchBar', () => {
   test.each([
     ['en', 'Lineup recommended for &quot;Eco&quot; budget', 'Custom lineup - does not change with the budget profile',
       'Planning, implementation, and milestone review use dedicated roles.'],
-    ['zh', '阵容按「节省」档推荐', '手动调整的阵容，不随预算档位变化', '规划、施工和里程碑审校由各自的角色负责。'],
+    ['zh', '阵容按「节省」档推荐', '手动调整的阵容，不随预算档位变化', '规划、施工和里程碑评审由各自的角色负责。'],
   ] as const)('explains automatic and hand-edited lineups in %s', (locale, automatic, custom, relayReason) => {
     vi.stubGlobal('window', { localStorage: { getItem: () => locale } });
     try {
@@ -434,7 +434,7 @@ describe('recommendation display helpers', () => {
     expect(recommendationReasons({ ...recommendation, explanation_codes: ['mystery'] }, copy)).toEqual([copy.unknownReason]);
     const zh = MESSAGES.zh.guided.m3.recommendation;
     expect(recommendationHeadline({ ...recommendation, reason_code: 'small_eco', size: 'small' }, zh))
-      .toBe('评估为小型项目，建议使用精简团队自动施工。');
+      .toBe('评估为小型项目，建议使用精简阵容自动施工。');
     expect(recommendationHeadline({ ...recommendation, lineup: null }, copy)).toBe(copy.headlines.no_lineup);
   });
 
@@ -452,7 +452,7 @@ describe('recommendation display helpers', () => {
       .toEqual({ text: m3.launch.flowFull, reason: m3.launch.flowWhy.size_not_small });
     expect(flowLine(null, 'small', m3)).toEqual({ text: m3.launch.flowChecking, reason: null });
     expect(flowLine('inherited', 'small', m3)).toEqual({ text: m3.launch.flowInherited, reason: null });
-    expect(MESSAGES.zh.guided.m3.launch.flowFullSmall).toContain('逐项审校');
+    expect(MESSAGES.zh.guided.m3.launch.flowFullSmall).toContain('逐项评审');
   });
 
   test('the panel switch is disabled with a reason only when the panel cannot run', () => {

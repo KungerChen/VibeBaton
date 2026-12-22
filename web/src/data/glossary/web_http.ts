@@ -307,7 +307,7 @@ export const WEB_HTTP_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'A method that carries a request body and is generally not idempotent, so repeating it can create duplicate work. VibeBaton POSTs to `/api/runs` to launch a run and returns the new run id.',
     proExplain_zh:
-      '该方法携带请求体，通常不具备幂等性，重复调用可能产生重复的工作。VibeBaton 通过 `POST /api/runs` 启动运行，并返回新的运行 ID。',
+      '该方法携带请求体，通常不具备幂等性，重复调用可能产生重复的工作。VibeBaton 通过 `POST /api/runs` 开始施工，并返回新的运行 ID。',
     related: ['get-request', 'put-request', 'http', 'body', 'request'],
   },
   {
@@ -563,7 +563,7 @@ export const WEB_HTTP_TERMS: GlossaryEntry[] = [
     proExplain_en:
       'HTTP over TLS, defaulting to port 443, which authenticates the server certificate and encrypts the connection. VibeBaton talks to its local server over plain HTTP on loopback, while external provider APIs are called over HTTPS.',
     proExplain_zh:
-      'HTTPS 即运行在 TLS 之上的 HTTP，默认使用 443 端口，通过服务器证书完成身份验证并加密连接。VibeBaton 与本机服务器之间在回环地址上使用普通 HTTP，而调用外部模型供应方 API 时使用 HTTPS。',
+      'HTTPS 即运行在 TLS 之上的 HTTP，默认使用 443 端口，通过服务器证书完成身份验证并加密连接。VibeBaton 与本机服务器之间在回环地址上使用普通 HTTP，而调用外部模型服务商 API 时使用 HTTPS。',
     related: ['http', 'url', 'server', 'browser', 'dns'],
   },
   {

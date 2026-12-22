@@ -122,7 +122,7 @@ describe('SceneModeOffer', () => {
     expect(zhMount.doc.activeElement).toBe(zhMount.triggerProbe);
     expect(zhMount.container.textContent).toContain('开启任务分工？');
     const zhHeaders = collectElements(zhMount.container, (el) => el.tagName === 'TH').map((el) => el.textContent);
-    expect(zhHeaders).toEqual(['任务类型', '执行', '审核']);
+    expect(zhHeaders).toEqual(['任务类型', '执行', '评审']);
   });
 
   test('exposes native action buttons in accessible order without a primary button', async () => {
