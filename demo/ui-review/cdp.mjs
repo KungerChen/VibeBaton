@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 export { delay };
 export async function chrome(port = 7889) {
-  const dir = new URL(`./prof-${port}`, import.meta.url).pathname.slice(1);
+  const dir = join(tmpdir(), `vb-review-chrome-${port}`);  // 放在仓库里会挡住测试工具
   try { rmSync(dir, { recursive: true, force: true }); } catch {}
   const p = spawn('C:/Program Files/Google/Chrome/Application/chrome.exe', ['--headless=new', `--remote-debugging-port=${port}`, '--remote-allow-origins=*', `--user-data-dir=${dir}`, '--no-first-run', '--hide-scrollbars=false', '--disable-extensions', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', 'about:blank'], { stdio: 'ignore' });
   for (let i = 0; i < 80; i++) { try { await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); break; } catch { await delay(150); } }
