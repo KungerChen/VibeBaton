@@ -568,3 +568,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261221-162200-step5-phase35-closeout | 2026-12-21 | Step 5（Phase 35 多渠道备用、三域配额与费用锁）收官：dispatch_policy.py + subscription_only + 预留钩子④ candidate_predicate、三域隔离 lib/providerQuota.ts、ProjectPricing Sheet 与 ModelPicker 排序建议，双异族终审 B1-B5 全部闭环 | [LOG.md](LOG.md#20261221-162200-step5-phase35-closeout) | 已验，准备合入推送
 20261221-1915-step6-phase36-review-separation | 2026-12-21 | Step 6（Phase 36 `review_separation` 异构审核职责分离）自举交付、双模型 L0 终审与 B1–B9 收口 | [LOG.md](LOG.md#20261221-1915-step6-phase36-review-separation) | 已验收待合入
 20261221-204018-model-picker-groups | 2026-12-21 | 模型选择器分组标题重做：加粗吸顶、组间分隔、数据去向移到右侧 | [LOG.md](LOG.md#20261221-204018-model-picker-groups) | e76383c3
+20261221-205500-step6-5-engine-hardening | 2026-12-21 | Step 6.5：自举引擎并发恢复与交付链校验、ReviewParts read_receipt 异构分片审核（Claude+agy 真机通过）、夹具瘦身（净减 ~2,300 行）与 clean_worktrees.py | [LOG.md](LOG.md#20261221-205500-step6-5-engine-hardening) | 待全量回归与合入

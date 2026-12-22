@@ -93,7 +93,9 @@ class TestReportTelemetry(unittest.TestCase):
                 "duration_sec": 25.0,
             },
         )
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.PASSED)
+        with self.store._connect() as conn:
+            conn.execute("UPDATE milestones SET status = ? WHERE run_id = ? AND id = ?",
+                         (TaskStatus.PASSED.value, self.run_id, "M1"))
         self.store.log_event(self.run_id, "milestone_passed", milestone_id="M1", message="Passed M1")
         self.store.update_run_status(self.run_id, RunStatus.COMPLETED)
 

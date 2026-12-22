@@ -209,7 +209,12 @@ class NodeModelsWriteTests(NodeModelsApiCase):
         self.assertEqual(self.put_milestone(review=AGY)[0], 200)
         for status in (TaskStatus.PASSED, TaskStatus.FAILED, TaskStatus.SKIPPED):
             with self.subTest(milestone=status):
-                self.store.update_milestone(self.run_id, "M1", status)
+                if status == TaskStatus.PASSED:
+                    with self.store._connect() as conn:
+                        conn.execute("UPDATE milestones SET status = ? WHERE run_id = ? AND id = ?",
+                                     (status.value, self.run_id, "M1"))
+                else:
+                    self.store.update_milestone(self.run_id, "M1", status)
                 self.assert_rejected(self.put_milestone(review=AGY), 409, "NODE_NOT_EDITABLE")
         self.assertEqual(len(self.node_events()), 1)
         status, body = self.request("GET", self.path)

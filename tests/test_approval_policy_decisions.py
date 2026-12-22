@@ -259,7 +259,9 @@ class DecisionTransactionsTests(unittest.TestCase):
 
     def test_rejected_signoff_can_open_a_new_decision_on_resume(self) -> None:
         sha = "a" * 40
-        self.store.update_milestone(self.run_id, "M1", TaskStatus.PASSED)
+        with self.store._connect() as conn:
+            conn.execute("UPDATE milestones SET status = ? WHERE run_id = ? AND id = ?",
+                         (TaskStatus.PASSED.value, self.run_id, "M1"))
         self.store.log_event(self.run_id, "milestone_passed", milestone_id="M1", payload={"commit_sha": sha})
         self.assertTrue(self.store.wait_for_milestone_signoff(self.run_id, "M1", "Review M1", commit_sha=sha))
         first, = self.store.list_open_decisions(self.run_id)

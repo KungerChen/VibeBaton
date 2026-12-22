@@ -7386,3 +7386,18 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 **验证**：前端全量 228 个文件、3,702 条用例通过，`tsc --noEmit` 0 错误。用示例数据渲染 ModelPicker 并做无头 Chrome 截图，确认深浅主题、滚动吸顶、键盘上移不被标题遮挡和长名称截断。未在运行中的 Studio 里用真实模型列表验证，未跑 Python 回归（无 Python 改动）。
 
 **审核与提交**：用户在可交互示例（真实组件、新旧版本切换）里审核通过。代码提交 `e76383c3`。
+## 20261221-205500-step6-5-engine-hardening
+
+- **日期**：2026-12-21
+- **分支 / 基线**：`feat/step6-5-engine-hardening`（基线 `main@19d8718a`）
+- **交付范围（Step 6.5 M1 + M2）**：
+  - **M1-2a（并发 `WAITING_HUMAN` 兄弟任务恢复）**：`db.py` 增加 `has_task_waiting_decision()` 并在 V1 `try_dispatch_task()` 拦截 `WAITING_HUMAN` 新派发；`engine.py` 在 `_dispatch_provider` 阻止排队写手在 `WAITING_HUMAN` 下启动，允许自身无待决事项且过白名单的兄弟任务封存候选并停放恢复（含无审核任务、`publish_candidate` 合并复检中途停放、以及有审核任务返工门禁失败 `heal_revision` 恢复），不放宽全局 `settling`，保留用户暂停、停止请求与真实 `unregistered_task_checkout` 拦截。
+  - **M1-2b（里程碑分支起点与交付链校验）**：`db.py:update_milestone()` 禁止 V1 裸写 `PASSED`；`engine.py` 在创建下一里程碑分支前通过 `git_ops.read_merge_facts(..., allow_descendant=True)` 核验上一里程碑 `milestone_passed.result_sha` 为运行分支 `baton/runs/<id>` 祖先，偏离时停机保留现场并指引 `return_handoff_run` 或另开运行（严禁从 `base_ref` 分叉）。
+  - **M1-4c（`round0_repair` 标签边界）**：以真实 `NodeState` 补齐第 0 轮 `round0_repair` 与 `rr.repair_trigger` 提前进 `run_scoped_repair` 的边界回归测试。
+  - **M2-1（`ReviewParts` 首尾随机标记 `read_receipt` 协议）**：每个分片首尾行注入随机 `VB-START-*` / `VB-END-*` 标记（仅存于分片文件，不进 manifest/提示词/日志，且 `out/*.json` / `out/*.provider.json` 落盘前自动脱敏，分片审核禁写 `live/*.log`），转义 `\n` 后插真实换行并逐字节校验还原；顶层 `read_receipt` 数组按序核对，同时保留格式错误时的 `correction=1` 自动补正；`panel_read_only_provider` 下沉至 `panel_isolation.py`，`local_lineup()` 按改写后只读命令支持 Codex / Claude (`--permission-mode plan`) / `agy` (`--mode plan --sandbox`)。
+  - **M2-1 真机实测证据（工作目录外 8 分片 `ReviewParts.verify()`）**：
+    - `claude -p --permission-mode plan --model claude-opus-5-6`：独立临时目录外 8 分片，`status=ok, rc=0`，完整有序回传 16 个首尾随机标记，`ReviewParts.verify()` 通过。
+    - `agy --mode plan --sandbox --model gemini-4-neon --effort high --input-format stream-json --output-format stream-json`：独立临时目录外 8 分片，`status=ok, rc=0`，完整有序回传 16 个首尾随机标记，`ReviewParts.verify()` 通过。
+  - **M2-2（测试夹具瘦身）**：合并 `tests/fixtures/unattended/{disabled,missing,fallback}.json` 为公共基线 + 补丁（逐字节一致还原）；清理 `web/src/data/presets/__tests__/before-migration.json`（1,225 行）并在 `web/src/data/presets.test.ts` 补独立规范化 SHA-256 冻结摘要；去重 `test_repair_review.py` / `test_repair_verdicts.py` 重复夹具。
+  - **M2-3（`scripts/clean_worktrees.py`）**：只读优先盘点，校验真实 `review_repair_state` 表、多工作树所属状态库、`HEAD`/`index`/`logs/HEAD` 及工作树文件修改时间、`--min-age-hours` 参数合法性；`--apply` 执行前重审，以仅新建方式写 `refs/vibebaton-archive/<YYYYMMDD>/<slug>-<hash>-<head>` 并校验 SHA 后调用 `git_ops.remove_worktree(..., branch_name=None, force=False)`；未登记空壳拒绝重解析点根并仅拆 `web/node_modules` junction 后逐级 `rmdir`；脏工作树永不自动删除。
+- **双模型 L0 终审收口**：Claude Opus 5.6 High（B1–B7）与 Codex GPT-6.3 Astra XHigh（B1–B9）全部阻塞项已一次性修复并补齐回归测试。
