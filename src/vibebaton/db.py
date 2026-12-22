@@ -155,6 +155,13 @@ CREATE TABLE IF NOT EXISTS run_review_separation (
     snapshot_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS review_waivers (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    review_id TEXT PRIMARY KEY,
+    decision_id TEXT NOT NULL UNIQUE,
+    binding_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS tasks (
     run_id TEXT NOT NULL,
     milestone_id TEXT NOT NULL,
@@ -805,10 +812,44 @@ class StateStore:
             raise RunLimitPause()
         return events, limits["reached"]
 
+    @staticmethod
+    def _waiver_binding(state: NodeState, purpose: str) -> rs.WaiverBinding:
+        return rs.WaiverBinding(run_id=state.node.run_id, node_id=state.node.target_id,
+                                candidate_sha=state.candidate.candidate_sha,
+                                round=len(state.rounds), purpose=purpose)
+
+    def review_waiver(self, request: ReviewRequest, purpose: str) -> bool:
+        node = request.candidate.node
+        with self._connect() as conn:
+            row = conn.execute("SELECT binding_json FROM review_waivers WHERE run_id=? AND review_id=?",
+                               (node.run_id, request.review_id)).fetchone()
+            if not row:
+                return False
+            state = self._repair_state(conn, node)
+            if (state and state.pending == Pending("review", request)
+                    and rs.waiver_matches(json.loads(row[0]), self._waiver_binding(state, purpose))):
+                return True
+            conn.execute("DELETE FROM review_waivers WHERE run_id=? AND review_id=?",
+                         (node.run_id, request.review_id))
+            return False
+
+    def audit_review_waivers(self, run_id: str) -> None:
+        from .unattended_audit import audit_review_separation
+
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM events WHERE run_id=? AND kind IN "
+                                "('human_decision','review_separation_waived') ORDER BY id", (run_id,))
+            events = [dict(row) for row in rows]
+        if any(e["kind"] == "review_separation_waived" for e in events):
+            passed = audit_review_separation(events)
+            self.log_event(run_id, "review_separation_audited",
+                           payload={"passed": passed, "checks": {"review_separation": passed}})
+
     @contextmanager
     def review_dispatch(
         self, request: ReviewRequest, *, actor: str, message: str, task_id: str | None,
         milestone_id: str | None, payload: dict[str, Any], expected_attempts: int,
+        waived_model: str | None = None,
     ) -> Iterator[int | None]:
         """Reserve one metered invocation. Only prepare files inside this transaction.
 
@@ -858,6 +899,17 @@ class StateStore:
                 raise SchemaValidationError("Review already dispatched or awaiting result processing")
             if attempt != expected_attempts + 1:
                 raise SchemaValidationError("Stale review attempt history")
+            # Any first invocation retires the grant, including an independent replacement.
+            grant = conn.execute("DELETE FROM review_waivers WHERE run_id=? AND review_id=? "
+                                 "RETURNING decision_id,binding_json", (rid, request.review_id)).fetchone()
+            if waived_model is not None:
+                current = self._waiver_binding(state, payload["purpose"])
+                if not grant or not rs.waiver_matches(json.loads(grant[1]), current):
+                    raise SchemaValidationError("Missing or stale review waiver")
+                self._log_event_in_conn(conn, rid, "review_separation_waived", actor="human",
+                                        task_id=task_id, milestone_id=milestone_id,
+                                        payload=dict(current, decision_id=grant[0], actor="human",
+                                                     review_id=request.review_id, model_key=waived_model))
             payload.update(binding, attempt=attempt, candidate_sha=state.candidate.candidate_sha,
                            tree_sha=state.candidate.tree_sha, base_sha=state.candidate.base_sha)
             yield attempt
@@ -3888,7 +3940,8 @@ class StateStore:
                     if cursor.rowcount != 1:
                         raise SchemaValidationError("Repair revision update failed")
         if reason == rs.ERROR_UNSATISFIABLE:
-            payload["options"] = rs.OPTIONS
+            payload["options"] = [option for option in rs.OPTIONS
+                                  if option != "waive_once" or payload.get("purpose") == ApprovalPurpose.REVIEW_RETRY]
             self._log_event_in_conn(conn, run_id, reason, task_id=task_id, milestone_id=milestone_id,
                                     message=prompt, payload=payload)
         if reason:
@@ -4061,6 +4114,11 @@ class StateStore:
         An exact path request is approved only by a human who names the decision, the policy
         version, an idempotency key and the digest of the stored request.
         """
+        if decision == "waive_once" and (source != "human" or auto_approve_same_kind):
+            self.log_event(run_id, "review_separation_waive_rejected", actor="engine",
+                           payload=dict(decision_id=decision_id, source=source,
+                                        auto_approve_same_kind=auto_approve_same_kind))
+            raise ValueError("Only an explicit human decision can waive review separation")
         _validate_policy_version(expected_policy_version)
         named = decision_id is not None
         if idempotency_key is not None:
@@ -4096,7 +4154,7 @@ class StateStore:
                 raise ValueError(f"Run {run_id} is {status}; use finalize instead of resolve")
             separation_action = None
             if target["decision_kind"] == "general" and self._opening_reason(conn, target) == rs.ERROR_UNSATISFIABLE:
-                if source != "human" or decision not in ("reassign_reviewer", "redo", "abort"):
+                if source != "human" or decision not in rs.OPTIONS:
                     raise ValueError("Explicit human review separation decision required")
                 separation_action = decision
                 decision = "reject" if decision == "abort" else "approve"
@@ -4227,6 +4285,7 @@ class StateStore:
         next_status = TaskStatus.PENDING
         reconsider = None
         binding = None
+        waiver = None
         confirmed: dict[str, Any] | None = None
         if repair_paths_digest is not None and not self._paths_binding_in_conn(conn, waiting):
             raise ValueError("repair_paths_digest only confirms an exact path request")
@@ -4284,6 +4343,12 @@ class StateStore:
                         # decision authorizes neither a new worker nor additional paths.
                         kind = "scene_core_review" if current.duty.scene_slot and not current.duty.original_role else "task"
                     request = replace(current.pending.request, review_id=uuid.uuid4().hex, correction=0, review_kind=kind)
+                    if separation_action == "waive_once" and review_wait:
+                        purpose = ("milestone_review" if not task_id else "task_scope_review"
+                                   if kind in ("scope", "scope_review", "task_scope_review") else "task_review")
+                        waiver = self._waiver_binding(current, purpose)
+                        conn.execute("INSERT INTO review_waivers VALUES (?, ?, ?, ?)",
+                                     (run_id, request.review_id, waiting["decision_id"], json.dumps(waiver)))
                     resumed = replace(current, pending=Pending("review", request), correction_error="",
                                       approval=replace(binding, revision=current.revision + 1) if scope_review else binding,
                                       revision=current.revision + 1)
@@ -4309,6 +4374,10 @@ class StateStore:
             payload.update(repair_paths_digest=binding.repair_paths_digest, repair_grants=[
                 dict(issue_id=p["issue_id"], operation=p["operation"], path=p["path"]) for p in confirmed["missing"]])
         payload.update(decision=decision, note=note, at=now, source=source, status=status, consumed_at=now)
+        if separation_action == "waive_once":
+            if not waiver:
+                raise ValueError("A waiver requires a pending review of this candidate")
+            payload.update(waiver, separation_action=separation_action, review_id=request.review_id)
         if policy_event_id is not None:
             payload["policy_event_id"] = policy_event_id
         actor = "human" if source == "human" else "engine"

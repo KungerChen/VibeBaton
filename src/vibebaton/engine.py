@@ -1499,11 +1499,15 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     )
             if reserve_repair and not guard:
                 guard = self._separation_guard(run_id, task_id, milestone_id, "repair")
+            waived_model = None
             if guard:
                 # 冷却、等槽及人工改派后，在预约付费轮次之前重读。
                 fresh = self._separation_guard(run_id, task_id, milestone_id, guard.source)
                 if not fresh(active_provider.name, active_model):
-                    raise self._no_candidate(role_name)
+                    if not (review_call and guard.allow_same_model_once and active_provider.name in cfg.providers
+                            and self.store.review_waiver(review_call.request, review_call.purpose)):
+                        raise self._no_candidate(role_name)
+                    waived_model = rs.identity_key(active_provider.name, active_model, models=model_catalog.BUNDLED_MODELS)
             if review_call:
                 req = review_call.request
                 call_id = uuid.uuid4().hex
@@ -1517,6 +1521,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 branch = self._review_workspace(workdir, req.candidate.tree_sha)
                 with self.store.review_dispatch(
                     req, expected_attempts=sum(c["correction"] == req.correction for c in review_call.prior),
+                    waived_model=waived_model,
                     actor=f"{role_name}:{active_model}", task_id=task_id, milestone_id=milestone_id,
                     message=f"Invoking {role_name} ({active_provider.name}/{active_model})", payload=metadata,
                 ) as attempt:
@@ -1867,6 +1872,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
         if candidate_predicate is None and (review_call or repair_call):
             candidate_predicate = self._separation_guard(run_id, task_id, milestone_id, "repair" if repair_call else None)
         guard = candidate_predicate if isinstance(candidate_predicate, rs.DispatchGuard) else None
+        if guard and review_call and guard.enforced and guard.source is None:
+            guard.allow_same_model_once = self.store.review_waiver(review_call.request, review_call.purpose)
         select = self._candidate_filter(run_id, cfg, role_name, task_id, milestone_id, candidate_predicate)
         if preflight is not None:
             if not select(preflight) and guard and guard.blocked:
@@ -2576,6 +2583,8 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 if self.store.get_run(run_id)["status"] == RunStatus.PAUSED and self._phase_stopped(run_id):
                     await self._phase_attention(run_id, stopping=True)
                     result_status = RunStatus.PAUSED
+                if normal_exit:
+                    self.store.audit_review_waivers(run_id)
             finally:
                 self._limited_runs.discard(run_id)
                 self._failures.pop(run_id)

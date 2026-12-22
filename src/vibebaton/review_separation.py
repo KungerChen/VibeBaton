@@ -21,6 +21,23 @@ Scope = Literal["task", "milestone"]
 Source = Literal["execute", "fallback", "escalate", "expert", "repair", "round0_repair", "conflict_resolver"]
 WriterPurpose = Literal["takeover", "repair", "repair_seat"]
 ReviewPurpose = Literal["review", "milestone_reviewer"]
+
+
+class WaiverBinding(TypedDict):
+    run_id: str
+    node_id: str
+    candidate_sha: str
+    round: int
+    purpose: str
+
+
+def waiver_matches(binding: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    return (type(binding.get("round")) is int and binding["round"] >= 0
+            and type(current.get("round")) is int and binding["round"] == current["round"]
+            and all(isinstance(binding.get(k), str) and binding[k] and binding[k] == current.get(k)
+                    for k in ("run_id", "node_id", "candidate_sha", "purpose")))
+
+
 Models = Sequence[model_catalog.ModelCatalogEntry]
 
 
@@ -398,9 +415,10 @@ class DispatchGuard:
     source: Source | None = None
     enforced: bool = False
     blocked: bool = False
+    allow_same_model_once: bool = False
 
     def __call__(self, provider: str, model: str) -> bool:
-        allowed = self.predicate(provider, model)
+        allowed = (self.allow_same_model_once and self.source is None) or self.predicate(provider, model)
         self.blocked |= not allowed
         return allowed
 

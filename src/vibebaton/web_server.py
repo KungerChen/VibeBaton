@@ -2725,6 +2725,12 @@ def _open_decision_payloads(store: StateStore, decisions: list[RunDecision]) -> 
             "milestone_id": row["milestone_id"], "task_id": row["task_id"], "candidate_sha": row["candidate_sha"],
             **{key: event[key] for key in ("reason", *DECISION_DETAIL_KEYS, *_DECISION_BINDING_KEYS) if key in event},
         }
+        if event.get("reason") == "review_separation_unsatisfiable":
+            payload["options"] = event.get("options", [])
+            if "waive_once" in payload["options"]:
+                payload["option_labels"] = {"waive_once": {
+                    "zh": "仅本次允许同模型独立审核", "en": "Allow a separate review by the same model once",
+                }}
         payloads.append(cast(_OpenDecision, payload))
     return payloads
 
@@ -7106,8 +7112,8 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         guided = "choice" in payload or "task_id" in payload
         decision_field = "choice" if "choice" in payload else "decision"
         decision = payload.get(decision_field)
-        if decision not in ("approve", "reject"):
-            raise _BadRequest(f"{decision_field} must be approve or reject")
+        if decision not in ("approve", "reject", "waive_once"):
+            raise _BadRequest(f"{decision_field} must be approve, reject or waive_once")
         note = payload.get("note", "")
         if not isinstance(note, str):
             raise _BadRequest("note must be a string")
@@ -7130,7 +7136,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         if paths_digest is not None and (not isinstance(paths_digest, str) or not paths_digest):
             raise _BadRequest("repair_paths_digest must be a non-empty string")
 
-        legacy = (decision_id is None and version is None and idempotency_key is None and not auto_approve
+        waiver = decision == "waive_once"
+        if waiver and source == "human" and not auto_approve and run["status"] == RunStatus.WAITING_HUMAN.value:
+            _await_executor_exit(store, run_id)
+        legacy = (not waiver and decision_id is None and version is None and idempotency_key is None and not auto_approve
                   and source == "human" and paths_digest is None)
         if legacy:
             if store.is_stop_requested(run_id):
@@ -7155,7 +7164,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 return
 
         if (
-            not legacy and not auto_approve and source == "human" and paths_digest is None
+            not waiver and not legacy and not auto_approve and source == "human" and paths_digest is None
             and decision_id is not None and version is not None and idempotency_key is not None
         ):
             status, body = _resolve_decision_locked(
@@ -7177,7 +7186,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 result = store.resolve_decision(
                     run_id, decision, note, decision_id=decision_id, expected_policy_version=version,
                     idempotency_key=idempotency_key, auto_approve_same_kind=auto_approve, source=source, task_id=task_id,
-                    require_idle_executor=auth_target is not None, repair_paths_digest=paths_digest,
+                    require_idle_executor=waiver or auth_target is not None, repair_paths_digest=paths_digest,
                 )
             except (DecisionConflictError, ActiveRunError, RunTerminalError):
                 raise
