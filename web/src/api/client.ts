@@ -330,7 +330,7 @@ export interface RestartStudioResult {
 export interface RolesConfigResponse extends BaseRolesConfigResponse {
   unattended?: UnattendedSettings;
   /** Absent on pre-policy servers. */
-  policies?: RolesConfigUpdateResult['policies'] & { subscription_only?: boolean; review_separation?: ReviewSeparationPolicy };
+  policies?: RolesConfigUpdateResult['policies'] & { subscription_only?: boolean; review_separation?: ReviewSeparationPolicy; review_separation_defaulted?: boolean };
   /** The workspace these values were read from; form saves send it back so a switched server refuses them. */
   workspace?: WorkspaceIdentity;
   /** Server-discovered provider display names (e.g. local DSH channels). */
@@ -3187,6 +3187,12 @@ export class BatonApiClient {
   }
 
   /** The models chosen by hand for the run's tasks and milestones; the standalone demo has none and allows no change. */
+  previewLaunchReview(lineup: WorkflowLineup, policy: ReviewSeparationPolicy, subscriptionOnly: boolean, workspace: WorkspaceIdentity): Promise<ReviewSeparationPreview> {
+    return this.requestJson('/api/runs/review-preview', {
+      method: 'POST', body: { lineup, review_separation: policy, subscription_only: subscriptionOnly, expected_workspace: workspace },
+    });
+  }
+
   previewNodeModels(
     runId: string, changes: PutNodeModelRequest | NodeModelChanges, expectedWorkspace: WorkspaceIdentity | string | undefined = this.runWorkspace,
   ): Promise<ReviewSeparationPreview> {

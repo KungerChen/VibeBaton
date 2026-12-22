@@ -62,6 +62,7 @@ from .config import (
     RoleConfig,
     UnattendedSettings,
     WorktreeSettings,
+    _load_raw_mapping,
     _parse_limits,
     approval_policy_of,
     build_model_catalog,
@@ -334,6 +335,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("GET", re.compile(r"/api/runs/([^/]+)"), "_get_run"),
     ("POST", re.compile(r"/api/runs"), "_post_run_start"),
     ("POST", re.compile(r"/api/runs/start"), "_post_run_start"),
+    ("POST", re.compile(r"/api/runs/review-preview"), "_preview_launch_review"),
     ("POST", re.compile(r"/api/runs/repair-preview"), "_post_run_repair_preview"),
     ("POST", re.compile(r"/api/runs/([^/]+)/control"), "_post_run_control"),
     ("POST", re.compile(r"/api/runs/([^/]+)/retry"), "_post_run_retry"),
@@ -917,7 +919,7 @@ def _expected_workspace(payload: Mapping[str, Any]) -> tuple[str, int] | None:
 # These handlers check the expected workspace inside their own lock.
 _SELF_GUARDED_WORKSPACE_HANDLERS = frozenset({
     "_post_run_control", "_post_run_approval_policy", "_post_run_translations", "_post_run_start",
-    "_post_run_repair_preview", "_get_run_recovery", "_post_run_recovery",
+    "_preview_launch_review", "_post_run_repair_preview", "_get_run_recovery", "_post_run_recovery",
     "_post_run_diagnosis", "_post_run_diagnosis_chat", "_post_workspace_open", "_get_run_case_export",
 })
 # A request that carries any of these came through a proxy or tunnel, even one on this machine.
@@ -4548,9 +4550,16 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server.config_lock:
             config = self.server.loader.current
             payload = _config_roles_payload(config, self.server.loader.path, self.server.credentials_path)
+            try:
+                legacy = "review_separation" not in _load_raw_mapping(self.server.loader.path).get("policies", {})
+            except (OSError, ValueError):
+                legacy = False  # Hot reload may still be serving the previous valid config.
             payload["workspace"] = dict(path=str(self.server.repo_path), generation=self.server.workspace_generation)
         payload.update(_budget_config_payload(self.server, config), limits=asdict(config.limits),
                        policies=dict(approval_policy=approval_policy_of(config.policies)))
+        if hasattr(config.policies, "review_separation"):
+            payload["policies"].update(review_separation=config.policies.review_separation,
+                                       review_separation_defaulted=legacy)
         if config.policies.subscription_only:
             payload["policies"]["subscription_only"] = True
         if config.unattended != UnattendedSettings():
@@ -6496,6 +6505,47 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         with self.server._launch_lock:
             self._check_run_workspace(self._run_expected)
             self._start_run(payload)
+
+    def _preview_launch_review(self) -> None:
+        from . import review_separation as rs
+
+        body = self._read_json_body()
+        policy = body.get("review_separation")
+        if policy not in rs.POLICY_VALUES or not body.get("expected_workspace"):
+            raise _BadRequest("Expected review_separation and expected_workspace")
+        with self.server._launch_lock:
+            self._check_run_workspace(self._run_expected)
+            self._check_config_workspace_locked(body)
+            cfg = self.server.loader.current
+            specs = self._structured_lineup(body.get("lineup"), cfg)["model_overrides"]
+            readiness = self._readiness(self.server.repo_path, cfg)
+            models = readiness.catalog or self._catalog_models()
+            snapshot = rs.launch_activation(cfg, specs, _ready_providers(readiness), models,
+                                            _request_flag(body, "subscription_only"))
+        # Before planning, any executor can be the last integrated writer.
+        conflicts, alternatives = [], {}
+        reviewers = {"milestone_reviewer"}
+        if policy == "strict":
+            reviewers.update(("micro_orchestrator", "review", "reviewer"))
+        if snapshot.active and policy != "relaxed":
+            candidates = {}
+            for name in sorted(specs.keys() & reviewers):
+                role, _ = cfg.resolve_role(name, specs)
+                for item in (role, *role.fallback):
+                    key = rs.identity_key(item.provider, item.model, models=models)
+                    spec = f"{item.provider}:{item.model}"
+                    if key in snapshot.review_models - snapshot.exec_models and spec not in snapshot.excluded:
+                        _, _, effort = model_catalog.split_spec(item.model, item.provider)
+                        candidates.setdefault(key, f"{item.provider}:{key}" + (f"@{effort}" if effort else ""))
+            for name, spec in specs.items():
+                if name not in reviewers or rs.identity_key(*spec.split(":", 1), models=models) not in snapshot.exec_models:
+                    continue
+                choices = sorted(candidates.values())
+                alternatives[name] = choices
+                conflicts.append(dict(node_id=name, kind="cross_node" if choices else "unsatisfiable",
+                                      detail=name, suggestions=choices))
+        self._send_json(200, dict(policy=policy, active=snapshot.active, conflicts=conflicts,
+                                  alternatives=alternatives, disabled_reasons={}))
 
     def _post_run_repair_preview(self) -> None:
         """Read-only repair authorization for the launch confirmation: no run, no model call, no secret."""

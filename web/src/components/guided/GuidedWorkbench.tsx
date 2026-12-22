@@ -71,6 +71,9 @@ import { HandoffCard } from './HandoffCard';
 import { GateActivity } from './GateActivity';
 import { LiveCallOutput } from './LiveCallOutput';
 import { NodeDetailDrawer, taskCostReported } from './NodeDetailDrawer';
+import { converge, type ReviewSettings } from './reviewSeparation';
+import type { LaunchPolicySlotProps } from './LaunchPolicySlot';
+import type { ReviewSeparationPreview } from '../../api/client';
 import { manualModelDisplay, nodeModelChoice, NodeModelEditor } from './NodeModelEditor';
 import { ReadinessCapsule, readinessReasonTexts } from './ReadinessCapsule';
 import { activeProviderQuotas, QuotaStatusSection } from './QuotaStatus';
@@ -810,8 +813,46 @@ export interface ModelUpgradeSession {
   onSkip(fingerprints: readonly string[]): void;
 }
 
+type PolicyControls = Omit<LaunchPolicySlotProps, 'locale' | 'onToggle'>;
+
+function ReviewConfirmation({ settings, client, slot, render, apply, locale }: {
+  settings: ReviewSettings; client: BatonApiClient; slot: PolicyControls; locale: Locale;
+  render: (props: PolicyControls) => React.ReactNode; apply: (changes: Record<string, string>) => void;
+}) {
+  const { policy, workspace, roles } = settings;
+  const { subscriptionOnly, disabled } = slot;
+  const targets = Object.fromEntries(slot.summary.roles.filter(row => roles.includes(row.role)).map(row => [row.role, row.primary]));
+  const key = JSON.stringify([targets, policy, subscriptionOnly, workspace]);
+  const [result, setResult] = useState<{ key: string; preview: ReviewSeparationPreview | null }>();
+  useEffect(() => {
+    if (disabled) return;
+    let current = true;
+    const lineup: WorkflowLineup = { roles: {}, model_overrides: {} };
+    for (const [role, spec] of Object.entries(targets)) {
+      lineup.roles[role] = spec.split(':')[0];
+      if (spec.includes(':')) lineup.model_overrides[role] = spec;
+    }
+    void client.previewLaunchReview(lineup, policy, subscriptionOnly, workspace).then(
+      preview => { if (current) setResult({ key, preview }); },
+      () => { if (current) setResult({ key, preview: null }); },
+    );
+    return () => { current = false; };
+  }, [key, client, disabled]);
+  const preview = !disabled && result?.key === key ? result.preview : undefined;
+  const next = preview && converge(targets, preview);
+  const changes = Object.fromEntries(Object.entries(next ?? {}).filter(([role, spec]) => spec !== targets[role]));
+  return <>
+    {render({ ...slot, preview, reviewSeparation: policy, legacyProject: settings.legacyProject,
+      onConverge: () => apply(changes), convergeDisabledReason: Object.keys(changes).length
+        ? null : MESSAGES[locale].launch.reviewSeparation.unresolved })}
+    {preview === null && <p role="alert">{MESSAGES[locale].nodeModel.reviewSeparation.previewFailed}</p>}
+  </>;
+}
+
 export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot'> {
   policySlot?: GuidedBrainstormStepProps['policySlot'];
+  reviewSeparation?: ReviewSettings;
+  setReviewSeparation?: React.Dispatch<React.SetStateAction<ReviewSettings | undefined>>;
   subscriptionOnly?: boolean;
   onResetSubscriptionOnly?: () => void;
   /** The app keeps the workbench mounted while the Lab is open. */
@@ -877,7 +918,7 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
 const RecoveryDialog = lazy(() => import('./RecoveryDialog'));
 
-export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnly, onResetSubscriptionOnly, active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
+export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparation, setReviewSeparation, subscriptionOnly, onResetSubscriptionOnly, active = true, locale, client, runClient = client, runWorkspace, apiMode, liveSnapshot, onFollowRun, onResetSession,
   onOpenBudget, onOpenPricing, sceneTable, onSceneModeUpdated, onOpenSceneSettings, recentRuns, syncStatus, reconnecting, liveNowSec, controlsBusy, onSelectRun, onChangeRun,
   onRunArchivedChange, onToast, route, landingPending = Boolean(route && hasLandingParams(route)), onRouteChange, onRunLandingReady,
   labLineup, onLabLineupDone, defaultsVersion, providersVersion = 0,
@@ -978,6 +1019,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
   const awaitingCrossReview = needsCrossReviewConfirmation(crossReview);
   const launchApproval = useRef<LaunchApprovalFields | undefined>(undefined);
   const [previewConflict, setPreviewConflict] = useState<ApiError>();
+  const localDraft = useRef<LineupDraft | null>(null);
+  const draft = lineupDraftRef ?? localDraft;
+  const [labApplied, setLabApplied] = useState(false);
+  const [adjustment, setAdjustment] = useState<GuidedWorkbenchProps['labLineup']>();
+  const review = reviewSeparation && (!loadedWorkspace || sameWorkspace(reviewSeparation.workspace, loadedWorkspace))
+    ? reviewSeparation : undefined;
   const saveBlueprint = useCallback((patch: GuidedSessionPatch) => {
     if (switchingWorkspace.current) return;
     const pending = asRecord(patch.workflow?.guided_pending_launch);
@@ -985,12 +1032,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
     // Freeze the confirmed choices in the existing idempotent launch record before dispatch.
     rawSaveSession({ ...patch, workflow: { ...patch.workflow, guided_pending_launch: JSON.stringify({
       ...pending, ...launchApproval.current, locale,
+      ...(review && { review_separation: review.policy }),
       ...(pending.mode === 'panel' && acceptedCrossReview ? {
         cross_review: true, cross_review_snapshot: acceptedCrossReview,
       } : {}),
     }) } });
     launchApproval.current = undefined;
-  }, [rawSaveSession, acceptedCrossReview, locale]);
+  }, [rawSaveSession, acceptedCrossReview, locale, review]);
   const appliedCarryToken = session?.brainstorm.guided_carried_draft_token;
   useEffect(() => {
     if (carriedDraft && carriedDraft.token === appliedCarryToken) setCarriedDraft(undefined);
@@ -1126,6 +1174,12 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
     void client.getRolesConfig().then(
       (config) => {
         if (!current) return;
+        const workspace = config.workspace ?? loadedWorkspace;
+        const policy = config.policies?.review_separation;
+        setReviewSeparation?.(workspace && policy ? {
+          workspace, policy, legacyProject: config.policies?.review_separation_defaulted === true,
+          roles: Object.keys(config.roles),
+        } : undefined);
         setProjectApprovalPolicy(config.policies?.approval_policy ?? null);
         setProjectPolicy({
           subscriptionOnly: config.policies?.subscription_only,
@@ -1139,7 +1193,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
       () => { if (current) { setProjectApprovalPolicy(null); setProjectPolicy({}); } },
     );
     return () => { current = false; };
-  }, [active, client, defaultsVersion, mode, shownStep, workspaceGeneration]);
+  }, [active, client, defaultsVersion, mode, shownStep, workspaceGeneration, loadedWorkspace, setReviewSeparation]);
   const followedStatus = recentRuns?.find((item) => item.id === runId)?.status;
   const followedStep = viewingOther && runId !== null
     ? (followedStatus === 'PAUSED' && session?.active_stage === 'signoff'
@@ -1407,6 +1461,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
     return () => { active = false; };
   }, [runClient, shownRunId, shownStep, hasSnapshot, lastNodeModelEventId, runStatus, nodeModelsAttempt]);
 
+  const previewSequence = useRef(0);
+  const [nodePreview, setNodePreview] = useState<{ key: string; data: ReviewSeparationPreview }>();
+
   async function saveNodeModel(id: string, body: PutNodeModelRequest) {
     try {
       const saved = await runClient.putNodeModel(id, body);
@@ -1432,8 +1489,20 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
       ? (live === 'PENDING' || live === 'COOLDOWN')
       : typeof live === 'string' && !CLOSED_MILESTONE_STATUSES.has(live);
     const runId = shownRunId;
+    const key = JSON.stringify([runId, kind, id, recoveryWorkspace]);
     return (
-      <NodeModelEditor key={`${kind}:${id}`} locale={locale} current={nodeModelChoice(row)} options={shownNodeModels.options}
+      <NodeModelEditor key={key} locale={locale} current={nodeModelChoice(row)} options={shownNodeModels.options}
+        reviewSeparationPreview={nodePreview?.key === key ? nodePreview.data : null}
+        onRequestPreview={async changes => {
+          if (!recoveryWorkspace || mode !== 'local') return;
+          const ticket = ++previewSequence.current;
+          try {
+            const data = await runClient.previewNodeModels(runId, changes, recoveryWorkspace);
+            if (ticket === previewSequence.current) setNodePreview({ key, data });
+          } catch {
+            if (ticket === previewSequence.current) setNodePreview(undefined);
+          }
+        }}
         quotas={topQuotas} editable={shownNodeModels.editable && row.editable && liveEditable} onSave={(body) => saveNodeModel(runId, body)} />
     );
   }
@@ -1717,6 +1786,50 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
     return () => { active = false; };
   }, [panelNodeSelected, panelTraceKey, panelTraceLoader, shownRunId]);
   const selectedPanelTrace = panelTraceLoader && panelTrace?.key === panelTraceKey ? panelTrace : undefined;
+  const frozenPolicy = asRecord(session?.workflow.guided_pending_launch)?.review_separation;
+  const launchPolicySlot: GuidedWorkbenchProps['policySlot'] = review && typeof policySlot === 'function'
+    ? slot => <ReviewConfirmation client={client} locale={locale} render={policySlot}
+        settings={slot.disabled && (frozenPolicy === 'relaxed' || frozenPolicy === 'default' || frozenPolicy === 'strict')
+          ? { ...review, policy: frozenPolicy, legacyProject: false } : review}
+        slot={{ ...slot, disabled: slot.disabled || review.saving, onReviewSeparationChange: async policy => {
+          if (!setReviewSeparation || review.saving) return;
+          const saving = { ...review, saving: true };
+          setReviewSeparation(saving);
+          try {
+            await client.putConfigReviewSeparation(policy, review.workspace);
+            setReviewSeparation(current => current === saving ? { ...review, policy, legacyProject: false } : current);
+          } catch {
+            setReviewSeparation(current => current === saving ? review : current);
+            onToast?.(MESSAGES[locale].launch.reviewSeparation.saveFailed, 'err');
+          }
+        } }}
+        apply={changes => setAdjustment({
+          token: Date.now(), mode: slot.summary.roles.some(row => !review.roles.includes(row.role)) ? 'panel' : 'overnight',
+          roles: Object.fromEntries(Object.entries(changes).map(([role, spec]) => [role, spec.split(':')[0]])),
+          model_overrides: changes,
+        })} />
+    : policySlot;
+
+  function lineupApplied() {
+    if (adjustment) { setAdjustment(null); return; }
+    setLabApplied(true);
+    onLabLineupDone?.();
+  }
+
+  // The child publishes the accepted draft after filtering unavailable Lab models.
+  useEffect(() => {
+    if (!labApplied || !review || !draft.current) return;
+    setLabApplied(false);
+    const { roles, model_overrides } = draft.current;
+    void client.previewLaunchReview({ roles, model_overrides }, review.policy,
+      subscriptionOnly ?? projectPolicy.subscriptionOnly ?? false, review.workspace).then(
+      result => {
+        if (mounted.current && result.conflicts.length) onToast?.(MESSAGES[locale].launch.reviewSeparation.unresolved, 'err');
+      },
+      () => { if (mounted.current) onToast?.(MESSAGES[locale].nodeModel.reviewSeparation.previewFailed, 'err'); },
+    );
+  }, [labApplied, review, draft, client, subscriptionOnly, projectPolicy, onToast, locale]);
+
   const brainstormApi = useMemo<GuidedBrainstormApi>(() => ({
     brainstormChat: async (payload) => {
       const request = loadedWorkspace ? { ...payload, expected_workspace: loadedWorkspace } : payload;
@@ -1771,7 +1884,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
         // Older launch records have no locale. Replaying them keeps their original request shape.
         const launchLocale = recordedLocale === 'en' || recordedLocale === 'zh' ? { locale: recordedLocale } as const : {};
         try {
-          const result = await launchClient.startRun({ ...request, ...approval, ...launchLocale });
+          const policy = savedIntent?.launch_request_id === payload.launch_request_id && savedIntent.review_separation;
+          const result = await launchClient.startRun({ ...request, ...approval, ...launchLocale,
+            ...((policy === 'relaxed' || policy === 'default' || policy === 'strict') && { review_separation: policy }) });
           if (result.recommendation_not_saved) onToast?.(MESSAGES[locale].unattended.notSaved, 'err');
           return result;
         } catch (failure) {
@@ -2459,7 +2574,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
                 <GuidedBrainstormStep
                   key={restoredDraftVersion}
                   locale={locale}
-                  active={launchActive} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
+                  active={launchActive} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={launchPolicySlot}
                   {...projectPolicy} subscriptionOnly={subscriptionOnly ?? projectPolicy.subscriptionOnly}
                   onResetSubscriptionOnly={onResetSubscriptionOnly} quotas={topQuotas}
                   onLaunchStateChange={setEffectiveLaunchState}
@@ -2480,8 +2595,8 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
                   onCarryDraft={(text) => setCarriedDraft(carryRfcDraft(text))}
                   onBusyChange={setChildBusy}
                   allowReplanLaunch
-                  labLineup={labLineup}
-                  onLabLineupApplied={onLabLineupDone}
+                  labLineup={adjustment ?? labLineup}
+                  onLabLineupApplied={lineupApplied}
                   defaultsVersion={defaultsVersion}
                   providersVersion={providersVersion}
                   configIsDefault={workspaceInfo?.config_is_default === true}
@@ -2489,11 +2604,11 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
                   sceneTable={sceneTable}
                   onSceneModeUpdated={onSceneModeUpdated}
                   onOpenSceneSettings={onOpenSceneSettings}
-                  lineupDraftRef={lineupDraftRef}
+                  lineupDraftRef={draft}
                   onOpenProviders={onOpenProviders}
                   launchBlockCode={readiness?.reasons[0]?.code}
                   projectPath={workspacePath}
-                  launchBlock={launchBlock}
+                  launchBlock={review?.saving ? MESSAGES[locale].launch.reviewSeparation.saving : launchBlock}
                   onOpenSetup={() => setSetupOpen(true)}
                   checkReadiness={checkBeforeLaunch}
                   authUnverified={authUnverified}

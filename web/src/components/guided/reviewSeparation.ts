@@ -1,6 +1,15 @@
+import type { WorkspaceIdentity } from '../../lib/workspaceEvents';
 import type { ReviewSeparationConflict, ReviewSeparationPolicy, ReviewSeparationPreview } from '../../api/client';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import type { ModelPickerOption } from '../ui/ModelPicker';
+
+export interface ReviewSettings {
+  policy: ReviewSeparationPolicy;
+  workspace: WorkspaceIdentity;
+  legacyProject: boolean;
+  roles: string[];
+  saving?: boolean;
+}
 
 export const REVIEW_SEPARATION_DISMISSED_KEY = 'vibebaton.reviewSeparation.defaultUpgrade.dismissed';
 

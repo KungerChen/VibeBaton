@@ -2123,6 +2123,7 @@ function messages(locale: Locale) {
         dismiss: text('Do not remind me again', '不再提醒'),
         converge: text('Apply suggested reviewers', '一键调整审核阵容'),
         unresolved: text('Some conflicts still need a reviewer.', '部分冲突仍需手动选择审核模型。'),
+        saving: text('Saving review policy...', '正在保存审核策略…'),
         saveFailed: text('Could not save the review policy.', '审核策略保存失败。'),
       },
     },
