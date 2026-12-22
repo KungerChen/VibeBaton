@@ -1984,7 +1984,7 @@ def _open_local_path(target: Path, *, reveal: bool = False) -> None:
         subprocess.Popen(["xdg-open", str(open_target)], shell=False)
 
 
-def _pick_workspace_directory(initial_dir: Path) -> str | None:
+def _pick_workspace_directory(initial_dir: Path, title: str = "Choose Project Folder — VibeBaton Studio") -> str | None:
     """Open the OS native folder picker dialog in front of active windows and return the path or None."""
     start = str(initial_dir)
     if sys.platform == "win32":
@@ -2001,7 +2001,7 @@ def _pick_workspace_directory(initial_dir: Path) -> str | None:
                 chosen = filedialog.askdirectory(
                     parent=root,
                     initialdir=start,
-                    title="Choose Project Folder — VibeBaton Studio",
+                    title=title,
                     mustexist=True,
                 )
             finally:
@@ -2011,7 +2011,7 @@ def _pick_workspace_directory(initial_dir: Path) -> str | None:
             ps_script = (
                 "Add-Type -AssemblyName System.Windows.Forms; "
                 "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
-                "$dlg.Description = 'Choose Project Folder — VibeBaton Studio'; "
+                "$dlg.Description = $env:VIBEBATON_DIALOG_TITLE; "
                 "$dlg.UseDescriptionForTitle = $true; "
                 "$dlg.SelectedPath = $env:VIBEBATON_INITIAL_DIR; "
                 "$owner = New-Object System.Windows.Forms.Form -Property @{TopMost=$true}; "
@@ -2020,7 +2020,7 @@ def _pick_workspace_directory(initial_dir: Path) -> str | None:
             )
             proc = subprocess.run(
                 ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
-                env={**os.environ, "VIBEBATON_INITIAL_DIR": start},
+                env={**os.environ, "VIBEBATON_INITIAL_DIR": start, "VIBEBATON_DIALOG_TITLE": title},
                 capture_output=True,
                 text=True,
                 timeout=180,
@@ -4920,8 +4920,10 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
                 (getattr(self.server, "path_opener", None) or _open_local_path)(folder, reveal=False)
                 self._send_json(200, {"path": str(folder)})
                 return
-            picker = getattr(self.server, "folder_picker", None) or _pick_workspace_directory
-            picked = picker(self.server.repo_path)
+            picker = getattr(self.server, "folder_picker", None)
+            start = self.server.repo_path
+            # Used for the default project and for the data folder, so the title names neither.
+            picked = picker(start) if picker else _pick_workspace_directory(start, "Choose Folder — VibeBaton Studio")
         except Exception as exc:
             self._send_json(500, {"error": f"Folder dialog failed: {exc}"})
             return

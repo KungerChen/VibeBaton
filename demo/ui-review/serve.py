@@ -1,6 +1,6 @@
 """示例用隔离 Studio：真实后端，不调用模型；主目录与仓库都在 RUN_DIR。
 用法: serve.py SRC_ROOT DIST PORT RUN_DIR SCENE；SCENE 为 fresh、blueprint、running、waiting、two、failed、ready 之一。"""
-import json, os, re, sys, time
+import json, os, re, subprocess, sys, time
 from pathlib import Path
 from unittest.mock import patch
 ROOT = Path(sys.argv[1]).resolve()
@@ -236,6 +236,14 @@ def http(*, messages, tools=(), on_delta=None, cancel_token=None, **k):
             on_delta(LONG[i:i+24]); time.sleep(.03)
     return TransportResult(text=LONG, finish_reason="stop")
 
+real_env = dict(os.environ)
+def pick_folder(*args):
+    """演示用的用户目录里没有桌面等文件夹，系统的选文件夹窗口会报「位置不可用」，所以用真实环境另开进程来选。"""
+    code = "import sys;from pathlib import Path;from vibebaton.web_server import _pick_workspace_directory as f;print(f(Path(sys.argv[1]),*sys.argv[2:]) or '')"
+    done = subprocess.run([sys.executable, "-c", code, *map(str, args)], env={**real_env, "PYTHONPATH": str(ROOT / "src"), "PYTHONUTF8": "1"},
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return done.stdout.strip() or None
+
 home = run_dir / "home"; isolate_home(home)
 os.environ.update({"VIBEBATON_DISABLE_MODEL_SYNC": "1", "VIBEBATON_OFFLINE_BRAINSTORM": "1"})
 resume = (run_dir / "server.json").is_file()  # 断开后重连：沿用原来的数据
@@ -263,7 +271,7 @@ class Handler(web_server._CanvasRequestHandler):
         if name in ("X-Frame-Options", "Content-Security-Policy"): return
         super().send_header(name, value)
 
-with (patch.object(web_server, "_CanvasRequestHandler", Handler), patch.object(Path, "home", return_value=home), patch.object(cli_registry, "scan_host_clis", return_value=scan),
+with (patch.object(web_server, "_CanvasRequestHandler", Handler), patch.object(web_server, "_pick_workspace_directory", pick_folder), patch.object(Path, "home", return_value=home), patch.object(cli_registry, "scan_host_clis", return_value=scan),
       patch.object(web_assistant, "_custom_models", return_value=[{"id": MODEL, "label": MODEL, "efforts": []}]),
       patch.object(web_assistant, "chat_completions", http),
       create_server(ws, port=port, static_dir=DIST, credentials_path=cred, assistant_config_path=settings, assistant_profile_path=local / "profile.json", provider_probe=ready_provider,
