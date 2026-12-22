@@ -20,6 +20,7 @@ vi.mock('./components/guided', () => ({
   GuidedWorkbench: vi.fn((_props: GuidedWorkbenchProps) => null),
 }));
 vi.mock('./components/guided/GlossaryDrawer', () => ({ GlossaryDrawer: vi.fn((_props: GlossaryDrawerProps) => null) }));
+vi.mock('./components/assistant/PersonaAvatar', () => ({ PersonaAvatar: () => null }));
 vi.mock('./components/HeaderBar', () => ({ HeaderBar: vi.fn((_props: HeaderBarProps) => null) }));
 
 const noop = () => {};

@@ -15,7 +15,7 @@ const NAMES: Readonly<Record<string, (locale: Locale) => readonly string[]>> = {
   'settings.providers.credentials': (l) => { const p = SETTINGS_COPY[l].providers; return [p.available, p.custom, ...Object.values(MESSAGES[l].credentials.keyLabels)]; },
   'settings.assistant.model': (l) => [SETTINGS_COPY[l].model.label],
   'settings.assistant.persona': (l) => { const p = SETTINGS_COPY[l].persona; return [p.title, ASSISTANT_STRINGS[l].persona.name, p.style, ...Object.values(p.traits)]; },
-  'settings.assistant': (l) => { const s = ASSISTANT_STRINGS[l].settings; return [s.showThinking, s.advanced, s.usage]; },
+  'settings.assistant': (l) => { const s = ASSISTANT_STRINGS[l].settings; const c = SETTINGS_COPY[l]; return [s.showThinking, c.model.advanced, c.usage.title]; },
   'settings.personalization.instructions': (l) => { const i = SETTINGS_COPY[l].instructions; return [i.title, i.callMe, i.about, i.text]; },
   'settings.preferences.expression': (l) => [SETTINGS_COPY[l].signoff.title],
   'settings.preferences.reading': (l) => [MESSAGES[l].settings.lens],

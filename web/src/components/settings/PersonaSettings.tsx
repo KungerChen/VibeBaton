@@ -1,5 +1,5 @@
 import './PersonaSettings.css';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { ApiError } from '../../api/client';
 import { useI18n } from '../../i18n';
 import { notifyLandingData } from '../../lib/locationLanding';
@@ -11,16 +11,21 @@ import {
   type AssistantAvatar, type AssistantProfile, type PersonalityPresetId, type PersonaTrait, type TraitLevel,
 } from '../assistant/types';
 import { Input, Textarea } from '../ui/input';
+import { MarkdownView } from '../ui/MarkdownView';
 import { Segmented } from '../ui/Segmented';
 import { ChoiceCards } from './ChoiceCards';
 import { SETTINGS_COPY } from './copy';
-import { SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
+import { ConfirmButton, SettingsGroup, SettingsLoadState, SettingsRow } from './SettingsLayout';
 import { useSettingsForm } from './settingsDrafts';
 
-export type PersonaSettingsClient = Pick<AssistantApiClient, 'fetchProfile' | 'putProfile'>;
+export type PersonaSettingsClient = Pick<AssistantApiClient, 'fetchProfile' | 'putProfile' | 'previewProfile'>;
 
 export interface PersonaSettingsProps {
   client?: PersonaSettingsClient;
+  /** The model a generated preview would use. */
+  model?: string;
+  /** Runs after a request that may have been billed. */
+  onGenerated?(): void;
   onSaved?(profile: AssistantProfile): void;
   onToast?(message: string, kind?: 'ok' | 'err'): void;
 }
@@ -40,32 +45,40 @@ function avatarFits(avatar: AssistantAvatar): boolean {
   return avatar.value.trim() !== '' && (avatar.kind === 'emoji' ? graphemes(avatar.value) === 1 : [...avatar.value].length <= 2 && !CONTROL.test(avatar.value));
 }
 
-/** A fixed sample put together from the chosen style and adjustments, so each change is visible at once. */
-function Preview({ draft }: { draft: AssistantProfile }) {
+type Reply = { text: string; model: string; persona: string };
+
+/** Built-in styles show a fixed sample at once. A custom style can only be shown by asking the model, which may be billed. */
+function Preview({ draft, reply, persona, generating, error, action }: {
+  draft: AssistantProfile; reply: Reply | null; persona: string; generating: boolean; error: string; action: ReactNode;
+}) {
   const { locale } = useI18n();
   const copy = SETTINGS_COPY[locale].persona;
-  const style = isPreset(draft.personality) ? draft.personality : 'concise_engineer';
+  const custom = !isPreset(draft.personality);
   const { warmth, detail, lists, emoji } = draft.traits ?? {};
-  const [lead, reason, next] = copy.samples[style];
+  const [lead, reason, next] = copy.samples[isPreset(draft.personality) ? draft.personality : 'concise_engineer'];
   const parts = [reason, detail === 'more' ? copy.extra : '', next].filter((part) => part && !(detail === 'less' && part === reason));
+  const note = custom ? reply && (reply.persona === persona ? copy.previewReal.replace('{model}', reply.model) : copy.previewStale) : copy.previewNote;
   return <figure className="settings-preview persona-preview" data-persona-preview>
-    <figcaption>{copy.preview}</figcaption>
+    <div className="persona-preview__head"><figcaption>{copy.preview}</figcaption>{action}</div>
     <p className="persona-preview__question">{copy.question}</p>
-    <div className="persona-preview__reply">
+    <div className="persona-preview__reply" data-stale={custom && reply !== null && reply.persona !== persona || undefined}>
       <PersonaAvatar avatar={avatarFits(draft.avatar) ? draft.avatar : 'default'} name={draft.name} size={32} />
-      <div>
+      <div aria-live="polite">
         <strong>{draft.name.trim()}</strong>
-        <p>{warmth === 'more' && copy.warmLead}{emoji === 'more' && copy.emojiSample}{lead}</p>
-        {lists === 'more' ? <ul>{parts.map((part) => <li key={part}>{part}</li>)}</ul>
-          : <p>{parts.join(locale === 'zh' ? '' : ' ')}</p>}
+        {generating ? <p>{copy.generating}</p> : custom ? reply ? <MarkdownView markdown={reply.text} locale={locale} /> : <p className="persona-preview__empty">{copy.previewEmpty}</p> : <>
+          <p>{warmth === 'more' && copy.warmLead}{emoji === 'more' && copy.emojiSample}{lead}</p>
+          {lists === 'more' ? <ul>{parts.map((part) => <li key={part}>{part}</li>)}</ul>
+            : <p>{parts.join(locale === 'zh' ? '' : ' ')}</p>}
+        </>}
       </div>
     </div>
-    <small>{copy.previewNote}</small>
+    {error && <p role="alert" className="settings-field-error">{error}</p>}
+    {note && !generating && <small>{note}</small>}
   </figure>;
 }
 
 /** Who the assistant is and how it writes. What it should know about the user is on the Personalization page. */
-export function PersonaSettings({ client = assistantApi, onSaved, onToast }: PersonaSettingsProps) {
+export function PersonaSettings({ client = assistantApi, model, onGenerated, onSaved, onToast }: PersonaSettingsProps) {
   const { locale } = useI18n();
   const strings = ASSISTANT_STRINGS[locale];
   const copy = SETTINGS_COPY[locale].persona;
@@ -76,6 +89,9 @@ export function PersonaSettings({ client = assistantApi, onSaved, onToast }: Per
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [reply, setReply] = useState<Reply | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [previewError, setPreviewError] = useState('');
   useEffect(() => {
     let active = true;
     setFailed(false);
@@ -127,6 +143,21 @@ export function PersonaSettings({ client = assistantApi, onSaved, onToast }: Per
   const update = (patch: Partial<AssistantProfile>) => setDraft((current) => current && { ...current, ...patch });
   const locked = readOnly || busy;
   const text = typeof draft.avatar === 'string' ? null : draft.avatar.value;
+  async function generate() {
+    if (!draft) return;
+    const persona = own(draft);
+    setGenerating(true);
+    setPreviewError('');
+    try {
+      const result = await client.previewProfile({ ...draft, name }, locale);
+      setReply({ text: result.text, model: result.model, persona });
+    } catch (error) {
+      setPreviewError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setGenerating(false);
+      onGenerated?.();
+    }
+  }
   const problem = (message: string) => <span role="alert" className="settings-field-error">{message}</span>;
   return <SettingsGroup id="settings-persona" title={copy.title} scope="device" note={copy.hint}>
     {readOnly && <p className="settings-placeholder">{strings.errors.PROFILE_PATH_UNAVAILABLE}</p>}
@@ -158,7 +189,10 @@ export function PersonaSettings({ client = assistantApi, onSaved, onToast }: Per
       {custom && <><Textarea rows={3} data-persona-custom-personality="true" aria-label={strings.persona.customPersonality} value={draft.personality}
         disabled={locked} aria-invalid={problems.personality || undefined} onChange={(event) => update({ personality: event.currentTarget.value })} />
         {problems.personality && problem(strings.persona.invalidPersonality)}</>}
-      <Preview draft={draft} />
+      <Preview draft={draft} reply={reply} persona={own(draft)} generating={generating} error={custom ? previewError : ''}
+        action={custom && <ConfirmButton data-persona-generate="true" disabled={generating || Object.values(problems).some(Boolean)}
+          label={reply ? copy.generateAgain : copy.generate} consequence={copy.generateConfirm.replace('{model}', model ?? copy.noModel)}
+          confirmVariant="outline" confirmLabel={copy.generateGo} cancelLabel={copy.cancel} onConfirm={() => void generate()} />} />
     </div>
     {TRAITS.map((trait) => <SettingsRow key={trait} label={copy.traits[trait]}>
       <Segmented<TraitLevel> aria-label={copy.traits[trait]} value={draft.traits?.[trait] ?? 'default'}

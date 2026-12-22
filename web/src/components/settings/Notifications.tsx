@@ -10,10 +10,10 @@ import { useI18n } from '../../i18n';
 import { readBrowserNotificationsEnabled, writeBrowserNotificationsEnabled } from '../../engine/attentionAlerts';
 import { assistantStore } from '../assistant/assistantStore';
 import { Button } from '../ui/button';
-import { Input } from '../ui/input';
 import { Switch } from '../ui/switch';
 import { SETTINGS_COPY } from './copy';
 import { notifyLandingData } from '../../lib/locationLanding';
+import { TimePicker, TimeZonePicker } from './PickerField';
 import { SettingsGroup, SettingsLoadState, SettingsRow, useKeepFocus, useMounted } from './SettingsLayout';
 import { useSettingsForm } from './settingsDrafts';
 
@@ -151,8 +151,8 @@ export function Notifications({ client, permission, requestPermission, local, on
     <Switch aria-label={label} checked={loaded?.[key] === true} disabled={!editable} data-notif-pref={key}
       onCheckedChange={(next) => void save({ [key]: next })} />
   </SettingsRow>;
-  const time = (key: 'quiet_hours_start' | 'quiet_hours_end', label: string) => <Input type="time" value={draft?.[key] ?? ''} disabled={!editable}
-    aria-label={label} data-quiet-hours={key} onChange={(event) => update(key, event.currentTarget.value)} />;
+  const time = (key: 'quiet_hours_start' | 'quiet_hours_end', label: string) => <TimePicker label={label} value={draft?.[key] ?? ''} disabled={!editable}
+    data-quiet-hours={key} onChange={(value) => update(key, value)} />;
   const loading = loadState !== 'ready' && <SettingsLoadState failed={loadState === 'error'} message={settings.quietHoursLoadFailed}
     onRetry={() => setReloadTick((n) => n + 1)} />;
 
@@ -194,12 +194,14 @@ export function Notifications({ client, permission, requestPermission, local, on
     {loadState === 'ready' && draft && <SettingsGroup id="settings-quiet-hours" title={copy.dnd} scope="project">
       {switchRow('quiet_hours_enabled', copy.dndSwitch, copy.dndHelp)}
       {loaded?.quiet_hours_enabled && <>
-        <SettingsRow label={copy.range}>
-          {time('quiet_hours_start', copy.start)}<span>{copy.rangeTo}</span>{time('quiet_hours_end', copy.end)}
+        <SettingsRow label={copy.range} description={draft.quiet_hours_start > draft.quiet_hours_end && copy.rangeNextDay}>
+          <div className="settings-time-range">
+            {time('quiet_hours_start', copy.start)}<span aria-hidden="true">–</span>{time('quiet_hours_end', copy.end)}
+          </div>
         </SettingsRow>
         <SettingsRow label={copy.zone}>
-          <Input value={draft.quiet_hours_timezone} disabled={!editable} data-quiet-hours-timezone aria-label={copy.zone} placeholder={copy.zoneLocal}
-            onChange={(event) => update('quiet_hours_timezone', event.currentTarget.value)} />
+          <TimeZonePicker label={copy.zone} value={draft.quiet_hours_timezone} disabled={!editable} data-quiet-hours-timezone=""
+            onChange={(value) => update('quiet_hours_timezone', value)} />
         </SettingsRow>
       </>}
       {saveNote && <p role="alert" className="settings-placeholder settings-field-error" data-quiet-hours-note="err">{saveNote}</p>}

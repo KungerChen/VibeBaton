@@ -4,6 +4,8 @@ import { readFonts, saveFonts, TEXT_SIZES, type Fonts, type TextSize } from '../
 import { useTheme } from '../../theme';
 import { setTypewriterOn, useTypewriterPref } from '../guided/typewriterStore';
 import { Input, Select } from '../ui/input';
+import { highlightCode } from '../ui/markdown/highlight';
+import '../ui/MarkdownView.css';
 import { Segmented } from '../ui/Segmented';
 import { Switch } from '../ui/switch';
 import { SETTINGS_COPY } from './copy';
@@ -36,7 +38,7 @@ function FontRow({ kind, fonts, change }: { kind: 'ui' | 'code'; fonts: Fonts; c
   const missing = other && draft.trim() !== '' && !installed(draft.trim());
   return <SettingsRow label={copy[kind]} description={<>
     {other ? copy.customHint : kind === 'code' && copy.codeHelp}{missing && <span role="alert" className="settings-field-error"> {copy.notFound}</span>}
-    <span className="settings-font-sample" data-font-sample={kind}>{copy.sample}</span></>}>
+    {kind === 'ui' && <span className="settings-font-sample" data-font-sample="ui">{copy.sample}</span>}</>}>
     <Select aria-label={copy[kind]} data-font={kind} value={other ? '+' : value} onChange={(event) => {
       const next = event.currentTarget.value;
       setOther(next === '+');
@@ -82,6 +84,9 @@ export function Appearance() {
       </SettingsRow>
       <FontRow kind="ui" fonts={fonts} change={change} />
       <FontRow kind="code" fonts={fonts} change={change} />
+      <div className="settings-item settings-choice settings-code-sample markdown-view" data-font-sample="code">
+        <pre><code>{highlightCode(copy.fonts.codeSample, 'python')}</code></pre>
+      </div>
       <SettingsRow label={copy.fonts.size}>
         <Segmented aria-label={copy.fonts.size} value={fonts.size} onChange={(size) => change({ size })}
           options={(Object.keys(TEXT_SIZES) as TextSize[]).map((value) => ({ value, label: copy.fonts.sizes[value] }))} />

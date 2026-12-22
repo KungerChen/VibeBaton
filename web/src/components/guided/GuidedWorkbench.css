@@ -475,11 +475,6 @@
 }
 
 @media (max-width: 760px) {
-  /* The rail is a row here, so the assistant's button floats: the page can scroll its last lines clear of it. */
-  .guided-workbench__body:not(:has(.bottom-dock)) {
-    padding-bottom: 4rem;
-  }
-
   .guided-brainstorm:has(.action-dock) {
     padding-bottom: calc(52px + env(safe-area-inset-bottom));
   }

@@ -10,6 +10,7 @@ import { Fragment, lazy, memo, Suspense, type ReactNode } from 'react';
 import type { Locale } from '../../../i18n/messages';
 import { ASSISTANT_STRINGS } from '../../assistant/strings';
 import { TermScope } from '../../term/TermScope';
+import { highlightCode } from './highlight';
 import { getTableMetadata, tokenizeInlineMarkdown } from './parser';
 import type { AlertKind, LinkDefinition, MarkdownBlock } from './types';
 
@@ -237,7 +238,7 @@ const RenderBlock = memo(function RenderBlock({
             </div>
           )}
           <pre data-command={isCommand || undefined}>
-            <code>{block.code}</code>
+            <code>{highlightCode(block.code, block.language)}</code>
           </pre>
         </div>
       );

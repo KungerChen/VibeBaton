@@ -17,16 +17,17 @@ const en = {
   fonts: {
     ui: 'Interface font', code: 'Code font', codeHelp: 'Used for code, logs and diffs.', size: 'Text size',
     system: 'System default', custom: 'Other...', customLabel: 'Font name', customHint: 'Use the name shown in the system font list.', notFound: 'This font is not installed.',
-    sizes: { small: 'Small', standard: 'Standard', large: 'Large' }, sample: 'The quick brown fox jumps over 12 lazy dogs.',
+    sizes: { small: 'Small', standard: 'Standard', large: 'Large' }, sample: 'The quick brown fox jumps over 12 lazy dogs.', codeSample: '# Round to the smallest unit\ndef round_minor(amount, currency="JPY"):\n    return amount.quantize(MINOR[currency])  # 1099.5 -> 1100',
   },
   motion: { title: 'Motion', motion: 'Interface motion', typing: 'Typing effect' },
   model: {
     title: 'Model', label: 'Assistant model', help: 'Lists the models of configured providers.', auto: 'Automatic', autoDetail: 'First available model',
-    none: 'No provider is configured yet.', manage: 'Go to Providers', effort: 'Reasoning effort', effortDefault: 'Decided by the model',
+    none: 'No provider is configured yet.', manage: 'Go to Providers', effort: 'Reasoning effort', effortDefault: 'Default',
     status: 'Status', checking: 'Checking...', check: 'Check again', checkHelp: 'Sends a few very short requests, billed by the provider.',
     ready: 'Available', readyTools: 'Available, can query the project', readyPage: 'Available, answers from the current page', failed: 'Check failed',
     unavailable: 'No available model', destination: 'Messages go to {name}', saved: 'Assistant model saved',
-    behavior: 'Behavior',
+    behavior: 'Behavior', advanced: 'Advanced limits', advancedDefault: 'Default', advancedChanged: '{count} changed', reset: 'Restore defaults',
+    fields: { context_window_tokens: ['Context length', 'tokens'], compact_ratio: ['Compact the conversation at', '%'], tool_call_cap: ['Tool calls per question', 'calls'], max_message_chars: ['Message length', 'characters'], session_idle_hours: ['End an idle conversation after', 'hours'] },
   },
   persona: {
     title: 'Persona', hint: 'Affects how the assistant is presented and how it writes, not what it can do.', identity: 'Name and avatar', customAvatar: 'Text or emoji',
@@ -44,6 +45,8 @@ const en = {
     },
     emojiSample: '\u{1F50D} ',
     question: 'Why did M2-T3 fail?',
+    generate: 'Generate a preview', generateAgain: 'Generate again', generateConfirm: 'Sends one short request to {model}, which may be billed.', generateGo: 'Generate', cancel: 'Cancel', generating: 'Generating...',
+    previewEmpty: 'Describe the style, then generate a preview to see a real reply.', previewReal: 'Written by {model}.', previewStale: 'The persona changed after this was written.', noModel: 'the assistant model',
     samples: {
       concise_engineer: ['Rounding.', 'The discounted yen amount should be 1100, but it was cut off to 1099.', 'Fix the rounding in discount.py, then retry the task.'],
       rigorous_architect: ['The failure comes from the rounding rule for currencies without decimals.', 'The gate expected 1100 and read 1099. Other currencies passed; refunds are not covered by this check.', 'Correct discount.py, add a refund case, then retry.'],
@@ -54,6 +57,11 @@ const en = {
     },
     extra: 'Only this task is affected; the other 5 finished tasks stay as they are.',
     warmLead: 'Good news: the cause is clear. ',
+  },
+  usage: {
+    title: 'Assistant usage', note: 'All projects on this computer.', range: 'Period', ranges: { '7': '7 days', '30': '30 days', all: 'All' },
+    model: 'Model', calls: 'Calls', tokens: 'Tokens', input: 'Input', output: 'Output', cost: 'Cost', unknown: 'Unknown model', empty: 'No usage in this period.',
+    more: 'Show {count} more', less: 'Show fewer', rowTitle: '{tokens} tokens; {missing} calls without a reported cost',
   },
   instructions: {
     title: 'Custom instructions', hint: 'Applies to every assistant conversation on this computer.',
@@ -87,7 +95,7 @@ const en = {
     methods: 'How to notify', browser: 'Browser notification', browserHelp: 'While Studio is open. This browser only.', browserDenied: 'Blocked by the browser. Allow notifications in the site settings at the left of the address bar.', browserUnsupported: 'Not supported by this browser.',
     background: 'Background notification', backgroundHelp: 'Also sent after Studio is closed.', desktop: 'Windows notification', bell: 'Terminal bell', webhook: 'Webhook', webhookOff: 'Not configured. Set it in baton.toml.',
     test: 'Send a test', testHelp: 'Uses the background methods above.',
-    dnd: 'Do not disturb', dndSwitch: 'Scheduled do not disturb', dndHelp: 'Holds back "Ready to merge" and quota cooldown notifications. Approvals, failures and pauses are still sent.', range: 'Time', rangeTo: 'to', start: 'Start time', end: 'End time', zone: 'Time zone', zoneLocal: 'Same as this computer',
+    dnd: 'Do not disturb', dndSwitch: 'Scheduled do not disturb', dndHelp: 'Holds back "Ready to merge" and quota cooldown notifications. Approvals, failures and pauses are still sent.', range: 'Time', rangeNextDay: 'Until the next day', start: 'Start time', end: 'End time', hour: 'Hour', minute: 'Minute', zone: 'Time zone', zoneLocal: 'Same as this computer', zoneSearch: 'Such as Shanghai, China or UTC+8', zoneNone: 'No matching time zone.',
   },
 };
 
@@ -107,16 +115,17 @@ const zh: typeof en = {
   fonts: {
     ui: '界面字体', code: '代码字体', codeHelp: '用于代码、日志和差异对比。', size: '文字大小',
     system: '系统默认', custom: '其他…', customLabel: '字体名称', customHint: '填写系统字体列表中的名称。', notFound: '未安装该字体。',
-    sizes: { small: '小', standard: '标准', large: '大' }, sample: '接力施工，按门禁验收 Aa Bb 0123456789',
+    sizes: { small: '小', standard: '标准', large: '大' }, sample: '接力施工，按门禁验收 Aa Bb 0123456789', codeSample: '# 按币种的最小单位四舍五入\ndef round_minor(amount, currency="JPY"):\n    return amount.quantize(MINOR[currency])  # 1099.5 -> 1100',
   },
   motion: { title: '动效', motion: '界面动效', typing: '打字效果' },
   model: {
     title: '模型', label: '助手模型', help: '列出已配置供应商的模型。', auto: '自动选择', autoDetail: '使用首个可用模型',
-    none: '尚未配置供应商。', manage: '前往配置', effort: '思考强度', effortDefault: '由模型决定',
+    none: '尚未配置供应商。', manage: '前往配置', effort: '思考强度', effortDefault: '默认',
     status: '状态', checking: '正在检测…', check: '重新检测', checkHelp: '发送几条极短的请求，由供应商计费。',
     ready: '可用', readyTools: '可用，支持查询项目', readyPage: '可用，依据当前页面回答', failed: '检测未通过',
     unavailable: '暂无可用模型', destination: '消息发送至 {name}', saved: '已保存助手模型',
-    behavior: '行为',
+    behavior: '行为', advanced: '高级限制', advancedDefault: '默认', advancedChanged: '已修改 {count} 项', reset: '恢复默认',
+    fields: { context_window_tokens: ['上下文长度', 'Token'], compact_ratio: ['自动压缩阈值', '%'], tool_call_cap: ['单次提问的工具调用', '次'], max_message_chars: ['单条消息长度', '字符'], session_idle_hours: ['空闲后结束会话', '小时'] },
   },
   persona: {
     title: '人设', hint: '只影响称呼和表达方式，不影响助手能力。', identity: '名称与头像', customAvatar: '文字或表情',
@@ -134,6 +143,8 @@ const zh: typeof en = {
     },
     emojiSample: '\u{1F50D} ',
     question: 'M2-T3 为什么失败？',
+    generate: '生成预览', generateAgain: '重新生成', generateConfirm: '将向 {model} 发送一次简短请求，可能产生费用。', generateGo: '生成', cancel: '取消', generating: '正在生成…',
+    previewEmpty: '填写描述后，可生成预览查看实际回复。', previewReal: '由 {model} 生成。', previewStale: '人设已修改，与下方回复不一致。', noModel: '助手当前模型',
     samples: {
       concise_engineer: ['舍入错误。', '日元折扣后应为 1100，实际截断成 1099。', '修正 discount.py 的舍入，再重试该任务。'],
       rigorous_architect: ['失败源于无小数位币种的舍入规则。', '门禁期望 1100，读回 1099。其他币种均已通过，退款场景不在本次检查范围内。', '修正 discount.py，补充退款用例后重试。'],
@@ -144,6 +155,11 @@ const zh: typeof en = {
     },
     extra: '只影响该任务，其余 5 个已完成的任务保持不变。',
     warmLead: '好消息，原因已经明确。',
+  },
+  usage: {
+    title: '助手用量', note: '统计本机所有项目。', range: '统计时段', ranges: { '7': '近 7 天', '30': '近 30 天', all: '全部' },
+    model: '模型', calls: '调用', tokens: 'Token', input: '输入', output: '输出', cost: '费用', unknown: '未知模型', empty: '该时段暂无用量。',
+    more: '展开其余 {count} 个模型', less: '收起', rowTitle: '共 {tokens} Token，{missing} 次调用未上报费用',
   },
   instructions: {
     title: '自定义指令', hint: '对本机上的所有助手对话生效。',
@@ -177,7 +193,7 @@ const zh: typeof en = {
     methods: '通知方式', browser: '浏览器通知', browserHelp: 'Studio 打开时有效，仅限当前浏览器。', browserDenied: '已被浏览器阻止，可在地址栏左侧的网站设置中允许通知。', browserUnsupported: '当前浏览器不支持。',
     background: '后台通知', backgroundHelp: 'Studio 关闭后仍可接收。', desktop: 'Windows 通知', bell: '终端提示音', webhook: 'Webhook', webhookOff: '未配置，需在 baton.toml 中设置。',
     test: '发送测试通知', testHelp: '使用以上后台通知方式。',
-    dnd: '免打扰', dndSwitch: '定时免打扰', dndHelp: '期间暂缓「等待合并」和额度冷却通知，审批、失败和暂停通知照常发送。', range: '时段', rangeTo: '至', start: '开始时间', end: '结束时间', zone: '时区', zoneLocal: '与本机一致',
+    dnd: '免打扰', dndSwitch: '定时免打扰', dndHelp: '期间暂缓「等待合并」和额度冷却通知，审批、失败和暂停通知照常发送。', range: '时段', rangeNextDay: '次日结束', start: '开始时间', end: '结束时间', hour: '时', minute: '分', zone: '时区', zoneLocal: '与本机一致', zoneSearch: '如 中国、Shanghai 或 UTC+8', zoneNone: '没有匹配的时区。',
   },
 };
 

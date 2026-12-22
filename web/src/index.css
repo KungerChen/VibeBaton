@@ -12,7 +12,7 @@
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-strong: 600;
-  --font-mono: var(--font-code, ui-monospace), ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
+  --font-mono: var(--font-code, ui-monospace), ui-monospace, SFMono-Regular, 'JetBrains Mono', 'Cascadia Code', Menlo, Consolas, 'PingFang SC', 'Microsoft YaHei UI', monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-press: 140ms;
   --dur-menu: 200ms;
@@ -97,6 +97,10 @@
   --scroll-thumb-hover: rgba(23, 23, 21, 0.28);
   --backdrop: rgba(20, 20, 18, 0.32);
 
+  --code-keyword: #8a3a78;
+  --code-string: #3f6b30;
+  --code-number: #8f5210;
+  --code-call: #2b5c99;
   --edge-normal-active: var(--status-progress);
   --edge-normal-traversed: var(--border-strong);
   --edge-retry-active: var(--status-progress);
@@ -185,6 +189,10 @@
   --scroll-thumb-hover: rgba(255, 255, 245, 0.30);
   --backdrop: rgba(0, 0, 0, 0.6);
 
+  --code-keyword: #d6a1cf;
+  --code-string: #a6c48a;
+  --code-number: #d9a970;
+  --code-call: #92b7e2;
   --edge-normal-active: var(--status-progress);
   --edge-normal-traversed: var(--border-strong);
   --edge-retry-active: var(--status-progress);

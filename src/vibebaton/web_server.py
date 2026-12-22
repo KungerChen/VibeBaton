@@ -189,6 +189,7 @@ ROUTES: list[tuple[str, re.Pattern[str], str]] = [
     ("POST", re.compile(r"/api/assistant/export"), "_post_assistant_export"),
     ("GET", re.compile(r"/api/assistant/profile"), "_get_assistant_profile"),
     ("PUT", re.compile(r"/api/assistant/profile"), "_put_assistant_profile"),
+    ("POST", re.compile(r"/api/assistant/profile/preview"), "_post_assistant_profile_preview"),
     ("GET", re.compile(r"/api/pricing"), "_get_pricing"),
     ("POST", re.compile(r"/api/pricing/sync"), "_post_pricing_sync"),
     ("PUT", re.compile(r"/api/pricing/custom"), "_put_pricing_custom"),
@@ -894,6 +895,7 @@ _LOCAL_DESKTOP_ONLY_HANDLERS = frozenset({
     # The assistant configuration stores the API key and names the endpoint the server will call.
     "_put_assistant_config",
     "_post_assistant_probe",
+    "_post_assistant_profile_preview",
     "_post_studio_restart",
     "_get_studio_storage",
     "_put_studio_storage",
@@ -4636,7 +4638,7 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
         self._send_json(*web_assistant.get_models(self.server))
 
     def _get_assistant_usage(self) -> None:
-        self._send_json(*web_assistant.get_usage(self.server))
+        self._send_json(*web_assistant.get_usage(self.server, parse_qs(urlsplit(self.path).query)))
 
     def _get_assistant_quota(self) -> None:
         local_desktop = self._is_trusted_local_request()
@@ -4725,6 +4727,9 @@ class _CanvasRequestHandler(BaseHTTPRequestHandler):
 
     def _put_assistant_profile(self) -> None:
         self._send_json(*web_assistant_profile.put_profile(self.server, self._read_json_body(optional=True)))
+
+    def _post_assistant_profile_preview(self) -> None:
+        self._send_json(*web_assistant.post_profile_preview(self.server, self._read_json_body()))
 
     def _get_pricing(self) -> None:
         with self.server.config_lock:

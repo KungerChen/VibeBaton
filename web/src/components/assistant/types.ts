@@ -150,6 +150,8 @@ export interface AssistantUsage {
   tokens: number;
   reported_cost_usd: number;
   unreported_calls: number;
+  /** The same totals per model, most tokens first. */
+  models?: { provider: string; model: string; calls: number; input_tokens: number; output_tokens: number; reported_cost_usd: number; unreported_calls: number }[];
 }
 
 export interface ViewContext {

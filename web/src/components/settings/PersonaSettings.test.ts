@@ -17,6 +17,7 @@ async function open(overrides: Partial<PersonaSettingsClient> = {}, available = 
   const client: PersonaSettingsClient = {
     fetchProfile: vi.fn(async () => ({ profile: structuredClone(PROFILE), path_available: available, scope: 'local' as const })),
     putProfile: vi.fn(async (profile: AssistantProfile) => ({ profile, path_available: true, scope: 'local' as const })),
+    previewProfile: vi.fn(async () => ({ text: 'A **real** reply.', provider: 'team_http', model: 'team-model' })),
     ...overrides,
   };
   const forms = new Map<string, SettingsForm>();
@@ -100,4 +101,24 @@ test('an unavailable file makes the page read-only, also when a save finds out',
   await page.type('data-persona-name', 'Nova');
   expect(await page.save()).toBe(false);
   expect(page.container.textContent).toContain(ASSISTANT_STRINGS.en.errors.PROFILE_PATH_UNAVAILABLE);
+});
+
+test('a custom style is previewed by the current model only after the cost is confirmed, and an edit marks it outdated', async () => {
+  const page = await open();
+  await page.style('warm_companion');
+  expect(page.preview()).not.toContain(copy.generate);
+  await page.style('custom');
+  await page.type('data-persona-custom-personality', 'Speak like a calm sailor');
+  expect(page.preview()).toContain(copy.previewEmpty);
+  await page.press(page.get((el) => el.hasAttribute('data-persona-generate'), 'generate'));
+  expect(page.preview()).toContain(copy.generateConfirm.replace('{model}', copy.noModel));
+  expect(page.client.previewProfile).not.toHaveBeenCalled();
+  await page.press(page.get((el) => el.hasAttribute('data-confirm-action'), 'confirm'));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(vi.mocked(page.client.previewProfile).mock.calls[0][0].personality).toBe('Speak like a calm sailor');
+  expect(page.preview()).toContain('A real reply.');
+  expect(page.preview()).toContain(copy.previewReal.replace('{model}', 'team-model'));
+  expect(page.client.putProfile).not.toHaveBeenCalled();
+  await page.type('data-persona-custom-personality', 'Speak like a pirate');
+  expect(page.preview()).toContain(copy.previewStale);
 });

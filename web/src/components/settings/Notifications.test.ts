@@ -69,13 +69,14 @@ describe('Notifications settings', () => {
     const container = await mountNotifications(client, true);
     expect(forms.size).toBe(0);
     const zone = () => collectElements(container, (el) => propsOf(el)['data-quiet-hours-timezone'] !== undefined)[0];
-    await act(async () => { (propsOf(zone()).onChange as (e: object) => void)({ currentTarget: { value: 'UTC' } }); });
+    await click(zone());
+    await click(collectElements(container.ownerDocument.body, (el) => propsOf(el)['data-zone'] === 'Asia/Shanghai')[0]);
     await click(pref(container, 'on_paused'));
     expect(putNotificationSettings).toHaveBeenLastCalledWith({ on_paused: false }, WORKSPACE);
-    expect(propsOf(zone()).value).toBe('UTC');
+    expect(zone().textContent).toBe('Asia/Shanghai (UTC+08:00)');
     expect(forms.size).toBe(1);
     await saveForm();
-    expect(putNotificationSettings).toHaveBeenLastCalledWith({ quiet_hours_timezone: 'UTC' }, WORKSPACE);
+    expect(putNotificationSettings).toHaveBeenLastCalledWith({ quiet_hours_timezone: 'Asia/Shanghai' }, WORKSPACE);
     expect(forms.size).toBe(0);
   });
 
@@ -88,7 +89,7 @@ describe('Notifications settings', () => {
     await click(pref(container, 'on_paused'));
     expect(forms.size).toBe(0);
     const start = collectElements(container, (el) => propsOf(el)['data-quiet-hours'] === 'quiet_hours_start')[0];
-    expect(propsOf(start).value).toBe('23:00');
+    expect(start.textContent).toBe('23:00');
   });
 
   test('a save that fails after Settings closed is still reported', async () => {
@@ -138,7 +139,9 @@ describe('Notifications settings', () => {
 
     const container = await mountNotifications(client, true);
     const start = collectElements(container, (el) => propsOf(el)['data-quiet-hours'] === 'quiet_hours_start')[0];
-    await act(async () => { (propsOf(start).onChange as (e: object) => void)({ currentTarget: { value: '21:00' } }); });
+    await click(start);
+    await click(collectElements(container.ownerDocument.body, (el) => propsOf(el).role === 'option' && el.textContent === '21')[0]);
+    expect(start.textContent).toBe('21:00');
     await saveForm();
     expect(refreshSpy).toHaveBeenCalledTimes(1);
     expect(collectElements(container, (el) => propsOf(el)['data-quiet-hours-note'] === 'err')).toHaveLength(1);

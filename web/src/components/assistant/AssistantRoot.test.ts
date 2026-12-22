@@ -1738,8 +1738,9 @@ describe('docked panel width', () => {
     expect(css).toContain('.guided-workbench__session-bar');
     expect(css).toContain('--assistant-surface-top-measured');
     expect(css).toContain(".assistant-root__surface[data-entering='true']");
-    expect(css).toMatch(/\.glossary-drawer\s*>\s*\.assistant-root\s*\{[^}]*--assistant-launcher-bottom:\s*var\(--assistant-inset\)/);
-    expect(css).toContain('#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open=\'true\']) .glossary-drawer > .assistant-root');
+    // The top bar has the button. Over a dialog, such as the glossary, the floating one keeps its default corner.
+    expect(css).toContain(':root:has(.header-bar__assistant) :not(dialog) > .assistant-root > .assistant-root__launcher { display: none; }');
+    for (const rule of css.match(/^#root:has\(.*\.bottom-dock.*$/gm) ?? []) expect(rule).toContain(':not(dialog) > .assistant-root');
     expect(css).not.toMatch(/\.glossary-drawer:has\(>\s*\.assistant-root\)/);
     expect(inboxCss).toContain('.decision-inbox__popover');
     expect(inboxCss).not.toContain("#root:has(.assistant-root[data-open='true']) .decision-inbox__popover");

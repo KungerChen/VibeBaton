@@ -42,9 +42,13 @@ function makeClient(overrides: Partial<AssistantSettingsClient> = {}): Assistant
     // The server keeps the result with the settings.
     probe: vi.fn(async () => { config.probes = { [TEAM]: { 'team-model': PROBE.probe } }; return structuredClone(PROBE); }),
     getModels: vi.fn(async () => structuredClone(MODELS)),
-    getUsage: vi.fn(async () => ({ calls: 3, tokens: 120, reported_cost_usd: 0.25, unreported_calls: 1 })),
+    getUsage: vi.fn(async () => ({ calls: 3, tokens: 120, reported_cost_usd: 0.25, unreported_calls: 1, models: [
+      { provider: 'codex_sub', model: 'gpt-6', calls: 1, input_tokens: 80, output_tokens: 20, reported_cost_usd: 0, unreported_calls: 1 },
+      { provider: 'team_http', model: 'team-model', calls: 2, input_tokens: 15, output_tokens: 5, reported_cost_usd: 0.25, unreported_calls: 0 },
+    ] })),
     fetchProfile: vi.fn(async () => ({ profile: { name: 'Mira', avatar: 'compass' as const, personality: 'warm_companion' }, path_available: true, scope: 'local' as const })),
     putProfile: vi.fn(),
+    previewProfile: vi.fn(async () => ({ text: 'A real reply.', provider: 'team_http', model: 'team-model' })),
     ...overrides,
   };
 }
@@ -154,4 +158,26 @@ test('an advanced value out of range says so; the thinking switch saves by itsel
 test('the persona stays reachable when the model settings cannot be read', async () => {
   const { all } = await open(makeClient({ getConfig: vi.fn(async () => { throw new Error('offline'); }) }));
   expect(all((el) => el.getAttribute('id') === 'settings-persona')).toHaveLength(1);
+});
+
+test('usage lists every model with its own calls, tokens and cost, for the chosen period', async () => {
+  const { container, client, all, press } = await open();
+  const rows = () => all((el) => el.hasAttribute('data-usage-model')).map((el) => [el.getAttribute('data-usage-model'), el.childNodes.slice(1).map((cell) => cell.textContent)]);
+  expect(client.getUsage).toHaveBeenLastCalledWith(30);
+  // A model that never reported a cost shows a dash, not zero.
+  expect(rows()).toEqual([['gpt-6', ['1', '80', '20', '\u2014']], ['team-model', ['2', '15', '5', '$0.25']]]);
+  await press(all((el) => el.tagName === 'BUTTON' && el.textContent === SETTINGS_COPY.en.usage.ranges.all)[0]);
+  expect(client.getUsage).toHaveBeenLastCalledWith(undefined);
+  expect(container.textContent).toContain(SETTINGS_COPY.en.usage.note);
+});
+
+test('changed limits are counted next to the folded title and can go back to the defaults', async () => {
+  const { container, get, all, press } = await open(makeClient({
+    getConfig: vi.fn(async () => ({ ...structuredClone(CONFIG), advanced: { ...CONFIG.advanced, tool_call_cap: 7 } })) }));
+  const field = () => all((el) => el.getAttribute('data-assistant-advanced-field') === 'tool_call_cap')[0];
+  expect(propsOf(field()).value).toBe('7');
+  expect(container.textContent).toMatch(/\d changed/);
+  await press(get('data-advanced-reset'));
+  expect(propsOf(field()).value).toBe('50');
+  expect(container.textContent).toContain(copy.advancedDefault);
 });

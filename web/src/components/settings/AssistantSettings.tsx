@@ -12,19 +12,20 @@ import { useAssistantStore } from '../assistant/assistantStore';
 import { ASSISTANT_STRINGS } from '../assistant/strings';
 import {
   tierFromDecision, type AssistantConfig, type AssistantConfigUpdate, type AssistantModelOption, type AssistantModelsResponse,
-  type AssistantProfile, type AssistantUsage,
+  type AssistantProfile,
 } from '../assistant/types';
 import { Button } from '../ui/button';
 import { Input, Select } from '../ui/input';
 import { ModelPicker, type ModelPickerOption } from '../ui/ModelPicker';
 import { Switch } from '../ui/switch';
+import { AssistantUsageGroup } from './AssistantUsageGroup';
 import { SETTINGS_COPY } from './copy';
 import { PersonaSettings } from './PersonaSettings';
 import { SettingsGroup, SettingsLoadState, SettingsRow, useKeepFocus } from './SettingsLayout';
 import { useSettingsForm } from './settingsDrafts';
 
 export type AssistantSettingsClient = Pick<
-  AssistantApiClient, 'getConfig' | 'updateConfig' | 'probe' | 'getModels' | 'getUsage' | 'fetchProfile' | 'putProfile'
+  AssistantApiClient, 'getConfig' | 'updateConfig' | 'probe' | 'getModels' | 'getUsage' | 'fetchProfile' | 'putProfile' | 'previewProfile'
 >;
 
 export interface AssistantSettingsProps {
@@ -40,13 +41,13 @@ export interface AssistantSettingsProps {
 interface Choice { key: string; channel: 'api' | 'cli'; provider: string; destination: string; option: AssistantModelOption }
 
 const EMPTY = '—';
-/** The ranges assistant_config.py accepts; outside them it falls back silently. */
+/** The ranges assistant_config.py accepts, outside which it falls back silently, and its defaults. */
 const ADVANCED = [
-  { name: 'context_window_tokens', label: 'contextWindow', hint: null, min: 1, max: 10_000_000 },
-  { name: 'compact_ratio', label: 'compactRatio', hint: 'compactRatioHint', min: 1, max: 99 },
-  { name: 'tool_call_cap', label: 'toolCallCap', hint: null, min: 1, max: 1_000 },
-  { name: 'max_message_chars', label: 'maxMessageLength', hint: null, min: 1, max: 1_000_000 },
-  { name: 'session_idle_hours', label: 'sessionIdleHours', hint: 'sessionIdleHint', min: 1, max: 720 },
+  { name: 'context_window_tokens', hint: null, min: 1, max: 10_000_000, standard: '128000' },
+  { name: 'compact_ratio', hint: 'compactRatioHint', min: 1, max: 99, standard: '80' },
+  { name: 'tool_call_cap', hint: null, min: 1, max: 1_000, standard: '50' },
+  { name: 'max_message_chars', hint: null, min: 1, max: 1_000_000, standard: '100000' },
+  { name: 'session_idle_hours', hint: 'sessionIdleHint', min: 1, max: 720, standard: '24' },
 ] as const;
 type AdvancedName = (typeof ADVANCED)[number]['name'];
 
@@ -80,7 +81,8 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
   const id = useId();
   const [config, setConfig] = useState<AssistantConfig | null>(null);
   const [models, setModels] = useState<AssistantModelsResponse | null>(null);
-  const [usage, setUsage] = useState<AssistantUsage | null>(null);
+  /** Counts billed requests made here, so the usage below stays current. */
+  const [billed, setBilled] = useState(0);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState<'save' | 'probe' | null>(null);
@@ -101,7 +103,6 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
     client.getModels().then((found) => { if (active) setModels(found); }, (cause: unknown) => {
       if (active) setModels(assistantModelsFromError(cause) ?? { source: '', providers: [], clis: [], readiness: [], models: [], allow_manual: false });
     });
-    client.getUsage().then((totals) => { if (active) setUsage(totals); }, () => {});
     return () => { active = false; };
   }, [client, attempt]);
   useEffect(() => { notifyLandingData(); }, [config, failed]);
@@ -126,7 +127,7 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
       setConfig((current) => current && { ...current, probes: { ...current.probes,
         [result.base_url]: { ...current.probes[result.base_url], [result.model]: result.probe } } });
       if (!result.probe.plain) setProbeFailed(result.probe.reason || copy.failed);
-      client.getUsage().then(setUsage, () => {});
+      setBilled((count) => count + 1);
     } catch (cause) {
       setProbeFailed(cause instanceof Error ? cause.message : String(cause));
     } finally { setBusy(null); }
@@ -166,6 +167,7 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
     discard: () => setEdits({}),
   });
 
+  const changed = ADVANCED.filter(({ name, standard }) => text(name).trim() !== standard).length;
   const choices = choicesFrom(models);
   const selected = config && config.mode !== 'default' ? choices.find(({ channel, provider, option }) => channel === config.mode
     && provider === (channel === 'cli' ? config.cli.provider : config.api.source)
@@ -187,7 +189,8 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
       : !connection ? copy.unavailable : tier === 'query_on_demand' ? copy.readyTools : copy.readyPage;
 
   // Keyed so what is being typed there survives while the model group loads or fails.
-  const persona = <PersonaSettings key="persona" client={client} onSaved={onProfileSaved} onToast={onToast} />;
+  const persona = <PersonaSettings key="persona" client={client} onSaved={onProfileSaved} onToast={onToast}
+    model={connection?.model} onGenerated={() => setBilled((count) => count + 1)} />;
   if (!config) return <div className="assistant-settings" data-assistant-settings="true"><SettingsGroup id="settings-model" title={copy.title} scope="device" loading={!failed}>
     <SettingsLoadState failed={failed} onRetry={() => setAttempt((count) => count + 1)} />
   </SettingsGroup>{persona}</div>;
@@ -230,39 +233,33 @@ export function AssistantSettings({ client = assistantApi, running = false, onOp
       </SettingsRow>
       <details className="settings-item settings-details" data-assistant-advanced="true">
         <summary>
-          <span className="settings-item__text">
-            <span className="settings-item__label">{settings.advanced}</span>
-            <span className="settings-item__description">{settings.advancedHint}</span>
-          </span>
+          <span className="settings-item__label">{copy.advanced}</span>
+          <span className="settings-details__value">{changed ? copy.advancedChanged.replace('{count}', String(changed)) : copy.advancedDefault}</span>
         </summary>
-        <div className="assistant-settings__advanced-rows">
+        <div className="advanced-limits">
           {ADVANCED.map((field) => {
-            const { name, label, hint, min, max } = field;
+            const { name, hint, min, max } = field;
+            const [label, unit] = copy.fields[name];
             const issue = problem(field);
-            return <SettingsRow key={name} label={settings[label]} htmlFor={`${id}-${name}`} description={<span id={`${id}-${name}-help`}>
-              {hint && <>{settings[hint]} </>}
-              {issue && <span role="alert" className="settings-field-error" data-assistant-field-error={name}>{issue} </span>}
-              {name === 'compact_ratio' ? settings.rangePercent : settings.rangeWhole
-                .replace('{min}', min.toLocaleString('en')).replace('{max}', max.toLocaleString('en'))}</span>}>
-              <div className="assistant-settings__control">
-                <Input id={`${id}-${name}`} type="number" min={min} max={max} data-assistant-advanced-field={name} value={text(name)}
+            const range = name === 'compact_ratio' ? settings.rangePercent : settings.rangeWhole
+              .replace('{min}', min.toLocaleString('en')).replace('{max}', max.toLocaleString('en'));
+            return <div key={name} className="advanced-limits__row">
+              <label htmlFor={`${id}-${name}`}>{label}</label>
+              <span className="advanced-limits__input" data-invalid={issue !== '' || undefined}>
+                <Input id={`${id}-${name}`} type="number" min={min} max={max} data-assistant-advanced-field={name} value={text(name)} title={range}
                   aria-describedby={`${id}-${name}-help`} aria-invalid={issue !== '' || undefined}
                   onChange={(event) => { const { value } = event.currentTarget; setEdits((current) => ({ ...current, [name]: value })); }} />
-                {name === 'compact_ratio' && <span aria-hidden="true">%</span>}
-              </div>
-            </SettingsRow>;
+                <span aria-hidden="true">{unit}</span>
+              </span>
+              <small id={`${id}-${name}-help`}>{issue
+                ? <span role="alert" className="settings-field-error" data-assistant-field-error={name}>{issue} {range}</span> : hint && settings[hint]}</small>
+            </div>;
           })}
+          {changed > 0 && <Button size="sm" variant="ghost" data-advanced-reset onClick={() => setEdits(Object.fromEntries(ADVANCED.map(({ name, standard }) => [name, standard])))}>{copy.reset}</Button>}
         </div>
       </details>
     </SettingsGroup>
 
-    <SettingsGroup title={settings.usage}>
-      <dl className="assistant-settings__usage" data-assistant-usage="true">
-        {([
-          ['calls', usage?.calls.toLocaleString(locale)], ['tokens', usage?.tokens.toLocaleString(locale)],
-          ['reportedCost', usage && `$${Number(usage.reported_cost_usd.toFixed(6))}`], ['unreportedCalls', usage?.unreported_calls.toLocaleString(locale)],
-        ] as const).map(([key, value]) => <div key={key}><dt>{settings[key]}</dt><dd data-assistant-usage={key}>{value ?? EMPTY}</dd></div>)}
-      </dl>
-    </SettingsGroup>
+    <AssistantUsageGroup client={client} version={billed} />
   </div>;
 }

@@ -113,7 +113,7 @@ describe('diagnosis dialog', () => {
     expect(analysis).toContain('<code>test_roles_keys</code>');
     expect(analysis).toMatch(/<ul><li>First point<\/li><li>Second point<\/li><\/ul>/);
     expect(analysis).toContain('<table class="markdown-view__table">');
-    expect(analysis).toContain('<pre><code>self.assertEqual(set(body), KEYS)</code></pre>');
+    expect(analysis.replace(/<span data-code="\w+">([\s\S]*?)<\/span>/g, '$1')).toContain('<pre><code>self.assertEqual(set(body), KEYS)</code></pre>');
     for (const raw of ['## ', '| File', '```', '`test_roles_keys`']) expect(analysis).not.toContain(raw);
     const chat = section(html, 'chat');
     expect(chat).toContain('<h3>Yes</h3>');

@@ -7,3 +7,7 @@
 .persona-identity__text { width: 8.5rem; }
 .persona-preview__question { justify-self: end; padding: 0.25rem 0.75rem; border-radius: 0.75rem; background: var(--selected-bg); }
 .persona-preview__reply { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.5rem; }
+.persona-preview__head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; min-height: 2rem; }
+.persona-preview__reply[data-stale] { opacity: 0.6; }
+.persona-preview .markdown-view { padding: 0; }
+.persona-preview__empty { color: var(--muted-foreground); }

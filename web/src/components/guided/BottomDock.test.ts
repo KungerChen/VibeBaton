@@ -284,7 +284,7 @@ describe('dock interactions', () => {
     const formatted = dock.text();
     expect(formatted.match(/data-artifact-view="markdown"/g)).toHaveLength(2);
     expect(formatted).toMatch(/<pre><code>[\s\S]*?<\/code><\/pre>/);
-    expect(formatted).toContain('\n' + indentedJson);
+    expect(formatted.replace(/<span data-code="\w+">([\s\S]*?)<\/span>/g, '$1')).toContain('\n' + indentedJson);
     if (summary) expect(formatted).toContain(summary);
     expect(formatted).toContain('<h2>Instructions</h2>');
     expect(formatted).toContain('<li>One step</li>');

@@ -47,6 +47,7 @@
     element.scrollIntoView({ block: value === 'top' ? 'start' : 'center' });
     await rest(150);
     if (kind === 'click') element.click();
+    if (kind === 'on' && element.getAttribute('aria-checked') !== 'true') { element.click(); await rest(900); }
     if (kind === 'focus') element.focus();
     if (kind === 'fill') {
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), 'value').set.call(element, value);

@@ -58,3 +58,11 @@
     display: none;
   }
 }
+
+.header-bar__assistant { gap: 0.375rem; padding-inline: 0.375rem 0.625rem; }
+.header-bar__assistant-name { max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@container header-bar (max-width: 48rem) {
+  .header-bar__assistant { padding-inline: 0.25rem; }
+  .header-bar__assistant-name { display: none; }
+}

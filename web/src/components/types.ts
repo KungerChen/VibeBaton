@@ -135,6 +135,7 @@ export interface HeaderBarProps {
   replayActive?: boolean;
   inLab?: boolean;
   inbox?: ReactNode;
+  assistant?: ReactNode;
   onOpenLab?: () => void;
   onBackToWorkbench?: () => void;
   onOpenSettings?: () => void;

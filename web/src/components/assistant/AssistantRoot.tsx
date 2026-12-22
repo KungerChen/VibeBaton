@@ -7,12 +7,14 @@ import type { LiveRunSnapshot } from '../../types/graph';
 import type { Locale } from '../../i18n/messages';
 import { sameWorkspace, subscribeWorkspaceChanged } from '../../lib/workspaceEvents';
 import type { GuidedSessionSwitchLock } from '../guided/useGuidedSession';
+import { X } from 'lucide-react';
 import { Button } from '../ui/button';
 import { assistantModelsFromError, type AssistantApiClient } from './api';
 import { AssistantPanel, registerAssistantMemoryPanel } from './AssistantPanel';
 import { assistantStore, useAssistantStore, type AssistantConnection, type AssistantStore } from './assistantStore';
 import { assistantChoices, withModelLimits, type AssistantControls } from './AssistantToolbar';
 import { OfflineGuide } from './OfflineGuide';
+import { PersonaAvatar } from './PersonaAvatar';
 import { assistantShortcutLabel } from './shortcut';
 import { ASSISTANT_STRINGS } from './strings';
 import type { AssistantConfig, AssistantModelsResponse, WorkspaceIdentity } from './types';
@@ -234,7 +236,7 @@ function writePanelWidth(width: number | null) {
 }
 
 export function AssistantRoot({ locale, store = assistantStore, client, providersVersion, liveSnapshot, lockGuidedSession }: AssistantRootProps) {
-  const { open, tier, connection, currentWorkspace, workspaceVerification, activeAnswer, draft, error, messages } = useAssistantStore(store);
+  const { open, profile, tier, connection, currentWorkspace, workspaceVerification, activeAnswer, draft, error, messages } = useAssistantStore(store);
   const [attempt, setAttempt] = useState(0);
   const [discovery, setDiscovery] = useState<{
     workspace: WorkspaceIdentity; readiness: AssistantModelsResponse['readiness']; status: 'online' | 'offline' | 'failed';
@@ -535,7 +537,8 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
         opener.current = null;
         const dialog = openDialog(doc);
         const target = previous.isConnected && previous !== doc.body && !previous.closest?.('[hidden], dialog:not([open])')
-          && (!dialog || dialog.contains(previous)) ? previous : launcher.current;
+          && (!dialog || dialog.contains(previous)) ? previous
+          : (!dialog && doc.querySelector<HTMLElement>('[data-assistant-header]')) || launcher.current;
         target?.focus({ preventScroll: true });
       }
     });
@@ -564,7 +567,7 @@ export function AssistantRoot({ locale, store = assistantStore, client, provider
         data-assistant-launcher="true" data-term-skip="true" aria-label={label} aria-expanded={open}
         aria-controls={open ? surfaceId : undefined} aria-keyshortcuts={shortcut.replace('Ctrl', 'Control').replace('Cmd', 'Meta')}
         title={`${label} (${shortcut})`} onClick={store.toggle}>
-        <span className="assistant-root__launcher-icon" aria-hidden="true">{open ? '×' : '…'}</span>
+        {open ? <X size={18} aria-hidden="true" /> : <PersonaAvatar avatar={profile?.avatar ?? 'default'} name="" size={28} />}
       </Button>
       {open && <div ref={surface} id={surfaceId} tabIndex={-1} className="assistant-root__surface" data-term-skip="true"
         data-entering={entering ? 'true' : undefined} onAnimationEnd={() => setEntering(false)}>

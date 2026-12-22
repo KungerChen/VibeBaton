@@ -230,7 +230,10 @@ def seed(ws):
     return ids
 
 LONG = "当前有一次运行失败，另有两件事等你处理。\n\n## 失败原因\n\n`M2-T3` 的读回校验失败，日元折扣的舍入差了 1。\n\n| 币种 | 期望 | 实际 |\n| --- | ---: | ---: |\n| JPY | 1100 | 1099 |\n| USD | 11.00 | 11.00 |\n\n```python\ndef round_minor(amount, currency):\n    return amount.quantize(MINOR[currency], rounding=ROUND_HALF_UP)\n```\n\n1. 先看 `src/invoice/discount.py` 的舍入。\n2. 修好后重试这个任务。\n"
+PERSONA = "（示例环境的模拟回复，不调用真实模型）\n\n`M2-T3` 没过，是**日元舍入**的问题：门禁读回 1099，期望 1100。\n\n`src/invoice/discount.py` 直接截断了小数，改成四舍五入后重跑这个任务即可，其他币种不受影响。"
 def http(*, messages, tools=(), on_delta=None, cancel_token=None, **k):
+    if len(messages) == 2 and "只使用给出的事实" in str(messages[0].content) or "using only the facts given" in str(messages[0].content):
+        time.sleep(1.2); return TransportResult(text=PERSONA, finish_reason="stop")
     if on_delta:
         for i in range(0, len(LONG), 24):
             on_delta(LONG[i:i+24]); time.sleep(.03)
@@ -254,6 +257,17 @@ drivers = json.loads((ROOT / "presets/cli_registry.json").read_text(encoding="ut
 def entry(d):
     st = "ready" if d["id"] in READY else "installed_unauthenticated" if d["id"] == "gemini" else "missing"
     return {"id": d["id"], "status": st, "binary_path": str(local / d["id"]) if st != "missing" else None, "version": "1.2.3" if st != "missing" else None, "prereq_missing": [], "reason_en": {"ready": "Installed and signed in", "missing": "Not installed"}.get(st, "Installed but not signed in"), "reason_zh": {"ready": "已安装并登录", "missing": "未安装"}.get(st, "已安装，未登录")}
+def seed_usage(path):
+    """助手用量的示例记录：多个模型、两个项目，分布在最近两个月。"""
+    from datetime import datetime, timedelta, timezone
+    now, rows = datetime.now(timezone.utc), []
+    for provider, model, calls, days, prompt, output, cost in (
+        ("claude_sub", "claude-opus-5-6", 14, 6, 21400, 1850, None), ("codex_sub", "gpt-6.3-astra", 22, 25, 12800, 960, 0.041),
+        ("deepseek_http", "deepseek-v4.1-flash", 37, 28, 5200, 610, 0.0012), ("agy_sub", "gemini-4-neon", 9, 58, 8600, 720, None)):
+        for i in range(calls):
+            rows.append({"time": (now - timedelta(days=days * i / calls)).isoformat(), "channel": "api" if cost else "cli", "provider": provider, "model": model,
+                         "tokens": {"prompt_tokens": prompt + i * 131, "completion_tokens": output + i * 17}, "reported_cost_usd": cost, "stopped": False, "workspace": "ab"[i % 2]})
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
 scan = {"drivers": [entry(d) for d in drivers], "http_api_keys_present": [], "scanned_at": time.time()}
 settings = local / "assistant_config.json"
 ids = {}
@@ -263,7 +277,7 @@ elif scene == "fresh":
     ws = run_dir / "my new project"; ws.mkdir(parents=True)
 else:
     ws = run_dir / "invoice-studio"; ids = seed(ws); assistant_config.save(fixture_config("tools"), settings)
-    (run_dir / "second-project").mkdir()
+    (run_dir / "second-project").mkdir(); seed_usage(local / "assistant_usage.jsonl")
 from vibebaton import web_server
 class Handler(web_server._CanvasRequestHandler):
     """只给审核页用：允许被本机的审核页嵌入。产品本身禁止嵌入。"""

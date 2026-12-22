@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const SAVE = 'vb-ui-review-2', ROUND = 4;
+const SAVE = 'vb-ui-review-2', ROUND = 5;
 const saved = JSON.parse(localStorage.getItem(SAVE) ?? '{}');
 const view = { version: 'new', marks: true, width: 'desk', theme: saved.theme ?? 'dark', locale: 'zh', scene: 'running', item: saved.item ?? ITEMS[0].id, fail: false, off: false, dirty: false };
 let chosen = view.theme;  // 你选的主题；个别条目会临时换成浅色

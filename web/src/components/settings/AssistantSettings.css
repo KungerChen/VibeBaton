@@ -4,186 +4,79 @@
   min-width: 0;
 }
 
-.assistant-settings > h3 {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: var(--fs-title);
-  font-weight: var(--fw-strong);
-}
-
-/* The panels are rows of the connection card, so they draw the same dividers as any other row. */
-.assistant-settings__panel {
+/* The folded limits open into one quiet panel instead of more full-width rows. */
+.advanced-limits {
   display: grid;
-  min-width: 0;
-  border-top: 1px solid var(--border);
-}
-
-.assistant-settings__clis {
-  width: 100%;
-}
-
-.assistant-settings__row-note {
-  padding: 0 1rem 0.75rem;
-}
-
-.assistant-settings__clis {
-  display: grid;
-  gap: 0.5rem;
-}
-
-.assistant-settings__cli {
-  display: grid;
-  gap: 0.25rem;
-  min-width: 0;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  padding: 0.75rem 1rem;
   border: 1px solid var(--border);
   border-radius: 0.5rem;
   background: var(--card);
-  padding: 0.5rem;
 }
 
-.assistant-settings__cli[data-selected='true'] {
-  border-color: var(--selected-border);
-  background: var(--selected-bg);
-  color: var(--selected-fg);
+.advanced-limits__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 1rem;
 }
 
-.assistant-settings__choice {
+.advanced-limits__row > label { color: var(--text-strong); font-size: var(--fs-body); }
+.advanced-limits__row > small { grid-column: 1 / -1; color: var(--muted-foreground); font-size: var(--fs-meta); }
+.advanced-limits > button { justify-self: end; }
+
+.advanced-limits__input {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  color: var(--text-strong);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-medium);
+  width: 11rem;
+  border: 1px solid var(--input);
+  border-radius: 0.5rem;
+  background: var(--background);
 }
 
-.assistant-settings__args {
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-  overflow-wrap: anywhere;
-}
+.advanced-limits__input:focus-within { border-color: var(--ring); }
+.advanced-limits__input[data-invalid] { border-color: var(--status-failed); }
 
-.assistant-settings__control {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-}
-
-.assistant-settings__hint {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-  line-height: 1.5;
-}
-
-.assistant-settings__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.assistant-settings__probe {
-  display: grid;
-  gap: 0.5rem;
-  border-top: 1px solid var(--border);
-  padding: 0.75rem 1rem;
-}
-
-.assistant-settings__probe h4 {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-strong);
-}
-
-.assistant-settings__probe ul {
-  display: grid;
-  gap: 0.25rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.assistant-settings__probe li {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.5rem;
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-}
-
-.assistant-settings__probe li strong {
-  color: var(--text-strong);
-  font-weight: var(--fw-medium);
-}
-
-.assistant-settings__tier {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-medium);
-}
-
-.assistant-settings__advanced-rows {
-  margin: 0.75rem -1rem -0.75rem;
-  border-top: 1px solid var(--border);
-}
-
-.assistant-settings__footer {
-  display: grid;
-}
-
-.assistant-settings__footer strong {
-  color: var(--text-strong);
-  font-weight: var(--fw-medium);
-  overflow-wrap: anywhere;
-}
-
-.assistant-settings__usage {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0.5rem 0.75rem;
-  margin: 0;
-  border-top: 1px solid var(--border);
-  padding: 0.75rem 1rem;
-}
-
-.assistant-settings__usage dt {
-  color: var(--muted-foreground);
-  font-size: var(--fs-meta);
-}
-
-.assistant-settings__usage dd {
-  margin: 0;
-  color: var(--text-strong);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-medium);
+.settings-centre .advanced-limits__input > input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  box-shadow: none;
+  text-align: end;
   font-variant-numeric: tabular-nums;
+  appearance: textfield;
 }
 
-@media (max-width: 375px) {
-  .assistant-settings__usage {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.advanced-limits__input > input::-webkit-inner-spin-button { appearance: none; }
 
-  .assistant-settings__actions {
-    flex-direction: column;
-  }
-}
-
-/* Launch arguments are detail most people never need; keep them one click away. */
-.assistant-settings__args-details > summary {
+.advanced-limits__input > span {
+  flex: none;
+  width: 3.5rem;
+  padding-inline-end: 0.75rem;
   color: var(--muted-foreground);
   font-size: var(--fs-meta);
-  cursor: pointer;
 }
 
-.assistant-settings__args-details[open] > summary {
-  margin-bottom: 0.25rem;
-}
+.usage-totals { display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; margin: 0; }
+.usage-totals dt { color: var(--muted-foreground); font-size: var(--fs-meta); }
+.usage-totals dd { margin: 0; color: var(--text-strong); font-size: var(--fs-title); font-weight: var(--fw-strong); font-variant-numeric: tabular-nums; }
 
-/* Number fields line up at one width down the advanced rows. */
-.assistant-settings__advanced-rows input[type='number'] {
-  width: 8rem;
+.usage-table { width: 100%; border-collapse: collapse; border-top: 1px solid var(--border); font-size: var(--fs-body); font-variant-numeric: tabular-nums; }
+.usage-table :is(th, td) { padding: 0.5rem 0.75rem; text-align: end; vertical-align: top; white-space: nowrap; }
+.usage-table :is(th, td):first-child { width: 50%; padding-inline-start: 1rem; text-align: start; }
+.usage-table :is(th, td):last-child { padding-inline-end: 1rem; }
+.usage-table thead th { color: var(--muted-foreground); font-size: var(--fs-meta); font-weight: var(--fw-regular); }
+.usage-table tbody th { color: var(--text-strong); font-weight: var(--fw-medium); white-space: normal; overflow-wrap: anywhere; }
+.usage-table small { margin-inline-start: 0.5rem; color: var(--muted-foreground); font-size: var(--fs-meta); font-weight: var(--fw-regular); }
+.usage-table tbody tr + tr > * { border-top: 1px solid var(--border); }
+.usage-table__bar { display: block; height: 4px; margin-top: 0.25rem; border-radius: 4px; background: var(--border); }
+.usage-table__bar > i { display: block; height: 100%; border-radius: 4px; background: var(--muted-foreground); }
+.settings-centre .usage-more { padding: 0.5rem 1rem; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: var(--fs-meta); text-align: start; cursor: pointer; }
+.usage-more:hover { color: var(--text-strong); }
+
+@media (max-width: 40rem) {
+  .usage-table :is(th, td):is(:nth-child(3), :nth-child(4)) { display: none; }
 }

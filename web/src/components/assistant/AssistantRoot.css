@@ -22,26 +22,19 @@
   --assistant-surface-top: calc(44px + 3rem + var(--assistant-inset));
 }
 
-/* With a dock on screen the launcher sits at the end of its one-line bar, so it never covers the graph, the drawer
-   beside it or the page above. The dock keeps that end of the bar free. */
-#root:has(.guided-app:not([hidden]) .bottom-dock) .assistant-root {
-  --assistant-launcher-size: 1.75rem;
-  --assistant-launcher-bottom: 2px;
+/* The top bar holds the assistant's button. A floating one remains only over dialogs, which cover the bar. */
+:root:has(.header-bar__assistant) :not(dialog) > .assistant-root {
+  --assistant-launcher-size: 0px;
+  --assistant-launcher-bottom: 0.5rem;
 }
 
-#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) .assistant-root {
-  --assistant-launcher-bottom: calc(min(var(--bottom-dock-body-height, 280px), 70dvh) + 3px);
-}
+:root:has(.header-bar__assistant) :not(dialog) > .assistant-root > .assistant-root__launcher { display: none; }
 
-.guided-app:has(.bottom-dock) .bottom-dock__bar {
-  padding-inline-end: calc(1rem + 1.75rem + 0.5rem);
-}
+/* The open panel stays above the dock's one-line bar, and above its body while that is open. */
+#root:has(.guided-app:not([hidden]) .bottom-dock) :not(dialog) > .assistant-root { --assistant-launcher-bottom: 1.75rem; }
 
-/* Without a dock a narrow page fills its whole width, so the closed launcher waits under the stage rail instead. */
-@media (min-width: 761px) and (max-width: 1099px) {
-  #root:has(.guided-app:not([hidden]) .guided-workbench):not(:has(.bottom-dock)) :not(dialog) > .assistant-root > .assistant-root__launcher[aria-expanded='false'] {
-    inset-inline: var(--assistant-inset) auto;
-  }
+#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) :not(dialog) > .assistant-root {
+  --assistant-launcher-bottom: calc(min(var(--bottom-dock-body-height, 280px), 70dvh) + 1.75rem);
 }
 
 /* Beside an open side sheet, not over its fields. A sheet as wide as the window leaves only its own corner. */
@@ -49,14 +42,6 @@
   .sheet > .assistant-root .assistant-root__launcher {
     inset-inline-end: calc(var(--sheet-width, 380px) + var(--assistant-inset));
   }
-}
-
-/* Inside the full-height glossary drawer, keep the launcher at the drawer's own bottom-right corner. */
-#root:has(.guided-app:not([hidden]) .bottom-dock) .glossary-drawer > .assistant-root,
-#root:has(.guided-app:not([hidden]) .bottom-dock[data-dock-open='true']) .glossary-drawer > .assistant-root,
-.glossary-drawer > .assistant-root {
-  --assistant-launcher-size: 2.75rem;
-  --assistant-launcher-bottom: var(--assistant-inset);
 }
 
 .assistant-root__launcher,
@@ -70,22 +55,8 @@
   inset-block-end: var(--assistant-launcher-bottom);
   width: var(--assistant-launcher-size);
   height: var(--assistant-launcher-size);
+  border-radius: 999px;
   box-shadow: var(--shadow-md);
-}
-
-.assistant-root__launcher-icon {
-  font-size: var(--fs-stage);
-  line-height: 1;
-}
-
-.assistant-root__launcher[aria-expanded='false'] .assistant-root__launcher-icon {
-  display: grid;
-  place-content: center;
-  width: 1.25rem;
-  height: 1rem;
-  border: 1px solid currentColor;
-  border-radius: 0.375rem 0.375rem 0.375rem 0;
-  font-size: var(--fs-meta);
 }
 
 @keyframes assistant-surface-in {

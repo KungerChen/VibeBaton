@@ -102,6 +102,8 @@ export interface ConfirmButtonProps {
   confirmLabel: ReactNode;
   cancelLabel: ReactNode;
   variant?: 'outline' | 'ghost';
+  /** Set for an action that destroys nothing, such as one that only costs money. */
+  confirmVariant?: 'destructive' | 'outline';
   disabled?: boolean;
   onConfirm(): void;
   /** Data attributes for the first button. */
@@ -110,7 +112,7 @@ export interface ConfirmButtonProps {
 
 /** A button that asks once, in place, before it acts. Focus starts on Cancel and returns to the button. */
 export function ConfirmButton({
-  label, consequence, confirmLabel, cancelLabel, variant = 'outline', disabled, onConfirm, ...data
+  label, consequence, confirmLabel, cancelLabel, variant = 'outline', confirmVariant = 'destructive', disabled, onConfirm, ...data
 }: ConfirmButtonProps) {
   const [open, setOpen] = useState(false);
   const textId = useId();
@@ -135,7 +137,7 @@ export function ConfirmButton({
         setOpen(false);
       }}>
       <p id={textId}>{consequence}</p>
-      <Button size="sm" variant="destructive" disabled={disabled} data-confirm-action="true"
+      <Button size="sm" variant={confirmVariant} disabled={disabled} data-confirm-action="true"
         onClick={() => { setOpen(false); onConfirm(); }}>{confirmLabel}</Button>
       <Button ref={cancel} size="sm" variant="ghost" aria-describedby={textId} onClick={() => setOpen(false)}>{cancelLabel}</Button>
     </div>

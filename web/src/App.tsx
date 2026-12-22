@@ -2,6 +2,7 @@ import './App.css';
 import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, BatonApiClient, type ApiMode, type BriefingResponse, type InboxResponse, type NotificationSettings, type SceneModeResponse } from './api/client';
 import { AssistantRoot, assistantApi, assistantStore, isAssistantShortcut } from './components/assistant';
+import { AssistantHeaderButton } from './components/assistant/AssistantHeaderButton';
 import { openAssistantMemory } from './components/assistant/AssistantPanel';
 import { ASSISTANT_STRINGS } from './components/assistant/strings';
 import { DecisionInbox, GuidedWorkbench } from './components/guided';
@@ -841,6 +842,7 @@ function AppContent() {
         <div ref={guidedView} className="guided-app" hidden={inLab}>
           {!inLab && (
             <HeaderBar mode={mode ?? 'demo'}
+              assistant={<AssistantHeaderButton />}
               graphName={effectiveRoute.view === 'run' ? effectiveRoute.runId : messages.guided.steps[0].title}
               inbox={mode === 'local' ? (
                 <DecisionInbox locale={locale} items={inboxState.items} window={inboxState.window}
@@ -946,6 +948,7 @@ function AppContent() {
               onToast={push}
               renderHeader={(lab) => (
                 <HeaderBar mode={mode ?? 'demo'}
+                  assistant={<AssistantHeaderButton />}
                   graphName={lab.graphName} replayActive={lab.replayActive} inLab
                   onBackToWorkbench={() => navigate(lastWorkbenchRouteRef.current)}
                   onOpenPalette={openPalette}

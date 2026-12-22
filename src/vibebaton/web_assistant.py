@@ -9,12 +9,13 @@ import time
 from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict, replace
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from . import assistant_config, assistant_profile, cli_registry, credentials, model_catalog, web_assistant_profile
 from .assistant import (
-    CUSTOM_API_PROVIDER, InvalidMessage, ModelOption, SessionBusy, SessionMode, UsageLedger, answer,
+    CUSTOM_API_PROVIDER, InvalidMessage, ModelOption, SessionBusy, SessionMode, UsageLedger, answer, preview_persona,
     cli_model_options, effective_cli_providers, effective_http_providers, http_model_options, resolve_api_config, stop,
 )
 from .assistant_actions import ActionContext, CardResponse, confirm_card, dismiss_card, refresh_card
@@ -399,14 +400,13 @@ def _token_count(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
-def summarize_usage(path: Path) -> dict[str, int | float]:
-    """Aggregate the local ledger without returning any recorded message text.
+def summarize_usage(path: Path, since: float | None = None) -> dict[str, object]:
+    """Aggregate the local ledger, in total and per model, without returning any recorded message text.
 
-    The current file and its one rotation backup are both read. Malformed rows
-    are skipped so a partially written append cannot fail the settings page.
+    The ledger covers every project on this computer. The current file and its one rotation backup
+    are both read. Malformed rows are skipped so a partially written append cannot fail the settings page.
     """
-    calls = prompt_tokens = completion_tokens = unreported_calls = 0
-    reported_cost = 0.0
+    models: dict[tuple[str, str], dict[str, object]] = {}
     for ledger_path in (path.with_name(path.name + ".1"), path):
         try:
             stream = ledger_path.open("r", encoding="utf-8", errors="replace")
@@ -423,31 +423,74 @@ def summarize_usage(path: Path) -> dict[str, int | float]:
                 if not ({"channel", "provider", "model", "tokens", "reported_cost_usd",
                          "stopped", "time"} & row.keys()):
                     continue
-                calls += 1
+                if since is not None:
+                    try:
+                        if datetime.fromisoformat(str(row.get("time"))).timestamp() < since:
+                            continue
+                    except ValueError:
+                        continue
+                provider, model = (value if isinstance(value, str) else "" for value in (row.get("provider"), row.get("model")))
+                entry = models.setdefault((provider, model), {
+                    "provider": provider, "model": model, "calls": 0, "input_tokens": 0, "output_tokens": 0,
+                    "reported_cost_usd": 0.0, "unreported_calls": 0,
+                })
+                entry["calls"] = cast(int, entry["calls"]) + 1
                 tokens = row.get("tokens")
                 if isinstance(tokens, dict):
-                    prompt_tokens += _token_count(tokens.get("prompt_tokens"))
-                    completion_tokens += _token_count(tokens.get("completion_tokens"))
+                    entry["input_tokens"] = cast(int, entry["input_tokens"]) + _token_count(tokens.get("prompt_tokens"))
+                    entry["output_tokens"] = cast(int, entry["output_tokens"]) + _token_count(tokens.get("completion_tokens"))
                 cost = row.get("reported_cost_usd")
                 if (isinstance(cost, (int, float)) and not isinstance(cost, bool)
                         and math.isfinite(cost) and cost >= 0):
-                    reported_cost += float(cost)
+                    entry["reported_cost_usd"] = cast(float, entry["reported_cost_usd"]) + float(cost)
                 else:
-                    unreported_calls += 1
-    if not math.isfinite(reported_cost):
-        reported_cost = 0.0
+                    entry["unreported_calls"] = cast(int, entry["unreported_calls"]) + 1
+    rows = sorted(models.values(), key=lambda row: -(cast(int, row["input_tokens"]) + cast(int, row["output_tokens"])))
+    for row in rows:
+        cost = cast(float, row["reported_cost_usd"])
+        row["reported_cost_usd"] = round(cost, 6) if math.isfinite(cost) else 0.0
+    total_cost = math.fsum(cast(float, row["reported_cost_usd"]) for row in rows)
     return {
-        "calls": calls,
-        "tokens": prompt_tokens + completion_tokens,
-        "reported_cost_usd": round(reported_cost, 6),
-        "unreported_calls": unreported_calls,
+        "calls": sum(cast(int, row["calls"]) for row in rows),
+        "tokens": sum(cast(int, row["input_tokens"]) + cast(int, row["output_tokens"]) for row in rows),
+        "reported_cost_usd": round(total_cost, 6) if math.isfinite(total_cost) else 0.0,
+        "unreported_calls": sum(cast(int, row["unreported_calls"]) for row in rows),
+        "models": rows,
     }
 
 
-def get_usage(server: _CanvasHTTPServer) -> tuple[int, dict[str, int | float]]:
-    """Return cumulative assistant call, token and reported-cost totals."""
+def get_usage(server: _CanvasHTTPServer, query: dict[str, list[str]] | None = None) -> tuple[int, dict[str, object]]:
+    """Return assistant calls, tokens and reported costs, optionally of the last ``days`` only."""
+    from .web_server import _BadRequest
+
+    days = (query or {}).get("days", [""])[0]
+    if days and not (days.isascii() and days.isdigit() and 1 <= int(days) <= 3650):
+        raise _BadRequest("days must be a whole number from 1 to 3650")
     ledger = _usage_ledger(server, server.repo_path)
-    return 200, summarize_usage(ledger.path)
+    return 200, summarize_usage(ledger.path, time.time() - int(days) * 86_400 if days else None)
+
+
+def post_profile_preview(server: _CanvasHTTPServer, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+    """Answer one fixed sample question with an unsaved persona, using the assistant's current model."""
+    from .web_server import _BadRequest
+
+    locale = "zh" if body.get("locale") == "zh" else "en"
+    try:
+        profile = assistant_profile.validate_profile(body.get("profile"))
+    except ValueError as exc:
+        raise _BadRequest(str(exc)) from exc
+    with server.config_lock:
+        repo_root, project = server.repo_path, server.loader.current
+        config = assistant_config.load(server.assistant_config_path)
+        ledger = _usage_ledger(server, repo_root)
+    try:
+        text, provider, model = preview_persona(
+            profile, config, chat_completions, repo_root, ledger, project, server.credentials_path, locale)
+    except InvalidMessage as exc:
+        raise _BadRequest(str(exc)) from exc
+    except TransportError as exc:
+        return 502, {"error": exc.reason}
+    return 200, {"text": text, "provider": provider, "model": model}
 
 
 def get_quota(
