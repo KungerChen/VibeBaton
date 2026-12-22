@@ -35,6 +35,9 @@ class ConfiguredDispatchTests(unittest.TestCase):
                 self.assertTrue(call.kwargs["require_idle_executor"])
                 self.assertEqual(handler._send_json.call_args.args[0], 200)
 
+    def test_custom_model_identity_ignores_case_and_effort(self):
+        self.assertEqual(rs.identity_key("custom_http", "Unlisted-Max@high", models=()), "unlisted-max")
+
     def test_strict_blocks_same_writer_across_channels_case_and_effort(self):
         cfg = parse_config_dict({"policies": {"review_separation": "strict"}})
         keys = frozenset({"gpt-6.2-sol", "gemini-4-carbon"})

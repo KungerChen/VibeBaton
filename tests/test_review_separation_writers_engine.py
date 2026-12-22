@@ -114,6 +114,12 @@ class WriterSourceTests(nodes.NodeModelEngineCase):
         mutate(data)
         self.config_path.write_text(json.dumps(data), encoding="utf-8")
 
+    async def test_legacy_dispatch_preserves_event_stream(self):
+        self.use_plan()
+        await self.execute(RunStatus.READY_FOR_FINAL_GATE)
+        kinds = {e["kind"] for e in self.store.get_events(self.run_id, limit=-1)}
+        self.assertTrue(kinds.isdisjoint({rs.WRITER_EVENT, rs.REVIEWER_EVENT}))
+
     async def test_execute_source(self):
         freeze(self.store, self.run_id)
         self.use_plan()

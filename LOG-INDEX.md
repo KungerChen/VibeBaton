@@ -567,3 +567,4 @@ ID | 日期 | 摘要 | 日志路径与锚点 | 状态
 20261221-154824-p35-m2-contract | 2026-12-21 | M2 恢复配额输入契约，六条本地检查通过 | [LOG.md](LOG.md#20261221-154824-p35-m2-contract) | 待补登记 Python 门禁并复审
 20261221-162200-step5-phase35-closeout | 2026-12-21 | Step 5（Phase 35 多渠道备用、三域配额与费用锁）收官：dispatch_policy.py + subscription_only + 预留钩子④ candidate_predicate、三域隔离 lib/providerQuota.ts、ProjectPricing Sheet 与 ModelPicker 排序建议，双异族终审 B1-B5 全部闭环 | [LOG.md](LOG.md#20261221-162200-step5-phase35-closeout) | 已验，准备合入推送
 20261221-180114-p36-m2-remediation | 2026-12-21 | P36 M2 补齐审核隔离依赖与决策动作 | [LOG.md](LOG.md#20261221-180114-p36-m2-remediation) | 待正式门禁复验
+20261221-181031-p36-m2-compat | 2026-12-21 | P36 M2 旧运行事件流和面板模型标识兼容 | [LOG.md](LOG.md#20261221-181031-p36-m2-compat) | 待正式门禁复验

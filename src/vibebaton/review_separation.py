@@ -69,7 +69,7 @@ def snapshot_from_dict(data: SnapshotDict | None) -> ActivationSnapshot:
 
 
 def identity_key(provider: str, model: str, *, models: Models) -> str:
-    return model_catalog.canonical_model_key(provider, model, models=models)
+    return model_catalog.canonical_model_key(provider, model, models=models).lower()
 
 
 def is_human_gate_role(role: str) -> bool:

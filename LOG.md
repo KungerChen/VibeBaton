@@ -7364,3 +7364,11 @@ AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上�
 - 改派、重做、中止均复现 Web 拒绝。四项操作现按 rs.OPTIONS 交给存储层核验人工决策及执行锁。新增两例在 Windows 原生通过。10 模块收集 171 例，无加载错误。
 - 前端构建及指定体量检查通过，生产 +944、合计 +1944、首屏 gzip 590782 字节。临时用轮询替代 asyncio 回环唤醒，四个 M2 模块 32 例通过（含同模拦截，早于决策卡修复）。首次诊断 100 秒超时，后续完整用时 147.689 秒。诊断未修改项目运行环境，不能签收门禁。
 - WSL2 预检 E_ACCESSDENIED，首次定向回落 Windows 后阻塞在 asyncio 创建 socketpair 的 accept，已停止。修复后重试因公共 Git 目录 vibebaton-regression/targeted 写入被拒而退出。--milestone 入口要求上层目录 VibeBaton，当前为 VibeBaton-wt-p36，修复进程无 Studio 门禁上下文。待引擎重新登记执行定向和全量，未验收。回退范围为本轮工作树差异，未提交。
+
+## 20261221-181031-p36-m2-compat
+
+2026-12-21 18:10 PST，分支 `baton/686bde/ms-p36-m2`，基线 `badc612e`。针对全量报告 `badc612e3042-5ace984cc5a946d78952be1f5ea4d79d` 的 9 个失败修复 AC03 历史兼容。
+
+- engine.py 按冻结策略的 guard.enforced 控制写入、审核事件和冲突前后差异采集，避免旧运行额外解析 HEAD、改变事件序号。model_catalog.py 保留目录外模型 ID 大小写，review_separation.py 继续按小写比较。新增旧运行事件流、自定义模型面板标识及隔离身份断言，未更改冻结基线。
+- Windows 隔离诊断复现三类故障。Selector 诊断缺少子进程支持，新增执行测试失败。改用 Proactor，仅在诊断进程用轮询替代 socketpair 唤醒，原 9 例、面板单测、旧运行及启用追踪和严格审核相关用例共 31 例通过（56.600 秒）。ConfiguredDispatchTests 原生 3 例通过。指定体量门禁通过，生产 +949，合计 +1959，gzip 590782 字节。
+- 正式定向命令 WSL2 预检 E_ACCESSDENIED，回落 Windows 后公共 Git 目录 vibebaton-regression/targeted 创建被拒。--milestone 因当前路径上层为 VibeBaton-wt-p36 且无引擎门禁上下文被入口拒绝。待宿主集成后重跑两项正式门禁，待用户验收。回退范围为本轮 3 个生产文件、3 个测试文件及日志差异，未提交。

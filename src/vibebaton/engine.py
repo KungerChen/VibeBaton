@@ -1636,7 +1636,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                 )
                 if pending_allocation:
                     self._phase_allocations.pop((run_id, task_id))
-            if guard and guard.source and guard.source != "conflict_resolver":
+            if guard and guard.enforced and guard.source and guard.source != "conflict_resolver":
                 key = rs.identity_key(active_provider.name, active_model, models=model_catalog.BUNDLED_MODELS)
                 source = "fallback" if fallback_writer else guard.source
                 if reserve_repair and source == "repair":
@@ -1752,7 +1752,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                                          milestone_id=milestone_id, payload={"call_id": call_id})
                     raise
             if res.status == "ok":
-                if guard and not guard.source:
+                if guard and guard.enforced and not guard.source:
                     key = rs.identity_key(active_provider.name, active_model, models=model_catalog.BUNDLED_MODELS)
                     self.store.log_event(run_id, rs.REVIEWER_EVENT, task_id=task_id, milestone_id=milestone_id,
                                          payload=dict(scope=guard.scope, target_id=guard.target_id, model_key=key,
@@ -2451,10 +2451,11 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     return (resolve_ref_sha(merge_wt, "HEAD"),
                             _run_git(merge_wt, ["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--binary"]).stdout)
 
-                before = changes()
+                guard = self._separation_guard(run_id, tid, mid, "conflict_resolver")
+                before = changes() if guard.enforced else None
                 res, actor = await self._invoke_role(
                     task_id=tid, milestone_id=mid,
-                    candidate_predicate=self._separation_guard(run_id, tid, mid, "conflict_resolver"),
+                    candidate_predicate=guard,
                     run_id=run_id,
                     role_name=role_name,
                     prompt=prompt,
@@ -2462,7 +2463,7 @@ class OrchestrationEngine(RepairMixin, ReviewMixin, _RunAttention):
                     artifact_key=f"merge_{scope_id}_resolve_{attempts + 1}",
                     model_overrides=json.loads(run.get("model_overrides_json") or "{}"),
                 )
-                if changes() != before:
+                if before is not None and changes() != before:
                     provider, _, model = actor.partition(":")
                     key = rs.identity_key(provider, model, models=model_catalog.BUNDLED_MODELS)
                     sha = resolve_ref_sha(merge_wt, "HEAD")
