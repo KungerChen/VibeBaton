@@ -1,5 +1,4 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import App from './App';
 import {
@@ -13,7 +12,7 @@ import { assistantStore } from './components/assistant/assistantStore';
 import * as guidedBarrel from './components/guided';
 import { closeAllOverlays, openExclusiveOverlay } from './lib/overlay';
 import { dispatchWorkspaceChanged } from './lib/workspaceEvents';
-import { collectElements, TestDocument, TestNode, type TestElement } from './testSupport/reactDom';
+import { collectElements, mount, unmountAll, type TestElement } from './testSupport/reactDom';
 
 vi.mock('./components/guided', async importOriginal => ({
   ...await importOriginal<typeof guidedBarrel>(),
@@ -33,56 +32,60 @@ function makeSceneResponse(overrides: Partial<SceneModeResponse> = {}): SceneMod
 
 const EMPTY_BRIEFING: BriefingResponse = { window: 20, cursor: null, has_attention: false, runs: [] };
 
-let root: Root | undefined;
-
-afterEach(async () => {
-  await act(async () => { closeAllOverlays(); root?.unmount(); });
-  root = undefined;
+afterEach(() => {
+  unmountAll();
+  closeAllOverlays();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-function setupDomEnv(hash = '#/blueprint') {
-  const doc = new TestDocument();
-  const augmentedDoc = Object.assign(doc, {
-    visibilityState: 'visible' as DocumentVisibilityState,
-    querySelectorAll: (sel: string) => doc.body.querySelectorAll(sel),
-    getElementById: (id: string) => collectElements(doc, (el) => el.getAttribute('id') === id)[0] ?? null,
-  });
+type SceneWin = EventTarget & { innerWidth: number; history: { back(): void } };
+
+async function mountSceneApp(hash = '#/blueprint', options: { confirm?: boolean; innerWidth?: number } = {}) {
+  const location = { hash, search: '' };
   const stored = new Map<string, string>([['vibebaton.locale', 'en'], ['vibebaton.motion', 'system']]);
   const localStorage = {
     getItem: (key: string) => stored.get(key) ?? null,
     setItem: (key: string, value: string) => stored.set(key, value), removeItem: (key: string) => stored.delete(key),
   };
-  const location = { hash, search: '' };
-  const win = Object.assign(new TestNode(0, 'window'), {
-    localStorage, HTMLIFrameElement: class {}, location, setInterval, clearInterval,
-    matchMedia: () => ({ matches: true }), history: {
-      state: null as unknown, pushState(state: unknown, _: string, next: string) {
-        this.state = state;
-        location.hash = next;
-        win.dispatchEvent(new Event('hashchange'));
-      }, replaceState(state: unknown, _: string, next: string) {
-        this.state = state;
-        location.hash = next;
-        win.dispatchEvent(new Event('hashchange'));
-      }, back() {
-        location.hash = '#/blueprint';
-        win.dispatchEvent(new Event('hashchange'));
-      },
+  const mounted = await mount(createElement(App), {
+    innerWidth: options.innerWidth,
+    setup: ({ doc, win }) => {
+      Object.assign(doc, {
+        visibilityState: 'visible' as DocumentVisibilityState,
+        querySelectorAll: (sel: string) => doc.body.querySelectorAll(sel),
+        getElementById: (id: string) => collectElements(doc, (el) => el.getAttribute('id') === id)[0] ?? null,
+      });
+      Object.assign(win, {
+        localStorage, location, setInterval, clearInterval, matchMedia: () => ({ matches: true }),
+        history: {
+          state: null as unknown,
+          pushState(state: unknown, _: string, next: string) {
+            this.state = state;
+            location.hash = next;
+            win.dispatchEvent(new Event('hashchange'));
+          },
+          replaceState(state: unknown, _: string, next: string) {
+            this.state = state;
+            location.hash = next;
+            win.dispatchEvent(new Event('hashchange'));
+          },
+          back() {
+            location.hash = '#/blueprint';
+            win.dispatchEvent(new Event('hashchange'));
+          },
+        },
+      });
+      vi.stubGlobal('localStorage', localStorage);
+      vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
+      if (options.confirm) {
+        const node = doc.createElement('div');
+        node.setAttribute('data-confirm-open', 'true');
+        doc.body.appendChild(node);
+      }
     },
   });
-  win.appendChild(doc);
-  vi.stubGlobal('window', win);
-  vi.stubGlobal('localStorage', localStorage);
-  vi.stubGlobal('document', augmentedDoc);
-  vi.stubGlobal('EventSource', class extends EventTarget { close() {} });
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-
-  const container = doc.createElement('div');
-  doc.body.appendChild(container);
-  root = createRoot(container as unknown as HTMLElement);
-  return { doc: augmentedDoc, win, container, location };
+  return { doc: mounted.doc, win: mounted.win as unknown as SceneWin, container: mounted.container, location };
 }
 
 function stubBaseApis(mode: 'local' | 'demo' = 'local') {
@@ -108,17 +111,11 @@ function findOffer(container: TestElement): TestElement | undefined {
 describe('App scene mode integration', () => {
   const workspace = { path: '/repo', generation: 1 };
   async function mountOffer(mode: 'local' | 'demo' = 'local', hash = '#/blueprint', confirm = false) {
-    const env = setupDomEnv(hash);
-    if (confirm) {
-      const node = env.doc.createElement('div');
-      node.setAttribute('data-confirm-open', 'true');
-      env.doc.body.appendChild(node);
-    }
     const api = stubBaseApis(mode);
     assistantStore.noteLoadedWorkspace(workspace);
     const read = vi.spyOn(api, 'getSceneMode').mockResolvedValue(makeSceneResponse());
     const save = vi.spyOn(api, 'updateSceneMode');
-    await act(async () => root!.render(createElement(App)));
+    const env = await mountSceneApp(hash, { confirm });
     const offer = () => findOffer(env.container);
     const click = (action: string) => act(async () => {
       const [button] = collectElements(offer()!, el => el.getAttribute('data-action') === 'scene-' + action);
@@ -208,7 +205,6 @@ describe('App scene mode integration', () => {
   });
 
   test('passes sceneTable to GuidedWorkbench when state is on, preserves it on a later failed refetch, and discards stale earlier responses', async () => {
-    const env = setupDomEnv('#/blueprint');
     const api = stubBaseApis('local');
     const workbenchSpy = vi.spyOn(guidedBarrel, 'GuidedWorkbench');
 
@@ -223,7 +219,7 @@ describe('App scene mode integration', () => {
     const getSpy = vi.spyOn(api, 'getSceneMode') .mockReturnValueOnce(firstPromise) .mockReturnValueOnce(secondPromise)
       .mockRejectedValueOnce(new Error('transient read failure'));
 
-    await act(async () => { root!.render(createElement(App)); });
+    const env = await mountSceneApp();
     await flush();
 
     // Trigger a second fetch before the first resolves
@@ -254,7 +250,6 @@ describe('App scene mode integration', () => {
   });
 
   test('updates persistent sceneTable immediately via onSceneModeUpdated and discards stale in-flight fetches', async () => {
-    setupDomEnv('#/blueprint');
     const api = stubBaseApis('local');
     const workbenchSpy = vi.spyOn(guidedBarrel, 'GuidedWorkbench');
 
@@ -270,7 +265,7 @@ describe('App scene mode integration', () => {
 
     vi.spyOn(api, 'getSceneMode') .mockResolvedValueOnce(initial) .mockReturnValueOnce(stalePromise);
 
-    await act(async () => { root!.render(createElement(App)); });
+    await mountSceneApp();
     await flush();
     expect(workbenchSpy.mock.lastCall?.[0].sceneTable).toEqual(initial.table);
 
@@ -292,13 +287,11 @@ describe('App scene mode integration', () => {
   });
 
   test('preserves skipped upgrade fingerprints across mobile viewport switches until App unmounts', async () => {
-    const env = setupDomEnv('#/blueprint');
-    (env.win as { innerWidth?: number }).innerWidth = 1200;
     const api = stubBaseApis('local');
     vi.spyOn(api, 'getSceneMode').mockResolvedValue(makeSceneResponse({ state: 'off' }));
     const workbenchSpy = vi.spyOn(guidedBarrel, 'GuidedWorkbench');
 
-    await act(async () => { root!.render(createElement(App)); });
+    const env = await mountSceneApp('#/blueprint', { innerWidth: 1200 });
     await flush();
     const initialSession = workbenchSpy.mock.lastCall?.[0].upgradeSession;
     expect(initialSession?.skipped.has('fp-sol-63')).toBe(false);
@@ -322,11 +315,8 @@ describe('App scene mode integration', () => {
     expect(restoredSession?.skipped.has('fp-sol-64')).toBe(false);
 
     // Reopening Studio (fresh App mount) clears the in-memory skipped set.
-    await act(async () => { root?.unmount(); });
-    root = undefined;
-    const reopenedEnv = setupDomEnv('#/blueprint');
-    (reopenedEnv.win as { innerWidth?: number }).innerWidth = 1200;
-    await act(async () => { root!.render(createElement(App)); });
+    unmountAll();
+    await mountSceneApp('#/blueprint', { innerWidth: 1200 });
     await flush();
     expect(workbenchSpy.mock.lastCall?.[0].upgradeSession?.skipped.has('fp-sol-63')).toBe(false);
   });

@@ -788,18 +788,23 @@ def compute_run_telemetry(
     run_id: str,
     *,
     now_ts: float | None = None,
+    run: dict[str, Any] | None = None,
+    milestones: list[dict[str, Any]] | None = None,
+    tasks: list[dict[str, Any]] | None = None,
+    events: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compute timing, billing, merge-conflict, and attention telemetry from recorded events.
 
     A pending run with no stages or tasks keeps its original top-level keys.
+    Preloaded rows skip their query, even when empty; ``events`` must be the run's complete history.
     """
-    run = store.get_run(run_id)
+    run = store.get_run(run_id) if run is None else run
     if not run:
         raise ValueError(f"Run '{run_id}' not found")
 
-    milestones = store.get_milestones(run_id)
-    tasks = store.get_tasks(run_id)
-    events = store.get_events(run_id, limit=-1)
+    milestones = store.get_milestones(run_id) if milestones is None else milestones
+    tasks = store.get_tasks(run_id) if tasks is None else tasks
+    events = store.get_events(run_id, limit=-1) if events is None else events
     now = time.time() if now_ts is None else float(now_ts)
     run_status = str(run.get("status") or "PENDING")
     run_is_active = run_status in ("RUNNING", "PLANNING")

@@ -284,6 +284,14 @@ export function MobileWorkbench({
     setLiveOutput(null);
   }, [runId]);
 
+  // Leaving a run (or unmounting) bumps seq, so its pending file diffs are dropped even after returning to it.
+  const diffGuard = useRef({ runId, seq: 0 });
+  useEffect(() => {
+    const guard = diffGuard.current;
+    guard.runId = runId;
+    return () => { guard.seq += 1; };
+  }, [runId]);
+
   useEffect(() => {
     if (isRemoteSession || !runId || status !== 'FAILED' || typeof client.getRunHandoff !== 'function') return;
     let active = true;
@@ -382,8 +390,10 @@ export function MobileWorkbench({
     }
     setExpandedFile(file.path);
     if (file.deferred && !loadedFileDiff[file.path] && runId && typeof client.getRunDiff === 'function') {
+      const { seq } = diffGuard.current;
       try {
         const single = await client.getRunDiff(runId, file.path);
+        if (diffGuard.current.seq !== seq || diffGuard.current.runId !== runId) return;
         const found = single.files.find((item) => item.path === file.path);
         if (found) setLoadedFileDiff((prev) => ({ ...prev, [file.path]: found }));
       } catch {

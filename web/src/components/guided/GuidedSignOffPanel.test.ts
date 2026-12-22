@@ -1,23 +1,13 @@
-/*
- * 20261126-180155-m3-t5-signoff (-08:00): M3-T5, limited to the three whitelisted panel files.
- * Added SHA-aware merge/rollback states, guarded confirmations and a host revision-transition contract.
- * Validation: panel, workbench and lineage tests with --configLoader runner; TypeScript typecheck.
- * The literal test command is blocked by EPERM in the shared node_modules config loader.
- * Status: partial self-test; Step 2 host wiring and a read-only current-HEAD/guidance API remain unavailable
- * within this whitelist. Browser inspection was blocked by the current approval policy.
- * Rollback reference: base commit 6ad1776 and this worktree's tracked diff; no commit was made.
- */
 import { receiptCases } from './gateReceipt.testSupport';
 import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
   ApiError, BatonApiClient, type ArtifactText, type EvidenceCriterion, type FinalizeResult, type GateCommandResult,
-  type HumanInterventions, type LineageRunSnapshot, type RollbackMode, type RunTranslationsResponse,
+  type HumanInterventions, type LineageRunSnapshot, type RollbackMode, type RunEvidenceResponse, type RunTranslationsResponse,
   type UnattendedChecklist,
 } from '../../api/client';
-import { TestDocument } from '../../testSupport/reactDom';
+import { mount as mountDom, unmountAll, type MountOptions } from '../../testSupport/reactDom';
 import { MESSAGES } from '../../i18n/messages';
 import { setExpressionStyle } from '../../lib/expressionStyle';
 import { parseHash } from '../../lib/hashRoute';
@@ -98,13 +88,27 @@ function approval(reintegrated = false): FinalizeResult {
     reintegrated, gates: reintegrated ? [{ ...gate, passed: true, exit_code: 0, stderr: '' }] : [] };
 }
 
+/** The answer of `getLineageRun`: run-42 waits for sign-off and revises run-parent. */
+function lineageRun(id: string, more: Partial<LineageRunSnapshot> = {}): LineageRunSnapshot {
+  return {
+    run: id === 'run-42' ? { id, status: 'READY_FOR_FINAL_GATE', ...lineage.lineage }
+      : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
+    events: [], milestones: [], tasks: [], quotas: [], telemetry: null, ...more,
+  };
+}
+
+/** A rollback that reports `restoredTo`, or the target each mode really has. */
+function rollbackTo(restoredTo?: string, baseHead = A) {
+  return vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId, mode, status: 'PAUSED' as const,
+    restored_to: restoredTo ?? (mode === 'abandon_all' ? A : B), base_branch: 'main', base_head: baseHead }));
+}
+
 function defaultProps(overrides: Partial<GuidedSignOffPanelProps> = {}): GuidedSignOffPanelProps {
   return {
     runId: 'run-42', runStatus: 'READY_FOR_FINAL_GATE', summary, locale: 'en', lineage,
     onFinalized: vi.fn(), finalizer: vi.fn(async () => approval()),
     lineageLoader: vi.fn(async () => lineage),
-    rollbacker: vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId, mode, status: 'PAUSED' as const,
-      restored_to: mode === 'abandon_all' ? A : B, base_branch: 'main', base_head: A })),
+    rollbacker: rollbackTo(),
     priorRfc: '# Original RFC\nKeep this scope',
     onRequestRevision: vi.fn(async () => ({ run_id: 'run-42', status: 'SUPERSEDED' as const })),
     ...overrides,
@@ -116,22 +120,11 @@ function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
     ? [child, ...elements(child.props.children as ReactNode)] : []);
 }
 
-let root: Root | undefined;
 let view: ReactNode;
 let props: GuidedSignOffPanelProps;
 
-async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}, probeCard = false) {
+async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}, probeCard = false, setup?: MountOptions['setup']) {
   props = defaultProps(overrides);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const stored = new Map<string, string>();
-  vi.stubGlobal('window', Object.assign(new EventTarget(), {
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    localStorage: { getItem: (key: string) => stored.get(key) ?? null,
-      setItem: (key: string, value: string) => stored.set(key, value),
-      removeItem: (key: string) => stored.delete(key) },
-  }));
-  const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-  root = createRoot(container as unknown as HTMLElement);
   function Probe() { view = useGuidedSignOffView(props);
     if (probeCard) {
       const card = elements(view).find((item) => item.type === SignOffOutcomeCard);
@@ -139,10 +132,10 @@ async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}, probeCard
       view = SignOffOutcomeCard(card.props);
     }
     return null; }
-  await act(async () => { root!.render(createElement(Probe)); });
+  const { render } = await mountDom(createElement(Probe), { setup });
   return async (next: Partial<GuidedSignOffPanelProps>) => {
     props = { ...props, ...next };
-    await act(async () => { root!.render(createElement(Probe)); });
+    await render(createElement(Probe));
   };
 }
 
@@ -186,6 +179,16 @@ async function click(label: string) {
   await act(async () => { (node.props.onClick as () => void)(); });
 }
 
+function reviseBox() {
+  const node = elements(view).find((item) => item.type === Textarea);
+  assert(node, 'Expected the revise box');
+  return node;
+}
+
+async function typeNote(value: string) {
+  await act(async () => { (reviseBox().props.onChange as (event: unknown) => void)({ currentTarget: { value } }); });
+}
+
 function html() { return renderToStaticMarkup(view); }
 
 function barHtml() {
@@ -202,16 +205,32 @@ function confirmationHtml() {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+function matrix() {
+  const node = elements(view).find((item) => item.type === EvidenceMatrix);
+  assert(node, 'Expected EvidenceMatrix');
+  return node;
+}
+
+/** Answer the evidence request of the matrix with these criteria. */
+async function loadEvidence(criteria: EvidenceCriterion[], more: Partial<RunEvidenceResponse> = {}) {
+  await act(async () => {
+    (matrix().props.onEvidenceLoaded as (value: RunEvidenceResponse) => void)({
+      run_id: 'run-42', rfc_available: true, run_level_receipts: [], criteria,
+      summary: { criteria: criteria.length, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 0 }, ...more,
+    });
+  });
 }
 
 afterEach(() => {
   dispatchLanding({ view: 'none' }, { local: true, onLab: false });
   setLandingNavigator();
   setLandingNotifier();
-  if (root) act(() => root!.unmount());
-  root = undefined;
+  unmountAll();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -243,28 +262,20 @@ describe('unattended sign-off', () => {
   };
 
   test('mounts chain evidence and excludes the chain in the originating workspace without approving', async () => {
-    const doc = new TestDocument();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('document', doc);
-    vi.stubGlobal('window', Object.assign(new EventTarget(), doc.defaultView));
     const workspace = { path: '/original', generation: 7 };
     const client = new BatonApiClient();
     const scoped = client.withRunWorkspace(workspace);
     vi.spyOn(client, 'withRunWorkspace').mockReturnValue(scoped);
-    vi.spyOn(scoped, 'getLineageRun').mockImplementation(async id => ({
-      run: id === 'run-42' ? { id, status: lineage.status, ...lineage.lineage }
-        : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
-      events: [], tasks: [], milestones: [], quotas: [], unattended: id === 'run-42' ? unattended : undefined,
-    }));
+    vi.spyOn(scoped, 'getLineageRun').mockImplementation(async id =>
+      lineageRun(id, { unattended: id === 'run-42' ? unattended : undefined }));
     scoped.markOutlier = vi.fn(async () => ({
       before: limits, after: { ...limits, rework: { warn: 9, stop: null } },
     }));
     const finalizer = vi.fn();
-    root = createRoot(doc.body as unknown as HTMLElement);
-    await act(async () => root!.render(createElement(GuidedSignOffPanel, defaultProps({
+    const { container } = await mountDom(createElement(GuidedSignOffPanel, defaultProps({
       lineage: undefined, lineageLoader: id => loadSignOffLineage(client, id, workspace), finalizer,
-    }))));
-    const [panel] = doc.body.querySelectorAll(`section[aria-label="${t.checklist}"]`);
+    })));
+    const [panel] = container.querySelectorAll(`section[aria-label="${t.checklist}"]`);
     for (const text of [M, '1/2', '$0.7500', t.costHint, 'small → large', 'Missing tests', 'Check output',
       MESSAGES.en.approvalPolicy.eventLabels.auto_approved, 'Split task']) expect(panel.textContent).toContain(text);
     expect(panel.querySelectorAll('article').map(el => el.textContent)).toEqual([
@@ -335,16 +346,12 @@ describe('sign-off summary', () => {
 
   test('review separation waivers load from events and show node, round, model and actor in the summary', async () => {
     const waived = MESSAGES.en.signoff.reviewSeparation.waived;
-    const getLineageRun = vi.fn(async (id: string): Promise<LineageRunSnapshot> => ({
-      run: id === 'run-42'
-        ? { id, status: 'READY_FOR_FINAL_GATE', ...lineage.lineage }
-        : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
+    const getLineageRun = vi.fn(async (id: string) => lineageRun(id, {
       events: id === 'run-42' ? [
         { kind: 'review_separation_waived', actor: 'human', payload_json: JSON.stringify({
           node_id: 'M1-T1', round: 0, model_key: 'provider/model-a', actor: 'human',
         }) },
       ] : [],
-      milestones: [], tasks: [], quotas: [], telemetry: null,
     }));
     const loaded = await loadSignOffLineage({ getLineageRun }, 'run-42');
     expect(loaded.waivedAnnotations).toEqual([
@@ -357,7 +364,9 @@ describe('sign-off summary', () => {
     expect(markup).toContain('Round');
     expect(markup).toContain('provider/model-a');
     expect(markup).toContain('human');
-    expect(markup).toContain('guided-sign-off__waivers');
+    expect(markup.indexOf('guided-sign-off__waivers')).toBeGreaterThan(markup.indexOf('id="signoff-kpis"'));
+    expect(markup.indexOf('guided-sign-off__waivers')).toBeLessThan(markup.indexOf('id="signoff-proof-title"'));
+    expect(markup).not.toContain('<dialog');
     const zh = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ lineage: loaded, locale: 'zh' })));
     expect(zh).toContain(MESSAGES.zh.signoff.reviewSeparation.waived.title);
     expect(zh).toContain('轮次');
@@ -392,7 +401,7 @@ describe('sign-off summary', () => {
     expect(summarizeSignOff({ ...summary, testsPassed: 9 }, 'zh').tests).toBe('9/12 个任务已完成');
   });
 
-  test('renders the actual lineage, report, files, deliverables and cost', () => {
+  test('renders the actual lineage, report link, files, deliverables and cost', () => {
     const markup = renderToStaticMarkup(createElement(GuidedSignOffPanel, defaultProps({ summary: {
       ...summary, totalCostUsd: 0.425, workspacePath: '/repo',
       deliverables: [{ id: 'T1', title: 'Health check', status: 'PASSED', summary: 'Completed' }],
@@ -405,7 +414,7 @@ describe('sign-off summary', () => {
     expect(markup).toContain('src/example.ts');
     expect(markup).toContain('Health check');
     expect(markup).toContain('$0.425');
-    expect(markup).toContain('Battle report');
+    expect(markup).not.toContain('Battle report');
   });
 
   test('sanitizes unsafe summary.reportUrl schemes and falls back to the same-origin run report path', () => {
@@ -478,22 +487,11 @@ describe('sign-off summary', () => {
     });
     expect(fromPassed[0]?.summary).toBe('Implemented hello.py greeting CLI with --name flag.');
 
-    const evidenceLoader = vi.fn(async () => ({
-      run_id: 'run-42',
-      rfc_available: true,
-      criteria: [],
-      run_level_receipts: [],
-      summary: { criteria: 0, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 0 },
-      task_summaries: { T1: 'Created hello.py and added unit tests.' },
-    }));
     await mount({
       summary: { ...summary, deliverables: [{ id: 'T1', title: 'Hello script', status: 'PASSED' }] },
-      evidenceLoader,
+      evidenceLoader: vi.fn(),
     });
-    const matrix = elements(view).find((node) => typeof node.props.onEvidenceLoaded === 'function');
-    assert(matrix, 'Expected EvidenceMatrix with onEvidenceLoaded');
-    const loaded = await evidenceLoader();
-    await act(async () => { (matrix.props.onEvidenceLoaded as (value: unknown) => void)(loaded); });
+    await loadEvidence([], { task_summaries: { T1: 'Created hello.py and added unit tests.' } });
     expect(html()).toContain('Created hello.py and added unit tests.');
   });
 });
@@ -528,19 +526,9 @@ test('asks the model once for plain explanations of the criteria and hands them 
     model: 'p:m', error: null,
   }) as RunTranslationsResponse);
   await mount({ locale: 'zh', evidenceLoader: vi.fn(), translationLoader });
-  const matrixProps = () => {
-    const node = elements(view).find((item) => item.type === EvidenceMatrix);
-    assert(node, 'Expected EvidenceMatrix');
-    return node.props as { plainLoading?: boolean; plainTexts?: ReadonlyMap<string, string>; onEvidenceLoaded(value: unknown): void };
-  };
+  const matrixProps = () => matrix().props as { plainLoading?: boolean; plainTexts?: ReadonlyMap<string, string> };
   expect(matrixProps().plainLoading).toBe(true);
-  await act(async () => {
-    matrixProps().onEvidenceLoaded({
-      run_id: 'run-42', rfc_available: true, run_level_receipts: [],
-      criteria: [{ index: 1, text: criterionText, state: 'not_linked', result: null, receipts: [], files: [] }],
-      summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 1, receipts: 0 },
-    });
-  });
+  await loadEvidence([{ index: 1, text: criterionText, state: 'not_linked', result: null, receipts: [], files: [] }]);
   const plainCalls = translationLoader.mock.calls.filter((call) => call[3] === 'plain');
   expect(plainCalls).toHaveLength(1);
   expect(plainCalls[0][2]).toEqual([criterionText]);
@@ -565,15 +553,9 @@ test('shows completed and pending work first and responds to all three device st
     { id: 'M1-T1', title: '[M1-T1] Add search', status: 'PASSED' },
     { id: 'M1-T2', title: '[M1-T2] Review layouts', status: 'PENDING' },
   ] }, evidenceLoader: vi.fn() });
-  const matrix = elements(view).find((item) => item.type === EvidenceMatrix);
-  assert(matrix);
-  await act(async () => {
-    (matrix.props.onEvidenceLoaded as (evidence: unknown) => void)({
-      run_id: 'run-42', rfc_available: true, run_level_receipts: [],
-      criteria: [{ index: 0, text: 'Keyboard navigation', state: 'files_only', result: null, receipts: [], files: ['web/key.ts'] }],
-      summary: { criteria: 1, passed: 0, failed: 0, files_only: 1, not_linked: 0, receipts: 0 },
-    });
-  });
+  await loadEvidence([
+    { index: 0, text: 'Keyboard navigation', state: 'files_only', result: null, receipts: [], files: ['web/key.ts'] },
+  ]);
   function card() {
     const markup = html();
     const start = markup.indexOf('data-signoff-outcome-card="true"');
@@ -609,22 +591,13 @@ test('shows completed and pending work first and responds to all three device st
 
 test('an environment error leaves the sign-off item unfinished and names the check that could not run', async () => {
   await mount({ evidenceLoader: vi.fn() });
-  const matrix = elements(view).find((item) => item.type === EvidenceMatrix);
-  assert(matrix);
-  await act(async () => {
-    (matrix.props.onEvidenceLoaded as (evidence: unknown) => void)({
-      run_id: 'run-42', rfc_available: true, run_level_receipts: [],
-      criteria: [{
-        index: 0, text: 'Keyboard navigation', state: 'receipt', result: 'environment_error',
-        receipts: [{
-          event_id: 1, scope: 'task', target_id: 'T1', command: 'npm test', exit_code: 127, passed: false,
-          duration_sec: 0.1, output_tail: '', created_at: 1, environment_error: 'FileNotFoundError: missing shell',
-        }],
-        files: [],
-      }],
-      summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 1, environment_error: 1 },
-    });
-  });
+  await loadEvidence([{
+    index: 0, text: 'Keyboard navigation', state: 'receipt', result: 'environment_error', files: [],
+    receipts: [{
+      event_id: 1, scope: 'task', target_id: 'T1', command: 'npm test', exit_code: 127, passed: false,
+      duration_sec: 0.1, output_tail: '', created_at: 1, environment_error: 'FileNotFoundError: missing shell',
+    }],
+  }]);
   expect(html()).toContain('Checks could not run');
   expect(html()).toContain('Incomplete or needs checking');
   expect(html()).not.toContain('No unfinished items recorded.');
@@ -1014,9 +987,7 @@ describe('revision and lifecycle', () => {
     const finalize = vi.fn(async () => approval());
     await mount({ onRequestRevision: transition, finalizer: finalize });
     await click(en.signOff.revise);
-    const textarea = elements(view).find((node) => node.type === Textarea);
-    assert(textarea);
-    await act(async () => { (textarea.props.onChange as (event: unknown) => void)({ currentTarget: { value: '  Add coverage  ' } }); });
+    await typeNote('  Add coverage  ');
     await click(en.signOff.reviseSubmit);
     expect(transition).toHaveBeenCalledExactlyOnceWith({ runId: 'run-42', prior_rfc: '# Original RFC\nKeep this scope',
       requested_changes: 'Add coverage' });
@@ -1092,8 +1063,7 @@ describe('rollback', () => {
     ['revert_revision', B],
     ['abandon_all', A],
   ] as const)('%s requires an explicit confirmation naming its full target SHA', async (mode, target) => {
-    const rollbacker = vi.fn(async (runId: string, selected: RollbackMode) => ({ ok: true as const, run_id: runId,
-      mode: selected, status: 'PAUSED' as const, restored_to: target, base_branch: 'main', base_head: A }));
+    const rollbacker = rollbackTo(target);
     const finalized = vi.fn();
     await mount({ rollbacker, onFinalized: finalized });
     await selectMode(mode);
@@ -1113,8 +1083,7 @@ describe('rollback', () => {
   });
 
   test('merged undo is offered only with reported matching HEAD and confirms the pre-merge SHA', async () => {
-    const rollbacker = vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId,
-      mode, status: 'PAUSED' as const, restored_to: B, base_branch: 'main', base_head: B }));
+    const rollbacker = rollbackTo(B, B);
     await mount({ runStatus: 'COMPLETED', lineage: mergedLineage, rollbacker });
     await selectMode('undo');
     expect(confirmationHtml()).toContain(B);
@@ -1126,8 +1095,7 @@ describe('rollback', () => {
   });
 
   test('undo after approval clears the merge outcome while retaining the run result SHA', async () => {
-    const rollbacker = vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId,
-      mode, status: 'PAUSED' as const, restored_to: B, base_branch: 'main', base_head: B }));
+    const rollbacker = rollbackTo(B, B);
     await mount({ rollbacker, lineageLoader: vi.fn(async () => mergedLineage) });
     await click(approveMain);
     expect(html()).toContain('data-outcome="merged"');
@@ -1181,8 +1149,7 @@ describe('rollback', () => {
 
   test('a response targeting a different SHA is treated as stale rather than reported as confirmed', async () => {
     const finalized = vi.fn();
-    const rollbacker = vi.fn(async (runId: string, mode: RollbackMode) => ({ ok: true as const, run_id: runId,
-      mode, status: 'PAUSED' as const, restored_to: LATER, base_branch: 'main', base_head: A }));
+    const rollbacker = rollbackTo(LATER);
     await mount({ rollbacker, onFinalized: finalized });
     await selectMode('abandon_all');
     await click(en.m3.rollback.confirm);
@@ -1250,12 +1217,7 @@ describe('lineage time machine', () => {
   }
 
   test('reverts to the parent and caches both snapshots by run ID while they load and after they resolve', async () => {
-    const getLineageRun = vi.fn(async (id: string): Promise<LineageRunSnapshot> => ({
-      run: id === 'run-42'
-        ? { id, status: 'READY_FOR_FINAL_GATE', ...lineage.lineage }
-        : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
-      events: [], milestones: [], tasks: [], quotas: [], telemetry: null,
-    }));
+    const getLineageRun = vi.fn(async (id: string) => lineageRun(id));
     const parentRfc = deferred<ArtifactText>();
     const rfcLoader = vi.fn(async (id: string) => id === 'run-parent' ? parentRfc.promise
       : { text: '# Child', truncated: false, bytes: 7 });
@@ -1341,12 +1303,7 @@ describe('lineage time machine', () => {
 describe('lineage loading', () => {
   test('loads ancestors and uses the root start for abandon rather than the parent result', async () => {
     vi.spyOn(BatonApiClient.prototype, 'init').mockResolvedValue('local');
-    const getRun = vi.spyOn(BatonApiClient.prototype, 'getLineageRun').mockImplementation(async (id) => ({
-      run: id === 'run-42'
-        ? { id, status: 'READY_FOR_FINAL_GATE', ...lineage.lineage }
-        : { id, status: 'SUPERSEDED', parent_run_id: null, base_ref: 'main', start_sha: A, result_sha: B },
-      events: [], milestones: [], tasks: [], quotas: [],
-    } as never));
+    const getRun = vi.spyOn(BatonApiClient.prototype, 'getLineageRun').mockImplementation(async (id) => lineageRun(id));
     await mount({ lineage: undefined, lineageLoader: undefined });
     expect(getRun).toHaveBeenCalledTimes(2);
     expect(html()).toContain(`title="${A}"`);
@@ -1376,37 +1333,23 @@ describe('rework from the evidence matrix', () => {
     run_id: 'run-42', rfc_available: true, criteria: [], run_level_receipts: [],
     summary: { criteria: 0, passed: 0, failed: 0, files_only: 0, not_linked: 0, receipts: 0 },
   }));
-  const matrix = () => {
-    const node = elements(view).find((item) => item.type === EvidenceMatrix);
-    assert(node, 'Expected EvidenceMatrix');
-    return node;
-  };
-
   test('ticking rows opens the change note prefilled with exactly their numbers and texts', async () => {
     await mount({ evidenceLoader: evidenceLoader() });
     expect(matrix().props.onRequestChanges).toBeTypeOf('function');
     await act(async () => {
       (matrix().props.onRequestChanges as (value: EvidenceCriterion[]) => void)(rows);
     });
-    const textarea = elements(view).find((node) => node.type === Textarea);
-    assert(textarea);
-    expect(textarea.props.value).toBe(criteriaChangeNote(rows, en.evidence.changeNoteHeader));
+    expect(reviseBox().props.value).toBe(criteriaChangeNote(rows, en.evidence.changeNoteHeader));
   });
 
   test('an existing note is kept and the ticked rows are appended after a blank line', async () => {
     await mount({ evidenceLoader: evidenceLoader() });
     await click(en.signOff.revise);
-    const opened = elements(view).find((node) => node.type === Textarea);
-    assert(opened);
-    await act(async () => {
-      (opened.props.onChange as (event: unknown) => void)({ currentTarget: { value: 'Keep the tone.' } });
-    });
+    await typeNote('Keep the tone.');
     await act(async () => {
       (matrix().props.onRequestChanges as (value: EvidenceCriterion[]) => void)(rows);
     });
-    const textarea = elements(view).find((node) => node.type === Textarea);
-    assert(textarea);
-    expect(textarea.props.value)
+    expect(reviseBox().props.value)
       .toBe(`Keep the tone.\n\n${criteriaChangeNote(rows, en.evidence.changeNoteHeader)}`);
   });
 
@@ -1416,6 +1359,88 @@ describe('rework from the evidence matrix', () => {
     await mount({ evidenceLoader: evidenceLoader(), onConfirmBinding, onOpenTask });
     expect(matrix().props.onConfirmBinding).toBe(onConfirmBinding);
     expect(matrix().props.onOpenTask).toBe(onOpenTask);
+  });
+});
+
+describe('page structure and detail panel', () => {
+  const full: Partial<GuidedSignOffPanelProps> = {
+    lineage: { ...lineage, approvalActivity: { human_approvals: 1 } },
+    summary: { ...summary, deliverables: [{ id: 'T1', title: 'Health check', status: 'PASSED', summary: 'Raw **record**' }] },
+    evidenceLoader: () => new Promise(() => {}),
+    reportFetcher: async (id) => `Report of ${id}`,
+  };
+  async function mountPage(overrides: Partial<GuidedSignOffPanelProps> = {}) {
+    const page = await mountDom(createElement(GuidedSignOffPanel, defaultProps({ ...full, ...overrides })));
+    const press = (target: ReturnType<typeof page.container.querySelectorAll>[number]) =>
+      act(async () => { target.dispatchEvent(new Event('click', { bubbles: true })); });
+    const open = (id: string) => press(page.container.querySelectorAll(`[data-detail="${id}"]`)[0].find('button')!);
+    return { ...page, press, open, dialogs: () => page.container.querySelectorAll('dialog') };
+  }
+
+  test.each(['en', 'zh'] as const)('names the verdict, evidence and changes in that order in %s', async (locale) => {
+    const copy = MESSAGES[locale].guided.signOff;
+    const { container } = await mountPage({ locale });
+    const sections = container.querySelectorAll('section.guided-sign-off__section');
+    expect(sections.map((section) => container.find('h3', (el) => el.getAttribute('id') === section.getAttribute('aria-labelledby'))
+      ?.textContent)).toEqual([copy.sectionVerdict, copy.sectionEvidence, copy.sectionChanges]);
+    const landings = ['signoff-lineage', 'signoff-kpis', 'signoff-approvals', 'signoff-evidence', 'signoff-files'];
+    const placed = sections.map((section) => section.findAll('*').map((el) => el.getAttribute('id') ?? '')
+      .filter((id) => landings.includes(id)));
+    // The run's lineage is reference material: it follows the three sections, folded with the technical details.
+    expect(placed).toEqual([landings.slice(1, 2), landings.slice(2, 4), landings.slice(4)]);
+    expect(container.querySelectorAll('details.guided-sign-off__technical').map((el) => el.getAttribute('id'))).toEqual(['signoff-lineage']);
+    expect(container.querySelectorAll('[data-primary="true"]')).toHaveLength(1);
+  });
+
+  test.each([
+    ['report', '.markdown-view', 'Report of run-42'],
+    ['deliverables', '.guided-sign-off__deliverable-list', MESSAGES.en.inspector.runStatuses.PASSED],
+    ['originals', '.guided-sign-off__originals', 'record'],
+  ])('renders the %s only while its panel is open', async (id, body, text) => {
+    const { container, press, open, dialogs } = await mountPage();
+    expect(dialogs()).toHaveLength(0);
+    expect(container.querySelectorAll(body)).toHaveLength(0);
+    await open(id);
+    expect(dialogs()).toHaveLength(1);
+    expect(dialogs()[0].textContent).toContain(text);
+    await press(dialogs()[0].querySelectorAll('.sheet__close')[0]);
+    expect(dialogs()).toHaveLength(0);
+    expect(container.querySelectorAll(body)).toHaveLength(0);
+  });
+
+  test('switching runs closes the panel for good and never shows the previous report', async () => {
+    const next = deferred<string>();
+    const reportFetcher = (id: string) => id === 'run-new' ? next.promise : Promise.resolve(`Report of ${id}`);
+    const { container, render, open, dialogs } = await mountPage({ reportFetcher });
+    const show = (runId: string) => render(createElement(GuidedSignOffPanel, defaultProps({ ...full, reportFetcher, runId })));
+    await open('report');
+    await show('run-new');
+    expect(dialogs()).toHaveLength(0);
+    expect(container.textContent).toContain(en.signOff.battleReportLoading);
+    expect(container.querySelectorAll('[data-detail="report"]')[0].find('button')?.hasAttribute('disabled')).toBe(true);
+    await act(async () => next.resolve('Report of run-new'));
+    await open('report');
+    expect(dialogs()[0].textContent).toContain('Report of run-new');
+    await show('run-42');
+    expect(dialogs()).toHaveLength(0);
+  });
+
+  test('a report that cannot be read says so on the page and keeps the link', async () => {
+    const { container } = await mountPage({ reportFetcher: async () => { throw new Error('offline'); } });
+    const row = container.querySelectorAll('[data-detail="report"]')[0];
+    expect(row.textContent).toContain(en.signOff.battleReportFailed);
+    expect(row.find('button')?.hasAttribute('disabled')).toBe(true);
+    expect(container.find('a', (el) => el.textContent === en.signOff.battleReport)).toBeDefined();
+  });
+
+  test('the panel copies the report and says so', async () => {
+    const writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    const { press, open, dialogs } = await mountPage();
+    await open('report');
+    await press(dialogs()[0].find('button', (el) => el.textContent === en.signOff.copyReport)!);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('Report of run-42');
+    expect(dialogs()[0].textContent).toContain(en.signOff.copiedReport);
   });
 });
 
@@ -1474,10 +1499,7 @@ describe('inline battle report', () => {
 
     // Unmounting while run-2 is still in flight emits onBusyChange(false) once and clears copy timers.
     const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
-    act(() => {
-      root!.unmount();
-      root = undefined;
-    });
+    unmountAll();
     expect(onBusyChange).toHaveBeenCalledExactlyOnceWith(false);
     expect(clearTimeoutSpy).toHaveBeenCalled();
 
@@ -1582,6 +1604,14 @@ test('when approval returns stashed info, offers one-click restore and confirms 
 describe('route landings', () => {
   const landingReady = { loading: false, approvals: true, evidence: true, evidenceLoading: false };
 
+  function watchLandings() {
+    const navigate = vi.fn();
+    const note = vi.fn();
+    setLandingNavigator(navigate);
+    setLandingNotifier(note);
+    return { navigate, note };
+  }
+
   type LandingTarget = {
     attributes: Map<string, string>;
     setAttribute(name: string, value: string): void;
@@ -1640,36 +1670,26 @@ describe('route landings', () => {
   test('waits for the run detail, then scrolls to and highlights the requested section', async () => {
     const pending = deferred<SignOffLineage>();
     await mount({ lineage: undefined, lineageLoader: () => pending.promise });
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
+    const { navigate, note } = watchLandings();
     const section = landingTargetElement();
     vi.stubGlobal('document', landingTestDocument({ 'signoff-lineage': section }));
 
     const route = parseHash('#/run/run-42/signoff?section=lineage');
-    const cancel = dispatchLanding(route, { local: true, onLab: false });
-    try {
-      expect(note).not.toHaveBeenCalled();
-      expect(navigate).not.toHaveBeenCalled();
-      expect(section.attributes.has('data-location-highlight')).toBe(false);
+    dispatchLanding(route, { local: true, onLab: false });
+    expect(note).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(section.attributes.has('data-location-highlight')).toBe(false);
 
-      await act(async () => { pending.resolve(lineage); });
+    await act(async () => { pending.resolve(lineage); });
 
-      expect(section.attributes.get('data-location-highlight')).toBe('true');
-      expect(note).not.toHaveBeenCalled();
-      expect(navigate).toHaveBeenCalledOnce();
-    } finally {
-      cancel?.();
-    }
+    expect(section.attributes.get('data-location-highlight')).toBe('true');
+    expect(note).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledOnce();
   });
 
   test('reports a section the run did not render as section_missing', async () => {
     await mount();
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
+    const { navigate, note } = watchLandings();
 
     const route = parseHash('#/run/run-42/signoff?section=approvals');
     dispatchLanding(route, { local: true, onLab: false });
@@ -1682,33 +1702,26 @@ describe('route landings', () => {
 
   test("a landing for another run stays pending until that run's panel mounts", async () => {
     const rerender = await mount();
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
+    const { navigate, note } = watchLandings();
     const approvals = landingTargetElement();
     vi.stubGlobal('document', landingTestDocument({ 'signoff-approvals': approvals }));
 
     const route = parseHash('#/run/run-other/signoff?section=approvals');
-    const cancel = dispatchLanding(route, { local: true, onLab: false });
-    try {
-      // The mounted panel belongs to run-42, so run-other's request must not be decided by it.
-      expect(note).not.toHaveBeenCalled();
-      expect(navigate).not.toHaveBeenCalled();
-      expect(approvals.attributes.has('data-location-highlight')).toBe(false);
+    dispatchLanding(route, { local: true, onLab: false });
+    // The mounted panel belongs to run-42, so run-other's request must not be decided by it.
+    expect(note).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(approvals.attributes.has('data-location-highlight')).toBe(false);
 
-      await rerender({
-        runId: 'run-other',
-        lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE', approvalActivity: { human_approvals: 1 } },
-      });
+    await rerender({
+      runId: 'run-other',
+      lineage: { ...lineage, status: 'READY_FOR_FINAL_GATE', approvalActivity: { human_approvals: 1 } },
+    });
 
-      expect(approvals.attributes.get('data-location-highlight')).toBe('true');
-      expect(note).not.toHaveBeenCalled();
-      expect(navigate).toHaveBeenCalledOnce();
-      expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-other', stage: 'signoff' });
-    } finally {
-      cancel?.();
-    }
+    expect(approvals.attributes.get('data-location-highlight')).toBe('true');
+    expect(note).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-other', stage: 'signoff' });
   });
 
   test('a criterion row is highlighted; a missing row stays on the matrix with item_missing', () => {
@@ -1736,35 +1749,20 @@ describe('route landings', () => {
   test('a loaded matrix resolves a missing criterion while run history is still loading', async () => {
     const pendingLineage = new Promise<SignOffLineage>(() => {});
     await mount({ lineage: undefined, lineageLoader: () => pendingLineage, evidenceLoader: vi.fn() });
-    const matrixNode = elements(view).find((node) => node.type === EvidenceMatrix);
-    assert(matrixNode, 'Expected EvidenceMatrix');
-    await act(async () => {
-      (matrixNode.props.onEvidenceLoaded as (value: unknown) => void)({
-        run_id: 'run-42', rfc_available: true, run_level_receipts: [],
-        criteria: [{ index: 1, text: 'Only criterion', state: 'not_linked', result: null, receipts: [], files: [] }],
-        summary: { criteria: 1, passed: 0, failed: 0, files_only: 0, not_linked: 1, receipts: 0 },
-      });
-    });
+    await loadEvidence([{ index: 1, text: 'Only criterion', state: 'not_linked', result: null, receipts: [], files: [] }]);
     const matrix = landingTargetElement();
     vi.stubGlobal('document', landingTestDocument({ 'signoff-evidence': matrix }));
-    const navigate = vi.fn();
-    const note = vi.fn();
-    setLandingNavigator(navigate);
-    setLandingNotifier(note);
+    const { navigate, note } = watchLandings();
 
     const route = parseHash('#/run/run-42/signoff?section=evidence&criterion=9');
-    const cancel = dispatchLanding(route, { local: true, onLab: false });
-    try {
-      // The evidence is ready; a missing row must report item_missing without waiting for lineage.
-      expect(note).toHaveBeenCalledExactlyOnceWith({
-        route, locationId: 'run.signoff.criterion', reason: 'item_missing',
-      });
-      expect(matrix.attributes.get('data-location-highlight')).toBe('true');
-      expect(navigate).toHaveBeenCalledOnce();
-      expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-42', stage: 'signoff' });
-    } finally {
-      cancel?.();
-    }
+    dispatchLanding(route, { local: true, onLab: false });
+    // The evidence is ready; a missing row must report item_missing without waiting for lineage.
+    expect(note).toHaveBeenCalledExactlyOnceWith({
+      route, locationId: 'run.signoff.criterion', reason: 'item_missing',
+    });
+    expect(matrix.attributes.get('data-location-highlight')).toBe('true');
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(navigate.mock.calls[0][0]).toEqual({ view: 'run', runId: 'run-42', stage: 'signoff' });
   });
 
   test('only waits for data that is still loading; absent sections and matrices are missing', () => {
@@ -1827,7 +1825,7 @@ describe('code changes and line notes', () => {
 
   function draftStorage(notes: readonly LineAnnotation[] = [], runId = 'run-42') {
     const data = new Map<string, string>(notes.length
-      ? [[draftKey(runId), JSON.stringify({ head_sha: HEAD, annotations: notes })]] : []);
+      ? [[draftKey('', runId), JSON.stringify({ head_sha: HEAD, annotations: notes })]] : []);
     return {
       data,
       getItem: vi.fn((key: string) => data.get(key) ?? null),
@@ -1839,32 +1837,13 @@ describe('code changes and line notes', () => {
   /** Whether anything read or wrote a line-note draft; other settings may use the same storage. */
   function draftTouched(storage: ReturnType<typeof draftStorage>) {
     return [...storage.getItem.mock.calls, ...storage.setItem.mock.calls, ...storage.removeItem.mock.calls]
-      .some(([key]) => key.startsWith('vibebaton.signoff.annotations'));
+      .some(([key]) => key.startsWith('vibebaton.signoff.'));
   }
 
   /** Like `mount`, with the given storage; without one the window has no localStorage at all. */
-  async function mountWith(overrides: Partial<GuidedSignOffPanelProps>, storage?: ReturnType<typeof draftStorage>) {
-    if (root) act(() => root!.unmount());
-    props = defaultProps(overrides);
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', Object.assign(new EventTarget(), {
-      HTMLIFrameElement: class HTMLIFrameElement {}, ...(storage ? { localStorage: storage } : {}),
-    }));
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
-    function Probe() { view = useGuidedSignOffView(props); return null; }
-    await act(async () => { root!.render(createElement(Probe)); });
-    return async (next: Partial<GuidedSignOffPanelProps>) => {
-      props = { ...props, ...next };
-      await act(async () => { root!.render(createElement(Probe)); });
-    };
-  }
-
-  function pending<T>() {
-    let resolve!: (value: T) => void;
-    let reject!: (reason: unknown) => void;
-    const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
-    return { promise, resolve, reject };
+  function mountWith(overrides: Partial<GuidedSignOffPanelProps>, storage?: ReturnType<typeof draftStorage>) {
+    unmountAll();
+    return mount(overrides, false, ({ win }) => { Object.assign(win, { localStorage: storage }); });
   }
 
   function viewer() {
@@ -1879,12 +1858,6 @@ describe('code changes and line notes', () => {
   }
 
   const actionsHtml = barHtml;
-
-  async function typeNote(value: string) {
-    const textarea = elements(view).find((node) => node.type === Textarea);
-    assert(textarea, 'Expected the revise box');
-    await act(async () => { (textarea.props.onChange as (event: unknown) => void)({ currentTarget: { value } }); });
-  }
 
   const PLAIN_LIST = '<ul class="guided-sign-off__file-list"><li class="guided-sign-off__file"><code data-term-skip="true">'
     + 'src/example.ts</code></li></ul>';
@@ -1905,7 +1878,7 @@ describe('code changes and line notes', () => {
   test('while the diff loads, and when the demo has none, the files section stays exactly as without a loader', async () => {
     await mountWith({});
     const plain = filesSection();
-    const loading = pending<RunDiffResponse>();
+    const loading = deferred<RunDiffResponse>();
     const loader = vi.fn(() => loading.promise);
     const storage = draftStorage(TWO_NOTES);
     await mountWith({ diffLoader: loader }, storage);
@@ -1955,7 +1928,7 @@ describe('code changes and line notes', () => {
     ['a network failure', new Error('offline')],
     ['a server error', new ApiError(500, 'Git failed', { code: 'GIT_ERROR' })],
   ])('after %s a plain retry button beside the general note loads the diff again', async (_name, failure) => {
-    const again = pending<RunDiffResponse>();
+    const again = deferred<RunDiffResponse>();
     const loader = vi.fn<(runId: string, file?: string) => Promise<RunDiffResponse>>()
       .mockRejectedValueOnce(failure).mockReturnValueOnce(again.promise);
     await mountWith({ diffLoader: loader }, draftStorage());
@@ -2038,7 +2011,7 @@ describe('code changes and line notes', () => {
   });
 
   test('a late diff for the old result never replaces the new result of the same run', async () => {
-    const old = pending<RunDiffResponse>();
+    const old = deferred<RunDiffResponse>();
     const loader = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce({ ...runDiff([]), head_sha: B });
     const rerender = await mountWith({ diffLoader: loader });
     await rerender({ lineage: { ...lineage, lineage: { ...lineage.lineage, result_sha: B } } });
@@ -2056,9 +2029,9 @@ describe('code changes and line notes', () => {
   });
 
   test('switching runs reloads the diff and never shows the other run\'s diff, failure or notes', async () => {
-    const first = pending<RunDiffResponse>();
-    const second = pending<RunDiffResponse>();
-    const third = pending<RunDiffResponse>();
+    const first = deferred<RunDiffResponse>();
+    const second = deferred<RunDiffResponse>();
+    const third = deferred<RunDiffResponse>();
     const loader = vi.fn<(runId: string, file?: string) => Promise<RunDiffResponse>>()
       .mockReturnValue(new Promise<RunDiffResponse>(() => {}))
       .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise);
@@ -2090,12 +2063,12 @@ describe('code changes and line notes', () => {
   });
 
   test('notes need the right to revise and a loaded diff; only then is the draft read', async () => {
-    const loading = pending<RunDiffResponse>();
+    const loading = deferred<RunDiffResponse>();
     const storage = draftStorage(TWO_NOTES);
     await mountWith({ diffLoader: () => loading.promise }, storage);
     expect(draftTouched(storage)).toBe(false);
     await act(async () => { loading.resolve(runDiff()); });
-    expect(storage.getItem).toHaveBeenCalledWith(draftKey('run-42'));
+    expect(storage.getItem).toHaveBeenCalledWith(draftKey('', 'run-42'));
     expect(viewer()?.props.canAnnotate).toBe(true);
     expect(viewer()?.props.annotations.annotations).toEqual(TWO_NOTES);
 
@@ -2145,7 +2118,7 @@ describe('code changes and line notes', () => {
     expect(compiled.startsWith('## Line annotations\n\n### Note on src/example.ts:1 (old)')).toBe(true);
     expect(transition).toHaveBeenCalledExactlyOnceWith({ runId: 'run-42', prior_rfc: '# Original RFC\nKeep this scope',
       requested_changes: 'Add coverage', line_annotations: compiled });
-    expect(storage.data.has(draftKey('run-42'))).toBe(false);
+    expect(storage.data.has(draftKey('', 'run-42'))).toBe(false);
     expect(viewer()?.props.annotations.annotations).toEqual([]);
     expect(html()).toContain(en.m3.errors.RUN_SUPERSEDED);
   });
@@ -2160,7 +2133,7 @@ describe('code changes and line notes', () => {
     await click(en.signOff.reviseSubmit);
     expect(transition).toHaveBeenCalledOnce();
     expect(html()).toContain('session write failed');
-    expect(storage.data.has(draftKey('run-42'))).toBe(true);
+    expect(storage.data.has(draftKey('', 'run-42'))).toBe(true);
     expect(viewer()?.props.annotations.annotations).toEqual(TWO_NOTES);
     expect(button(en.signOff.reviseSubmit).props.disabled).toBe(false);
     expect(actionsHtml()).toContain(diffCopy.notesTitle(2));
@@ -2217,8 +2190,6 @@ describe('code changes and line notes', () => {
 });
 
 test('sign-off ApprovalActivity loads scope deferrals through passed BatonApiClient', async () => {
-  const { stubTestDom } = await import('../../testSupport/reactDom');
-  const { createRoot } = await import('react-dom/client');
   const getBriefingRun = vi.fn(async () => ({
     run_id: 'run-42',
     scope_deferrals: [{
@@ -2228,19 +2199,11 @@ test('sign-off ApprovalActivity loads scope deferrals through passed BatonApiCli
     }],
   }));
   const apiClient = { getBriefingRun, getRunHandoffs: vi.fn(async () => ({ run_id: 'run-42', receipts: [] })) };
-  const { container, root } = stubTestDom(createRoot, { stubGlobal: vi.stubGlobal });
-  try {
-    await act(async () => {
-      root.render(createElement(GuidedSignOffPanel, defaultProps({
-        client: apiClient as never,
-        lineage: { ...lineage, approvalActivity: { scope_deferred: 1, open_scope_deferrals: 1 } },
-      })));
-    });
-    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    expect(getBriefingRun).toHaveBeenCalledWith('run-42');
-    expect(container.textContent).toContain('Deferred item');
-  } finally {
-    await act(async () => { root.unmount(); });
-    vi.unstubAllGlobals();
-  }
+  const { container } = await mountDom(createElement(GuidedSignOffPanel, defaultProps({
+    client: apiClient as never,
+    lineage: { ...lineage, approvalActivity: { scope_deferred: 1, open_scope_deferrals: 1 } },
+  })));
+  await act(async () => {});
+  expect(getBriefingRun).toHaveBeenCalledWith('run-42');
+  expect(container.textContent).toContain('Deferred item');
 });

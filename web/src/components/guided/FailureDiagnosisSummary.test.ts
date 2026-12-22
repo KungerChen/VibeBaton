@@ -1,11 +1,11 @@
 import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type {
   DiagnosisFacts, DiagnosisRecommendedAction, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
 } from '../../api/diagnosis';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { mount, unmountAll } from '../../testSupport/reactDom';
 import { FailedRunDecisionPanel } from './ContextDrawer';
 import { FailureDiagnosisSummary, type FailureDiagnosisBinding, type FailureDiagnosisSummaryProps } from './FailureDiagnosisSummary';
 
@@ -71,20 +71,15 @@ function fakeClient(data: RunDiagnosisResponse | Error) {
   };
 }
 
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
-function stubWindow(localStorage: Pick<Storage, 'getItem'> = { getItem: () => null }) {
-  vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage, addEventListener() {}, removeEventListener() {} });
-}
-
-async function mountSummary(props: Partial<FailureDiagnosisSummaryProps> & { data?: RunDiagnosisResponse | Error; locale?: Locale }) {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  if (typeof window === 'undefined') stubWindow();
+async function mountSummary(
+  props: Partial<FailureDiagnosisSummaryProps> & { data?: RunDiagnosisResponse | Error; locale?: Locale },
+  storage?: Pick<Storage, 'getItem'>,
+) {
   const client = fakeClient(props.data ?? response(entry()));
   const binding: FailureDiagnosisBinding = { client, refreshKey: 1, onRetried: vi.fn() };
   const handlers = { onRetry: vi.fn(), onStopAndReplan: vi.fn(), onLater: vi.fn() };
@@ -93,9 +88,9 @@ async function mountSummary(props: Partial<FailureDiagnosisSummaryProps> & { dat
   };
   let view: ReactNode = null;
   function Probe() { view = FailureDiagnosisSummary(full); return null; }
-  const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-  root = createRoot(container as unknown as HTMLElement);
-  await act(async () => { root!.render(createElement(Probe)); });
+  await mount(createElement(Probe), {
+    setup: ({ win }) => { if (storage) Object.assign(win, { localStorage: storage }); },
+  });
   const tree = () => elements(view);
   const button = (action: string) => {
     const found = tree().find((node) => node.type === 'button' && node.props['data-action'] === action);
@@ -210,8 +205,7 @@ describe('drawer summary', () => {
       // The confirmation stays open beside the message, so the user can retry it or cancel.
       expect(view.tree().some((node) => node.props['data-confirm-open'] === 'retry_with_scope'), failure.message).toBe(true);
       expect(view.binding.onRetried).not.toHaveBeenCalled();
-      act(() => root!.unmount());
-      root = undefined;
+      unmountAll();
     }
   });
 
@@ -244,7 +238,7 @@ describe('drawer summary', () => {
   test('a run without a guided session offers no replan, and a deterministic failure without a fix leads with the diagnosis', async () => {
     const view = await mountSummary({ onStopAndReplan: undefined });
     expect(view.actions()).toEqual(['retry_with_scope', 'retry', 'view_diagnosis', 'later']);
-    act(() => root!.unmount());
+    unmountAll();
     const unfixable = await mountSummary({ onStopAndReplan: undefined, data: response(entry({ recommended_action: null })) });
     expect(unfixable.actions()).toEqual(['view_diagnosis', 'retry', 'later']);
     expect(unfixable.primaries().map((node) => node.props['data-action'])).toEqual(['view_diagnosis']);
@@ -278,16 +272,14 @@ describe('drawer summary', () => {
           expect(view.tree().some((node) => node.props['data-field'] === 'scope-paths'), name).toBe(false);
         }
         if (name === 'running') expect(view.button('diagnose').props.disabled, name).toBe(true);
-        act(() => root!.unmount());
-        root = undefined;
+        unmountAll();
       }
     }
   });
 
   test('asking for a diagnosis sends the locale and the expression style, then reads the diagnosis again', async () => {
     const style = { tone: 'strict', clarity: 'technical', structure: 'detailed' };
-    stubWindow({ getItem: () => JSON.stringify(style) });
-    const view = await mountSummary({ data: response(null), locale: 'zh' });
+    const view = await mountSummary({ data: response(null), locale: 'zh' }, { getItem: () => JSON.stringify(style) });
     expect(view.button('diagnose').props.children).toBe(MESSAGES.zh.guided.m3.diagnosis.diagnose);
     await view.click(view.button('diagnose'));
     expect(view.client.startRunDiagnosis).toHaveBeenCalledWith('run-abc123', { locale: 'zh', expression_style: style });

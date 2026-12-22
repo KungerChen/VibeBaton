@@ -29,7 +29,7 @@ vi.mock('../CanvasWorkspace', async (load) => ({
 }));
 
 const { canvasEditingProps } = await import('../CanvasWorkspace');
-const { canvasFocusIds, GuidedLiveCanvas } = await import('./GuidedWorkbench');
+const { canvasFocusIds, GuidedLiveCanvas } = await import('./GuidedLiveCanvas');
 
 const snapshot: LiveRunSnapshot = {
   run: { id: 'r1', status: 'RUNNING' },
@@ -227,7 +227,7 @@ describe('the four run states on the relay graph', () => {
 
 describe('fitting the graph again when it grows', () => {
   test('the structure key changes with the steps and lines, not with their status', async () => {
-    const { relayStructureKey } = await import('./GuidedWorkbench');
+    const { relayStructureKey } = await import('./GuidedLiveCanvas');
     const planning = buildLiveRunGraph({ run: { id: 'r1', status: 'PLANNING' }, milestones: [], tasks: [], events: [], quotas: [] }, 'en');
     const later = buildLiveRunGraph({ ...snapshot, tasks: [{ id: 'T1', milestone_id: 'M1', status: 'RUNNING' }] }, 'en');
     expect(relayStructureKey(planning)).not.toBe(relayStructureKey(view));

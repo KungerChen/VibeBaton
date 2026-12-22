@@ -1,10 +1,10 @@
 import { act, Children, createElement, isValidElement, type ComponentProps, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, type OpenDecision } from '../../api/client';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
+import { mount, unmountAll } from '../../testSupport/reactDom';
 import { Textarea } from '../ui/input';
 import { GuidedDecisionDrawer, type GuidedDecisionDrawerProps } from './GuidedDecisionDrawer';
 import { useGuidedDecisionContent } from './GuidedDecisionModal';
@@ -14,22 +14,16 @@ function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
     ? [child, ...elements(child.props.children as ReactNode)] : []);
 }
 
-let root: Root | undefined;
 let view: ReactNode;
 
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
 async function mountForm(props: GuidedDecisionDrawerProps) {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
-  const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-  root = createRoot(container as unknown as HTMLElement);
   function Probe() { view = useGuidedDecisionContent(props); return null; }
-  await act(async () => { root!.render(createElement(Probe)); });
+  await mount(createElement(Probe));
 }
 
 const props: GuidedDecisionDrawerProps = {

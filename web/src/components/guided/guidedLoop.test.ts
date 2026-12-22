@@ -1,5 +1,4 @@
 import { act, Children, createElement, isValidElement, useCallback, useEffect, useState, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, BatonApiClient, type BrainstormTurnResult, type GuidedSession, type GuidedSessionPatch,
   type RepairPreviewRequest, type RepairPreviewResponse } from '../../api/client';
@@ -11,7 +10,7 @@ import type { CardView, ConfirmCardResult } from '../assistant/types';
 import { GuidedBrainstormStep } from './GuidedBrainstormStep';
 import { GuidedSetupStep } from './GuidedSetupStep';
 import type { GuidedSessionState } from './useGuidedSession';
-import { TestDocument, TestElement, TestNode, propsOf } from '../../testSupport/reactDom';
+import { mount as mountDom, propsOf, unmountAll, type TestElement, type TestNode } from '../../testSupport/reactDom';
 import { GuidedWorkbench, startReplannedRevision, useGuidedWorkbenchView, type GuidedWorkbenchProps } from './GuidedWorkbench';
 
 vi.mock('../CanvasWorkspace', () => ({ CanvasWorkspace: () => createElement('div', { 'data-testid': 'live-canvas' }) }));
@@ -49,13 +48,16 @@ function session(stage: GuidedSession['active_stage']): GuidedSession {
     active_run_id: stage === 'signoff' ? 'run-a' : null, open_human_gate: null, open_drawer: null };
 }
 
+afterEach(() => {
+  unmountAll();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
 describe('Guided loop integration', () => {
-  let root: Root | undefined;
   let view: ReactNode;
 
   async function mount(saved: GuidedSession, snapshot: LiveRunSnapshot | null = null) {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
     const client = {
       getGuidedSession: vi.fn(async () => structuredClone(saved)),
       saveGuidedSession: vi.fn(async () => structuredClone(saved)),
@@ -63,22 +65,13 @@ describe('Guided loop integration', () => {
     } as unknown as BatonApiClient;
     const onFollowRun = vi.fn();
     const onWorkspaceLoaded = vi.fn();
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
     function Probe() {
       view = useGuidedWorkbenchView({ locale: 'en', client, apiMode: 'local', liveSnapshot: snapshot, onFollowRun, onWorkspaceLoaded });
       return null;
     }
-    await act(async () => { root!.render(createElement(Probe)); });
+    await mountDom(createElement(Probe));
     return { client, onFollowRun, onWorkspaceLoaded };
   }
-
-  afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  });
 
   test('restored blueprint shares the workspace client and the session owner', async () => {
     const { client } = await mount(session('blueprint'));
@@ -264,32 +257,44 @@ function fakeServer(initial: GuidedSession) {
 }
 
 describe('mounted four-stage loop', () => {
-  let root: Root | undefined;
   let container: TestElement;
   let server: ReturnType<typeof fakeServer>;
 
   async function mount(lockGuidedSessionRef?: GuidedWorkbenchProps['lockGuidedSessionRef'], runClient?: BatonApiClient) {
-    const document = new TestDocument();
-    const storage = new Map<string, string>();
-    vi.stubGlobal('document', document);
-    vi.stubGlobal('window', Object.assign(new EventTarget(), { document, HTMLIFrameElement: class {}, matchMedia: () => ({ matches: true }),
-      localStorage: { getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) } }));
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('crypto', { randomUUID: () => 'launch-key' });
-    container = document.createElement('div');
-    root = createRoot(container as unknown as HTMLElement);
     function Host() {
       const [snapshot, setSnapshot] = useState<LiveRunSnapshot | null>(null);
       const follow = useCallback((id: string) => { void server.client.getRun(id).then(setSnapshot); }, []);
       return createElement(GuidedWorkbench, { locale: 'en', apiMode: 'local', client: server.client, runClient,
         liveSnapshot: snapshot, onFollowRun: follow, lockGuidedSessionRef });
     }
-    await act(async () => { root!.render(createElement(Host)); });
+    ({ container } = await mountDom(createElement(Host), {
+      setup: ({ win }) => { Object.assign(win, { matchMedia: () => ({ matches: true }) }); },
+    }));
     // Sign-Off loads its page on demand; no test here depends on which one loaded it first.
     await act(async () => { await vi.dynamicImportSettled(); });
   }
-  async function unmount() { await act(async () => { root?.unmount(); }); root = undefined; }
+  /** Reloads the page: only what the server saved comes back. */
+  async function refresh() { unmountAll(); await mount(); }
+  async function mountAtSignOff() {
+    server = fakeServer({ ...blueprintSession(), active_stage: 'signoff', active_run_id: 'run-1' });
+    server.runs.set('run-1', snap({ id: 'run-1', status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
+      base_ref: 'main', start_sha: shaA, result_sha: shaB }));
+    await mount();
+  }
+  /** The first start stays unanswered until the returned function runs; the second one starts run-1. */
+  function leaveFirstStartUnanswered() {
+    const answer = { run_id: 'run-1', daemon_pid: 1, status: 'STARTED' };
+    let finishFirst!: (result: typeof answer) => void;
+    server.calls.startRun.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
+    server.calls.startRun.mockImplementationOnce(async () => {
+      server.runs.set('run-1', snap({ id: 'run-1', status: 'RUNNING', parent_run_id: null,
+        base_ref: 'main', start_sha: shaA, result_sha: shaB }));
+      server.setSaved({ ...server.saved(), active_stage: 'build', active_run_id: 'run-1' });
+      return answer;
+    });
+    return () => act(async () => { finishFirst(answer); });
+  }
   function byClass(name: string) {
     const node = findNode(container, (_node, props) => typeof props.className === 'string' && props.className.split(' ').includes(name));
     assert(node, `Expected .${name}`); return node;
@@ -313,7 +318,14 @@ describe('mounted four-stage loop', () => {
     await act(async () => { (propsOf(input).onChange as (event: unknown) => void)({ target: { value: text }, currentTarget: { value: text } }); });
     await act(async () => { (propsOf(byClass('guided-brainstorm__composer')).onSubmit as (event: unknown) => void)({ preventDefault() {} }); });
   }
-  afterEach(async () => { if (root) await unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+  async function stopAndReplan() {
+    await click(button('Stop & replan'));
+    const group = findNode(container, (_node, props) => props.role === 'group' && props['aria-label'] === 'Stop & replan');
+    assert(group);
+    const confirm = findNode(group, (node) => node.nodeName === 'BUTTON' && node.textContent === 'Stop & replan');
+    assert(confirm);
+    await click(confirm);
+  }
 
   test('restores each stage and the active human-gate drawer from the session', async () => {
     for (const stage of ['setup', 'blueprint', 'build', 'signoff'] as const) {
@@ -339,7 +351,7 @@ describe('mounted four-stage loop', () => {
       }
       if (stage === 'build') { expect(byClass('guided-decision-drawer')).toBeTruthy(); expect(container.textContent).toContain('Approve?'); }
       if (stage === 'signoff') expect(byClass('guided-sign-off')).toBeTruthy();
-      await unmount();
+      unmountAll();
     }
   });
 
@@ -554,8 +566,7 @@ describe('mounted four-stage loop', () => {
     });
     expect(server.calls.startRun).toHaveBeenCalledOnce();
     expect(server.saved().active_run_id).toBe('run-1');
-    await unmount();
-    await mount();
+    await refresh();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
     expect(findNode(container, (_node, props) => props['data-testid'] === 'live-canvas')).toBeTruthy();
     await act(async () => { server.release(); });
@@ -716,40 +727,24 @@ describe('mounted four-stage loop', () => {
 
   test('refresh before launch completes replays the saved key and converges on one run', async () => {
     server = fakeServer(blueprintSession());
-    let finishFirst!: (result: { run_id: string; daemon_pid: number; status: string }) => void;
-    server.calls.startRun.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
-    server.calls.startRun.mockImplementationOnce(async () => {
-      server.runs.set('run-1', snap({ id: 'run-1', status: 'RUNNING', parent_run_id: null,
-        base_ref: 'main', start_sha: shaA, result_sha: shaB }));
-      const latest = server.saved(); latest.active_stage = 'build'; latest.active_run_id = 'run-1';
-      server.setSaved(latest);
-      return { run_id: 'run-1', daemon_pid: 1, status: 'STARTED' };
-    });
+    const answerFirstStart = leaveFirstStartUnanswered();
     await mount(); await launchAndConfirm();
     expect(server.saved().active_run_id).toBeNull();
     expect(server.saved().workflow.guided_pending_launch).toBeTruthy();
-    await unmount(); await mount();
+    await refresh();
     await launchAndConfirm();
     const keys = server.calls.startRun.mock.calls.map(([payload]) => payload.launch_request_id);
     expect(keys).toEqual(['launch-key', 'launch-key']);
     expect(server.runs.size).toBe(1);
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
-    await act(async () => { finishFirst({ run_id: 'run-1', daemon_pid: 1, status: 'STARTED' }); });
+    await answerFirstStart();
   });
 
   test('a pasted RFC survives an unanswered start and a refresh, and the retry sends the saved request once more', async () => {
     const pasted = '# Health endpoint\n\n## Goals\n- Add a health endpoint.\n';
     const wait = async () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
     server = fakeServer(session('blueprint'));
-    let finishFirst!: (result: { run_id: string; daemon_pid: number; status: string }) => void;
-    server.calls.startRun.mockImplementationOnce(() => new Promise((resolve) => { finishFirst = resolve; }));
-    server.calls.startRun.mockImplementationOnce(async () => {
-      server.runs.set('run-1', snap({ id: 'run-1', status: 'RUNNING', parent_run_id: null,
-        base_ref: 'main', start_sha: shaA, result_sha: shaB }));
-      const latest = server.saved(); latest.active_stage = 'build'; latest.active_run_id = 'run-1';
-      server.setSaved(latest);
-      return { run_id: 'run-1', daemon_pid: 1, status: 'STARTED' };
-    });
+    const answerFirstStart = leaveFirstStartUnanswered();
     await mount();
     await act(async () => {
       (propsOf(byClass('rfc-step__markdown')).onChange as (event: unknown) => void)({ currentTarget: { value: pasted } });
@@ -760,7 +755,7 @@ describe('mounted four-stage loop', () => {
     expect(server.saved().workflow.guided_pending_launch).toBeTruthy();
     expect(server.saved().active_run_id).toBeNull();
 
-    await unmount(); await mount();
+    await refresh();
     await wait();
     expect(propsOf(byClass('rfc-step__markdown')).value).toBe(pasted);
     expect(propsOf(byClass('rfc-step__markdown')).readOnly).toBe(true);
@@ -773,7 +768,7 @@ describe('mounted four-stage loop', () => {
     expect(payloads[0]).toMatchObject({ rfc_markdown: pasted, mode: 'overnight' });
     expect(server.runs.size).toBe(1);
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('live');
-    await act(async () => { finishFirst({ run_id: 'run-1', daemon_pid: 1, status: 'STARTED' }); });
+    await answerFirstStart();
   });
 
   test('FAILED returns to Blueprint and starts a child using the revised draft', async () => {
@@ -785,10 +780,7 @@ describe('mounted four-stage loop', () => {
     server.runs.set('run-1', snap({ id: 'run-1', status: 'FAILED', parent_run_id: null,
       base_ref: 'main', start_sha: shaA, result_sha: shaB }));
     await mount();
-    await click(button('Stop & replan'));
-    const confirm = findNode(container, (_node, props) => props.role === 'group' && props['aria-label'] === 'Stop & replan');
-    assert(confirm); const confirmButton = findNode(confirm, (node) => node.nodeName === 'BUTTON' && node.textContent === 'Stop & replan');
-    assert(confirmButton); await click(confirmButton);
+    await stopAndReplan();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
     expect(container.textContent).toContain('failed check');
     expect(server.saved().workflow.guided_pending_launch).toBeNull();
@@ -809,19 +801,14 @@ describe('mounted four-stage loop', () => {
     ['Undo latest revision', 'revert_revision', shaB],
     ['Abandon all revisions', 'abandon_all', shaA],
   ])('request changes moves A→B→C through Blueprint and %s targets the selected SHA', async (label, mode, target) => {
-    const saved = blueprintSession(); saved.active_stage = 'signoff'; saved.active_run_id = 'run-1';
-    server = fakeServer(saved);
-    server.runs.set('run-1', snap({ id: 'run-1', status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
-      base_ref: 'main', start_sha: shaA, result_sha: shaB }));
-    await mount();
+    await mountAtSignOff();
     await click(button('Request changes'));
     const note = byClass('guided-sign-off__note');
     await act(async () => { (propsOf(note).onChange as (event: unknown) => void)({ currentTarget: { value: 'Add coverage' } }); });
     await click(button('Send back to blueprint'));
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
     expect(server.calls.stopAndReplan).toHaveBeenCalledOnce();
-    await unmount();
-    await mount();
+    await refresh();
     expect(propsOf(byClass('guided-brainstorm__input')).value).toBe('Add coverage');
     await submitBlueprintMessage('Add coverage');
     expect(server.calls.brainstormChat.mock.calls.at(-1)?.[0]).not.toHaveProperty('failure_context');
@@ -830,7 +817,7 @@ describe('mounted four-stage loop', () => {
     const child = server.runs.get('run-2')!;
     expect(child.run).toMatchObject({ parent_run_id: 'run-1', start_sha: shaB, result_sha: shaC });
     child.run!.status = 'READY_FOR_FINAL_GATE';
-    await unmount(); await mount();
+    await refresh();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
     const targetBtn = findNode(container, (node, props) => node.nodeName === 'BUTTON' && props['data-mode'] === mode);
     assert(targetBtn, `Expected time machine target for ${mode}`);
@@ -841,26 +828,18 @@ describe('mounted four-stage loop', () => {
     await click(button('Confirm rollback'));
     expect(server.calls.rollbackRun).toHaveBeenCalledWith('run-2', mode);
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
-    await unmount(); await mount();
+    await refresh();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
-    await click(button('Stop & replan'));
-    const group = findNode(container, (_node, props) => props.role === 'group' && props['aria-label'] === 'Stop & replan');
-    assert(group);
-    const confirm = findNode(group, (node) => node.nodeName === 'BUTTON' && node.textContent === 'Stop & replan');
-    assert(confirm); await click(confirm);
+    await stopAndReplan();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
   });
 
   test('merge completion stays on Sign-Off and exposes guarded undo', async () => {
-    const saved = blueprintSession(); saved.active_stage = 'signoff'; saved.active_run_id = 'run-1';
-    server = fakeServer(saved);
-    server.runs.set('run-1', snap({ id: 'run-1', status: 'READY_FOR_FINAL_GATE', parent_run_id: null,
-      base_ref: 'main', start_sha: shaA, result_sha: shaB }));
-    await mount();
+    await mountAtSignOff();
     await click(button('Approve & merge into main'));
     expect(server.calls.finalizeRun).toHaveBeenCalledOnce();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('signoff');
-    await unmount(); await mount();
+    await refresh();
     const undoTarget = findNode(container, (node, props) => node.nodeName === 'BUTTON' && props['data-mode'] === 'undo');
     assert(undoTarget, 'Expected time machine undo target');
     await click(undoTarget);
@@ -887,7 +866,7 @@ describe('mounted four-stage loop', () => {
     expect(propsOf(byClass('guided-workbench__setup')).hidden).toBe(false);
     expect(server.saved().active_stage).toBe('blueprint');
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
-    await unmount(); await mount();
+    await refresh();
     expect(propsOf(byClass('guided-workbench__body'))['data-step']).toBe('brainstorm');
   });
 

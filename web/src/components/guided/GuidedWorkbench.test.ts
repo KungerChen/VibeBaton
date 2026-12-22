@@ -75,6 +75,11 @@ function isSignOffPanel(node: ReactElement<Record<string, unknown>>): boolean {
   return 'lineageLoader' in node.props && 'finalizer' in node.props;
 }
 
+/** The canvas is lazy too; only its element takes the relay view together with the hand-picked models. */
+function isLiveCanvas(node: ReactElement<Record<string, unknown>>): boolean {
+  return 'handoffs' in node.props && 'manualModels' in node.props;
+}
+
 /** Two line notes as the sign-off page compiles them for a revision. */
 const LINE_NOTES = compileLineAnnotations([
   { id: 'a', path: 'src/app.ts', side: 'new', start: 3, end: 4, quote: '+const a = 1;\n+const b = 2;', text: 'Use one constant.' },
@@ -724,7 +729,7 @@ describe('GuidedWorkbench live interactions', () => {
     await mount();
     expect(follow).toHaveBeenCalledWith('r1');
     expect(find((node) => node.type === GuidedDecisionDrawer).props.open).toBe(true);
-    const canvas = find((node) => typeof node.type === 'function' && node.type.name === 'GuidedLiveCanvas');
+    const canvas = find(isLiveCanvas);
     await act(async () => { (canvas.props.onSelect as (selection: RelaySelection) => void)({ kind: 'node', id: 'live-task-T1' }); vi.advanceTimersByTime(400); });
     expect(find((node) => node.type === NodeDetailDrawer).props.taskId).toBe('T1');
     expect(find((node) => node.type === GuidedDecisionDrawer)).toBeTruthy();
@@ -1444,7 +1449,7 @@ describe('GuidedWorkbench live interactions', () => {
     stored.open_drawer = { run_id: 'r1', task_id: 'T1' };
     const rerender = await mount();
     expect(find((node) => node.type === NodeDetailDrawer).props.costReported).toBe(true);
-    const canvas = find((node) => typeof node.type === 'function' && node.type.name === 'GuidedLiveCanvas');
+    const canvas = find(isLiveCanvas);
     await act(async () => { (canvas.props.onSelect as (selection: RelaySelection) => void)({ kind: 'node', id: 'live-task-T2' }); });
     expect(find((node) => node.type === NodeDetailDrawer).props.costReported).toBe(false);
 
@@ -1496,7 +1501,7 @@ describe('GuidedWorkbench live interactions', () => {
       invocations: [], changed_files: null, receipts: [], review: null, takeover: { status: null, holder: null }, blocked_reason: null };
   }
   const drawer = () => find((node) => node.type === ContextDrawer);
-  const relay = () => find((node) => typeof node.type === 'function' && node.type.name === 'GuidedLiveCanvas');
+  const relay = () => find(isLiveCanvas);
   async function select(selection: RelaySelection | null) {
     await act(async () => { (relay().props.onSelect as (value: RelaySelection | null) => void)(selection); });
   }
@@ -2853,7 +2858,7 @@ describe('GuidedWorkbench live interactions', () => {
     });
     const notes = viewer()!.props.annotations.annotations;
     expect(notes.map(({ text }) => text)).toEqual(['Use one constant.', '这一行要保留。']);
-    expect(JSON.parse(window.localStorage.getItem(draftKey('r1'))!)).toEqual({ head_sha: head, annotations: notes });
+    expect(JSON.parse(window.localStorage.getItem(draftKey('/repo', 'r1'))!)).toEqual({ head_sha: head, annotations: notes });
 
     // stopAndReplan turns busy first, so Sign-Off leaves the screen while the session is read.
     const read = deferred<GuidedSession>();
@@ -2872,7 +2877,7 @@ describe('GuidedWorkbench live interactions', () => {
     const actions = elements(signOff).find((node) => node.props.className === 'guided-sign-off__actions');
     assert(actions, 'Expected the sign-off action bar');
     expect(renderToStaticMarkup(actions)).toContain(signOffCopy.diff.notesTitle(2));
-    expect(JSON.parse(window.localStorage.getItem(draftKey('r1'))!).annotations).toEqual(notes);
+    expect(JSON.parse(window.localStorage.getItem(draftKey('/repo', 'r1'))!).annotations).toEqual(notes);
   });
 
   describe('live output of the call a task or milestone runs', () => {

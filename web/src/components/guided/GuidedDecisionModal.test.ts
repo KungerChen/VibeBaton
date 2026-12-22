@@ -1,10 +1,9 @@
 import { act, Children, createElement, isValidElement } from 'react';
 import type { ComponentProps, ReactElement, ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import { ApiError, type ApprovalPolicySnapshot, type OpenDecision } from '../../api/client';
-import { TestDocument, collectElements } from '../../testSupport/reactDom';
+import { collectElements, mount as mountDom, unmountAll } from '../../testSupport/reactDom';
 import { I18nProvider } from '../../i18n';
 import { MESSAGES } from '../../i18n/messages';
 import { Button } from '../ui/button';
@@ -81,15 +80,8 @@ function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
     : []);
 }
 
-function createTestRoot(): Root {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
-  const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-  return createRoot(container as unknown as HTMLElement);
-}
-
-let root: Root | undefined;
 let view: ReactNode;
+let mounted: Awaited<ReturnType<typeof mountDom>> | undefined;
 
 function Probe(props: GuidedDecisionModalProps): null {
   view = useGuidedDecisionContent(props);
@@ -97,19 +89,15 @@ function Probe(props: GuidedDecisionModalProps): null {
 }
 
 afterEach(() => {
-  try {
-    act(() => root?.unmount());
-  } finally {
-    root = undefined;
-    vi.unstubAllGlobals();
-  }
+  unmountAll();
+  mounted = undefined;
+  vi.unstubAllGlobals();
 });
 
 async function mount(props: GuidedDecisionModalProps): Promise<void> {
-  root ??= createTestRoot();
-  await act(async () => {
-    root!.render(createElement(I18nProvider, { children: createElement(Probe, props) }));
-  });
+  const element = createElement(I18nProvider, { children: createElement(Probe, props) });
+  if (mounted) await mounted.render(element);
+  else mounted = await mountDom(element);
 }
 
 function findNode(predicate: (node: ReactElement<Record<string, unknown>>) => boolean): ReactElement<Record<string, unknown>> {
@@ -315,14 +303,12 @@ describe('GuidedDecisionModal', () => {
     expect(html).toContain(copy.submit);
     expect(html).toContain('role="radiogroup"');
     expect(html).toContain('type="radio"');
-    const doc = new TestDocument();
-    const questionRoot = createRoot(doc.body as unknown as HTMLElement);
+    const { doc, unmount } = await mountDom(view);
     try {
-      await act(async () => { questionRoot.render(view); });
       const marks = collectElements(doc.body, (el) => el.className === 'term-mark');
       expect(marks.map((el) => [el.getAttribute('data-term-id'), el.textContent])).toEqual([['rfc', 'RFC']]);
     } finally {
-      act(() => questionRoot.unmount());
+      unmount();
     }
     expect(html).toContain(OPTIONS[0].label_en);
     expect(html).toContain(OPTIONS[0].hint_en);
@@ -825,8 +811,8 @@ describe('GuidedDecisionModal policy awareness', () => {
     for (const { props, expected } of cases) {
       await mount(decisionProps(props));
       expect(markup().match(/data-primary="true"/g) ?? []).toHaveLength(expected);
-      act(() => root?.unmount());
-      root = undefined;
+      unmountAll();
+      mounted = undefined;
     }
   });
 });

@@ -1,5 +1,4 @@
 import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
@@ -9,6 +8,7 @@ import { buildLiveRunGraph } from '../../engine/liveRunGraph';
 import type { PlanLintReport } from '../../engine/planLint';
 import { MESSAGES, type Locale } from '../../i18n/messages';
 import { LIVE_EVENT_LIMIT } from '../../state/runStore';
+import { mount, unmountAll } from '../../testSupport/reactDom';
 import type { LiveRunSnapshot } from '../../types/graph';
 import { ApprovalPolicyPicker } from '../settings/ApprovalPolicyPicker';
 import {
@@ -32,10 +32,8 @@ function memoryStorage(initial: Record<string, string> = {}) {
   };
 }
 
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -133,13 +131,10 @@ describe('remembered technical details', () => {
     expect(() => writeDrawerDetails(broken, 'task', true)).not.toThrow();
   });
 
-  async function mountDetails(panel: DrawerOwner) {
+  async function mountDetails(panel: DrawerOwner, storage: ReturnType<typeof memoryStorage>) {
     let view: ReactNode;
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
     function Probe() { view = DrawerDetails({ panel, locale: 'en', children: 'Model: sonnet' }); return null; }
-    await act(async () => { root!.render(createElement(Probe)); });
+    await mount(createElement(Probe), { setup: ({ win }) => { Object.assign(win, { localStorage: storage }); } });
     const toggle = () => {
       const button = elements(view).find((node) => node.type === 'button');
       assert(button);
@@ -150,19 +145,18 @@ describe('remembered technical details', () => {
 
   test('only the user\'s own click is stored, and the next panel of that type opens expanded', async () => {
     const storage = memoryStorage();
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage:storage });
-    const first = await mountDetails('task');
+    const first = await mountDetails('task', storage);
     expect(first.toggle().props['aria-expanded']).toBe(false);
     expect(storage.setItem).not.toHaveBeenCalled();
     await first.click();
     expect(first.toggle().props['aria-expanded']).toBe(true);
     expect(storage.setItem).toHaveBeenCalledWith('vibebaton.drawerDetails.task', 'open');
-    act(() => root!.unmount());
+    unmountAll();
 
-    const again = await mountDetails('task');
+    const again = await mountDetails('task', storage);
     expect(again.toggle().props['aria-expanded']).toBe(true);
-    act(() => root!.unmount());
-    const other = await mountDetails('handoff');
+    unmountAll();
+    const other = await mountDetails('handoff', storage);
     expect(other.toggle().props['aria-expanded']).toBe(false);
     expect(storage.setItem).toHaveBeenCalledOnce();
 
@@ -339,16 +333,12 @@ describe('run controls and run decisions name their run', () => {
   async function probe<P>(component: (props: P) => ReactNode, props: P) {
     let view: ReactNode;
     let current = props;
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {}, localStorage: memoryStorage() });
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
     function Probe() { view = component(current); return null; }
+    const mounted = await mount(createElement(Probe));
     async function render(next: P) {
       current = next;
-      await act(async () => { root!.render(createElement(Probe)); });
+      await mounted.render(createElement(Probe));
     }
-    await render(props);
     const button = (text: string) => elements(view).find((node) => node.type === 'button' && node.props.children === text);
     return {
       render,
@@ -387,13 +377,13 @@ describe('run controls and run decisions name their run', () => {
     expect(control.props.disabled).toBe(false);
     (control.props.onClick as () => void)();
     expect(changeRun).toHaveBeenCalledWith(RUN, action);
-    act(() => root!.unmount());
+    unmountAll();
 
     for (const controls of [{ busy: true, synced: true }, { busy: false, synced: false }]) {
       const blocked = await probe(RunOverviewPanel, { snapshot: shown, view: buildLiveRunGraph(shown, 'en'), locale: 'en',
         controls: { ...controls, changeRun } });
       expect(blocked.button(label)?.props.disabled).toBe(true);
-      act(() => root!.unmount());
+      unmountAll();
     }
   });
 
@@ -426,7 +416,7 @@ describe('run controls and run decisions name their run', () => {
     await act(async () => { await (approve.props.onClick as () => Promise<void>)(); });
     expect(onDecide).toHaveBeenLastCalledWith(RUN, 'approve', 'Keep tests');
     expect(field().props.value).toBe('');
-    act(() => root!.unmount());
+    unmountAll();
 
     const busy = await probe(RunDecisionPanel, { runId: RUN, question: '', milestoneId: 'M1', locale: 'en', busy: true, onDecide });
     expect(busy.buttons().length).toBe(2);

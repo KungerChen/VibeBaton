@@ -1,6 +1,6 @@
 import './SignoffDiffViewer.css';
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink, FolderOpen } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { RunDiffFile, RunDiffHunk, RunDiffLine, RunDiffMilestone, RunDiffReason, RunDiffResponse } from '../../api/client';
 import { MESSAGES, type Locale, type Messages } from '../../i18n/messages';
 import { Button } from '../ui/button';
@@ -8,15 +8,19 @@ import { Textarea } from '../ui/input';
 import { MarkdownAuto } from '../ui/MarkdownAuto';
 import { MarkdownInline } from '../ui/MarkdownView';
 import { RepairOpenItems, type RepairFailureSummary } from './FailureRecoverySection';
+import { SignOffFileActions, useOpenPath } from './SignOffFileActions';
 import {
   MAX_ANNOTATION_CHARS,
   MAX_ANNOTATIONS,
   MAX_COMPILED_CHARS,
+  NO_ANNOTATIONS,
   annotationQuote,
   compiledAnnotationsTooLong,
+  lineNumber,
   sortAnnotations,
   type AnnotationSide,
   type LineAnnotation,
+  type PendingEdit,
   type SignoffAnnotationsController,
 } from './signoffAnnotations';
 
@@ -111,10 +115,6 @@ function rangeLabel(copy: DiffCopy, side: AnnotationSide, start: number, end: nu
   return side === 'new' ? copy.rangeNew(start, end) : copy.rangeOld(start, end);
 }
 
-function sideNumber(line: RunDiffLine, side: AnnotationSide): number | null {
-  return side === 'new' ? line.new : line.old;
-}
-
 function LineCounts({ additions, deletions, copy }: { additions: number; deletions: number; copy: DiffCopy }) {
   return (
     <span className="signoff-diff__count">
@@ -132,34 +132,33 @@ export function SignoffDiffViewer(props: SignoffDiffViewerProps) {
 
 type FileLoad = { state: 'loading' } | { state: 'failed' } | { state: 'ready'; file: RunDiffFile };
 
-const NO_NOTES: readonly LineAnnotation[] = [];
-
-interface Editor {
+/** The open note field: what it edits (`id` is null for a new note) and where it shows. */
+interface Editor extends Omit<PendingEdit, 'text'> {
   /** The file instance the editor opened in; the task view can show one file several times. */
   instance: string;
-  path: string;
-  side: AnnotationSide;
-  start: number;
-  end: number;
-  quote: string;
-  /** The note being edited, or null for a new one. */
-  id: string | null;
   /** The line number on `side` whose button takes the focus back when the field closes. */
   returnLine: number;
+  /** Set when the user opened the field; one that comes back by itself leaves the focus where it is. */
+  takeFocus: boolean;
 }
 
 interface NoteEditorProps {
   copy: DiffCopy;
   title: string;
-  /** The viewer's copy of what is typed: read when the field mounts, written on each keystroke without rendering the viewer. */
+  /** The viewer's copy of what is typed, read when the field mounts. */
   draft: RefObject<string>;
+  field: RefObject<HTMLTextAreaElement | null>;
+  /** No more notes fit, so a new one cannot be saved. */
+  full: boolean;
   returnTo: { side: AnnotationSide; line: number };
+  /** Called on each keystroke; it must not render the viewer. */
+  onType(text: string): void;
   onSave(text: string): void;
   onCancel(): void;
 }
 
 /** The note field. It owns what is typed, so typing renders the field alone and not the whole diff. */
-function NoteEditor({ copy, title, draft, returnTo, onSave, onCancel }: NoteEditorProps) {
+function NoteEditor({ copy, title, draft, field, full, returnTo, onType, onSave, onCancel }: NoteEditorProps) {
   const [text, setText] = useState(() => draft.current);
   const box = useRef<HTMLDivElement>(null);
   const length = text.trim().length;
@@ -175,10 +174,10 @@ function NoteEditor({ copy, title, draft, returnTo, onSave, onCancel }: NoteEdit
   return (
     <div className="signoff-diff__editor" ref={box}>
       <p className="signoff-diff__editor-title">{title}</p>
-      <Textarea className="signoff-diff__editor-field" value={text} rows={3} autoFocus aria-label={copy.noteLabel}
+      <Textarea className="signoff-diff__editor-field" value={text} rows={3} ref={field} aria-label={copy.noteLabel}
         onChange={(event) => {
           const value = event.currentTarget.value;
-          draft.current = value;
+          onType(value);
           setText(value);
         }}
         onKeyDown={(event) => {
@@ -192,7 +191,7 @@ function NoteEditor({ copy, title, draft, returnTo, onSave, onCancel }: NoteEdit
         <span className="signoff-diff__editor-count" data-over={tooLong ? 'true' : undefined}>
           {copy.charCount(length, MAX_ANNOTATION_CHARS)}
         </span>
-        <Button variant="secondary" size="xs" data-action="save" disabled={length === 0 || tooLong}
+        <Button variant="secondary" size="xs" data-action="save" disabled={length === 0 || tooLong || full}
           onClick={() => close(() => onSave(text))}>
           {copy.save}
         </Button>
@@ -211,15 +210,17 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
   // Kept while notes are not allowed, and shown again with what was typed once they are.
   const [editor, setEditor] = useState<Editor | null>(null);
   const editorText = useRef('');
-  const [opening, setOpening] = useState<string | null>(null);
-  const [openFailed, setOpenFailed] = useState(false);
+  const editorField = useRef<HTMLTextAreaElement>(null);
+  /** Once an unsaved edit was reopened or the user opened a field, no other edit reopens by itself. */
+  const restored = useRef(false);
+  const opener = useOpenPath(onOpenPath);
   const [focusRequest, setFocusRequest] = useState<{ path: string } | null>(null);
   const anchor = useRef<{ instance: string; hunk: number; side: AnnotationSide; line: number } | null>(null);
   const requested = useRef(new Set<string>());
   const toggles = useRef(new Map<string, HTMLButtonElement>());
   const viewButtons = useRef<Partial<Record<ViewMode, HTMLButtonElement | null>>>({});
 
-  const notes = canAnnotate ? annotations.annotations : NO_NOTES;
+  const notes = canAnnotate ? annotations.annotations : NO_ANNOTATIONS;
   const limitReached = canAnnotate && annotations.limitReached;
   const fileOrder = diff.files.map((file) => file.path);
   const compiledTooLong = compiledAnnotationsTooLong(notes, fileOrder);
@@ -243,15 +244,30 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
     }
   }
 
-  // A deferred file with notes loads by itself, so its notes can sit on their lines.
+  // After a refresh the last unsaved edit shows again. `notes` changes once the page's drafts are loaded.
+  useEffect(() => {
+    const edit = canAnnotate && !restored.current ? annotations.latestEdit() : null;
+    if (!edit) return;
+    const { text, ...target } = edit;
+    showEditor({ ...target, instance: `priority\u0000${edit.path}`, returnLine: edit.end, takeFocus: false }, text);
+    setOpen(edit.path, true);
+  }, [canAnnotate, notes]);
+
+  // Not on mount of the field: it also mounts when its view, its file or the right to annotate comes back.
+  useEffect(() => {
+    if (editor?.takeFocus) editorField.current?.focus();
+  }, [editor]);
+
+  // A deferred file with notes or an unsaved edit loads by itself, so they can sit on their lines.
   useEffect(() => {
     for (const file of diff.files) {
-      if (file.deferred && !requested.current.has(file.path) && notes.some((note) => note.path === file.path)) {
+      if (file.deferred && !requested.current.has(file.path)
+        && (editor?.path === file.path || notes.some((note) => note.path === file.path))) {
         void loadFull(file.path);
       }
     }
     // `loadFull` reads only refs and setters that do not change between renders.
-  }, [diff.files, notes]);
+  }, [diff.files, notes, editor]);
 
   useEffect(() => {
     if (!focusRequest) return;
@@ -269,17 +285,10 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
     setFocusRequest({ path });
   }
 
-  async function openPath(key: string, options: { path: string; reveal: boolean }) {
-    if (!onOpenPath || opening !== null) return;
-    setOpening(key);
-    setOpenFailed(false);
-    try {
-      await onOpenPath(options);
-    } catch {
-      setOpenFailed(true);
-    } finally {
-      setOpening(null);
-    }
+  function showEditor(next: Editor, text: string) {
+    restored.current = true;
+    editorText.current = text;
+    setEditor(next);
   }
 
   function selectLine(instance: string, path: string, hunkIndex: number, hunk: RunDiffHunk, side: AnnotationSide,
@@ -290,20 +299,25 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
     const start = extend ? Math.min(from.line, line) : line;
     const end = extend ? Math.max(from.line, line) : line;
     if (!extend) anchor.current = { instance, hunk: hunkIndex, side, line };
-    // A new note moved within the same file keeps what was typed; anything else starts empty.
-    const keepText = editor !== null && editor.id === null && editor.instance === instance;
-    if (!keepText) editorText.current = '';
-    setEditor({ instance, path, side, start, end, quote: annotationQuote(hunk.lines, side, start, end), id: null, returnLine: line });
+    const target = { id: null, path, side, start, end, quote: annotationQuote(hunk.lines, side, start, end) };
+    let text = annotations.readEdit(target)?.text;
+    // A widened range takes its text along; any other line leaves the text where it was typed.
+    if (text === undefined && extend && editor) {
+      text = editorText.current;
+      annotations.removeEdit(editor);
+      annotations.writeEdit({ ...target, text });
+    }
+    showEditor({ ...target, instance, returnLine: line, takeFocus: true }, text ?? '');
   }
 
-  function editNote(note: LineAnnotation, instance: string) {
+  function editNote({ text, ...target }: LineAnnotation, instance: string) {
     anchor.current = null;
-    editorText.current = note.text;
-    setEditor({ instance, path: note.path, side: note.side, start: note.start, end: note.end, quote: note.quote, id: note.id,
-      returnLine: note.end });
+    showEditor({ ...target, instance, returnLine: target.end, takeFocus: true }, annotations.readEdit(target)?.text ?? text);
   }
 
+  /** Closes the field for good: its unsaved text goes too. */
   function closeEditor() {
+    if (editor) annotations.removeEdit(editor);
     anchor.current = null;
     editorText.current = '';
     setEditor(null);
@@ -318,9 +332,10 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
     closeEditor();
   }
 
-  function remove(id: string) {
-    annotations.remove(id);
-    if (editor?.id === id) closeEditor();
+  function remove(note: LineAnnotation) {
+    annotations.remove(note.id);
+    annotations.removeEdit(note);
+    if (editor?.id === note.id) closeEditor();
   }
 
   function moveView(event: KeyboardEvent<HTMLButtonElement>) {
@@ -331,10 +346,15 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
     viewButtons.current[next]?.focus();
   }
 
-  function renderEditor(current: Editor) {
+  function renderEditor({ id, path, side, start, end, quote, returnLine }: Editor) {
     return (
-      <NoteEditor copy={copy} title={rangeLabel(copy, current.side, current.start, current.end)} draft={editorText}
-        returnTo={{ side: current.side, line: current.returnLine }} onSave={save} onCancel={closeEditor} />
+      <NoteEditor key={`${id}:${side}:${start}:${end}`} copy={copy} title={rangeLabel(copy, side, start, end)}
+        draft={editorText} field={editorField} full={id === null && limitReached} returnTo={{ side, line: returnLine }}
+        onType={(text) => {
+          editorText.current = text;
+          annotations.writeEdit({ id, path, side, start, end, quote, text });
+        }}
+        onSave={save} onCancel={closeEditor} />
     );
   }
 
@@ -348,7 +368,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
           <Button variant="ghost" size="xs" data-action="edit" onClick={() => editNote(note, instance)}>
             {copy.edit}
           </Button>
-          <Button variant="ghost" size="xs" data-action="remove" onClick={() => remove(note.id)}>{copy.remove}</Button>
+          <Button variant="ghost" size="xs" data-action="remove" onClick={() => remove(note)}>{copy.remove}</Button>
         </div>
       </div>
     );
@@ -366,15 +386,17 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
                 <tr className="signoff-diff__hunk"><td colSpan={3}>{hunk.header}</td></tr>
                 {hunk.lines.map((line, index) => {
                   const side: AnnotationSide = line.type === 'del' ? 'old' : 'new';
-                  const number = sideNumber(line, side);
+                  const number = lineNumber(line, side);
                   const covers = (start: number, end: number, onSide: AnnotationSide) => {
-                    const value = sideNumber(line, onSide);
+                    const value = lineNumber(line, onSide);
                     return value !== null && value >= start && value <= end;
                   };
                   const annotated = fileNotes.some((note) => covers(note.start, note.end, note.side));
                   const selected = editing !== null && editing.id === null && covers(editing.start, editing.end, editing.side);
-                  const anchored = fileNotes.filter((note) => sideNumber(line, note.side) === note.end);
-                  const editorHere = editing !== null && editing.id === null && sideNumber(line, editing.side) === editing.end;
+                  const anchored = fileNotes.filter((note) => lineNumber(line, note.side) === note.end);
+                  const editorHere = editing !== null && editing.id === null && lineNumber(line, editing.side) === editing.end
+                    // An edit restored from storage may name a line that now holds other code.
+                    && annotationQuote(hunk.lines, editing.side, editing.start, editing.end) === editing.quote;
                   const lineCell = number !== null && canAnnotate ? (
                     <button type="button" className="signoff-diff__line-button" data-line-side={side} data-line-number={number}
                       aria-label={side === 'new' ? copy.annotateLineNew(number) : copy.annotateLineOld(number)}
@@ -479,18 +501,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
             </ul>
           )}
           {onOpenPath && file.status !== 'deleted' && (
-            <div className="signoff-diff__file-actions">
-              <Button variant="ghost" size="xs" data-action="open" disabled={opening !== null}
-                onClick={() => void openPath(`open:${file.path}`, { path: file.path, reveal: false })}>
-                <ExternalLink size={12} aria-hidden="true" />
-                {signOffCopy.openFile}
-              </Button>
-              <Button variant="ghost" size="xs" data-action="reveal" disabled={opening !== null}
-                onClick={() => void openPath(`reveal:${file.path}`, { path: file.path, reveal: true })}>
-                <FolderOpen size={12} aria-hidden="true" />
-                {signOffCopy.revealFile}
-              </Button>
-            </div>
+            <SignOffFileActions className="signoff-diff__file-actions" path={file.path} locale={locale} opener={opener} />
           )}
         </div>
         {open && renderBody(file, instance)}
@@ -566,7 +577,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
         </div>
       </div>
       <RepairOpenItems repair={repair} locale={locale} />
-      {openFailed && <p className="signoff-diff__notice" data-tone="error" role="alert">{signOffCopy.openFailed}</p>}
+      {opener.openFailed && <p className="signoff-diff__notice" data-tone="error" role="alert">{signOffCopy.openFailed}</p>}
       {view === 'priority' ? renderFiles(diff.files, 'priority') : renderTaskView()}
       {canAnnotate && (
         <section className="signoff-diff__notes" aria-label={copy.notesTitle(sorted.length)}>
@@ -584,7 +595,7 @@ function DiffViewer({ diff, locale, loadFile, annotations, canAnnotate, onOpenPa
                     <code>{note.path}</code>
                     <span>{rangeLabel(copy, note.side, note.start, note.end)}</span>
                   </button>
-                  <Button variant="ghost" size="xs" data-action="remove" onClick={() => remove(note.id)}>{copy.remove}</Button>
+                  <Button variant="ghost" size="xs" data-action="remove" onClick={() => remove(note)}>{copy.remove}</Button>
                   <MarkdownAuto className="signoff-diff__note-text" text={note.text} locale={locale} />
                 </li>
               ))}

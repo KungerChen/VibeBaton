@@ -17,12 +17,18 @@ export interface LineAnnotation {
   quote: string;
 }
 
+/** What tells unsaved edits apart: the note's id, or for a new note (`id` null) its file, side and lines. */
+export type EditTarget = Pick<LineAnnotation, 'path' | 'side' | 'start' | 'end'> & { id: string | null };
+/** Text typed into a note field and not saved yet: untrimmed, never blank, possibly over 2,000 characters. */
+export type PendingEdit = EditTarget & Pick<LineAnnotation, 'quote' | 'text'>;
+
 export const MAX_ANNOTATIONS = 100;
 export const MAX_ANNOTATION_CHARS = 2000;
 /** The compiled notes longer than this cannot be sent with a revision. */
 export const MAX_COMPILED_CHARS = 40000;
 const QUOTE_LINES = 6;
-const STORAGE_PREFIX = 'vibebaton.signoff.annotations.v1:';
+const ANNOTATIONS_PREFIX = 'vibebaton.signoff.annotations.';
+export const EDITS_PREFIX = 'vibebaton.signoff.edits.';
 
 export type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -65,7 +71,8 @@ export function waivedAnnotations(events: readonly Record<string, unknown>[]): W
   return annotations;
 }
 
-function lineNumber(line: RunDiffLine, side: AnnotationSide): number | null {
+/** The line's number in the result (`new`) or start (`old`) commit; null where that commit has no such line. */
+export function lineNumber(line: RunDiffLine, side: AnnotationSide): number | null {
   return side === 'new' ? line.new : line.old;
 }
 
@@ -122,22 +129,40 @@ export function compiledAnnotationsTooLong(annotations: readonly LineAnnotation[
   return annotations.length > 0 && compileLineAnnotations(annotations, fileOrder).length > MAX_COMPILED_CHARS;
 }
 
-export function draftKey(runId: string): string {
-  return STORAGE_PREFIX + runId;
+export interface DraftScope {
+  /** The run's project path, or '' while unknown; what is in memory moves along once it becomes known. */
+  workspace: string;
+  runId: string;
+  /** The diff's `head_sha`; a draft saved against another result commit is dropped. */
+  headSha: string;
+}
+
+/**
+ * An encoded workspace holds no colon, so no two scopes share a key. While the workspace is unknown ('')
+ * the older unscoped `v1` key is used; what it holds moves to the scoped key once the workspace is known.
+ */
+export function draftKey(workspace: string, runId: string, prefix = ANNOTATIONS_PREFIX): string {
+  return workspace ? `${prefix}v2:${encodeURIComponent(workspace)}:${runId}` : `${prefix}v1:${runId}`;
 }
 
 function validText(text: string): boolean {
   return text.length > 0 && text.length <= MAX_ANNOTATION_CHARS;
 }
 
-function storedAnnotation(value: unknown): LineAnnotation | null {
+function storedEdit(value: unknown): PendingEdit | null {
   if (typeof value !== 'object' || value === null) return null;
   const { id, path, side, start, end, text, quote } = value as Record<string, unknown>;
-  if (typeof id !== 'string' || typeof path !== 'string' || (side !== 'new' && side !== 'old')
+  if ((id !== null && typeof id !== 'string') || typeof path !== 'string' || (side !== 'new' && side !== 'old')
     || typeof start !== 'number' || typeof end !== 'number' || !Number.isSafeInteger(start)
     || !Number.isSafeInteger(end) || start < 1 || end < start
-    || typeof text !== 'string' || !validText(text.trim()) || typeof quote !== 'string') return null;
-  return { id, path, side, start, end, text: text.trim(), quote };
+    || typeof text !== 'string' || !text.trim() || typeof quote !== 'string') return null;
+  return { id, path, side, start, end, text, quote };
+}
+
+function storedAnnotation(value: unknown): LineAnnotation | null {
+  const edit = storedEdit(value);
+  const text = edit?.text.trim() ?? '';
+  return edit && edit.id !== null && validText(text) ? { ...edit, id: edit.id, text } : null;
 }
 
 /** The browser's storage, or null where there is none or it refuses access. */
@@ -149,48 +174,57 @@ function browserStorage(): DraftStorage | null {
   }
 }
 
+/** The saved list, or null when it is absent, damaged or was saved for another result commit. */
+function storedList(raw: string | null, headSha: string): unknown[] | null {
+  try {
+    const value = JSON.parse(raw ?? 'null') as Record<string, unknown> | null;
+    return value?.head_sha === headSha && Array.isArray(value.annotations) ? value.annotations : null;
+  } catch {
+    return null;
+  }
+}
+
+function readStored<T extends PendingEdit>(storage: DraftStorage | null, scope: DraftScope, parse: (value: unknown) => T | null, prefix: string): T[] | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(draftKey(scope.workspace, scope.runId, prefix));
+    const own = storedList(raw, scope.headSha);
+    // An unscoped list for another commit may belong to another project, so it is left where it is.
+    const unscoped = own ? null : storedList(storage.getItem(draftKey('', scope.runId, prefix)), scope.headSha);
+    const items = (own ?? unscoped ?? []).flatMap((item) => parse(item) ?? []);
+    if (unscoped || (raw !== null && !own)) writeDraft(storage, scope, items, prefix);
+    return items;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The run's saved notes. A draft saved for another result commit, or one that cannot be read, is
  * removed and gives an empty list. Null means the storage itself failed.
  */
-export function readDraft(storage: DraftStorage | null, runId: string, headSha: string): LineAnnotation[] | null {
-  if (!storage) return null;
-  let raw: string | null;
-  try {
-    raw = storage.getItem(draftKey(runId));
-  } catch {
-    return null;
-  }
-  if (raw === null) return [];
-  try {
-    const value: unknown = JSON.parse(raw);
-    const draft = typeof value === 'object' && value !== null ? value as Record<string, unknown> : null;
-    if (draft?.head_sha === headSha && Array.isArray(draft.annotations)) {
-      return draft.annotations.flatMap((item) => storedAnnotation(item) ?? []).slice(0, MAX_ANNOTATIONS);
-    }
-  } catch { /* A damaged draft is dropped below. */ }
-  try { storage.removeItem(draftKey(runId)); } catch { /* Nothing more to do. */ }
-  return [];
+export function readDraft(storage: DraftStorage | null, scope: DraftScope): LineAnnotation[] | null {
+  return readStored(storage, scope, storedAnnotation, ANNOTATIONS_PREFIX)?.slice(0, MAX_ANNOTATIONS) ?? null;
 }
 
-/** Save the run's notes with the result commit they were written against; an empty list removes them. */
-export function writeDraft(
-  storage: DraftStorage | null, runId: string, headSha: string, annotations: readonly LineAnnotation[],
-): boolean {
+/** Save the run's notes, or its unsaved edits, with the result commit they were written against; an empty list removes them. */
+export function writeDraft(storage: DraftStorage | null, { workspace, runId, headSha }: DraftScope, items: readonly PendingEdit[],
+  prefix = ANNOTATIONS_PREFIX): boolean {
   if (!storage) return false;
   try {
-    if (annotations.length === 0) storage.removeItem(draftKey(runId));
-    else storage.setItem(draftKey(runId), JSON.stringify({ head_sha: headSha, annotations }));
+    const key = draftKey(workspace, runId, prefix);
+    if (items.length === 0) storage.removeItem(key);
+    else storage.setItem(key, JSON.stringify({ head_sha: headSha, annotations: items }));
+    // Only after the scoped write may the unscoped list go; left behind, it would come back.
+    const unscoped = draftKey('', runId, prefix);
+    if (key !== unscoped && storedList(storage.getItem(unscoped), headSha)) storage.removeItem(unscoped);
     return true;
   } catch {
     return false;
   }
 }
 
-export interface SignoffAnnotationsOptions {
-  runId: string;
-  /** The diff's `head_sha`; a draft saved against another result commit is dropped. */
-  headSha: string;
+export interface SignoffAnnotationsOptions extends DraftScope {
   /**
    * True while the run can be revised and its diff is loaded. Only then is storage read or written, and
    * only then do `add`, `update` and `remove` take effect. Turning it off keeps the notes in memory.
@@ -211,25 +245,46 @@ export interface SignoffAnnotationsController {
   /** Ignored while disabled. */
   remove(id: string): void;
   /**
-   * Drop every note and remove the saved draft at once, also after the run stopped being revisable.
+   * Drop every note and unsaved edit and remove both from storage at once, also after the run stopped being revisable.
    * Storage is left alone when the notes were never loaded.
    */
   clear(): void;
+  /** The unsaved edit at one place, or null. These four never render: call them from effects and event handlers. */
+  readEdit(target: EditTarget): PendingEdit | null;
+  /** The edit written last, or null: the one to reopen after a refresh. Its note may be gone by then. */
+  latestEdit(): PendingEdit | null;
+  /** Keep the text as typed, at any length; blank text removes the edit. Ignored while disabled. */
+  writeEdit(edit: PendingEdit): void;
+  /** Call it once a note is saved, cancelled or deleted: `add`, `update` and `remove` keep its edit. Ignored while disabled. */
+  removeEdit(target: EditTarget): void;
   /** False when notes cannot be saved on this computer and live only in memory. */
   storageAvailable: boolean;
   limitReached: boolean;
 }
 
-interface DraftState {
-  runId: string;
-  headSha: string;
+interface DraftState extends DraftScope {
   annotations: readonly LineAnnotation[];
   /** Changes made since the draft was read; only a change is written back. */
   edits: number;
 }
 
-const NO_ANNOTATIONS: readonly LineAnnotation[] = [];
+export const NO_ANNOTATIONS: readonly LineAnnotation[] = [];
 let lastId = 0;
+
+/** Content held in memory still counts when its workspace was unknown and has become known since. */
+function covers(held: DraftScope, scope: DraftScope): boolean {
+  return held.runId === scope.runId && held.headSha === scope.headSha && (!held.workspace || held.workspace === scope.workspace);
+}
+
+function sameEdit(a: EditTarget, b: EditTarget): boolean {
+  return a.id !== null || b.id !== null ? a.id === b.id
+    : a.path === b.path && a.side === b.side && a.start === b.start && a.end === b.end;
+}
+
+/** The stored items with those from memory after them, which win where both have one. */
+function merged<T extends EditTarget>(stored: readonly T[], held: readonly T[]): readonly T[] {
+  return [...stored.filter((item) => !held.some((other) => sameEdit(item, other))), ...held];
+}
 
 function newAnnotationId(): string {
   lastId += 1;
@@ -237,34 +292,50 @@ function newAnnotationId(): string {
 }
 
 /** The sign-off page's line notes for one run, kept as a browser-local draft. */
-export function useSignoffAnnotations({ runId, headSha, enabled }: SignoffAnnotationsOptions): SignoffAnnotationsController {
+export function useSignoffAnnotations({ workspace, runId, headSha, enabled }: SignoffAnnotationsOptions): SignoffAnnotationsController {
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [storageAvailable, setStorageAvailable] = useState(true);
-  const live = useRef({ runId, headSha, enabled });
-  live.current = { runId, headSha, enabled };
+  const live = useRef({ workspace, runId, headSha, enabled });
+  live.current = { workspace, runId, headSha, enabled };
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
+  const heldEdits = useRef<DraftScope & { items: readonly PendingEdit[] } | null>(null);
+  /** The current run's edits, read from storage on first use; null when never loaded. */
+  const loadEdits = useCallback(() => {
+    const scope = live.current;
+    const held = heldEdits.current && covers(heldEdits.current, scope) ? heldEdits.current : null;
+    if (!scope.enabled || held?.workspace === scope.workspace) return held;
+    const stored = readStored(browserStorage(), scope, storedEdit, EDITS_PREFIX) ?? [];
+    heldEdits.current = { ...scope, items: merged(stored, held?.items ?? []) };
+    if (held?.items.length) writeDraft(browserStorage(), scope, heldEdits.current.items, EDITS_PREFIX);
+    return heldEdits.current;
+  }, []);
 
   useEffect(() => {
     if (!enabled) return;
+    const scope = { workspace, runId, headSha };
+    loadEdits();
     const current = latestDraft.current;
     // Turned off and on again (the page was busy): keep what is in memory instead of reading again.
-    if (current?.runId === runId && current.headSha === headSha) return;
-    const stored = readDraft(browserStorage(), runId, headSha);
+    if (current && covers(current, scope) && current.workspace === workspace) return;
+    const stored = readDraft(browserStorage(), scope);
     setStorageAvailable(stored !== null);
-    setDraft({ runId, headSha, annotations: stored ?? NO_ANNOTATIONS, edits: 0 });
-  }, [enabled, runId, headSha]);
+    setDraft((previous) => {
+      const held = previous && covers(previous, scope) ? previous.annotations : NO_ANNOTATIONS;
+      return { ...scope, annotations: merged(stored ?? NO_ANNOTATIONS, held), edits: held.length ? 1 : 0 };
+    });
+  }, [enabled, workspace, runId, headSha, loadEdits]);
 
   useEffect(() => {
     if (!draft || draft.edits === 0) return;
-    if (!writeDraft(browserStorage(), draft.runId, draft.headSha, draft.annotations)) setStorageAvailable(false);
+    if (!writeDraft(browserStorage(), draft, draft.annotations)) setStorageAvailable(false);
   }, [draft]);
 
   const change = useCallback((next: (annotations: readonly LineAnnotation[]) => readonly LineAnnotation[]) => {
     const target = live.current;
     if (!target.enabled) return;
     setDraft((previous) => {
-      if (!previous || previous.runId !== target.runId || previous.headSha !== target.headSha) return previous;
+      if (!previous || !covers(previous, target)) return previous;
       const annotations = next(previous.annotations);
       return annotations === previous.annotations ? previous : { ...previous, annotations, edits: previous.edits + 1 };
     });
@@ -290,14 +361,27 @@ export function useSignoffAnnotations({ runId, headSha, enabled }: SignoffAnnota
   const clear = useCallback(() => {
     const target = live.current;
     const current = latestDraft.current;
-    if (!current || current.runId !== target.runId || current.headSha !== target.headSha) return;
+    if (!current || !covers(current, target)) return;
     // Removed here rather than by the write effect, which never runs if the page unmounts in this update.
-    try { browserStorage()?.removeItem(draftKey(target.runId)); } catch { /* Nothing more to do. */ }
-    setDraft((previous) => previous && previous.runId === target.runId && previous.headSha === target.headSha
+    writeDraft(browserStorage(), current, []);
+    writeDraft(browserStorage(), current, [], EDITS_PREFIX);
+    heldEdits.current = { ...current, items: [] };
+    setDraft((previous) => previous && covers(previous, target)
       // Memory and storage agree again, so there is nothing to write back.
       ? { ...previous, annotations: NO_ANNOTATIONS, edits: 0 } : previous);
   }, []);
-
-  const annotations = draft?.runId === runId && draft.headSha === headSha ? draft.annotations : NO_ANNOTATIONS;
-  return { annotations, add, update, remove, clear, storageAvailable, limitReached: annotations.length >= MAX_ANNOTATIONS };
+  const readEdit = useCallback((target: EditTarget) => loadEdits()?.items.find((item) => sameEdit(item, target)) ?? null, [loadEdits]);
+  const latestEdit = useCallback(() => loadEdits()?.items.at(-1) ?? null, [loadEdits]);
+  const replaceEdit = useCallback((target: EditTarget, next: readonly PendingEdit[]) => {
+    const held = loadEdits();
+    if (!held || !live.current.enabled) return;
+    held.items = [...held.items.filter((item) => !sameEdit(item, target)), ...next];
+    // A failed write leaves the edit in memory; reporting it would render on a keystroke.
+    writeDraft(browserStorage(), held, held.items, EDITS_PREFIX);
+  }, [loadEdits]);
+  const writeEdit = useCallback((edit: PendingEdit) => replaceEdit(edit, edit.text.trim() ? [edit] : []), [replaceEdit]);
+  const removeEdit = useCallback((target: EditTarget) => replaceEdit(target, []), [replaceEdit]);
+  const annotations = draft && covers(draft, live.current) ? draft.annotations : NO_ANNOTATIONS;
+  return { annotations, add, update, remove, clear, readEdit, latestEdit, writeEdit, removeEdit, storageAvailable,
+    limitReached: annotations.length >= MAX_ANNOTATIONS };
 }
