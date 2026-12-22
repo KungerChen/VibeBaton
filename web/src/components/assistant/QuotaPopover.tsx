@@ -93,7 +93,7 @@ export function QuotaPopover({ store, locale, provider, providerLabel, onSwitchM
   const legacy = account && !groups.length && !quota?.unlimited
     ? account.windows.find((window) => window.remainingPercent !== null) ?? null : null;
   // Keep the legacy billing-exhausted placeholder when no official account windows exist.
-  const legacyBilling = !account && local && !quota?.unlimited && quota?.source === 'local_ledger'
+  const legacyBilling = !account && !quota?.unlimited && quota?.source === 'local_ledger'
     && quota.remaining_percent === 0 && quota.cooldown_until == null
     ? { remainingPercent: 0, resetAt: null } : null;
   const legacyMeter = legacy ?? legacyBilling;

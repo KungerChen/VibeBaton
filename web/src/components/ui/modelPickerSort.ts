@@ -1,9 +1,10 @@
-import { isConfirmedSubscriptionProvider } from '../../lib/launchPolicy';
+import { isConfirmedSubscriptionProvider, type BillingKind } from '../../lib/launchPolicy';
 
 export interface ModelPickerSortContext {
   readyProviders?: ReadonlySet<string> | string[];
   cooldownProviders?: ReadonlySet<string> | string[];
   subscriptionOnly?: boolean;
+  billingKinds?: Readonly<Record<string, BillingKind>>;
   /** 渠道集合对应的快照时间。冷却是否到期由调用方判断。 */
   nowSec?: number;
 }
@@ -19,9 +20,9 @@ function contains(providers: ReadonlySet<string> | string[] | undefined, provide
 }
 
 export function classifyOption({ provider }: { provider: string }, ctx: ModelPickerSortContext): Classification {
-  if (ctx.subscriptionOnly && !isConfirmedSubscriptionProvider(provider)) return { rank: 3, hint: 'metered_locked' };
+  if (ctx.subscriptionOnly && !isConfirmedSubscriptionProvider(provider, ctx.billingKinds?.[provider])) return { rank: 3, hint: 'metered_locked' };
   if (contains(ctx.cooldownProviders, provider)) return { rank: 2, hint: 'cooldown' };
-  if (contains(ctx.readyProviders, provider)) return { rank: 0, hint: null };
+  if (ctx.readyProviders === undefined || contains(ctx.readyProviders, provider)) return { rank: 0, hint: null };
   return { rank: 1, hint: 'not_ready' };
 }
 

@@ -55,7 +55,7 @@ test('按就绪状态排序后保留搜索、分组和渠道窗口，取消排�
 
 test('禁用原因覆盖排序提示，提示本身不禁用选项', async () => {
   const ui = await mount({
-    locale: 'zh', sortContext: { subscriptionOnly: true, cooldownProviders: ['claude_sub'] },
+    locale: 'zh', sortContext: { readyProviders: [], subscriptionOnly: true, cooldownProviders: ['claude_sub'] },
     getOptionDisabledReason: option => option.provider === 'dsh_account' ? '未登录' : null,
   });
   await ui.open();

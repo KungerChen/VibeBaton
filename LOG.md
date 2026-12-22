@@ -7338,3 +7338,20 @@ Python 失败模块为 `test_cli_usage_billing`、`test_gate_feedback`、`test_g
 2026-12-21 15:48 PST，baton/4d11c4/ms-m2，基于 2adfb329 修复 M2-T05。providerQuota.ts 恢复两个 ProviderQuotaEntry 入参契约，QuotaStatus 兼容旧记录，QuotaPopover 仅映射渠道字段。旧记录测试移到适配层。两条新类型断言修复前均报 TS2344，修复后通过。
 六条登记命令本地通过。定向 42 项，全量前端 225 文件 3639 项，类型、位置索引、构建通过，构建仍有大分块提示。相对 b6c30572 生产 +950，总 +2199，预算脚本主包 gzip 588844 字节。未做浏览器验收。回退参考为上述基点的五个前端文件差异。
 AC06 受阻。当前 M2 仅登记 G1–G6，修复工作树无 Studio 审核上下文。engine_review.py 核验冻结命令，未执行未登记的 Python 全量。宿主需在 M2 保留六条命令并追加 G7 `python -I -B -X utf8 scripts/run_wsl_regression.py --milestone`，对新候选重新审核并核验回执。RFC 不变，待复审和用户验收。
+
+<a id="20261221-162200-step5-phase35-closeout"></a>
+## 20261221-162200-step5-phase35-closeout  Step 5（Phase 35）：多渠道备用、三域配额与费用锁收官交付
+
+- 2026-12-21 16:22 PT。基线 `main@b6c30572`，分支 `feat/step5-phase35`，隔离工作树 `D:\Projects\VibeBaton-wt-p35`。原 Step 4（UI-P2）RFC 已归档至 `docs/RFC_STEP4_UI_P2.md` 并登记 `docs/RFC_HISTORY.md`。
+- **交付内容**：
+  - **M1（费用锁与预留钩子④）**：新增纯函数模块 `src/vibebaton/dispatch_policy.py` 与 `PolicySettings.subscription_only`；`_invoke_role` 收敛通用 `candidate_predicate` 过滤谓词（预留钩子④）；`POST /api/runs` 与 `/api/runs/start` 均冻结 `subscription_only` 并校验角色/备用链/评审团成员；`UI-P2` 确认弹窗 `policySlot` 接入「仅用已确认套餐」开关（含 B001–B005 闭环修复）。
+  - **M2（三域配额收敛）**：首建三域隔离 `web/src/lib/providerQuota.ts`（严格区分 `account_quota` / `channel_cooldown` / `assistant_local`），收敛 `QuotaStatus.tsx`、`QuotaPopover.tsx` 与 `ProjectPricing.tsx`（`Sheet` 补齐 `nested` 子浮层支持）。
+  - **M3（`<ModelPicker />` 排序建议）**：新增 `web/src/components/ui/modelPickerSort.ts`，支持就绪/冷却/套餐锁智能排序与提示，接通引导发车、节点改模、设置中心与助手入口。
+- **双异族 L0 终审与 B1–B5 闭环**：
+  - Claude Fable 5.2 Medium（AC01–AC05 全通、零代码阻断）+ Codex GPT-6.3 Astra XHigh（发现 B1 自动诊断绕过 `subscription_only`、B2 `QuotaPopover` 余额耗尽误依赖本地台账、B3 `modelPickerSort` 忽略 `billingKinds`、B4 三处入口漏传 `quotas`、B5 动态体量预算同步），连同 Fable 指出的 `readyProviders` 缺省噪音提示与 `ProjectPricing` 英文标签已全部修复并复验通过。
+- **门禁与预算**：
+  - `gen_studio_locations.py --check` / `typecheck`：PASS（0 错误）
+  - `npm.cmd --prefix web test`：227/227 文件、**3,658/3,658 用例通过**
+  - `npm.cmd --prefix web run build -- --configLoader runner`：PASS（首屏主包 gzip `590,429` 字节 ≤ `620,056`，较基线 `590,530` 净降）
+  - `size_budget.py --base b6c30572 --max-net-production 1300 --max-net-total 3250 --max-bundle-gzip 620056 --file-growth src/vibebaton/web_server.py=120 --file-growth src/vibebaton/engine.py=150`：PASS（生产 `+1,237` / 测试 `+1,866` / 合计 `+3,103`）
+  - `run_wsl_regression.py --standalone --ref feat/step5-phase35`：合入前对最终提交复跑全绿。

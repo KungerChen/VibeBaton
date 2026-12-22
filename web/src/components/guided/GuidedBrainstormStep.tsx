@@ -371,6 +371,7 @@ export interface GuidedBrainstormStepProps extends Omit<LaunchShellProps, 'polic
   policySlot?: LaunchShellProps['policySlot'] | ((props: Omit<LaunchPolicySlotProps, 'locale' | 'onToggle'>) => React.ReactNode);
   subscriptionOnly?: boolean;
   onResetSubscriptionOnly?: () => void;
+  quotas?: readonly import('./QuotaStatus').QuotaRowInput[] | null;
   fallbacks?: LaunchLineupLike['fallbacks'];
   billingKinds?: LaunchLineupLike['billingKinds'];
   firstUse?: import('./GuidedWorkbench').FirstUseState;
@@ -738,7 +739,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
   onBusyChange,
   firstUse, onLastUsedSaved, lineupEditorRequested, onLineupEditorOpened, upgradeSession, upgradeClient,
   labLineup, carriedDraft, hints, onCarryDraft, onLabLineupApplied, defaultsVersion, providersVersion, configIsDefault = false, allowReplanLaunch = false, onOpenBudget, sceneTable = null, onSceneModeUpdated, onOpenSceneSettings, launchBlock = null,
-  launchResult, active = true, sceneOffer, policySlot, subscriptionOnly, onResetSubscriptionOnly, fallbacks, billingKinds, onOpenSetup, onOpenProviders,
+  launchResult, active = true, sceneOffer, policySlot, subscriptionOnly, onResetSubscriptionOnly, fallbacks, billingKinds, quotas, onOpenSetup, onOpenProviders,
   onLaunchStateChange,
   launchBlockCode, lineupDraftRef, checkReadiness, suppressPrimary = false,
   workspaceSwitchPending = false }:
@@ -1727,7 +1728,8 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
             <div className="guided-brainstorm__toolbar">
               <fieldset className="guided-brainstorm__model-controls" disabled={busy || !!pendingLaunch || !sessionReady}>
                 <L0ModelSwitcher models={models.models} selected={modelChoice} autoSelected={models.auto_selected}
-                  loading={modelsLoading} error={modelError} catalog={catalog} onChange={changeModel} onRetry={() => setModelsAttempt((value) => value + 1)} />
+                  loading={modelsLoading} error={modelError} catalog={catalog} quotas={quotas}
+                  onChange={changeModel} onRetry={() => setModelsAttempt((value) => value + 1)} />
               </fieldset>
               {started ? (
                 <button type="button" className="guided-brainstorm__restart" onClick={() => setConfirmRestart(true)} disabled={busy || !!pendingLaunch}>
@@ -1913,6 +1915,7 @@ function GuidedBrainstormBody({ locale, lineup, onLaunched, authUnverified = [],
         {shownRecommendation ? (
           <GuidedLaunchBar recommendation={shownRecommendation} lineup={selectedLineup} mode={mode}
             active={active} launchResult={confirmationResult} sceneOffer={sceneOffer}
+            quotas={quotas} subscriptionOnly={lock === true}
             policySlot={typeof policySlot === 'function'
               ? !revisionLaunch && policySlot({ summary, subscriptionOnly: lock === true, disabled: busy || !!pendingLaunch })
               : policySlot}

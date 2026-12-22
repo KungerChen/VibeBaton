@@ -227,7 +227,7 @@ export function ProjectPricing({ client, onClose, pendingChange, id, nested }: {
                   data-billing-domain={row.subscription ? 'subscription' : 'metered'}>
                   <code>{row.provider}</code>
                   <Badge variant={row.subscription ? 'secondary' : 'outline'}>
-                    {row.subscription ? '套餐' : '按量'}
+                    {row.subscription ? (locale === 'zh' ? '套餐' : 'Plan') : (locale === 'zh' ? '按量' : 'Metered')}
                   </Badge>
                   <span className="pricing-modal__quota-summary">{row.summary}</span>
                 </li>

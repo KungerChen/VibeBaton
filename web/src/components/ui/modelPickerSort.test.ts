@@ -14,7 +14,8 @@ test('费用锁优先于冷却，冷却优先于就绪，未知渠道沿用费�
   expect(classify('claude_sub')).toEqual({ rank: 2, hint: 'cooldown' });
   expect(classify('test_http')).toEqual({ rank: 3, hint: 'metered_locked' });
   expect(classify('unknown')).toEqual({ rank: 3, hint: 'metered_locked' });
-  expect(classifyOption({ provider: 'test_http' }, {})).toEqual({ rank: 1, hint: 'not_ready' });
+  expect(classifyOption({ provider: 'test_http' }, { readyProviders: [] })).toEqual({ rank: 1, hint: 'not_ready' });
+  expect(classifyOption({ provider: 'test_http' }, {})).toEqual({ rank: 0, hint: null });
 });
 
 test('缺省返回原数组，排序保留同级顺序与选项引用', () => {

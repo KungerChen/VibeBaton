@@ -1434,7 +1434,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
     const runId = shownRunId;
     return (
       <NodeModelEditor key={`${kind}:${id}`} locale={locale} current={nodeModelChoice(row)} options={shownNodeModels.options}
-        editable={shownNodeModels.editable && row.editable && liveEditable} onSave={(body) => saveNodeModel(runId, body)} />
+        quotas={topQuotas} editable={shownNodeModels.editable && row.editable && liveEditable} onSave={(body) => saveNodeModel(runId, body)} />
     );
   }
 
@@ -2461,7 +2461,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, subscriptionOnl
                   locale={locale}
                   active={launchActive} launchResult={launchResult} sceneOffer={sceneOffer} policySlot={policySlot}
                   {...projectPolicy} subscriptionOnly={subscriptionOnly ?? projectPolicy.subscriptionOnly}
-                  onResetSubscriptionOnly={onResetSubscriptionOnly}
+                  onResetSubscriptionOnly={onResetSubscriptionOnly} quotas={topQuotas}
                   onLaunchStateChange={setEffectiveLaunchState}
                   suppressPrimary={!active || primaryTarget !== 'brainstorm'}
                   lineup={lineup}
