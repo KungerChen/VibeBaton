@@ -1,10 +1,14 @@
 """审核职责分离。调用方提供发车检查和按事件顺序重建的账本。"""
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Literal, TypedDict
+from dataclasses import asdict, dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from . import model_catalog
+from .graph_schema import WorkflowGraph
+
+if TYPE_CHECKING:
+    from .config import BatonConfig
 
 POLICY_VALUES = ("relaxed", "default", "strict")
 EVENT_PREFIX = "review_separation_"
@@ -228,3 +232,131 @@ def make_candidate_predicate(
                          candidate_key=identity_key(provider, model, models=models), purpose=purpose).allowed
 
     return allowed
+
+
+def launch_activation(cfg: "BatonConfig", specs: Mapping[str, str], ready: Sequence[str],
+                      models: Models, subscription_only: bool) -> ActivationSnapshot:
+    lineup = {}
+    overrides = dict(specs)
+    for name in specs:
+        role, _ = cfg.resolve_role(name, overrides)
+        lineup[name] = [(role.provider, role.model), *((f.provider, f.model) for f in role.fallback)]
+    providers = {name: {"ready": name in ready, **({"billing_kind": p.billing_kind} if p.billing_kind else {})}
+                 for name, p in cfg.providers.items()}
+    return compute_activation(lineup, models=models, providers_cfg=providers, subscription_only=subscription_only)
+
+
+def _key(spec: str | None, models: Models) -> str:
+    if not spec:
+        return ""
+    provider, sep, model = spec.partition(":")
+    return identity_key(provider if sep else "", model if sep else spec, models=models)
+
+
+def trace_upstream_writers(graph: WorkflowGraph, node_id: str) -> list[str]:
+    """沿正向数据流回溯，穿过中间审核，保留专家升档路径。"""
+    parents: dict[str, list[str]] = {}
+    for edge in graph.edges:
+        if edge.source_handle != "escalate" and (edge.max_loops is not None or edge.target_handle == "fix"
+                                                 or edge.source_handle in ("fail", "minor_fix", "retry")):
+            continue
+        parents.setdefault(edge.target, []).append(edge.source)
+    types = {node.id: node.type for node in graph.nodes}
+    seen, pending, writers = set(), [node_id], []
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if types.get(current) == "worker_node":
+            writers.append(current)
+        if types.get(current) in ("reviewer_node", "gate_node", "merge_node", "router_node", "worker_node"):
+            pending.extend(parents.get(current, ()))
+    return sorted(writers)
+
+
+def build_graph_validate_payload(graph: WorkflowGraph | None, policy: str, specs: Mapping[str, str],
+                                 models: Models) -> dict[str, Any]:
+    nodes = []
+    if graph:
+        keys = {}
+        for n in graph.nodes:
+            model, provider = n.config.get("model"), n.config.get("provider")
+            if isinstance(model, str) and model and isinstance(provider, str):
+                keys[n.id] = identity_key(provider, model, models=models)
+            else:
+                keys[n.id] = _key(specs.get(n.role) if isinstance(n.role, str) else None, models)
+        for node in graph.nodes:
+            if node.type != "reviewer_node" or is_human_gate_role(node.role or ""):
+                continue
+            writers = trace_upstream_writers(graph, node.id)
+            if policy == "relaxed" or (policy == "default" and node.role != "milestone_reviewer"):
+                status = "unrestricted"
+            elif not writers or not keys[node.id] or not all(keys[w] for w in writers):
+                status = "unknown"
+            else:
+                status = "conflict" if any(keys[w] == keys[node.id] for w in writers) else "ok"
+            nodes.append(dict(node_id=node.id, upstream_writers=writers, status=status))
+    return dict(policy=policy, evaluated=graph is not None, nodes=nodes)
+
+
+def build_preview_payload(
+    policy: str, snapshot: ActivationSnapshot, changes: dict[str, Any], specs: Mapping[str, str],
+    tasks: list[dict], milestones: list[dict], events: list[dict], models: Models,
+) -> dict[str, Any]:
+    """changes 可为单次 PUT 内容或按节点 ID 索引的局部修改。仅本节点冲突禁选。"""
+    from . import diagnosis
+    from .run_queries import event_payload
+
+    rows = {row["id"]: (kind, row) for kind, group in (("task", tasks), ("milestone", milestones))
+            for row in group}
+    if "target_id" in changes and isinstance(changes["target_id"], str):
+        target = changes["target_id"]
+        kind = changes.get("node_kind")
+        if not isinstance(kind, str) or kind not in diagnosis.NODE_MODEL_FIELDS:
+            raise ValueError("Invalid node_kind")
+        if target not in rows or rows[target][0] != kind:
+            raise LookupError(f"Unknown {kind} {target!r}")
+        changes = {target: {k: v for k, v in changes.items() if k not in ("node_kind", "target_id")}}
+    for target, patch in changes.items():
+        if target not in rows or not isinstance(patch, dict) or any(
+            k not in diagnosis.NODE_MODEL_FIELDS[rows[target][0]] or (v is not None and not isinstance(v, str))
+            for k, v in patch.items()
+        ):
+            raise ValueError("Invalid node model changes")
+
+    ledger = WriterLedger()
+    assignments = []
+    local_writers: dict[str, set[str]] = {}
+    for target, (kind, row) in rows.items():
+        choice = {**asdict(diagnosis.node_models(events, kind, target)), **changes.get(target, {})}
+        task = kind == "task"
+        writer = _key((choice["execute_model"] or specs.get(row["current_role"])) if task
+                      else choice["fix_model"], models)
+        review = _key(choice["review_model"] or specs.get(row["reviewer_role"] if task else "milestone_reviewer"),
+                      models)
+        if task and writer:
+            ledger.records.append(WriterRecord("milestone", row["milestone_id"], writer, "execute", False))
+        local_writers[target] = {writer} if writer else set()
+        assignments.append(Assignment(target, kind, target, review, "review" if task else "milestone_reviewer",
+                                      writer or None))
+    for event in events:
+        if event["kind"] == "candidate_writer_recorded":
+            data = event_payload(event)
+            scope, target, key = data.get("scope"), data.get("target_id"), data.get("model_key")
+            if scope in ("task", "milestone") and isinstance(target, str) and isinstance(key, str) and key:
+                ledger.records.append(WriterRecord(scope, target, key,
+                                                   data.get("source", "execute"), data.get("integrated") is True))
+                if scope == "task" and target in local_writers:
+                    local_writers[target].add(key)
+    conflicts = find_unsatisfiable(policy, snapshot, ledger, assignments)
+    disabled: dict[str, dict[str, str]] = {}
+    reviewers = {item.node_id: item.candidate_key for item in assignments}
+    for item in assignments:
+        for key in sorted(local_writers[item.node_id]):
+            for reason in find_unsatisfiable(policy, snapshot, ledger, [replace(item, candidate_key=key)]):
+                disabled.setdefault(item.node_id, {})[key] = reason.detail
+    conflicts = [replace(c, kind="self_review") if reviewers[c.node_id] in disabled.get(c.node_id, {}) else c
+                 for c in conflicts]
+    return dict(policy=policy, active=snapshot.active, conflicts=[asdict(c) for c in conflicts],
+                alternatives={c.node_id: c.suggestions for c in conflicts}, disabled_reasons=disabled)
