@@ -17,7 +17,7 @@ import type { LiveRunSnapshot } from '../../types/graph';
 import { MarkdownInline, MarkdownView } from '../ui/MarkdownView';
 import { toArtifactMarkdown } from '../ui/markdown/artifact';
 import { browserStorage } from './ContextDrawer';
-import { LiveGate, runningGates, testSummary, type GateScope } from './GateActivity';
+import { LiveGate, runningGates, testSummary } from './GateActivity';
 import { localizeGuidedError } from './guidedErrors';
 import { LiveCallOutput } from './LiveCallOutput';
 import { RelaySwimlanes } from './RelaySwimlanes';
@@ -49,17 +49,6 @@ export const LANDING_IDS = [
   'run.signoff.dock.gates',
   'run.signoff.dock.relay',
 ] as const;
-
-const DOCK_TAB_BY_LANDING: Readonly<Record<(typeof LANDING_IDS)[number], DockTab>> = {
-  'run.build.dock.timeline': 'timeline',
-  'run.build.dock.terminal': 'terminal',
-  'run.build.dock.gates': 'gates',
-  'run.build.dock.relay': 'relay',
-  'run.signoff.dock.timeline': 'timeline',
-  'run.signoff.dock.terminal': 'terminal',
-  'run.signoff.dock.gates': 'gates',
-  'run.signoff.dock.relay': 'relay',
-};
 
 /** The tab buttons on screen; a landing can only highlight a button that is rendered. */
 const tabButtons = new Map<DockTab, HTMLButtonElement>();
@@ -98,14 +87,10 @@ function readDockHeight(): number {
 }
 
 function maxDockHeight(dockEl: HTMLElement | null): number {
-  const container = dockEl?.closest?.('.guided-workbench__body');
-  if (container && container.clientHeight > 0) {
-    return Math.max(MIN_DOCK_HEIGHT_PX, Math.min(MAX_DOCK_HEIGHT_PX, Math.floor(container.clientHeight - 160)));
-  }
-  if (typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0) {
-    return Math.max(MIN_DOCK_HEIGHT_PX, Math.min(MAX_DOCK_HEIGHT_PX, Math.floor(window.innerHeight * 0.7)));
-  }
-  return MAX_DOCK_HEIGHT_PX;
+  const available = dockEl?.closest?.('.guided-workbench__body')?.clientHeight ?? 0;
+  if (available > 0) return clampDockHeight(Math.floor(available - 160));
+  const viewport = typeof window === 'undefined' ? 0 : window.innerHeight;
+  return viewport > 0 ? clampDockHeight(Math.floor(viewport * 0.7)) : MAX_DOCK_HEIGHT_PX;
 }
 
 function remember(key: string, value: string) {
@@ -218,10 +203,7 @@ function setArtifactRecord(
   return next;
 }
 
-type GateSelection =
-  | { kind: 'live'; scope: GateScope; targetId: string; eventId: number }
-  | { kind: 'receipt'; eventId: number }
-  | null;
+type GateSelection = { kind: 'live' | 'receipt'; eventId: number } | null;
 
 const gateUiCopy = {
   en: {
@@ -241,15 +223,19 @@ const gateUiCopy = {
 } as const;
 
 const dockResizeCopy = {
-  en: {
-    label: 'Resize bottom panel',
-    hint: 'Drag to resize, double-click to reset',
-  },
-  zh: {
-    label: '调整底部面板高度',
-    hint: '拖拽调整高度，双击恢复默认',
-  },
+  en: { label: 'Resize bottom panel', hint: 'Drag to resize, double-click to reset' },
+  zh: { label: '调整底部面板高度', hint: '拖拽调整高度，双击恢复默认' },
 } as const;
+
+/** The one action beside the latest event. The workbench decides what it is; the dock only shows it. */
+export interface DockAction {
+  label: string;
+  /** Whether it is the main button of the whole screen. */
+  primary: boolean;
+  /** Why it cannot be used now; it then stays focusable, says so and does nothing. */
+  disabledReason?: string;
+  onAct(): void;
+}
 
 export interface BottomDockProps {
   runId: string;
@@ -268,6 +254,7 @@ export interface BottomDockProps {
   /** Reads the live log of one running gate command. */
   loadGateLog?: (runId: string, logKey: string) => Promise<GateLiveLog>;
   nowSec?: number;
+  action?: DockAction | null;
 }
 
 /**
@@ -276,7 +263,7 @@ export interface BottomDockProps {
  */
 export function BottomDock({
   runId, snapshot, receipts, receiptsFailed = false, locale, signOff = false, syncStatus, reconnecting, loadArtifact, loadRelayTimeline,
-  loadLiveOutput, loadGateLog, nowSec,
+  loadLiveOutput, loadGateLog, nowSec, action,
 }: BottomDockProps) {
   const messages = MESSAGES[locale];
   const copy = messages.guided.dock;
@@ -305,7 +292,10 @@ export function BottomDock({
   const prevRunningCallIdsRef = useRef<Set<number>>(new Set());
   const liveAsk = useRef(0);
   const timeline = useRef<HTMLOListElement>(null);
-  const followTimeline = useRef(true);
+  // Events that arrived since the user scrolled up; null while the timeline follows the newest one.
+  const [unread, setUnread] = useState<number | null>(null);
+  // The newest event already counted. IDs, not the list length: a full list drops its oldest events.
+  const countedTo = useRef<number | null>(null);
   const events = snapshot.events;
   const latest = events.at(-1);
   const latestId = latest?.id;
@@ -335,7 +325,7 @@ export function BottomDock({
   useEffect(() => {
     const unregister = LANDING_IDS.map((locationId) => registerLanding(locationId, ({ route }) =>
       route.view === 'run' && route.runId === runId
-        ? landDockTab(DOCK_TAB_BY_LANDING[locationId])
+        ? landDockTab(locationId.split('.').at(-1) as DockTab)
         : 'pending'));
     notifyLandingData();
     return () => { for (const remove of unregister) remove(); };
@@ -343,14 +333,21 @@ export function BottomDock({
 
   // The timeline opens at the newest event. This also retries a landing that waited for the dock
   // to mount or for its collapsed tabs to render.
-  useEffect(() => { followTimeline.current = true; notifyLandingData(); }, [open, tab]);
+  useEffect(() => { followTimeline(); notifyLandingData(); }, [open, tab, runId]);
 
   // Keep the newest event in view while the timeline is open, unless the user scrolled up to read.
   useEffect(() => {
-    if (open && tab === 'timeline' && timeline.current && followTimeline.current) {
+    if (!open || tab !== 'timeline' || !timeline.current) return;
+    const counted = countedTo.current;
+    if (counted === null) {
       timeline.current.scrollTop = timeline.current.scrollHeight;
+      return;
     }
-  }, [open, tab, events]);
+    const added = events.filter((event) => Number(event.id) > counted).length;
+    if (!added) return;
+    countedTo.current = newestEventId();
+    setUnread((count) => (count ?? 0) + added);
+  }, [open, tab, runId, events]);
 
   useEffect(() => {
     if (!open || tab !== 'relay' || !loadRelayTimeline) return;
@@ -368,10 +365,7 @@ export function BottomDock({
     const prevRunning = prevRunningRef.current;
     prevRunningRef.current = activeGates;
     for (const prev of prevRunning) {
-      const stillRunning = activeGates.some(
-        (g) => g.scope === prev.scope && g.target_id === prev.target_id && g.event_id === prev.event_id,
-      );
-      if (stillRunning) continue;
+      if (activeGates.some((g) => g.event_id === prev.event_id)) continue;
       const completed = sortedReceipts.find(r => closesGate(r, prev));
       if (completed) {
         const verdict = receiptView(completed, locale).label;
@@ -379,17 +373,13 @@ export function BottomDock({
       }
     }
     if (gateSelection?.kind === 'live') {
-      const stillLive = activeGates.some(
-        (g) => g.scope === gateSelection.scope && g.target_id === gateSelection.targetId && g.event_id === gateSelection.eventId,
-      );
-      if (!stillLive) {
+      if (!activeGates.some((g) => g.event_id === gateSelection.eventId)) {
         const start = prevRunning.find(g => g.event_id === gateSelection.eventId);
         const match = start && sortedReceipts.find(r => closesGate(r, start));
         setGateSelection(match ? { kind: 'receipt', eventId: match.event_id } : null);
       }
     } else if (!gateSelectionLocked && activeGates.length > 0) {
-      const top = activeGates[0];
-      setGateSelection({ kind: 'live', scope: top.scope, targetId: top.target_id, eventId: top.event_id });
+      setGateSelection({ kind: 'live', eventId: activeGates[0].event_id });
     }
   }, [activeGates, sortedReceipts, gateSelection, gateSelectionLocked, gateCopy, locale, relay.handoff.scopes]);
 
@@ -410,6 +400,38 @@ export function BottomDock({
     if (finished?.artifactKey) finishLiveCall(finished);
   });
   useEffect(() => () => { liveAsk.current += 1; }, []);
+
+  function newestEventId() {
+    return events.reduce((newest, event) => Math.max(newest, Number(event.id) || 0), 0);
+  }
+
+  function followTimeline() {
+    countedTo.current = null;
+    setUnread(null);
+  }
+
+  function handleTimelineScroll(list: HTMLOListElement) {
+    if (list.scrollHeight - list.scrollTop - list.clientHeight <= TIMELINE_FOLLOW_PX) followTimeline();
+    else if (countedTo.current === null) {
+      countedTo.current = newestEventId();
+      setUnread(0);
+    }
+  }
+
+  function showNewestEvent() {
+    followTimeline();
+    const list = timeline.current;
+    if (!list) return;
+    list.scrollTop = list.scrollHeight;
+    // The pressed button goes away; keep the keyboard in the list it belonged to.
+    list.focus({ preventScroll: true });
+  }
+
+  function pickGate(kind: 'live' | 'receipt', eventId: number) {
+    setGateSelection({ kind, eventId });
+    setGateSelectionLocked(true);
+    setGateDetailOpen(true);
+  }
 
   function toggle() {
     setDock({ open: !open, tab });
@@ -452,24 +474,11 @@ export function BottomDock({
   }
 
   function handleResizeKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const maxHeight = maxDockHeight(dockRef.current);
-    let next: number;
-    switch (event.key) {
-      case 'ArrowUp':
-        next = bodyHeight + DOCK_KEYBOARD_STEP_PX;
-        break;
-      case 'ArrowDown':
-        next = bodyHeight - DOCK_KEYBOARD_STEP_PX;
-        break;
-      case 'Home':
-        next = MIN_DOCK_HEIGHT_PX;
-        break;
-      case 'End':
-        next = maxHeight;
-        break;
-      default:
-        return;
-    }
+    const next = ({
+      ArrowUp: bodyHeight + DOCK_KEYBOARD_STEP_PX, ArrowDown: bodyHeight - DOCK_KEYBOARD_STEP_PX,
+      Home: MIN_DOCK_HEIGHT_PX, End: maxDockHeight(dockRef.current),
+    } as Partial<Record<string, number>>)[event.key];
+    if (next === undefined) return;
     event.preventDefault();
     updateBodyHeight(next);
   }
@@ -572,11 +581,8 @@ export function BottomDock({
     return (
       <>
         {events.length ? (
-          <ol ref={timeline} className="bottom-dock__scroll bottom-dock__timeline" aria-label={messages.inspector.eventLogAria}
-            onScroll={(event) => {
-              const list = event.currentTarget;
-              followTimeline.current = list.scrollHeight - list.scrollTop - list.clientHeight <= TIMELINE_FOLLOW_PX;
-            }}>
+          <ol ref={timeline} tabIndex={-1} className="bottom-dock__scroll bottom-dock__timeline"
+            aria-label={messages.inspector.eventLogAria} onScroll={(event) => handleTimelineScroll(event.currentTarget)}>
             {events.map((event, index) => {
               const item = describe(event);
               return (
@@ -596,6 +602,11 @@ export function BottomDock({
             })}
           </ol>
         ) : <p className="bottom-dock__muted">{copy.noEvents}</p>}
+        {events.length && unread !== null ? (
+          <button type="button" className="bottom-dock__unread" aria-label={copy.newestEvent(unread)} onClick={showNewestEvent}>
+            ↓ {unread}
+          </button>
+        ) : null}
       </>
     );
   }
@@ -634,11 +645,8 @@ export function BottomDock({
   }
 
   function gatesPanel() {
-    const resolvedLive = gateSelection?.kind === 'live'
-      ? activeGates.find(
-          (g) => g.scope === gateSelection.scope && g.target_id === gateSelection.targetId && g.event_id === gateSelection.eventId,
-        ) ?? (!gateSelectionLocked ? activeGates[0] : undefined)
-      : (!gateSelectionLocked ? activeGates[0] : undefined);
+    const resolvedLive = activeGates.find((g) => gateSelection?.kind === 'live' && g.event_id === gateSelection.eventId)
+      ?? (gateSelectionLocked ? undefined : activeGates[0]);
     const resolvedReceipt = resolvedLive
       ? undefined
       : gateSelectionLocked && gateSelection?.kind === 'receipt'
@@ -657,18 +665,10 @@ export function BottomDock({
           <div className="bottom-dock__terminal bottom-dock__gates" data-detail-open={gateDetailOpen ? 'true' : 'false'}>
             <ul className="bottom-dock__scroll bottom-dock__calls bottom-dock__gate-list">
               {activeGates.map((gate) => {
-                const selected = resolvedLive?.scope === gate.scope
-                  && resolvedLive.target_id === gate.target_id
-                  && resolvedLive.event_id === gate.event_id;
                 return (
                   <li key={`live-${gate.scope}-${gate.target_id}-${gate.event_id}`} data-field="gate-live-row">
                     <button type="button" className="bottom-dock__call bottom-dock__gate-row"
-                      aria-pressed={selected}
-                      onClick={() => {
-                        setGateSelection({ kind: 'live', scope: gate.scope, targetId: gate.target_id, eventId: gate.event_id });
-                        setGateSelectionLocked(true);
-                        setGateDetailOpen(true);
-                      }}>
+                      aria-pressed={resolvedLive?.event_id === gate.event_id} onClick={() => pickGate('live', gate.event_id)}>
                       <span className="bottom-dock__gate-live-dot" aria-hidden="true" />
                       <strong className="bottom-dock__gate-live-label">{gateCopy.running}</strong>
                       <span>{relay.handoff.scopes[gate.scope]}</span>
@@ -681,17 +681,12 @@ export function BottomDock({
               })}
               {history.map(({ receipt, flag, label, suffix }) => {
                 const environmentError = receipt.environment_error;
-                const selected = resolvedReceipt?.event_id === receipt.event_id;
                 return (
                   <li data-field="receipt" data-passed={flag} key={receipt.event_id}
                     data-gate-environment-error={environmentError ? 'true' : undefined}>
                     <button type="button" className="bottom-dock__call bottom-dock__gate-row"
-                      aria-pressed={selected}
-                      onClick={() => {
-                        setGateSelection({ kind: 'receipt', eventId: receipt.event_id });
-                        setGateSelectionLocked(true);
-                        setGateDetailOpen(true);
-                      }}>
+                      aria-pressed={resolvedReceipt?.event_id === receipt.event_id}
+                      onClick={() => pickGate('receipt', receipt.event_id)}>
                       <strong className={'bottom-dock__' + suffix}>
                         {label}
                       </strong>
@@ -746,22 +741,17 @@ export function BottomDock({
 
   function relayPanel() {
     const current = relayState?.runId === runId ? relayState : null;
-    return (
-      <>
-        {current?.timeline ? <RelaySwimlanes locale={locale} timeline={current.timeline} />
-          : !loadRelayTimeline || current ? <p className="bottom-dock__error" role="alert">{copy.relayFailed}</p>
-            : <p className="bottom-dock__muted" role="status">{relay.handoff.loading}</p>}
-      </>
-    );
+    if (current?.timeline) return <RelaySwimlanes locale={locale} timeline={current.timeline} />;
+    return !loadRelayTimeline || current ? <p className="bottom-dock__error" role="alert">{copy.relayFailed}</p>
+      : <p className="bottom-dock__muted" role="status">{relay.handoff.loading}</p>;
   }
 
-  const activeNote = tab === 'timeline'
-    ? copy.timelineLimit(LIVE_EVENT_LIMIT)
-    : tab === 'terminal'
-      ? copy.terminalNote(LIVE_EVENT_LIMIT)
-      : tab === 'gates'
-        ? copy.gatesNote
-        : copy.relayNote;
+  const activeNote = {
+    timeline: copy.timelineLimit(LIVE_EVENT_LIMIT), terminal: copy.terminalNote(LIVE_EVENT_LIMIT),
+    gates: copy.gatesNote, relay: copy.relayNote,
+  }[tab];
+  const runningCount: Partial<Record<DockTab, number>> = { terminal: runningIds.size, gates: activeGates.length };
+  const progress = [reconnecting && messages.inspector.reconnecting, syncStatus === 'loading' && messages.inspector.runSyncing];
 
   const latestItem = latest ? describe(latest) : null;
   const latestSummary = !signOff && latest?.kind !== 'gate_receipt' && latestItem?.rawDetail && latestItem.rawDetail !== latestItem.summary
@@ -810,14 +800,27 @@ export function BottomDock({
           ) : <span className="bottom-dock__muted">{copy.noEvents}</span>}
         </p>
         <span className="bottom-dock__status">
-          {reconnecting ? <span className="bottom-dock__badge bottom-dock__badge--progress" role="status">{messages.inspector.reconnecting}</span> : null}
-          {syncStatus === 'loading' ? <span className="bottom-dock__badge bottom-dock__badge--progress" role="status">{messages.inspector.runSyncing}</span> : null}
+          {progress.map((label) => label && (
+            <span key={label} className="bottom-dock__badge bottom-dock__badge--progress" role="status">{label}</span>
+          ))}
           {syncStatus === 'error' ? (
             <span className="bottom-dock__badge bottom-dock__badge--error" role="status" title={messages.inspector.runSyncFailed}>
               {messages.inspector.runSyncFailed}
             </span>
           ) : null}
         </span>
+        {action ? (
+          <>
+            <button type="button" className="bottom-dock__action" data-primary={action.primary ? 'true' : undefined}
+              aria-disabled={action.disabledReason ? true : undefined} title={action.disabledReason}
+              aria-describedby={action.disabledReason ? `${id}-action-reason` : undefined}
+              onClick={() => { if (!action.disabledReason) action.onAct(); }}>
+              {action.label}
+            </button>
+            {action.disabledReason
+              ? <span id={`${id}-action-reason`} className="bottom-dock__sr-only">{action.disabledReason}</span> : null}
+          </>
+        ) : null}
         <button type="button" className="bottom-dock__toggle" aria-expanded={open} aria-controls={`${id}-body`} onClick={toggle}>
           {open ? copy.collapse : copy.expand}
         </button>
@@ -834,14 +837,9 @@ export function BottomDock({
                   }}
                   aria-controls={`${id}-panel`} data-tab={item} className="bottom-dock__tab" onClick={() => choose(item)}>
                   {copy.tabs[item]}
-                  {item === 'terminal' && runningIds.size > 0 ? (
-                    <span className="bottom-dock__tab-count" aria-label={gateCopy.runningBadge(runningIds.size)}>
-                      {runningIds.size}
-                    </span>
-                  ) : null}
-                  {item === 'gates' && activeGates.length > 0 ? (
-                    <span className="bottom-dock__tab-count" aria-label={gateCopy.runningBadge(activeGates.length)}>
-                      {activeGates.length}
+                  {runningCount[item] ? (
+                    <span className="bottom-dock__tab-count" aria-label={gateCopy.runningBadge(runningCount[item])}>
+                      {runningCount[item]}
                     </span>
                   ) : null}
                 </button>

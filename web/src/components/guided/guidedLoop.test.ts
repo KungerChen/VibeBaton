@@ -10,7 +10,6 @@ import { createAssistantStore } from '../assistant/assistantStore';
 import type { CardView, ConfirmCardResult } from '../assistant/types';
 import { GuidedBrainstormStep } from './GuidedBrainstormStep';
 import { GuidedSetupStep } from './GuidedSetupStep';
-import { GuidedSignOffPanel } from './GuidedSignOffPanel';
 import type { GuidedSessionState } from './useGuidedSession';
 import { TestDocument, TestElement, TestNode, propsOf } from '../../testSupport/reactDom';
 import { GuidedWorkbench, startReplannedRevision, useGuidedWorkbenchView, type GuidedWorkbenchProps } from './GuidedWorkbench';
@@ -99,7 +98,7 @@ describe('Guided loop integration', () => {
 
   test('restored sign-off receives revision and rollback routes from the host', async () => {
     await mount(session('signoff'), { run: { id: 'run-a', status: 'READY_FOR_FINAL_GATE' }, milestones: [], tasks: [], events: [], quotas: [] });
-    const panel = elements(view).find((node) => node.type === GuidedSignOffPanel);
+    const panel = elements(view).find((node) => 'lineageLoader' in node.props && 'finalizer' in node.props);
     assert(panel);
     expect(panel.props.priorRfc).toBe('# Blueprint');
     expect(panel.props.onRequestRevision).toEqual(expect.any(Function));
@@ -287,6 +286,8 @@ describe('mounted four-stage loop', () => {
         liveSnapshot: snapshot, onFollowRun: follow, lockGuidedSessionRef });
     }
     await act(async () => { root!.render(createElement(Host)); });
+    // Sign-Off loads its page on demand; no test here depends on which one loaded it first.
+    await act(async () => { await vi.dynamicImportSettled(); });
   }
   async function unmount() { await act(async () => { root?.unmount(); }); root = undefined; }
   function byClass(name: string) {

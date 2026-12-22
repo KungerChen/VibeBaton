@@ -19,6 +19,17 @@ vi.mock('../components/CanvasWorkspace', async (load) => ({
   CanvasWorkspace: () => null,
 }));
 
+// The sign-off chunk arrives only when a test lets it.
+const signOffChunk = vi.hoisted(() => {
+  let release!: () => void;
+  const arrived = new Promise<void>((resolve) => { release = resolve; });
+  return { arrived, release };
+});
+vi.mock('../components/guided/GuidedSignOffPanel', async (load) => {
+  await signOffChunk.arrived;
+  return load<typeof import('../components/guided/GuidedSignOffPanel')>();
+});
+
 const snapshot: LiveRunSnapshot = {
   run: { id: 'r1', status: 'RUNNING' },
   milestones: [{ id: 'M1', status: 'RUNNING' }],
@@ -257,5 +268,27 @@ test('an export-case address waits for the lazy dialog, highlights it and is con
   const [body] = collectElements(container, (el) => el.className.includes('transfer-export-case-body'));
   expect(body?.getAttribute('data-location-highlight')).toBe('true');
   expect(location.hash).toBe('#/run/r1/build');
+  expect(replaceState).toHaveBeenCalledOnce();
+});
+
+test('a sign-off address waits for the lazy page, highlights its section and is consumed once', async () => {
+  const { container, location, render, replaceState } = setup('#/run/r1/signoff?section=evidence');
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/api/health') return Response.json({ status: 'ok' });
+    if (path === '/api/guided/session') return Response.json({ session: { ...session, active_stage: 'signoff' } });
+    if (path === '/api/runs/r1') return Response.json({ ...snapshot, run: { id: 'r1', status: 'READY_FOR_FINAL_GATE' } });
+    return new Response(null, { status: 404 });
+  });
+  const section = () => collectElements(container, (el) => el.getAttribute('id') === 'signoff-evidence')[0];
+  await render(createElement(App));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(collectElements(container, (el) => el.getAttribute('data-step') === 'signoff')).toHaveLength(1);
+  expect(section()).toBeUndefined();
+  expect(location.hash).toBe('#/run/r1/signoff?section=evidence');
+
+  signOffChunk.release();
+  await act(async () => { await vi.dynamicImportSettled(); });
+  expect(section()?.getAttribute('data-location-highlight')).toBe('true');
+  expect(location.hash).toBe('#/run/r1/signoff');
   expect(replaceState).toHaveBeenCalledOnce();
 });

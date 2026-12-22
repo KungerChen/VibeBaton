@@ -7,7 +7,7 @@ import { formatReportedUsd } from '../inspector/billingFormat';
 import { Button } from '../ui/button';
 import { MarkdownView } from '../ui/MarkdownView';
 import { Modal } from '../ui/Modal';
-import { currentDiagnosis } from './failureDiagnosis';
+import { currentDiagnosis, diagnosisStatusText } from './failureDiagnosis';
 import { BrainstormTurn } from './GuidedBrainstormStep';
 import { localizeGuidedError } from './guidedErrors';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
@@ -19,24 +19,6 @@ function formatWhen(value: number | string | null | undefined, locale: Locale, f
     return new Date(value * 1000).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US');
   }
   return typeof value === 'string' && value ? value : fallback;
-}
-
-/** What the drawer and the dialog say about the current diagnosis before, or instead of, its result. */
-export function diagnosisStatusText(
-  data: Pick<RunDiagnosisResponse, 'diagnoses' | 'current_id' | 'skipped'> | null,
-  load: 'loading' | 'ready' | 'error',
-  locale: Locale,
-): string | null {
-  const copy = MESSAGES[locale].guided.m3.diagnosis;
-  const reasons: Record<string, string> = copy.reasons;
-  const entry = currentDiagnosis(data);
-  const reasonOf = (reason: string | null | undefined) => (reason ? reasons[reason] : undefined);
-  // A skip of the current failure outranks a diagnosis of an earlier one.
-  if (data?.skipped && (!entry || entry.superseded)) return [copy.skipped, reasonOf(data.skipped.reason)].filter(Boolean).join(' ');
-  if (!entry) return load === 'loading' ? copy.loading : load === 'error' ? copy.loadFailed : copy.none;
-  if (entry.status === 'running') return copy.running;
-  if (entry.status === 'failed') return [copy.failedStatus, reasonOf(entry.reason)].filter(Boolean).join(' ');
-  return entry.superseded ? copy.superseded : null;
 }
 
 function FactsTable({ facts, locale }: { facts: DiagnosisFacts; locale: Locale }) {

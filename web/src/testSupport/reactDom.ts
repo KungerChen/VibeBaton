@@ -159,6 +159,11 @@ export class TestElement extends TestNode {
     const selectors = selector.split(',').map((part) => part.trim());
     return collectElements(this, (el) => el !== this && selectors.some((part) => el.matchesCompound(part)));
   }
+  /** This element and its descendants with a tag name, in document order; `'*'` matches any tag. */
+  findAll(tag: string, predicate: (el: TestElement) => boolean = () => true): TestElement[] {
+    return collectElements(this, (el) => (tag === '*' || el.tagName === tag.toUpperCase()) && predicate(el));
+  }
+  find(tag: string, predicate?: (el: TestElement) => boolean): TestElement | undefined { return this.findAll(tag, predicate)[0]; }
   compareDocumentPosition(other: TestNode): number {
     if (other === this) return 0;
     const ancestors = (node: TestNode) => {
