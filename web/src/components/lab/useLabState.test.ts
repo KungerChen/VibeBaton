@@ -1,48 +1,12 @@
 import { act, createElement } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { BatonApiClient, type ApiMode } from '../../api/client';
 import { flagship_4tier, presetToItem, starter_2tier } from '../../data/presets';
 import { simulateGraph, validateGraph } from '../../engine/localSimulator';
 import { buildShareUrl } from '../../engine/shareUrl';
 import { createRunStore } from '../../state/runStore';
+import { mount, unmountAll } from '../../testSupport/reactDom';
 import { useLabState } from './useLabState';
-
-function createTestContainer() {
-  const doc = {
-    createElement: (tag: string) => new TestNode(tag),
-    createElementNS: (_ns: string, tag: string) => new TestNode(tag),
-    createTextNode: (text: string) => new TestNode('#text', text),
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  class TestNode {
-    readonly nodeType: number;
-    readonly ownerDocument = doc;
-    readonly children: TestNode[] = [];
-    readonly style: Record<string, string> = {};
-    readonly attrs = new Map<string, string>();
-    parentNode: TestNode | null = null;
-    constructor(readonly tagName: string, public textContent = '') {
-      this.nodeType = tagName === '#text' ? 3 : 1;
-    }
-    addEventListener() {}
-    removeEventListener() {}
-    setAttribute(k: string, v: string) { this.attrs.set(k, v); }
-    removeAttribute(k: string) { this.attrs.delete(k); }
-    appendChild(c: TestNode) { this.insertBefore(c, null); }
-    insertBefore(c: TestNode, s: TestNode | null) {
-      const idx = s ? this.children.indexOf(s) : this.children.length;
-      this.children.splice(idx, 0, c);
-      c.parentNode = this;
-    }
-    removeChild(c: TestNode) {
-      this.children.splice(this.children.indexOf(c), 1);
-      c.parentNode = null;
-    }
-  }
-  return new TestNode('DIV');
-}
 
 function createSpyLabClient() {
   const client = new BatonApiClient();
@@ -60,32 +24,14 @@ function createSpyLabClient() {
 }
 
 describe('useLabState isolation, persistence, and recipe hash loading', () => {
-  let root: Root | undefined;
-
   afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
-  function stubNodeGlobals() {
-    const storage = new Map<string, string>();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', {
-      HTMLIFrameElement: class HTMLIFrameElement {},
-      localStorage: {
-        getItem: (k: string) => storage.get(k) ?? null,
-        setItem: (k: string, v: string) => { storage.set(k, v); },
-        removeItem: (k: string) => { storage.delete(k); },
-      },
-    });
-  }
-
   test('Lab actions leave live runStore untouched and call only read-only LabClient methods', async () => {
     vi.useFakeTimers();
-    stubNodeGlobals();
-
     const client = createSpyLabClient();
     const liveOrWriteMethods = [
       vi.spyOn(client, 'listRuns'),
@@ -114,12 +60,7 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
       return null;
     }
 
-    const container = createTestContainer();
-    root = createRoot(container as unknown as HTMLElement);
-
-    await act(async () => {
-      root!.render(createElement(Probe, { active: true }));
-    });
+    await mount(createElement(Probe, { active: true }));
 
     await act(async () => {
       await lab.onSelectPreset('flagship_4tier');
@@ -152,7 +93,6 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
 
   test('switches the unsupported escalation to the flagship graph and starts replaying the specialist handoff', async () => {
     vi.useFakeTimers();
-    stubNodeGlobals();
     const client = createSpyLabClient();
     const onToast = vi.fn();
     let lab!: ReturnType<typeof useLabState>;
@@ -160,8 +100,7 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
       lab = useLabState({ client, onToast, apiMode: 'local', active: true, locale: 'en' });
       return null;
     }
-    root = createRoot(createTestContainer() as unknown as HTMLElement);
-    await act(async () => { root!.render(createElement(Probe)); });
+    await mount(createElement(Probe));
     expect(lab.graph.id).toBe('starter_2tier');
     await act(async () => lab.onScenarioSelect('escalate'));
     expect(lab.scenarioSupport.escalate.supported).toBe(false);
@@ -175,8 +114,6 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
   });
 
   test('preserves Lab sketch across active=false -> active=true and loads #recipe= hashes offline', async () => {
-    stubNodeGlobals();
-
     const client = createSpyLabClient();
     const onToast = vi.fn();
     let lab!: ReturnType<typeof useLabState>;
@@ -201,12 +138,7 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
       return null;
     }
 
-    const container = createTestContainer();
-    root = createRoot(container as unknown as HTMLElement);
-
-    await act(async () => {
-      root!.render(createElement(Probe, { active: true }));
-    });
+    const { render } = await mount(createElement(Probe, { active: true }));
 
     const targetNodeId = lab.graph.nodes[0].id;
     const editedLabel = 'Preserved Lab Draft Label';
@@ -214,31 +146,23 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
       lab.onUpdateNode(targetNodeId, { label: editedLabel });
     });
 
-    await act(async () => {
-      root!.render(createElement(Probe, { active: false }));
-    });
-    await act(async () => {
-      root!.render(createElement(Probe, { active: true }));
-    });
+    await render(createElement(Probe, { active: false }));
+    await render(createElement(Probe, { active: true }));
 
     expect(lab.graph.nodes.find((node) => node.id === targetNodeId)?.label).toBe(editedLabel);
 
-    act(() => root!.unmount());
+    unmountAll();
 
     // Valid #recipe= hash loads in offline/demo mode.
     const validHash = new URL(buildShareUrl(flagship_4tier, 'http://localhost:8765/')).hash;
-    const container2 = createTestContainer();
-    root = createRoot(container2 as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(Probe, {
-        active: true,
-        apiMode: 'demo',
-        sharedRecipeHash: validHash,
-      }));
-    });
+    await mount(createElement(Probe, {
+      active: true,
+      apiMode: 'demo',
+      sharedRecipeHash: validHash,
+    }));
     expect(lab.graph.id).toBe(flagship_4tier.id);
 
-    act(() => root!.unmount());
+    unmountAll();
 
     // Malformed #recipe= hash triggers an error toast.
     const toastMalformed = vi.fn();
@@ -253,17 +177,12 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
       });
       return null;
     }
-    const container3 = createTestContainer();
-    root = createRoot(container3 as unknown as HTMLElement);
-    await act(async () => {
-      root!.render(createElement(ProbeMalformed));
-    });
+    await mount(createElement(ProbeMalformed));
     expect(toastMalformed).toHaveBeenCalledWith(expect.any(String), 'err');
   });
 
   test('requests review separation evaluation and stores the top-level response state', async () => {
     vi.useFakeTimers();
-    stubNodeGlobals();
     const reviewSeparation = {
       policy: 'strict' as const,
       evaluated: true,
@@ -292,8 +211,7 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
       lab = useLabState({ client, apiMode: 'local', active: true, locale: 'en', onToast });
       return null;
     }
-    root = createRoot(createTestContainer() as unknown as HTMLElement);
-    await act(async () => { root!.render(createElement(Probe)); });
+    await mount(createElement(Probe));
     await act(async () => { await vi.advanceTimersByTimeAsync(301); });
 
     expect(lab.reviewSeparation).toEqual(reviewSeparation);
@@ -308,7 +226,6 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
 
   test('demo mode reports review separation as not evaluated without server requests', async () => {
     vi.useFakeTimers();
-    stubNodeGlobals();
     const fetchImpl = vi.fn<typeof fetch>();
     const client = new BatonApiClient('', fetchImpl);
     const onToast = vi.fn();
@@ -317,8 +234,7 @@ describe('useLabState isolation, persistence, and recipe hash loading', () => {
       lab = useLabState({ client, apiMode: 'demo', active: true, locale: 'en', onToast });
       return null;
     }
-    root = createRoot(createTestContainer() as unknown as HTMLElement);
-    await act(async () => { root!.render(createElement(Probe)); });
+    await mount(createElement(Probe));
     await act(async () => { await vi.advanceTimersByTimeAsync(301); });
 
     expect(lab.reviewSeparation).toEqual({ evaluated: false });

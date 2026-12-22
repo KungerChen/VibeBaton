@@ -1,9 +1,9 @@
 import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import type { DiagnosisFacts, RunDiagnosisEntry, RunDiagnosisResponse } from '../../api/diagnosis';
 import { MESSAGES, type Locale } from '../../i18n/messages';
+import { mount, unmountAll } from '../../testSupport/reactDom';
 import { Modal } from '../ui/Modal';
 import { FailureDiagnosisDialog, type FailureDiagnosisDialogProps } from './FailureDiagnosisDialog';
 import { L0ModelSwitcher } from './L0ModelSwitcher';
@@ -154,23 +154,17 @@ function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
 }
 
 describe('mounted diagnosis dialog', () => {
-  let root: Root | undefined;
   afterEach(() => {
-    act(() => root?.unmount());
-    root = undefined;
+    unmountAll();
     vi.unstubAllGlobals();
   });
 
-  async function mount(extra: Partial<FailureDiagnosisDialogProps>) {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
+  async function mountDialog(extra: Partial<FailureDiagnosisDialogProps>) {
     let view: ReactNode = null;
     const full = props(extra);
     function Probe() { view = FailureDiagnosisDialog(full); return null; }
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    root = createRoot(container as unknown as HTMLElement);
-    await act(async () => { root!.render(createElement(Probe)); });
-    return { full, tree: () => elements(view) };
+    const { unmount } = await mount(createElement(Probe));
+    return { full, tree: () => elements(view), unmount };
   }
 
   test('loads the models, re-diagnoses with the chosen one, sends a question and gives focus back on close', async () => {
@@ -178,7 +172,7 @@ describe('mounted diagnosis dialog', () => {
     const models = { models: [{ provider: 'two', model: 'second', effort: 'high', spec: 'two:second@high', label: 'Second' }],
       auto_selected: 'two:second@high' };
     const client = { getL0Models: vi.fn(async () => models) };
-    const view = await mount({ client, returnFocusTo: { current: { focus } as unknown as HTMLElement } });
+    const view = await mountDialog({ client, returnFocusTo: { current: { focus } as unknown as HTMLElement } });
     const switcher = view.tree().find((node) => node.type === L0ModelSwitcher);
     assert(switcher);
     expect(switcher.props).toMatchObject({ models: models.models, autoSelected: 'agy_sub:gemini-4-carbon@medium',
@@ -200,14 +194,13 @@ describe('mounted diagnosis dialog', () => {
 
     // Esc and the close button both go through the modal's onClose.
     expect(view.tree().find((node) => node.type === Modal)?.props.onClose).toBe(view.full.onClose);
-    act(() => root!.unmount());
-    root = undefined;
+    view.unmount();
     await Promise.resolve();
     expect(focus).toHaveBeenCalledWith({ preventScroll: true });
   });
 
   test('a running diagnosis blocks another one', async () => {
-    const view = await mount({ diagnosing: true, data: data(entry({ status: 'running', category: null })) });
+    const view = await mountDialog({ diagnosing: true, data: data(entry({ status: 'running', category: null })) });
     const rediagnose = view.tree().find((node) => node.props.children === MESSAGES.en.guided.m3.diagnosis.dialog.rediagnose);
     expect(rediagnose?.props.disabled).toBe(true);
     expect(view.tree().some((node) => node.type === 'form')).toBe(false);

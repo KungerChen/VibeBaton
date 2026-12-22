@@ -1,20 +1,15 @@
-import { act, Children, createElement, isValidElement } from 'react';
-import type { ChangeEvent, ComponentProps, DragEvent, MouseEvent, ReactElement, ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { act, createElement } from 'react';
+import type { ChangeEvent, ComponentProps, DragEvent, MouseEvent } from 'react';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { flagship_4tier } from '../../data/presets/flagship_4tier';
 import goldenCase from '../../engine/__fixtures__/goldenCase.json';
 import { detectTransferInput } from '../../engine/caseReplay';
 import { buildShareUrl } from '../../engine/shareUrl';
 import { MESSAGES } from '../../i18n/messages';
-import { Button, type ButtonProps } from '../ui/button';
-import { Textarea } from '../ui/input';
-import { Modal } from '../ui/Modal';
+import { collectElements, mount, propsOf, unmountAll, type TestElement } from '../../testSupport/reactDom';
+import type { ButtonProps } from '../ui/button';
 import { ImportTransferModal, type ImportTransferModalProps } from './ImportTransferModal';
 import { buildImportPreview, localizeGraphError } from './importPreview';
-
-vi.mock('../ui/Modal', () => ({ Modal: vi.fn(() => null) }));
 
 const recipeJson = JSON.stringify(flagship_4tier);
 const caseJson = JSON.stringify(goldenCase);
@@ -138,68 +133,44 @@ describe('buildImportPreview', () => {
   });
 });
 
-function elements(node: ReactNode): ReactElement<{ children?: ReactNode }>[] {
-  return Children.toArray(node).flatMap((child) => isValidElement<{ children?: ReactNode }>(child)
-    ? [child, ...elements(child.props.children)]
-    : []);
-}
-
 describe('ImportTransferModal', () => {
-  const modal = vi.mocked(Modal);
   const copy = MESSAGES.en.transfer.importModal;
-  let root: Root | undefined;
-
-  beforeEach(() => {
-    modal.mockClear();
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.stubGlobal('window', { HTMLIFrameElement: class HTMLIFrameElement {} });
-  });
+  let container: TestElement;
 
   afterEach(() => {
-    try {
-      act(() => root?.unmount());
-    } finally {
-      root = undefined;
-      vi.unstubAllGlobals();
-    }
+    unmountAll();
+    vi.unstubAllGlobals();
   });
 
-  async function mount(canvasDirty = false) {
-    // The mocked dialog host captures the real input and confirm props in the node runner.
-    const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-    const renderer = createRoot(container as unknown as HTMLElement);
-    root = renderer;
+  async function mountModal(canvasDirty = false) {
     const callbacks = {
       onClose: vi.fn<ImportTransferModalProps['onClose']>(),
       onApplyRecipe: vi.fn<ImportTransferModalProps['onApplyRecipe']>(),
       onLoadCase: vi.fn<ImportTransferModalProps['onLoadCase']>(),
     };
-    await act(async () => renderer.render(createElement(ImportTransferModal, {
+    const mounted = await mount(createElement(ImportTransferModal, {
       open: true,
       canvasDirty,
       ...callbacks,
-    })));
+    }));
+    container = mounted.container;
     return callbacks;
   }
 
-  function modalContent() {
-    const props = modal.mock.lastCall?.[0];
-    if (!props) throw new Error('Expected an open import modal');
-    return props.children;
+  function button(label: string) {
+    const match = collectElements(container, (element) => element.tagName === 'BUTTON'
+      && element.textContent === label)[0];
+    if (!match) throw new Error(`Expected button: ${label}`);
+    return propsOf(match) as ButtonProps;
   }
 
   async function paste(value: string) {
-    const field = elements(modalContent()).find((element) => element.type === Textarea);
-    const onChange = (field?.props as ComponentProps<typeof Textarea> | undefined)?.onChange;
+    const [field] = collectElements(container, (element) => element.tagName === 'TEXTAREA');
+    const onChange = field
+      ? propsOf(field).onChange as ((event: ChangeEvent<HTMLTextAreaElement>) => void)
+      : undefined;
     if (!onChange) throw new Error('Expected a paste field');
     await act(async () => onChange({ currentTarget: { value } } as ChangeEvent<HTMLTextAreaElement>));
-  }
-
-  function button(label: string) {
-    const match = elements(modalContent()).find((element) => element.type === Button
-      && Children.toArray(element.props.children).includes(label));
-    if (!match) throw new Error(`Expected button: ${label}`);
-    return match.props as ButtonProps;
   }
 
   async function confirm(label: string) {
@@ -222,33 +193,32 @@ describe('ImportTransferModal', () => {
   }
 
   test('disables confirmation when valid pasted text becomes invalid', async () => {
-    const { onApplyRecipe, onLoadCase } = await mount(true);
+    const { onApplyRecipe, onLoadCase } = await mountModal(true);
     await paste(recipeJson);
     expect(button(copy.applyRecipe).disabled).toBe(false);
 
     await paste('{');
     expect(button(copy.applyRecipe).disabled).toBe(true);
-    const markup = renderToStaticMarkup(modalContent());
-    expect(markup).toContain(copy.validationFail);
-    expect(markup).toContain(copy.overwriteWarning);
+    expect(container.textContent).toContain(copy.validationFail);
+    expect(container.textContent).toContain(copy.overwriteWarning);
     expect(onApplyRecipe).not.toHaveBeenCalled();
     expect(onLoadCase).not.toHaveBeenCalled();
   });
 
   test('previews a picked case and loads it only on confirm', async () => {
-    const { onApplyRecipe, onLoadCase, onClose } = await mount();
-    const picker = elements(modalContent()).find((element) => element.type === 'input');
-    const props = picker?.props as ComponentProps<'input'> | undefined;
+    const { onApplyRecipe, onLoadCase, onClose } = await mountModal();
+    const picker = collectElements(container, (element) =>
+      element.tagName === 'INPUT' && propsOf(element).type === 'file')[0];
+    const props = picker ? propsOf(picker) as ComponentProps<'input'> : undefined;
     expect(props).toMatchObject({ type: 'file', hidden: true, accept: '.json,.baton.json,.baton-case.json' });
     const file = new File([caseJson], 'golden.baton-case.json');
     const input = { files: [file], value: file.name };
     await act(async () => props?.onChange?.({ currentTarget: input } as unknown as ChangeEvent<HTMLInputElement>));
     expect(input.value).toBe('');
 
-    const markup = renderToStaticMarkup(modalContent());
-    expect(markup).toContain(goldenCase.title);
-    expect(markup).toContain(copy.redactionClean);
-    expect(markup).not.toContain(copy.overwriteWarning);
+    expect(container.textContent).toContain(goldenCase.title);
+    expect(container.textContent).toContain(copy.redactionClean);
+    expect(container.textContent).not.toContain(copy.overwriteWarning);
     expect(onLoadCase).not.toHaveBeenCalled();
     const detected = detectTransferInput(caseJson);
     if (detected.kind !== 'case') throw new Error('Expected a case');
@@ -259,9 +229,9 @@ describe('ImportTransferModal', () => {
   });
 
   test('previews the first dropped file and applies the recipe on confirm', async () => {
-    const { onApplyRecipe, onLoadCase, onClose } = await mount();
+    const { onApplyRecipe, onLoadCase, onClose } = await mountModal();
     await drop(new File([recipeJson], 'first.baton.json'), new File([caseJson], 'second.baton-case.json'));
-    expect(renderToStaticMarkup(modalContent())).toContain(copy.detectRecipe);
+    expect(container.textContent).toContain(copy.detectRecipe);
     expect(onApplyRecipe).not.toHaveBeenCalled();
     await confirm(copy.applyRecipe);
     expect(onApplyRecipe).toHaveBeenCalledExactlyOnceWith(flagship_4tier);
@@ -270,7 +240,7 @@ describe('ImportTransferModal', () => {
   });
 
   test('ignores an earlier file read that finishes after a newer paste', async () => {
-    await mount();
+    await mountModal();
     await paste(recipeJson);
     let finishRead!: (value: string) => void;
     const file = new File([caseJson], 'slow.baton-case.json');

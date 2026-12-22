@@ -11,6 +11,7 @@ import {
   buildLiveRunGraph,
   deriveLiveRoleStates,
   LIVE_GRAPH_ID,
+  mapRunStatusToCanvasRunState,
   mapRunStatusToExecutionState,
   projectLiveRunCanvas,
 } from './liveRunGraph';
@@ -51,6 +52,42 @@ describe('mapRunStatusToExecutionState', () => {
     expect(mapRunStatusToExecutionState('ESCALATED')).toBe('escalated');
     expect(mapRunStatusToExecutionState('FAILED')).toBe('failed');
     expect(mapRunStatusToExecutionState('PENDING')).toBe('idle');
+  });
+});
+
+describe('canvas run state', () => {
+  test.each([
+    ['running', ['PLANNING', 'RUNNING', 'IN_PROGRESS', 'REVIEWING', 'GATE_CHECKING', ' running ']],
+    ['paused', ['PAUSED', 'WAITING_HUMAN']],
+    ['failed', ['FAILED', 'REJECTED', 'CANCELLED']],
+    ['complete', ['READY_FOR_FINAL_GATE', 'COMPLETED', 'PASSED', 'APPROVED']],
+    ['complete', ['PENDING', 'SUPERSEDED', 'SOMETHING_NEW', '', null, undefined, 7]],
+  ])('%s comes from %j', (state, statuses) => {
+    for (const status of statuses) expect(mapRunStatusToCanvasRunState(status), String(status)).toBe(state);
+  });
+
+  const failedTask = (status: string, events: LiveRunSnapshot['events'] = []) => buildLiveRunGraph({
+    run: { id: 'r1', status },
+    milestones: [{ id: 'M1', status: 'RUNNING' }],
+    tasks: [{ id: 'T1', milestone_id: 'M1', status: 'PASSED' }, { id: 'T2', milestone_id: 'M1', status: 'FAILED' }],
+    events, quotas: [],
+  }, 'en');
+  const intoT2 = 'live-edge-live-planner-to-live-task-T2';
+
+  test('a failed run names the edges into its failed nodes; any other run names none', () => {
+    const view = failedTask('FAILED');
+    expect(view.runState).toBe('failed');
+    expect(view.failedEdgeIds).toEqual(new Set([intoT2, 'live-edge-live-ms-M1-to-live-final-gate']));
+    for (const status of ['RUNNING', 'PAUSED', 'COMPLETED', '']) expect(failedTask(status).failedEdgeIds.size).toBe(0);
+  });
+
+  test('a failed task shown as escalated still has a failed edge', () => {
+    const view = failedTask('FAILED', [
+      { id: 1, kind: 'run_created', payload_json: JSON.stringify({ repair_contract: 1 }) },
+      { id: 2, kind: 'task_failed', task_id: 'T2' },
+    ]);
+    expect(view.nodeStates['live-task-T2']).toBe('escalated');
+    expect(view.failedEdgeIds.has(intoT2)).toBe(true);
   });
 });
 
@@ -163,6 +200,8 @@ describe('buildLiveRunGraph', () => {
       nodeStates: { 'live-planner': 'passed', 'live-final-gate': 'passed' },
       activeEdgeIds: new Set(),
       traversedEdgeIds: new Set(['live-edge-live-planner-to-live-final-gate']),
+      runState: 'complete',
+      failedEdgeIds: new Set(),
     });
   });
 

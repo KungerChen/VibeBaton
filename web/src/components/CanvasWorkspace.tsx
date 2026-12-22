@@ -30,7 +30,9 @@ import {
 } from '@xyflow/react';
 import { useTheme } from '../theme';
 import { NODE_TYPES, type NodeTimingConfig, type NodeType } from '../types/graph';
-import { BatonEdge, EDGE_TONE_COLORS, edgeSemanticTone } from './edges/BatonEdge';
+import {
+  BatonEdge, MAX_FLOWING_EDGES, edgeSemanticTone, type CanvasRunState, type EdgeVisualState,
+} from './edges/BatonEdge';
 import { BatonNode, type BatonFlowNode, type BatonNodeData } from './nodes/BatonNode';
 import { resolveDoctorTarget, type DoctorTargets, type ProviderHealthMap } from './nodes/readiness';
 
@@ -95,6 +97,10 @@ export type CanvasWorkspaceProps = {
   onSelectionChange: (sel: { nodeId: string | null; edgeId: string | null }) => void;
   activeEdgeIds: ReadonlySet<string>;
   traversedEdgeIds: ReadonlySet<string>;
+  /** Active edges flow only while running (the default); paused ones turn neutral, ended ones settle. */
+  runState?: CanvasRunState;
+  /** Edges where the run failed; this wins over every other state. */
+  failedEdgeIds?: ReadonlySet<string>;
   /** Called with the clicked node's id (live task nodes are `live-task-<taskId>`). */
   onNodeClick?: (nodeId: string) => void;
   /** Called with the clicked edge's id. */
@@ -178,6 +184,8 @@ export function CanvasWorkspace({
   onSelectionChange,
   activeEdgeIds,
   traversedEdgeIds,
+  runState = 'running',
+  failedEdgeIds,
   onNodeClick,
   onEdgeClick,
   onPaneClick,
@@ -216,28 +224,28 @@ export function CanvasWorkspace({
     }
   }, [nodes, onNodesChange, readOnly]);
 
-  const styledEdges = useMemo(() => edges.map((edge) => {
-    const active = activeEdgeIds.has(edge.id);
-    const traversed = traversedEdgeIds.has(edge.id);
-    const semanticTone = edgeSemanticTone(edge.sourceHandle);
-    const palette = EDGE_TONE_COLORS[semanticTone];
-    return {
-      ...edge,
-      type: 'baton',
-      animated: false,
-      data: {
-        ...edge.data,
-        active,
-        traversed,
-        semanticTone,
-      },
-      style: {
-        ...edge.style,
-        stroke: active ? palette.active : traversed ? palette.traversed : 'var(--muted-foreground)',
-        strokeWidth: active ? 3 : traversed ? 2 : 1.5,
-      },
-    };
-  }), [edges, activeEdgeIds, traversedEdgeIds]);
+  const styledEdges = useMemo(() => {
+    let flowing = 0;
+    return edges.map((edge) => {
+      const active = activeEdgeIds.has(edge.id);
+      let visualState: EdgeVisualState = 'static';
+      if (failedEdgeIds?.has(edge.id)) visualState = 'failed';
+      else if (active && runState === 'paused') visualState = 'paused';
+      else if (active && runState === 'running') visualState = flowing++ < MAX_FLOWING_EDGES ? 'flowing' : 'active';
+      return {
+        ...edge,
+        type: 'baton',
+        animated: false,
+        data: {
+          ...edge.data,
+          active,
+          traversed: traversedEdgeIds.has(edge.id),
+          semanticTone: edgeSemanticTone(edge.sourceHandle),
+          visualState,
+        },
+      };
+    });
+  }, [edges, activeEdgeIds, traversedEdgeIds, runState, failedEdgeIds]);
 
   const handleConnect = useCallback<OnConnect>((connection) => {
     const { source, sourceHandle, target, targetHandle } = connection;

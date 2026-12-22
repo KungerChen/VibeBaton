@@ -1927,6 +1927,18 @@ test('node models are read and replaced one node at a time on the run, tagged wi
   ]);
 });
 
+test('node model preview sends the workspace path and generation as its request body', async () => {
+  const workspace = { path: '/project-a', generation: 4 };
+  const preview = { policy: 'strict' as const, active: true, conflicts: [], alternatives: {}, disabled_reasons: {} };
+  const changes = { 'M1-T1': { review_model: 'codex_sub:gpt-6.2-sol@high' } };
+  const { client, fetchImpl } = await localClient(preview);
+  await expect(client.previewNodeModels('run 1/x', changes, workspace)).resolves.toEqual(preview);
+  expect(fetchImpl.mock.calls[1]).toEqual([
+    '/api/runs/run%201%2Fx/node-models/preview',
+    jsonRequest('POST', { changes, expected_workspace: workspace }),
+  ]);
+});
+
 test('the standalone demo reads no node models and refuses to change them, without a request', async () => {
   const fetchImpl = vi.fn<typeof fetch>();
   const demo = new BatonApiClient('', fetchImpl);

@@ -1,6 +1,5 @@
 /* Background final approval on the sign-off page: progress, refresh recovery and failure mapping. */
 import { act, Children, createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, assert, describe, expect, test, vi } from 'vitest';
 import {
@@ -8,6 +7,7 @@ import {
   type RunApprovalResponse,
 } from '../../api/client';
 import { MESSAGES } from '../../i18n/messages';
+import { mount, unmountAll } from '../../testSupport/reactDom';
 import { Button } from '../ui/button';
 import {
   useGuidedSignOffView, type GuidedSignOffPanelProps, type SignOffLineage, type SignOffSummary,
@@ -57,7 +57,6 @@ function elements(node: ReactNode): ReactElement<Record<string, unknown>>[] {
     ? [child, ...elements(child.props.children as ReactNode)] : []);
 }
 
-let root: Root | undefined;
 let view: ReactNode;
 let props: GuidedSignOffPanelProps;
 
@@ -70,20 +69,13 @@ function defaultProps(overrides: Partial<GuidedSignOffPanelProps>): GuidedSignOf
   };
 }
 
-async function mount(overrides: Partial<GuidedSignOffPanelProps> = {}) {
+async function mountPanel(overrides: Partial<GuidedSignOffPanelProps> = {}) {
   props = defaultProps(overrides);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', Object.assign(new EventTarget(), {
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-  }));
-  const container = { nodeType: 1, tagName: 'DIV', ownerDocument: null, addEventListener() {} };
-  root = createRoot(container as unknown as HTMLElement);
   function Probe() { view = useGuidedSignOffView(props); return null; }
-  await act(async () => { root!.render(createElement(Probe)); });
+  const { render } = await mount(createElement(Probe));
   return async (next: Partial<GuidedSignOffPanelProps>) => {
     props = { ...props, ...next };
-    await act(async () => { root!.render(createElement(Probe)); });
+    await render(createElement(Probe));
   };
 }
 
@@ -108,10 +100,9 @@ function html() { return renderToStaticMarkup(view); }
 const inProgress = () => html().includes('guided-sign-off__progress');
 
 afterEach(() => {
-  if (root) act(() => root!.unmount());
-  root = undefined;
-  vi.restoreAllMocks();
+  unmountAll();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('background approval on the sign-off page', () => {
@@ -129,7 +120,7 @@ describe('background approval on the sign-off page', () => {
     const gateLogLoader = vi.fn(async () => ({
       run_id: 'run-42', log_key: 'final-a1-1', text: 'running', size: 7, truncated: false, finished: false, exit_code: null,
     }));
-    const rerender = await mount({ approvalLoader, finalizer, onBusyChange, gateLogLoader, approvalPollMs: 60_000 });
+    const rerender = await mountPanel({ approvalLoader, finalizer, onBusyChange, gateLogLoader, approvalPollMs: 60_000 });
     rerenderStatus = () => rerender({ runStatus: 'COMPLETED' });
 
     await click(approveMain);
@@ -151,7 +142,7 @@ describe('background approval on the sign-off page', () => {
 
   test('keeps the actions disabled while the approval runs and shows the integrating line', async () => {
     const approvalLoader = vi.fn(async () => response(running()));
-    await mount({ approvalLoader });
+    await mountPanel({ approvalLoader });
     expect(inProgress()).toBe(true);
     expect(html()).toContain(en.m3.signOff.background.integrating);
     expect(html()).toContain(en.m3.signOff.background.keepWorktree);
@@ -164,7 +155,7 @@ describe('background approval on the sign-off page', () => {
       .mockResolvedValueOnce(response(null))
       .mockResolvedValue(response({ approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'Gate failed',
         details: { gates: [failedGate] } }));
-    await mount({ approvalLoader });
+    await mountPanel({ approvalLoader });
     await click(approveMain);
     await settle();
     expect(inProgress()).toBe(false);
@@ -178,7 +169,7 @@ describe('background approval on the sign-off page', () => {
     const approvalLoader = async () => response({
       approval_id: 'a1', state: 'succeeded', result: { ...succeededResult(), stashed },
     });
-    await mount({ approvalLoader, stashRestorer, runStatus: 'COMPLETED', lineage: { ...lineage, status: 'COMPLETED', mergedSha: M } });
+    await mountPanel({ approvalLoader, stashRestorer, runStatus: 'COMPLETED', lineage: { ...lineage, status: 'COMPLETED', mergedSha: M } });
     expect(html()).toContain(en.m3.signOff.merged);
     expect(html()).toContain(stashed.stash_sha);
     expect(props.onFinalized).not.toHaveBeenCalled();
@@ -196,7 +187,7 @@ describe('background approval on the sign-off page', () => {
     };
     const failed = response({ approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'Gate failed', details });
     const stashRestorer = vi.fn();
-    await mount({ approvalLoader: async () => failed, stashRestorer });
+    await mountPanel({ approvalLoader: async () => failed, stashRestorer });
     expect(html()).toContain('data-outcome="gate_failed"');
     expect(html()).toContain(details.stash_restore_error);
     expect(html()).toContain(details.stash_restore_guidance);
@@ -209,7 +200,7 @@ describe('background approval on the sign-off page', () => {
     const approvalLoader = async () => response({
       approval_id: 'a1', state: 'failed', code: 'GATE_FAILED', error: 'Gate failed', details: { gates: [], stashed },
     });
-    await mount({ approvalLoader });
+    await mountPanel({ approvalLoader });
     expect(html()).toContain('data-outcome="gate_failed"');
     expect(html()).not.toContain('stash-banner');
   });
@@ -222,7 +213,7 @@ describe('background approval on the sign-off page', () => {
     const stashRestorer = vi.fn(async () => {
       throw new ApiError(409, 'Checkout moved', { code: 'STASH_CHECKOUT_CHANGED', guidance });
     });
-    const rerender = await mount({ approvalLoader, stashRestorer });
+    const rerender = await mountPanel({ approvalLoader, stashRestorer });
     await click(dirty.restoreStash);
     expect(html()).toContain(guidance);
     expect(html()).not.toContain(dirty.restoreStash);
@@ -239,7 +230,7 @@ describe('background approval on the sign-off page', () => {
 
   test('an interrupted approval read on open is explained and leaves approve available', async () => {
     const approvalLoader = vi.fn(async () => response({ approval_id: 'a1', state: 'interrupted', stashed: null }));
-    await mount({ approvalLoader });
+    await mountPanel({ approvalLoader });
     await settle();
     expect(html()).toContain('data-approval-state="interrupted"');
     expect(html()).toContain(en.m3.signOff.background.interrupted);
@@ -248,7 +239,7 @@ describe('background approval on the sign-off page', () => {
 
   test('a failed first read is silent and changes nothing', async () => {
     const approvalLoader = vi.fn(async () => { throw new Error('offline'); });
-    await mount({ approvalLoader });
+    await mountPanel({ approvalLoader });
     await settle();
     expect(approvalLoader).toHaveBeenCalledTimes(1);
     expect(inProgress()).toBe(false);
@@ -258,7 +249,7 @@ describe('background approval on the sign-off page', () => {
 
   test('without a loader the request and the reads stay as before', async () => {
     const finalizer = vi.fn(async () => succeededResult());
-    await mount({ finalizer, approvalLoader: undefined });
+    await mountPanel({ finalizer, approvalLoader: undefined });
     await click(approveMain);
     expect(finalizer).toHaveBeenCalledWith('run-42', { action: 'approve' });
     expect(html()).toContain(en.m3.signOff.reintegrated);
@@ -267,7 +258,7 @@ describe('background approval on the sign-off page', () => {
   test('a 200 answer to a background request is the synchronous success', async () => {
     const approvalLoader = vi.fn(async () => response(null));
     const finalizer = vi.fn(async () => succeededResult());
-    await mount({ approvalLoader, finalizer });
+    await mountPanel({ approvalLoader, finalizer });
     await click(approveMain);
     expect(props.onFinalized).toHaveBeenCalledTimes(1);
     expect(inProgress()).toBe(false);
@@ -276,15 +267,14 @@ describe('background approval on the sign-off page', () => {
 
   test('switching runs or unmounting stops the polling', async () => {
     const approvalLoader = vi.fn(async (runId: string) => response(runId === 'run-42' ? running() : null, runId));
-    const rerender = await mount({ approvalLoader });
+    const rerender = await mountPanel({ approvalLoader });
     await settle();
     expect(approvalLoader.mock.calls.filter(([id]) => id === 'run-42').length).toBeGreaterThan(1);
     await rerender({ runId: 'run-other' });
     const before = approvalLoader.mock.calls.filter(([id]) => id === 'run-42').length;
     await settle();
     expect(approvalLoader.mock.calls.filter(([id]) => id === 'run-42').length).toBe(before);
-    act(() => root!.unmount());
-    root = undefined;
+    unmountAll();
     const total = approvalLoader.mock.calls.length;
     await settle();
     expect(approvalLoader.mock.calls.length).toBe(total);
@@ -298,7 +288,7 @@ describe('background approval on the sign-off page', () => {
       .mockResolvedValueOnce(response(running('a3', { phase: 'gating',
         gate: { index: 1, total: 1, command: 'newest', log_key: 'final-a3-1', timeout_sec: 60, started_at: 1, event_id: 2 } })))
       .mockImplementation(() => new Promise(() => {}));
-    await mount({ approvalLoader });
+    await mountPanel({ approvalLoader });
     await settle();
     expect(html()).toContain('newest');
     expect(html()).not.toContain('>old<');
@@ -307,7 +297,7 @@ describe('background approval on the sign-off page', () => {
   test('a status pushed during the approval reads again at once and success ends the progress view', async () => {
     let answer: RunApprovalResponse = response(running());
     const approvalLoader = vi.fn(async () => answer);
-    const rerender = await mount({ approvalLoader, approvalPollMs: 60_000 });
+    const rerender = await mountPanel({ approvalLoader, approvalPollMs: 60_000 });
     await settle();
     expect(inProgress()).toBe(true);
     const calls = approvalLoader.mock.calls.length;
@@ -324,7 +314,7 @@ describe('background approval on the sign-off page', () => {
     const finalizer = vi.fn(async () => {
       throw new ApiError(409, 'Gate could not run', { code: 'GATE_EXECUTION_FAILED', gates });
     });
-    await mount({ finalizer });
+    await mountPanel({ finalizer });
     await click(approveMain);
     expect(html()).toContain('data-outcome="gate_failed"');
     expect(html()).toContain(en.m3.errors.GATE_EXECUTION_FAILED);

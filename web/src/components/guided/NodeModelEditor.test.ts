@@ -316,7 +316,7 @@ describe('NodeModelEditor', () => {
   test('review separation marks disallowed reviewers with their reason and keeps them unpicked', async () => {
     const preview: ReviewSeparationPreview = {
       policy: 'strict', active: true, conflicts: [], alternatives: {},
-      disabled_reasons: { 'M1-T2': { [OPUS.model]: 'Same-node self review is blocked' } },
+      disabled_reasons: { 'M1-T2': { [OPUS.model]: '后端说明' } },
     };
     const editor = await mountEditor({
       current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' },
@@ -326,13 +326,102 @@ describe('NodeModelEditor', () => {
     const opus = menu.ids.indexOf('claude_sub:claude-opus-5-5');
     const sol = menu.ids.indexOf('codex_sub:gpt-6.2-sol');
     expect(opus).toBeGreaterThanOrEqual(0);
-    expect(menu.texts[opus]).toContain('Same-node self review is blocked');
+    expect(menu.texts[opus]).toContain(MESSAGES.en.nodeModel.reviewSeparation.self_review);
+    expect(menu.texts[opus]).not.toContain('后端说明');
     expect(menu.disabled[opus]).toBe(true);
     expect(menu.disabled[sol]).toBe(false);
     const execute = await editor.modelMenu('execute_model');
     expect(execute.disabled.every((disabled) => disabled === false)).toBe(true);
+    await editor.render({ locale: 'zh' });
+    const zhMenu = await editor.modelMenu('review_model');
+    expect(zhMenu.texts[opus]).toContain(MESSAGES.zh.nodeModel.reviewSeparation.self_review);
+    expect(zhMenu.texts[opus]).not.toContain('后端说明');
     await editor.chooseModel('review_model', 'claude_sub:claude-opus-5-5');
     expect(editor.disabled('apply')).toBe(true);
+  });
+
+  test('a cross-node conflict leaves every reviewer selectable', async () => {
+    const editor = await mountEditor({
+      reviewSeparationPreview: {
+        policy: 'strict', active: true, alternatives: {}, disabled_reasons: {},
+        conflicts: [{ node_id: 'M1-T2', kind: 'cross_node', detail: '上游写入', suggestions: [] }],
+      },
+    });
+    expect((await editor.modelMenu('review_model')).disabled).not.toContain(true);
+  });
+
+  test('opening an editable node previews its saved choice once; a new node or saved choice asks again', async () => {
+    const onRequestPreview = vi.fn((_changes: PutNodeModelRequest) => undefined);
+    const current: PutNodeModelRequest = { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' };
+    const editor = await mountEditor({ current, onRequestPreview });
+    expect(onRequestPreview).toHaveBeenCalledExactlyOnceWith(current);
+
+    // The host passes new objects and a new callback on every render.
+    const latest = vi.fn((_changes: PutNodeModelRequest) => undefined);
+    await editor.render({ current: { ...current }, options: { ...OPTIONS }, onRequestPreview: latest });
+    expect(latest).not.toHaveBeenCalled();
+
+    const saved = { ...current, review_model: 'codex_sub:gpt-6.2-sol@low' };
+    await editor.render({ current: saved });
+    expect(latest).toHaveBeenCalledExactlyOnceWith(saved);
+    await editor.render({ current: MILESTONE });
+    expect(latest).toHaveBeenCalledTimes(2);
+    expect(latest).toHaveBeenLastCalledWith(MILESTONE);
+    expect(onRequestPreview).toHaveBeenCalledOnce();
+  });
+
+  test('a read-only node asks for no preview until it becomes editable', async () => {
+    const onRequestPreview = vi.fn((_changes: PutNodeModelRequest) => undefined);
+    const editor = await mountEditor({ editable: false, onRequestPreview });
+    await editor.render({ current: { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' } });
+    expect(onRequestPreview).not.toHaveBeenCalled();
+    await editor.render({ editable: true });
+    expect(onRequestPreview).toHaveBeenCalledOnce();
+  });
+
+  test('saving a draft previews the saved choice again although the models are the same', async () => {
+    vi.useFakeTimers();
+    const onRequestPreview = vi.fn((_changes: PutNodeModelRequest) => undefined);
+    const editor = await mountEditor({ onRequestPreview });
+    await editor.chooseModel('execute_model', 'claude_sub:claude-opus-5-5');
+    await act(async () => { vi.advanceTimersByTime(200); });
+    expect(onRequestPreview).toHaveBeenCalledTimes(2);
+    const saved: PutNodeModelRequest = { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' };
+    await editor.render({ current: saved });
+    expect(onRequestPreview).toHaveBeenCalledTimes(3);
+    expect(onRequestPreview).toHaveBeenLastCalledWith(saved);
+  });
+
+  test.each(['opening', 'edit'] as const)('the edit preview wins when the %s request answers first', async (first) => {
+    vi.useFakeTimers();
+    const previewWith = (kind: ReviewSeparationConflict['kind']): ReviewSeparationPreview => ({
+      policy: 'strict', active: true, alternatives: {}, disabled_reasons: {},
+      conflicts: [{ node_id: 'M1-T2', kind, detail: '', suggestions: [] }],
+    });
+    const calls: { changes: PutNodeModelRequest; resolve(preview: ReviewSeparationPreview): void }[] = [];
+    let sequence = 0;
+    let shown: ReviewSeparationPreview | null = null;
+    // Same request numbering as GuidedWorkbench: only the latest request may set the preview.
+    const onRequestPreview = async (changes: PutNodeModelRequest) => {
+      const ticket = ++sequence;
+      const data = await new Promise<ReviewSeparationPreview>((resolve) => { calls.push({ changes, resolve }); });
+      if (ticket === sequence) shown = data;
+    };
+    const editor = await mountEditor({ onRequestPreview });
+    await editor.chooseModel('execute_model', 'claude_sub:claude-opus-5-5');
+    await act(async () => { vi.advanceTimersByTime(200); });
+    expect(calls.map((call) => call.changes)).toEqual([
+      TASK, { ...TASK, execute_model: 'claude_sub:claude-opus-5-5@high' },
+    ]);
+
+    const answers = [() => calls[0].resolve(previewWith('cross_node')), () => calls[1].resolve(previewWith('self_review'))];
+    for (const answer of first === 'opening' ? answers : answers.reverse()) {
+      await act(async () => answer());
+      await editor.render({ reviewSeparationPreview: shown });
+    }
+    const copy = MESSAGES.en.nodeModel.reviewSeparation;
+    expect(editor.container.textContent).toContain(copy.self_review);
+    expect(editor.container.textContent).not.toContain(copy.cross_node);
   });
 
   test('a changed choice asks for a debounced preview of the whole node choice', async () => {
@@ -340,7 +429,8 @@ describe('NodeModelEditor', () => {
     try {
       const onRequestPreview = vi.fn((_changes: PutNodeModelRequest) => undefined);
       const editor = await mountEditor({ onRequestPreview });
-      expect(onRequestPreview).not.toHaveBeenCalled();
+      expect(onRequestPreview).toHaveBeenCalledExactlyOnceWith(TASK);
+      onRequestPreview.mockClear();
       await editor.chooseModel('execute_model', 'claude_sub:claude-opus-5-5');
       await editor.chooseEffort('execute_model', 'max');
       expect(onRequestPreview).not.toHaveBeenCalled();

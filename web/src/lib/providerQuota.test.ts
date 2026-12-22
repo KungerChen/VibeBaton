@@ -1,7 +1,8 @@
 import { expect, expectTypeOf, test } from 'vitest';
+import type { QuotaRowInput } from '../components/guided/QuotaStatus';
 import type { ProviderQuotaEntry } from '../types/graph';
 import {
-  activeCooldowns, buildProviderQuotaView, formatCooldownText, formatRemainingPercent, formatResetClock,
+  activeCooldowns, buildProviderQuotaView, cooldownProviderSet, formatCooldownText, formatRemainingPercent, formatResetClock,
   normalizeAccountQuota, normalizeAssistantLocal, normalizeChannelCooldown,
 } from './providerQuota';
 
@@ -46,6 +47,30 @@ test('三域按供应商合并，冷却到期只移除对应渠道状态', () =>
   expect(activeCooldowns(recovered)).toEqual([]);
   expect(recovered.byProvider.get('alpha')).toEqual({ account: alpha!.account, local: alpha!.local });
   expect(normalizeChannelCooldown(channel, 162)).toBeNull();
+});
+
+test('cooldownProviderSet 只保留有效冷却渠道，忽略空值、非法字段与过期记录', () => {
+  const cases: Array<[string, readonly QuotaRowInput[] | null | undefined, number, string[]]> = [
+    ['空数组', [], 100, []],
+    ['null', null, 100, []],
+    ['undefined', undefined, 100, []],
+    ['字段类型不合法', [
+      { provider: 123, cooldown_until: 161 },
+      { provider: 'alpha', cooldown_until: '161' },
+      { provider: '', cooldown_until: 161 },
+    ], 100, []],
+    ['已过期冷却', [
+      { provider: 'alpha', cooldown_until: 100 },
+      { provider: 'beta', cooldown_until: 99 },
+    ], 100, []],
+    ['有效冷却', [
+      { provider: 'beta', cooldown_until: 161 },
+      { provider: 'alpha', cooldown_until: 200 },
+    ], 100, ['alpha', 'beta']],
+  ];
+  for (const [name, quotas, nowSec, expected] of cases) {
+    expect([...cooldownProviderSet(quotas, nowSec)], name).toEqual(expected);
+  }
 });
 
 test('缺少明细时采用账户摘要，忽略本机台账附带的余额标记', () => {

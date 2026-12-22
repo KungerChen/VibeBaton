@@ -1,6 +1,7 @@
 import type {
   DiagnosisFacts, DiagnosisRecommendedAction, RetryRunRequest, RunDiagnosisEntry, RunDiagnosisResponse,
 } from '../../api/diagnosis';
+import { MESSAGES, type Locale } from '../../i18n/messages';
 
 /** Every control the failed-run panel can show; the three `retry_with_*` actions confirm before they run. */
 export type FailureActionId =
@@ -25,6 +26,24 @@ export const DEFAULT_GATE_TIMEOUT_SEC = 1800;
 export function currentDiagnosis(data: Pick<RunDiagnosisResponse, 'diagnoses' | 'current_id'> | null): RunDiagnosisEntry | null {
   if (!data || data.diagnoses.length === 0) return null;
   return data.diagnoses.find((entry) => entry.diagnosis_id === data.current_id) ?? data.diagnoses[data.diagnoses.length - 1];
+}
+
+/** What the drawer and the dialog say about the current diagnosis before, or instead of, its result. */
+export function diagnosisStatusText(
+  data: Pick<RunDiagnosisResponse, 'diagnoses' | 'current_id' | 'skipped'> | null,
+  load: 'loading' | 'ready' | 'error',
+  locale: Locale,
+): string | null {
+  const copy = MESSAGES[locale].guided.m3.diagnosis;
+  const reasons: Record<string, string> = copy.reasons;
+  const entry = currentDiagnosis(data);
+  const reasonOf = (reason: string | null | undefined) => (reason ? reasons[reason] : undefined);
+  // A skip of the current failure outranks a diagnosis of an earlier one.
+  if (data?.skipped && (!entry || entry.superseded)) return [copy.skipped, reasonOf(data.skipped.reason)].filter(Boolean).join(' ');
+  if (!entry) return load === 'loading' ? copy.loading : load === 'error' ? copy.loadFailed : copy.none;
+  if (entry.status === 'running') return copy.running;
+  if (entry.status === 'failed') return [copy.failedStatus, reasonOf(entry.reason)].filter(Boolean).join(' ');
+  return entry.superseded ? copy.superseded : null;
 }
 
 function failedTask(facts: DiagnosisFacts | null, taskId: string | null | undefined) {

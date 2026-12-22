@@ -38,7 +38,7 @@ import { cn } from '../../lib/utils';
 import { CanvasWorkspace } from '../CanvasWorkspace';
 import type { BatonFlowNode } from '../nodes/BatonNode';
 import { TermHost } from '../term/TermHost';
-import { BottomDock } from './BottomDock';
+import { BottomDock, type DockAction } from './BottomDock';
 import {
   ContextDrawer, DrawerPanel, FailedRunDecisionPanel, RelayNodePanel, RunDecisionPanel, RunHistorySelect, RunOverviewPanel, shortRunId, ShortRunId,
   TaskDecisionPolicyEditor, type DrawerOwner,
@@ -58,13 +58,14 @@ import {
   type GuidedDecisionOption,
 } from './GuidedDecisionModal';
 import { GuidedFailedBanner } from './GuidedFailedBanner';
+import { InspectorPanel } from '../ui/InspectorPanel';
 import { Sheet } from '../ui/Sheet';
 import { launchReadiness } from './launchReadiness';
 import { type LaunchShellSlots, fallbackWarningText, LaunchApprovalContext, type LaunchApprovalFields } from './GuidedLaunchBar';
 import { GuidedSetupStep, workspaceReadiness, type SetupReadinessInput, type SetupReadinessReport } from './GuidedSetupStep';
-import { GuidedSignOffPanel, loadSignOffLineage, type SignOffDeliverable, type SignOffSummary } from './GuidedSignOffPanel';
+import type { SignOffDeliverable, SignOffSummary } from './GuidedSignOffPanel';
 import { useRepairSummary } from './FailureRecoverySection';
-import { isCompletedTask } from './signOffOutcome';
+import { isCompletedTask, loadSignOffLineage } from './signOffLineage';
 import { isStaleRunError, localizeGuidedError } from './guidedErrors';
 import { HandoffCard } from './HandoffCard';
 import { GateActivity } from './GateActivity';
@@ -108,6 +109,21 @@ export function nextStep(step: GuidedStep): GuidedStep {
 export function stepFromRun(runStatus: unknown): GuidedStep | null {
   if (typeof runStatus !== 'string' || !runStatus.trim()) return null;
   return SIGNOFF_RUN_STATUSES.has(runStatus.trim().toUpperCase()) ? 'signoff' : 'live';
+}
+
+type DockOffer = Omit<DockAction, 'primary'>;
+
+/** The dock's action on Build. A paused or failed run without an offer cannot be moved on from here. */
+export function dockActionFor(status: unknown, locale: Locale,
+  offers: { resume?: DockOffer; retry?: DockOffer; enterSignOff(): void }): DockOffer | null {
+  const { enterSignOff: label, signOffNotReady: disabledReason } = MESSAGES[locale].guided.dock;
+  if (stepFromRun(status) === 'signoff') return { label, onAct: offers.enterSignOff };
+  switch (status) {
+    case 'PENDING': case 'PLANNING': case 'RUNNING': case 'WAITING_HUMAN': return { label, disabledReason, onAct: () => {} };
+    case 'PAUSED': return offers.resume ?? null;
+    case 'FAILED': return offers.retry ?? null;
+    default: return null;
+  }
 }
 
 /** Task id behind a live canvas node id; milestone, planner and gate nodes return null. */
@@ -758,7 +774,7 @@ export function GuidedLiveCanvas({
     const { nodes, edges } = graphToFlow(projectLiveRunCanvas(view.graph).graph, view.nodeStates);
     const marked = manualModels ? nodes.map((node) => manualModels[node.id]
       ? { ...node, data: { ...node.data, manual_models: manualModels[node.id] } } : node) : nodes;
-    return { nodes: marked, ...relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds) };
+    return { nodes: marked, ...relayEdges(edges, handoffs, view.activeEdgeIds, view.traversedEdgeIds, view.failedEdgeIds) };
   }, [view, handoffs, manualModels]);
   const [nodes, setNodes, onNodesChange] = useNodesState<BatonFlowNode>(flow.nodes);
 
@@ -785,6 +801,8 @@ export function GuidedLiveCanvas({
         onSelectionChange={noop}
         activeEdgeIds={flow.activeEdgeIds}
         traversedEdgeIds={flow.traversedEdgeIds}
+        runState={view.runState}
+        failedEdgeIds={flow.failedEdgeIds}
         readOnly
         onNodeClick={(id) => onSelect({ kind: 'node', id })}
         onEdgeClick={(id) => onSelect({ kind: 'edge', id })}
@@ -915,6 +933,7 @@ export interface GuidedWorkbenchProps extends Omit<LaunchShellSlots, 'policySlot
 }
 
 /** Guided Mode shell: Workspace → Blueprint → Build (live canvas) → Sign-Off. */
+const GuidedSignOffPanel = lazy(() => import('./GuidedSignOffPanel').then(({ GuidedSignOffPanel }) => ({ default: GuidedSignOffPanel })));
 const RecoveryDialog = lazy(() => import('./RecoveryDialog'));
 const ExportCaseModal = lazy(() => import('../transfer/ExportCaseModal').then(({ ExportCaseModal }) => ({ default: ExportCaseModal })));
 
@@ -1499,6 +1518,10 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     return (
       <NodeModelEditor key={key} locale={locale} current={nodeModelChoice(row)} options={shownNodeModels.options}
         reviewSeparationPreview={nodePreview?.key === key ? nodePreview.data : null}
+        onClearPreview={() => {
+          previewSequence.current += 1;
+          setNodePreview((prev) => (prev?.key === key ? undefined : prev));
+        }}
         onRequestPreview={async changes => {
           if (!recoveryWorkspace || mode !== 'local') return;
           const ticket = ++previewSequence.current;
@@ -2014,10 +2037,31 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
           : copy.workbench.pausedBanner))
     : null;
 
+  const pausedBusy = resumeBusy || (shownStep === 'signoff' && childBusy);
+  const repairExit = executorRecovered && !limitPause && supportsRecovery && shownStep === 'live';
+  const recoveryOffer = { label: recoveryCopy[locale].title, onAct: openRecovery };
+  const dockBusy = pausedBusy || controlsBusy || !runSynced ? copy.dock.actionBusy : undefined;
+  // Sign-Off has its own main action, and only the current run can be moved on from here.
+  const dockOffer = shownStep === 'live' && hasDock && !viewingOther && !isArchived && !stale && !stopBusy && !stopPending
+    ? dockActionFor(shownStatus, locale, {
+      // A stop limit that was reached is raised in the banner's form first.
+      resume: reached.length ? undefined : repairExit ? recoveryOffer
+        : { label: resumeLabel, disabledReason: dockBusy, onAct: () => void handlePauseAction() },
+      retry: !onChangeRun ? undefined : supportsRecovery ? recoveryOffer
+        : { label: copy.m3.failed.retry, disabledReason: dockBusy, onAct: () => void onChangeRun(shownRunId, 'retry') },
+      enterSignOff: () => saveSession({ active_stage: 'signoff' }),
+    }) : null;
+  const dockKey = JSON.stringify([shownRunId, shownStatus, limitPause?.event_id, failedDecisionKey, dockOffer]);
+  const currentDockKey = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    currentDockKey.current = dockKey;
+    return () => { currentDockKey.current = null; };
+  }, [dockKey]);
+
   // Setup and drawer panels can stay mounted when hidden, so only the active action gets the marker.
   let primaryTarget: 'export_case' | 'setup' | 'brainstorm' | 'back_to_current' | 'go_current' | 'confirm_stop'
     | 'retry_stop' | 'task_decision' | 'run_decision' | 'failed_decision' | 'resume_banner' | 'failed_banner'
-    | 'overview' | 'task' | 'drawer_details' | 'signoff' | 'signoff_resume' | null = null;
+    | 'dock' | 'overview' | 'task' | 'drawer_details' | 'signoff' | 'signoff_resume' | null = null;
   if (!active || recoveryOpen) primaryTarget = null;
   else if (route !== null && caseExportRunId !== null) primaryTarget = 'export_case';
   else if (setupShown) primaryTarget = 'setup';
@@ -2032,6 +2076,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     else if (owner === 'decision' && failedDecisionOpen) primaryTarget = 'failed_decision';
     else if (pausedBannerText && !stopBusy && !stopPending) primaryTarget = 'resume_banner';
     else if (snapshot?.run?.status === 'FAILED' && session && (!stopPending || stopBusy)) primaryTarget = 'failed_banner';
+    else if (dockOffer && !dockOffer.disabledReason) primaryTarget = 'dock';
     else if (snapshot && relayView) {
       if (owner === 'overview' || owner === 'task') primaryTarget = owner;
       else if (owner === 'node' || owner === 'handoff') primaryTarget = 'drawer_details';
@@ -2041,6 +2086,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
     else if (snapshot) primaryTarget = 'signoff';
     else if (viewedRunId) primaryTarget = 'back_to_current';
   }
+
+  const dockAction: DockAction | null = dockOffer && {
+    ...dockOffer,
+    primary: primaryTarget === 'dock',
+    // A click on what was offered before the run, its state or the workspace changed does nothing.
+    onAct: () => { if (currentDockKey.current === dockKey && !switchingWorkspace.current) dockOffer.onAct(); },
+  };
 
   async function archiveShownRun() {
     if (!shownRunId || archiveInFlight.current || typeof runClient.archiveRun !== 'function') return;
@@ -2246,11 +2298,9 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       </button>
     </div>
   ) : null;
-  const pausedBusy = resumeBusy || (shownStep === 'signoff' && childBusy);
   const primaryPause = primaryTarget === 'resume_banner' || primaryTarget === 'signoff_resume';
   const phaseCopy = MESSAGES[locale].unattended;
   const labels = { ...phaseCopy, invocations: limitsCopy.fields.max_invocations, model_minutes: limitsCopy.fields.max_model_minutes };
-  const repairExit = executorRecovered && !limitPause && supportsRecovery && shownStep === 'live';
   const pausedInFlight = snapshot?.run?.status === 'PAUSED' ? findInFlightReview(snapshot.events) : null;
   const pausedBanner = !viewingOther && !isArchived && pausedBannerText && !stale && !stopBusy && !stopPending ? (
     <div className="guided-workbench__paused" role="status">
@@ -2288,6 +2338,16 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
       </div>
       {shownStep === 'signoff' && stopConfirmation}
       {resumeError ? <p className="guided-workbench__error" role="alert">{resumeError}</p> : null}
+    </div>
+  ) : null;
+
+  const archivedBanner = isArchived && shownRunId ? (
+    <div className="guided-workbench__notice" role="status" data-archived-banner="true">
+      <span>{archiveReason ? `${copy.workbench.archivedNotice} · ${archiveReason}` : copy.workbench.archivedNotice}</span>
+      {typeof runClient.unarchiveRun === 'function' ? (
+        <button type="button" className="guided-workbench__button" data-unarchive-run={shownRunId}
+          disabled={archiveBusy} onClick={() => void unarchiveShownRun()}>{copy.inbox.unarchive}</button>
+      ) : null}
     </div>
   ) : null;
 
@@ -2666,17 +2726,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 <span><MarkdownInline text={reasonNotice.text} /></span>
               </div>
             ) : null}
-            {isArchived && shownRunId ? (
-              <div className="guided-workbench__notice" role="status" data-archived-banner="true">
-                <span>{archiveReason ? `${copy.workbench.archivedNotice} · ${archiveReason}` : copy.workbench.archivedNotice}</span>
-                {typeof runClient.unarchiveRun === 'function' ? (
-                  <button type="button" className="guided-workbench__button" data-unarchive-run={shownRunId}
-                    disabled={archiveBusy} onClick={() => void unarchiveShownRun()}>
-                    {copy.inbox.unarchive}
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
+            {archivedBanner}
             {recoveryOpen && failurePanel && (
               <Suspense fallback={<p role="status">{recoveryCopy[locale].loading}</p>}>
                 <RecoveryDialog key={recoveryKey} {...failurePanel} client={recoveryClient} workspacePath={recoveryWorkspace?.path}
@@ -2685,18 +2735,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                 </RecoveryDialog>
               </Suspense>
             )}
-            {supportsRecovery && failurePanel && !stale && !isArchived && !stopPending &&
-              !failedDecisionOpen && !repairExit && (
-              <div className="guided-workbench__notice" role="status">
-                <ShortRunId runId={failurePanel.runId} />
-                <button className="guided-workbench__button" aria-haspopup="dialog" onClick={openRecovery}
-                  data-primary={primaryTarget === 'failed_banner' ? 'true' : undefined}>{recoveryCopy[locale].title}</button>
-              </div>
-            )}
-            {!supportsRecovery && failedDecidable && !isArchived && snapshot?.run?.status === 'FAILED' && !stale && (!stopPending || stopBusy) ? (
+            {!stale && !isArchived && (supportsRecovery
+              ? failurePanel && !stopPending && !failedDecisionOpen && !repairExit
+              : failedDecidable && snapshot?.run?.status === 'FAILED' && (!stopPending || stopBusy)) ? (
               <GuidedFailedBanner detail={failureDetail(snapshot)} busy={stopBusy || Boolean(controlsBusy)}
                 primary={primaryTarget === 'failed_banner'}
-                onRetry={onChangeRun && shownRunId ? () => void onChangeRun(shownRunId, 'retry') : undefined}
+                recovery={supportsRecovery ? { runId: shownRunId, onOpen: openRecovery } : undefined}
+                onRetry={onChangeRun ? () => void onChangeRun(shownRunId, 'retry') : undefined}
                 onStopAndReplan={session && !viewingOther ? () => setConfirmingStop(true) : undefined} />
             ) : null}
             {!viewingOther && stopBusy && (snapshot?.run?.status !== 'FAILED' || stopPending) ? (
@@ -2752,14 +2797,13 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
                   </DrawerPanel>
                   <DrawerPanel panel="task" owner={owner}>
                     <NodeDetailDrawer
-                      inline
                       primary={primaryTarget === 'task'}
                       runId={shownRunId}
                       taskId={detailTaskId}
                       locale={locale}
                       costReported={detailTaskId ? taskCostReported(snapshot.events, detailTaskId) : undefined}
                       fetcher={(id, taskId) => runClient.getRunTaskDetail(id, taskId, locale)}
-                      onClose={() => selectRelay(null)}
+                      onBack={() => selectRelay(null)}
                       backLabel={planSignoffAside ? MESSAGES[locale].guided.decision.planSignoff.back : undefined}
                       audit={detailTaskId ? {
                         task: snapshot.tasks.find((task) => task.id === detailTaskId) ?? null,
@@ -2853,74 +2897,70 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
         {shownStep === 'signoff' && shownRunId && snapshot && (
           <div className="guided-workbench__stage">
             {launchNotice}
-            {isArchived && (
-              <div className="guided-workbench__notice" role="status" data-archived-banner="true">
-                <span>{archiveReason ? `${copy.workbench.archivedNotice} · ${archiveReason}` : copy.workbench.archivedNotice}</span>
-                {typeof runClient.unarchiveRun === 'function' ? (
-                  <button type="button" className="guided-workbench__button" data-unarchive-run={shownRunId}
-                    disabled={archiveBusy} onClick={() => void unarchiveShownRun()}>
-                    {copy.inbox.unarchive}
-                  </button>
-                ) : null}
-              </div>
-            )}
+            {archivedBanner}
             <div className="guided-workbench__panel">
-              <GuidedSignOffPanel
-                runId={shownRunId}
-                client={runClient}
-                archived={isArchived}
-                primary={primaryTarget === 'signoff'}
-                repair={repairSummary}
-                runStatus={typeof snapshot.run?.status === 'string' ? snapshot.run.status : undefined}
-                summary={{
-                  ...signOffSummaryFromSnapshot(snapshot),
-                  reportUrl: typeof runClient.runReportUrl === 'function' ? runClient.runReportUrl(shownRunId) : '',
-                  totalCostUsd: snapshot.telemetry?.billing?.total_cost_usd ?? null,
-                  usage: snapshot.telemetry?.billing ?? null,
-                  workspacePath,
-                  deliverables: signOffDeliverablesFromSnapshot(snapshot),
-                }}
-                locale={locale}
-                priorRfc={session?.brainstorm.latest_rfc_draft}
-                lineageLoader={lineageLoader}
-                rollbacker={(id, mode) => runClient.rollbackRun(id, mode)}
-                rfcLoader={typeof runClient.getRunRfc === 'function' ? (id) => runClient.getRunRfc(id).then((r) => r.rfc) : undefined}
-                diffLoader={typeof runClient.getRunDiff === 'function' ? (id, file) => runClient.getRunDiff(id, file) : undefined}
-                childRunIds={recentRuns?.filter((r) => r.parent_run_id === shownRunId).map((r) => r.id)}
-                onBusyChange={setChildBusy}
-                onRequestRevision={async ({ runId: id, prior_rfc, requested_changes, line_annotations }) => {
-                  // Only the current run can be revised; an older run shown here gets no new abilities.
-                  if (id !== runId) throw new Error(copy.m3.errors.RUN_STALE);
-                  const result = await stopAndReplan({ prior_rfc, requested_changes,
-                    ...(line_annotations ? { line_annotations } : {}) });
-                  if (!result) throw new Error(copy.m3.errors.RUN_STALE);
-                  return result;
-                }}
-                finalizer={async (id, payload) => {
-                  try { return await signOffClient.finalizeRun(id, payload); }
-                  catch (failure) { if (isStaleRunError(failure)) setStaleRunId(id); throw failure; }
-                }}
-                reportFetcher={typeof runClient.getRunReport === 'function' ? (id, lang) => runClient.getRunReport(id, lang) : undefined}
-                evidenceLoader={evidenceLoader}
-                gateReceipts={receipts}
-                translationLoader={translationLoader}
-                landingPending={landingPending}
-                onOpenExpressionStyle={onOpenExpressionStyle}
-                onConfirmBinding={(body) => runClient.confirmCriterionBinding(shownRunId, body).then(() => {})}
-                onOpenTask={(taskId) => setSignOffTask({ runId: shownRunId, taskId })}
-                onOpenPath={typeof runClient.openWorkspacePath === 'function' ? (opts) => runClient.openWorkspacePath(opts) : undefined}
-                stashRestorer={typeof runClient.restoreWorkspaceStash === 'function' ? (sha) => runClient.restoreWorkspaceStash(sha) : undefined}
-                approvalLoader={approvalLoader}
-                gateLogLoader={loadGateLog}
-                onFinalized={(result) => {
-                  setLastSignOff({ runId: shownRunId, action: result.action });
-                  refreshShownRun(shownRunId);
-                }}
-              />
-              <NodeDetailDrawer runId={shownRunId} taskId={signOffTaskId} locale={locale}
-                costReported={signOffTaskId ? taskCostReported(snapshot.events, signOffTaskId) : undefined}
-                fetcher={(id, tid) => runClient.getRunTaskDetail(id, tid, locale)}
-                onClose={() => setSignOffTask(null)} />
+              <Suspense fallback={<p role="status">{copy.relay.loadingRun(shortRunId(shownRunId))}</p>}>
+                <GuidedSignOffPanel
+                  runId={shownRunId}
+                  client={runClient}
+                  archived={isArchived}
+                  primary={primaryTarget === 'signoff'}
+                  repair={repairSummary}
+                  runStatus={typeof snapshot.run?.status === 'string' ? snapshot.run.status : undefined}
+                  summary={{
+                    ...signOffSummaryFromSnapshot(snapshot),
+                    reportUrl: typeof runClient.runReportUrl === 'function' ? runClient.runReportUrl(shownRunId) : '',
+                    totalCostUsd: snapshot.telemetry?.billing?.total_cost_usd ?? null,
+                    usage: snapshot.telemetry?.billing ?? null,
+                    workspacePath,
+                    deliverables: signOffDeliverablesFromSnapshot(snapshot),
+                  }}
+                  locale={locale}
+                  priorRfc={session?.brainstorm.latest_rfc_draft}
+                  lineageLoader={lineageLoader}
+                  rollbacker={(id, mode) => runClient.rollbackRun(id, mode)}
+                  rfcLoader={typeof runClient.getRunRfc === 'function' ? (id) => runClient.getRunRfc(id).then((r) => r.rfc) : undefined}
+                  diffLoader={typeof runClient.getRunDiff === 'function' ? (id, file) => runClient.getRunDiff(id, file) : undefined}
+                  childRunIds={recentRuns?.filter((r) => r.parent_run_id === shownRunId).map((r) => r.id)}
+                  onBusyChange={setChildBusy}
+                  onRequestRevision={async ({ runId: id, prior_rfc, requested_changes, line_annotations }) => {
+                    // Only the current run can be revised; an older run shown here gets no new abilities.
+                    if (id !== runId) throw new Error(copy.m3.errors.RUN_STALE);
+                    const result = await stopAndReplan({ prior_rfc, requested_changes,
+                      ...(line_annotations ? { line_annotations } : {}) });
+                    if (!result) throw new Error(copy.m3.errors.RUN_STALE);
+                    return result;
+                  }}
+                  finalizer={async (id, payload) => {
+                    try { return await signOffClient.finalizeRun(id, payload); }
+                    catch (failure) { if (isStaleRunError(failure)) setStaleRunId(id); throw failure; }
+                  }}
+                  reportFetcher={typeof runClient.getRunReport === 'function' ? (id, lang) => runClient.getRunReport(id, lang) : undefined}
+                  evidenceLoader={evidenceLoader}
+                  gateReceipts={receipts}
+                  translationLoader={translationLoader}
+                  landingPending={landingPending}
+                  onOpenExpressionStyle={onOpenExpressionStyle}
+                  onConfirmBinding={(body) => runClient.confirmCriterionBinding(shownRunId, body).then(() => {})}
+                  onOpenTask={(taskId) => setSignOffTask({ runId: shownRunId, taskId })}
+                  onOpenPath={typeof runClient.openWorkspacePath === 'function' ? (opts) => runClient.openWorkspacePath(opts) : undefined}
+                  stashRestorer={typeof runClient.restoreWorkspaceStash === 'function' ? (sha) => runClient.restoreWorkspaceStash(sha) : undefined}
+                  approvalLoader={approvalLoader}
+                  gateLogLoader={loadGateLog}
+                  onFinalized={(result) => {
+                    setLastSignOff({ runId: shownRunId, action: result.action });
+                    refreshShownRun(shownRunId);
+                  }}
+                />
+                <LandingReady />
+              </Suspense>
+              {signOffTaskId ? (
+                <InspectorPanel modal title={copy.nodeDetail.title} onClose={() => setSignOffTask(null)}>
+                  <NodeDetailDrawer runId={shownRunId} taskId={signOffTaskId} locale={locale}
+                    costReported={taskCostReported(snapshot.events, signOffTaskId)}
+                    fetcher={(id, tid) => runClient.getRunTaskDetail(id, tid, locale)} />
+                </InspectorPanel>
+              ) : null}
               {pausedBanner}
             </div>
           </div>
@@ -2952,6 +2992,7 @@ export function useGuidedWorkbenchView({ sceneOffer, policySlot, reviewSeparatio
             loadLiveOutput={loadLiveOutput && ((call, offset, raw) => loadLiveOutput(shownRunId, { call, offset, raw }))}
             loadGateLog={loadGateLog}
             nowSec={liveNowSec}
+            action={dockAction}
           />
         ) : null}
         </TermHost>

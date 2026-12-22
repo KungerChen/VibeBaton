@@ -37,21 +37,24 @@ export const UNRECORDED_EDGE_STYLE = { strokeDasharray: '6 5', opacity: 0.55 } a
 
 /**
  * Edges backed by a recorded handoff keep the live look. Every other edge (not recorded, not listed,
- * or the list not loaded yet) is dashed and faded, and never shows as active or already walked.
+ * or the list not loaded yet) is dashed and faded, and never shows as active, already walked or failed.
  */
 export function relayEdges(
   edges: readonly Edge[],
   handoffs: readonly RunHandoff[] | null,
   activeEdgeIds: ReadonlySet<string>,
   traversedEdgeIds: ReadonlySet<string>,
-): { edges: Edge[]; activeEdgeIds: Set<string>; traversedEdgeIds: Set<string> } {
+  failedEdgeIds: ReadonlySet<string>,
+): { edges: Edge[]; activeEdgeIds: Set<string>; traversedEdgeIds: Set<string>; failedEdgeIds: Set<string> } {
   const active = new Set<string>();
   const traversed = new Set<string>();
+  const failed = new Set<string>();
   const styled = edges.map((edge) => {
     const recorded = handoffForEdge(edge, handoffs)?.recorded === true;
     if (recorded) {
       if (activeEdgeIds.has(edge.id)) active.add(edge.id);
       if (traversedEdgeIds.has(edge.id)) traversed.add(edge.id);
+      if (failedEdgeIds.has(edge.id)) failed.add(edge.id);
       return { ...edge, data: { ...edge.data, recorded: true } };
     }
     return {
@@ -61,5 +64,5 @@ export function relayEdges(
       data: { ...edge.data, recorded: false },
     };
   });
-  return { edges: styled, activeEdgeIds: active, traversedEdgeIds: traversed };
+  return { edges: styled, activeEdgeIds: active, traversedEdgeIds: traversed, failedEdgeIds: failed };
 }

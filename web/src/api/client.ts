@@ -3194,8 +3194,11 @@ export class BatonApiClient {
   }
 
   previewNodeModels(
-    runId: string, changes: PutNodeModelRequest | NodeModelChanges, expectedWorkspace: WorkspaceIdentity | string | undefined = this.runWorkspace,
+    runId: string, changes: PutNodeModelRequest | NodeModelChanges, expectedWorkspace: WorkspaceIdentity | undefined = this.runWorkspace,
   ): Promise<ReviewSeparationPreview> {
+    if (!expectedWorkspace) {
+      return Promise.reject(new ApiError(400, 'Workspace identity is required for node model preview', { code: 'BAD_REQUEST' }));
+    }
     return this.requestJson(`/api/runs/${encodeURIComponent(runId)}/node-models/preview`, {
       method: 'POST', body: { changes, expected_workspace: expectedWorkspace },
     });

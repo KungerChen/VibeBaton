@@ -1,8 +1,8 @@
-import { act, createElement, type ReactElement } from 'react';
-import { createRoot } from 'react-dom/client';
+import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { MESSAGES } from '../../i18n/messages';
+import { mount, unmountAll, type TestElement } from '../../testSupport/reactDom';
 import type { LineageSummaryProps } from './LineageSummary';
 import type { RollbackPreview, TimeMachineTarget } from './lineageTargets';
 import {
@@ -137,117 +137,10 @@ function renderHtml(overrides: Partial<LineageTimeMachineProps> = {}): string {
   return renderToStaticMarkup(createElement(LineageTimeMachine, baseProps(overrides)));
 }
 
-type Listener = (event: Record<string, unknown>) => void;
-
-async function mountTimeMachine(element: ReactElement) {
-  const listeners = new Map<string, Listener>();
-  const documentObj: Record<string, unknown> = { addEventListener() {} };
-
-  class TestNode {
-    readonly nodeType: number;
-    readonly ownerDocument = documentObj;
-    readonly children: TestNode[] = [];
-    readonly style: Record<string, string> = {};
-    readonly attrs = new Map<string, string>();
-    parentNode: TestNode | null = null;
-    disabled = false;
-
-    constructor(readonly tagName: string, public textContent = '') {
-      this.nodeType = tagName === '#text' ? 3 : 1;
-    }
-
-    addEventListener(type: string, cb: Listener, capture = false) {
-      if (!capture) listeners.set(type, cb);
-    }
-    removeEventListener() {}
-    setAttribute(k: string, v: string) {
-      this.attrs.set(k, v);
-      if (k === 'disabled') this.disabled = true;
-    }
-    removeAttribute(k: string) {
-      this.attrs.delete(k);
-      if (k === 'disabled') this.disabled = false;
-    }
-    appendChild(c: TestNode) {
-      this.insertBefore(c, null);
-    }
-    insertBefore(c: TestNode, s: TestNode | null) {
-      const idx = s ? this.children.indexOf(s) : this.children.length;
-      this.children.splice(idx, 0, c);
-      c.parentNode = this;
-    }
-    removeChild(c: TestNode) {
-      this.children.splice(this.children.indexOf(c), 1);
-      c.parentNode = null;
-    }
-    get text(): string {
-      return this.textContent + this.children.map((c) => c.text).join('');
-    }
-    findAll(tag: string, pred: (n: TestNode) => boolean = () => true, out: TestNode[] = []): TestNode[] {
-      if (this.tagName === tag && pred(this)) out.push(this);
-      for (const c of this.children) c.findAll(tag, pred, out);
-      return out;
-    }
-    find(tag: string, pred?: (n: TestNode) => boolean): TestNode | undefined {
-      return this.findAll(tag, pred)[0];
-    }
-    findAny(pred: (n: TestNode) => boolean): TestNode | undefined {
-      if (pred(this)) return this;
-      for (const c of this.children) {
-        const m = c.findAny(pred);
-        if (m) return m;
-      }
-      return undefined;
-    }
-  }
-
-  documentObj.createElement = (tag: string) => new TestNode(tag);
-  documentObj.createElementNS = (_ns: string, tag: string) => new TestNode(tag);
-  documentObj.createTextNode = (text: string) => new TestNode('#text', text);
-
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('window', {
-    HTMLIFrameElement: class HTMLIFrameElement {},
-    localStorage: { getItem: () => 'en' },
-  });
-
-  const container = new TestNode('DIV');
-  const root = createRoot(container as unknown as HTMLElement);
-  await act(async () => {
-    root.render(element);
-  });
-
-  const click = async (target: TestNode) => {
-    await act(async () => {
-      listeners.get('click')?.({
-        type: 'click',
-        target,
-        button: 0,
-        preventDefault() {},
-        stopPropagation() {},
-      });
-    });
-  };
-
-  return {
-    container,
-    click,
-    async rerender(next: ReactElement) {
-      await act(async () => {
-        root.render(next);
-      });
-    },
-    async dispose() {
-      try {
-        await act(async () => root.unmount());
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    },
-  };
-}
+const click = (target: TestElement) => act(async () => { target.dispatchEvent(new Event('click', { bubbles: true })); });
 
 afterEach(() => {
+  unmountAll();
   vi.unstubAllGlobals();
 });
 
@@ -267,25 +160,21 @@ describe('LineageTimeMachine', () => {
     expect(text).toContain(copy.reasons.middle);
     expect(text).toContain(copy.reasons.current);
 
-    const view = await mountTimeMachine(createElement(LineageTimeMachine, baseProps()));
-    try {
-      const rail = view.container.find(
-        'ol',
-        (el) => !(el.attrs.get('class') ?? '').includes('guided-lineage-summary__chain'),
-      );
-      expect(rail).toBeDefined();
+    const view = await mount(createElement(LineageTimeMachine, baseProps()));
+    const rail = view.container.find(
+      'ol',
+      (el) => !(el.getAttribute('class') ?? '').includes('guided-lineage-summary__chain'),
+    );
+    expect(rail).toBeDefined();
 
-      const buttons = rail!.findAll('button');
-      expect(buttons).toHaveLength(4);
-      const disabledButtons = buttons.filter((b) => b.disabled || b.attrs.has('disabled'));
-      const enabledButtons = buttons.filter((b) => !b.disabled && !b.attrs.has('disabled'));
-      expect(disabledButtons).toHaveLength(2);
-      expect(enabledButtons).toHaveLength(2);
-      expect(rail!.text).toContain(copy.reasons.middle);
-      expect(rail!.text).toContain(copy.reasons.current);
-    } finally {
-      await view.dispose();
-    }
+    const buttons = rail!.findAll('button');
+    expect(buttons).toHaveLength(4);
+    const disabledButtons = buttons.filter((b) => b.disabled || b.hasAttribute('disabled'));
+    const enabledButtons = buttons.filter((b) => !b.disabled && !b.hasAttribute('disabled'));
+    expect(disabledButtons).toHaveLength(2);
+    expect(enabledButtons).toHaveLength(2);
+    expect(rail!.textContent).toContain(copy.reasons.middle);
+    expect(rail!.textContent).toContain(copy.reasons.current);
   });
 
   test('clicking a selectable target (data-target="run:r1") invokes onSelect(target)', async () => {
@@ -305,17 +194,13 @@ describe('LineageTimeMachine', () => {
       onSelect,
     });
 
-    const view = await mountTimeMachine(createElement(LineageTimeMachine, props));
-    try {
-      const targetEl = view.container.findAny((el) => el.attrs.get('data-target') === 'run:r1');
-      expect(targetEl).toBeDefined();
-      const clickable = targetEl!.tagName === 'button' ? targetEl! : targetEl!.find('button') ?? targetEl!;
-      await view.click(clickable);
-      expect(onSelect).toHaveBeenCalledTimes(1);
-      expect(onSelect).toHaveBeenCalledWith(r1Target);
-    } finally {
-      await view.dispose();
-    }
+    const view = await mount(createElement(LineageTimeMachine, props));
+    const targetEl = view.container.find('*', (el) => el.getAttribute('data-target') === 'run:r1');
+    expect(targetEl).toBeDefined();
+    const clickable = targetEl!.tagName === 'BUTTON' ? targetEl! : targetEl!.find('button') ?? targetEl!;
+    await click(clickable);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(r1Target);
   });
 
   test('renders preview details, full SHAs in title attributes, and single confirm + cancel buttons', async () => {
@@ -362,34 +247,26 @@ describe('LineageTimeMachine', () => {
     expect(text).toContain(copy.kept);
     expect(text).toContain('r1');
 
-    const view = await mountTimeMachine(createElement(LineageTimeMachine, props));
-    try {
-      const group = view.container.findAny(
-        (el) => el.attrs.get('role') === 'group' && el.attrs.get('aria-label') === rollbackCopy.confirm,
-      );
-      expect(group).toBeDefined();
+    const view = await mount(createElement(LineageTimeMachine, props));
+    const group = view.container.find('*', (el) => el.getAttribute('role') === 'group' && el.getAttribute('aria-label') === rollbackCopy.confirm);
+    expect(group).toBeDefined();
 
-      const groupButtons = group!.findAll('button');
-      const confirmButtons = groupButtons.filter((b) => b.text.includes(rollbackCopy.confirm));
-      const cancelButtons = groupButtons.filter((b) => b.text.includes(rollbackCopy.cancel));
-      expect(confirmButtons).toHaveLength(1);
-      expect(cancelButtons).toHaveLength(1);
+    const groupButtons = group!.findAll('button');
+    const confirmButtons = groupButtons.filter((b) => b.textContent.includes(rollbackCopy.confirm));
+    const cancelButtons = groupButtons.filter((b) => b.textContent.includes(rollbackCopy.cancel));
+    expect(confirmButtons).toHaveLength(1);
+    expect(cancelButtons).toHaveLength(1);
 
-      await view.click(confirmButtons[0]);
-      expect(onConfirm).toHaveBeenCalledTimes(1);
+    await click(confirmButtons[0]);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
 
-      await view.click(cancelButtons[0]);
-      expect(onCancel).toHaveBeenCalledTimes(1);
+    await click(cancelButtons[0]);
+    expect(onCancel).toHaveBeenCalledTimes(1);
 
-      await view.rerender(createElement(LineageTimeMachine, { ...props, canConfirm: false }));
-      const disabledGroup = view.container.findAny(
-        (el) => el.attrs.get('role') === 'group' && el.attrs.get('aria-label') === rollbackCopy.confirm,
-      );
-      const disabledConfirm = disabledGroup!.findAll('button').find((b) => b.text.includes(rollbackCopy.confirm));
-      expect(disabledConfirm?.disabled || disabledConfirm?.attrs.has('disabled')).toBe(true);
-    } finally {
-      await view.dispose();
-    }
+    await view.render(createElement(LineageTimeMachine, { ...props, canConfirm: false }));
+    const disabledGroup = view.container.find('*', (el) => el.getAttribute('role') === 'group' && el.getAttribute('aria-label') === rollbackCopy.confirm);
+    const disabledConfirm = disabledGroup!.findAll('button').find((b) => b.textContent.includes(rollbackCopy.confirm));
+    expect(disabledConfirm?.disabled || disabledConfirm?.hasAttribute('disabled')).toBe(true);
   });
 
   test('renders RFC two-column comparison states for abandon_all, undo, missing, truncated, differing, and identical snapshots', () => {
